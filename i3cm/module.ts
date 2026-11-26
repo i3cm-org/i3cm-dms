@@ -1,6 +1,6 @@
 import type { ProfileDef } from "@i3cm/lib";
 
-export const module = { name: "dms", requires: ["base"] };
+export const module = { name: "dms", requires: ["base"], mandatory: true };
 export const rooms: string[] = ["dms"];
 export const profiles: ProfileDef[] = [
   { name: "reader", rights: [
