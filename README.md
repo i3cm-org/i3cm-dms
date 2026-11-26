@@ -7,7 +7,8 @@ This repository holds the declarative part of the module (types, aspects,
 translations and UI templates). It builds on the storage, full-text search and
 file-system functions of the i3cm core.
 
-Status: concept and specification in progress, nothing to install yet.
+Status: declarative part (types, views, translations, UI templates) in draft; checked with the
+core's type compiler `typecat` (`typecat types --module <this repo>`). No operations yet.
 
 ## License
 
