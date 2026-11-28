@@ -4,7 +4,7 @@ import { aspect } from "@i3cm/lib";
 const documentNode = {
   attributes: { title: "title", date: "documentDate", sender: "sender", file: "_content.filename", concerns: "concerns.count()" },
   files: { "{_content.filename}": "_content", "text.md": "_texts.md", "text.plain.md": "_texts.mdplain" },
-  subNodes: { images: { path: "images" } },
+  subNodes: { images: { path: "images", folder: true } },
   tabs: { concerns: { path: "concerns" } },
 };
 
@@ -46,7 +46,7 @@ export const binders = aspect("binders", {
   },
 });
 
-/** Scan sources with their imported documents, by year and month of import. */
+/** Scan sources by first letter, with their imported documents as sub-nodes and tab. */
 export const sources = aspect("sources", {
   entry: { type: "dms:ScanSource", groupBy: ["name.substring(0, 1).upper()"] },
   nodes: {
