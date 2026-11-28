@@ -1,0 +1,60 @@
+use serde_json::json;
+
+use super::fake::Fake;
+use crate::create_scan_source;
+
+#[test]
+fn source_in_the_callers_identity_and_room_as_the_carrier() {
+    let caller = Fake::default().creating(json!({ "s": "src-1" }));
+    let rooms = Fake::default().creating(json!({ "r": "room-1" }));
+    let p = json!({ "name": "Scanner Office", "parent": "room-dms", "location": "/srv/scans/office", "readers": ["g1", "g1", "a2"] });
+    let out = create_scan_source(&caller, &rooms, &p).unwrap();
+    assert_eq!(out, json!({ "id": "src-1", "room": "room-1" }));
+    assert_eq!(
+        caller.ops(),
+        vec![
+            json!({ "op": "create", "ref": "s", "room": "room-dms", "types": { "dms:ScanSource": { "name": "Scanner Office", "location": "/srv/scans/office" } } }),
+            json!({ "op": "link", "reference": "dms:ScanSource.readers", "from": "s", "to": "g1" }),
+            json!({ "op": "link", "reference": "dms:ScanSource.readers", "from": "s", "to": "a2" }),
+        ]
+    );
+    assert_eq!(
+        rooms.ops(),
+        vec![
+            json!({ "op": "create", "ref": "r", "room": "room-dms", "types": { "base:Room": { "name": "Scanner Office" } } }),
+            json!({ "op": "link", "reference": "base:Room.parent", "from": "r", "to": "room-dms" }),
+            json!({ "op": "move", "id": "src-1", "room": "r" }),
+            json!({ "op": "link", "reference": "dms:ScanSource.room", "from": "src-1", "to": "r" }),
+        ]
+    );
+}
+
+#[test]
+fn credentials_in_the_location_and_missing_parameters_are_refused() {
+    let caller = Fake::default();
+    let rooms = Fake::default();
+    for (p, param) in [
+        (
+            json!({ "name": "S", "parent": "r", "location": "smb://scan:secret@nas/scans" }),
+            "location",
+        ),
+        (json!({ "name": "S", "parent": "r", "location": "scan@nas:/scans" }), "location"),
+        (json!({ "parent": "r" }), "name"),
+        (json!({ "name": "S" }), "parent"),
+        (json!({ "name": "S", "parent": "r", "readers": "g1" }), "readers"),
+    ] {
+        let e = create_scan_source(&caller, &rooms, &p).unwrap_err();
+        assert!(e.contains(&format!("\"param\":\"{param}\"")), "{e}");
+    }
+    assert!(caller.ops().is_empty() && rooms.ops().is_empty());
+    let caller = Fake::default().creating(json!({ "s": "x" }));
+    let rooms = Fake::default().creating(json!({ "r": "y" }));
+    assert!(
+        create_scan_source(
+            &caller,
+            &rooms,
+            &json!({ "name": "S", "parent": "r", "location": "https://nas.example/scans" })
+        )
+        .is_ok()
+    );
+}

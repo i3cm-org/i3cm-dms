@@ -1,0 +1,246 @@
+//! `render {id, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?, mdplain?,
+//! images?: [{upload, mediaType, name, page?, caption?}]} -> {id, tries}`
+//!
+//! Stores the result of a renderer. Renderers have no write right on documents; this operation is
+//! the only way to their texts. Checked before anything is written:
+//!
+//! * `ok` needs `md` and `mdplain`, both not empty; an empty result is reported as `empty`;
+//! * any other outcome carries no texts and no images;
+//! * `md` embeds no `data:` URI; image names are unique in the call and free at the document;
+//! * a document with `md` and a mail are refused.
+//!
+//! Then, in the renderer's identity, the rendering record (tries counted per tool family) and the
+//! images in the document's room; as the carrier `system`, `md` and `mdplain`. The renderer's lock
+//! on the document belongs to the order and covers all of it.
+
+use serde_json::{Map, Value, json};
+
+use crate::view::{all_ends, attribute, has_text, has_type, is_mail};
+use crate::{END_IMAGES, Host, IMAGE, LINK_IMAGE, RENDITION, TEXT_MD, TEXT_MDPLAIN, bad_param, error, required, str_param};
+
+const STAGES: [&str; 4] = ["docling", "ocr", "convert", "text"];
+const OUTCOMES: [&str; 5] = ["ok", "poor", "empty", "skipped", "failed"];
+/// At most this many images per call.
+const MAX_IMAGES: usize = 500;
+
+struct NewImage<'a> {
+    upload: &'a str,
+    media_type: String,
+    name: &'a str,
+    page: Option<i64>,
+    caption: Option<&'a str>,
+}
+
+pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
+    let id = required(params, "id", "give the id of the document")?;
+    let stage = required(params, "stage", "give the tool family: docling, ocr, convert or text")?;
+    if !STAGES.contains(&stage) {
+        return Err(bad_param("stage", "unknown tool family", "use docling, ocr, convert or text"));
+    }
+    let outcome = required(params, "outcome", "give the outcome: ok, poor, empty, skipped or failed")?;
+    if !OUTCOMES.contains(&outcome) {
+        return Err(bad_param("outcome", "unknown outcome", "use ok, poor, empty, skipped or failed"));
+    }
+    let tool = required(params, "tool", "give the name of the tool")?;
+    let figures = [("pages", "mdPages"), ("chars", "mdChars"), ("tables", "mdTables")]
+        .into_iter()
+        .map(|(p, a)| count(params, p).map(|v| (a, v)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let md = params.get("md").and_then(Value::as_str);
+    let mdplain = params.get("mdplain").and_then(Value::as_str);
+    let images = images(params)?;
+
+    if outcome == "ok" {
+        if md.is_none_or(|t| t.trim().is_empty()) || mdplain.is_none_or(|t| t.trim().is_empty()) {
+            return Err(error(
+                "dms.render_ok_without_texts",
+                "the outcome ok needs md and mdplain",
+                json!({ "hint": "send both texts, or report an empty result as empty" }),
+            ));
+        }
+    } else if md.is_some() || mdplain.is_some() || !images.is_empty() {
+        return Err(error(
+            "dms.render_payload_without_ok",
+            "only the outcome ok carries texts and images",
+            json!({ "outcome": outcome, "hint": "send texts and images only with ok" }),
+        ));
+    }
+    if md.is_some_and(has_data_uri) || mdplain.is_some_and(has_data_uri) {
+        return Err(error(
+            "dms.md_inline_image",
+            "the Markdown embeds an image as a data: URI",
+            json!({ "hint": "send images in images and link them as images/<name>/<name>" }),
+        ));
+    }
+    for (i, img) in images.iter().enumerate() {
+        if images[..i].iter().any(|o| o.name == img.name) {
+            return Err(error(
+                "dms.image_name_taken",
+                "two images have the same name",
+                json!({ "name": img.name, "hint": "give every image of a document its own name" }),
+            ));
+        }
+    }
+
+    // the caller must be able to read the document; the state is read as the carrier, which also
+    // sees the rendering record
+    caller.get(id)?;
+    let view = system.get(id)?;
+    if is_mail(&view) {
+        return Err(error(
+            "dms.render_mail",
+            "mails are not rendered",
+            json!({ "id": id, "hint": "the mail module writes the Markdown of a mail when importing it" }),
+        ));
+    }
+    if has_text(&view, TEXT_MD) {
+        return Err(error(
+            "dms.md_present",
+            "the document has md already",
+            json!({ "id": id, "hint": "to render it again, remove its rendering record (dms:Rendition) or give it new content" }),
+        ));
+    }
+    if !images.is_empty() {
+        for existing in all_ends(system, id, &view, END_IMAGES)? {
+            let name = system
+                .get(&existing)
+                .ok()
+                .and_then(|v| attribute(&v, IMAGE, "name").and_then(Value::as_str).map(String::from));
+            if let Some(n) = name.filter(|n| images.iter().any(|i| i.name == n)) {
+                return Err(error(
+                    "dms.image_name_taken",
+                    "the document has an image of this name",
+                    json!({ "name": n, "hint": "give every image of a document its own name" }),
+                ));
+            }
+        }
+    }
+    let room = view.get("room").and_then(Value::as_str).ok_or_else(|| {
+        error(
+            "dms.order_result",
+            "the kernel reported no room for the document",
+            json!({ "id": id }),
+        )
+    })?;
+
+    // the record and the images in the renderer's identity
+    let attached = has_type(&view, RENDITION);
+    let tries = match attribute(&view, RENDITION, "mdStage").and_then(Value::as_str) {
+        Some(s) if attached && s == stage => attribute(&view, RENDITION, "mdTries").and_then(Value::as_i64).unwrap_or(0) + 1,
+        _ => 1,
+    };
+    let mut values = Map::new();
+    values.insert("mdStage".into(), json!(stage));
+    values.insert("mdOutcome".into(), json!(outcome));
+    values.insert("mdTries".into(), json!(tries));
+    values.insert("mdTriedAt".into(), json!(now));
+    values.insert("mdTool".into(), json!(tool));
+    // optional values of an earlier attempt do not survive the new one
+    values.insert(
+        "mdToolVersion".into(),
+        str_param(params, "toolVersion").map_or(Value::Null, |v| json!(v)),
+    );
+    values.insert("mdNote".into(), str_param(params, "note").map_or(Value::Null, |v| json!(v)));
+    for (a, v) in figures {
+        values.insert(a.into(), v.map_or(Value::Null, |n| json!(n)));
+    }
+    let mut ops = vec![if attached {
+        json!({ "op": "update", "id": id, "types": { RENDITION: values } })
+    } else {
+        values.retain(|_, v| !v.is_null());
+        json!({ "op": "attach", "id": id, "type": RENDITION, "values": values })
+    }];
+    for (i, img) in images.iter().enumerate() {
+        let r = format!("img{i}");
+        let mut attrs = Map::new();
+        attrs.insert("name".into(), json!(img.name));
+        if let Some(p) = img.page {
+            attrs.insert("page".into(), json!(p));
+        }
+        if let Some(c) = img.caption {
+            attrs.insert("caption".into(), json!(c));
+        }
+        ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { IMAGE: attrs } }));
+        ops.push(json!({ "op": "content", "id": r, "mediaType": img.media_type, "filename": img.name, "upload": img.upload }));
+        ops.push(json!({ "op": "link", "reference": LINK_IMAGE, "from": r, "to": id }));
+    }
+    caller.order(&Value::Array(ops))?;
+
+    // the texts as the carrier
+    if let (Some(md), Some(mdplain)) = (md, mdplain) {
+        system.order(&json!([
+            { "op": "text", "id": id, "textType": TEXT_MD, "content": md },
+            { "op": "text", "id": id, "textType": TEXT_MDPLAIN, "content": mdplain },
+        ]))?;
+    }
+    Ok(json!({ "id": id, "tries": tries }))
+}
+
+/// A non-negative whole number, if given.
+fn count(params: &Value, name: &str) -> Result<Option<i64>, String> {
+    match params.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_i64()
+            .filter(|n| *n >= 0)
+            .map(Some)
+            .ok_or_else(|| bad_param(name, "expected a whole number of at least 0", "leave it out if unknown")),
+    }
+}
+
+fn images(params: &Value) -> Result<Vec<NewImage<'_>>, String> {
+    let Some(v) = params.get("images").filter(|v| !v.is_null()) else {
+        return Ok(vec![]);
+    };
+    let list = v
+        .as_array()
+        .ok_or_else(|| bad_param("images", "expected a list of images", "give a JSON array"))?;
+    if list.len() > MAX_IMAGES {
+        return Err(bad_param(
+            "images",
+            "too many images",
+            "keep the most relevant images of the document",
+        ));
+    }
+    list.iter()
+        .map(|i| {
+            let name = required(i, "name", "give every image a file name, e.g. img-001.png")?;
+            if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+                return Err(bad_param("images.name", "an image name is a plain file name", "leave out folders"));
+            }
+            Ok(NewImage {
+                upload: required(i, "upload", "upload the image with POST /v1/uploads and pass its handle")?,
+                media_type: crate::import::normalize_media_type(required(i, "mediaType", "give the media type, e.g. image/png")?),
+                name,
+                page: count(i, "page")?,
+                caption: str_param(i, "caption"),
+            })
+        })
+        .collect()
+}
+
+/// Whether the text contains a `data:` URI with a media type (`data:image/png;base64,…`).
+pub fn has_data_uri(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    while let Some(i) = rest.find("data:") {
+        let after = &rest[i + 5..];
+        let preceded = rest[..i].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric());
+        if preceded && is_media_type_prefix(after) {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
+/// `type/subtype` followed by `;` or `,`.
+fn is_media_type_prefix(s: &str) -> bool {
+    let Some((t, rest)) = s.split_once('/') else { return false };
+    if t.is_empty() || !t.chars().all(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    let end = rest.find([';', ',']).unwrap_or(rest.len());
+    let sub = &rest[..end];
+    end < rest.len() && !sub.is_empty() && sub.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+}

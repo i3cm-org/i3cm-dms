@@ -3,6 +3,7 @@
 
 wit_bindgen::generate!({ path: "../wit", world: "module" });
 
+use dms_logic::{CARRIER_ROOMS, CARRIER_SYSTEM};
 use serde_json::{Value, json};
 
 struct Dms;
@@ -22,26 +23,53 @@ impl dms_logic::Host for Kernel<'_> {
         parse(self.0.ends(id, end, offset, limit)?)
     }
 
+    fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        parse(self.0.query(type_, &filter.to_string())?)
+    }
+
     fn order(&self, ops: &Value) -> Result<Value, String> {
         parse(self.0.order(&ops.to_string())?)
     }
 }
 
+/// The current time as RFC 3339 (WASI wall clock).
+fn now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    dms_logic::time::rfc3339(secs)
+}
+
 impl Guest for Dms {
     fn run(conn: &Connection, op: String, params: String) -> Result<String, String> {
         let params: Value = serde_json::from_str(&params).unwrap_or(Value::Null);
-        match op.as_str() {
+        let caller = Kernel(conn);
+        let result = match op.as_str() {
+            "import" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::import(&caller, &Kernel(&system), &params, &now())
+            }
+            "render" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::render(&caller, &Kernel(&system), &params, &now())
+            }
+            "createScanSource" => {
+                let rooms = conn.impersonate(CARRIER_ROOMS)?;
+                dms_logic::create_scan_source(&caller, &Kernel(&rooms), &params)
+            }
             "onContent" => {
                 // the hook runs in the writer's identity; the carrier sees and discards everything
-                let system = conn.impersonate(dms_logic::CARRIER_SYSTEM)?;
-                dms_logic::on_content(&Kernel(&system), &params).map(|v| v.to_string())
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::on_content(&Kernel(&system), &params)
             }
             other => Err(dms_logic::error(
                 "dms.unknown_operation",
                 "no such operation",
                 json!({ "op": other }),
             )),
-        }
+        };
+        result.map(|v| v.to_string())
     }
 }
 

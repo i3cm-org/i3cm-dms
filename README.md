@@ -49,9 +49,26 @@ outcome and tool family) and `untextured` (documents still without `md`).
 ## Code
 
 `ops/` holds the module's code as a WebAssembly component (`wasm32-wasip2`): the
-logic in `ops/logic` with unit tests, a thin component in `ops/component`. It
-runs as the module's carrier `system` (profile `keeper`).
+logic in `ops/logic` with unit tests, a thin component in `ops/component`. Its
+carriers are `system` (profile `keeper`) and `rooms` (profile `roomMaker`).
 
+- `import {upload, mediaType, filename?, source?, room?, title?, documentDate?,
+  sender?, concerns?}` stores a file as a document in a scan source (in its
+  room) or in a room. Imports into one source run one after the other; a file
+  already imported from the same source is refused with `dms.duplicate` (the
+  upload stays unused), otherwise the document points to the original with
+  `duplicateOf`. Ids of other documents are only reported when the caller may
+  read them.
+- `render {id, stage, outcome, tool, toolVersion?, pages?, chars?, tables?,
+  note?, md?, mdplain?, images?}` stores a renderer's result: the rendering
+  record (tries counted per tool family), the images in the document's room and,
+  for `ok`, `md` and `mdplain`. Refused: `ok` without both texts, texts or
+  images without `ok`, `data:` URIs in the Markdown, image names already used,
+  documents that have `md`, mails. A renderer's lock on the document covers the
+  whole operation (header `I3cm-Lock`).
+- `createScanSource {name, parent, location?, description?, readers?}` creates
+  a scan source with its own room under `parent` (the module room); locations
+  with credentials are refused.
 - Hook `onContent`, after new content of a document (also of subtypes): keeps
   `contentHash` in step with the content; when the content was replaced, it ends
   `md` and `mdplain`, deletes the images and detaches the rendition record, so
@@ -64,8 +81,9 @@ cd ops && cargo test -p dms-logic
 cargo build --release --target wasm32-wasip2 -p dms-ops   # target/wasm32-wasip2/release/dms_ops.wasm
 ```
 
-Status: declarative part checked with the core's `typecat check`. Operations
-(`import`, `render`, `createScanSource`) follow.
+Status: declarative part checked with the core's `typecat check`; code checked
+with unit tests. Until the core resolves module rooms by name, `import` without
+a source takes `room` and `createScanSource` takes `parent`.
 
 ## License
 

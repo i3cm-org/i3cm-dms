@@ -37,20 +37,43 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /**
    * Only for the module's carrier `system`: acts inside the module's operations and hooks, which
-   * check what callers may do (keeps `contentHash`, discards derived texts, images and the
-   * rendition record when the content is replaced).
+   * check what callers may do: duplicate search, `lastImportAt`, links to sources and originals,
+   * `contentHash`, the texts of renderers, and discarding derived results when the content is
+   * replaced.
    */
   { name: "keeper",
     selfService: "held only by the module's carrier, which writes only inside the module's operations and hooks",
     rights: [
-    { sign: "+", art: ["read", "write"], types: ["dms:Document"], room: "root" },
+    { sign: "+", art: ["read", "write"], types: ["dms:Document", "dms:ScanSource"], room: "root" },
     { sign: "+", art: ["read", "delete"], types: ["dms:Image"], room: "root" },
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition"], room: "root" } ] },
+  /** Only for the module's carrier `rooms`: gives each scan source its own room under the module room. */
+  { name: "roomMaker", rights: [
+    { sign: "+", art: ["create"], types: ["base:Room"], room: "dms" },
+    { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
+    { sign: "+", art: ["read", "remove", "place"], types: ["dms:ScanSource"], room: "dms" } ] },
 ];
 
-/** The module's own identity for its operations and hooks. */
-export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];
+/** The module's own identities for its operations and hooks. */
+export const carriers: CarrierDef[] = [
+  { name: "system", profiles: ["keeper"] },
+  { name: "rooms", profiles: ["roomMaker"] },
+];
+/**
+ * Code in `ops/` (WebAssembly component):
+ * - `import {upload, mediaType, filename?, source?, room?, title?, documentDate?, sender?, concerns?}`
+ *   stores a file as a document in a scan source (its room) or a room; refuses a file already
+ *   imported from the same source (`dms.duplicate`), otherwise links duplicates to the original;
+ * - `render {id, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?, mdplain?,
+ *   images?}` stores a renderer's result: rendering record, images, `md` and `mdplain`;
+ * - `createScanSource {name, parent, location?, description?, readers?}` creates a scan source with
+ *   its own room under `parent` (the module room);
+ * - `onContent` is the content hook.
+ */
 export const operations: OperationDef[] = [
+  { name: "import", impersonates: ["system"] },
+  { name: "render", impersonates: ["system"] },
+  { name: "createScanSource", impersonates: ["rooms"] },
   { name: "onContent", impersonates: ["system"] },
 ];
 export const hooks: HookDef[] = [
