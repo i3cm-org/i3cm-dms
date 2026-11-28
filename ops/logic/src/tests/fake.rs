@@ -17,6 +17,8 @@ pub struct Fake {
     pub created: Value,
     pub orders: RefCell<Vec<Value>>,
     pub queries: RefCell<Vec<Value>>,
+    /// `{name: id}` for `rooms`; null means the module has no rooms here.
+    pub rooms: Value,
 }
 
 impl Fake {
@@ -73,6 +75,9 @@ impl Host for Fake {
             None
         };
         Ok(json!({ "items": page, "next": next }))
+    }
+    fn rooms(&self) -> Result<Value, String> {
+        Ok(if self.rooms.is_null() { json!({}) } else { self.rooms.clone() })
     }
     fn order(&self, ops: &Value) -> Result<Value, String> {
         self.orders.borrow_mut().push(ops.clone());

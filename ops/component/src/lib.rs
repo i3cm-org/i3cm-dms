@@ -30,6 +30,10 @@ impl dms_logic::Host for Kernel<'_> {
     fn order(&self, ops: &Value) -> Result<Value, String> {
         parse(self.0.order(&ops.to_string())?)
     }
+
+    fn rooms(&self) -> Result<Value, String> {
+        parse(self.0.rooms()?)
+    }
 }
 
 /// The current time as RFC 3339 (WASI wall clock).

@@ -187,7 +187,7 @@ fn when_all_duplicates_point_to_an_original_that_one_is_taken() {
 }
 
 #[test]
-fn without_a_source_nothing_is_refused_and_the_room_is_required() {
+fn without_a_source_nothing_is_refused_and_the_room_defaults_to_the_module_room() {
     let (caller, system) = hosts(vec![other("old", "2026-01-01T00:00:00Z", None, None)]);
     let p = json!({ "upload": "u", "mediaType": "image/png", "room": "r1" });
     let out = import(&caller, &system, &p, NOW).unwrap();
@@ -196,8 +196,15 @@ fn without_a_source_nothing_is_refused_and_the_room_is_required() {
     assert_eq!(caller.ops()[0]["types"]["dms:Document"]["title"], "Document 2026-11-28");
     assert!(!system.ops().iter().any(|o| o["reference"] == "dms:Document.source"));
 
+    let (mut caller, system) = hosts(vec![]);
+    caller.rooms = json!({ "dms": "room-dms" });
+    import(&caller, &system, &json!({ "upload": "u", "mediaType": "image/png" }), NOW).unwrap();
+    assert_eq!(caller.ops()[0]["room"], "room-dms");
+
+    let (caller, system) = hosts(vec![]);
     let e = import(&caller, &system, &json!({ "upload": "u", "mediaType": "image/png" }), NOW).unwrap_err();
-    assert!(e.contains("\"param\":\"room\""), "{e}");
+    assert!(e.contains("dms.no_module_room"), "{e}");
+    assert!(caller.ops().is_empty());
 }
 
 #[test]

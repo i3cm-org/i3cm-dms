@@ -64,12 +64,12 @@ export const carriers: CarrierDef[] = [
 /**
  * Code in `ops/` (WebAssembly component):
  * - `import {upload, mediaType, filename?, source?, room?, title?, documentDate?, sender?, concerns?}`
- *   stores a file as a document in a scan source (its room) or a room; refuses a file already
+ *   stores a file as a document in a scan source (its room), a room or the module room; refuses a file already
  *   imported from the same source (`dms.duplicate`), otherwise links duplicates to the original;
  * - `render {id, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?, mdplain?,
  *   images?}` stores a renderer's result: rendering record, images, `md` and `mdplain`;
- * - `createScanSource {name, parent, location?, description?, readers?}` creates a scan source with
- *   its own room under `parent` (the module room);
+ * - `createScanSource {name, parent?, location?, description?, readers?}` creates a scan source
+ *   with its own room under `parent` (by default the module room `dms`);
  * - `onContent` is the content hook.
  */
 export const operations: OperationDef[] = [

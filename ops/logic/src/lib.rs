@@ -74,6 +74,28 @@ pub trait Host {
     }
     /// Apply operations in the open order; returns `{local name: id}`.
     fn order(&self, ops: &Value) -> Result<Value, String>;
+    /// The rooms of this module as `{name: id}`.
+    fn rooms(&self) -> Result<Value, String> {
+        Ok(json!({}))
+    }
+}
+
+/// Name of the module room.
+pub const MODULE_ROOM: &str = "dms";
+
+/// The id of the module room `dms`.
+pub(crate) fn module_room(host: &dyn Host) -> Result<String, String> {
+    host.rooms()?
+        .get(MODULE_ROOM)
+        .and_then(Value::as_str)
+        .map(String::from)
+        .ok_or_else(|| {
+            error(
+                "dms.no_module_room",
+                "the module room dms is missing in this tenant",
+                json!({ "hint": "activate the module again, or give the room explicitly" }),
+            )
+        })
 }
 
 /// A module error as the kernel expects it: JSON with `error_id`, `description`, `params`.

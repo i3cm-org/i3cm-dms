@@ -3,7 +3,7 @@
 //!
 //! Stores a file as a document in one order:
 //!
-//! 1. Room: the scan source's room (read as the carrier), else `room`.
+//! 1. Room: the scan source's room (read as the carrier), else `room`, else the module room `dms`.
 //! 2. In the caller's identity first, so that the kernel checks the caller's rights before the
 //!    module touches anything: the document with its attributes, its content from the upload and its
 //!    links to `concerns`.
@@ -22,7 +22,7 @@ use crate::time::{is_date, parse_rfc3339};
 use crate::view::{attribute, listed, strings};
 use crate::{
     DOCUMENT, END_DUPLICATE, END_ROOM, END_SOURCE, HASH_PREFIX, Host, LINK_CONCERNS, LINK_DUPLICATE, LINK_SOURCE, SCAN_SOURCE, bad_param,
-    created, error, id_list, media_type_param, opt_str, required,
+    created, error, id_list, media_type_param, module_room, opt_str, required,
 };
 
 /// Documents with the same content read per page and at most this many pages.
@@ -74,15 +74,10 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
                     json!({ "source": src, "hint": "give the id of a scan source created with dms:createScanSource" }),
                 )
             })?,
-        None => room_param
-            .ok_or_else(|| {
-                bad_param(
-                    "room",
-                    "a required parameter is missing",
-                    "give a scan source or the id of the room for the document (the module room until the kernel resolves it by name)",
-                )
-            })?
-            .to_string(),
+        None => match room_param {
+            Some(r) => r.to_string(),
+            None => module_room(caller)?,
+        },
     };
 
     // 2: the document in the caller's identity

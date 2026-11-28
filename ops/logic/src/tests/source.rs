@@ -40,7 +40,6 @@ fn credentials_in_the_location_and_missing_parameters_are_refused() {
         ),
         (json!({ "name": "S", "parent": "r", "location": "scan@nas:/scans" }), "location"),
         (json!({ "parent": "r" }), "name"),
-        (json!({ "name": "S" }), "parent"),
         (json!({ "name": "S", "parent": "r", "readers": "g1" }), "readers"),
         (json!({ "name": "S", "parent": "r", "readers": [1, "g1"] }), "readers"),
         (
@@ -62,5 +61,18 @@ fn credentials_in_the_location_and_missing_parameters_are_refused() {
             &json!({ "name": "S", "parent": "r", "location": "https://nas.example/scans" })
         )
         .is_ok()
+    );
+}
+
+#[test]
+fn the_parent_defaults_to_the_module_room() {
+    let caller = Fake::default().creating(json!({ "s": "src-1" }));
+    let mut rooms = Fake::default().creating(json!({ "r": "room-1" }));
+    rooms.rooms = json!({ "dms": "room-dms" });
+    create_scan_source(&caller, &rooms, &json!({ "name": "S" })).unwrap();
+    assert_eq!(caller.ops()[0]["room"], "room-dms");
+    assert_eq!(
+        rooms.ops()[1],
+        json!({ "op": "link", "reference": "base:Room.parent", "from": "r", "to": "room-dms" })
     );
 }

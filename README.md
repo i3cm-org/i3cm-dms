@@ -55,7 +55,7 @@ carriers are `system` (profile `keeper`) and `rooms` (profile `roomMaker`).
 
 - `import {upload, mediaType, filename?, source? | room?, title?, documentDate?,
   sender?, concerns?}` stores a file as a document in a scan source (in its
-  room) or in a room. The caller's rights are checked first. Imports into one source run one after the other; a file
+  room), in a room, or in the module room `dms`. The caller's rights are checked first. Imports into one source run one after the other; a file
   already imported from the same source is refused with `dms.duplicate` (the
   upload stays unused), otherwise the document points to the original with
   `duplicateOf`. Ids of other documents are only reported when the caller may
@@ -67,9 +67,9 @@ carriers are `system` (profile `keeper`) and `rooms` (profile `roomMaker`).
   images without `ok`, `data:` URIs in the Markdown, image names already used,
   documents that have `md`, mails. A renderer's lock on the document covers the
   whole operation (header `I3cm-Lock`).
-- `createScanSource {name, parent, location?, description?, readers?}` creates
-  a scan source with its own room under `parent` (the module room); locations
-  with credentials are refused.
+- `createScanSource {name, parent?, location?, description?, readers?}` creates
+  a scan source with its own room under `parent` (by default the module room
+  `dms`); locations with credentials are refused.
 - Hook `onContent`, after new content of a document (also of subtypes): keeps
   `contentHash` in step with the content; when the content was replaced, it ends
   `md` and `mdplain`, deletes the images and detaches the rendition record, so
@@ -83,8 +83,7 @@ cargo build --release --target wasm32-wasip2 -p dms-ops   # target/wasm32-wasip2
 ```
 
 Status: declarative part checked with the core's `typecat check`; code checked
-with unit tests. Until the core resolves module rooms by name, `import` without
-a source takes `room` and `createScanSource` takes `parent`.
+with unit tests. Built against the module interface `i3cm:module@0.6.2`.
 
 ## License
 
