@@ -46,8 +46,26 @@ failed fewer than three times. Media types are compared without parameters.
 `filing`, `senders`, `inbox`, `binders`, `sources`, `rendering` (records by
 outcome and tool family) and `untextured` (documents still without `md`).
 
+## Code
+
+`ops/` holds the module's code as a WebAssembly component (`wasm32-wasip2`): the
+logic in `ops/logic` with unit tests, a thin component in `ops/component`. It
+runs as the module's carrier `system` (profile `keeper`).
+
+- Hook `onContent`, after new content of a document (also of subtypes): keeps
+  `contentHash` in step with the content; when the content was replaced, it ends
+  `md` and `mdplain`, deletes the images and detaches the rendition record, so
+  that the document falls into its renderer's filter again. Mails and hashes of
+  other methods are left alone. Needs a core that ends a text with
+  `"content": null`.
+
+```sh
+cd ops && cargo test -p dms-logic
+cargo build --release --target wasm32-wasip2 -p dms-ops   # target/wasm32-wasip2/release/dms_ops.wasm
+```
+
 Status: declarative part checked with the core's `typecat check`. Operations
-(`import`, `render`, `createScanSource`) and the content hook follow.
+(`import`, `render`, `createScanSource`) follow.
 
 ## License
 

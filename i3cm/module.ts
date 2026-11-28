@@ -1,4 +1,4 @@
-import type { ProfileDef, FilterDef } from "@i3cm/lib";
+import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
 
 export const module = { name: "dms", requires: ["base"], mandatory: true };
 export const rooms: string[] = ["dms"];
@@ -6,7 +6,9 @@ export const profiles: ProfileDef[] = [
   { name: "reader", rights: [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
   /** Files documents; may remove a rendition record to have a document rendered again. */
-  { name: "clerk", includes: ["dms:reader"], rights: [
+  { name: "clerk", includes: ["dms:reader"],
+    selfService: "administers all documents and their images; assigning a document to a scan source or an image to a document is filing work and opens them to that source's readers by design",
+    rights: [
     { sign: "+", art: ["write", "create", "delete"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
     { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
     { sign: "+", art: ["write", "delete"], types: ["dms:Rendition"], room: "root" } ] },
@@ -28,9 +30,32 @@ export const profiles: ProfileDef[] = [
   { name: "importer", rights: [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" } ] },
   /** Manages scan sources and names their readers. */
-  { name: "sourceAdmin", rights: [
+  { name: "sourceAdmin",
+    selfService: "naming the readers of a scan source is the purpose of this administering profile",
+    rights: [
     { sign: "+", art: ["read", "write", "create", "delete"], types: ["dms:ScanSource"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
+  /**
+   * Only for the module's carrier `system`: acts inside the module's operations and hooks, which
+   * check what callers may do (keeps `contentHash`, discards derived texts, images and the
+   * rendition record when the content is replaced).
+   */
+  { name: "keeper",
+    selfService: "held only by the module's carrier, which writes only inside the module's operations and hooks",
+    rights: [
+    { sign: "+", art: ["read", "write"], types: ["dms:Document"], room: "root" },
+    { sign: "+", art: ["read", "delete"], types: ["dms:Image"], room: "root" },
+    { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition"], room: "root" } ] },
+];
+
+/** The module's own identity for its operations and hooks. */
+export const carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] } ];
+export const operations: OperationDef[] = [
+  { name: "onContent", impersonates: ["system"] },
+];
+export const hooks: HookDef[] = [
+  /** New content of a document (also of subtypes): new `contentHash`, derived results discarded. */
+  { type: "dms:Document", on: "content", phase: "after", op: "onContent" },
 ];
 
 /**
