@@ -46,7 +46,9 @@ export const profiles: ProfileDef[] = [
     rights: [
     { sign: "+", art: ["read", "write"], types: ["dms:Document", "dms:ScanSource"], room: "root" },
     { sign: "+", art: ["read", "delete"], types: ["dms:Image"], room: "root" },
-    { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition"], room: "root" } ] },
+    { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition"], room: "root" },
+    /** the rooms of scan sources, so that `get` on a source shows its end `room` */
+    { sign: "+", art: ["read"], types: ["base:Room"], room: "dms" } ] },
   /** Only for the module's carrier `rooms`: gives each scan source its own room under the module room. */
   { name: "roomMaker", rights: [
     { sign: "+", art: ["create"], types: ["base:Room"], room: "dms" },
