@@ -59,3 +59,26 @@ export const sources = aspect("sources", {
     "dms:Image": imageNode,
   },
 });
+
+/**
+ * Rendering records by outcome, then tool family: what the renderers did and how well. The
+ * document's files are reached through the other views.
+ */
+export const rendering = aspect("rendering", {
+  entry: { type: "dms:Rendition", groupBy: ["mdOutcome", "mdStage"] },
+  nodes: {
+    "dms:Rendition": {
+      attributes: {
+        title: "title", file: "_content.filename", mediaType: "_content.mediaType", tool: "mdTool",
+        toolVersion: "mdToolVersion", tries: "mdTries", triedAt: "mdTriedAt", pages: "mdPages",
+        chars: "mdChars", tables: "mdTables", note: "mdNote",
+      },
+    },
+  },
+});
+
+/** Work list: documents still without `md` that some renderer can handle. */
+export const untextured = aspect("untextured", {
+  entry: { type: "dms:Document", where: "@needsMd" },
+  nodes: { "dms:Document": documentNode, "dms:Image": imageNode },
+});

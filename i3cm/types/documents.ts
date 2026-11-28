@@ -1,4 +1,4 @@
-import { ns, hasContent, texts, noGrep, indexed, partOf, Ref, LocalDate, DateTime, Int, AnyObject } from "@i3cm/lib";
+import { ns, hasContent, texts, noGrep, indexed, partOf, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 
 /**
@@ -24,6 +24,30 @@ export class Document {
   @indexed contentHash?: string;
   source?: Ref<ScanSource, "imports", "0..n">;
   duplicateOf?: Ref<Document, "duplicates", "0..n">;
+}
+
+/**
+ * Record of the last attempt to produce `md` for a document, attached to it. Written only by the
+ * operation that stores the result of a renderer.
+ * - `mdStage`: the tool family of the last attempt (`docling`, `ocr`, `convert`, `text`); the
+ *   filters follow it, not the free tool name `mdTool`.
+ * - `mdOutcome`: `ok` closes the gap; `poor` and `empty` close it, except that a PDF then goes on to
+ *   OCR; `skipped` closes it; `failed` keeps it open for the same family until the third try.
+ * - `mdTries`: tries of the family in `mdStage`, counted by the module.
+ * - `mdPages`, `mdChars`, `mdTables`: figures of the result, if the renderer reports them.
+ */
+@ns("dms") @requires(Document)
+export class Rendition {
+  @indexed mdStage!: Enum<"docling" | "ocr" | "convert" | "text">;
+  @indexed mdOutcome!: Enum<"ok" | "poor" | "empty" | "skipped" | "failed">;
+  mdTries!: Int;
+  mdTriedAt!: DateTime;
+  mdTool!: string;
+  mdToolVersion?: string;
+  mdPages?: Int;
+  mdChars?: Int;
+  mdTables?: Int;
+  mdNote?: string;
 }
 
 /** An image taken from a document; part of it and deleted with it. `md` links to it by `name`. */

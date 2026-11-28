@@ -1,18 +1,29 @@
-import type { ProfileDef } from "@i3cm/lib";
+import type { ProfileDef, FilterDef } from "@i3cm/lib";
 
 export const module = { name: "dms", requires: ["base"], mandatory: true };
 export const rooms: string[] = ["dms"];
 export const profiles: ProfileDef[] = [
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
+  /** Files documents; may remove a rendition record to have a document rendered again. */
   { name: "clerk", includes: ["dms:reader"], rights: [
     { sign: "+", art: ["write", "create", "delete"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
-    { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" } ] },
+    { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
+    { sign: "+", art: ["write", "delete"], types: ["dms:Rendition"], room: "root" } ] },
   /** Reads the documents of the scan sources that name the account or one of its groups in `readers`. */
   { name: "sourceReader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document"], room: "dms", when: "source.readers = %me" },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition"], room: "dms", when: "source.readers = %me" },
     { sign: "+", art: ["read"], types: ["dms:Image"], room: "dms", when: "document.source.readers = %me" },
     { sign: "+", art: ["read"], types: ["dms:ScanSource"], room: "dms", when: "readers = %me" } ] },
+  /**
+   * For renderers that produce `md` from the content: read documents and images everywhere (also
+   * attachments in other modules' rooms), record attempts. Cannot change a document's attributes,
+   * content or texts; results are stored through the module's operation.
+   */
+  { name: "renderer", rights: [
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" },
+    { sign: "+", art: ["create", "write"], types: ["dms:Rendition"], room: "root" },
+    { sign: "+", art: ["create"], types: ["dms:Image"], room: "root" } ] },
   /** For scan importers: may create documents in the scan sources, reads nothing. */
   { name: "importer", rights: [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" } ] },
@@ -21,3 +32,32 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "write", "create", "delete"], types: ["dms:ScanSource"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
 ];
+
+/**
+ * Work lists of the renderers, one per tool family; a renderer locks documents by them. Each holds
+ * documents with content but without `md` whose media type the family handles and that were not
+ * tried yet, or whose family failed fewer than three times. A PDF judged `poor` or `empty` by docling
+ * moves on to OCR. Media types are compared as stored, without parameters. Mails carry `md` from
+ * their import and never match.
+ */
+export const filters: Record<string, FilterDef> = {
+  /** PDF, DOCX, PPTX, XLSX. */
+  needsMdDocling: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
+    and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    and (mdStage.empty() or (mdStage = 'docling' and mdOutcome = 'failed' and mdTries < 3))` },
+  /** Images (TIFF, JPEG, PNG, WebP, BMP, GIF), and PDFs after docling judged them `poor` or `empty`. */
+  needsMdOcr: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
+    and ((_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage.empty())
+      or (_content.mediaType = 'application/pdf' and mdStage = 'docling' and mdOutcome in ('poor', 'empty'))
+      or (_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage = 'ocr' and mdOutcome = 'failed' and mdTries < 3))` },
+  /** ODT, ODS, ODP, DOC, XLS, PPT, RTF. */
+  needsMdConvert: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
+    and _content.mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf')
+    and (mdStage.empty() or (mdStage = 'convert' and mdOutcome = 'failed' and mdTries < 3))` },
+  /** Plain text, HTML, CSV, Markdown. */
+  needsMdText: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
+    and _content.mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown')
+    and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3))` },
+  /** All of them: overview and figures, not meant for locking. */
+  needsMd: { type: "dms:Document", where: "@needsMdDocling or @needsMdOcr or @needsMdConvert or @needsMdText" },
+};
