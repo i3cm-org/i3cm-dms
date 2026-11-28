@@ -1,81 +1,98 @@
-//! `import {upload, mediaType, filename?, source?, room?, title?, documentDate?, sender?,
+//! `import {upload, mediaType, filename?, source? | room?, title?, documentDate?, sender?,
 //! concerns?: [id]} -> {id, duplicateOf?}`
 //!
 //! Stores a file as a document in one order:
 //!
-//! 1. With `source`, first, as the carrier: `lastImportAt` of the scan source is set. The kernel
-//!    holds the source until the order ends, so imports into one source run one after the other and
-//!    the duplicate check below sees every import before.
-//! 2. Room: the scan source's room, else `room`.
-//! 3. In the caller's identity: the document with its attributes, its content from the upload and
-//!    its links to `concerns`. As the carrier: the link to the source and `contentHash` from the
-//!    content's hash as the kernel reports it.
-//! 4. Duplicates by `contentHash`, searched as the carrier: one from the same source refuses the
-//!    import (`dms.duplicate`, the order is rolled back and the upload stays unused); otherwise the
-//!    document points to the original with `duplicateOf`. Ids of other documents are reported only
-//!    when the caller may read them.
+//! 1. Room: the scan source's room (read as the carrier), else `room`.
+//! 2. In the caller's identity first, so that the kernel checks the caller's rights before the
+//!    module touches anything: the document with its attributes, its content from the upload and its
+//!    links to `concerns`.
+//! 3. As the carrier: `lastImportAt` of the scan source (the kernel holds the source until the order
+//!    ends, so imports into one source run one after the other and the duplicate check below sees
+//!    every import committed before), the link to the source, and `contentHash` from the content's
+//!    hash as the kernel reports it.
+//! 4. Duplicates by `contentHash`, searched as the carrier page by page: one from the same source
+//!    refuses the import (`dms.duplicate`, the order is rolled back and the upload stays unused);
+//!    otherwise the document points to the original with `duplicateOf`. Ids of other documents are
+//!    reported only when the caller may read them.
 
 use serde_json::{Map, Value, json};
 
+use crate::time::{is_date, parse_rfc3339};
 use crate::view::{attribute, listed, strings};
 use crate::{
     DOCUMENT, END_DUPLICATE, END_ROOM, END_SOURCE, HASH_PREFIX, Host, LINK_CONCERNS, LINK_DUPLICATE, LINK_SOURCE, SCAN_SOURCE, bad_param,
-    created, error, required, str_param,
+    created, error, id_list, media_type_param, opt_str, required,
 };
 
-/// Duplicates read per import; more documents with the same content are not expected.
-const DUPLICATE_LIMIT: u32 = 200;
+/// Documents with the same content read per page and at most this many pages.
+const DUPLICATE_PAGE: u32 = 100;
+const DUPLICATE_PAGES: usize = 100;
 /// At most this many objects named in `concerns`.
-const MAX_CONCERNS: usize = 100;
+pub const MAX_CONCERNS: usize = 100;
 
 pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
     let upload = required(params, "upload", "upload the file with POST /v1/uploads and pass its handle")?;
-    let media_type = normalize_media_type(required(
-        params,
-        "mediaType",
-        "give the media type of the file, e.g. application/pdf",
-    )?);
-    let filename = str_param(params, "filename");
-    let source = str_param(params, "source");
-    let concerns = id_list(params, "concerns")?;
-    if let Some(d) = str_param(params, "documentDate")
-        && !is_date(d)
-    {
+    let media_type = media_type_param(params, "mediaType")?;
+    let filename = opt_str(params, "filename")?;
+    let source = opt_str(params, "source")?;
+    let room_param = opt_str(params, "room")?;
+    let title_param = opt_str(params, "title")?;
+    let sender = opt_str(params, "sender")?;
+    let document_date = opt_str(params, "documentDate")?;
+    let concerns = id_list(params, "concerns", MAX_CONCERNS, "link the rest in a later order")?;
+    if document_date.is_some_and(|d| !is_date(d)) {
         return Err(bad_param(
             "documentDate",
-            "the document date is not a date",
+            "the document date is not a day of the calendar",
             "give the date as YYYY-MM-DD",
         ));
     }
+    if source.is_some() && room_param.is_some() {
+        return Err(bad_param(
+            "room",
+            "give either a scan source or a room",
+            "leave out room; documents of a source go to its room",
+        ));
+    }
+    if let Some(src) = source
+        && !is_uuid(src)
+    {
+        return Err(bad_param("source", "not an object id", "give the id of a scan source"));
+    }
 
-    // 1 and 2: serialize per source, choose the room
+    // 1: the room; one answer for a source that does not exist and one without a room
     let room = match source {
-        Some(src) => {
-            system.order(&json!([{ "op": "update", "id": src, "types": { SCAN_SOURCE: { "lastImportAt": now } } }]))?;
-            let view = system.get(src)?;
-            listed(&view, END_ROOM).into_iter().next().ok_or_else(|| {
+        Some(src) => system
+            .get(src)
+            .ok()
+            .and_then(|v| listed(&v, END_ROOM).into_iter().next())
+            .ok_or_else(|| {
                 error(
-                    "dms.source_without_room",
-                    "the scan source has no room",
-                    json!({ "source": src, "hint": "create scan sources with dms:createScanSource" }),
+                    "dms.bad_source",
+                    "no scan source with its own room under this id",
+                    json!({ "source": src, "hint": "give the id of a scan source created with dms:createScanSource" }),
+                )
+            })?,
+        None => room_param
+            .ok_or_else(|| {
+                bad_param(
+                    "room",
+                    "a required parameter is missing",
+                    "give a scan source or the id of the room for the document (the module room until the kernel resolves it by name)",
                 )
             })?
-        }
-        None => required(
-            params,
-            "room",
-            "give a scan source or the id of the room for the document (the module room until the kernel resolves it by name)",
-        )?
-        .to_string(),
+            .to_string(),
     };
 
-    // 3: the document in the caller's identity
+    // 2: the document in the caller's identity
     let mut attrs = Map::new();
-    attrs.insert("title".into(), json!(title(params, filename, now)));
-    for name in ["documentDate", "sender"] {
-        if let Some(v) = str_param(params, name) {
-            attrs.insert(name.into(), json!(v));
-        }
+    attrs.insert("title".into(), json!(title(title_param, filename, now)));
+    if let Some(d) = document_date {
+        attrs.insert("documentDate".into(), json!(d));
+    }
+    if let Some(v) = sender {
+        attrs.insert("sender".into(), json!(v));
     }
     let mut content = json!({ "op": "content", "id": "d", "mediaType": media_type, "upload": upload });
     if let Some(f) = filename {
@@ -90,16 +107,19 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     }
     let doc = created(&caller.order(&Value::Array(ops))?, "d")?;
 
-    // the link to the source and the duplicate key as the carrier
+    // 3: serialize per source, link it, and the duplicate key, as the carrier
     if let Some(src) = source {
-        system.order(&json!([{ "op": "link", "reference": LINK_SOURCE, "from": doc, "to": src }]))?;
+        system.order(&json!([
+            { "op": "update", "id": src, "types": { SCAN_SOURCE: { "lastImportAt": now } } },
+            { "op": "link", "reference": LINK_SOURCE, "from": doc, "to": src },
+        ]))?;
     }
     let view = system.get(&doc)?;
     let sha = view
         .get("content")
         .and_then(|c| c.get("sha256"))
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_hexdigit()))
         .ok_or_else(|| error("dms.no_hash", "the kernel reported no hash for the content", json!({ "id": doc })))?;
     let hash = format!("{HASH_PREFIX}{sha}");
     if attribute(&view, DOCUMENT, "contentHash").and_then(Value::as_str) != Some(hash.as_str()) {
@@ -107,17 +127,7 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     }
 
     // 4: duplicates
-    let found = system.query(
-        DOCUMENT,
-        &json!({ "where": format!("contentHash = '{}'", hash.replace('\'', "")), "limit": DUPLICATE_LIMIT, "references": true }),
-    )?;
-    let others: Vec<&Value> = found
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|v| v.get("id").and_then(Value::as_str) != Some(doc.as_str()))
-        .collect();
+    let others = duplicates(system, &hash, &doc)?;
     if let Some(src) = source
         && let Some(same) = others.iter().find(|v| listed(v, END_SOURCE).iter().any(|s| s == src))
     {
@@ -137,13 +147,49 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     Ok(out)
 }
 
-/// The original among documents with the same content: one without `duplicateOf`, the oldest, on a
-/// tie the smallest id; if all point to an original, that one (a star, never a chain).
-fn original(others: &[&Value]) -> Option<String> {
-    let mut roots: Vec<(&str, &str)> = others
+/// All other documents with this `contentHash`, page by page.
+fn duplicates(system: &dyn Host, hash: &str, doc: &str) -> Result<Vec<Value>, String> {
+    let mut all = vec![];
+    let mut after: Option<String> = None;
+    for _ in 0..DUPLICATE_PAGES {
+        let mut filter = json!({ "where": format!("contentHash = '{hash}'"), "limit": DUPLICATE_PAGE, "references": true });
+        if let Some(a) = &after {
+            filter["after"] = json!(a);
+        }
+        let page = system.query(DOCUMENT, &filter)?;
+        all.extend(page.get("items").and_then(Value::as_array).into_iter().flatten().cloned());
+        match page.get("next").and_then(Value::as_str) {
+            Some(n) => after = Some(n.to_string()),
+            None => {
+                return Ok(all
+                    .into_iter()
+                    .filter(|v| v.get("id").and_then(Value::as_str) != Some(doc))
+                    .collect());
+            }
+        }
+    }
+    Err(error(
+        "dms.too_many_duplicates",
+        "too many documents with the same content to check",
+        json!({ "hint": "the file is very common in this tenant; import it without a scan source" }),
+    ))
+}
+
+/// The original among documents with the same content: one without `duplicateOf`, the oldest by
+/// time (not by string), on a tie the smallest id; if all point to an original, that one (a star,
+/// never a chain).
+fn original(others: &[Value]) -> Option<String> {
+    let mut roots: Vec<((i64, u32), &str)> = others
         .iter()
         .filter(|v| listed(v, END_DUPLICATE).is_empty())
-        .filter_map(|v| Some((v.get("created_at").and_then(Value::as_str).unwrap_or(""), v.get("id")?.as_str()?)))
+        .filter_map(|v| {
+            let at = v
+                .get("created_at")
+                .and_then(Value::as_str)
+                .and_then(parse_rfc3339)
+                .unwrap_or((i64::MAX, 0));
+            Some((at, v.get("id")?.as_str()?))
+        })
         .collect();
     roots.sort();
     if let Some((_, id)) = roots.first() {
@@ -155,39 +201,21 @@ fn original(others: &[&Value]) -> Option<String> {
 }
 
 /// `title`, else the file name, else "Document <date>".
-fn title(params: &Value, filename: Option<&str>, now: &str) -> String {
-    str_param(params, "title")
+fn title(title: Option<&str>, filename: Option<&str>, now: &str) -> String {
+    title
         .or(filename)
         .map(String::from)
         .unwrap_or_else(|| format!("Document {}", now.get(..10).unwrap_or(now)))
 }
 
-/// Lower case, without parameters (`text/plain; charset=utf-8` -> `text/plain`), as the filters
-/// compare it.
-pub fn normalize_media_type(m: &str) -> String {
-    m.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
-}
-
-fn id_list(params: &Value, name: &str) -> Result<Vec<String>, String> {
-    let Some(v) = params.get(name).filter(|v| !v.is_null()) else {
-        return Ok(vec![]);
-    };
-    let a = v
-        .as_array()
-        .ok_or_else(|| bad_param(name, "expected a list of ids", "give a JSON array of object ids"))?;
-    let mut out: Vec<String> = vec![];
-    for id in a.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-        if !out.iter().any(|x| x == id) {
-            out.push(id.to_string());
-        }
-    }
-    if out.len() > MAX_CONCERNS {
-        return Err(bad_param(name, "too many ids", "link the rest in a later order"));
-    }
-    Ok(out)
-}
-
-fn is_date(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() == 10 && b[4] == b'-' && b[7] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+/// `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` in hex.
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
 }

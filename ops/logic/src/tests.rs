@@ -37,3 +37,26 @@ fn time_stamps_are_rfc3339_in_utc() {
     assert_eq!(rfc3339(1_795_902_600), "2026-11-28T21:50:00Z");
     assert_eq!(rfc3339(4_107_542_399), "2100-02-28T23:59:59Z");
 }
+
+#[test]
+fn time_stamps_are_read_as_times() {
+    use crate::time::{is_date, parse_rfc3339};
+    assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some((0, 0)));
+    assert_eq!(parse_rfc3339("2026-11-28T21:50:00.5Z"), Some((1_795_902_600, 500_000_000)));
+    assert_eq!(
+        parse_rfc3339("2026-11-28T22:50:00.123456+01:00"),
+        Some((1_795_902_600, 123_456_000))
+    );
+    assert!(parse_rfc3339("2026-11-28T10:00:00Z") < parse_rfc3339("2026-11-28T10:00:00.5Z"));
+    for bad in [
+        "2026-11-28",
+        "2026-02-30T00:00:00Z",
+        "2026-11-28T25:00:00Z",
+        "2026-11-28T10:00:00",
+        "2026-11-28T10:00:00.Z",
+    ] {
+        assert_eq!(parse_rfc3339(bad), None, "{bad}");
+    }
+    assert!(is_date("2024-02-29") && !is_date("2025-02-29") && !is_date("2100-02-29") && is_date("2000-02-29"));
+    assert!(!is_date("2026-13-01") && !is_date("2026-04-31") && !is_date("2026-1-01") && !is_date("+026-01-01"));
+}

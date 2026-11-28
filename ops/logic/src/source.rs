@@ -7,10 +7,10 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::{Host, LINK_PARENT, LINK_READERS, LINK_SOURCE_ROOM, ROOM, SCAN_SOURCE, bad_param, created, required, str_param};
+use crate::{Host, LINK_PARENT, LINK_READERS, LINK_SOURCE_ROOM, ROOM, SCAN_SOURCE, bad_param, created, id_list, opt_str, required};
 
 /// At most this many readers; more are a case for a group.
-const MAX_READERS: usize = 50;
+pub const MAX_READERS: usize = 50;
 
 pub fn create_scan_source(caller: &dyn Host, rooms: &dyn Host, params: &Value) -> Result<Value, String> {
     let name = required(params, "name", "give a display name for the scan source")?;
@@ -19,7 +19,8 @@ pub fn create_scan_source(caller: &dyn Host, rooms: &dyn Host, params: &Value) -
         "parent",
         "give the id of the room the source's room goes under (the module room dms)",
     )?;
-    let location = str_param(params, "location");
+    let location = opt_str(params, "location")?;
+    let description = opt_str(params, "description")?;
     if location.is_some_and(has_credentials) {
         return Err(bad_param(
             "location",
@@ -27,27 +28,14 @@ pub fn create_scan_source(caller: &dyn Host, rooms: &dyn Host, params: &Value) -
             "give the path or device without user and password; credentials belong to the importer's configuration",
         ));
     }
-    let mut readers: Vec<&str> = vec![];
-    if let Some(v) = params.get("readers").filter(|v| !v.is_null()) {
-        let a = v
-            .as_array()
-            .ok_or_else(|| bad_param("readers", "expected a list of ids", "give a JSON array of accounts or groups"))?;
-        for r in a.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-            if !readers.contains(&r) {
-                readers.push(r);
-            }
-        }
-    }
-    if readers.len() > MAX_READERS {
-        return Err(bad_param("readers", "too many readers", "name a group instead of many accounts"));
-    }
+    let readers = id_list(params, "readers", MAX_READERS, "name a group instead of many accounts")?;
 
     let mut attrs = Map::new();
     attrs.insert("name".into(), json!(name));
     if let Some(l) = location {
         attrs.insert("location".into(), json!(l));
     }
-    if let Some(d) = str_param(params, "description") {
+    if let Some(d) = description {
         attrs.insert("description".into(), json!(d));
     }
     let mut ops = vec![json!({ "op": "create", "ref": "s", "room": parent, "types": { SCAN_SOURCE: attrs } })];

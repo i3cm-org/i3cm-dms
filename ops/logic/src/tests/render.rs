@@ -180,3 +180,123 @@ fn data_uris_are_recognized_and_prose_is_not() {
     assert!(!has_data_uri("metadata:image/png;"));
     assert!(!has_data_uri("data:text"));
 }
+
+#[test]
+fn data_uris_without_media_type_or_with_spaces_are_recognized() {
+    assert!(has_data_uri("![](data:;base64,SGVsbG8=)"));
+    assert!(has_data_uri("![](data:,Hello)"));
+    assert!(has_data_uri("![](data: image/png;base64,AAA)"));
+    assert!(has_data_uri("![](data:x-custom/foo;base64,AAA)"));
+    assert!(has_data_uri("![](data:image/svg+xml,%3Csvg%3E)"));
+}
+
+#[test]
+fn image_names_are_plain_and_unique_regardless_of_case() {
+    for bad in [
+        ".hidden.png",
+        "a\0b.png",
+        "a\nb.png",
+        "a)b.png",
+        "a]b.png",
+        "<x>.png",
+        " a.png",
+        "a?.png",
+        &"x".repeat(201),
+    ] {
+        assert!(!crate::render::is_plain_name(bad), "{bad:?}");
+    }
+    for good in ["img-001.png", "Seite_2.jpeg", "a.b.c.webp", &"x".repeat(200)] {
+        assert!(crate::render::is_plain_name(good), "{good:?}");
+    }
+    let mut p = ok_params();
+    p["images"] = json!([ { "upload": "u1", "mediaType": "image/png", "name": "Img-1.png" }, { "upload": "u2", "mediaType": "image/png", "name": "img-1.PNG" } ]);
+    let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
+    assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("dms.image_name_taken"));
+
+    let mut p = ok_params();
+    p["images"] = json!([ { "upload": "u1", "mediaType": "image/png", "name": "OLD.png" } ]);
+    let (caller, system) = hosts(doc("application/pdf", &[], None, &["i1"]));
+    let system = system.with(
+        "i1",
+        json!({ "parts": [ { "type": "dms:Image", "attributes": { "name": "old.png" } } ] }),
+    );
+    assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("dms.image_name_taken"));
+}
+
+#[test]
+fn names_of_many_images_are_read_page_by_page_and_read_errors_are_not_swallowed() {
+    let mut view = doc("application/pdf", &[], None, &["i0"]);
+    view["referencesTruncated"] = json!(["images"]);
+    let (caller, mut system) = hosts(view);
+    system.images = (0..600).map(|i| format!("i{i}")).collect();
+    for i in 0..600 {
+        system.views.insert(
+            format!("i{i}"),
+            json!({ "parts": [ { "type": "dms:Image", "attributes": { "name": format!("n{i}.png") } } ] }),
+        );
+    }
+    let mut p = ok_params();
+    p["images"] = json!([ { "upload": "u1", "mediaType": "image/png", "name": "n599.png" } ]);
+    assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("dms.image_name_taken"));
+
+    system.views.remove("i599");
+    let e = render(&caller, &system, &p, NOW).unwrap_err();
+    assert!(e.contains("object.not_found"), "{e}");
+    assert!(caller.ops().is_empty());
+}
+
+#[test]
+fn ok_on_an_attached_record_updates_it() {
+    let (caller, system) = hosts(doc("application/pdf", &[], Some(("ocr", 1)), &[]));
+    let mut p = ok_params();
+    p["stage"] = json!("ocr");
+    p["images"] = json!([]);
+    assert_eq!(render(&caller, &system, &p, NOW).unwrap()["tries"], 2);
+    let op = &caller.ops()[0];
+    assert_eq!(op["op"], "update");
+    assert_eq!(op["types"]["dms:Rendition"]["mdOutcome"], "ok");
+    assert_eq!(system.ops().len(), 2, "both texts");
+}
+
+#[test]
+fn documents_without_content_and_wrong_types_are_refused() {
+    let mut view = doc("application/pdf", &[], None, &[]);
+    view["content"] = Value::Null;
+    let (caller, system) = hosts(view);
+    assert!(render(&caller, &system, &ok_params(), NOW).unwrap_err().contains("dms.no_content"));
+
+    let too_many: Vec<Value> = (0..=crate::render::MAX_IMAGES)
+        .map(|i| json!({ "upload": "u", "mediaType": "image/png", "name": format!("i{i}.png") }))
+        .collect();
+    for (p, expected) in [
+        (
+            json!({ "id": ID, "stage": "ocr", "outcome": "failed", "tool": "t", "md": 123 }),
+            "\"param\":\"md\"",
+        ),
+        (
+            json!({ "id": ID, "stage": "ocr", "outcome": "failed", "tool": "t", "toolVersion": 2.5 }),
+            "\"param\":\"toolVersion\"",
+        ),
+        (
+            json!({ "id": ID, "stage": "ocr", "outcome": "failed", "tool": "t", "note": 1 }),
+            "\"param\":\"note\"",
+        ),
+        (
+            json!({ "id": ID, "stage": "ocr", "outcome": "ok", "tool": "t", "md": "a", "mdplain": "a", "images": too_many }),
+            "\"param\":\"images\"",
+        ),
+        (
+            json!({ "id": ID, "stage": "ocr", "outcome": "ok", "tool": "t", "md": "a", "mdplain": "a", "images": ["x"] }),
+            "\"param\":\"images\"",
+        ),
+        (
+            json!({ "id": ID, "stage": "ocr", "outcome": "ok", "tool": "t", "md": "a", "mdplain": "a", "images": [ { "upload": "u", "mediaType": "png", "name": "a.png" } ] }),
+            "\"param\":\"mediaType\"",
+        ),
+    ] {
+        let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
+        let e = render(&caller, &system, &p, NOW).unwrap_err();
+        assert!(e.contains(expected), "{expected}: {e}");
+        assert!(caller.ops().is_empty() && system.ops().is_empty());
+    }
+}

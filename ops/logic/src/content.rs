@@ -6,7 +6,8 @@
 //! * `contentHash` equal to the content's hash: nothing to do (this also ends the hook chain).
 //! * No `contentHash` yet (first content): set it.
 //! * Another `sha256:` hash (content replaced): set the new hash, end `md` and `mdplain`, delete the
-//!   images and detach the rendition record, all in the same order.
+//!   images and detach the rendition record, all in the same order. A link `duplicateOf` stays:
+//!   module code sees no link ids to end it.
 
 use serde_json::{Value, json};
 

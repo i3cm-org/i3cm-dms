@@ -54,9 +54,25 @@ impl Host for Fake {
             self.images.iter().skip(offset as usize).take(limit as usize).collect::<Vec<_>>()
         ))
     }
+    /// Pages `query_items` by `after` (an id) and `limit`, like the kernel.
     fn query(&self, _type_: &str, filter: &Value) -> Result<Value, String> {
         self.queries.borrow_mut().push(filter.clone());
-        Ok(json!({ "items": self.query_items, "next": null }))
+        let limit = filter.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+        let start = match filter.get("after").and_then(Value::as_str) {
+            Some(a) => self
+                .query_items
+                .iter()
+                .position(|v| v["id"] == a)
+                .map_or(self.query_items.len(), |p| p + 1),
+            None => 0,
+        };
+        let page: Vec<Value> = self.query_items.iter().skip(start).take(limit).cloned().collect();
+        let next = if start + page.len() < self.query_items.len() {
+            page.last().map(|v| v["id"].clone())
+        } else {
+            None
+        };
+        Ok(json!({ "items": page, "next": next }))
     }
     fn order(&self, ops: &Value) -> Result<Value, String> {
         self.orders.borrow_mut().push(ops.clone());

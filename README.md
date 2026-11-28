@@ -6,7 +6,8 @@ It is the common base of the import chain: scans, files, mails and mail
 attachments are all documents.
 
 This repository holds the declarative part of the module (types, profiles,
-aspects, translations and UI templates). It builds on the storage, full-text
+aspects, translations and UI templates) and its operations as a WebAssembly
+component (`ops/`). It builds on the storage, full-text
 search and file-system functions of the i3cm core.
 
 ## Types
@@ -52,9 +53,9 @@ outcome and tool family) and `untextured` (documents still without `md`).
 logic in `ops/logic` with unit tests, a thin component in `ops/component`. Its
 carriers are `system` (profile `keeper`) and `rooms` (profile `roomMaker`).
 
-- `import {upload, mediaType, filename?, source?, room?, title?, documentDate?,
+- `import {upload, mediaType, filename?, source? | room?, title?, documentDate?,
   sender?, concerns?}` stores a file as a document in a scan source (in its
-  room) or in a room. Imports into one source run one after the other; a file
+  room) or in a room. The caller's rights are checked first. Imports into one source run one after the other; a file
   already imported from the same source is refused with `dms.duplicate` (the
   upload stays unused), otherwise the document points to the original with
   `duplicateOf`. Ids of other documents are only reported when the caller may
@@ -74,7 +75,7 @@ carriers are `system` (profile `keeper`) and `rooms` (profile `roomMaker`).
   `md` and `mdplain`, deletes the images and detaches the rendition record, so
   that the document falls into its renderer's filter again. Mails and hashes of
   other methods are left alone. Needs a core that ends a text with
-  `"content": null`.
+  `"content": null`. A link `duplicateOf` stays when the content changes.
 
 ```sh
 cd ops && cargo test -p dms-logic

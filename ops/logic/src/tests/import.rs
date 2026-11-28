@@ -4,7 +4,7 @@ use super::fake::Fake;
 use crate::import;
 
 const NOW: &str = "2026-11-28T21:30:00Z";
-const SRC: &str = "src-1";
+const SRC: &str = "5c0e0000-0000-4000-8000-000000000001";
 const ROOM: &str = "room-src";
 const DOC: &str = "doc-new";
 
@@ -35,7 +35,7 @@ fn other(id: &str, created: &str, source: Option<&str>, duplicate_of: Option<&st
 fn hosts(others: Vec<Value>) -> (Fake, Fake) {
     let caller = Fake::default().creating(json!({ "d": DOC }));
     let mut system = Fake::default().with(SRC, source_view()).with(DOC, doc_view(None));
-    system.query_items = std::iter::once(json!({ "id": DOC, "created_at": "z", "references": {} }))
+    system.query_items = std::iter::once(json!({ "id": DOC, "created_at": NOW, "references": {} }))
         .chain(others)
         .collect();
     (caller, system)
@@ -46,7 +46,7 @@ fn params() -> Value {
 }
 
 #[test]
-fn import_from_a_source_orders_in_the_planned_identities() {
+fn the_callers_order_comes_before_any_write_of_the_carrier() {
     let (caller, system) = hosts(vec![]);
     let out = import(&caller, &system, &params(), NOW).unwrap();
     assert_eq!(out, json!({ "id": DOC }));
@@ -59,22 +59,49 @@ fn import_from_a_source_orders_in_the_planned_identities() {
             json!({ "op": "link", "reference": "dms:Document.concerns", "from": "d", "to": "c2" }),
         ]
     );
-    let sys = system.ops();
+    let orders = system.orders.borrow();
     assert_eq!(
-        sys[0],
-        json!({ "op": "update", "id": SRC, "types": { "dms:ScanSource": { "lastImportAt": NOW } } }),
-        "serialize first"
+        orders[0],
+        json!([
+            { "op": "update", "id": SRC, "types": { "dms:ScanSource": { "lastImportAt": NOW } } },
+            { "op": "link", "reference": "dms:Document.source", "from": DOC, "to": SRC },
+        ]),
+        "serialize per source before the duplicate search"
     );
     assert_eq!(
-        sys[1],
-        json!({ "op": "link", "reference": "dms:Document.source", "from": DOC, "to": SRC })
+        orders[1],
+        json!([{ "op": "update", "id": DOC, "types": { "dms:Document": { "contentHash": "sha256:abc" } } }])
     );
-    assert_eq!(
-        sys[2],
-        json!({ "op": "update", "id": DOC, "types": { "dms:Document": { "contentHash": "sha256:abc" } } })
-    );
-    assert_eq!(sys.len(), 3);
+    assert_eq!(orders.len(), 2);
     assert_eq!(system.queries.borrow()[0]["where"], "contentHash = 'sha256:abc'");
+}
+
+#[test]
+fn a_caller_without_rights_never_reaches_the_carriers_writes() {
+    struct Denied;
+    impl crate::Host for Denied {
+        fn get(&self, _id: &str) -> Result<Value, String> {
+            Err("object.not_found".into())
+        }
+        fn order(&self, _ops: &Value) -> Result<Value, String> {
+            Err("rights.denied".into())
+        }
+    }
+    let (_, system) = hosts(vec![]);
+    assert_eq!(import(&Denied, &system, &params(), NOW).unwrap_err(), "rights.denied");
+    assert!(system.ops().is_empty(), "no lock and no write of the carrier");
+}
+
+#[test]
+fn unknown_sources_and_sources_without_room_get_one_answer() {
+    let (caller, mut system) = hosts(vec![]);
+    let mut p = params();
+    p["source"] = json!("5c0e0000-0000-4000-8000-000000000099");
+    let e1 = import(&caller, &system, &p, NOW).unwrap_err();
+    system.views.insert(SRC.into(), json!({ "id": SRC, "references": {} }));
+    let e2 = import(&caller, &system, &params(), NOW).unwrap_err();
+    assert!(e1.contains("dms.bad_source") && e2.contains("dms.bad_source"), "{e1} {e2}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
 }
 
 #[test]
@@ -87,25 +114,48 @@ fn hash_already_set_by_the_hook_is_not_written_again() {
 
 #[test]
 fn duplicate_from_the_same_source_is_refused_with_the_id_only_if_readable() {
-    let (caller, system) = hosts(vec![other("old", "a", Some(SRC), None)]);
+    let (caller, system) = hosts(vec![other("old", "2026-01-01T00:00:00Z", Some(SRC), None)]);
     let e = import(&caller, &system, &params(), NOW).unwrap_err();
     assert!(
         e.contains("dms.duplicate") && e.contains("hint") && !e.contains("\"existing\""),
         "{e}"
     );
 
-    let (caller, system) = hosts(vec![other("old", "a", Some(SRC), None)]);
+    let (caller, system) = hosts(vec![other("old", "2026-01-01T00:00:00Z", Some(SRC), None)]);
     let caller = caller.with("old", json!({ "id": "old" }));
     let e = import(&caller, &system, &params(), NOW).unwrap_err();
     assert!(e.contains("\"existing\":\"old\""), "{e}");
 }
 
 #[test]
-fn duplicate_from_another_source_points_to_the_oldest_original() {
+fn duplicates_beyond_the_first_page_are_found() {
+    let mut others: Vec<Value> = (0..250)
+        .map(|i| other(&format!("o{i:03}"), "2026-01-02T00:00:00Z", Some("s2"), Some("o000")))
+        .collect();
+    others.push(other("same", "2026-01-03T00:00:00Z", Some(SRC), Some("o000")));
+    let (caller, system) = hosts(others);
+    assert!(import(&caller, &system, &params(), NOW).unwrap_err().contains("dms.duplicate"));
+    assert!(system.queries.borrow().len() >= 3, "paged");
+}
+
+#[test]
+fn the_original_is_the_oldest_by_time_not_by_string() {
+    // "…00Z" sorts after "…00.500Z" as a string, but is earlier
     let (caller, system) = hosts(vec![
-        other("b", "2026-01-02", Some("src-2"), None),
-        other("a", "2026-01-01", None, None),
-        other("c", "2026-01-03", Some("src-3"), Some("a")),
+        other("b-later", "2026-01-01T10:00:00.500Z", Some("s2"), None),
+        other("z-earlier", "2026-01-01T10:00:00Z", Some("s3"), None),
+        other("a-offset", "2026-01-01T11:00:00.100+01:00", Some("s4"), None),
+    ]);
+    import(&caller, &system, &params(), NOW).unwrap();
+    assert_eq!(system.ops().last().unwrap()["to"], "z-earlier");
+}
+
+#[test]
+fn duplicate_from_another_source_points_to_the_original_reported_only_if_readable() {
+    let (caller, system) = hosts(vec![
+        other("b", "2026-01-02T00:00:00Z", Some("src-2"), None),
+        other("a", "2026-01-01T00:00:00Z", None, None),
+        other("c", "2026-01-03T00:00:00Z", Some("src-3"), Some("a")),
     ]);
     let out = import(&caller, &system, &params(), NOW).unwrap();
     assert!(out.get("duplicateOf").is_none(), "the caller cannot read the original");
@@ -114,28 +164,31 @@ fn duplicate_from_another_source_points_to_the_oldest_original() {
         &json!({ "op": "link", "reference": "dms:Document.duplicateOf", "from": DOC, "to": "a" })
     );
 
-    let (caller, system) = hosts(vec![other("a", "2026-01-01", None, None)]);
+    let (caller, system) = hosts(vec![other("a", "2026-01-01T00:00:00Z", None, None)]);
     let caller = caller.with("a", json!({ "id": "a" }));
     assert_eq!(import(&caller, &system, &params(), NOW).unwrap()["duplicateOf"], "a");
 }
 
 #[test]
 fn equal_creation_times_choose_the_smallest_id() {
-    let (caller, system) = hosts(vec![other("y", "t", Some("s2"), None), other("x", "t", Some("s3"), None)]);
+    let (caller, system) = hosts(vec![
+        other("y", "2026-01-01T00:00:00Z", Some("s2"), None),
+        other("x", "2026-01-01T00:00:00Z", Some("s3"), None),
+    ]);
     import(&caller, &system, &params(), NOW).unwrap();
     assert_eq!(system.ops().last().unwrap()["to"], "x");
 }
 
 #[test]
 fn when_all_duplicates_point_to_an_original_that_one_is_taken() {
-    let (caller, system) = hosts(vec![other("c", "t", Some("s2"), Some("root"))]);
+    let (caller, system) = hosts(vec![other("c", "2026-01-01T00:00:00Z", Some("s2"), Some("root"))]);
     import(&caller, &system, &params(), NOW).unwrap();
     assert_eq!(system.ops().last().unwrap()["to"], "root");
 }
 
 #[test]
 fn without_a_source_nothing_is_refused_and_the_room_is_required() {
-    let (caller, system) = hosts(vec![other("old", "a", None, None)]);
+    let (caller, system) = hosts(vec![other("old", "2026-01-01T00:00:00Z", None, None)]);
     let p = json!({ "upload": "u", "mediaType": "image/png", "room": "r1" });
     let out = import(&caller, &system, &p, NOW).unwrap();
     assert_eq!(out["id"], DOC);
@@ -148,22 +201,41 @@ fn without_a_source_nothing_is_refused_and_the_room_is_required() {
 }
 
 #[test]
-fn parameters_are_checked_before_anything_is_written() {
+fn parameters_are_checked_before_anything_is_read_or_written() {
     let (caller, system) = hosts(vec![]);
+    let many: Vec<String> = (0..=crate::import::MAX_CONCERNS).map(|i| format!("c{i}")).collect();
     for (p, param) in [
         (json!({ "mediaType": "a/b", "room": "r" }), "upload"),
         (json!({ "upload": "u", "room": "r" }), "mediaType"),
+        (json!({ "upload": "u", "mediaType": "; charset=utf-8", "room": "r" }), "mediaType"),
+        (json!({ "upload": "u", "mediaType": "pdf", "room": "r" }), "mediaType"),
         (
             json!({ "upload": "u", "mediaType": "a/b", "room": "r", "documentDate": "28.11.2026" }),
+            "documentDate",
+        ),
+        (
+            json!({ "upload": "u", "mediaType": "a/b", "room": "r", "documentDate": "2026-02-30" }),
             "documentDate",
         ),
         (
             json!({ "upload": "u", "mediaType": "a/b", "room": "r", "concerns": "c1" }),
             "concerns",
         ),
+        (
+            json!({ "upload": "u", "mediaType": "a/b", "room": "r", "concerns": [123, "c1"] }),
+            "concerns",
+        ),
+        (
+            json!({ "upload": "u", "mediaType": "a/b", "room": "r", "concerns": many }),
+            "concerns",
+        ),
+        (json!({ "upload": "u", "mediaType": "a/b", "room": "r", "title": 7 }), "title"),
+        (json!({ "upload": "u", "mediaType": "a/b", "room": "r", "sender": ["x"] }), "sender"),
+        (json!({ "upload": "u", "mediaType": "a/b", "source": SRC, "room": "r" }), "room"),
+        (json!({ "upload": "u", "mediaType": "a/b", "source": "not-an-id" }), "source"),
     ] {
         let e = import(&caller, &system, &p, NOW).unwrap_err();
-        assert!(e.contains(&format!("\"param\":\"{param}\"")), "{e}");
+        assert!(e.contains(&format!("\"param\":\"{param}\"")), "{param}: {e}");
     }
     assert!(caller.ops().is_empty() && system.ops().is_empty());
 }
@@ -171,16 +243,16 @@ fn parameters_are_checked_before_anything_is_written() {
 #[test]
 fn title_and_date_are_taken_over() {
     let (caller, system) = hosts(vec![]);
-    let p = json!({ "upload": "u", "mediaType": "a/b", "room": "r", "title": " Invoice ", "documentDate": "2026-11-20", "sender": "ACME" });
+    let p = json!({ "upload": "u", "mediaType": "a/b", "room": "r", "title": " Invoice ", "documentDate": "2024-02-29", "sender": "ACME" });
     import(&caller, &system, &p, NOW).unwrap();
     assert_eq!(
         caller.ops()[0]["types"]["dms:Document"],
-        json!({ "title": "Invoice", "documentDate": "2026-11-20", "sender": "ACME" })
+        json!({ "title": "Invoice", "documentDate": "2024-02-29", "sender": "ACME" })
     );
 }
 
 #[test]
 fn media_types_are_normalized() {
-    assert_eq!(crate::import::normalize_media_type("Text/Plain; charset=UTF-8"), "text/plain");
-    assert_eq!(crate::import::normalize_media_type("application/pdf"), "application/pdf");
+    assert_eq!(crate::normalize_media_type("Text/Plain; charset=UTF-8"), "text/plain");
+    assert_eq!(crate::normalize_media_type("application/pdf"), "application/pdf");
 }

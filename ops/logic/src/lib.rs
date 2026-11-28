@@ -87,13 +87,75 @@ pub(crate) fn bad_param(param: &str, description: &str, hint: &str) -> String {
     error("dms.bad_params", description, json!({ "param": param, "hint": hint }))
 }
 
-/// A non-empty, trimmed string parameter.
-pub(crate) fn str_param<'a>(params: &'a Value, name: &str) -> Option<&'a str> {
-    params.get(name).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+/// An optional string parameter: absent, null or blank is `None`; any other JSON type is an error.
+pub(crate) fn opt_str<'a>(params: &'a Value, name: &str) -> Result<Option<&'a str>, String> {
+    match params.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.trim()).filter(|s| !s.is_empty())),
+        Some(_) => Err(bad_param(
+            name,
+            "expected a string",
+            "give the value as a JSON string or leave it out",
+        )),
+    }
+}
+
+/// An optional string parameter kept verbatim (texts); any other JSON type is an error.
+pub(crate) fn opt_text<'a>(params: &'a Value, name: &str) -> Result<Option<&'a str>, String> {
+    match params.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(bad_param(
+            name,
+            "expected a string",
+            "give the text as a JSON string or leave it out",
+        )),
+    }
+}
+
+/// An optional list of ids: strings, trimmed, without duplicates, at most `max`; anything else is an
+/// error.
+pub(crate) fn id_list(params: &Value, name: &str, max: usize, hint_more: &str) -> Result<Vec<String>, String> {
+    let Some(v) = params.get(name).filter(|v| !v.is_null()) else {
+        return Ok(vec![]);
+    };
+    let a = v
+        .as_array()
+        .ok_or_else(|| bad_param(name, "expected a list of ids", "give a JSON array of object ids"))?;
+    let mut out: Vec<String> = vec![];
+    for x in a {
+        let id = x
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| bad_param(name, "every entry must be an object id", "give the ids as JSON strings"))?;
+        if !out.iter().any(|o| o == id) {
+            out.push(id.to_string());
+        }
+    }
+    if out.len() > max {
+        return Err(bad_param(name, "too many ids", hint_more));
+    }
+    Ok(out)
+}
+
+/// A media type as the filters compare it: lower case, without parameters, `type/subtype`.
+pub(crate) fn media_type_param(params: &Value, name: &str) -> Result<String, String> {
+    let m = required(params, name, "give the media type, e.g. application/pdf")?;
+    let n = normalize_media_type(m);
+    match n.split_once('/') {
+        Some((t, sub)) if !t.is_empty() && !sub.is_empty() && !sub.contains('/') => Ok(n),
+        _ => Err(bad_param(name, "not a media type", "give type/subtype, e.g. application/pdf")),
+    }
+}
+
+/// Lower case, without parameters (`text/plain; charset=utf-8` -> `text/plain`).
+pub fn normalize_media_type(m: &str) -> String {
+    m.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
 }
 
 pub(crate) fn required<'a>(params: &'a Value, name: &str, hint: &str) -> Result<&'a str, String> {
-    str_param(params, name).ok_or_else(|| bad_param(name, "a required parameter is missing", hint))
+    opt_str(params, name)?.ok_or_else(|| bad_param(name, "a required parameter is missing", hint))
 }
 
 /// The id the kernel reported for a local name of an order.

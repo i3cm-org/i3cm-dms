@@ -16,12 +16,16 @@
 use serde_json::{Map, Value, json};
 
 use crate::view::{all_ends, attribute, has_text, has_type, is_mail};
-use crate::{END_IMAGES, Host, IMAGE, LINK_IMAGE, RENDITION, TEXT_MD, TEXT_MDPLAIN, bad_param, error, required, str_param};
+use crate::{
+    END_IMAGES, Host, IMAGE, LINK_IMAGE, RENDITION, TEXT_MD, TEXT_MDPLAIN, bad_param, error, media_type_param, opt_str, opt_text, required,
+};
 
 const STAGES: [&str; 4] = ["docling", "ocr", "convert", "text"];
 const OUTCOMES: [&str; 5] = ["ok", "poor", "empty", "skipped", "failed"];
 /// At most this many images per call.
-const MAX_IMAGES: usize = 500;
+pub const MAX_IMAGES: usize = 500;
+/// Longest image name in bytes (file systems allow 255).
+const MAX_NAME_BYTES: usize = 200;
 
 struct NewImage<'a> {
     upload: &'a str,
@@ -46,8 +50,10 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         .into_iter()
         .map(|(p, a)| count(params, p).map(|v| (a, v)))
         .collect::<Result<Vec<_>, _>>()?;
-    let md = params.get("md").and_then(Value::as_str);
-    let mdplain = params.get("mdplain").and_then(Value::as_str);
+    let md = opt_text(params, "md")?;
+    let mdplain = opt_text(params, "mdplain")?;
+    let tool_version = opt_str(params, "toolVersion")?;
+    let note = opt_str(params, "note")?;
     let images = images(params)?;
 
     if outcome == "ok" {
@@ -73,7 +79,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         ));
     }
     for (i, img) in images.iter().enumerate() {
-        if images[..i].iter().any(|o| o.name == img.name) {
+        if images[..i].iter().any(|o| same_name(o.name, img.name)) {
             return Err(error(
                 "dms.image_name_taken",
                 "two images have the same name",
@@ -93,6 +99,13 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             json!({ "id": id, "hint": "the mail module writes the Markdown of a mail when importing it" }),
         ));
     }
+    if !view.get("content").is_some_and(Value::is_object) {
+        return Err(error(
+            "dms.no_content",
+            "the document has no content to render",
+            json!({ "id": id, "hint": "render documents with content only" }),
+        ));
+    }
     if has_text(&view, TEXT_MD) {
         return Err(error(
             "dms.md_present",
@@ -102,11 +115,9 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     }
     if !images.is_empty() {
         for existing in all_ends(system, id, &view, END_IMAGES)? {
-            let name = system
-                .get(&existing)
-                .ok()
-                .and_then(|v| attribute(&v, IMAGE, "name").and_then(Value::as_str).map(String::from));
-            if let Some(n) = name.filter(|n| images.iter().any(|i| i.name == n)) {
+            let v = system.get(&existing)?;
+            let name = attribute(&v, IMAGE, "name").and_then(Value::as_str);
+            if let Some(n) = name.filter(|n| images.iter().any(|i| same_name(i.name, n))) {
                 return Err(error(
                     "dms.image_name_taken",
                     "the document has an image of this name",
@@ -136,11 +147,8 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     values.insert("mdTriedAt".into(), json!(now));
     values.insert("mdTool".into(), json!(tool));
     // optional values of an earlier attempt do not survive the new one
-    values.insert(
-        "mdToolVersion".into(),
-        str_param(params, "toolVersion").map_or(Value::Null, |v| json!(v)),
-    );
-    values.insert("mdNote".into(), str_param(params, "note").map_or(Value::Null, |v| json!(v)));
+    values.insert("mdToolVersion".into(), tool_version.map_or(Value::Null, |v| json!(v)));
+    values.insert("mdNote".into(), note.map_or(Value::Null, |v| json!(v)));
     for (a, v) in figures {
         values.insert(a.into(), v.map_or(Value::Null, |n| json!(n)));
     }
@@ -204,29 +212,57 @@ fn images(params: &Value) -> Result<Vec<NewImage<'_>>, String> {
     }
     list.iter()
         .map(|i| {
+            if !i.is_object() {
+                return Err(bad_param(
+                    "images",
+                    "every image is an object",
+                    "give {upload, mediaType, name, page?, caption?}",
+                ));
+            }
             let name = required(i, "name", "give every image a file name, e.g. img-001.png")?;
-            if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
-                return Err(bad_param("images.name", "an image name is a plain file name", "leave out folders"));
+            if !is_plain_name(name) {
+                return Err(bad_param(
+                    "images.name",
+                    "an image name is a plain file name",
+                    "use letters, digits, '-', '_' and '.', not first, at most 200 bytes, e.g. img-001.png",
+                ));
             }
             Ok(NewImage {
                 upload: required(i, "upload", "upload the image with POST /v1/uploads and pass its handle")?,
-                media_type: crate::import::normalize_media_type(required(i, "mediaType", "give the media type, e.g. image/png")?),
+                media_type: media_type_param(i, "mediaType")?,
                 name,
                 page: count(i, "page")?,
-                caption: str_param(i, "caption"),
+                caption: opt_str(i, "caption")?,
             })
         })
         .collect()
 }
 
-/// Whether the text contains a `data:` URI with a media type (`data:image/png;base64,…`).
+/// Image names compare without regard to case: clients and file systems may not tell them apart.
+fn same_name(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
+}
+
+/// A file name that is safe in paths and in Markdown links: no folders, no leading dot, no control
+/// characters, no characters that end a Markdown link or need escaping, at most 200 bytes.
+pub fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_NAME_BYTES
+        && !name.starts_with('.')
+        && name.trim() == name
+        && !name.chars().any(|c| c.is_control() || "/\\()[]<>\"'`*:?|#%".contains(c))
+}
+
+/// Whether the text contains a `data:` URI (RFC 2397): `data:` not inside a word, then optional
+/// spaces and either `,` or `;` (no media type) or a media type `type/subtype` followed by `;` or
+/// `,`.
 pub fn has_data_uri(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let mut rest = lower.as_str();
     while let Some(i) = rest.find("data:") {
         let after = &rest[i + 5..];
         let preceded = rest[..i].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric());
-        if preceded && is_media_type_prefix(after) {
+        if preceded && is_data_body(after.trim_start()) {
             return true;
         }
         rest = after;
@@ -234,13 +270,16 @@ pub fn has_data_uri(text: &str) -> bool {
     false
 }
 
-/// `type/subtype` followed by `;` or `,`.
-fn is_media_type_prefix(s: &str) -> bool {
+fn is_data_body(s: &str) -> bool {
+    if s.starts_with([',', ';']) {
+        return true;
+    }
+    let token = |c: char| c.is_ascii_alphanumeric() || "+-.!#$&^_".contains(c);
     let Some((t, rest)) = s.split_once('/') else { return false };
-    if t.is_empty() || !t.chars().all(|c| c.is_ascii_alphabetic()) {
+    if t.is_empty() || !t.chars().all(token) {
         return false;
     }
     let end = rest.find([';', ',']).unwrap_or(rest.len());
     let sub = &rest[..end];
-    end < rest.len() && !sub.is_empty() && sub.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    end < rest.len() && !sub.is_empty() && sub.chars().all(token)
 }

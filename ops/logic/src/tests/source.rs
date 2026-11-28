@@ -42,6 +42,12 @@ fn credentials_in_the_location_and_missing_parameters_are_refused() {
         (json!({ "parent": "r" }), "name"),
         (json!({ "name": "S" }), "parent"),
         (json!({ "name": "S", "parent": "r", "readers": "g1" }), "readers"),
+        (json!({ "name": "S", "parent": "r", "readers": [1, "g1"] }), "readers"),
+        (
+            json!({ "name": "S", "parent": "r", "readers": (0..=crate::source::MAX_READERS).map(|i| format!("g{i}")).collect::<Vec<_>>() }),
+            "readers",
+        ),
+        (json!({ "name": "S", "parent": "r", "description": 5 }), "description"),
     ] {
         let e = create_scan_source(&caller, &rooms, &p).unwrap_err();
         assert!(e.contains(&format!("\"param\":\"{param}\"")), "{e}");
