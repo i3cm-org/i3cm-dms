@@ -15,7 +15,7 @@ fn caller(may: &[&str]) -> Fake {
 
 #[test]
 fn mdplain_is_written_as_the_carrier_for_renderers_and_clerks() {
-    for right in ["write@dms:Rendition", "write@dms:Document"] {
+    for right in ["write@dms:Rendition", "write@dms:Document", "create@dms:Rendition"] {
         let c = caller(&[right]);
         let system = Fake::new(doc(&["dms:md"]));
         assert_eq!(
@@ -76,4 +76,28 @@ fn refusals_write_nothing() {
         assert!(e.contains(expected), "{expected}: {e}");
         assert!(system.ops().is_empty());
     }
+}
+
+#[test]
+fn a_kernel_without_create_in_may_counts_as_no() {
+    struct Old;
+    impl crate::Host for Old {
+        fn get(&self, _id: &str) -> Result<Value, String> {
+            Ok(json!({}))
+        }
+        fn order(&self, _ops: &Value) -> Result<Value, String> {
+            Ok(json!({}))
+        }
+        fn may(&self, _id: &str, art: &str) -> Result<bool, String> {
+            if art.starts_with("create") {
+                Err(r#"{"error_id":"module.bad_art"}"#.into())
+            } else {
+                Ok(false)
+            }
+        }
+    }
+    let system = Fake::new(doc(&["dms:md"]));
+    let e = set_mdplain(&Old, &system, &json!({ "id": ID, "mdplain": "a" })).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+    assert!(system.ops().is_empty());
 }

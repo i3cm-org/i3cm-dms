@@ -71,8 +71,10 @@ carriers are `system` (profile `keeper`) and `rooms` (profile `roomMaker`).
   documents that have `md`, mails. A renderer's lock on the document covers the
   whole operation (header `I3cm-Lock`).
 - `setMdplain {id, mdplain}` stores `mdplain` for a document that has `md`
-  but none (filter `needsMdplain`), for accounts that may record renderings or
-  write the document.
+  but none (filter `needsMdplain`), for accounts that may record renderings
+  (write the attached rendering record or attach one) or write the document.
+  Attaching is asked as `create@dms:Rendition`; a core that does not answer it
+  lets renderers store `mdplain` only where a rendering record is attached.
 - `createScanSource {name, parent?, location?, description?, readers?}` creates
   a scan source with its own room under `parent` (by default the module room
   `dms`); locations with credentials are refused.
