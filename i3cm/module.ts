@@ -12,10 +12,13 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["write", "create", "delete"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
     { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
     { sign: "+", art: ["write", "delete"], types: ["dms:Rendition"], room: "root" } ] },
-  /** Reads the documents of the scan sources that name the account or one of its groups in `readers`. */
+  /**
+   * Reads the documents of the scan sources that name the account or one of its groups in `readers`,
+   * also after a document was filed into another module's room: the right follows the source.
+   */
   { name: "sourceReader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition"], room: "dms", when: "source.readers = %me" },
-    { sign: "+", art: ["read"], types: ["dms:Image"], room: "dms", when: "document.source.readers = %me" },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition"], room: "root", when: "source.readers = %me" },
+    { sign: "+", art: ["read"], types: ["dms:Image"], room: "root", when: "document.source.readers = %me" },
     { sign: "+", art: ["read"], types: ["dms:ScanSource"], room: "dms", when: "readers = %me" } ] },
   /**
    * For renderers that produce `md` from the content: read documents and images everywhere (also

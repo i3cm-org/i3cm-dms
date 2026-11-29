@@ -29,7 +29,7 @@ search and file-system functions of the i3cm core.
 ## Profiles
 
 `reader`, `clerk`, `sourceReader` (documents of the scan sources that name the
-account in `readers`), `renderer` (reads documents, records rendering attempts,
+account in `readers`, wherever they were filed), `renderer` (reads documents, records rendering attempts,
 cannot change documents), `importer` (creates documents in scan sources, reads
 nothing), `sourceAdmin`.
 
