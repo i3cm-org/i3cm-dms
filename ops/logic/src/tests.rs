@@ -38,6 +38,12 @@ fn module_declares_carriers_operations_and_hook() {
             && flat.contains(r#"{ name: "checkSourceLink" }"#),
         "hook on linking a source"
     );
+    // a move checks every part of the object: clerks move rendered documents
+    let clerk = &flat[flat.find(r#"name: "clerk""#).unwrap()..flat.find(r#"name: "sourceReader""#).unwrap()];
+    assert!(
+        clerk.contains(r#"art: ["place", "remove"], types: ["dms:Document", "dms:Rendition", "dms:Image", "dms:Binder"]"#),
+        "clerk moves documents with their rendering record"
+    );
     // `import` reads the end `room` of a scan source as `system`; `get` lists only readable targets
     let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
     assert!(
