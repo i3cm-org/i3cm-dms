@@ -87,7 +87,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             return Err(error(
                 "dms.image_name_taken",
                 "two images have the same name",
-                json!({ "name": img.name, "hint": "give every image of a document its own name" }),
+                json!({ "name": img.name, "hint": "give every image of the call its own name" }),
             ));
         }
     }
@@ -224,7 +224,7 @@ fn images(params: &Value) -> Result<Vec<NewImage<'_>>, String> {
                 return Err(bad_param(
                     "images.name",
                     "an image name is a plain file name",
-                    "use letters, digits, '-', '_' and '.', not first, at most 200 bytes, e.g. img-001.png",
+                    "no folders, no leading dot, no spaces at the ends, none of / \\ ( ) [ ] < > \" ' ` * : ? | # %, at most 200 bytes, e.g. img-001.png",
                 ));
             }
             Ok(NewImage {

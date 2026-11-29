@@ -123,7 +123,7 @@ pub fn error(id: &str, description: &str, params: Value) -> String {
 /// otherwise.
 pub fn status_of(error_id: &str) -> u16 {
     match error_id {
-        "dms.duplicate" | "dms.md_present" | "dms.mdplain_present" | "dms.image_name_taken" => 409,
+        "dms.duplicate" | "dms.md_present" | "dms.mdplain_present" => 409,
         "dms.bad_source" | "dms.no_module_room" | "rights.denied" => 404,
         "dms.render_mail" | "dms.no_content" | "dms.no_md" | "dms.concern_not_readable" | "dms.too_many_duplicates" => 422,
         _ => 400,

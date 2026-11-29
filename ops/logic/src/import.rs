@@ -180,7 +180,7 @@ fn duplicates(system: &dyn Host, hash: &str, doc: &str) -> Result<Vec<Value>, St
     Err(error(
         "dms.too_many_duplicates",
         "too many documents with the same content to check",
-        json!({ "hint": "the file is very common in this tenant; import it without a scan source" }),
+        json!({ "hint": "more than 10,000 documents have this content; it is not imported again" }),
     ))
 }
 

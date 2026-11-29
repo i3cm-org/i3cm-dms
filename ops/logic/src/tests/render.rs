@@ -146,7 +146,12 @@ fn image_names_are_unique_in_the_call() {
     let mut p = ok_params();
     p["images"] = json!([ { "upload": "u1", "mediaType": "image/png", "name": "a.png" }, { "upload": "u2", "mediaType": "image/png", "name": "a.png" } ]);
     let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
-    assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("dms.image_name_taken"));
+    let e: serde_json::Value = serde_json::from_str(&render(&caller, &system, &p, NOW).unwrap_err()).unwrap();
+    assert_eq!(
+        (e["error_id"].as_str(), e["status"].as_i64()),
+        (Some("dms.image_name_taken"), Some(400)),
+        "a fault of the call"
+    );
 
     let mut p = ok_params();
     p["images"] = json!([ { "upload": "u1", "mediaType": "image/png", "name": "../x.png" } ]);

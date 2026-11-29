@@ -224,7 +224,7 @@ next step) and `status` (the HTTP status).
 | `dms.duplicate` | 409 | `import`: the file was already imported from this scan source (`params.existing`, if readable) |
 | `dms.md_present` | 409 | `render`: the document has `md` already |
 | `dms.mdplain_present` | 409 | `setMdplain`: the document has `mdplain` already |
-| `dms.image_name_taken` | 409 | `render`: two images of the call have the same name (`params.name`) |
+| `dms.image_name_taken` | 400 | `render`: two images of the call have the same name (`params.name`) |
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
 | `dms.no_content` | 422 | `render`: the document has no content |
 | `dms.no_md` | 422 | `setMdplain`: the document has no `md` |
