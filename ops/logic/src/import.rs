@@ -4,6 +4,8 @@
 //! Stores a file as a document in one order:
 //!
 //! 1. Room: the scan source's room (read as the carrier), else `room`, else the module room `dms`.
+//!    Objects named in `concerns` that the caller cannot read refuse the import before anything is
+//!    written (`dms.concern_not_readable`).
 //! 2. In the caller's identity first, so that the kernel checks the caller's rights before the
 //!    module touches anything: the document with its attributes, its content from the upload and its
 //!    links to `concerns`.

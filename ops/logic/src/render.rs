@@ -6,8 +6,9 @@
 //!
 //! * `ok` needs `md` and `mdplain`, both not empty; an empty result is reported as `empty`;
 //! * any other outcome carries no texts and no images;
-//! * `md` embeds no `data:` URI; image names are unique in the call;
-//! * a document with `md` and a mail are refused.
+//! * neither text embeds a `data:` URI; image names are unique in the call, compared without regard
+//!   to case;
+//! * a mail, a document without content and a document with `md` are refused.
 //!
 //! Then, with `ok`, the carrier `system` deletes the images the document still has: they belonged
 //! to an earlier `md` that was ended to render the document again, and the new `md` brings its own

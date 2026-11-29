@@ -11,7 +11,8 @@
 //! * `createScanSource` creates a scan source with its own room and its readers.
 //! * `onContent` (hook after new content of a document): keeps `contentHash` in step with the
 //!   content and, when the content was replaced, discards what was derived from the old one
-//!   (`md`, `mdplain`, images, rendition record), so that the document is rendered again.
+//!   (`md`, `mdplain`, images, rendition record, the link `duplicateOf`), so that the document is
+//!   rendered again.
 
 pub mod content;
 pub mod import;
@@ -81,8 +82,8 @@ pub trait Host {
     fn rooms(&self) -> Result<Value, String> {
         Ok(json!({}))
     }
-    /// Whether this identity may do `art` (`read`, `write`, `write@ns:Type`, `remove`, `delete`)
-    /// on the object now; `false` for objects it cannot see.
+    /// Whether this identity may do `art` (`read`, `write`, `write@ns:Type`, `create@ns:Type`,
+    /// `remove`, `delete`) on the object now; `false` for objects it cannot see.
     fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
         Ok(false)
     }

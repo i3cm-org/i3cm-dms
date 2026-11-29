@@ -1,8 +1,8 @@
 //! Hook `onContent`: runs after new content of a `dms:Document` (also of subtypes), on every way of
 //! writing content, as the module's carrier.
 //!
-//! * No content, a mail (`message/rfc822`), or a `contentHash` with another prefix than `sha256:`:
-//!   nothing to do, the owning module keeps that hash.
+//! * No content, content without a hash, a mail (`message/rfc822`), or a `contentHash` with another
+//!   prefix than `sha256:`: nothing to do, the owning module keeps that hash.
 //! * `contentHash` equal to the content's hash: nothing to do (this also ends the hook chain).
 //! * No `contentHash` yet (first content): set it.
 //! * Another `sha256:` hash (content replaced): set the new hash, end `md` and `mdplain`, delete the

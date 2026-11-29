@@ -8,7 +8,8 @@ import { Carrier, Room } from "@i3cm/base";
  * - `html`: the HTML part of a mail, verbatim (empty for scans and files);
  * - `md`: the best Markdown of the content; images only as links to the parts in `images`, never
  *   embedded;
- * - `mdplain`: `md` without images, cut from `md` in the same write. Only this text is searched.
+ * - `mdplain`: `md` without images, stored together with `md` by the renderer or later with
+ *   `setMdplain`. Only this text is searched.
  * A document can be attached to any object through `concerns`; every object then shows its
  * documents at the opposite end `documents`. `contentHash` is the duplicate key with its method as
  * prefix (`sha256:<hex>` for files); `duplicateOf` points to the original with the same content.
@@ -27,8 +28,9 @@ export class Document {
 }
 
 /**
- * Record of the last attempt to produce `md` for a document, attached to it. Written only by the
- * operation that stores the result of a renderer.
+ * Record of the last attempt to produce `md` for a document, attached to it. Written by the
+ * operation that stores the result of a renderer, in the renderer's identity; a clerk removes it to
+ * have the document rendered again.
  * - `mdStage`: the tool family of the last attempt (`docling`, `ocr`, `convert`, `text`); the
  *   filters follow it, not the free tool name `mdTool`.
  * - `mdOutcome`: `ok` closes the gap; `poor` and `empty` close it, except that a PDF then goes on to

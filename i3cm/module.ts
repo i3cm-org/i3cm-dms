@@ -13,8 +13,9 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
     { sign: "+", art: ["write", "delete"], types: ["dms:Rendition"], room: "root" } ] },
   /**
-   * Reads the documents of the scan sources that name the account or one of its groups in `readers`,
-   * also after a document was filed into another module's room: the right follows the source.
+   * Reads the documents (with their rendering records and images) of the scan sources that name the
+   * account or one of its groups in `readers`, also after a document was filed into another module's
+   * room: the right follows the source. Reads those scan sources themselves in the module room.
    */
   { name: "sourceReader", rights: [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition"], room: "root", when: "source.readers = %me" },
@@ -41,8 +42,8 @@ export const profiles: ProfileDef[] = [
   /**
    * Only for the module's carrier `system`: acts inside the module's operations and hooks, which
    * check what callers may do: duplicate search, `lastImportAt`, links to sources and originals,
-   * `contentHash`, the texts of renderers, and discarding derived results when the content is
-   * replaced.
+   * `contentHash`, the texts of renderers, deleting the images of an earlier `md` when a document is
+   * rendered again, and discarding derived results when the content is replaced.
    */
   { name: "keeper",
     selfService: "held only by the module's carrier, which writes only inside the module's operations and hooks",
@@ -70,7 +71,8 @@ export const carriers: CarrierDef[] = [
  *   stores a file as a document in a scan source (its room), a room or the module room; refuses a file already
  *   imported from the same source (`dms.duplicate`), otherwise links duplicates to the original;
  * - `render {id, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?, mdplain?,
- *   images?}` stores a renderer's result: rendering record, images, `md` and `mdplain`;
+ *   images?}` stores a renderer's result: rendering record, images, `md` and `mdplain`; with the
+ *   outcome `ok`, images left from an earlier `md` are deleted first;
  * - `setMdplain {id, mdplain}` stores `mdplain` for a document that has `md` but none (filter
  *   `needsMdplain`), for renderers and clerks;
  * - `createScanSource {name, parent?, location?, description?, readers?}` creates a scan source
