@@ -58,12 +58,16 @@ Rights apply everywhere unless a profile is limited to the module room `dms`
 | Profile | Rights |
 |---|---|
 | `reader` | reads documents, rendering and vision records, images, scan sources and binders |
-| `clerk` | `reader`, plus: writes, creates and deletes documents, images and binders, and moves them between rooms (`place`, `remove`); writes and deletes rendering and vision records |
+| `clerk` | `reader`, plus: writes, creates and deletes documents, images and binders, and moves them between rooms (`place`, `remove`, also on the attached rendering and vision records, since a move checks every part of the object); writes and deletes rendering and vision records |
 | `sourceReader` | reads documents, rendering and vision records and images of the scan sources that name the account or one of its groups in `readers`, in every room (the right follows the source, also after a document was filed elsewhere); reads those scan sources in the module room |
 | `renderer` | reads documents and images, creates and writes rendering records, creates images; cannot change a document's attributes, content or texts (results go through `render`) |
 | `visionRenderer` | reads documents, creates and writes vision records (and so locks documents of `needsVision`); cannot change a document (results go through `storeVision` and `failVision`) |
 | `importer` | creates documents in the module room (so in the scan sources); reads nothing |
 | `sourceAdmin` | reads, writes, creates and deletes scan sources in the module room and names their readers; reads accounts and groups. The readers read the source's documents in every room; only `import` and accounts that may write a document (`clerk`) tie a document to a source |
+
+A move checks place and remove for every part of the object: moving a
+rendered document needs these rights also on its rendering and vision records,
+which `clerk` has in every room.
 
 `keeper` and `roomMaker` belong to the module's own identities, the carriers
 `system` and `rooms`, which act only inside the operations below. They are not

@@ -10,7 +10,8 @@ export const profiles: ProfileDef[] = [
     selfService: "administers all documents and their images; assigning a document to a scan source or an image to a document is filing work and opens them to that source's readers by design",
     rights: [
     { sign: "+", art: ["write", "create", "delete"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
-    { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
+    /** a move checks every part of the object, so also the attached records */
+    { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Rendition", "dms:VisionAttempt", "dms:Image", "dms:Binder"], room: "root" },
     { sign: "+", art: ["write", "delete"], types: ["dms:Rendition", "dms:VisionAttempt"], room: "root" } ] },
   /**
    * Reads the documents (with their rendering records and images) of the scan sources that name the
