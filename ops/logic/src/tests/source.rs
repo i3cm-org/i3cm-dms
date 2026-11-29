@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::fake::Fake;
-use crate::create_scan_source;
+use crate::{check_source_link, create_scan_source};
 
 #[test]
 fn source_in_the_callers_identity_and_room_as_the_carrier() {
@@ -75,4 +75,26 @@ fn the_parent_defaults_to_the_module_room() {
         rooms.ops()[1],
         json!({ "op": "link", "reference": "base:Room.parent", "from": "r", "to": "room-dms" })
     );
+}
+
+/// Tying a document to a scan source opens it to the source's readers: needs write on the document.
+#[test]
+fn linking_a_document_to_a_source_needs_write_on_the_document() {
+    let p = json!({ "phase": "before", "on": "link", "type": "dms:Document", "id": "d1", "end": "source", "other": "s1" });
+    let writer = Fake {
+        may: vec!["write@dms:Document".into()],
+        ..Fake::default()
+    };
+    assert!(check_source_link(&writer, &p).is_ok());
+
+    // a source administrator who can only read a foreign document
+    let admin = Fake {
+        may: vec!["read".into(), "write@dms:ScanSource".into()],
+        ..Fake::default()
+    };
+    let e = check_source_link(&admin, &p).unwrap_err();
+    assert!(e.contains("rights.denied") && e.contains("\"status\":404"), "{e}");
+    assert!(admin.ops().is_empty());
+
+    assert!(check_source_link(&writer, &json!({})).unwrap_err().contains("dms.bad_params"));
 }

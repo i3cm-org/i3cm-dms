@@ -35,7 +35,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" } ] },
   /** Manages scan sources and names their readers. */
   { name: "sourceAdmin",
-    selfService: "naming the readers of a scan source is the purpose of this administering profile",
+    selfService: "naming the readers of a scan source is the purpose of this administering profile; they read the documents of the source in every room, and only the import or a clerk ties a document to a source",
     rights: [
     { sign: "+", art: ["read", "write", "create", "delete"], types: ["dms:ScanSource"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
@@ -85,10 +85,16 @@ export const operations: OperationDef[] = [
   { name: "setMdplain", impersonates: ["system"] },
   { name: "createScanSource", impersonates: ["rooms"] },
   { name: "onContent", impersonates: ["system"] },
+  { name: "checkSourceLink" },
 ];
 export const hooks: HookDef[] = [
   /** New content of a document (also of subtypes): new `contentHash`, derived results discarded. */
   { type: "dms:Document", on: "content", phase: "after", op: "onContent" },
+  /**
+   * Linking a document to a scan source opens it to the source's readers in every room: needs the
+   * right to write the document (the carrier when importing, clerks when filing).
+   */
+  { type: "dms:Document", on: "link", end: "source", phase: "before", op: "checkSourceLink" },
 ];
 
 /**

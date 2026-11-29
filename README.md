@@ -30,9 +30,10 @@ the module room `dms`.
   `skipped`, `failed`), `mdTries` the tries of that family, `mdTriedAt` the
   time. `mdTool`, `mdToolVersion`, `mdPages`, `mdChars`, `mdTables` and
   `mdNote` describe the tool and its result.
-- `dms:Image`: an image taken from a document; part of it (`document`) and
-  deleted with it. Has content, a `name` (`md` links to it by that name), and
-  optionally `page` and `caption`.
+- `dms:Image`: an image of a document's `md`; part of the document
+  (`document`) and deleted with it. Has content, a `name` (`md` links to it by
+  that name), and optionally `page` and `caption`. The images of a document
+  belong to its `md`: a new rendering replaces them, new content deletes them.
 - `dms:ScanSource`: a scanner or watched folder with its own room (`room`).
   `name`, `location` (shown only, never credentials), `description`,
   `lastImportAt`; `readers` are the accounts and groups that may read its
@@ -52,7 +53,7 @@ Rights apply everywhere unless a profile is limited to the module room `dms`
 | `sourceReader` | reads documents, rendering records and images of the scan sources that name the account or one of its groups in `readers`, in every room (the right follows the source, also after a document was filed elsewhere); reads those scan sources in the module room |
 | `renderer` | reads documents and images, creates and writes rendering records, creates images; cannot change a document's attributes, content or texts (results go through `render`) |
 | `importer` | creates documents in the module room (so in the scan sources); reads nothing |
-| `sourceAdmin` | reads, writes, creates and deletes scan sources in the module room and names their readers; reads accounts and groups |
+| `sourceAdmin` | reads, writes, creates and deletes scan sources in the module room and names their readers; reads accounts and groups. The readers read the source's documents in every room; only `import` and accounts that may write a document (`clerk`) tie a document to a source |
 
 `keeper` and `roomMaker` belong to the module's own identities, the carriers
 `system` and `rooms`, which act only inside the operations below. They are not
@@ -156,8 +157,12 @@ surrounding spaces, no control characters and none of
 compared without regard to case. `md` links to an image as
 `images/<name>/<name>`.
 
-With `ok`, images the document still has from an earlier `md` are deleted
-first; other outcomes leave them. A document that has `md` is refused
+The renderer's order is bound to the version of the document read at the start,
+so two renderers without a lock cannot both write: the second gets
+`version.changed`. Then, with `ok`, the module's carrier deletes the images the
+document still has from an earlier `md` (at most 500; more are refused with
+`dms.too_many_images`) and writes the texts; other outcomes leave the images.
+A failing step cancels the whole call. A document that has `md` is refused
 (`dms.md_present`). To render a document again, end `md` and `mdplain` and
 remove its rendering record (detach `dms:Rendition`), or give it new content.
 
@@ -201,8 +206,17 @@ sets the hash. When the content was replaced, it also ends `md` and `mdplain`,
 deletes the images, detaches the rendering record and ends the link
 `duplicateOf`, so that the document falls into its renderer's filter again.
 Documents without content, content for which the core reports no hash, mails
-and hashes of other methods (another prefix than `sha256:`) are left alone. Needs a core that ends a text with
-`"content": null`.
+and hashes of other methods (another prefix than `sha256:`) are left alone.
+Needs a core that ends a text with `"content": null`.
+
+### Hook `checkSourceLink`
+
+Runs before a link at the end `source` of a document is made, from either
+side, in the identity of the order. The readers of a scan source read its
+documents in every room, so tying a document to a source needs the right to
+write the document (`write@dms:Document`), not only the source: `import` links
+as the module's carrier, a `clerk` files documents. Refused otherwise with
+`rights.denied`.
 
 ## Errors
 
@@ -218,15 +232,16 @@ next step) and `status` (the HTTP status).
 | `dms.no_hash` | 400 | `import`: the core reported no hash for the content |
 | `dms.order_result` | 400 | the core did not report a created object or the document's room |
 | `dms.unknown_operation` | 400 | the component has no operation of that name |
+| `dms.image_name_taken` | 400 | `render`: two images of the call have the same name (`params.name`) |
 | `dms.bad_source` | 404 | `import`: no scan source with its own room under this id |
 | `dms.no_module_room` | 404 | the module room `dms` is missing in this tenant |
-| `rights.denied` | 404 | `setMdplain`: the caller may neither record renderings for the document nor write it |
+| `rights.denied` | 404 | `setMdplain`: the caller may neither record renderings for the document nor write it; hook `checkSourceLink`: linking a document to a scan source without the right to write the document |
 | `dms.duplicate` | 409 | `import`: the file was already imported from this scan source (`params.existing`, if readable) |
 | `dms.md_present` | 409 | `render`: the document has `md` already |
 | `dms.mdplain_present` | 409 | `setMdplain`: the document has `mdplain` already |
-| `dms.image_name_taken` | 400 | `render`: two images of the call have the same name (`params.name`) |
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
 | `dms.no_content` | 422 | `render`: the document has no content |
+| `dms.too_many_images` | 422 | `render`: more than 500 images of an earlier `md` to replace |
 | `dms.no_md` | 422 | `setMdplain`: the document has no `md` |
 | `dms.concern_not_readable` | 422 | `import`: the caller cannot read an object named in `concerns` (`params.concern`) |
 | `dms.too_many_duplicates` | 422 | `import`: more than 10,000 documents have the same content |

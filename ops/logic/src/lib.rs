@@ -28,7 +28,7 @@ pub use content::on_content;
 pub use import::import;
 pub use plain::set_mdplain;
 pub use render::render;
-pub use source::create_scan_source;
+pub use source::{check_source_link, create_scan_source};
 
 /// The module's carriers as the catalog names them (qualified with the module).
 pub const CARRIER_SYSTEM: &str = "dms:system";
@@ -125,7 +125,12 @@ pub fn status_of(error_id: &str) -> u16 {
     match error_id {
         "dms.duplicate" | "dms.md_present" | "dms.mdplain_present" => 409,
         "dms.bad_source" | "dms.no_module_room" | "rights.denied" => 404,
-        "dms.render_mail" | "dms.no_content" | "dms.no_md" | "dms.concern_not_readable" | "dms.too_many_duplicates" => 422,
+        "dms.render_mail"
+        | "dms.too_many_images"
+        | "dms.no_content"
+        | "dms.no_md"
+        | "dms.concern_not_readable"
+        | "dms.too_many_duplicates" => 422,
         _ => 400,
     }
 }

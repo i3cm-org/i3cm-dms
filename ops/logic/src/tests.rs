@@ -33,6 +33,11 @@ fn module_declares_carriers_operations_and_hook() {
         flat.contains(r#"{ type: "dms:Document", on: "content", phase: "after", op: "onContent" }"#),
         "hook"
     );
+    assert!(
+        flat.contains(r#"{ type: "dms:Document", on: "link", end: "source", phase: "before", op: "checkSourceLink" }"#)
+            && flat.contains(r#"{ name: "checkSourceLink" }"#),
+        "hook on linking a source"
+    );
     // `import` reads the end `room` of a scan source as `system`; `get` lists only readable targets
     let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
     assert!(

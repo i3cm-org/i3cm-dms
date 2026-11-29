@@ -21,6 +21,8 @@ pub struct Fake {
     pub rooms: Value,
     /// Arts `may` answers true for, e.g. `write@dms:Rendition`.
     pub may: Vec<String>,
+    /// Every order fails with this error (recorded first, as the kernel aborts the whole order).
+    pub fail_orders: Option<String>,
 }
 
 impl Fake {
@@ -43,7 +45,7 @@ impl Fake {
         self.orders
             .borrow()
             .iter()
-            .flat_map(|o| o.as_array().cloned().unwrap_or_default())
+            .flat_map(|o| o.get("ops").unwrap_or(o).as_array().cloned().unwrap_or_default())
             .collect()
     }
 }
@@ -86,6 +88,9 @@ impl Host for Fake {
     }
     fn order(&self, ops: &Value) -> Result<Value, String> {
         self.orders.borrow_mut().push(ops.clone());
+        if let Some(e) = &self.fail_orders {
+            return Err(e.clone());
+        }
         Ok(if self.created.is_null() { json!({}) } else { self.created.clone() })
     }
 }

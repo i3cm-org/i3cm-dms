@@ -211,38 +211,75 @@ fn image_names_are_plain_and_unique_regardless_of_case() {
 
 /// A document rendered again (`md` ended by hand) still has the images of its earlier `md`; the
 /// renderer numbers its images from `img-001` again. With `ok` the carrier deletes the old ones
-/// first, all of them (read page by page); other outcomes leave them.
+/// (read page by page) after the renderer's order, in one order with the texts; other outcomes
+/// leave them.
 #[test]
 fn ok_replaces_the_images_of_an_earlier_md() {
     let mut view = doc("application/pdf", &[], Some(("docling", 1)), &["i0"]);
     view["referencesTruncated"] = json!(["images"]);
     let (caller, mut system) = hosts(view);
-    system.images = (0..600).map(|i| format!("i{i}")).collect();
+    system.images = (0..500).map(|i| format!("i{i}")).collect();
     render(&caller, &system, &ok_params(), NOW).unwrap();
-    let orders = system.orders.borrow();
-    assert_eq!(orders.len(), 2, "delete, then texts");
-    let deleted: Vec<_> = orders[0]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|o| o["id"].as_str().unwrap().to_string())
-        .collect();
-    assert_eq!(deleted, (0..600).map(|i| format!("i{i}")).collect::<Vec<_>>());
-    assert!(orders[0].as_array().unwrap().iter().all(|o| o["op"] == "delete"));
-    assert_eq!(orders[1][0]["textType"], "dms:md");
-    drop(orders);
     assert!(
         caller
             .ops()
             .iter()
             .any(|o| o["op"] == "create" && o["types"]["dms:Image"]["name"] == "img-001.png")
     );
+    let orders = system.orders.borrow();
+    assert_eq!(orders.len(), 1, "deletes and texts in one order");
+    let ops = orders[0].as_array().unwrap();
+    let deleted: Vec<_> = ops
+        .iter()
+        .filter(|o| o["op"] == "delete")
+        .map(|o| o["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(deleted, (0..500).map(|i| format!("i{i}")).collect::<Vec<_>>());
+    assert_eq!(ops[500]["textType"], "dms:md");
+    assert_eq!(ops.len(), 502);
+    drop(orders);
 
     let (caller, mut system) = hosts(doc("application/pdf", &[], None, &["i1"]));
     system.images = vec!["i1".into()];
     let p = json!({ "id": ID, "stage": "docling", "outcome": "poor", "tool": "docling" });
     render(&caller, &system, &p, NOW).unwrap();
     assert!(system.ops().is_empty(), "poor keeps the images");
+}
+
+/// More earlier images than one call replaces: refused before anything is written.
+#[test]
+fn too_many_earlier_images_are_refused() {
+    let mut view = doc("application/pdf", &[], None, &["i0"]);
+    view["referencesTruncated"] = json!(["images"]);
+    let (caller, mut system) = hosts(view);
+    system.images = (0..501).map(|i| format!("i{i}")).collect();
+    let e = render(&caller, &system, &ok_params(), NOW).unwrap_err();
+    assert!(e.contains("dms.too_many_images") && e.contains("\"status\":422"), "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+}
+
+/// When the renderer's order fails (a stale version, a lost lock), the carrier deletes nothing:
+/// the kernel aborts the whole call, and the code does not go on.
+#[test]
+fn a_failing_renderer_order_leaves_the_earlier_images() {
+    let (mut caller, mut system) = hosts(doc("application/pdf", &[], None, &["i1"]));
+    system.images = vec!["i1".into()];
+    caller.fail_orders = Some("version.changed".into());
+    assert!(render(&caller, &system, &ok_params(), NOW).unwrap_err().contains("version.changed"));
+    assert!(system.ops().is_empty());
+}
+
+/// The renderer's order is bound to the version of the document read before: two renderers
+/// without a lock cannot both write.
+#[test]
+fn the_renderers_order_expects_the_version_read() {
+    let mut view = doc("application/pdf", &[], None, &[]);
+    view["_version"] = json!(7);
+    let (caller, system) = hosts(view);
+    render(&caller, &system, &ok_params(), NOW).unwrap();
+    let orders = caller.orders.borrow();
+    assert_eq!(orders[0]["expectVersions"], json!({ ID: 7 }));
+    assert_eq!(orders[0]["ops"][0]["op"], "attach");
 }
 
 #[test]

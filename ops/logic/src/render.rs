@@ -10,12 +10,13 @@
 //!   to case;
 //! * a mail, a document without content and a document with `md` are refused.
 //!
-//! Then, with `ok`, the carrier `system` deletes the images the document still has: they belonged
-//! to an earlier `md` that was ended to render the document again, and the new `md` brings its own
-//! (a renderer numbers them from `img-001` again). In the renderer's identity follow the rendering
-//! record (tries counted per tool family) and the new images in the document's room; as the
-//! carrier, `md` and `mdplain`. The renderer's lock on the document belongs to the order and
-//! covers all of it; a failing step cancels the whole call.
+//! Then, in the renderer's identity, the rendering record (tries counted per tool family) and the
+//! new images in the document's room, bound to the version of the document read before (two
+//! renderers without a lock cannot both write); then, as the carrier `system`, with `ok`: deleting
+//! the images the document still has, and `md` and `mdplain`. The images of a document belong to
+//! its `md`: they are replaced with it (here) and deleted with new content (`onContent`). The
+//! renderer's lock on the document belongs to the order and covers all of it; a failing step
+//! cancels the whole call.
 
 use serde_json::{Map, Value, json};
 
@@ -123,6 +124,13 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     } else {
         vec![]
     };
+    if stale.len() > MAX_IMAGES {
+        return Err(error(
+            "dms.too_many_images",
+            "the document has too many images of an earlier md to replace in one call",
+            json!({ "id": id, "count": stale.len(), "hint": "delete the document's images first (dms:clerk), then render again" }),
+        ));
+    }
     let room = view.get("room").and_then(Value::as_str).ok_or_else(|| {
         error(
             "dms.order_result",
@@ -169,17 +177,20 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         ops.push(json!({ "op": "content", "id": r, "mediaType": img.media_type, "filename": img.name, "upload": img.upload }));
         ops.push(json!({ "op": "link", "reference": LINK_IMAGE, "from": r, "to": id }));
     }
-    if !stale.is_empty() {
-        system.order(&Value::Array(stale.iter().map(|i| json!({ "op": "delete", "id": i })).collect()))?;
-    }
-    caller.order(&Value::Array(ops))?;
+    let order = match view.get("_version").filter(|v| !v.is_null()) {
+        Some(v) => json!({ "ops": ops, "expectVersions": { id: v } }),
+        None => Value::Array(ops),
+    };
+    caller.order(&order)?;
 
-    // the texts as the carrier
+    // as the carrier: the images of the earlier md, then the texts
+    let mut ops: Vec<Value> = stale.iter().map(|i| json!({ "op": "delete", "id": i })).collect();
     if let (Some(md), Some(mdplain)) = (md, mdplain) {
-        system.order(&json!([
-            { "op": "text", "id": id, "textType": TEXT_MD, "content": md },
-            { "op": "text", "id": id, "textType": TEXT_MDPLAIN, "content": mdplain },
-        ]))?;
+        ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
+        ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MDPLAIN, "content": mdplain }));
+    }
+    if !ops.is_empty() {
+        system.order(&Value::Array(ops))?;
     }
     Ok(json!({ "id": id, "tries": tries }))
 }
@@ -224,7 +235,7 @@ fn images(params: &Value) -> Result<Vec<NewImage<'_>>, String> {
                 return Err(bad_param(
                     "images.name",
                     "an image name is a plain file name",
-                    "no folders, no leading dot, no spaces at the ends, none of / \\ ( ) [ ] < > \" ' ` * : ? | # %, at most 200 bytes, e.g. img-001.png",
+                    "no folders, no leading dot, no spaces at the ends, no control characters, none of / \\ ( ) [ ] < > \" ' ` * : ? | # %, at most 200 bytes, e.g. img-001.png",
                 ));
             }
             Ok(NewImage {
