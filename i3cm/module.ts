@@ -4,21 +4,21 @@ export const module = { name: "dms", requires: ["base"], mandatory: true };
 export const rooms: string[] = ["dms"];
 export const profiles: ProfileDef[] = [
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
-  /** Files documents; may remove a rendition record to have a document rendered again. */
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:VisionAttempt", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
+  /** Files documents; may remove a rendition or vision record to have a document rendered or described again. */
   { name: "clerk", includes: ["dms:reader"],
     selfService: "administers all documents and their images; assigning a document to a scan source or an image to a document is filing work and opens them to that source's readers by design",
     rights: [
     { sign: "+", art: ["write", "create", "delete"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
     { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
-    { sign: "+", art: ["write", "delete"], types: ["dms:Rendition"], room: "root" } ] },
+    { sign: "+", art: ["write", "delete"], types: ["dms:Rendition", "dms:VisionAttempt"], room: "root" } ] },
   /**
    * Reads the documents (with their rendering records and images) of the scan sources that name the
    * account or one of its groups in `readers`, also after a document was filed into another module's
    * room: the right follows the source. Reads those scan sources themselves in the module room.
    */
   { name: "sourceReader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition"], room: "root", when: "source.readers = %me" },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:VisionAttempt"], room: "root", when: "source.readers = %me" },
     { sign: "+", art: ["read"], types: ["dms:Image"], room: "root", when: "document.source.readers = %me" },
     { sign: "+", art: ["read"], types: ["dms:ScanSource"], room: "dms", when: "readers = %me" } ] },
   /**
@@ -30,6 +30,14 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" },
     { sign: "+", art: ["create", "write"], types: ["dms:Rendition"], room: "root" },
     { sign: "+", art: ["create"], types: ["dms:Image"], room: "root" } ] },
+  /**
+   * For the drone of a vision model (work list `needsVision`): read documents everywhere and lock
+   * them by recording jobs. Cannot change a document; the text `vision` is stored through the
+   * module's operations.
+   */
+  { name: "visionRenderer", rights: [
+    { sign: "+", art: ["read"], types: ["dms:Document"], room: "root" },
+    { sign: "+", art: ["create", "write"], types: ["dms:VisionAttempt"], room: "root" } ] },
   /** For scan importers: may create documents in the scan sources, reads nothing. */
   { name: "importer", rights: [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" } ] },
@@ -42,7 +50,7 @@ export const profiles: ProfileDef[] = [
   /**
    * Only for the module's carrier `system`: acts inside the module's operations and hooks, which
    * check what callers may do: duplicate search, `lastImportAt`, links to sources and originals,
-   * `contentHash`, the texts of renderers, deleting the images of an earlier `md` when a document is
+   * `contentHash`, the texts of renderers and of the vision model, deleting the images of an earlier `md` when a document is
    * rendered again, and discarding derived results when the content is replaced.
    */
   { name: "keeper",
@@ -50,7 +58,7 @@ export const profiles: ProfileDef[] = [
     rights: [
     { sign: "+", art: ["read", "write"], types: ["dms:Document", "dms:ScanSource"], room: "root" },
     { sign: "+", art: ["read", "delete"], types: ["dms:Image"], room: "root" },
-    { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition"], room: "root" },
+    { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:VisionAttempt"], room: "root" },
     /** the rooms of scan sources, so that `get` on a source shows its end `room` */
     { sign: "+", art: ["read"], types: ["base:Room"], room: "dms" } ] },
   /** Only for the module's carrier `rooms`: gives each scan source its own room under the module room. */
@@ -77,6 +85,9 @@ export const carriers: CarrierDef[] = [
  *   `needsMdplain`), for renderers and clerks;
  * - `createScanSource {name, parent?, location?, description?, readers?}` creates a scan source
  *   with its own room under `parent` (by default the module room `dms`);
+ * - `visionJob {id}`, `storeVision {id, status: "done", texts: {vision}, metrics?, toolVersion?}` and
+ *   `failVision {id, status: "failed" | "retry", errorId, description, hint?}`: the job contract of
+ *   the drones for the work list `needsVision` (input, result, fault);
  * - `onContent` is the content hook.
  */
 export const operations: OperationDef[] = [
@@ -84,6 +95,9 @@ export const operations: OperationDef[] = [
   { name: "render", impersonates: ["system"] },
   { name: "setMdplain", impersonates: ["system"] },
   { name: "createScanSource", impersonates: ["rooms"] },
+  { name: "visionJob", impersonates: ["system"] },
+  { name: "storeVision", impersonates: ["system"] },
+  { name: "failVision", impersonates: ["system"] },
   { name: "onContent", impersonates: ["system"] },
   { name: "checkSourceLink" },
 ];
@@ -134,4 +148,11 @@ export const filters: Record<string, FilterDef> = {
   needsMd: { type: "dms:Document", where: "@needsMdDocling or @needsMdOcr or @needsMdConvert or @needsMdText" },
   /** Documents with md but without mdplain (the searched text); stored with setMdplain. */
   needsMdplain: { type: "dms:Document", where: "_texts.md.exists() and _texts.mdplain.empty()" },
+  /**
+   * Work list of the vision drone: PDFs and images (PNG, JPEG, TIFF) with `md` but without `vision`,
+   * not given up yet (no job, or the last one is to be retried).
+   */
+  needsVision: { type: "dms:Document", where: `_content.exists() and _texts.md.exists() and _texts.vision.empty()
+    and _content.mediaType in ('application/pdf', 'image/png', 'image/jpeg', 'image/tiff')
+    and (visionOutcome.empty() or visionOutcome = 'retry')` },
 };

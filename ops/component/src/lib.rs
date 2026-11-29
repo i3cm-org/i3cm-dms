@@ -66,6 +66,18 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::set_mdplain(&caller, &Kernel(&system), &params)
             }
+            "visionJob" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::vision_job(&caller, &Kernel(&system), &params)
+            }
+            "storeVision" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::store_vision(&caller, &Kernel(&system), &params, &now())
+            }
+            "failVision" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::fail_vision(&caller, &Kernel(&system), &params, &now())
+            }
             "createScanSource" => {
                 let rooms = conn.impersonate(CARRIER_ROOMS)?;
                 dms_logic::create_scan_source(&caller, &Kernel(&rooms), &params)

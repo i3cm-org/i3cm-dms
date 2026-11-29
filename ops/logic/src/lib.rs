@@ -8,10 +8,12 @@
 //! * `render` stores the result of a renderer: the rendering record, images and, when the
 //!   rendering succeeded, `md` and `mdplain`.
 //! * `setMdplain` stores `mdplain` for a document that has `md` but no `mdplain`.
+//! * `visionJob`, `storeVision`, `failVision`: the job contract of the vision drone (input, the
+//!   text `vision`, faults) for the work list `needsVision`.
 //! * `createScanSource` creates a scan source with its own room and its readers.
 //! * `onContent` (hook after new content of a document): keeps `contentHash` in step with the
 //!   content and, when the content was replaced, discards what was derived from the old one
-//!   (`md`, `mdplain`, images, rendition record, the link `duplicateOf`), so that the document is
+//!   (`md`, `mdplain`, `vision`, images, rendition and vision records, the link `duplicateOf`), so that the document is
 //!   rendered again.
 
 pub mod content;
@@ -21,6 +23,7 @@ pub mod render;
 pub mod source;
 pub mod time;
 pub mod view;
+pub mod vision;
 
 use serde_json::{Value, json};
 
@@ -29,6 +32,7 @@ pub use import::import;
 pub use plain::set_mdplain;
 pub use render::render;
 pub use source::{check_source_link, create_scan_source};
+pub use vision::{fail_vision, store_vision, vision_job};
 
 /// The module's carriers as the catalog names them (qualified with the module).
 pub const CARRIER_SYSTEM: &str = "dms:system";
@@ -36,6 +40,7 @@ pub const CARRIER_ROOMS: &str = "dms:rooms";
 
 pub const DOCUMENT: &str = "dms:Document";
 pub const RENDITION: &str = "dms:Rendition";
+pub const VISION: &str = "dms:VisionAttempt";
 pub const IMAGE: &str = "dms:Image";
 pub const SCAN_SOURCE: &str = "dms:ScanSource";
 pub const ROOM: &str = "base:Room";
@@ -55,6 +60,7 @@ pub const END_ROOM: &str = "room";
 
 pub const TEXT_MD: &str = "dms:md";
 pub const TEXT_MDPLAIN: &str = "dms:mdplain";
+pub const TEXT_VISION: &str = "dms:vision";
 
 /// Prefix of `contentHash` for file content; other prefixes belong to other modules (mails).
 pub const HASH_PREFIX: &str = "sha256:";
@@ -123,12 +129,13 @@ pub fn error(id: &str, description: &str, params: Value) -> String {
 /// otherwise.
 pub fn status_of(error_id: &str) -> u16 {
     match error_id {
-        "dms.duplicate" | "dms.md_present" | "dms.mdplain_present" => 409,
+        "dms.duplicate" | "dms.md_present" | "dms.mdplain_present" | "dms.vision_present" | "dms.vision_failed" => 409,
         "dms.bad_source" | "dms.no_module_room" | "rights.denied" => 404,
         "dms.render_mail"
         | "dms.too_many_images"
         | "dms.no_content"
         | "dms.no_md"
+        | "dms.not_for_vision"
         | "dms.concern_not_readable"
         | "dms.too_many_duplicates" => 422,
         _ => 400,

@@ -5,14 +5,14 @@
 //!   prefix than `sha256:`: nothing to do, the owning module keeps that hash.
 //! * `contentHash` equal to the content's hash: nothing to do (this also ends the hook chain).
 //! * No `contentHash` yet (first content): set it.
-//! * Another `sha256:` hash (content replaced): set the new hash, end `md` and `mdplain`, delete the
-//!   images, detach the rendition record and end the link `duplicateOf` (the content differs now),
-//!   all in the same order.
+//! * Another `sha256:` hash (content replaced): set the new hash, end `md`, `mdplain` and `vision`,
+//!   delete the images, detach the rendition and vision records and end the link `duplicateOf`
+//!   (the content differs now), all in the same order.
 
 use serde_json::{Value, json};
 
 use crate::view::{all_ends, attribute, has_text, has_type, is_mail, listed};
-use crate::{DOCUMENT, END_DUPLICATE, END_IMAGES, HASH_PREFIX, Host, RENDITION, TEXT_MD, TEXT_MDPLAIN, error};
+use crate::{DOCUMENT, END_DUPLICATE, END_IMAGES, HASH_PREFIX, Host, RENDITION, TEXT_MD, TEXT_MDPLAIN, TEXT_VISION, VISION, error};
 
 pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = params.get("id").and_then(Value::as_str).ok_or_else(|| {
@@ -45,7 +45,7 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let replaced = old_hash.is_some();
     let mut images = vec![];
     if replaced {
-        for text in [TEXT_MD, TEXT_MDPLAIN] {
+        for text in [TEXT_MD, TEXT_MDPLAIN, TEXT_VISION] {
             if has_text(&view, text) {
                 ops.push(json!({ "op": "text", "id": id, "textType": text, "content": null }));
             }
@@ -54,8 +54,10 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
         for image in &images {
             ops.push(json!({ "op": "delete", "id": image }));
         }
-        if has_type(&view, RENDITION) {
-            ops.push(json!({ "op": "detach", "id": id, "type": RENDITION }));
+        for record in [RENDITION, VISION] {
+            if has_type(&view, record) {
+                ops.push(json!({ "op": "detach", "id": id, "type": record }));
+            }
         }
         if !listed(&view, END_DUPLICATE).is_empty() {
             ops.push(json!({ "op": "unlink", "id": id, "end": END_DUPLICATE }));

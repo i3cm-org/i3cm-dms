@@ -4,6 +4,7 @@ mod import;
 mod plain;
 mod render;
 mod source;
+mod vision;
 
 /// The declarations in `module.ts` that the component relies on: the carriers it impersonates, the
 /// operations allowed to do so, and the hook. Read as text, as the catalog tool does.
@@ -14,7 +15,15 @@ fn module_declares_carriers_operations_and_hook() {
     let (ns, name) = crate::CARRIER_SYSTEM.split_once(':').unwrap();
     assert!(flat.contains(r#"name: "dms", requires"#) && ns == "dms");
     assert!(flat.contains(&format!(r#"{{ name: "{name}", profiles: ["keeper"] }}"#)), "carrier");
-    for op in ["import", "render", "setMdplain", "onContent"] {
+    for op in [
+        "import",
+        "render",
+        "setMdplain",
+        "visionJob",
+        "storeVision",
+        "failVision",
+        "onContent",
+    ] {
         assert!(
             flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}"] }}"#)),
             "operation {op}"

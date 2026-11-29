@@ -83,6 +83,21 @@ fn replaced_content_discards_texts_images_and_rendition() {
 }
 
 #[test]
+fn replaced_content_discards_the_vision_text_and_record() {
+    let mut v = view(Some("sha256:aaaa"), "image/png", &["dms:md", "dms:vision"], &[], false);
+    v["types"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "type": "dms:VisionAttempt", "implied": false }));
+    let f = Fake::new(v);
+    run(&f);
+    let ops = f.ops();
+    assert!(ops.contains(&json!({ "op": "text", "id": ID, "textType": "dms:vision", "content": null })));
+    assert!(ops.contains(&json!({ "op": "detach", "id": ID, "type": "dms:VisionAttempt" })));
+    assert!(!ops.contains(&json!({ "op": "detach", "id": ID, "type": "dms:Rendition" })));
+}
+
+#[test]
 fn replaced_content_ends_only_present_texts_and_keeps_mail_texts() {
     let f = Fake::new(view(Some("sha256:aaaa"), "text/plain", &["dms:txt", "dms:mdplain"], &[], false));
     run(&f);

@@ -10,13 +10,15 @@ import { Carrier, Room } from "@i3cm/base";
  *   embedded;
  * - `mdplain`: `md` without images, stored together with `md` by the renderer or later with
  *   `setMdplain`. Only this text is searched.
+ * - `vision`: Markdown describing what the pages or the image show, written by a vision model
+ *   (`storeVision`) after `md`; not searched, a model's description must not change the hits.
  * A document can be attached to any object through `concerns`; every object then shows its
  * documents at the opposite end `documents`. `contentHash` is the duplicate key with its method as
  * prefix (`sha256:<hex>` for files); `duplicateOf` points to the original with the same content.
  */
 @ns("dms") @hasContent()
-@texts("txt:text/plain", "html:text/html", "md:text/markdown", "mdplain:text/markdown")
-@noGrep("txt", "html", "md")
+@texts("txt:text/plain", "html:text/html", "md:text/markdown", "mdplain:text/markdown", "vision:text/markdown")
+@noGrep("txt", "html", "md", "vision")
 export class Document {
   @indexed title!: string;
   @indexed documentDate?: LocalDate;
@@ -50,6 +52,28 @@ export class Rendition {
   mdChars?: Int;
   mdTables?: Int;
   mdNote?: string;
+}
+
+/**
+ * Record of the jobs of a vision model for a document (the text `vision`), attached to it. Written
+ * by the operations `storeVision` and `failVision` in the caller's identity; a clerk removes it to
+ * have the document described again.
+ * - `visionOutcome`: `done` (the text is stored), `retry` (a passing fault; the document stays in
+ *   `needsVision`), `failed` (given up: reported so, or the third try).
+ * - `visionTries`: jobs reported for the document, counted by the module.
+ * - `visionErrorId`, `visionNote`: the fault of the last failed job.
+ * - `visionPages`, `visionChars`: figures of the result, if the drone reports them.
+ */
+@ns("dms") @requires(Document)
+export class VisionAttempt {
+  @indexed visionOutcome!: Enum<"done" | "retry" | "failed">;
+  visionTries!: Int;
+  visionTriedAt!: DateTime;
+  visionToolVersion?: string;
+  visionPages?: Int;
+  visionChars?: Int;
+  visionErrorId?: string;
+  visionNote?: string;
 }
 
 /** An image taken from a document; part of it and deleted with it. `md` links to it by `name`. */

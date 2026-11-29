@@ -15,10 +15,12 @@ the module room `dms`.
 ## Types
 
 - `dms:Document`: binary content with media type and file name, versions from
-  the object history, and four texts. `txt` and `html` are the verbatim parts
+  the object history, and five texts. `txt` and `html` are the verbatim parts
   of a mail (empty for scans and files); `md` is the best Markdown of the
   content, with images only as links to its parts (`images/<name>/<name>`),
-  never embedded; `mdplain` is `md` without images and the only searched text.
+  never embedded; `mdplain` is `md` without images and the only searched text;
+  `vision` is Markdown describing what the pages or the image show, written by
+  a vision model after `md` and not searched.
   Attributes: `title`, `documentDate`, `sender`, `contentHash` (the duplicate
   key with its method as prefix, `sha256:<hex>` for files). References:
   `concerns` (any objects; each shows its documents at the end `documents`),
@@ -30,6 +32,13 @@ the module room `dms`.
   `skipped`, `failed`), `mdTries` the tries of that family, `mdTriedAt` the
   time. `mdTool`, `mdToolVersion`, `mdPages`, `mdChars`, `mdTables` and
   `mdNote` describe the tool and its result.
+- `dms:VisionAttempt`: record of the jobs of a vision model for a document,
+  attached to it. `visionOutcome` is `done` (the text `vision` is stored),
+  `retry` (a passing fault, the document stays in `needsVision`) or `failed`
+  (given up: reported so, or the third job); `visionTries` counts the jobs,
+  `visionTriedAt` is the time of the last. `visionToolVersion`, `visionPages`,
+  `visionChars`, `visionErrorId` and `visionNote` describe the tool, the
+  result or the last fault.
 - `dms:Image`: an image of a document's `md`; part of the document
   (`document`) and deleted with it. Has content, a `name` (`md` links to it by
   that name), and optionally `page` and `caption`. The images of a document
@@ -48,10 +57,11 @@ Rights apply everywhere unless a profile is limited to the module room `dms`
 
 | Profile | Rights |
 |---|---|
-| `reader` | reads documents, rendering records, images, scan sources and binders |
-| `clerk` | `reader`, plus: writes, creates and deletes documents, images and binders, and moves them between rooms (`place`, `remove`); writes and deletes rendering records |
-| `sourceReader` | reads documents, rendering records and images of the scan sources that name the account or one of its groups in `readers`, in every room (the right follows the source, also after a document was filed elsewhere); reads those scan sources in the module room |
+| `reader` | reads documents, rendering and vision records, images, scan sources and binders |
+| `clerk` | `reader`, plus: writes, creates and deletes documents, images and binders, and moves them between rooms (`place`, `remove`); writes and deletes rendering and vision records |
+| `sourceReader` | reads documents, rendering and vision records and images of the scan sources that name the account or one of its groups in `readers`, in every room (the right follows the source, also after a document was filed elsewhere); reads those scan sources in the module room |
 | `renderer` | reads documents and images, creates and writes rendering records, creates images; cannot change a document's attributes, content or texts (results go through `render`) |
+| `visionRenderer` | reads documents, creates and writes vision records (and so locks documents of `needsVision`); cannot change a document (results go through `storeVision` and `failVision`) |
 | `importer` | creates documents in the module room (so in the scan sources); reads nothing |
 | `sourceAdmin` | reads, writes, creates and deletes scan sources in the module room and names their readers; reads accounts and groups. The readers read the source's documents in every room; only `import` and accounts that may write a document (`clerk`) tie a document to a source |
 
@@ -73,6 +83,7 @@ its filter (`POST /v1/locks {"filter": "@dms:needsMdDocling", "limit": 5}`).
 | `needsMdOcrFirst` | `needsMdOcr` plus PDFs not tried yet: for an OCR renderer where no docling renderer runs |
 | `needsMd` | all of the first four; for overview and figures, not for locking |
 | `needsMdplain` | documents with `md` but without `mdplain` (see `setMdplain`) |
+| `needsVision` | PDFs and images (PNG, JPEG, TIFF) with `md` but without `vision`, with no vision record or one to `retry`: the work list of the vision drone |
 
 A document is in a family's list while it has content but no `md`, and either
 has no rendering record yet or the same family failed fewer than three times.
@@ -96,7 +107,7 @@ from the mail module and never match.
 A document appears in every view except `rendering` (which lists only
 rendering records) with title, date, sender, file name and the number of
 objects it concerns, and as files: the content under its file name,
-`text.md` (`md`), `text.plain.md` (`mdplain`) and a folder `images` with one
+`text.md` (`md`), `text.plain.md` (`mdplain`), `text.vision.md` (`vision`) and a folder `images` with one
 folder per image holding the image file (hence the link
 `images/<name>/<name>`).
 
@@ -186,6 +197,31 @@ practice a `renderer` or a `clerk`. Attaching is asked as
 renderers store `mdplain` only where a rendering record is attached. Refused:
 an empty text, a `data:` URI, a document without `md` or with `mdplain`.
 
+### `visionJob`, `storeVision`, `failVision`
+
+The job contract of the vision drone for the work list `needsVision`; the drone
+locks the document (its account needs `visionRenderer`) and passes the lock to
+`storeVision` and `failVision`, releasing it there.
+
+- `visionJob {id}` → `{worker: "vision", task: {mediaType}, inputs: [{name:
+  "content", object, sha256}]}`: the input of the job, the same for the same
+  job. Writes nothing.
+- `storeVision {id, status: "done", texts: {vision}, metrics?: {pages?,
+  chars?}, toolVersion?}` → `{id, tries}`: records the job as `done` and
+  stores the text `vision`. Other figures in `metrics` are ignored; other
+  texts and other statuses are refused.
+- `failVision {id, status: "failed" | "retry", errorId, description, hint?}` →
+  `{id, tries, outcome}`: records the fault. `retry` keeps the document in the
+  work list up to the third job, which is recorded as `failed`; `failed` gives
+  it up at once.
+
+The record is written in the caller's identity and bound to the version of the
+document read at the start; the text is written as the module's carrier. All
+three refuse a document outside the work list (`dms.not_for_vision`) and a
+closed job: `dms.vision_present` or `dms.vision_failed`, both 409, so that a
+drone may take a 409 of `failVision` as reported already. To have a document
+described again, a `clerk` ends `vision` and removes its vision record.
+
 ### `createScanSource`
 
 `{name, parent?, location?, description?, readers?}` → `{id, room}`
@@ -202,8 +238,9 @@ refused: credentials belong to the importer's configuration.
 
 Runs after new content of a document (also of subtypes), on every way of
 writing content, and keeps `contentHash` in step with it. On first content it
-sets the hash. When the content was replaced, it also ends `md` and `mdplain`,
-deletes the images, detaches the rendering record and ends the link
+sets the hash. When the content was replaced, it also ends `md`, `mdplain` and
+`vision`, deletes the images, detaches the rendering and vision records and
+ends the link
 `duplicateOf`, so that the document falls into its renderer's filter again.
 Documents without content, content for which the core reports no hash, mails
 and hashes of other methods (another prefix than `sha256:`) are left alone.
@@ -228,7 +265,7 @@ next step) and `status` (the HTTP status).
 | `dms.bad_params` | 400 | a parameter is missing or malformed; `params.param` names it |
 | `dms.render_ok_without_texts` | 400 | `render`: outcome `ok` without `md` and `mdplain` |
 | `dms.render_payload_without_ok` | 400 | `render`: texts or images with another outcome than `ok` |
-| `dms.md_inline_image` | 400 | `render`, `setMdplain`: a text embeds an image as a `data:` URI |
+| `dms.md_inline_image` | 400 | `render`, `setMdplain`, `storeVision`: a text embeds an image as a `data:` URI |
 | `dms.no_hash` | 400 | `import`: the core reported no hash for the content |
 | `dms.order_result` | 400 | the core did not report a created object or the document's room |
 | `dms.unknown_operation` | 400 | the component has no operation of that name |
@@ -239,10 +276,13 @@ next step) and `status` (the HTTP status).
 | `dms.duplicate` | 409 | `import`: the file was already imported from this scan source (`params.existing`, if readable) |
 | `dms.md_present` | 409 | `render`: the document has `md` already |
 | `dms.mdplain_present` | 409 | `setMdplain`: the document has `mdplain` already |
+| `dms.vision_present` | 409 | `visionJob`, `storeVision`, `failVision`: the document has `vision` already |
+| `dms.vision_failed` | 409 | `visionJob`, `storeVision`, `failVision`: the vision model gave up on the document |
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
 | `dms.no_content` | 422 | `render`: the document has no content |
 | `dms.too_many_images` | 422 | `render`: more than 500 images of an earlier `md` to replace |
 | `dms.no_md` | 422 | `setMdplain`: the document has no `md` |
+| `dms.not_for_vision` | 422 | `visionJob`, `storeVision`, `failVision`: not a PDF or image with content and `md` |
 | `dms.concern_not_readable` | 422 | `import`: the caller cannot read an object named in `concerns` (`params.concern`) |
 | `dms.too_many_duplicates` | 422 | `import`: more than 10,000 documents have the same content |
 
