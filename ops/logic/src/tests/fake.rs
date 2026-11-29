@@ -19,6 +19,8 @@ pub struct Fake {
     pub queries: RefCell<Vec<Value>>,
     /// `{name: id}` for `rooms`; null means the module has no rooms here.
     pub rooms: Value,
+    /// Arts `may` answers true for, e.g. `write@dms:Rendition`.
+    pub may: Vec<String>,
 }
 
 impl Fake {
@@ -75,6 +77,9 @@ impl Host for Fake {
             None
         };
         Ok(json!({ "items": page, "next": next }))
+    }
+    fn may(&self, _id: &str, art: &str) -> Result<bool, String> {
+        Ok(self.may.iter().any(|a| a == art))
     }
     fn rooms(&self) -> Result<Value, String> {
         Ok(if self.rooms.is_null() { json!({}) } else { self.rooms.clone() })

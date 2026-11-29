@@ -68,6 +68,8 @@ export const carriers: CarrierDef[] = [
  *   imported from the same source (`dms.duplicate`), otherwise links duplicates to the original;
  * - `render {id, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?, mdplain?,
  *   images?}` stores a renderer's result: rendering record, images, `md` and `mdplain`;
+ * - `setMdplain {id, mdplain}` stores `mdplain` for a document that has `md` but none (filter
+ *   `needsMdplain`), for renderers and clerks;
  * - `createScanSource {name, parent?, location?, description?, readers?}` creates a scan source
  *   with its own room under `parent` (by default the module room `dms`);
  * - `onContent` is the content hook.
@@ -75,6 +77,7 @@ export const carriers: CarrierDef[] = [
 export const operations: OperationDef[] = [
   { name: "import", impersonates: ["system"] },
   { name: "render", impersonates: ["system"] },
+  { name: "setMdplain", impersonates: ["system"] },
   { name: "createScanSource", impersonates: ["rooms"] },
   { name: "onContent", impersonates: ["system"] },
 ];
@@ -108,6 +111,16 @@ export const filters: Record<string, FilterDef> = {
   needsMdText: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
     and _content.mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown')
     and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3))` },
+  /**
+   * Like needsMdOcr, but also PDFs not tried yet: for an OCR renderer where no docling renderer
+   * runs. The two lists overlap on fresh PDFs; a renderer takes them by lock, so none is done twice.
+   */
+  needsMdOcrFirst: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
+    and ((_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage.empty())
+      or (_content.mediaType = 'application/pdf' and mdStage = 'docling' and mdOutcome in ('poor', 'empty'))
+      or (_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage = 'ocr' and mdOutcome = 'failed' and mdTries < 3))` },
   /** All of them: overview and figures, not meant for locking. */
   needsMd: { type: "dms:Document", where: "@needsMdDocling or @needsMdOcr or @needsMdConvert or @needsMdText" },
+  /** Documents with md but without mdplain (the searched text); stored with setMdplain. */
+  needsMdplain: { type: "dms:Document", where: "_texts.md.exists() and _texts.mdplain.empty()" },
 };

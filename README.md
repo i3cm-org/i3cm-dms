@@ -38,7 +38,10 @@ nothing), `sourceAdmin`.
 Work lists for renderers, one per tool family: `needsMdDocling` (PDF, DOCX,
 PPTX, XLSX), `needsMdOcr` (images, and PDFs that docling judged `poor` or
 `empty`), `needsMdConvert` (OpenDocument, legacy Office, RTF), `needsMdText`
-(plain text, HTML, CSV, Markdown), and `needsMd` for all of them. A document
+(plain text, HTML, CSV, Markdown), and `needsMd` for all of them.
+`needsMdOcrFirst` is `needsMdOcr` plus PDFs not tried yet, for an OCR renderer
+where no docling renderer runs. `needsMdplain` holds documents with `md` but
+without `mdplain`. A document
 matches while it has content but no `md`, its family has not tried it yet or
 failed fewer than three times. Media types are compared without parameters.
 
@@ -67,6 +70,9 @@ carriers are `system` (profile `keeper`) and `rooms` (profile `roomMaker`).
   images without `ok`, `data:` URIs in the Markdown, image names already used,
   documents that have `md`, mails. A renderer's lock on the document covers the
   whole operation (header `I3cm-Lock`).
+- `setMdplain {id, mdplain}` stores `mdplain` for a document that has `md`
+  but none (filter `needsMdplain`), for accounts that may record renderings or
+  write the document.
 - `createScanSource {name, parent?, location?, description?, readers?}` creates
   a scan source with its own room under `parent` (by default the module room
   `dms`); locations with credentials are refused.
@@ -75,15 +81,19 @@ carriers are `system` (profile `keeper`) and `rooms` (profile `roomMaker`).
   `md` and `mdplain`, deletes the images and detaches the rendition record, so
   that the document falls into its renderer's filter again. Mails and hashes of
   other methods are left alone. Needs a core that ends a text with
-  `"content": null`. A link `duplicateOf` stays when the content changes.
+  `"content": null`. It also ends the link `duplicateOf`.
 
 ```sh
 cd ops && cargo test -p dms-logic
 cargo build --release --target wasm32-wasip2 -p dms-ops   # target/wasm32-wasip2/release/dms_ops.wasm
 ```
 
+Errors carry `hint` (the next step) and `status` (409 for conflicts with the
+current state, 404 for objects not found, 422 for requests refused for this
+object, else 400). Objects named in `concerns` must be readable for the caller.
+
 Status: declarative part checked with the core's `typecat check`; code checked
-with unit tests. Built against the module interface `i3cm:module@0.6.2`.
+with unit tests. Built against the module interface `i3cm:module@0.6.6`.
 
 ## License
 

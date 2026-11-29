@@ -33,7 +33,10 @@ fn other(id: &str, created: &str, source: Option<&str>, duplicate_of: Option<&st
 }
 
 fn hosts(others: Vec<Value>) -> (Fake, Fake) {
-    let caller = Fake::default().creating(json!({ "d": DOC }));
+    let caller = Fake::default()
+        .creating(json!({ "d": DOC }))
+        .with("c1", json!({ "id": "c1" }))
+        .with("c2", json!({ "id": "c2" }));
     let mut system = Fake::default().with(SRC, source_view()).with(DOC, doc_view(None));
     system.query_items = std::iter::once(json!({ "id": DOC, "created_at": NOW, "references": {} }))
         .chain(others)
@@ -88,7 +91,9 @@ fn a_caller_without_rights_never_reaches_the_carriers_writes() {
         }
     }
     let (_, system) = hosts(vec![]);
-    assert_eq!(import(&Denied, &system, &params(), NOW).unwrap_err(), "rights.denied");
+    let mut p = params();
+    p.as_object_mut().unwrap().remove("concerns");
+    assert_eq!(import(&Denied, &system, &p, NOW).unwrap_err(), "rights.denied");
     assert!(system.ops().is_empty(), "no lock and no write of the carrier");
 }
 
@@ -262,4 +267,24 @@ fn title_and_date_are_taken_over() {
 fn media_types_are_normalized() {
     assert_eq!(crate::normalize_media_type("Text/Plain; charset=UTF-8"), "text/plain");
     assert_eq!(crate::normalize_media_type("application/pdf"), "application/pdf");
+}
+
+#[test]
+fn concerns_the_caller_cannot_read_are_refused_before_anything_is_written() {
+    let (mut caller, system) = hosts(vec![]);
+    caller.views.remove("c2");
+    let e = import(&caller, &system, &params(), NOW).unwrap_err();
+    assert!(
+        e.contains("dms.concern_not_readable") && e.contains("\"status\":422") && e.contains("\"hint\""),
+        "{e}"
+    );
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+}
+
+#[test]
+fn errors_carry_hint_and_status() {
+    let (caller, system) = hosts(vec![other("old", "2026-01-01T00:00:00Z", Some(SRC), None)]);
+    let e: Value = serde_json::from_str(&import(&caller, &system, &params(), NOW).unwrap_err()).unwrap();
+    assert_eq!(e["status"], 409);
+    assert!(e["hint"].is_string() && e["params"]["hint"].is_string());
 }

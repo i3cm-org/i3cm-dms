@@ -1,6 +1,7 @@
 mod content;
 mod fake;
 mod import;
+mod plain;
 mod render;
 mod source;
 
@@ -13,9 +14,20 @@ fn module_declares_carriers_operations_and_hook() {
     let (ns, name) = crate::CARRIER_SYSTEM.split_once(':').unwrap();
     assert!(flat.contains(r#"name: "dms", requires"#) && ns == "dms");
     assert!(flat.contains(&format!(r#"{{ name: "{name}", profiles: ["keeper"] }}"#)), "carrier");
+    for op in ["import", "render", "setMdplain", "onContent"] {
+        assert!(
+            flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}"] }}"#)),
+            "operation {op}"
+        );
+    }
+    let rooms = crate::CARRIER_ROOMS.split_once(':').unwrap().1;
     assert!(
-        flat.contains(&format!(r#"{{ name: "onContent", impersonates: ["{name}"] }}"#)),
-        "operation"
+        flat.contains(&format!(r#"{{ name: "{rooms}", profiles: ["roomMaker"] }}"#)),
+        "carrier rooms"
+    );
+    assert!(
+        flat.contains(&format!(r#"{{ name: "createScanSource", impersonates: ["{rooms}"] }}"#)),
+        "operation createScanSource"
     );
     assert!(
         flat.contains(r#"{ type: "dms:Document", on: "content", phase: "after", op: "onContent" }"#),

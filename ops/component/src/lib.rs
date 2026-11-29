@@ -34,6 +34,10 @@ impl dms_logic::Host for Kernel<'_> {
     fn rooms(&self) -> Result<Value, String> {
         parse(self.0.rooms()?)
     }
+
+    fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+        self.0.may(id, art)
+    }
 }
 
 /// The current time as RFC 3339 (WASI wall clock).
@@ -57,6 +61,10 @@ impl Guest for Dms {
             "render" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::render(&caller, &Kernel(&system), &params, &now())
+            }
+            "setMdplain" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::set_mdplain(&caller, &Kernel(&system), &params)
             }
             "createScanSource" => {
                 let rooms = conn.impersonate(CARRIER_ROOMS)?;

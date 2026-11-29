@@ -6,13 +6,13 @@
 //! * `contentHash` equal to the content's hash: nothing to do (this also ends the hook chain).
 //! * No `contentHash` yet (first content): set it.
 //! * Another `sha256:` hash (content replaced): set the new hash, end `md` and `mdplain`, delete the
-//!   images and detach the rendition record, all in the same order. A link `duplicateOf` stays:
-//!   module code sees no link ids to end it.
+//!   images, detach the rendition record and end the link `duplicateOf` (the content differs now),
+//!   all in the same order.
 
 use serde_json::{Value, json};
 
-use crate::view::{all_ends, attribute, has_text, has_type, is_mail};
-use crate::{DOCUMENT, END_IMAGES, HASH_PREFIX, Host, RENDITION, TEXT_MD, TEXT_MDPLAIN, error};
+use crate::view::{all_ends, attribute, has_text, has_type, is_mail, listed};
+use crate::{DOCUMENT, END_DUPLICATE, END_IMAGES, HASH_PREFIX, Host, RENDITION, TEXT_MD, TEXT_MDPLAIN, error};
 
 pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = params.get("id").and_then(Value::as_str).ok_or_else(|| {
@@ -56,6 +56,9 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         if has_type(&view, RENDITION) {
             ops.push(json!({ "op": "detach", "id": id, "type": RENDITION }));
+        }
+        if !listed(&view, END_DUPLICATE).is_empty() {
+            ops.push(json!({ "op": "unlink", "id": id, "end": END_DUPLICATE }));
         }
     }
     host.order(&Value::Array(ops))?;

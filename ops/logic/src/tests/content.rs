@@ -137,3 +137,12 @@ fn missing_id_is_an_error() {
     let e = on_content(&f, &json!({})).unwrap_err();
     assert!(e.contains("dms.bad_params"));
 }
+
+#[test]
+fn replaced_content_ends_the_link_to_the_original() {
+    let mut v = view(Some("sha256:aaaa"), "application/pdf", &[], &[], false);
+    v["references"]["duplicateOf"] = json!(["orig"]);
+    let f = Fake::new(v);
+    run(&f);
+    assert_eq!(f.ops().last().unwrap(), &json!({ "op": "unlink", "id": ID, "end": "duplicateOf" }));
+}

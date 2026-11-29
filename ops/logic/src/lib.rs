@@ -7,6 +7,7 @@
 //!   a file already imported from the same source is refused.
 //! * `render` stores the result of a renderer: the rendering record, images and, when the
 //!   rendering succeeded, `md` and `mdplain`.
+//! * `setMdplain` stores `mdplain` for a document that has `md` but no `mdplain`.
 //! * `createScanSource` creates a scan source with its own room and its readers.
 //! * `onContent` (hook after new content of a document): keeps `contentHash` in step with the
 //!   content and, when the content was replaced, discards what was derived from the old one
@@ -14,6 +15,7 @@
 
 pub mod content;
 pub mod import;
+pub mod plain;
 pub mod render;
 pub mod source;
 pub mod time;
@@ -23,6 +25,7 @@ use serde_json::{Value, json};
 
 pub use content::on_content;
 pub use import::import;
+pub use plain::set_mdplain;
 pub use render::render;
 pub use source::create_scan_source;
 
@@ -78,6 +81,11 @@ pub trait Host {
     fn rooms(&self) -> Result<Value, String> {
         Ok(json!({}))
     }
+    /// Whether this identity may do `art` (`read`, `write`, `write@ns:Type`, `remove`, `delete`)
+    /// on the object now; `false` for objects it cannot see.
+    fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// Name of the module room.
@@ -98,10 +106,27 @@ pub(crate) fn module_room(host: &dyn Host) -> Result<String, String> {
         })
 }
 
-/// A module error as the kernel expects it: JSON with `error_id`, `description`, `params`.
-/// `params.hint` names the next step.
+/// A module error as the kernel expects it: JSON with `error_id`, `description`, `params`, `hint`
+/// (the next step, also kept in `params.hint` for older clients) and `status`.
 pub fn error(id: &str, description: &str, params: Value) -> String {
-    json!({ "error_id": id, "description": description, "params": params }).to_string()
+    let hint = params.get("hint").cloned().unwrap_or(Value::Null);
+    let mut e = json!({ "error_id": id, "description": description, "params": params, "status": status_of(id) });
+    if !hint.is_null() {
+        e["hint"] = hint;
+    }
+    e.to_string()
+}
+
+/// HTTP status of a module error: 409 for conflicts with the current state, 404 for objects that
+/// are not there (or not visible), 422 for requests the module will not do for this object, 400
+/// otherwise.
+pub fn status_of(error_id: &str) -> u16 {
+    match error_id {
+        "dms.duplicate" | "dms.md_present" | "dms.mdplain_present" | "dms.image_name_taken" => 409,
+        "dms.bad_source" | "dms.no_module_room" | "rights.denied" => 404,
+        "dms.render_mail" | "dms.no_content" | "dms.no_md" | "dms.concern_not_readable" | "dms.too_many_duplicates" => 422,
+        _ => 400,
+    }
 }
 
 /// A parameter error naming the parameter and the next step.

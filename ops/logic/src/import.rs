@@ -80,6 +80,18 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         },
     };
 
+    // every object named in `concerns` must be readable for the caller (linking needs it); say so
+    // before anything is written
+    for c in &concerns {
+        if caller.get(c).is_err() {
+            return Err(error(
+                "dms.concern_not_readable",
+                "an object named in concerns cannot be read by the caller",
+                json!({ "concern": c, "hint": "leave concerns out and link them later as a clerk, or give the importing account read on them" }),
+            ));
+        }
+    }
+
     // 2: the document in the caller's identity
     let mut attrs = Map::new();
     attrs.insert("title".into(), json!(title(title_param, filename, now)));
