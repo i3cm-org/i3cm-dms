@@ -6,12 +6,15 @@
 //!
 //! * `ok` needs `md` and `mdplain`, both not empty; an empty result is reported as `empty`;
 //! * any other outcome carries no texts and no images;
-//! * `md` embeds no `data:` URI; image names are unique in the call and free at the document;
+//! * `md` embeds no `data:` URI; image names are unique in the call;
 //! * a document with `md` and a mail are refused.
 //!
-//! Then, in the renderer's identity, the rendering record (tries counted per tool family) and the
-//! images in the document's room; as the carrier `system`, `md` and `mdplain`. The renderer's lock
-//! on the document belongs to the order and covers all of it.
+//! Then, with `ok`, the carrier `system` deletes the images the document still has: they belonged
+//! to an earlier `md` that was ended to render the document again, and the new `md` brings its own
+//! (a renderer numbers them from `img-001` again). In the renderer's identity follow the rendering
+//! record (tries counted per tool family) and the new images in the document's room; as the
+//! carrier, `md` and `mdplain`. The renderer's lock on the document belongs to the order and
+//! covers all of it; a failing step cancels the whole call.
 
 use serde_json::{Map, Value, json};
 
@@ -110,22 +113,15 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         return Err(error(
             "dms.md_present",
             "the document has md already",
-            json!({ "id": id, "hint": "to render it again, remove its rendering record (dms:Rendition) or give it new content" }),
+            json!({ "id": id, "hint": "to render it again, end md and mdplain and remove its rendering record (dms:Rendition), or give it new content" }),
         ));
     }
-    if !images.is_empty() {
-        for existing in all_ends(system, id, &view, END_IMAGES)? {
-            let v = system.get(&existing)?;
-            let name = attribute(&v, IMAGE, "name").and_then(Value::as_str);
-            if let Some(n) = name.filter(|n| images.iter().any(|i| same_name(i.name, n))) {
-                return Err(error(
-                    "dms.image_name_taken",
-                    "the document has an image of this name",
-                    json!({ "name": n, "hint": "give every image of a document its own name" }),
-                ));
-            }
-        }
-    }
+    // images of an earlier md: replaced by those of the new one
+    let stale = if outcome == "ok" {
+        all_ends(system, id, &view, END_IMAGES)?
+    } else {
+        vec![]
+    };
     let room = view.get("room").and_then(Value::as_str).ok_or_else(|| {
         error(
             "dms.order_result",
@@ -171,6 +167,9 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { IMAGE: attrs } }));
         ops.push(json!({ "op": "content", "id": r, "mediaType": img.media_type, "filename": img.name, "upload": img.upload }));
         ops.push(json!({ "op": "link", "reference": LINK_IMAGE, "from": r, "to": id }));
+    }
+    if !stale.is_empty() {
+        system.order(&Value::Array(stale.iter().map(|i| json!({ "op": "delete", "id": i })).collect()))?;
     }
     caller.order(&Value::Array(ops))?;
 

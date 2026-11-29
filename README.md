@@ -29,9 +29,9 @@ search and file-system functions of the i3cm core.
 ## Profiles
 
 `reader`, `clerk`, `sourceReader` (documents of the scan sources that name the
-account in `readers`, wherever they were filed), `renderer` (reads documents, records rendering attempts,
-cannot change documents), `importer` (creates documents in scan sources, reads
-nothing), `sourceAdmin`.
+account in `readers`, wherever they were filed), `renderer` (reads documents,
+records rendering attempts, cannot change documents), `importer` (creates
+documents in scan sources, reads nothing), `sourceAdmin`.
 
 ## Named filters
 
@@ -66,10 +66,12 @@ carriers are `system` (profile `keeper`) and `rooms` (profile `roomMaker`).
 - `render {id, stage, outcome, tool, toolVersion?, pages?, chars?, tables?,
   note?, md?, mdplain?, images?}` stores a renderer's result: the rendering
   record (tries counted per tool family), the images in the document's room and,
-  for `ok`, `md` and `mdplain`. Refused: `ok` without both texts, texts or
-  images without `ok`, `data:` URIs in the Markdown, image names already used,
-  documents that have `md`, mails. A renderer's lock on the document covers the
-  whole operation (header `I3cm-Lock`).
+  for `ok`, `md` and `mdplain`. With `ok`, images the document still has from
+  an earlier `md` are deleted first: to render a document again, end `md` and
+  `mdplain` and remove its rendering record. Refused: `ok` without both texts,
+  texts or images without `ok`, `data:` URIs in the Markdown, two images of one
+  name, documents that have `md`, mails. A renderer's lock on the document
+  covers the whole operation (header `I3cm-Lock`).
 - `setMdplain {id, mdplain}` stores `mdplain` for a document that has `md`
   but none (filter `needsMdplain`), for accounts that may record renderings
   (write the attached rendering record or attach one) or write the document.

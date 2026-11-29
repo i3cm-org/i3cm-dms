@@ -142,21 +142,11 @@ fn checks_refuse_before_anything_is_written() {
 }
 
 #[test]
-fn image_names_are_unique_in_the_call_and_at_the_document() {
+fn image_names_are_unique_in_the_call() {
     let mut p = ok_params();
     p["images"] = json!([ { "upload": "u1", "mediaType": "image/png", "name": "a.png" }, { "upload": "u2", "mediaType": "image/png", "name": "a.png" } ]);
     let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
     assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("dms.image_name_taken"));
-
-    let mut p = ok_params();
-    p["images"] = json!([ { "upload": "u1", "mediaType": "image/png", "name": "old.png" } ]);
-    let (caller, system) = hosts(doc("application/pdf", &[], None, &["i1"]));
-    let system = system.with(
-        "i1",
-        json!({ "parts": [ { "type": "dms:Image", "attributes": { "name": "old.png" } } ] }),
-    );
-    assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("dms.image_name_taken"));
-    assert!(caller.ops().is_empty());
 
     let mut p = ok_params();
     p["images"] = json!([ { "upload": "u1", "mediaType": "image/png", "name": "../x.png" } ]);
@@ -212,37 +202,42 @@ fn image_names_are_plain_and_unique_regardless_of_case() {
     p["images"] = json!([ { "upload": "u1", "mediaType": "image/png", "name": "Img-1.png" }, { "upload": "u2", "mediaType": "image/png", "name": "img-1.PNG" } ]);
     let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
     assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("dms.image_name_taken"));
-
-    let mut p = ok_params();
-    p["images"] = json!([ { "upload": "u1", "mediaType": "image/png", "name": "OLD.png" } ]);
-    let (caller, system) = hosts(doc("application/pdf", &[], None, &["i1"]));
-    let system = system.with(
-        "i1",
-        json!({ "parts": [ { "type": "dms:Image", "attributes": { "name": "old.png" } } ] }),
-    );
-    assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("dms.image_name_taken"));
 }
 
+/// A document rendered again (`md` ended by hand) still has the images of its earlier `md`; the
+/// renderer numbers its images from `img-001` again. With `ok` the carrier deletes the old ones
+/// first, all of them (read page by page); other outcomes leave them.
 #[test]
-fn names_of_many_images_are_read_page_by_page_and_read_errors_are_not_swallowed() {
-    let mut view = doc("application/pdf", &[], None, &["i0"]);
+fn ok_replaces_the_images_of_an_earlier_md() {
+    let mut view = doc("application/pdf", &[], Some(("docling", 1)), &["i0"]);
     view["referencesTruncated"] = json!(["images"]);
     let (caller, mut system) = hosts(view);
     system.images = (0..600).map(|i| format!("i{i}")).collect();
-    for i in 0..600 {
-        system.views.insert(
-            format!("i{i}"),
-            json!({ "parts": [ { "type": "dms:Image", "attributes": { "name": format!("n{i}.png") } } ] }),
-        );
-    }
-    let mut p = ok_params();
-    p["images"] = json!([ { "upload": "u1", "mediaType": "image/png", "name": "n599.png" } ]);
-    assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("dms.image_name_taken"));
+    render(&caller, &system, &ok_params(), NOW).unwrap();
+    let orders = system.orders.borrow();
+    assert_eq!(orders.len(), 2, "delete, then texts");
+    let deleted: Vec<_> = orders[0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(deleted, (0..600).map(|i| format!("i{i}")).collect::<Vec<_>>());
+    assert!(orders[0].as_array().unwrap().iter().all(|o| o["op"] == "delete"));
+    assert_eq!(orders[1][0]["textType"], "dms:md");
+    drop(orders);
+    assert!(
+        caller
+            .ops()
+            .iter()
+            .any(|o| o["op"] == "create" && o["types"]["dms:Image"]["name"] == "img-001.png")
+    );
 
-    system.views.remove("i599");
-    let e = render(&caller, &system, &p, NOW).unwrap_err();
-    assert!(e.contains("object.not_found"), "{e}");
-    assert!(caller.ops().is_empty());
+    let (caller, mut system) = hosts(doc("application/pdf", &[], None, &["i1"]));
+    system.images = vec!["i1".into()];
+    let p = json!({ "id": ID, "stage": "docling", "outcome": "poor", "tool": "docling" });
+    render(&caller, &system, &p, NOW).unwrap();
+    assert!(system.ops().is_empty(), "poor keeps the images");
 }
 
 #[test]
