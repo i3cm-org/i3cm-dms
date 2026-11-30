@@ -70,20 +70,28 @@ its filter (`POST /v1/locks {"filter": "@dms:needsMdDocling", "limit": 5}`).
 
 | Filter | Documents |
 |---|---|
-| `needsMdDocling` | PDF, DOCX, PPTX, XLSX |
-| `needsMdOcr` | images (TIFF, JPEG, PNG, WebP, BMP, GIF), and PDFs that docling judged `poor` or `empty` |
+| `needsMdTextLayer` | PDFs not tried yet: their text layer, recorded as family `text` |
+| `needsMdOcr` | images (TIFF, JPEG, PNG, WebP, BMP, GIF), and PDFs whose text layer was judged `poor` or `empty` |
+| `needsMdDocling` | DOCX, PPTX, XLSX, and PDFs that OCR judged `poor` or `empty` |
 | `needsMdConvert` | OpenDocument (ODT, ODS, ODP), legacy Office (DOC, XLS, PPT), RTF |
 | `needsMdText` | plain text, HTML, CSV, Markdown |
-| `needsMdOcrFirst` | `needsMdOcr` plus PDFs not tried yet: for an OCR renderer where no docling renderer runs |
-| `needsMd` | all of the first four; for overview and figures, not for locking |
+| `needsMdOcrFirst` | `needsMdOcr` plus PDFs not tried yet: for an OCR renderer where no text layer renderer runs |
+| `needsMd` | the documents of the first five lists, in one condition; for overview and figures, not for locking |
 | `needsMdplain` | documents with `md` but without `mdplain` (see `setMdplain`) |
 
 A document is in a family's list while it has content but no `md`, and either
 has no rendering record yet or the same family failed fewer than three times.
-All other outcomes take it off the lists, except that a PDF goes on from
-docling to OCR after `poor` or `empty`. Media types are compared as stored;
-`import` stores them in lower case without parameters. Mails get their `md`
-from the mail module and never match.
+All other outcomes take it off the lists, except that a PDF climbs a ladder:
+its text layer first, OCR after the text layer was judged `poor` or `empty`,
+docling after OCR was judged `poor` or `empty`. A scan has no text layer, so
+it reaches OCR at once; a PDF with a usable text layer ends there. A failure
+moves no document up the ladder: after three failed tries of a family it
+leaves the lists. A PDF that an OCR renderer took through `needsMdOcrFirst`
+skips the text layer. A PDF that docling judged `poor` or `empty` under an
+earlier version, when docling came first, stays off the lists; a clerk
+removes its rendering record to have it rendered again. Media types
+are compared as stored; `import` stores them in lower case without parameters.
+Mails get their `md` from the mail module and never match.
 
 ## Views
 

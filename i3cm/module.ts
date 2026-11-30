@@ -101,19 +101,25 @@ export const hooks: HookDef[] = [
 /**
  * Work lists of the renderers, one per tool family; a renderer locks documents by them. Each holds
  * documents with content but without `md` whose media type the family handles and that were not
- * tried yet, or whose family failed fewer than three times. A PDF judged `poor` or `empty` by docling
- * moves on to OCR. Media types are compared as stored, without parameters. Mails carry `md` from
- * their import and never match.
+ * tried yet, or whose family failed fewer than three times. A PDF climbs a ladder: its text layer
+ * first (family `text`), OCR after the text layer was judged `poor` or `empty`, docling after OCR
+ * was judged `poor` or `empty`. Media types are compared as stored, without parameters. Mails carry
+ * `md` from their import and never match.
  */
 export const filters: Record<string, FilterDef> = {
-  /** PDF, DOCX, PPTX, XLSX. */
+  /** DOCX, PPTX, XLSX; PDFs after OCR judged them `poor` or `empty`. */
   needsMdDocling: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
-    and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    and (mdStage.empty() or (mdStage = 'docling' and mdOutcome = 'failed' and mdTries < 3))` },
-  /** Images (TIFF, JPEG, PNG, WebP, BMP, GIF), and PDFs after docling judged them `poor` or `empty`. */
+    and ((_content.mediaType in ('application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') and mdStage.empty())
+      or (_content.mediaType = 'application/pdf' and mdStage = 'ocr' and mdOutcome in ('poor', 'empty'))
+      or (_content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') and mdStage = 'docling' and mdOutcome = 'failed' and mdTries < 3))` },
+  /** The text layer of PDFs not tried yet; recorded as family `text`. */
+  needsMdTextLayer: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
+    and _content.mediaType = 'application/pdf'
+    and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3))` },
+  /** Images (TIFF, JPEG, PNG, WebP, BMP, GIF), and PDFs after their text layer was judged `poor` or `empty`. */
   needsMdOcr: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
     and ((_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage.empty())
-      or (_content.mediaType = 'application/pdf' and mdStage = 'docling' and mdOutcome in ('poor', 'empty'))
+      or (_content.mediaType = 'application/pdf' and mdStage = 'text' and mdOutcome in ('poor', 'empty'))
       or (_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage = 'ocr' and mdOutcome = 'failed' and mdTries < 3))` },
   /** ODT, ODS, ODP, DOC, XLS, PPT, RTF. */
   needsMdConvert: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
@@ -124,15 +130,27 @@ export const filters: Record<string, FilterDef> = {
     and _content.mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown')
     and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3))` },
   /**
-   * Like needsMdOcr, but also PDFs not tried yet: for an OCR renderer where no docling renderer
-   * runs. The two lists overlap on fresh PDFs; a renderer takes them by lock, so none is done twice.
+   * Like needsMdOcr, but also PDFs not tried yet: for an OCR renderer where no text layer renderer
+   * runs. It overlaps needsMdTextLayer on fresh PDFs; a renderer takes them by lock, so none is done
+   * twice.
    */
   needsMdOcrFirst: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
     and ((_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage.empty())
-      or (_content.mediaType = 'application/pdf' and mdStage = 'docling' and mdOutcome in ('poor', 'empty'))
+      or (_content.mediaType = 'application/pdf' and mdStage = 'text' and mdOutcome in ('poor', 'empty'))
       or (_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage = 'ocr' and mdOutcome = 'failed' and mdTries < 3))` },
-  /** All of them: overview and figures, not meant for locking. */
-  needsMd: { type: "dms:Document", where: "@needsMdDocling or @needsMdOcr or @needsMdConvert or @needsMdText" },
+  /**
+   * The documents of the first five lists in one condition (their union would exceed the kernel's
+   * limit of terms): overview and figures, not meant for locking.
+   */
+  needsMd: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
+    and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown')
+    and (mdStage.empty()
+      or (_content.mediaType = 'application/pdf' and mdStage in ('text', 'ocr') and mdOutcome in ('poor', 'empty'))
+      or (mdOutcome = 'failed' and mdTries < 3
+        and ((mdStage = 'docling' and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))
+          or (mdStage = 'ocr' and _content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf'))
+          or (mdStage = 'convert' and _content.mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf'))
+          or (mdStage = 'text' and _content.mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'application/pdf')))))` },
   /** Documents with md but without mdplain (the searched text); stored with setMdplain. */
   needsMdplain: { type: "dms:Document", where: "_texts.md.exists() and _texts.mdplain.empty()" },
 };

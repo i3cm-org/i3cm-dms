@@ -52,6 +52,56 @@ fn module_declares_carriers_operations_and_hook() {
     );
 }
 
+/// The ladder of a PDF in the work lists: text layer, then OCR after `poor` or `empty`, then docling
+/// after `poor` or `empty`; fresh PDFs only in the lists of the first step.
+#[test]
+fn pdf_ladder_runs_text_layer_then_ocr_then_docling() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i3cm/module.ts")).unwrap();
+    let flat: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
+    let filter = |name: &str| -> String {
+        let from = flat.find(&format!("{name}: {{")).unwrap_or_else(|| panic!("filter {name}"));
+        let rest = &flat[from..];
+        rest[..rest.find(" },").unwrap()].to_string()
+    };
+    let pdf = "_content.mediaType = 'application/pdf'";
+    let layer = filter("needsMdTextLayer");
+    assert!(layer.contains(&format!("{pdf} and (mdStage.empty() or (mdStage = 'text'")), "text layer first");
+    let after_layer = format!("({pdf} and mdStage = 'text' and mdOutcome in ('poor', 'empty'))");
+    let after_ocr = format!("({pdf} and mdStage = 'ocr' and mdOutcome in ('poor', 'empty'))");
+    for ocr in ["needsMdOcr", "needsMdOcrFirst"] {
+        let f = filter(ocr);
+        assert!(f.contains(&after_layer), "{ocr} after the text layer");
+        assert!(!f.contains(&after_ocr) && !f.contains("mdStage = 'docling'"), "{ocr} not after OCR or docling");
+    }
+    let docling = filter("needsMdDocling");
+    assert!(docling.contains(&after_ocr), "docling after OCR");
+    assert!(!docling.contains(&after_layer), "docling not straight after the text layer");
+    // fresh PDFs: text layer, or OCR where no text layer renderer runs; never docling first
+    let fresh_office = docling.split(" or ").next().unwrap();
+    assert!(!fresh_office.contains("application/pdf") && fresh_office.contains("mdStage.empty()"));
+    assert!(!filter("needsMdOcr").contains("'application/pdf') and mdStage.empty()"));
+    assert!(filter("needsMdOcrFirst").contains("'application/pdf') and mdStage.empty()"));
+    // a failure retries its own family and moves nothing up the ladder
+    assert!(layer.contains("(mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3)") && !layer.contains("image/"));
+    assert!(filter("needsMdOcr").contains("'application/pdf') and mdStage = 'ocr' and mdOutcome = 'failed' and mdTries < 3)"));
+    assert!(docling.contains("mdStage = 'docling' and mdOutcome = 'failed' and mdTries < 3)"));
+    for name in ["needsMdTextLayer", "needsMdOcr", "needsMdOcrFirst", "needsMdDocling", "needsMdConvert", "needsMdText", "needsMd"] {
+        let f = filter(name);
+        assert_eq!(f.matches('(').count(), f.matches(')').count(), "{name}: parentheses");
+    }
+    let overview = filter("needsMd");
+    assert!(overview.contains(&format!("({pdf} and mdStage in ('text', 'ocr') and mdOutcome in ('poor', 'empty'))")));
+    // a retry only for the family that handles the media type, as in the work lists
+    assert!(!overview.contains("(mdOutcome = 'failed' and mdTries < 3)"), "needsMd retries per family");
+    // docling ends the ladder: no list takes a document after docling judged it poor or empty
+    for name in ["needsMdTextLayer", "needsMdOcr", "needsMdOcrFirst", "needsMdDocling", "needsMdConvert", "needsMdText", "needsMd"] {
+        let f = filter(name);
+        assert!(!f.contains("mdStage = 'docling' and mdOutcome in"), "{name} after docling");
+        assert!(!f.contains("mdStage in ('text', 'ocr', 'docling')"), "{name} after docling");
+    }
+    assert!(!filter("needsMdText").contains("application/pdf"));
+}
+
 #[test]
 fn time_stamps_are_rfc3339_in_utc() {
     use crate::time::rfc3339;

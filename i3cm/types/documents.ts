@@ -33,8 +33,9 @@ export class Document {
  * have the document rendered again.
  * - `mdStage`: the tool family of the last attempt (`docling`, `ocr`, `convert`, `text`); the
  *   filters follow it, not the free tool name `mdTool`.
- * - `mdOutcome`: `ok` closes the gap; `poor` and `empty` close it, except that a PDF then goes on to
- *   OCR; `skipped` closes it; `failed` keeps it open for the same family until the third try.
+ * - `mdOutcome`: `ok` closes the gap; `poor` and `empty` close it, except that a PDF then climbs
+ *   from its text layer (`text`) to OCR and from OCR to docling; `skipped` closes it; `failed`
+ *   keeps it open for the same family until the third try.
  * - `mdTries`: tries of the family in `mdStage`, counted by the module.
  * - `mdPages`, `mdChars`, `mdTables`: figures of the result, if the renderer reports them.
  */
