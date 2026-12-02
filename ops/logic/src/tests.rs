@@ -198,3 +198,25 @@ fn time_stamps_are_read_as_times() {
     assert!(is_date("2024-02-29") && !is_date("2025-02-29") && !is_date("2100-02-29") && is_date("2000-02-29"));
     assert!(!is_date("2026-13-01") && !is_date("2026-04-31") && !is_date("2026-1-01") && !is_date("+026-01-01"));
 }
+
+/// Only `import` (as the caller) and `addParts` (as the carrier, parts only) create documents.
+#[test]
+fn documents_are_created_in_two_places_only() {
+    let sources = [
+        ("import.rs", include_str!("import.rs")),
+        ("unpack.rs", include_str!("unpack.rs")),
+        ("render.rs", include_str!("render.rs")),
+        ("content.rs", include_str!("content.rs")),
+        ("source.rs", include_str!("source.rs")),
+        ("plain.rs", include_str!("plain.rs")),
+        ("lib.rs", include_str!("lib.rs")),
+        ("time.rs", include_str!("time.rs")),
+        ("view.rs", include_str!("view.rs")),
+    ];
+    let creating: Vec<&str> = sources
+        .iter()
+        .filter(|(_, s)| s.contains(r#""op": "create""#) && s.contains("DOCUMENT: attrs"))
+        .map(|(n, _)| *n)
+        .collect();
+    assert_eq!(creating, vec!["import.rs", "unpack.rs"]);
+}

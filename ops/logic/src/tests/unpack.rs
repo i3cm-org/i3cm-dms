@@ -405,3 +405,24 @@ fn an_archive_with_parts_is_not_empty() {
     assert!(caller.ops().is_empty() && system.ops().is_empty());
     assert_eq!(status_of("dms.unpack_outcome"), 422);
 }
+
+/// The carrier may create documents anywhere; the module creates only parts, each with its link
+/// to the archive in the same order.
+#[test]
+fn the_carrier_creates_only_parts_linked_to_their_archive() {
+    let (caller, system) = hosts(archive("application/zip", None, &[], None));
+    add_parts(&caller, &system, &params(vec![part("a.txt", 1), part("b/c.txt", 2)]), NOW).unwrap();
+    assert!(caller.ops().iter().all(|o| o["op"] != "create"), "the caller creates no document");
+    let ops = system.ops();
+    let creates: Vec<&Value> = ops.iter().filter(|o| o["op"] == "create").collect();
+    assert_eq!(creates.len(), 2);
+    for c in creates {
+        assert_eq!(c["types"].as_object().unwrap().keys().collect::<Vec<_>>(), vec!["dms:Document"]);
+        assert!(c["types"]["dms:Document"]["archiveId"] == ID);
+        assert!(
+            ops.iter()
+                .any(|o| o["op"] == "link" && o["reference"] == "dms:Document.container" && o["from"] == c["ref"] && o["to"] == ID),
+            "{c}"
+        );
+    }
+}
