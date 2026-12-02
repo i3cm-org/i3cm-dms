@@ -53,14 +53,11 @@ fn module_declares_carriers_operations_and_hook() {
     assert_eq!(unpacker.matches("dms:Document").count(), 1, "the unpacker names documents once");
     assert!(unpacker.contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document"], room: "root" }"#));
     assert_eq!(unpacker.matches(r#"sign: "+""#).count(), 2, "two rights");
-    assert!(
-        flat.contains(r#"{ sign: "+", art: ["create", "delete"], types: ["dms:Document"], room: "root", when: "container.exists()" }"#)
-    );
-    assert_eq!(
-        flat.matches(r#"art: ["create", "delete"], types: ["dms:Document"]"#).count(),
-        1,
-        "only the carrier, only parts"
-    );
+    assert!(flat.contains(r#"{ sign: "+", art: ["delete"], types: ["dms:Document"], room: "root", when: "container.exists()" }"#));
+    // the core checks a conditional create of a carrier in a module operation at the end of the
+    // order against the caller (the unpacker), who may not create documents: unconditional
+    assert!(flat.contains(r#"{ sign: "+", art: ["create"], types: ["dms:Document"], room: "root" }"#));
+    assert!(!flat.contains(r#"art: ["create", "delete"], types: ["dms:Document"]"#));
     // `import` reads the end `room` of a scan source as `system`; `get` lists only readable targets
     let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
     assert!(

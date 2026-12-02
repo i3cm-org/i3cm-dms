@@ -54,14 +54,16 @@ export const profiles: ProfileDef[] = [
    * `contentHash`, the texts of renderers, deleting the images of an earlier `md` when a document is
    * rendered again, and discarding derived results when the content is replaced; creates the parts
    * of archives and deletes them with new content of their archive (documents with a `container`
-   * only).
+   * only). Creating is unconditional: the core checks a conditional create of a carrier at the end
+   * of the order against the caller, who may not create documents.
    */
   { name: "keeper",
     selfService: "held only by the module's carrier, which writes only inside the module's operations and hooks",
     rights: [
     { sign: "+", art: ["read", "write"], types: ["dms:Document", "dms:ScanSource"], room: "root" },
     { sign: "+", art: ["read", "delete"], types: ["dms:Image"], room: "root" },
-    { sign: "+", art: ["create", "delete"], types: ["dms:Document"], room: "root", when: "container.exists()" },
+    { sign: "+", art: ["create"], types: ["dms:Document"], room: "root" },
+    { sign: "+", art: ["delete"], types: ["dms:Document"], room: "root", when: "container.exists()" },
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:UnpackAttempt"], room: "root" },
     /** the rooms of scan sources, so that `get` on a source shows its end `room` */
