@@ -26,6 +26,7 @@ struct Doc<'a> {
     media: &'a str,
     rendition: Option<(&'a str, &'a str, i64)>,
     unpack: Option<(&'a str, i64, i64)>,
+    state: Option<&'a str>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -46,6 +47,7 @@ impl Doc<'_> {
             "unpackOutcome" => self.unpack.map(|u| Val::Str(u.0.into())),
             "unpackTries" => self.unpack.map(|u| Val::Num(u.1)),
             "unpackParts" => self.unpack.map(|u| Val::Num(u.2)),
+            "unpackState" => self.state.map(|s| Val::Str(s.into())),
             other => panic!("unknown path {other}"),
         }
     }
@@ -284,6 +286,7 @@ fn work_lists_take_the_documents_of_the_ladder() {
                     media: m,
                     rendition: *r,
                     unpack: None,
+                    state: None,
                 };
                 let got: BTreeSet<&str> = filters.iter().filter(|(_, f)| matches(f, &doc)).map(|(n, _)| *n).collect();
                 assert_eq!(got, expected(&doc), "{m} content={content} md={md} {r:?}");
@@ -313,8 +316,8 @@ fn work_lists_take_the_documents_of_the_ladder() {
     assert!(checked > 1500, "{checked}");
 }
 
-/// The unpackers' work list: archives of the handled media types with content, not unpacked yet,
-/// interrupted, or failed fewer than three times; never other documents.
+/// The unpackers' work list: archives of the handled media types with content, not unpacked yet
+/// or failed fewer than three times, without `unpackState`; never other documents.
 #[test]
 fn needs_unpack_takes_archives_until_they_are_closed() {
     use crate::unpack::{ARCHIVES, is_archive};
@@ -340,27 +343,31 @@ fn needs_unpack_takes_archives_until_they_are_closed() {
     let mut taken = 0;
     for m in &media {
         for content in [true, false] {
-            for u in &states {
-                let doc = Doc {
-                    content,
-                    md: false,
-                    media: m,
-                    rendition: None,
-                    unpack: *u,
-                };
-                let want = content
-                    && is_archive(Some(m))
-                    && match u {
-                        None => true,
-                        // a lock takes the archive with its parts: retries only while they are few
-                        Some(("partial", _, p)) => *p < 50,
-                        Some(("failed", t, p)) => *t < 3 && *p < 50,
-                        Some(_) => false,
+            for state in [None, Some("waiting"), Some("started")] {
+                for u in &states {
+                    let doc = Doc {
+                        content,
+                        md: false,
+                        media: m,
+                        rendition: None,
+                        unpack: *u,
+                        state,
                     };
-                assert_eq!(matches(&f, &doc), want, "{m} content={content} {u:?}");
-                taken += usize::from(want);
+                    // an archive with parts or inside one still being unpacked is never offered:
+                    // a lock takes all parts
+                    let want = content
+                        && is_archive(Some(m))
+                        && state.is_none()
+                        && match u {
+                            None => true,
+                            Some(("failed", t, _)) => *t < 3,
+                            Some(_) => false,
+                        };
+                    assert_eq!(matches(&f, &doc), want, "{m} content={content} {state:?} {u:?}");
+                    taken += usize::from(want);
+                }
             }
         }
     }
-    assert_eq!(taken, ARCHIVES.len() * (1 + 4 * 2 + 3 * 2));
+    assert_eq!(taken, ARCHIVES.len() * (1 + 3 * 3));
 }

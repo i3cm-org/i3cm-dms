@@ -42,8 +42,13 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
         Some(h) if !h.starts_with(HASH_PREFIX) => return Ok(unchanged("hash of another method")),
         _ => {}
     }
-    let mut ops = vec![json!({ "op": "update", "id": id, "types": { DOCUMENT: { "contentHash": new_hash } } })];
     let replaced = old_hash.is_some();
+    let mut values = json!({ "contentHash": new_hash });
+    if replaced && attribute(&view, DOCUMENT, "unpackState").and_then(Value::as_str) == Some("started") {
+        // a new archive is unpacked again
+        values["unpackState"] = Value::Null;
+    }
+    let mut ops = vec![json!({ "op": "update", "id": id, "types": { DOCUMENT: values } })];
     let mut images = vec![];
     let mut parts = vec![];
     if replaced {

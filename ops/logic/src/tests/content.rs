@@ -157,6 +157,7 @@ fn replaced_archive_discards_its_parts_and_unpacking_record() {
         .unwrap()
         .push(json!({ "type": "dms:UnpackAttempt", "implied": false }));
     v["references"]["parts"] = json!(["p1", "p2"]);
+    v["parts"][0]["attributes"]["unpackState"] = json!("started");
     v["referencesTruncated"] = json!(["parts"]);
     let mut f = Fake::new(v);
     f.ends_by.insert("parts".into(), (1..=3).map(|i| format!("p{i}")).collect());
@@ -168,4 +169,16 @@ fn replaced_archive_discards_its_parts_and_unpacking_record() {
     }
     assert!(ops.contains(&json!({ "op": "detach", "id": ID, "type": "dms:UnpackAttempt" })));
     assert_eq!(f.orders.borrow().len(), 1, "one order");
+    assert_eq!(ops[0]["types"]["dms:Document"]["unpackState"], Value::Null, "unpacked again");
+    assert!(ops[0]["types"]["dms:Document"].get("unpackState").is_some());
+}
+
+/// A waiting archive inside another keeps waiting when its content is replaced.
+#[test]
+fn replaced_content_of_a_waiting_archive_keeps_it_waiting() {
+    let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
+    v["parts"][0]["attributes"]["unpackState"] = json!("waiting");
+    let f = Fake::new(v);
+    run(&f);
+    assert!(f.ops()[0]["types"]["dms:Document"].get("unpackState").is_none());
 }

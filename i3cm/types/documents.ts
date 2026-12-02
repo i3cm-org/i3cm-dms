@@ -33,6 +33,11 @@ export class Document {
   @indexed archivePath?: string;
   /** Id of the archive (`container`), kept by the module so that the parts of an archive can be searched. */
   @indexed archiveId?: string;
+  /**
+   * Of an archive, kept by the module: `started` once it has parts (it then leaves the unpackers'
+   * work list for good), `waiting` until the archive it is a part of is finished.
+   */
+  @indexed unpackState?: Enum<"waiting" | "started">;
 }
 
 /**
@@ -64,11 +69,11 @@ export class Rendition {
 
 /**
  * Record of unpacking an archive, attached to it. Written by the operations that store what an
- * unpacker takes out, in the unpacker's identity; a clerk removes it to have the archive unpacked
- * again.
- * - `unpackOutcome`: `partial` while parts are being added (an interrupted attempt stays in the
- *   work list); `ok`, `empty` and `skipped` (reason in `unpackNote`) close it; `failed` keeps it
- *   open until the third try.
+ * unpacker takes out, in the unpacker's identity. To have an archive unpacked again, a clerk
+ * deletes its parts, removes this record and ends `unpackState`.
+ * - `unpackOutcome`: `partial` while parts are being added; `ok`, `empty` and `skipped` (reason in
+ *   `unpackNote`) close it; `failed` keeps an archive without parts open until the third try. An
+ *   interrupted attempt stays `partial` for a clerk.
  * - `unpackParts`, `unpackBytes`: parts of this archive and their unpacked size, counted by the
  *   module.
  * - `unpackTreeParts`, `unpackTreeBytes`: on an outermost archive, the same for the whole tree of

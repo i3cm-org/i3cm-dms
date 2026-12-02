@@ -150,7 +150,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.too_many_parts"
         | "dms.container_chain"
         | "dms.outermost_not_unpacked"
-        | "dms.unpack_payload" => 422,
+        | "dms.unpack_payload"
+        | "dms.unpack_outcome" => 422,
         _ => 400,
     }
 }

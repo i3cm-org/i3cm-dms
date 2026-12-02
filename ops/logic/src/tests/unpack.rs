@@ -70,6 +70,7 @@ fn parts_are_created_as_the_carrier_and_counted_in_the_callers_record() {
             json!({ "op": "create", "ref": "p1", "room": "room-a", "types": { "dms:Document": { "title": "c.pdf", "archivePath": "c.pdf", "archiveId": ID } } }),
             json!({ "op": "content", "id": "p1", "mediaType": "application/pdf", "filename": "c.pdf", "upload": "upl_5" }),
             json!({ "op": "link", "reference": "dms:Document.container", "from": "p1", "to": ID }),
+            json!({ "op": "update", "id": ID, "types": { "dms:Document": { "unpackState": "started" } } }),
         ]
     );
     assert!(system.queries.borrow().is_empty(), "an archive without parts needs no search");
@@ -286,6 +287,11 @@ fn archive_paths_and_file_names() {
     assert_eq!(file_name("dir/Report: 2026?.pdf"), "Report_ 2026_.pdf");
     assert_eq!(file_name("dir/.hidden"), "hidden");
     assert_eq!(file_name("..."), "part");
+    assert_eq!(
+        file_name(&format!("{}a", "x ".repeat(100))).chars().last(),
+        Some('x'),
+        "no trailing space after cutting"
+    );
     assert!(file_name(&"x".repeat(300)).len() <= 200);
 }
 
@@ -353,4 +359,49 @@ fn an_inner_archive_waits_while_the_outermost_is_being_unpacked() {
     assert!(e.contains("\"dms.outermost_in_progress\""), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
     assert_eq!(status_of("dms.outermost_in_progress"), 409);
+}
+
+/// An archive with parts leaves the work list for good; an archive inside waits for it.
+#[test]
+fn archives_inside_wait_and_are_released_when_the_outer_one_is_finished() {
+    let mut view = archive("application/zip", None, &[], None);
+    view["parts"][0]["attributes"]["unpackState"] = json!("started");
+    let (caller, system) = hosts(view);
+    let mut p = params(vec![part("inner.zip", 1)]);
+    p["parts"][0]["mediaType"] = json!("application/zip");
+    add_parts(&caller, &system, &p, NOW).unwrap();
+    let ops = system.ops();
+    assert_eq!(ops[0]["types"]["dms:Document"]["unpackState"], "waiting");
+    assert!(!ops.iter().any(|o| o["op"] == "update"), "started already: not written again");
+
+    let (caller, mut system) = hosts(archive(
+        "application/zip",
+        None,
+        &["in1"],
+        Some(json!({ "unpackOutcome": "partial", "unpackParts": 1 })),
+    ));
+    system.query_items = vec![json!({ "id": "in1" })];
+    finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "failed" }), NOW).unwrap();
+    assert_eq!(
+        system.queries.borrow()[0]["where"],
+        format!("archiveId = '{ID}' and unpackState = 'waiting'")
+    );
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "update", "id": "in1", "types": { "dms:Document": { "unpackState": null } } })]
+    );
+}
+
+#[test]
+fn an_archive_with_parts_is_not_empty() {
+    let (caller, system) = hosts(archive(
+        "application/zip",
+        None,
+        &["x"],
+        Some(json!({ "unpackOutcome": "partial", "unpackParts": 1 })),
+    ));
+    let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "empty" }), NOW).unwrap_err();
+    assert!(e.contains("\"dms.unpack_outcome\""), "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+    assert_eq!(status_of("dms.unpack_outcome"), 422);
 }

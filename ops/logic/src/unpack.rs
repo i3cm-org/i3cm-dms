@@ -20,17 +20,21 @@
 //!   unpacking record `dms:UnpackAttempt` with `partial` and the counts; as the carrier `system`:
 //!   the parts (documents in the archive's room with `archivePath` and `archiveId`, content from the
 //!   caller's uploads, linked to the archive as `container`) and the counts of the tree on the
-//!   outermost archive. Parts inherit the rights of their archive and go with it.
+//!   outermost archive. Parts inherit the rights of their archive and go with it. The archive gets
+//!   `unpackState` `started`, which keeps it off the work list for good (a lock would take all its
+//!   parts); a part that is an archive itself gets `waiting` until this archive is finished.
 //!
 //! `finishUnpack {id, outcome, tool?, toolVersion?, total?, note?, md?, mdplain?} -> {id, tries}`
 //!
-//! * `outcome`: `ok` (every readable file is a part), `empty` (no files), `skipped` (not unpacked
-//!   or not completely; the reason in `note`), `failed` (a broken archive; the filter offers it
-//!   again until the third try);
+//! * `outcome`: `ok` (every readable file is a part), `empty` (no files; refused when parts were
+//!   stored, `dms.unpack_outcome`), `skipped` (not unpacked
+//!   or not completely; the reason in `note`), `failed` (a broken archive; the filter offers an
+//!   archive without parts again until the third try);
 //! * `md` (the table of contents) only with `ok` or `skipped`; `mdplain` defaults to `md`; an
 //!   earlier table of contents is replaced; no `data:` URI;
 //! * refused on a closed attempt (`dms.unpack_closed`); writes the record in the caller's identity
-//!   (bound to the version read), the texts as the carrier.
+//!   (bound to the version read), the texts as the carrier, and ends `waiting` on the archives
+//!   inside, which then go to the work list.
 
 use serde_json::{Map, Value, json};
 
@@ -112,7 +116,7 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
                 return Err(error(
                     "dms.outermost_in_progress",
                     "the outermost archive is still being unpacked",
-                    json!({ "id": id, "outermost": top_id, "hint": "release the lock without a report and take the archive again later" }),
+                    json!({ "id": id, "outermost": top_id, "hint": "release the lock without a report; the archive comes back when the outermost one is finished" }),
                 ));
             }
             Some(_) => {}
@@ -173,9 +177,18 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     let mut ops = vec![];
     for (i, p) in parts.iter().enumerate() {
         let r = format!("p{i}");
-        ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { DOCUMENT: { "title": p.filename, "archivePath": p.path, "archiveId": id } } }));
+        let mut attrs = json!({ "title": p.filename, "archivePath": p.path, "archiveId": id });
+        if is_archive(Some(&p.media_type)) {
+            // an archive inside waits until this one is finished
+            attrs["unpackState"] = json!("waiting");
+        }
+        ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { DOCUMENT: attrs } }));
         ops.push(json!({ "op": "content", "id": r, "mediaType": p.media_type, "filename": p.filename, "upload": p.upload }));
         ops.push(json!({ "op": "link", "reference": LINK_CONTAINER, "from": r, "to": id }));
+    }
+    // an archive with parts leaves the work list for good: a lock would take all its parts
+    if attribute(&view, DOCUMENT, "unpackState").and_then(Value::as_str) != Some("started") {
+        ops.push(json!({ "op": "update", "id": id, "types": { DOCUMENT: { "unpackState": "started" } } }));
     }
     let order = if top_id == id {
         Value::Array(ops)
@@ -236,6 +249,13 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     archive_check(&view, id)?;
     open_check(&view, id)?;
 
+    if outcome == "empty" && count(&view, "unpackParts") > 0 {
+        return Err(error(
+            "dms.unpack_outcome",
+            "an archive with parts is not empty",
+            json!({ "id": id, "parts": count(&view, "unpackParts"), "hint": "report ok, or skipped with the reason in note" }),
+        ));
+    }
     let attached = has_type(&view, UNPACK);
     let tries = if attached { count(&view, "unpackTries") + 1 } else { 1 };
     let mut values = Map::new();
@@ -260,11 +280,17 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     };
     caller.order(&bound(vec![record], id, &view))?;
 
+    // as the carrier: the table of contents, and the archives inside go to the work list
+    let mut ops = vec![];
     if let Some(md) = md {
-        system.order(&json!([
-            { "op": "text", "id": id, "textType": TEXT_MD, "content": md },
-            { "op": "text", "id": id, "textType": TEXT_MDPLAIN, "content": mdplain.unwrap_or(md) },
-        ]))?;
+        ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
+        ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MDPLAIN, "content": mdplain.unwrap_or(md) }));
+    }
+    for inner in waiting(system, id)? {
+        ops.push(json!({ "op": "update", "id": inner, "types": { DOCUMENT: { "unpackState": null } } }));
+    }
+    if !ops.is_empty() {
+        system.order(&Value::Array(ops))?;
     }
     Ok(json!({ "id": id, "tries": tries }))
 }
@@ -303,6 +329,7 @@ pub fn file_name(path: &str) -> String {
     while name.len() > 200 {
         name.pop();
     }
+    let name = name.trim_end().to_string();
     if name.is_empty() || !is_plain_name(&name) {
         "part".to_string()
     } else {
@@ -334,7 +361,7 @@ fn open_check(view: &Value, id: &str) -> Result<(), String> {
         Some(o @ ("ok" | "empty" | "skipped")) => Err(error(
             "dms.unpack_closed",
             "the archive was unpacked already",
-            json!({ "id": id, "outcome": o, "hint": "to unpack it again, a clerk deletes its parts and its unpacking record" }),
+            json!({ "id": id, "outcome": o, "hint": "to unpack it again, a clerk deletes its parts and its unpacking record and ends unpackState" }),
         )),
         _ => Ok(()),
     }
@@ -474,6 +501,36 @@ fn existing(system: &dyn Host, id: &str, view: &Value, parts: &[NewPart]) -> Res
         "dms.too_many_duplicates",
         "too many documents with these paths to check",
         json!({ "id": id, "hint": "send fewer parts per call" }),
+    ))
+}
+
+/// The archives inside `id` that wait for it to be finished, page by page.
+fn waiting(system: &dyn Host, id: &str) -> Result<Vec<String>, String> {
+    let filter = format!("archiveId = {} and unpackState = 'waiting'", quote(id));
+    let mut out = vec![];
+    let mut after: Option<String> = None;
+    for _ in 0..PAGES {
+        let mut q = json!({ "where": filter, "limit": PAGE });
+        if let Some(a) = &after {
+            q["after"] = json!(a);
+        }
+        let page = system.query(DOCUMENT, &q)?;
+        out.extend(
+            page.get("items")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.get("id").and_then(Value::as_str).map(String::from)),
+        );
+        match page.get("next").and_then(Value::as_str) {
+            Some(n) => after = Some(n.to_string()),
+            None => return Ok(out),
+        }
+    }
+    Err(error(
+        "dms.too_many_parts",
+        "too many archives inside to release",
+        json!({ "id": id, "hint": "a clerk ends unpackState of the archives inside" }),
     ))
 }
 

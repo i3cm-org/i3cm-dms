@@ -50,8 +50,9 @@ fn module_declares_carriers_operations_and_hook() {
     );
     // the unpacker records attempts and creates nothing; the carrier creates and deletes parts only
     let unpacker = &flat[flat.find(r#"name: "unpacker""#).unwrap()..flat.find(r#"name: "importer""#).unwrap()];
-    assert!(!unpacker.contains(r#""create""#) || unpacker.contains(r#"art: ["read", "create", "write"], types: ["dms:UnpackAttempt"]"#));
-    assert!(!unpacker.contains(r#"types: ["dms:Document"], room: "root" }, { sign: "+", art: ["create"#));
+    assert_eq!(unpacker.matches("dms:Document").count(), 1, "the unpacker names documents once");
+    assert!(unpacker.contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document"], room: "root" }"#));
+    assert_eq!(unpacker.matches(r#"sign: "+""#).count(), 2, "two rights");
     assert!(
         flat.contains(r#"{ sign: "+", art: ["create", "delete"], types: ["dms:Document"], room: "root", when: "container.exists()" }"#)
     );

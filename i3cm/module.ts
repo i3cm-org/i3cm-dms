@@ -5,7 +5,7 @@ export const rooms: string[] = ["dms"];
 export const profiles: ProfileDef[] = [
   { name: "reader", rights: [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:UnpackAttempt", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
-  /** Files documents; may remove a rendition or unpacking record to have a document rendered or unpacked again. */
+  /** Files documents; may remove a rendition record to have a document rendered again, and the parts, record and `unpackState` of an archive to have it unpacked again. */
   { name: "clerk", includes: ["dms:reader"],
     selfService: "administers all documents and their images; assigning a document to a scan source or an image to a document is filing work and opens them to that source's readers by design",
     rights: [
@@ -91,9 +91,11 @@ export const carriers: CarrierDef[] = [
  *   `needsMdplain`), for renderers and clerks;
  * - `addParts {id, parts: [{upload, mediaType, path, size, filename?}], tool?, toolVersion?}` stores
  *   up to 50 files of an archive as its parts (filter `needsUnpack`, profile `unpacker`); a path the
- *   archive has a part for already refuses the call (`dms.duplicate_part`);
+ *   archive has a part for already refuses the call (`dms.duplicate_part`); the archive gets
+ *   `unpackState` `started` and leaves the list, archives inside wait (`waiting`);
  * - `finishUnpack {id, outcome, tool?, toolVersion?, total?, note?, md?, mdplain?}` closes the
- *   attempt: `ok`, `empty`, `skipped` or `failed`, with the table of contents as `md`;
+ *   attempt: `ok`, `empty` (not with parts), `skipped` or `failed`, with the table of contents as
+ *   `md`, and releases the archives inside;
  * - `createScanSource {name, parent?, location?, description?, readers?}` creates a scan source
  *   with its own room under `parent` (by default the module room `dms`);
  * - `onContent` is the content hook.
@@ -174,12 +176,14 @@ export const filters: Record<string, FilterDef> = {
   /** Documents with md but without mdplain (the searched text); stored with setMdplain. */
   needsMdplain: { type: "dms:Document", where: "_texts.md.exists() and _texts.mdplain.empty()" },
   /**
-   * Work list of the unpackers: archives (ZIP, tar, gzip) not unpacked yet, and archives interrupted
-   * (`partial`) or failed fewer than three times while they hold fewer than 50 parts: a lock takes
-   * an object with all its parts, and a lock on more objects than an account may hold would fail
-   * for the whole list. Larger interrupted archives wait for a clerk.
+   * Work list of the unpackers: archives (ZIP, tar, gzip) not unpacked yet, or failed fewer than
+   * three times before they had parts. An archive with parts (`unpackState` `started`) leaves the
+   * list for good: a lock takes an object with all its parts, and a lock on more objects than an
+   * account may hold would fail for the whole list. An archive inside another waits (`waiting`)
+   * until that one is finished.
    */
   needsUnpack: { type: "dms:Document", where: `_content.exists()
     and _content.mediaType in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar')
-    and (unpackOutcome.empty() or (unpackParts < 50 and (unpackOutcome = 'partial' or (unpackOutcome = 'failed' and unpackTries < 3))))` },
+    and unpackState.empty()
+    and (unpackOutcome.empty() or (unpackOutcome = 'failed' and unpackTries < 3))` },
 };
