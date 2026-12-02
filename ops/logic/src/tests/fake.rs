@@ -13,6 +13,8 @@ pub const ID: &str = "00000000-0000-0000-0000-000000000001";
 pub struct Fake {
     pub views: HashMap<String, Value>,
     pub images: Vec<String>,
+    /// Ids at other ends, by end name.
+    pub ends_by: HashMap<String, Vec<String>>,
     pub query_items: Vec<Value>,
     pub created: Value,
     pub orders: RefCell<Vec<Value>>,
@@ -55,10 +57,12 @@ impl Host for Fake {
         self.views.get(id).cloned().ok_or_else(|| format!("object.not_found {id}"))
     }
     fn ends(&self, _id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
-        assert_eq!(end, "images");
-        Ok(json!(
-            self.images.iter().skip(offset as usize).take(limit as usize).collect::<Vec<_>>()
-        ))
+        let ids = if end == "images" {
+            &self.images
+        } else {
+            self.ends_by.get(end).unwrap_or_else(|| panic!("no ends {end}"))
+        };
+        Ok(json!(ids.iter().skip(offset as usize).take(limit as usize).collect::<Vec<_>>()))
     }
     /// Pages `query_items` by `after` (an id) and `limit`, like the kernel.
     fn query(&self, _type_: &str, filter: &Value) -> Result<Value, String> {

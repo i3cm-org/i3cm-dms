@@ -146,3 +146,26 @@ fn replaced_content_ends_the_link_to_the_original() {
     run(&f);
     assert_eq!(f.ops().last().unwrap(), &json!({ "op": "unlink", "id": ID, "end": "duplicateOf" }));
 }
+
+/// New content of an archive: its parts (with theirs, by the kernel) and its unpacking record go,
+/// so that the new archive is unpacked again.
+#[test]
+fn replaced_archive_discards_its_parts_and_unpacking_record() {
+    let mut v = view(Some("sha256:aaaa"), "application/zip", &["dms:md", "dms:mdplain"], &[], false);
+    v["types"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "type": "dms:UnpackAttempt", "implied": false }));
+    v["references"]["parts"] = json!(["p1", "p2"]);
+    v["referencesTruncated"] = json!(["parts"]);
+    let mut f = Fake::new(v);
+    f.ends_by.insert("parts".into(), (1..=3).map(|i| format!("p{i}")).collect());
+    let out = run(&f);
+    assert_eq!(out["partsDeleted"], 3);
+    let ops = f.ops();
+    for p in ["p1", "p2", "p3"] {
+        assert!(ops.contains(&json!({ "op": "delete", "id": p })), "{p}");
+    }
+    assert!(ops.contains(&json!({ "op": "detach", "id": ID, "type": "dms:UnpackAttempt" })));
+    assert_eq!(f.orders.borrow().len(), 1, "one order");
+}

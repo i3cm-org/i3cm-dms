@@ -6,13 +6,14 @@
 //! * `contentHash` equal to the content's hash: nothing to do (this also ends the hook chain).
 //! * No `contentHash` yet (first content): set it.
 //! * Another `sha256:` hash (content replaced): set the new hash, end `md` and `mdplain`, delete the
-//!   images, detach the rendition record and end the link `duplicateOf` (the content differs now),
-//!   all in the same order.
+//!   images, detach the rendition record and end the link `duplicateOf` (the content differs now);
+//!   of an archive also delete its parts (with theirs) and detach the unpacking record; all in the
+//!   same order.
 
 use serde_json::{Value, json};
 
 use crate::view::{all_ends, attribute, has_text, has_type, is_mail, listed};
-use crate::{DOCUMENT, END_DUPLICATE, END_IMAGES, HASH_PREFIX, Host, RENDITION, TEXT_MD, TEXT_MDPLAIN, error};
+use crate::{DOCUMENT, END_DUPLICATE, END_IMAGES, END_PARTS, HASH_PREFIX, Host, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK, error};
 
 pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = params.get("id").and_then(Value::as_str).ok_or_else(|| {
@@ -44,6 +45,7 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut ops = vec![json!({ "op": "update", "id": id, "types": { DOCUMENT: { "contentHash": new_hash } } })];
     let replaced = old_hash.is_some();
     let mut images = vec![];
+    let mut parts = vec![];
     if replaced {
         for text in [TEXT_MD, TEXT_MDPLAIN] {
             if has_text(&view, text) {
@@ -57,12 +59,21 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
         if has_type(&view, RENDITION) {
             ops.push(json!({ "op": "detach", "id": id, "type": RENDITION }));
         }
+        parts = all_ends(host, id, &view, END_PARTS)?;
+        for part in &parts {
+            ops.push(json!({ "op": "delete", "id": part }));
+        }
+        if has_type(&view, UNPACK) {
+            ops.push(json!({ "op": "detach", "id": id, "type": UNPACK }));
+        }
         if !listed(&view, END_DUPLICATE).is_empty() {
             ops.push(json!({ "op": "unlink", "id": id, "end": END_DUPLICATE }));
         }
     }
     host.order(&Value::Array(ops))?;
-    Ok(json!({ "changed": true, "replaced": replaced, "contentHash": new_hash, "imagesDeleted": images.len() }))
+    Ok(
+        json!({ "changed": true, "replaced": replaced, "contentHash": new_hash, "imagesDeleted": images.len(), "partsDeleted": parts.len() }),
+    )
 }
 
 fn unchanged(reason: &str) -> Value {

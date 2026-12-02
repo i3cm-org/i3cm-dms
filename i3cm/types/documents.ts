@@ -1,4 +1,4 @@
-import { ns, hasContent, texts, noGrep, indexed, partOf, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
+import { ns, hasContent, texts, noGrep, indexed, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 
 /**
@@ -13,6 +13,10 @@ import { Carrier, Room } from "@i3cm/base";
  * A document can be attached to any object through `concerns`; every object then shows its
  * documents at the opposite end `documents`. `contentHash` is the duplicate key with its method as
  * prefix (`sha256:<hex>` for files); `duplicateOf` points to the original with the same content.
+ * A file taken out of an archive is a part of it (`container`, its path in `archivePath`): it lies
+ * in the archive's room, is read and written with the rights on the archive, moves with it and is
+ * deleted with it; `archiveId` repeats the archive's id for searching (queries do not follow
+ * references). The `md` of an archive is its table of contents.
  */
 @ns("dms") @hasContent()
 @texts("txt:text/plain", "html:text/html", "md:text/markdown", "mdplain:text/markdown")
@@ -25,6 +29,10 @@ export class Document {
   @indexed contentHash?: string;
   source?: Ref<ScanSource, "imports", "0..n">;
   duplicateOf?: Ref<Document, "duplicates", "0..n">;
+  @partOf @inheritsRights container?: Ref<Document, "parts", "0..n">;
+  @indexed archivePath?: string;
+  /** Id of the archive (`container`), kept by the module so that the parts of an archive can be searched. */
+  @indexed archiveId?: string;
 }
 
 /**
@@ -52,6 +60,34 @@ export class Rendition {
   mdChars?: Int;
   mdTables?: Int;
   mdNote?: string;
+}
+
+/**
+ * Record of unpacking an archive, attached to it. Written by the operations that store what an
+ * unpacker takes out, in the unpacker's identity; a clerk removes it to have the archive unpacked
+ * again.
+ * - `unpackOutcome`: `partial` while parts are being added (an interrupted attempt stays in the
+ *   work list); `ok`, `empty` and `skipped` (reason in `unpackNote`) close it; `failed` keeps it
+ *   open until the third try.
+ * - `unpackParts`, `unpackBytes`: parts of this archive and their unpacked size, counted by the
+ *   module.
+ * - `unpackTreeParts`, `unpackTreeBytes`: on an outermost archive, the same for the whole tree of
+ *   archives inside it, which the module limits.
+ * - `unpackTries`: finished attempts; `unpackTotal`: entries the archive lists, if reported.
+ */
+@ns("dms") @requires(Document)
+export class UnpackAttempt {
+  @indexed unpackOutcome!: Enum<"partial" | "ok" | "empty" | "skipped" | "failed">;
+  unpackParts!: Int;
+  unpackBytes!: Int;
+  unpackTreeParts?: Int;
+  unpackTreeBytes?: Int;
+  unpackTries!: Int;
+  unpackTriedAt!: DateTime;
+  unpackTool?: string;
+  unpackToolVersion?: string;
+  unpackTotal?: Int;
+  unpackNote?: string;
 }
 
 /** An image taken from a document; part of it and deleted with it. `md` links to it by `name`. */

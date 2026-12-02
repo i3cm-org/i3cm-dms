@@ -12,7 +12,9 @@
 //! * `onContent` (hook after new content of a document): keeps `contentHash` in step with the
 //!   content and, when the content was replaced, discards what was derived from the old one
 //!   (`md`, `mdplain`, images, rendition record, the link `duplicateOf`), so that the document is
-//!   rendered again.
+//!   rendered again; the parts of an archive and its unpacking record go as well.
+//! * `addParts` and `finishUnpack` store what an unpacker takes out of an archive: its files as parts
+//!   of it, and the record of the attempt with the table of contents.
 
 pub mod content;
 pub mod import;
@@ -20,6 +22,7 @@ pub mod plain;
 pub mod render;
 pub mod source;
 pub mod time;
+pub mod unpack;
 pub mod view;
 
 use serde_json::{Value, json};
@@ -29,6 +32,7 @@ pub use import::import;
 pub use plain::set_mdplain;
 pub use render::render;
 pub use source::{check_source_link, create_scan_source};
+pub use unpack::{add_parts, finish_unpack};
 
 /// The module's carriers as the catalog names them (qualified with the module).
 pub const CARRIER_SYSTEM: &str = "dms:system";
@@ -37,6 +41,7 @@ pub const CARRIER_ROOMS: &str = "dms:rooms";
 pub const DOCUMENT: &str = "dms:Document";
 pub const RENDITION: &str = "dms:Rendition";
 pub const IMAGE: &str = "dms:Image";
+pub const UNPACK: &str = "dms:UnpackAttempt";
 pub const SCAN_SOURCE: &str = "dms:ScanSource";
 pub const ROOM: &str = "base:Room";
 
@@ -44,11 +49,14 @@ pub const LINK_CONCERNS: &str = "dms:Document.concerns";
 pub const LINK_SOURCE: &str = "dms:Document.source";
 pub const LINK_DUPLICATE: &str = "dms:Document.duplicateOf";
 pub const LINK_IMAGE: &str = "dms:Image.document";
+pub const LINK_CONTAINER: &str = "dms:Document.container";
 pub const LINK_SOURCE_ROOM: &str = "dms:ScanSource.room";
 pub const LINK_READERS: &str = "dms:ScanSource.readers";
 pub const LINK_PARENT: &str = "base:Room.parent";
 
 pub const END_IMAGES: &str = "images";
+pub const END_PARTS: &str = "parts";
+pub const END_CONTAINER: &str = "container";
 pub const END_SOURCE: &str = "source";
 pub const END_DUPLICATE: &str = "duplicateOf";
 pub const END_ROOM: &str = "room";
@@ -123,7 +131,12 @@ pub fn error(id: &str, description: &str, params: Value) -> String {
 /// otherwise.
 pub fn status_of(error_id: &str) -> u16 {
     match error_id {
-        "dms.duplicate" | "dms.md_present" | "dms.mdplain_present" => 409,
+        "dms.duplicate"
+        | "dms.duplicate_part"
+        | "dms.unpack_closed"
+        | "dms.outermost_in_progress"
+        | "dms.md_present"
+        | "dms.mdplain_present" => 409,
         "dms.bad_source" | "dms.no_module_room" | "rights.denied" => 404,
         "dms.render_mail"
         | "dms.poor_not_final"
@@ -132,7 +145,12 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.no_content"
         | "dms.no_md"
         | "dms.concern_not_readable"
-        | "dms.too_many_duplicates" => 422,
+        | "dms.too_many_duplicates"
+        | "dms.not_an_archive"
+        | "dms.too_many_parts"
+        | "dms.container_chain"
+        | "dms.outermost_not_unpacked"
+        | "dms.unpack_payload" => 422,
         _ => 400,
     }
 }

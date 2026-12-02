@@ -28,7 +28,7 @@ export const senders = aspect("senders", {
 
 /** Inbox: documents without a document date, still to be filed. */
 export const inbox = aspect("inbox", {
-  entry: { type: "dms:Document", where: "documentDate.empty()" },
+  entry: { type: "dms:Document", where: "documentDate.empty() and archiveId.empty()" },
   nodes: { "dms:Document": documentNode, "dms:Image": imageNode },
 });
 

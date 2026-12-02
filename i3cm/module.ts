@@ -4,22 +4,22 @@ export const module = { name: "dms", requires: ["base"], mandatory: true };
 export const rooms: string[] = ["dms"];
 export const profiles: ProfileDef[] = [
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
-  /** Files documents; may remove a rendition record to have a document rendered again. */
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:UnpackAttempt", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
+  /** Files documents; may remove a rendition or unpacking record to have a document rendered or unpacked again. */
   { name: "clerk", includes: ["dms:reader"],
     selfService: "administers all documents and their images; assigning a document to a scan source or an image to a document is filing work and opens them to that source's readers by design",
     rights: [
     { sign: "+", art: ["write", "create", "delete"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
     /** a move checks every part of the object, so also the attached rendering record */
-    { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Rendition", "dms:Image", "dms:Binder"], room: "root" },
-    { sign: "+", art: ["write", "delete"], types: ["dms:Rendition"], room: "root" } ] },
+    { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Rendition", "dms:UnpackAttempt", "dms:Image", "dms:Binder"], room: "root" },
+    { sign: "+", art: ["write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" } ] },
   /**
    * Reads the documents (with their rendering records and images) of the scan sources that name the
    * account or one of its groups in `readers`, also after a document was filed into another module's
    * room: the right follows the source. Reads those scan sources themselves in the module room.
    */
   { name: "sourceReader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition"], room: "root", when: "source.readers = %me" },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:UnpackAttempt"], room: "root", when: "source.readers = %me" },
     { sign: "+", art: ["read"], types: ["dms:Image"], room: "root", when: "document.source.readers = %me" },
     { sign: "+", art: ["read"], types: ["dms:ScanSource"], room: "dms", when: "readers = %me" } ] },
   /**
@@ -31,6 +31,14 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" },
     { sign: "+", art: ["create", "write"], types: ["dms:Rendition"], room: "root" },
     { sign: "+", art: ["create"], types: ["dms:Image"], room: "root" } ] },
+  /**
+   * For unpackers that take the files out of archives: read documents everywhere (also attachments
+   * in other modules' rooms), record attempts. Cannot create or change documents; the parts are
+   * stored through the module's operations.
+   */
+  { name: "unpacker", rights: [
+    { sign: "+", art: ["read"], types: ["dms:Document"], room: "root" },
+    { sign: "+", art: ["read", "create", "write"], types: ["dms:UnpackAttempt"], room: "root" } ] },
   /** For scan importers: may create documents in the scan sources, reads nothing. */
   { name: "importer", rights: [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" } ] },
@@ -44,14 +52,18 @@ export const profiles: ProfileDef[] = [
    * Only for the module's carrier `system`: acts inside the module's operations and hooks, which
    * check what callers may do: duplicate search, `lastImportAt`, links to sources and originals,
    * `contentHash`, the texts of renderers, deleting the images of an earlier `md` when a document is
-   * rendered again, and discarding derived results when the content is replaced.
+   * rendered again, and discarding derived results when the content is replaced; creates the parts
+   * of archives and deletes them with new content of their archive (documents with a `container`
+   * only).
    */
   { name: "keeper",
     selfService: "held only by the module's carrier, which writes only inside the module's operations and hooks",
     rights: [
     { sign: "+", art: ["read", "write"], types: ["dms:Document", "dms:ScanSource"], room: "root" },
     { sign: "+", art: ["read", "delete"], types: ["dms:Image"], room: "root" },
+    { sign: "+", art: ["create", "delete"], types: ["dms:Document"], room: "root", when: "container.exists()" },
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition"], room: "root" },
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:UnpackAttempt"], room: "root" },
     /** the rooms of scan sources, so that `get` on a source shows its end `room` */
     { sign: "+", art: ["read"], types: ["base:Room"], room: "dms" } ] },
   /** Only for the module's carrier `rooms`: gives each scan source its own room under the module room. */
@@ -77,6 +89,11 @@ export const carriers: CarrierDef[] = [
  *   earlier `md` are deleted first;
  * - `setMdplain {id, mdplain}` stores `mdplain` for a document that has `md` but none (filter
  *   `needsMdplain`), for renderers and clerks;
+ * - `addParts {id, parts: [{upload, mediaType, path, size, filename?}], tool?, toolVersion?}` stores
+ *   up to 50 files of an archive as its parts (filter `needsUnpack`, profile `unpacker`); a path the
+ *   archive has a part for already refuses the call (`dms.duplicate_part`);
+ * - `finishUnpack {id, outcome, tool?, toolVersion?, total?, note?, md?, mdplain?}` closes the
+ *   attempt: `ok`, `empty`, `skipped` or `failed`, with the table of contents as `md`;
  * - `createScanSource {name, parent?, location?, description?, readers?}` creates a scan source
  *   with its own room under `parent` (by default the module room `dms`);
  * - `onContent` is the content hook.
@@ -85,6 +102,8 @@ export const operations: OperationDef[] = [
   { name: "import", impersonates: ["system"] },
   { name: "render", impersonates: ["system"] },
   { name: "setMdplain", impersonates: ["system"] },
+  { name: "addParts", impersonates: ["system"] },
+  { name: "finishUnpack", impersonates: ["system"] },
   { name: "createScanSource", impersonates: ["rooms"] },
   { name: "onContent", impersonates: ["system"] },
   { name: "checkSourceLink" },
@@ -154,4 +173,13 @@ export const filters: Record<string, FilterDef> = {
           or (mdStage = 'text' and _content.mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html', 'application/pdf')))))` },
   /** Documents with md but without mdplain (the searched text); stored with setMdplain. */
   needsMdplain: { type: "dms:Document", where: "_texts.md.exists() and _texts.mdplain.empty()" },
+  /**
+   * Work list of the unpackers: archives (ZIP, tar, gzip) not unpacked yet, and archives interrupted
+   * (`partial`) or failed fewer than three times while they hold fewer than 50 parts: a lock takes
+   * an object with all its parts, and a lock on more objects than an account may hold would fail
+   * for the whole list. Larger interrupted archives wait for a clerk.
+   */
+  needsUnpack: { type: "dms:Document", where: `_content.exists()
+    and _content.mediaType in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar')
+    and (unpackOutcome.empty() or (unpackParts < 50 and (unpackOutcome = 'partial' or (unpackOutcome = 'failed' and unpackTries < 3))))` },
 };

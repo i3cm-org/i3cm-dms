@@ -25,6 +25,7 @@ struct Doc<'a> {
     md: bool,
     media: &'a str,
     rendition: Option<(&'a str, &'a str, i64)>,
+    unpack: Option<(&'a str, i64, i64)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -42,6 +43,9 @@ impl Doc<'_> {
             "mdStage" => self.rendition.map(|r| Val::Str(r.0.into())),
             "mdOutcome" => self.rendition.map(|r| Val::Str(r.1.into())),
             "mdTries" => self.rendition.map(|r| Val::Num(r.2)),
+            "unpackOutcome" => self.unpack.map(|u| Val::Str(u.0.into())),
+            "unpackTries" => self.unpack.map(|u| Val::Num(u.1)),
+            "unpackParts" => self.unpack.map(|u| Val::Num(u.2)),
             other => panic!("unknown path {other}"),
         }
     }
@@ -184,8 +188,12 @@ impl Eval<'_> {
 }
 
 fn filters() -> Vec<(&'static str, String)> {
+    named(&LISTS)
+}
+
+fn named(names: &[&'static str]) -> Vec<(&'static str, String)> {
     let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i3cm/module.ts")).unwrap();
-    LISTS
+    names
         .iter()
         .map(|name| {
             let head = format!("  {name}: {{ type: \"dms:Document\", where: `");
@@ -275,6 +283,7 @@ fn work_lists_take_the_documents_of_the_ladder() {
                     md,
                     media: m,
                     rendition: *r,
+                    unpack: None,
                 };
                 let got: BTreeSet<&str> = filters.iter().filter(|(_, f)| matches(f, &doc)).map(|(n, _)| *n).collect();
                 assert_eq!(got, expected(&doc), "{m} content={content} md={md} {r:?}");
@@ -302,4 +311,56 @@ fn work_lists_take_the_documents_of_the_ladder() {
         }
     }
     assert!(checked > 1500, "{checked}");
+}
+
+/// The unpackers' work list: archives of the handled media types with content, not unpacked yet,
+/// interrupted, or failed fewer than three times; never other documents.
+#[test]
+fn needs_unpack_takes_archives_until_they_are_closed() {
+    use crate::unpack::{ARCHIVES, is_archive};
+    let (_, f) = named(&["needsUnpack"]).pop().unwrap();
+    for quoted in f.split('\'').skip(1).step_by(2).filter(|q| q.contains('/')) {
+        assert!(ARCHIVES.contains(&quoted), "needsUnpack names {quoted}");
+    }
+    let mut media: Vec<&str> = ARCHIVES.to_vec();
+    media.extend([
+        "application/pdf",
+        "application/x-7z-compressed",
+        "application/vnd.rar",
+        "application/ms-tnef",
+    ]);
+    let mut states = vec![None];
+    for outcome in ["partial", "ok", "empty", "skipped", "failed"] {
+        for tries in 0..=3 {
+            for parts in [0, 49, 50] {
+                states.push(Some((outcome, tries, parts)));
+            }
+        }
+    }
+    let mut taken = 0;
+    for m in &media {
+        for content in [true, false] {
+            for u in &states {
+                let doc = Doc {
+                    content,
+                    md: false,
+                    media: m,
+                    rendition: None,
+                    unpack: *u,
+                };
+                let want = content
+                    && is_archive(Some(m))
+                    && match u {
+                        None => true,
+                        // a lock takes the archive with its parts: retries only while they are few
+                        Some(("partial", _, p)) => *p < 50,
+                        Some(("failed", t, p)) => *t < 3 && *p < 50,
+                        Some(_) => false,
+                    };
+                assert_eq!(matches(&f, &doc), want, "{m} content={content} {u:?}");
+                taken += usize::from(want);
+            }
+        }
+    }
+    assert_eq!(taken, ARCHIVES.len() * (1 + 4 * 2 + 3 * 2));
 }

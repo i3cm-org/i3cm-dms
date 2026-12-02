@@ -5,6 +5,7 @@ mod import;
 mod plain;
 mod render;
 mod source;
+mod unpack;
 
 /// The declarations in `module.ts` that the component relies on: the carriers it impersonates, the
 /// operations allowed to do so, and the hook. Read as text, as the catalog tool does.
@@ -15,7 +16,7 @@ fn module_declares_carriers_operations_and_hook() {
     let (ns, name) = crate::CARRIER_SYSTEM.split_once(':').unwrap();
     assert!(flat.contains(r#"name: "dms", requires"#) && ns == "dms");
     assert!(flat.contains(&format!(r#"{{ name: "{name}", profiles: ["keeper"] }}"#)), "carrier");
-    for op in ["import", "render", "setMdplain", "onContent"] {
+    for op in ["import", "render", "setMdplain", "addParts", "finishUnpack", "onContent"] {
         assert!(
             flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}"] }}"#)),
             "operation {op}"
@@ -42,8 +43,22 @@ fn module_declares_carriers_operations_and_hook() {
     // a move checks every part of the object: clerks move rendered documents
     let clerk = &flat[flat.find(r#"name: "clerk""#).unwrap()..flat.find(r#"name: "sourceReader""#).unwrap()];
     assert!(
-        clerk.contains(r#"art: ["place", "remove"], types: ["dms:Document", "dms:Rendition", "dms:Image", "dms:Binder"]"#),
+        clerk.contains(
+            r#"art: ["place", "remove"], types: ["dms:Document", "dms:Rendition", "dms:UnpackAttempt", "dms:Image", "dms:Binder"]"#
+        ),
         "clerk moves documents with their rendering record"
+    );
+    // the unpacker records attempts and creates nothing; the carrier creates and deletes parts only
+    let unpacker = &flat[flat.find(r#"name: "unpacker""#).unwrap()..flat.find(r#"name: "importer""#).unwrap()];
+    assert!(!unpacker.contains(r#""create""#) || unpacker.contains(r#"art: ["read", "create", "write"], types: ["dms:UnpackAttempt"]"#));
+    assert!(!unpacker.contains(r#"types: ["dms:Document"], room: "root" }, { sign: "+", art: ["create"#));
+    assert!(
+        flat.contains(r#"{ sign: "+", art: ["create", "delete"], types: ["dms:Document"], room: "root", when: "container.exists()" }"#)
+    );
+    assert_eq!(
+        flat.matches(r#"art: ["create", "delete"], types: ["dms:Document"]"#).count(),
+        1,
+        "only the carrier, only parts"
     );
     // `import` reads the end `room` of a scan source as `system`; `get` lists only readable targets
     let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
