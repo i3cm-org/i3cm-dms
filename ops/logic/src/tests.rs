@@ -100,6 +100,14 @@ fn pdf_ladder_runs_text_layer_then_ocr_then_docling() {
         assert!(!f.contains("mdStage in ('text', 'ocr', 'docling')"), "{name} after docling");
     }
     assert!(!filter("needsMdText").contains("application/pdf"));
+    // text parts of mails go to the text family
+    for media in ["message/delivery-status", "text/rfc822-headers", "text/calendar", "application/ics", "text/x-amp-html"] {
+        assert!(filter("needsMdText").contains(&format!("'{media}'")), "needsMdText {media}");
+        assert_eq!(overview.matches(&format!("'{media}'")).count(), 2, "needsMd {media}: listed and retried");
+        for other in ["needsMdTextLayer", "needsMdOcr", "needsMdOcrFirst", "needsMdDocling", "needsMdConvert"] {
+            assert!(!filter(other).contains(&format!("'{media}'")), "{other} {media}");
+        }
+    }
 }
 
 #[test]

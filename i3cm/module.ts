@@ -73,7 +73,8 @@ export const carriers: CarrierDef[] = [
  *   imported from the same source (`dms.duplicate`), otherwise links duplicates to the original;
  * - `render {id, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?, mdplain?,
  *   images?}` stores a renderer's result: rendering record, images, `md` and `mdplain`; with the
- *   outcome `ok`, images left from an earlier `md` are deleted first;
+ *   outcome `ok`, or `poor` with texts at the last stage of the media type, images left from an
+ *   earlier `md` are deleted first;
  * - `setMdplain {id, mdplain}` stores `mdplain` for a document that has `md` but none (filter
  *   `needsMdplain`), for renderers and clerks;
  * - `createScanSource {name, parent?, location?, description?, readers?}` creates a scan source
@@ -125,9 +126,9 @@ export const filters: Record<string, FilterDef> = {
   needsMdConvert: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
     and _content.mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf')
     and (mdStage.empty() or (mdStage = 'convert' and mdOutcome = 'failed' and mdTries < 3))` },
-  /** Plain text, HTML, CSV, Markdown. */
+  /** Plain text, HTML, CSV, Markdown, and text parts of mails: delivery reports, headers, calendar entries, AMP. */
   needsMdText: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
-    and _content.mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown')
+    and _content.mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')
     and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3))` },
   /**
    * Like needsMdOcr, but also PDFs not tried yet: for an OCR renderer where no text layer renderer
@@ -143,14 +144,14 @@ export const filters: Record<string, FilterDef> = {
    * limit of terms): overview and figures, not meant for locking.
    */
   needsMd: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
-    and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown')
+    and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')
     and (mdStage.empty()
       or (_content.mediaType = 'application/pdf' and mdStage in ('text', 'ocr') and mdOutcome in ('poor', 'empty'))
       or (mdOutcome = 'failed' and mdTries < 3
         and ((mdStage = 'docling' and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))
           or (mdStage = 'ocr' and _content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf'))
           or (mdStage = 'convert' and _content.mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf'))
-          or (mdStage = 'text' and _content.mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'application/pdf')))))` },
+          or (mdStage = 'text' and _content.mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html', 'application/pdf')))))` },
   /** Documents with md but without mdplain (the searched text); stored with setMdplain. */
   needsMdplain: { type: "dms:Document", where: "_texts.md.exists() and _texts.mdplain.empty()" },
 };

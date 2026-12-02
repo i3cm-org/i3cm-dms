@@ -74,7 +74,7 @@ its filter (`POST /v1/locks {"filter": "@dms:needsMdDocling", "limit": 5}`).
 | `needsMdOcr` | images (TIFF, JPEG, PNG, WebP, BMP, GIF), and PDFs whose text layer was judged `poor` or `empty` |
 | `needsMdDocling` | DOCX, PPTX, XLSX, and PDFs that OCR judged `poor` or `empty` |
 | `needsMdConvert` | OpenDocument (ODT, ODS, ODP), legacy Office (DOC, XLS, PPT), RTF |
-| `needsMdText` | plain text, HTML, CSV, Markdown |
+| `needsMdText` | plain text, HTML, CSV, Markdown, and text parts of mails (`message/delivery-status`, `text/rfc822-headers`, `text/calendar`, `application/ics`, `text/x-amp-html`) |
 | `needsMdOcrFirst` | `needsMdOcr` plus PDFs not tried yet: for an OCR renderer where no text layer renderer runs |
 | `needsMd` | the documents of the first five lists, in one condition; for overview and figures, not for locking |
 | `needsMdplain` | documents with `md` but without `mdplain` (see `setMdplain`) |
@@ -158,7 +158,11 @@ values of `mdStage` and `mdOutcome`. It writes the rendering record (in the
 caller's identity; `tries` continues the count when the last attempt was of the
 same family and starts at 1 otherwise; `toolVersion`, `note` and the figures of
 an earlier attempt are cleared) and, for `ok`, the images in the document's
-room and the texts `md` and `mdplain`. `pages`, `chars`, `tables` and the
+room and the texts `md` and `mdplain`. `poor` may carry them too, but only at
+the last stage of the document's media type: OCR and the text layer of a PDF
+are followed by the next stage, which needs the document without `md`, so
+there `poor` with texts is refused (`dms.poor_not_final`); a weak text found at
+the end of the ladder is kept for search, and the record still says `poor`. `pages`, `chars`, `tables` and the
 `page` of an image are whole numbers of at least 0; anything else is refused
 with `dms.bad_params`.
 
@@ -171,15 +175,16 @@ compared without regard to case. `md` links to an image as
 
 The renderer's order is bound to the version of the document read at the start,
 so two renderers without a lock cannot both write: the second gets
-`version.changed`. Then, with `ok`, the module's carrier deletes the images the
+`version.changed`. Then, with texts, the module's carrier deletes the images the
 document still has from an earlier `md` (at most 500; more are refused with
-`dms.too_many_images`) and writes the texts; other outcomes leave the images.
+`dms.too_many_images`) and writes the texts; results without texts leave the
+images.
 A failing step cancels the whole call. A document that has `md` is refused
 (`dms.md_present`). To render a document again, end `md` and `mdplain` and
 remove its rendering record (detach `dms:Rendition`), or give it new content.
 
-Also refused: `ok` without both texts (report an empty result as `empty`),
-texts or images with another outcome, `data:` URIs in the texts, mails,
+Also refused: `ok`, or `poor` with texts, without both texts (report an empty
+result as `empty`), texts or images with another outcome than `ok` or `poor`, `data:` URIs in the texts, mails,
 documents without content, documents the caller cannot read.
 
 A renderer's lock on the document covers the whole operation: pass it in the
@@ -238,8 +243,8 @@ next step) and `status` (the HTTP status).
 | Error id | Status | Meaning |
 |---|---|---|
 | `dms.bad_params` | 400 | a parameter is missing or malformed; `params.param` names it |
-| `dms.render_ok_without_texts` | 400 | `render`: outcome `ok` without `md` and `mdplain` |
-| `dms.render_payload_without_ok` | 400 | `render`: texts or images with another outcome than `ok` |
+| `dms.render_ok_without_texts` | 400 | `render`: outcome `ok`, or `poor` with texts, without both `md` and `mdplain` |
+| `dms.render_payload_without_ok` | 400 | `render`: texts or images with another outcome than `ok` or `poor` |
 | `dms.md_inline_image` | 400 | `render`, `setMdplain`: a text embeds an image as a `data:` URI |
 | `dms.no_hash` | 400 | `import`: the core reported no hash for the content |
 | `dms.order_result` | 400 | the core did not report a created object or the document's room |
@@ -252,6 +257,7 @@ next step) and `status` (the HTTP status).
 | `dms.md_present` | 409 | `render`: the document has `md` already |
 | `dms.mdplain_present` | 409 | `setMdplain`: the document has `mdplain` already |
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
+| `dms.poor_not_final` | 422 | `render`: `poor` with texts on a stage that another follows (text layer or OCR of a PDF) |
 | `dms.no_content` | 422 | `render`: the document has no content |
 | `dms.too_many_images` | 422 | `render`: more than 500 images of an earlier `md` to replace |
 | `dms.no_md` | 422 | `setMdplain`: the document has no `md` |

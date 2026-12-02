@@ -5,6 +5,9 @@
 //! the only way to their texts. Checked before anything is written:
 //!
 //! * `ok` needs `md` and `mdplain`, both not empty; an empty result is reported as `empty`;
+//! * `poor` may carry them (and images) too, with the same check, but only at the last stage of the
+//!   document's media type: a PDF's text layer and OCR are followed by the next stage, which needs
+//!   the document without `md` (`dms.poor_not_final`); without texts `poor` hands it on;
 //! * any other outcome carries no texts and no images;
 //! * neither text embeds a `data:` URI; image names are unique in the call, compared without regard
 //!   to case;
@@ -12,7 +15,7 @@
 //!
 //! Then, in the renderer's identity, the rendering record (tries counted per tool family) and the
 //! new images in the document's room, bound to the version of the document read before (two
-//! renderers without a lock cannot both write); then, as the carrier `system`, with `ok`: deleting
+//! renderers without a lock cannot both write); then, as the carrier `system`, with texts: deleting
 //! the images the document still has, and `md` and `mdplain`. The images of a document belong to
 //! its `md`: they are replaced with it (here) and deleted with new content (`onContent`). The
 //! renderer's lock on the document belongs to the order and covers all of it; a failing step
@@ -20,7 +23,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::view::{all_ends, attribute, has_text, has_type, is_mail};
+use crate::view::{all_ends, attribute, has_text, has_type, is_mail, media_type};
 use crate::{
     END_IMAGES, Host, IMAGE, LINK_IMAGE, RENDITION, TEXT_MD, TEXT_MDPLAIN, bad_param, error, media_type_param, opt_str, opt_text, required,
 };
@@ -61,19 +64,22 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     let note = opt_str(params, "note")?;
     let images = images(params)?;
 
-    if outcome == "ok" {
+    // `ok` always stores its texts; `poor` may, at the last stage of the document's media type
+    let carries = md.is_some() || mdplain.is_some() || !images.is_empty();
+    let stores = outcome == "ok" || (outcome == "poor" && carries);
+    if stores {
         if md.is_none_or(|t| t.trim().is_empty()) || mdplain.is_none_or(|t| t.trim().is_empty()) {
             return Err(error(
                 "dms.render_ok_without_texts",
-                "the outcome ok needs md and mdplain",
-                json!({ "hint": "send both texts, or report an empty result as empty" }),
+                &format!("the outcome {outcome} with texts needs md and mdplain"),
+                json!({ "outcome": outcome, "hint": "send both texts, or report an empty result as empty" }),
             ));
         }
-    } else if md.is_some() || mdplain.is_some() || !images.is_empty() {
+    } else if carries {
         return Err(error(
             "dms.render_payload_without_ok",
-            "only the outcome ok carries texts and images",
-            json!({ "outcome": outcome, "hint": "send texts and images only with ok" }),
+            "only the outcomes ok and poor carry texts and images",
+            json!({ "outcome": outcome, "hint": "send texts and images only with ok, or with poor at the last stage" }),
         ));
     }
     if md.is_some_and(has_data_uri) || mdplain.is_some_and(has_data_uri) {
@@ -118,8 +124,15 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             json!({ "id": id, "hint": "to render it again, end md and mdplain and remove its rendering record (dms:Rendition), or give it new content" }),
         ));
     }
+    if outcome == "poor" && stores && !is_last_stage(media_type(&view), stage) {
+        return Err(error(
+            "dms.poor_not_final",
+            "a poor result keeps its texts only at the last stage",
+            json!({ "id": id, "stage": stage, "hint": "report poor without texts and images; the next stage takes the document" }),
+        ));
+    }
     // images of an earlier md: replaced by those of the new one
-    let stale = if outcome == "ok" {
+    let stale = if stores {
         all_ends(system, id, &view, END_IMAGES)?
     } else {
         vec![]
@@ -193,6 +206,14 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         system.order(&Value::Array(ops))?;
     }
     Ok(json!({ "id": id, "tries": tries }))
+}
+
+/// Whether no stage follows `stage` for a document of this media type. Only a PDF climbs a ladder:
+/// its text layer (`text`) and OCR are followed by the next stage when judged poor (see the named
+/// filters in `module.ts`).
+pub fn is_last_stage(media_type: Option<&str>, stage: &str) -> bool {
+    let pdf = media_type.is_some_and(|m| m.eq_ignore_ascii_case("application/pdf"));
+    !(pdf && (stage == "text" || stage == "ocr"))
 }
 
 /// A non-negative whole number, if given.

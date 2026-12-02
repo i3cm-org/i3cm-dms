@@ -126,6 +126,7 @@ pub fn status_of(error_id: &str) -> u16 {
         "dms.duplicate" | "dms.md_present" | "dms.mdplain_present" => 409,
         "dms.bad_source" | "dms.no_module_room" | "rights.denied" => 404,
         "dms.render_mail"
+        | "dms.poor_not_final"
         | "dms.too_many_images"
         | "dms.no_content"
         | "dms.no_md"

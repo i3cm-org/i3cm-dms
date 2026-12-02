@@ -337,3 +337,58 @@ fn documents_without_content_and_wrong_types_are_refused() {
         assert!(caller.ops().is_empty() && system.ops().is_empty());
     }
 }
+
+/// `poor` keeps its texts at the last stage of the media type: docling for a PDF, OCR for an image.
+#[test]
+fn poor_at_the_last_stage_stores_its_texts() {
+    for (media, stage) in [("application/pdf", "docling"), ("image/tiff", "ocr"), ("text/plain", "text")] {
+        let (caller, system) = hosts(doc(media, &[], Some(("x", 1)), &["i1"]));
+        let mut system = system;
+        system.images = vec!["i1".into()];
+        let p = json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "md": "Konto 1", "mdplain": "Konto 1" });
+        render(&caller, &system, &p, NOW).unwrap();
+        assert_eq!(caller.ops()[0]["types"]["dms:Rendition"]["mdOutcome"], "poor", "{media}");
+        assert_eq!(
+            system.ops(),
+            vec![
+                json!({ "op": "delete", "id": "i1" }),
+                json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "Konto 1" }),
+                json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": "Konto 1" }),
+            ],
+            "{media}: images of an earlier md replaced, texts stored"
+        );
+    }
+}
+
+/// On an intermediate stage (a PDF's text layer or OCR) `poor` with texts is refused, since `md`
+/// would end the ladder; without texts it hands the document on as before.
+#[test]
+fn poor_with_texts_on_an_intermediate_stage_is_refused() {
+    for stage in ["text", "ocr"] {
+        let (caller, system) = hosts(doc("Application/PDF", &[], None, &[]));
+        let p = json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "md": "a", "mdplain": "a" });
+        let e = render(&caller, &system, &p, NOW).unwrap_err();
+        assert!(e.contains("dms.poor_not_final"), "{stage}: {e}");
+        assert_eq!(crate::status_of("dms.poor_not_final"), 422);
+        assert!(caller.ops().is_empty() && system.ops().is_empty(), "{stage}: nothing written");
+
+        // images alone, or texts with a data: URI, are refused as well, before anything is written
+        for p in [
+            json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "images": [ { "upload": "u", "mediaType": "image/png", "name": "a.png" } ] }),
+            json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "md": "![](data:image/png;base64,AAAA)", "mdplain": "a" }),
+        ] {
+            let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
+            assert!(render(&caller, &system, &p, NOW).is_err(), "{stage}: {p}");
+            assert!(caller.ops().is_empty() && system.ops().is_empty(), "{stage}: nothing written");
+        }
+
+        let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
+        let p = json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t" });
+        render(&caller, &system, &p, NOW).unwrap();
+        assert!(system.ops().is_empty(), "{stage}: poor without texts stores none");
+    }
+    // texts with poor are checked like those of ok
+    let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
+    let p = json!({ "id": ID, "stage": "docling", "outcome": "poor", "tool": "t", "md": "a" });
+    assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("dms.render_ok_without_texts"));
+}

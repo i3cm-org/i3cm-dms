@@ -35,7 +35,8 @@ export class Document {
  *   filters follow it, not the free tool name `mdTool`.
  * - `mdOutcome`: `ok` closes the gap; `poor` and `empty` close it, except that a PDF then climbs
  *   from its text layer (`text`) to OCR and from OCR to docling; `skipped` closes it; `failed`
- *   keeps it open for the same family until the third try.
+ *   keeps it open for the same family until the third try. At the last stage `poor` may come with
+ *   the texts, which the module then stores for search.
  * - `mdTries`: tries of the family in `mdStage`, counted by the module.
  * - `mdPages`, `mdChars`, `mdTables`: figures of the result, if the renderer reports them.
  */
