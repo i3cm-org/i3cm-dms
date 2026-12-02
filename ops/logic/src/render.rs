@@ -11,7 +11,12 @@
 //! * any other outcome carries no texts and no images;
 //! * neither text embeds a `data:` URI; image names are unique in the call, compared without regard
 //!   to case;
-//! * a mail, a document without content and a document with `md` are refused.
+//! * a mail, a document without content and a document with `md` are refused;
+//! * the stage must be a tool family that handles the document's media type, for every outcome
+//!   (`dms.stage_mismatch`): docling for PDF and the Office Open XML formats, OCR for images and
+//!   PDF, convert for OpenDocument, the older Office formats and RTF, text for PDF (its text
+//!   layer), plain text, HTML, CSV, Markdown and the text parts of mails; other media types are
+//!   handled by none.
 //!
 //! Then, in the renderer's identity, the rendering record (tries counted per tool family) and the
 //! new images in the document's room, bound to the version of the document read before (two
@@ -117,6 +122,14 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             json!({ "id": id, "hint": "render documents with content only" }),
         ));
     }
+    let media = media_type(&view);
+    if !handles(stage, media) {
+        return Err(error(
+            "dms.stage_mismatch",
+            "the tool family does not handle the document's media type",
+            json!({ "id": id, "stage": stage, "mediaType": media, "hint": "report with the tool family that handles the media type; the work lists name it" }),
+        ));
+    }
     if has_text(&view, TEXT_MD) {
         return Err(error(
             "dms.md_present",
@@ -124,7 +137,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             json!({ "id": id, "hint": "to render it again, end md and mdplain and remove its rendering record (dms:Rendition), or give it new content" }),
         ));
     }
-    if outcome == "poor" && stores && !is_last_stage(media_type(&view), stage) {
+    if outcome == "poor" && stores && !is_last_stage(media, stage) {
         return Err(error(
             "dms.poor_not_final",
             "a poor result keeps its texts only at the last stage",
@@ -132,11 +145,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         ));
     }
     // images of an earlier md: replaced by those of the new one
-    let stale = if stores {
-        all_ends(system, id, &view, END_IMAGES)?
-    } else {
-        vec![]
-    };
+    let stale = if stores { all_ends(system, id, &view, END_IMAGES)? } else { vec![] };
     if stale.len() > MAX_IMAGES {
         return Err(error(
             "dms.too_many_images",
@@ -208,11 +217,63 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     Ok(json!({ "id": id, "tries": tries }))
 }
 
+/// The media types each tool family handles, as in the named filters of `module.ts`.
+pub const FAMILIES: [(&str, &[&str]); 4] = [
+    ("docling", &[PDF, DOCX, PPTX, XLSX]),
+    (
+        "ocr",
+        &["image/tiff", "image/jpeg", "image/png", "image/webp", "image/bmp", "image/gif", PDF],
+    ),
+    (
+        "convert",
+        &[
+            "application/vnd.oasis.opendocument.text",
+            "application/vnd.oasis.opendocument.spreadsheet",
+            "application/vnd.oasis.opendocument.presentation",
+            "application/msword",
+            "application/vnd.ms-excel",
+            "application/vnd.ms-powerpoint",
+            "application/rtf",
+            "text/rtf",
+        ],
+    ),
+    (
+        "text",
+        &[
+            PDF,
+            "text/plain",
+            "text/html",
+            "text/csv",
+            "text/markdown",
+            "message/delivery-status",
+            "text/rfc822-headers",
+            "text/calendar",
+            "application/ics",
+            "text/x-amp-html",
+        ],
+    ),
+];
+const PDF: &str = "application/pdf";
+const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const PPTX: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+/// Whether the tool family `stage` handles a document of this media type (parameters after `;` and
+/// case ignored).
+pub fn handles(stage: &str, media_type: Option<&str>) -> bool {
+    let Some(m) = media_type.map(|m| m.split(';').next().unwrap_or("").trim()) else {
+        return false;
+    };
+    FAMILIES
+        .iter()
+        .any(|(family, types)| *family == stage && types.iter().any(|t| t.eq_ignore_ascii_case(m)))
+}
+
 /// Whether no stage follows `stage` for a document of this media type. Only a PDF climbs a ladder:
 /// its text layer (`text`) and OCR are followed by the next stage when judged poor (see the named
 /// filters in `module.ts`).
 pub fn is_last_stage(media_type: Option<&str>, stage: &str) -> bool {
-    let pdf = media_type.is_some_and(|m| m.eq_ignore_ascii_case("application/pdf"));
+    let pdf = media_type.is_some_and(|m| m.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(PDF));
     !(pdf && (stage == "text" || stage == "ocr"))
 }
 

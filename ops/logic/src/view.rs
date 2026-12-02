@@ -35,7 +35,13 @@ pub fn media_type(view: &Value) -> Option<&str> {
 }
 
 pub fn is_mail(view: &Value) -> bool {
-    media_type(view).is_some_and(|m| m.eq_ignore_ascii_case(crate::MAIL_MEDIA_TYPE))
+    media_type(view).is_some_and(|m| {
+        m.split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .eq_ignore_ascii_case(crate::MAIL_MEDIA_TYPE)
+    })
 }
 
 /// Ids listed at a reference end of an object view (at most what the view lists).

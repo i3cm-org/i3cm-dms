@@ -372,14 +372,30 @@ fn poor_with_texts_on_an_intermediate_stage_is_refused() {
         assert_eq!(crate::status_of("dms.poor_not_final"), 422);
         assert!(caller.ops().is_empty() && system.ops().is_empty(), "{stage}: nothing written");
 
-        // images alone, or texts with a data: URI, are refused as well, before anything is written
-        for p in [
-            json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "images": [ { "upload": "u", "mediaType": "image/png", "name": "a.png" } ] }),
-            json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "md": "![](data:image/png;base64,AAAA)", "mdplain": "a" }),
+        // texts with images, images alone, or texts with a data: URI are refused as well, each with
+        // its own error, before anything is written
+        let image = json!([ { "upload": "u", "mediaType": "image/png", "name": "a.png" } ]);
+        for (p, expected) in [
+            (
+                json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "md": "a", "mdplain": "a", "images": image }),
+                "dms.poor_not_final",
+            ),
+            (
+                json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "images": image }),
+                "dms.render_ok_without_texts",
+            ),
+            (
+                json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "md": "![](data:image/png;base64,AAAA)", "mdplain": "a" }),
+                "dms.md_inline_image",
+            ),
         ] {
             let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
-            assert!(render(&caller, &system, &p, NOW).is_err(), "{stage}: {p}");
-            assert!(caller.ops().is_empty() && system.ops().is_empty(), "{stage}: nothing written");
+            let e = render(&caller, &system, &p, NOW).unwrap_err();
+            assert!(e.contains(&format!("\"{expected}\"")), "{stage}: {expected}: {e}");
+            assert!(
+                caller.ops().is_empty() && system.ops().is_empty(),
+                "{stage}: {expected}: nothing written"
+            );
         }
 
         let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
@@ -390,5 +406,88 @@ fn poor_with_texts_on_an_intermediate_stage_is_refused() {
     // texts with poor are checked like those of ok
     let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
     let p = json!({ "id": ID, "stage": "docling", "outcome": "poor", "tool": "t", "md": "a" });
-    assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("dms.render_ok_without_texts"));
+    assert!(
+        render(&caller, &system, &p, NOW)
+            .unwrap_err()
+            .contains("dms.render_ok_without_texts")
+    );
+}
+
+/// `poor` at the last stage stores its images like `ok`: created in the document's room, with their
+/// content, linked to the document; the images of an earlier md are deleted.
+#[test]
+fn poor_at_the_last_stage_stores_its_images() {
+    let (caller, system) = hosts(doc("application/pdf", &[], Some(("ocr", 1)), &["i1"]));
+    let mut system = system;
+    system.images = vec!["i1".into()];
+    let mut p = ok_params();
+    p["outcome"] = json!("poor");
+    render(&caller, &system, &p, NOW).unwrap();
+    let ops = caller.ops();
+    assert_eq!(ops[0]["op"], "update");
+    assert_eq!(ops[0]["types"]["dms:Rendition"]["mdOutcome"], "poor");
+    assert_eq!(
+        ops[1..],
+        [
+            json!({ "op": "create", "ref": "img0", "room": "room-d", "types": { "dms:Image": { "name": "img-001.png", "page": 1, "caption": "Logo" } } }),
+            json!({ "op": "content", "id": "img0", "mediaType": "image/png", "filename": "img-001.png", "upload": "upl_i" }),
+            json!({ "op": "link", "reference": "dms:Image.document", "from": "img0", "to": ID }),
+        ]
+    );
+    assert_eq!(
+        system.ops(),
+        vec![
+            json!({ "op": "delete", "id": "i1" }),
+            json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](images/img-001.png/img-001.png)" }),
+            json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": "# A" }),
+        ]
+    );
+}
+
+/// A tool family reports only on media types it handles, with every outcome; media type parameters
+/// and case do not matter.
+#[test]
+fn a_stage_that_does_not_handle_the_media_type_is_refused() {
+    assert_eq!(crate::status_of("dms.stage_mismatch"), 422);
+    let texts = json!({ "md": "a", "mdplain": "a" });
+    for (media, stage) in [
+        ("image/png", "text"),
+        ("image/png", "docling"),
+        ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "convert"),
+        ("application/msword", "docling"),
+        ("text/plain", "ocr"),
+        ("message/delivery-status", "convert"),
+        ("application/zip", "docling"),
+        ("application/zip", "text"),
+    ] {
+        for outcome in ["ok", "poor", "failed", "empty", "skipped"] {
+            let mut p = json!({ "id": ID, "stage": stage, "outcome": outcome, "tool": "t" });
+            if outcome == "ok" || outcome == "poor" {
+                p.as_object_mut().unwrap().extend(texts.as_object().unwrap().clone());
+            }
+            let (caller, system) = hosts(doc(media, &[], None, &[]));
+            let e = render(&caller, &system, &p, NOW).unwrap_err();
+            assert!(e.contains("\"dms.stage_mismatch\""), "{media} {stage} {outcome}: {e}");
+            assert!(
+                caller.ops().is_empty() && system.ops().is_empty(),
+                "{media} {stage} {outcome}: nothing written"
+            );
+        }
+    }
+    // a mail is refused as a mail, with or without parameters
+    let (caller, system) = hosts(doc("Message/RFC822; charset=utf-8", &[], None, &[]));
+    let p = json!({ "id": ID, "stage": "ocr", "outcome": "failed", "tool": "t" });
+    assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("\"dms.render_mail\""));
+    for (media, stage) in [
+        ("IMAGE/PNG", "ocr"),
+        ("text/plain; charset=utf-8", "text"),
+        ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "docling"),
+        ("text/rtf", "convert"),
+        ("text/calendar", "text"),
+        ("application/pdf", "text"),
+    ] {
+        let (caller, system) = hosts(doc(media, &[], None, &[]));
+        let p = json!({ "id": ID, "stage": stage, "outcome": "failed", "tool": "t" });
+        render(&caller, &system, &p, NOW).unwrap_or_else(|e| panic!("{media} {stage}: {e}"));
+    }
 }

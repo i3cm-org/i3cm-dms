@@ -1,5 +1,6 @@
 mod content;
 mod fake;
+mod filters;
 mod import;
 mod plain;
 mod render;
@@ -65,13 +66,19 @@ fn pdf_ladder_runs_text_layer_then_ocr_then_docling() {
     };
     let pdf = "_content.mediaType = 'application/pdf'";
     let layer = filter("needsMdTextLayer");
-    assert!(layer.contains(&format!("{pdf} and (mdStage.empty() or (mdStage = 'text'")), "text layer first");
+    assert!(
+        layer.contains(&format!("{pdf} and (mdStage.empty() or (mdStage = 'text'")),
+        "text layer first"
+    );
     let after_layer = format!("({pdf} and mdStage = 'text' and mdOutcome in ('poor', 'empty'))");
     let after_ocr = format!("({pdf} and mdStage = 'ocr' and mdOutcome in ('poor', 'empty'))");
     for ocr in ["needsMdOcr", "needsMdOcrFirst"] {
         let f = filter(ocr);
         assert!(f.contains(&after_layer), "{ocr} after the text layer");
-        assert!(!f.contains(&after_ocr) && !f.contains("mdStage = 'docling'"), "{ocr} not after OCR or docling");
+        assert!(
+            !f.contains(&after_ocr) && !f.contains("mdStage = 'docling'"),
+            "{ocr} not after OCR or docling"
+        );
     }
     let docling = filter("needsMdDocling");
     assert!(docling.contains(&after_ocr), "docling after OCR");
@@ -85,26 +92,63 @@ fn pdf_ladder_runs_text_layer_then_ocr_then_docling() {
     assert!(layer.contains("(mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3)") && !layer.contains("image/"));
     assert!(filter("needsMdOcr").contains("'application/pdf') and mdStage = 'ocr' and mdOutcome = 'failed' and mdTries < 3)"));
     assert!(docling.contains("mdStage = 'docling' and mdOutcome = 'failed' and mdTries < 3)"));
-    for name in ["needsMdTextLayer", "needsMdOcr", "needsMdOcrFirst", "needsMdDocling", "needsMdConvert", "needsMdText", "needsMd"] {
+    for name in [
+        "needsMdTextLayer",
+        "needsMdOcr",
+        "needsMdOcrFirst",
+        "needsMdDocling",
+        "needsMdConvert",
+        "needsMdText",
+        "needsMd",
+    ] {
         let f = filter(name);
         assert_eq!(f.matches('(').count(), f.matches(')').count(), "{name}: parentheses");
     }
     let overview = filter("needsMd");
-    assert!(overview.contains(&format!("({pdf} and mdStage in ('text', 'ocr') and mdOutcome in ('poor', 'empty'))")));
+    assert!(overview.contains(&format!(
+        "({pdf} and mdStage in ('text', 'ocr') and mdOutcome in ('poor', 'empty'))"
+    )));
     // a retry only for the family that handles the media type, as in the work lists
-    assert!(!overview.contains("(mdOutcome = 'failed' and mdTries < 3)"), "needsMd retries per family");
+    assert!(
+        !overview.contains("(mdOutcome = 'failed' and mdTries < 3)"),
+        "needsMd retries per family"
+    );
     // docling ends the ladder: no list takes a document after docling judged it poor or empty
-    for name in ["needsMdTextLayer", "needsMdOcr", "needsMdOcrFirst", "needsMdDocling", "needsMdConvert", "needsMdText", "needsMd"] {
+    for name in [
+        "needsMdTextLayer",
+        "needsMdOcr",
+        "needsMdOcrFirst",
+        "needsMdDocling",
+        "needsMdConvert",
+        "needsMdText",
+        "needsMd",
+    ] {
         let f = filter(name);
         assert!(!f.contains("mdStage = 'docling' and mdOutcome in"), "{name} after docling");
         assert!(!f.contains("mdStage in ('text', 'ocr', 'docling')"), "{name} after docling");
     }
     assert!(!filter("needsMdText").contains("application/pdf"));
     // text parts of mails go to the text family
-    for media in ["message/delivery-status", "text/rfc822-headers", "text/calendar", "application/ics", "text/x-amp-html"] {
+    for media in [
+        "message/delivery-status",
+        "text/rfc822-headers",
+        "text/calendar",
+        "application/ics",
+        "text/x-amp-html",
+    ] {
         assert!(filter("needsMdText").contains(&format!("'{media}'")), "needsMdText {media}");
-        assert_eq!(overview.matches(&format!("'{media}'")).count(), 2, "needsMd {media}: listed and retried");
-        for other in ["needsMdTextLayer", "needsMdOcr", "needsMdOcrFirst", "needsMdDocling", "needsMdConvert"] {
+        assert_eq!(
+            overview.matches(&format!("'{media}'")).count(),
+            2,
+            "needsMd {media}: listed and retried"
+        );
+        for other in [
+            "needsMdTextLayer",
+            "needsMdOcr",
+            "needsMdOcrFirst",
+            "needsMdDocling",
+            "needsMdConvert",
+        ] {
             assert!(!filter(other).contains(&format!("'{media}'")), "{other} {media}");
         }
     }

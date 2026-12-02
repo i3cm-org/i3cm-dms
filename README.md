@@ -166,6 +166,14 @@ the end of the ladder is kept for search, and the record still says `poor`. `pag
 `page` of an image are whole numbers of at least 0; anything else is refused
 with `dms.bad_params`.
 
+`stage` must name a tool family that handles the document's media type, for
+every outcome: `docling` for PDF and the Office Open XML formats, `ocr` for
+images and PDF, `convert` for OpenDocument, the older Office formats and RTF,
+`text` for PDF (its text layer), plain text, HTML, CSV, Markdown and the text
+parts of mails, exactly as in the work lists; media type parameters and case do
+not matter. Any other combination, and any media type no family handles, is
+refused with `dms.stage_mismatch` before anything is written.
+
 `images` is a list of up to 500 `{upload, mediaType, name, page?, caption?}`.
 A name is a plain file name of at most 200 bytes: no leading dot, no
 surrounding spaces, no control characters and none of
@@ -258,6 +266,7 @@ next step) and `status` (the HTTP status).
 | `dms.mdplain_present` | 409 | `setMdplain`: the document has `mdplain` already |
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
 | `dms.poor_not_final` | 422 | `render`: `poor` with texts on a stage that another follows (text layer or OCR of a PDF) |
+| `dms.stage_mismatch` | 422 | `render`: the tool family `stage` does not handle the document's media type |
 | `dms.no_content` | 422 | `render`: the document has no content |
 | `dms.too_many_images` | 422 | `render`: more than 500 images of an earlier `md` to replace |
 | `dms.no_md` | 422 | `setMdplain`: the document has no `md` |
