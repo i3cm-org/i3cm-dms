@@ -91,11 +91,11 @@ export const carriers: CarrierDef[] = [
  *   earlier `md` are deleted first;
  * - `setMdplain {id, mdplain}` stores `mdplain` for a document that has `md` but none (filter
  *   `needsMdplain`), for renderers and clerks;
- * - `addParts {id, parts: [{upload, mediaType, path, size, filename?}], tool?, toolVersion?}` stores
+ * - `addParts {id, parts: [{upload, mediaType, path, size, filename?}], contentHash?, tool?, toolVersion?}` stores
  *   up to 50 files of an archive as its parts (filter `needsUnpack`, profile `unpacker`); a path the
  *   archive has a part for already refuses the call (`dms.duplicate_part`); the archive gets
  *   `unpackState` `started` and leaves the list, archives inside wait (`waiting`);
- * - `finishUnpack {id, outcome, tool?, toolVersion?, total?, note?, md?, mdplain?}` closes the
+ * - `finishUnpack {id, outcome, contentHash?, tool?, toolVersion?, total?, note?, md?, mdplain?}` closes the
  *   attempt: `ok`, `empty` (not with parts), `skipped` or `failed`, with the table of contents as
  *   `md`, and releases the archives inside;
  * - `createScanSource {name, parent?, location?, description?, readers?}` creates a scan source

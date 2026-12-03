@@ -29,7 +29,9 @@ the module room `dms`.
   moves with it and is deleted with it; the archive shows its parts at the end
   `parts`), `archivePath` is its path in the archive, `archiveId` repeats the
   archive's id so that its parts can be searched (queries do not follow
-  references). The `md` of an archive is its table of contents; its
+  references). `addParts` finds duplicate paths and `finishUnpack` the
+  archives inside through `archiveId`: a clerk who changes it hides a part
+  from both. The `md` of an archive is its table of contents; its
   `unpackState` (kept by the module) is `started` once it has parts and
   `waiting` while the archive it is a part of is being unpacked.
 - `dms:Rendition`: record of the last attempt to render a document to `md`,
@@ -67,7 +69,7 @@ Rights apply everywhere unless a profile is limited to the module room `dms`
 |---|---|
 | `reader` | reads documents, rendering and unpacking records, images, scan sources and binders |
 | `clerk` | `reader`, plus: writes, creates and deletes documents, images and binders, and moves them between rooms (`place`, `remove`, also on the attached rendering and unpacking records, since a move checks every part of the object); writes and deletes rendering and unpacking records (to have a document rendered again; to have an archive unpacked again, also delete its parts and end its `unpackState`) |
-| `sourceReader` | reads documents, rendering and unpacking records and images of the scan sources that name the account or one of its groups in `readers`, in every room (the right follows the source, also after a document was filed elsewhere); reads those scan sources in the module room. Parts of an archive from a source are read through the archive; their images are not (a path from an image to the source would take four steps) |
+| `sourceReader` | reads documents, rendering and unpacking records and images of the scan sources that name the account or one of its groups in `readers`, in every room (the right follows the source, also after a document was filed elsewhere); reads those scan sources in the module room. Parts of an archive from a source are read through the archive; their images, rendering and unpacking records are not (a path from them to the source would take more steps than a right may follow) |
 | `renderer` | reads documents and images, creates and writes rendering records, creates images; cannot change a document's attributes, content or texts (results go through `render`) |
 | `unpacker` | reads documents, creates and writes unpacking records; cannot create or change documents (parts go through `addParts`); it writes unpacking records, the counts of the limits included, so give it only to trusted unpackers |
 | `importer` | creates documents in the module room (so in the scan sources); reads nothing |
@@ -241,7 +243,7 @@ an empty text, a `data:` URI, a document without `md` or with `mdplain`.
 
 ### `addParts`
 
-`{id, parts: [{upload, mediaType, path, size, filename?}], tool?, toolVersion?}`
+`{id, parts: [{upload, mediaType, path, size, filename?}], contentHash?, tool?, toolVersion?}`
 → `{parts: [{path, id}]}`
 
 Stores up to 50 files an unpacker took out of the archive `id` (filter
@@ -257,8 +259,16 @@ Before anything is written: the archive must have content of a media type of
 `skipped`: `dms.unpack_closed`); an archive inside another needs an unpacking
 record on the outermost archive, which holds the counts of the tree
 (`dms.outermost_not_unpacked`: unpack the outermost archive first) that is
-not `partial` (`dms.outermost_in_progress`, 409: release the lock without a
-report and take the archive again later); a path the archive has a part for
+not `partial` (`dms.outermost_in_progress`, 409), and every archive between
+must be finished too (`dms.container_in_progress`, 409): release the lock
+without a report, the archive comes back when they are; an archive that is
+`waiting` inside another is refused (`dms.archive_waiting`, 409; if the
+outer archive is abandoned, a clerk finishes it or ends `unpackState`); with
+`contentHash` (`sha256:` and the `content.sha256` of the object view, read
+when the archive was taken) the archive must still have that content
+(`dms.content_changed`, 409). Unpackers send it with every call: content
+replaced between two calls deletes the parts and the record, and a call
+without the hash would take the new archive for a fresh one. A path the archive has a part for
 already refuses the call with `dms.duplicate_part` (409) and lists those parts
 in `params.existing` (`[{path, id}]`): leave them out and send the rest again;
 the whole tree of an outermost archive (its parts, the parts of archives among
@@ -269,7 +279,13 @@ unpacking record (`partial`, counts added); as the module's carrier, the parts
 (documents in the archive's room with `title`, `archivePath` and `archiveId`, their
 content from the caller's uploads, which this uses up, linked to the archive
 as `container`) and the counts of the tree on the outermost archive. Parts are
-documents like any other and go through the renderers' lists.
+documents like any other and go through the renderers' lists. The room, the
+type and the attributes of a part are the module's; other fields of the call
+are ignored.
+
+An unpacker can thereby place up to 10,000 documents (4 GiB) per outermost archive in
+every room in which it can read an archive that is not closed; that is what
+the profile is for. Give it to trusted unpackers only.
 
 For an archive inside another, this also writes the outermost archive, bound
 to the version read: while another archive of the tree adds parts, the core
@@ -285,7 +301,7 @@ that is an archive itself gets `waiting`.
 
 ### `finishUnpack`
 
-`{id, outcome, tool?, toolVersion?, total?, note?, md?, mdplain?}` →
+`{id, outcome, contentHash?, tool?, toolVersion?, total?, note?, md?, mdplain?}` →
 `{id, tries}`
 
 Closes an attempt: `ok` (every readable file is a part), `empty` (the archive
@@ -293,7 +309,8 @@ holds no files), `skipped` (not unpacked, or not completely; the reason in
 `note`; parts already stored stay), `failed` (a broken archive; the filter
 offers an archive without parts again until the third try). `empty` is
 refused for an archive with parts (`dms.unpack_outcome`), a closed attempt
-as well (`dms.unpack_closed`). Every outcome ends `waiting` on the archives
+as well (`dms.unpack_closed`), a `waiting` archive and other content than
+`contentHash` names as with `addParts`. Every outcome ends `waiting` on the archives
 inside, which then join the list. `md`, the table of contents, comes only
 with `ok` or `skipped`; `mdplain` defaults to it; an earlier table of contents
 is replaced; no `data:` URI. The record is written in the caller's identity,
@@ -325,9 +342,17 @@ of an archive it also deletes the parts (and theirs) and detaches the
 unpacking record and ends its `unpackState`, so that the new archive is
 unpacked again. All in the
 order that wrote the content: replacing the content of an archive with
-thousands of parts may exceed the time of one order.
+thousands of parts may exceed the time of one order. A part the carrier may
+not delete refuses the new content as a whole: a part under someone else's
+lock, opened in an online office, or carrying a type of another module
+(deleting needs the right for every type). Release it, or a clerk unlinks it
+from the archive, then write the content again. The hook deletes the parts of
+any document with new content; its carrier may delete documents only while
+they are parts (`container`), so a module that grants writing documents
+without deleting them still cannot have unrelated documents deleted.
 Documents without content, content for which the core reports no hash, mails
-and hashes of other methods (another prefix than `sha256:`) are left alone.
+and hashes of other methods (another prefix than `sha256:`) are left alone;
+for those the owning module also keeps the parts of an archive.
 Needs a core that ends a text with `"content": null`.
 
 ### Hook `checkSourceLink`
@@ -351,7 +376,7 @@ next step) and `status` (the HTTP status).
 | `dms.render_payload_without_ok` | 400 | `render`: texts or images with another outcome than `ok` or `poor` |
 | `dms.md_inline_image` | 400 | `render`, `setMdplain`, `finishUnpack`: a text embeds an image as a `data:` URI |
 | `dms.no_hash` | 400 | `import`: the core reported no hash for the content |
-| `dms.order_result` | 400 | the core did not report a created object or the document's room |
+| `dms.order_result` | 400 | the core did not report a created object, the document's room, or the archive's version |
 | `dms.unknown_operation` | 400 | the component has no operation of that name |
 | `dms.image_name_taken` | 400 | `render`: two images of the call have the same name (`params.name`) |
 | `dms.bad_source` | 404 | `import`: no scan source with its own room under this id |
@@ -361,6 +386,9 @@ next step) and `status` (the HTTP status).
 | `dms.duplicate_part` | 409 | `addParts`: the archive has parts for some of the paths already (`params.existing`) |
 | `dms.unpack_closed` | 409 | `addParts`, `finishUnpack`: the archive's attempt is closed (`ok`, `empty`, `skipped`); to unpack it again a clerk deletes its parts and its record and ends `unpackState` |
 | `dms.outermost_in_progress` | 409 | `addParts`: the outermost archive of the tree is still being unpacked |
+| `dms.container_in_progress` | 409 | `addParts`: an archive between this one and the outermost is not finished |
+| `dms.archive_waiting` | 409 | `addParts`, `finishUnpack`: the archive waits for the archive it is a part of (abandoned: a clerk finishes that one or ends `unpackState`) |
+| `dms.content_changed` | 409 | `addParts`, `finishUnpack`: the archive has other content than `contentHash` names |
 | `dms.md_present` | 409 | `render`: the document has `md` already |
 | `dms.mdplain_present` | 409 | `setMdplain`: the document has `mdplain` already |
 | `dms.render_mail` | 422 | `render`: mails are not rendered |

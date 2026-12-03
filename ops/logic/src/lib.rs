@@ -135,6 +135,9 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.duplicate_part"
         | "dms.unpack_closed"
         | "dms.outermost_in_progress"
+        | "dms.container_in_progress"
+        | "dms.archive_waiting"
+        | "dms.content_changed"
         | "dms.md_present"
         | "dms.mdplain_present" => 409,
         "dms.bad_source" | "dms.no_module_room" | "rights.denied" => 404,

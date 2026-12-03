@@ -426,3 +426,223 @@ fn the_carrier_creates_only_parts_linked_to_their_archive() {
         );
     }
 }
+
+/// What a caller sends besides the documented fields does not reach the carrier's order.
+#[test]
+fn foreign_fields_of_the_caller_are_ignored() {
+    let (caller, system) = hosts(archive("application/zip", None, &[], None));
+    let mut p = params(vec![part("a.pdf", 1)]);
+    p["room"] = json!("room-of-my-choice");
+    p["parts"][0]["room"] = json!("room-of-my-choice");
+    p["parts"][0]["archiveId"] = json!("another-archive");
+    p["parts"][0]["unpackState"] = json!("started");
+    p["parts"][0]["types"] = json!({ "dms:Binder": {} });
+    add_parts(&caller, &system, &p, NOW).unwrap();
+    let ops = system.ops();
+    assert_eq!(
+        ops[0],
+        json!({ "op": "create", "ref": "p0", "room": "room-a", "types": { "dms:Document": { "title": "a.pdf", "archivePath": "a.pdf", "archiveId": ID } } })
+    );
+    assert!(
+        !ops.to_vec()
+            .iter()
+            .any(|o| o.to_string().contains("room-of-my-choice") || o.to_string().contains("another-archive"))
+    );
+}
+
+/// The caller's own order comes first: when the kernel refuses it, the carrier writes nothing.
+#[test]
+fn a_refused_caller_order_leaves_the_carrier_idle() {
+    for finish in [false, true] {
+        // with parts: addParts searches the paths before it writes, finishUnpack the waiting
+        // archives only after the caller's order
+        let rec = Some(json!({ "unpackOutcome": "partial", "unpackParts": 1 }));
+        let (mut caller, system) = hosts(archive("application/zip", None, &["x"], rec));
+        caller.fail_orders = Some(r#"{"error_id":"rights.denied","description":"not allowed or not found"}"#.into());
+        let e = if finish {
+            finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap_err()
+        } else {
+            add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err()
+        };
+        assert!(e.contains("rights.denied"), "{e}");
+        assert!(system.orders.borrow().is_empty(), "finish={finish}");
+        assert_eq!(system.queries.borrow().len(), usize::from(!finish), "finish={finish}");
+    }
+}
+
+#[test]
+fn the_content_taken_must_still_be_the_archives() {
+    let (caller, system) = hosts(archive("application/zip", None, &[], None));
+    let mut p = params(vec![part("a.pdf", 1)]);
+    p["contentHash"] = json!("sha256:abc");
+    add_parts(&caller, &system, &p, NOW).unwrap();
+    for finish in [false, true] {
+        let (caller, system) = hosts(archive("application/zip", None, &[], None));
+        let e = if finish {
+            finish_unpack(
+                &caller,
+                &system,
+                &json!({ "id": ID, "outcome": "ok", "contentHash": "sha256:old" }),
+                NOW,
+            )
+            .unwrap_err()
+        } else {
+            let mut p = params(vec![part("a.pdf", 1)]);
+            p["contentHash"] = json!("sha256:old");
+            add_parts(&caller, &system, &p, NOW).unwrap_err()
+        };
+        assert!(e.contains("\"dms.content_changed\""), "{e}");
+        assert!(caller.ops().is_empty() && system.ops().is_empty());
+    }
+    assert_eq!(status_of("dms.content_changed"), 409);
+}
+
+#[test]
+fn a_waiting_archive_is_refused() {
+    let mut view = archive("application/zip", Some(TOP), &[], None);
+    view["parts"][0]["attributes"]["unpackState"] = json!("waiting");
+    for finish in [false, true] {
+        let (caller, system) = hosts(view.clone());
+        let e = if finish {
+            finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "failed" }), NOW).unwrap_err()
+        } else {
+            add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err()
+        };
+        assert!(e.contains("\"dms.archive_waiting\""), "{e}");
+        assert!(caller.ops().is_empty() && system.ops().is_empty());
+    }
+    assert_eq!(status_of("dms.archive_waiting"), 409);
+}
+
+/// The archive directly around this one counts, not only the outermost.
+#[test]
+fn an_unfinished_archive_between_refuses_the_call() {
+    const MID: &str = "00000000-0000-0000-0000-0000000000bb";
+    let top = json!({ "id": TOP, "_version": 9, "types": [ { "type": "dms:UnpackAttempt" } ],
+                      "parts": [ { "type": "dms:UnpackAttempt", "attributes": { "unpackOutcome": "ok" } } ], "references": {} });
+    for outcome in [None, Some("partial")] {
+        let mut attrs = json!({});
+        if let Some(o) = outcome {
+            attrs["unpackOutcome"] = json!(o);
+        }
+        let mid = json!({ "id": MID, "types": [ { "type": "dms:UnpackAttempt" } ],
+                          "parts": [ { "type": "dms:UnpackAttempt", "attributes": attrs } ], "references": { "container": [TOP] } });
+        let (caller, system) = hosts(archive("application/zip", Some(MID), &[], None));
+        let system = system.with(MID, mid).with(TOP, top.clone());
+        let e = add_parts(&caller, &system, &params(vec![part("a", 1)]), NOW).unwrap_err();
+        assert!(e.contains("\"dms.container_in_progress\""), "{outcome:?} {e}");
+        assert!(caller.ops().is_empty() && system.ops().is_empty());
+    }
+    assert_eq!(status_of("dms.container_in_progress"), 409);
+}
+
+#[test]
+fn a_view_without_a_version_is_not_written_unbound() {
+    let mut view = archive("application/zip", None, &[], None);
+    view.as_object_mut().unwrap().remove("_version");
+    let (caller, system) = hosts(view);
+    let e = add_parts(&caller, &system, &params(vec![part("a", 1)]), NOW).unwrap_err();
+    assert!(e.contains("\"dms.order_result\""), "{e}");
+    assert!(caller.orders.borrow().is_empty() && system.orders.borrow().is_empty());
+}
+
+/// Exactly at the limits of the tree the call is taken; one more is refused (see above).
+#[test]
+fn the_tree_may_be_filled_exactly() {
+    for (tree_parts, tree_bytes, size) in [(MAX_TREE_PARTS - 2, 0, 1), (0, MAX_TREE_BYTES - 10, 10)] {
+        let top = json!({ "id": TOP, "_version": 3, "types": [ { "type": "dms:UnpackAttempt" } ],
+                          "parts": [ { "type": "dms:UnpackAttempt", "attributes": { "unpackOutcome": "skipped", "unpackTreeParts": tree_parts, "unpackTreeBytes": tree_bytes } } ],
+                          "references": {} });
+        let (caller, system) = hosts(archive("application/zip", Some(TOP), &[], None));
+        let system = system.with(TOP, top);
+        add_parts(&caller, &system, &params(vec![part("a", size), part("b", 0)]), NOW).unwrap();
+        let ops = system.ops();
+        assert_eq!(ops.last().unwrap()["id"], TOP);
+        let last = &ops.last().unwrap()["types"]["dms:UnpackAttempt"];
+        assert_eq!(last["unpackTreeParts"], json!(tree_parts + 2));
+        assert_eq!(last["unpackTreeBytes"], json!(tree_bytes + size));
+    }
+}
+
+/// The search for paths reads page after page and gives up loudly after 20 pages.
+#[test]
+fn the_search_for_paths_pages_and_has_an_end() {
+    let other = |i: usize| json!({ "id": format!("o{i:05}"), "references": { "container": ["another-archive"] } });
+    let mine = json!({ "id": "z-mine", "parts": [ { "type": "dms:Document", "attributes": { "archivePath": "a.pdf" } } ],
+                       "references": { "container": [ID] } });
+    let (caller, mut system) = hosts(archive("application/zip", None, &["x"], None));
+    system.query_items = (0..600).map(other).chain([mine]).collect();
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert!(e.contains("\"dms.duplicate_part\"") && e.contains("z-mine"), "{e}");
+    assert_eq!(system.queries.borrow().len(), 2);
+
+    let (caller, mut system) = hosts(archive("application/zip", None, &["x"], None));
+    system.query_items = (0..20 * 500 + 1).map(other).collect();
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert!(e.contains("\"dms.too_many_duplicates\""), "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+    assert_eq!(status_of("dms.too_many_duplicates"), 422);
+}
+
+/// The release of waiting archives pages as well and refuses more than 20 pages.
+#[test]
+fn the_release_of_waiting_archives_pages_and_has_an_end() {
+    let rec = Some(json!({ "unpackOutcome": "partial", "unpackParts": 1 }));
+    let (caller, mut system) = hosts(archive("application/zip", None, &["x"], rec.clone()));
+    system.query_items = (0..501).map(|i| json!({ "id": format!("w{i:05}") })).collect();
+    finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap();
+    assert_eq!(system.ops().len(), 501);
+    assert_eq!(system.queries.borrow().len(), 2);
+
+    let (caller, mut system) = hosts(archive("application/zip", None, &["x"], rec));
+    system.query_items = (0..20 * 500 + 1).map(|i| json!({ "id": format!("w{i:05}") })).collect();
+    let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap_err();
+    assert!(e.contains("\"dms.too_many_parts\""), "{e}");
+    assert!(system.orders.borrow().is_empty());
+}
+
+/// Finished archives between this one and the outermost let the call through.
+#[test]
+fn finished_archives_between_let_the_call_through() {
+    const MID: &str = "00000000-0000-0000-0000-0000000000bb";
+    let top = json!({ "id": TOP, "_version": 9, "types": [ { "type": "dms:UnpackAttempt" } ],
+                      "parts": [ { "type": "dms:UnpackAttempt", "attributes": { "unpackOutcome": "ok" } } ], "references": {} });
+    for outcome in ["ok", "skipped", "failed"] {
+        let mid = json!({ "id": MID, "types": [ { "type": "dms:UnpackAttempt" } ],
+                          "parts": [ { "type": "dms:UnpackAttempt", "attributes": { "unpackOutcome": outcome } } ], "references": { "container": [TOP] } });
+        let (caller, system) = hosts(archive("application/zip", Some(MID), &[], None));
+        let system = system.with(MID, mid).with(TOP, top.clone());
+        add_parts(&caller, &system, &params(vec![part("a", 1)]), NOW).unwrap();
+        assert_eq!(system.orders.borrow()[0]["expectVersions"], json!({ TOP: 9 }), "{outcome}");
+    }
+}
+
+/// An archive a clerk unlinked from its container waits no more.
+#[test]
+fn an_unlinked_waiting_archive_can_be_unpacked() {
+    let mut view = archive("application/zip", None, &[], None);
+    view["parts"][0]["attributes"]["unpackState"] = json!("waiting");
+    let (caller, system) = hosts(view);
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert!(system.ops().iter().any(|o| o["types"]["dms:Document"]["unpackState"] == "started"));
+}
+
+/// Content without a hash, or a hash that is not a string, never matches.
+#[test]
+fn a_content_hash_needs_a_hash_to_match() {
+    let mut view = archive("application/zip", None, &[], None);
+    view["content"].as_object_mut().unwrap().remove("sha256");
+    let (caller, system) = hosts(view);
+    let e = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "outcome": "ok", "contentHash": "sha256:abc" }),
+        NOW,
+    )
+    .unwrap_err();
+    assert!(e.contains("\"dms.content_changed\""), "{e}");
+    let (caller, system) = hosts(archive("application/zip", None, &[], None));
+    let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok", "contentHash": 7 }), NOW).unwrap_err();
+    assert!(e.contains("contentHash"), "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+}

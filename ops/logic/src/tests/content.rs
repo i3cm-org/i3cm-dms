@@ -182,3 +182,18 @@ fn replaced_content_of_a_waiting_archive_keeps_it_waiting() {
     run(&f);
     assert!(f.ops()[0]["types"]["dms:Document"].get("unpackState").is_none());
 }
+
+/// Parts the carrier may not delete (another module's type, a lock, an online office) refuse the
+/// new content as a whole: nothing is left half done.
+#[test]
+fn a_part_that_cannot_be_deleted_refuses_the_new_content() {
+    let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
+    v["references"]["parts"] = json!(["p1"]);
+    let mut f = Fake::new(v);
+    f.ends_by.insert("parts".into(), vec!["p1".into()]);
+    f.fail_orders = Some(r#"{"error_id":"rights.denied","description":"not allowed or not found"}"#.into());
+    let e = on_content(&f, &json!({ "id": ID })).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+    assert_eq!(f.orders.borrow().len(), 1, "one order, which the kernel discards whole");
+    assert!(f.ops().contains(&json!({ "op": "delete", "id": "p1" })));
+}
