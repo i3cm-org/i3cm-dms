@@ -1,3 +1,5 @@
+// Copy of wit/module.wit from i3cm-org/i3cm-base at tag v0.10.0, unchanged below this comment.
+
 package i3cm:module@0.6.6;
 
 /// What the kernel offers module code: a handle on the open order, nothing more.
