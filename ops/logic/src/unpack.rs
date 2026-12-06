@@ -20,11 +20,12 @@
 //!   on) holds at most 10 000 parts and 4 GiB (`dms.too_many_parts`, 422);
 //! * then, in the caller's identity and bound to the version of the archive read before, the
 //!   unpacking record `dms:UnpackAttempt` with `partial` and the counts; as the carrier `system`:
-//!   the parts (documents in the archive's room with `archivePath` and `archiveId`, content from the
-//!   caller's uploads, linked to the archive as `container`) and the counts of the tree on the
-//!   outermost archive. Parts inherit the rights of their archive and go with it. The archive gets
-//!   `unpackState` `started`, which keeps it off the work list for good (a lock would take all its
-//!   parts); a part that is an archive itself gets `waiting` until this archive is finished.
+//!   the parts (documents in the archive's first room, listed by the kernel in all its rooms, with
+//!   `archivePath` and `archiveId`, content from the caller's uploads, linked to the archive as
+//!   `container`) and the counts of the tree on the outermost archive. Parts inherit the rights of
+//!   their archive and go with it. The archive gets `unpackState` `started`, which keeps it off the
+//!   work list for good (a lock would take all its parts); a part that is an archive itself gets
+//!   `waiting` until this archive is finished.
 //!
 //! `finishUnpack {id, outcome, contentHash?, tool?, toolVersion?, total?, note?, md?, mdplain?} -> {id, tries}`
 //!
@@ -42,10 +43,10 @@
 use serde_json::{Map, Value, json};
 
 use crate::render::{has_data_uri, is_plain_name};
-use crate::view::{attribute, has_type, listed, media_type};
+use crate::view::{attribute, has_type, listed, media_type, rooms_of};
 use crate::{
     DOCUMENT, END_CONTAINER, END_PARTS, HASH_PREFIX, Host, LINK_CONTAINER, TEXT_MD, TEXT_MDPLAIN, UNPACK, bad_param, created, error,
-    media_type_param, opt_str, opt_text, required,
+    media_type_param, opt_str, opt_text, quote, required,
 };
 
 /// The media types the unpackers take, as in the named filter `needsUnpack` of `module.ts`.
@@ -94,7 +95,8 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     let view = system.get(id)?;
     archive_check(&view, id)?;
     content_check(&view, id, params)?;
-    let room = view.get("room").and_then(Value::as_str).ok_or_else(|| {
+    // parts follow their whole: created in its first room, the kernel lists them in all of them
+    let room = rooms_of(&view).into_iter().next().ok_or_else(|| {
         error(
             "dms.order_result",
             "the kernel reported no room for the archive",
@@ -586,11 +588,6 @@ fn waiting(system: &dyn Host, id: &str) -> Result<Vec<String>, String> {
         "too many archives inside to release",
         json!({ "id": id, "hint": "a clerk ends unpackState of the archives inside" }),
     ))
-}
-
-/// A string literal of the filter language.
-fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
 /// A whole-number attribute of the unpacking record; 0 when absent.

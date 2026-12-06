@@ -74,3 +74,22 @@ pub fn strings(v: Option<&Value>) -> Vec<String> {
         .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
         .unwrap_or_default()
 }
+
+/// The rooms of an object view (`rooms`, the rooms the reading identity may read), as ids; entries
+/// may be ids or objects with `id`. No code reads a single `room`: an object lies in several rooms.
+pub fn rooms_of(view: &Value) -> Vec<String> {
+    view.get("rooms")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| r.as_str().or_else(|| r.get("id").and_then(Value::as_str)))
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether the object is frozen (`frozen` in the object view); absent counts as not frozen.
+pub fn is_frozen(view: &Value) -> bool {
+    view.get("frozen").and_then(Value::as_bool).unwrap_or(false)
+}

@@ -19,7 +19,7 @@
 //!   handled by none.
 //!
 //! Then, in the renderer's identity, the rendering record (tries counted per tool family) and the
-//! new images in the document's room, bound to the version of the document read before (two
+//! new images in the document's first room (the kernel lists them in all its rooms), bound to the version of the document read before (two
 //! renderers without a lock cannot both write); then, as the carrier `system`, with texts: deleting
 //! the images the document still has, and `md` and `mdplain`. The images of a document belong to
 //! its `md`: they are replaced with it (here) and deleted with new content (`onContent`). The
@@ -28,7 +28,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::view::{all_ends, attribute, has_text, has_type, is_mail, media_type};
+use crate::view::{all_ends, attribute, has_text, has_type, is_mail, media_type, rooms_of};
 use crate::{
     END_IMAGES, Host, IMAGE, LINK_IMAGE, RENDITION, TEXT_MD, TEXT_MDPLAIN, bad_param, error, media_type_param, opt_str, opt_text, required,
 };
@@ -153,7 +153,8 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             json!({ "id": id, "count": stale.len(), "hint": "delete the document's images first (dms:clerk), then render again" }),
         ));
     }
-    let room = view.get("room").and_then(Value::as_str).ok_or_else(|| {
+    // parts follow their whole: created in its first room, the kernel lists them in all of them
+    let room = rooms_of(&view).into_iter().next().ok_or_else(|| {
         error(
             "dms.order_result",
             "the kernel reported no room for the document",

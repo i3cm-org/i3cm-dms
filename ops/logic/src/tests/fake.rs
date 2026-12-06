@@ -21,8 +21,10 @@ pub struct Fake {
     pub queries: RefCell<Vec<Value>>,
     /// `{name: id}` for `rooms`; null means the module has no rooms here.
     pub rooms: Value,
-    /// Arts `may` answers true for, e.g. `write@dms:Rendition`.
+    /// Arts `may` answers true for on any object, e.g. `write@dms:Rendition`.
     pub may: Vec<String>,
+    /// `(id, art)` pairs `may` answers true for on that object only.
+    pub may_on: Vec<(String, String)>,
     /// Every order fails with this error (recorded first, as the kernel aborts the whole order).
     pub fail_orders: Option<String>,
 }
@@ -50,6 +52,19 @@ impl Fake {
             .flat_map(|o| o.get("ops").unwrap_or(o).as_array().cloned().unwrap_or_default())
             .collect()
     }
+}
+
+/// Runs an operation as the kernel does: everything all identities order belongs to one order of
+/// the call, without savepoints. When the operation answers with an error, all of it is discarded.
+pub fn atomically<T>(hosts: &[&Fake], op: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let marks: Vec<usize> = hosts.iter().map(|h| h.orders.borrow().len()).collect();
+    let out = op();
+    if out.is_err() {
+        for (h, m) in hosts.iter().zip(marks) {
+            h.orders.borrow_mut().truncate(m);
+        }
+    }
+    out
 }
 
 impl Host for Fake {
@@ -84,8 +99,8 @@ impl Host for Fake {
         };
         Ok(json!({ "items": page, "next": next }))
     }
-    fn may(&self, _id: &str, art: &str) -> Result<bool, String> {
-        Ok(self.may.iter().any(|a| a == art))
+    fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+        Ok(self.may.iter().any(|a| a == art) || self.may_on.iter().any(|(i, a)| i == id && a == art))
     }
     fn rooms(&self) -> Result<Value, String> {
         Ok(if self.rooms.is_null() { json!({}) } else { self.rooms.clone() })

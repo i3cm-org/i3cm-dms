@@ -15,11 +15,21 @@
 //!   rendered again; the parts of an archive and its unpacking record go as well.
 //! * `addParts` and `finishUnpack` store what an unpacker takes out of an archive: its files as parts
 //!   of it, and the record of the attempt with the table of contents.
+//!
+//! Building blocks for records as objects of their own and for rooms with several placements:
+//! `mdplain` (cutting `mdplain` from `md`), `parts` (deleting the parts of an archive in batches),
+//! `records` (reconciling a record with its document, answers with `done`), `file` and `retry`
+//! (the checks of the operations `file`, `retry` and `sweepRecords`).
 
 pub mod content;
+pub mod file;
 pub mod import;
+pub mod mdplain;
+pub mod parts;
 pub mod plain;
+pub mod records;
 pub mod render;
+pub mod retry;
 pub mod source;
 pub mod time;
 pub mod unpack;
@@ -44,6 +54,8 @@ pub const IMAGE: &str = "dms:Image";
 pub const UNPACK: &str = "dms:UnpackAttempt";
 pub const SCAN_SOURCE: &str = "dms:ScanSource";
 pub const ROOM: &str = "base:Room";
+pub const RENDER_RECORD: &str = "dms:RenderRecord";
+pub const UNPACK_RECORD: &str = "dms:UnpackRecord";
 
 pub const LINK_CONCERNS: &str = "dms:Document.concerns";
 pub const LINK_SOURCE: &str = "dms:Document.source";
@@ -60,6 +72,10 @@ pub const END_CONTAINER: &str = "container";
 pub const END_SOURCE: &str = "source";
 pub const END_DUPLICATE: &str = "duplicateOf";
 pub const END_ROOM: &str = "room";
+/// End at a room that a scan source uses as its own room.
+pub const END_SCAN_SOURCE: &str = "scanSource";
+/// End of a loose part at its frozen whole (only with loose parts).
+pub const END_CONTAINER_OF: &str = "containerOf";
 
 pub const TEXT_MD: &str = "dms:md";
 pub const TEXT_MDPLAIN: &str = "dms:mdplain";
@@ -73,7 +89,7 @@ pub const MAIL_MEDIA_TYPE: &str = "message/rfc822";
 /// What the operations need from the kernel, acting in one identity (the caller's, or a carrier's
 /// when the component hands in an impersonated handle).
 pub trait Host {
-    /// One object as the kernel's object view (`room`, `types`, `parts` with attributes per type,
+    /// One object as the kernel's object view (`rooms`, `frozen`, `types`, `parts` with attributes per type,
     /// `content`, `texts`, `references`, `referencesTruncated`). An error if it cannot be read.
     fn get(&self, id: &str) -> Result<Value, String>;
     /// Ids at a reference end of an object, from `offset`, at most `limit`.
@@ -99,6 +115,8 @@ pub trait Host {
 
 /// Name of the module room.
 pub const MODULE_ROOM: &str = "dms";
+/// Name of the work room: only the records of rendering and unpacking lie there.
+pub const WORK_ROOM: &str = "dms/work";
 
 /// The id of the module room `dms`.
 pub(crate) fn module_room(host: &dyn Host) -> Result<String, String> {
@@ -139,7 +157,12 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.archive_waiting"
         | "dms.content_changed"
         | "dms.md_present"
-        | "dms.mdplain_present" => 409,
+        | "dms.mdplain_present"
+        | "dms.not_renderable"
+        | "dms.not_a_part"
+        | "dms.part_follows_whole"
+        | "dms.foreign_type"
+        | "dms.reserved_room" => 409,
         "dms.bad_source" | "dms.no_module_room" | "rights.denied" => 404,
         "dms.render_mail"
         | "dms.poor_not_final"
@@ -233,6 +256,16 @@ pub fn normalize_media_type(m: &str) -> String {
 
 pub(crate) fn required<'a>(params: &'a Value, name: &str, hint: &str) -> Result<&'a str, String> {
     opt_str(params, name)?.ok_or_else(|| bad_param(name, "a required parameter is missing", hint))
+}
+
+/// A string literal of the filter language.
+pub(crate) fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// Whether a kernel error says the object is not there (or not visible to this identity).
+pub(crate) fn is_not_found(e: &str) -> bool {
+    e.contains("not_found")
 }
 
 /// The id the kernel reported for a local name of an order.

@@ -1,8 +1,12 @@
+mod checks;
 mod content;
 mod fake;
 mod filters;
 mod import;
+mod mdplain;
+mod parts;
 mod plain;
+mod records;
 mod render;
 mod source;
 mod unpack;
@@ -212,6 +216,11 @@ fn documents_are_created_in_two_places_only() {
         ("lib.rs", include_str!("lib.rs")),
         ("time.rs", include_str!("time.rs")),
         ("view.rs", include_str!("view.rs")),
+        ("mdplain.rs", include_str!("mdplain.rs")),
+        ("parts.rs", include_str!("parts.rs")),
+        ("records.rs", include_str!("records.rs")),
+        ("file.rs", include_str!("file.rs")),
+        ("retry.rs", include_str!("retry.rs")),
     ];
     let creating: Vec<&str> = sources
         .iter()
@@ -219,4 +228,35 @@ fn documents_are_created_in_two_places_only() {
         .map(|(n, _)| *n)
         .collect();
     assert_eq!(creating, vec!["import.rs", "unpack.rs"]);
+}
+
+/// An object lies in several rooms: the object view names `rooms`, and no code reads a single
+/// `room` from it (`rooms_of` reads the list).
+#[test]
+fn no_code_reads_a_single_room() {
+    let sources = [
+        ("import.rs", include_str!("import.rs")),
+        ("unpack.rs", include_str!("unpack.rs")),
+        ("render.rs", include_str!("render.rs")),
+        ("content.rs", include_str!("content.rs")),
+        ("source.rs", include_str!("source.rs")),
+        ("plain.rs", include_str!("plain.rs")),
+        ("lib.rs", include_str!("lib.rs")),
+        ("time.rs", include_str!("time.rs")),
+        ("view.rs", include_str!("view.rs")),
+        ("mdplain.rs", include_str!("mdplain.rs")),
+        ("parts.rs", include_str!("parts.rs")),
+        ("records.rs", include_str!("records.rs")),
+        ("file.rs", include_str!("file.rs")),
+        ("retry.rs", include_str!("retry.rs")),
+        ("component", include_str!("../../component/src/lib.rs")),
+    ];
+    for (name, src) in sources {
+        for pattern in [r#"get("room")"#, r#"["room"]"#, r#"get("_room")"#, ".room("] {
+            assert!(!src.contains(pattern), "{name} reads a single room: {pattern}");
+        }
+    }
+    let view = serde_json::json!({ "rooms": ["r1", { "id": "r2" }], "room": "old" });
+    assert_eq!(crate::view::rooms_of(&view), vec!["r1", "r2"]);
+    assert!(crate::view::rooms_of(&serde_json::json!({ "room": "old" })).is_empty());
 }

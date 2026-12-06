@@ -15,7 +15,7 @@ fn doc(media: &str, texts: &[&str], rendition: Option<(&str, i64)>, images: &[&s
         parts.push(json!({ "type": "dms:Rendition", "attributes": { "mdStage": stage, "mdTries": tries, "mdNote": "old" } }));
     }
     json!({
-        "id": ID, "room": "room-d", "types": types, "parts": parts, "texts": texts,
+        "id": ID, "rooms": ["room-d"], "types": types, "parts": parts, "texts": texts,
         "content": { "sha256": "abc", "mediaType": media },
         "references": if images.is_empty() { json!({}) } else { json!({ "images": images }) },
     })

@@ -24,7 +24,7 @@ fn archive(media: &str, container: Option<&str>, parts: &[&str], record: Option<
         refs["parts"] = json!(parts);
     }
     json!({
-        "id": ID, "room": "room-a", "_version": 4, "types": types, "parts": parts_, "texts": [],
+        "id": ID, "rooms": ["room-a"], "_version": 4, "types": types, "parts": parts_, "texts": [],
         "content": { "sha256": "abc", "mediaType": media }, "references": refs,
     })
 }
