@@ -70,6 +70,16 @@ frozen document keeps all its types unchanged, but its rendering may still be re
   A call with `upload` is refused with `dms.bad_params` and a hint.
 - If an order fails, the ticket stays valid and can be used again.
 
+## Search
+
+- The module builds no search of its own. Today it marks `txt`, `html` and `md` so that `grep`
+  skips them, which leaves `mdplain` as the only searched text of a document.
+- Kernel 0.12 adds a full-text index over texts and attributes of all objects, with ranking, a search
+  endpoint and a rights check per hit. The module will use that index; documents are then also
+  found by `title`, `sender` and their other attributes.
+- *Open question:* whether the kernel's index follows the same marks, so that `md` (with its image
+  links) stays out of the results and `mdplain` remains the searched text.
+
 ## Frozen documents and references
 
 - On a frozen document, `concerns`, `source` and `duplicateOf` are fixed, and the objects they point
@@ -121,3 +131,4 @@ frozen document keeps all its types unchanged, but its rendering may still be re
 - Whether images and parts are added to frozen documents later as separate objects.
 - Whether scan-source rooms always lie directly below `dms`, with `dms` as the fallback room.
 - Whether dropping a file into a binder's folder works with `items`.
+- Whether the kernel's full-text index skips the texts that `grep` skips.
