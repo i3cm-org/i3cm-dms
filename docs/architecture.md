@@ -1,0 +1,94 @@
+# Architecture
+
+`dms` is the document module of i3cm. Every file that enters a tenant becomes a document: a scan,
+an uploaded file, a mail, an attachment, a file taken out of an archive. This page explains how the
+module is built and how a document travels from import to search. The why is in
+[decisions/](decisions/README.md). Terms of the kernel (object, room, profile, carrier, order,
+lock, named filter, view) are explained in the
+[kernel's documentation](https://github.com/i3cm-org/i3cm-base/tree/main/docs).
+
+> Describes the released module 0.4.3 (kernel 0.11.3), which is also the interface on `main`.
+> The changes for kernel 0.12 are in [planned.md](planned.md).
+
+```mermaid
+flowchart LR
+  subgraph In["Ways in"]
+    Imp["Scan importer<br/>(import)"]
+    Mail["Mail module<br/>(attachments are documents)"]
+    View["Views and file system<br/>(drop a file)"]
+  end
+  subgraph Dms["Module dms"]
+    Decl["Declarative part i3cm/<br/>types, profiles, filters,<br/>views, texts, UI"]
+    Ops["Component ops/<br/>operations and hooks"]
+  end
+  subgraph Work["External agents"]
+    R["Renderers<br/>text layer, OCR, docling,<br/>convert, text"]
+    U["Unpackers<br/>ZIP, tar, gzip"]
+  end
+  Core[("i3cm kernel<br/>objects, versions, rights,<br/>full text, file system")]
+  Imp --> Ops
+  Mail --> Core
+  View --> Core
+  Ops --> Core
+  Decl --> Core
+  R -- "lists (named filters)" --> Core
+  R -- "render" --> Ops
+  U -- "addParts, finishUnpack" --> Ops
+```
+
+## Two parts
+
+- **Declarative part (`i3cm/`).** Types, profiles, named filters, views, translations and the UI
+  template, written in TypeScript and compiled by the kernel into its catalog. It decides what a
+  document is, who may do what, and how documents are shown.
+- **Component (`ops/`).** A WebAssembly component (`wasm32-wasip2`) with the operations and hooks.
+  The logic lives in `ops/logic` and is tested against an in-memory host. `ops/component` only
+  binds it to the kernel's module interface. The kernel runs the component. It cannot read files or
+  open connections: it only sends orders to the kernel.
+
+The module stores nothing itself. Content, texts, versions, full-text search, `grep` and the file
+system are functions of the kernel. The module uses them and does not rebuild them.
+
+## A document's way
+
+1. **In.** A file arrives through `import` (scan sources, uploads), as a mail attachment from the
+   mail module, or as a file dropped into a folder of a view. A hook keeps `contentHash` in step with
+   the content. `import` uses it to find duplicates.
+2. **Into a list.** A document with content but without `md` appears in the work list of the tool
+   family that handles its media type. Archives appear in the unpackers' list.
+3. **Rendered.** A renderer locks it, renders it and stores the result through `render`: a
+   rendering record, the texts `md` (Markdown, images only as links) and `mdplain` (the same without
+   images), and the images as parts of the document.
+4. **Unpacked.** An unpacker stores the files of an archive through `addParts` as documents that are
+   parts of the archive. They take the same way from step 2 on.
+5. **Found.** The kernel's full-text search reads `mdplain` only. Views show documents by date, by
+   sender, in binders and by scan source. In the file system each document is a folder with its
+   content, `text.md`, `text.plain.md` and its images.
+6. **Changed.** New content of a document discards what was derived from the old content: texts,
+   images, rendering record, and for an archive its parts. The document goes back into its list.
+
+## Identities
+
+Every operation first checks what the caller may do, in the caller's identity. Steps the caller may
+not do itself are done as one of the module's carriers. A carrier is an account the kernel creates
+for the module. The module has two carriers:
+
+- `system` (profile `keeper`): duplicate search, links to sources and originals, `contentHash`, the
+  texts of renderers, the parts of archives, and discarding derived results on new content.
+- `rooms` (profile `roomMaker`): the rooms of scan sources.
+
+Carriers act only inside the module's operations and hooks. Their profiles are not meant for people
+or agents.
+
+## Orders
+
+Each call of an operation is one order of the kernel: either everything is written, or nothing.
+Orders that depend on a version read before (a renderer's result, the next group of parts) are
+bound to that version. A concurrent change makes them fail with `version.changed` instead of
+overwriting. Agents lock what they work on, and pass the lock with each call.
+
+## Errors
+
+Every error is a JSON object with an id, a description, parameters, a hint naming the next step,
+and the HTTP status. The module's errors start with `dms.`. Errors of the kernel are passed through
+unchanged. The list is in [developer/operations.md](developer/operations.md#errors).

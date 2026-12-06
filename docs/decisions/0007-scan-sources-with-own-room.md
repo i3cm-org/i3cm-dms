@@ -1,0 +1,18 @@
+# 0007 — Each scan source has its own room
+
+- Status: accepted
+- Date: 2026-11-28
+
+## Context
+
+Documents from a scanner or a watched folder should be readable by the people responsible for that source, also after they were filed elsewhere, and by nobody else by default.
+
+## Decision
+
+1. A scan source is an object with its own room below the module room.
+2. Its `readers` name the accounts and groups that read its documents (profile `sourceReader`).
+3. Only `import` and accounts that may write a document tie a document to a source.
+
+## Consequences
+
+Readers follow the source, not the room. With kernel 0.12 rights no longer take conditions; the readers then become assignments at the source's room (see [0008](0008-rights-at-rooms-for-kernel-0-12.md)).
