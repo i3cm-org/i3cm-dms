@@ -1,20 +1,24 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use crate::Host;
+use crate::{Host, error};
 
 pub const ID: &str = "00000000-0000-0000-0000-000000000001";
 
-/// A host in one identity: serves object views it can read, `ends` for images, one query
-/// result, and records the orders; every order answers with `created`.
+/// A host in one identity: serves object views it can read (each end cut at 100 ids and named in
+/// `referencesTruncated`, as the kernel does), `ends` per object and end, one query result, and
+/// records the orders; every order answers with `created`. Errors come in the kernel's JSON form.
 #[derive(Default)]
 pub struct Fake {
     pub views: HashMap<String, Value>,
     pub images: Vec<String>,
-    /// Ids at other ends, by end name.
+    /// Ids at other ends, by end name (any object).
     pub ends_by: HashMap<String, Vec<String>>,
+    /// Ids at an end of one object, by `(id, end)`; before `images` and `ends_by`, and those before
+    /// the full list in the stored view.
+    pub ends_of: HashMap<(String, String), Vec<String>>,
     pub query_items: Vec<Value>,
     pub created: Value,
     pub orders: RefCell<Vec<Value>>,
@@ -27,7 +31,12 @@ pub struct Fake {
     pub may_on: Vec<(String, String)>,
     /// Every order fails with this error (recorded first, as the kernel aborts the whole order).
     pub fail_orders: Option<String>,
+    /// An order failed; the kernel fails the whole call even if the code went on.
+    pub poisoned: Cell<bool>,
 }
+
+/// Ids the kernel lists per end in an object view.
+pub const VIEW_ENDS: usize = 100;
 
 impl Fake {
     /// A host that can read one object, the one with id `ID`.
@@ -55,10 +64,17 @@ impl Fake {
 }
 
 /// Runs an operation as the kernel does: everything all identities order belongs to one order of
-/// the call, without savepoints. When the operation answers with an error, all of it is discarded.
+/// the call, without savepoints. When the operation answers with an error, or an order of it failed
+/// (even if the code caught the error), all of it is discarded and the call fails.
 pub fn atomically<T>(hosts: &[&Fake], op: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let marks: Vec<usize> = hosts.iter().map(|h| h.orders.borrow().len()).collect();
-    let out = op();
+    for h in hosts {
+        h.poisoned.set(false);
+    }
+    let mut out = op();
+    if out.is_ok() && hosts.iter().any(|h| h.poisoned.get()) {
+        out = Err(error("order.failed", "an order of the call failed", json!({})));
+    }
     if out.is_err() {
         for (h, m) in hosts.iter().zip(marks) {
             h.orders.borrow_mut().truncate(m);
@@ -69,19 +85,59 @@ pub fn atomically<T>(hosts: &[&Fake], op: impl FnOnce() -> Result<T, String>) ->
 
 impl Host for Fake {
     fn get(&self, id: &str) -> Result<Value, String> {
-        self.views.get(id).cloned().ok_or_else(|| format!("object.not_found {id}"))
+        let mut v = self.views.get(id).cloned().ok_or_else(|| {
+            error(
+                "object.not_found",
+                "no object under this id",
+                json!({ "id": id, "hint": "check the id" }),
+            )
+        })?;
+        let mut cut = vec![];
+        if let Some(refs) = v.get_mut("references").and_then(Value::as_object_mut) {
+            for (end, ids) in refs.iter_mut() {
+                if let Some(a) = ids.as_array_mut().filter(|a| a.len() > VIEW_ENDS) {
+                    a.truncate(VIEW_ENDS);
+                    cut.push(json!(end));
+                }
+            }
+        }
+        if !cut.is_empty() {
+            let listed = v.get("referencesTruncated").and_then(Value::as_array).cloned().unwrap_or_default();
+            for e in listed {
+                if !cut.contains(&e) {
+                    cut.push(e);
+                }
+            }
+            v["referencesTruncated"] = json!(cut);
+        }
+        Ok(v)
     }
-    fn ends(&self, _id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
-        let ids = if end == "images" {
-            &self.images
+    fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
+        let stored = self.views.get(id).map(|v| crate::view::listed(v, end));
+        let ids: Vec<String> = if let Some(ids) = self.ends_of.get(&(id.to_string(), end.to_string())) {
+            ids.clone()
+        } else if end == "images" && !self.images.is_empty() {
+            self.images.clone()
+        } else if let Some(ids) = self.ends_by.get(end) {
+            ids.clone()
         } else {
-            self.ends_by.get(end).unwrap_or_else(|| panic!("no ends {end}"))
+            stored.unwrap_or_else(|| panic!("no ends {end} at {id}"))
         };
         Ok(json!(ids.iter().skip(offset as usize).take(limit as usize).collect::<Vec<_>>()))
     }
-    /// Pages `query_items` by `after` (an id) and `limit`, like the kernel.
-    fn query(&self, _type_: &str, filter: &Value) -> Result<Value, String> {
+    /// Pages `query_items` by `after` (an id) and `limit`, like the kernel; with `equals`, the items
+    /// of that type whose attributes match, as an array without paging.
+    fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
         self.queries.borrow_mut().push(filter.clone());
+        if let Some(eq) = filter.get("equals").and_then(Value::as_object) {
+            let hits: Vec<Value> = self
+                .query_items
+                .iter()
+                .filter(|v| eq.iter().all(|(k, want)| crate::view::attribute(v, type_, k) == Some(want)))
+                .cloned()
+                .collect();
+            return Ok(json!(hits));
+        }
         let limit = filter.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
         let start = match filter.get("after").and_then(Value::as_str) {
             Some(a) => self
@@ -108,6 +164,7 @@ impl Host for Fake {
     fn order(&self, ops: &Value) -> Result<Value, String> {
         self.orders.borrow_mut().push(ops.clone());
         if let Some(e) = &self.fail_orders {
+            self.poisoned.set(true);
             return Err(e.clone());
         }
         Ok(if self.created.is_null() { json!({}) } else { self.created.clone() })

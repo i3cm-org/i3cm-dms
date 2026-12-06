@@ -108,6 +108,10 @@ fn the_budget_runs_over_the_tree_leaves_first() {
     for l in &leaves {
         f = f.with(l, node(l, Some("inner"), &[]));
     }
+    // the view lists 100 of the 200 and says so; the rest comes from `ends`
+    let inner = crate::Host::get(&f, "inner").unwrap();
+    assert_eq!(inner["references"]["parts"].as_array().unwrap().len(), 100);
+    assert_eq!(inner["referencesTruncated"], json!(["parts"]));
     for call in 1..=5 {
         let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
         assert!(out.deleted <= PARTS_PER_CALL, "call {call}");
@@ -136,6 +140,55 @@ fn an_inner_archive_with_a_frozen_part_stays() {
     let out = plan_delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
     assert_eq!(out.ops, vec![json!({ "op": "delete", "id": "a" })]);
     assert_eq!((out.kept, out.more), (1, false));
+}
+
+/// 50 deletable parts and a frozen one: one batch, no `more`.
+#[test]
+fn more_only_while_deletable_parts_remain() {
+    let mut f = flat(51);
+    f.views.get_mut("p51").unwrap()["frozen"] = json!(true);
+    let out = plan_delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert_eq!((out.deleted, out.kept, out.more), (50, 1, false));
+    // the frozen one first: the same
+    let mut f = flat(51);
+    f.views.get_mut("p1").unwrap()["frozen"] = json!(true);
+    let out = plan_delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert_eq!((out.deleted, out.kept, out.more), (50, 1, false));
+}
+
+/// The images of a part go with it and count in the budget.
+#[test]
+fn images_of_deleted_parts_count_in_the_budget() {
+    let mut f = flat(3);
+    let images: Vec<String> = (0..30).map(|i| format!("img{i}")).collect();
+    f.views.get_mut("p1").unwrap()["references"]["images"] = json!(images);
+    let out = plan_delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert_eq!((out.deleted, out.images, out.more), (3, 30, false));
+    let out = plan_delete_parts(&f, ARCHIVE, 20).unwrap();
+    // p1 alone exceeds the budget: a batch of its own
+    assert_eq!((out.deleted, out.images, out.more), (1, 30, true));
+    // more images than a view lists: all are counted
+    let many: Vec<String> = (0..150).map(|i| format!("img{i}")).collect();
+    f.views.get_mut("p2").unwrap()["references"]["images"] = json!(many);
+    let out = plan_delete_parts(&f, ARCHIVE, 1000).unwrap();
+    assert_eq!(out.images, 180);
+}
+
+/// Nesting deeper than 32 archives is refused before anything is deleted.
+#[test]
+fn nesting_deeper_than_the_limit_is_refused() {
+    let chain = |n: usize| {
+        let mut f = Fake::default().with(ARCHIVE, node(ARCHIVE, None, &["n1".into()]));
+        for i in 1..=n {
+            let parent = if i == 1 { ARCHIVE.to_string() } else { format!("n{}", i - 1) };
+            let kids: Vec<String> = if i < n { vec![format!("n{}", i + 1)] } else { vec![] };
+            f = f.with(&format!("n{i}"), node(&format!("n{i}"), Some(&parent), &kids));
+        }
+        f
+    };
+    assert_eq!(plan_delete_parts(&chain(32), ARCHIVE, PARTS_PER_CALL).unwrap().deleted, 32);
+    let e = plan_delete_parts(&chain(33), ARCHIVE, PARTS_PER_CALL).unwrap_err();
+    assert!(e.contains("dms.container_chain") && e.contains("a clerk unlinks"), "{e}");
 }
 
 #[test]

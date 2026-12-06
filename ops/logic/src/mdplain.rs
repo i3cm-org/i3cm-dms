@@ -4,7 +4,12 @@
 //!
 //! * An empty cut ends `mdplain` instead of writing an empty text (an empty text counts as present).
 //! * `md` over [`MAX_MD_BYTES`] is not cut: `mdplain` is ended and the rendering record notes it in
-//!   `mdNote`.
+//!   `mdNote` ([`NOTE_TOO_LARGE`]), unless the record carries another note (a renderer's), which
+//!   stays. The note goes again once `md` is small enough.
+//! * Nothing is written where nothing changes.
+//!
+//! `render` writes its record once per call: it puts the note from [`note_change`] into that one
+//! update itself, and the text hook then finds nothing to change at the record.
 
 use serde_json::{Value, json};
 
@@ -40,27 +45,47 @@ pub fn cut(md: &str) -> Plain {
     }
 }
 
+/// The current `mdplain` of a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Current<'a> {
+    Absent,
+    /// Present, text not known: a new cut is written.
+    Present,
+    Text(&'a str),
+}
+
+/// The change of `mdNote` for this `md` (`None`: `md` ended), given the current note:
+/// `None` leaves it, `Some(Value::Null)` clears the too-large note, `Some(text)` sets it.
+pub fn note_change(md: Option<&str>, note: Option<&str>) -> Option<Value> {
+    let too_large = md.is_some_and(|m| m.len() > MAX_MD_BYTES);
+    match (too_large, note) {
+        (true, None) => Some(json!(NOTE_TOO_LARGE)),
+        (false, Some(n)) if n == NOTE_TOO_LARGE => Some(Value::Null),
+        _ => None,
+    }
+}
+
 /// The operations that bring `mdplain` of document `id` in step with its `md` (`None`: `md` was
-/// ended): write the cut, or end `mdplain` when it is there (`has_mdplain`). When `md` is too large,
-/// the rendering record `record` (if any) gets the note [`NOTE_TOO_LARGE`].
-pub fn mdplain_ops(id: &str, md: Option<&str>, has_mdplain: bool, record: Option<&str>) -> Vec<Value> {
-    let end = || json!({ "op": "text", "id": id, "textType": TEXT_MDPLAIN, "content": null });
+/// ended), and the note of the rendering record `record` (if any) with it; empty when nothing
+/// changes.
+pub fn mdplain_ops(id: &str, md: Option<&str>, current: Current<'_>, record: Option<(&str, Option<&str>)>) -> Vec<Value> {
     let mut ops = vec![];
     match md.map(cut) {
-        Some(Plain::Text(t)) => ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MDPLAIN, "content": t })),
-        Some(Plain::TooLarge) => {
-            if has_mdplain {
-                ops.push(end());
-            }
-            if let Some(r) = record {
-                ops.push(json!({ "op": "update", "id": r, "types": { RENDER_RECORD: { "mdNote": NOTE_TOO_LARGE } } }));
+        Some(Plain::Text(t)) => {
+            if current != Current::Text(&t) {
+                ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MDPLAIN, "content": t }));
             }
         }
-        Some(Plain::Empty) | None => {
-            if has_mdplain {
-                ops.push(end());
+        Some(Plain::Empty | Plain::TooLarge) | None => {
+            if current != Current::Absent {
+                ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MDPLAIN, "content": null }));
             }
         }
+    }
+    if let Some((r, note)) = record
+        && let Some(change) = note_change(md, note)
+    {
+        ops.push(json!({ "op": "update", "id": r, "types": { RENDER_RECORD: { "mdNote": change } } }));
     }
     ops
 }

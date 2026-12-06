@@ -162,8 +162,9 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.not_a_part"
         | "dms.part_follows_whole"
         | "dms.foreign_type"
-        | "dms.reserved_room" => 409,
-        "dms.bad_source" | "dms.no_module_room" | "rights.denied" => 404,
+        | "dms.reserved_room"
+        | "dms.not_a_document" => 409,
+        "dms.bad_source" | "dms.no_module_room" | "dms.no_work_room" | "rights.denied" => 404,
         "dms.render_mail"
         | "dms.poor_not_final"
         | "dms.stage_mismatch"
@@ -263,9 +264,22 @@ pub(crate) fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
-/// Whether a kernel error says the object is not there (or not visible to this identity).
+/// The `error_id` of an error in the kernel's JSON form; `None` for other text.
+pub(crate) fn error_id(e: &str) -> Option<String> {
+    serde_json::from_str::<Value>(e).ok()?.get("error_id")?.as_str().map(String::from)
+}
+
+/// Whether a kernel error says the object is not there (or not visible to this identity): exactly
+/// `object.not_found`, not any other missing thing (an upload, a text).
 pub(crate) fn is_not_found(e: &str) -> bool {
-    e.contains("not_found")
+    error_id(e).as_deref() == Some("object.not_found")
+}
+
+/// Whether the caller may write documents in `room` (`write@dms:Document` asked at the room). The
+/// one place for this question in `file`, `retry` and `sweepRecords`: how the kernel answers a type
+/// right asked at a room is still to be confirmed; a change goes here only.
+pub fn may_write_documents_in(caller: &dyn Host, room: &str) -> Result<bool, String> {
+    caller.may(room, &format!("write@{DOCUMENT}"))
 }
 
 /// The id the kernel reported for a local name of an order.

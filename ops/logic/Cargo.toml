@@ -8,5 +8,7 @@ publish.workspace = true
 
 [dependencies]
 serde_json = "1"
-# the kernel's cut of `mdplain` from `md`; without serde and HTML conversion
+# the kernel's cut of `mdplain` from `md`. Without default features the crate leaves out `serde` and
+# the HTML-to-Markdown conversion (`htmd`); `pulldown-cmark`, `html2text` and `html5ever` are
+# mandatory dependencies of the crate and come along (raw HTML blocks in `md` are read with them).
 i3cm-text = { git = "https://github.com/i3cm-org/i3cm-base", rev = "18c3dc5dc4cad75951bb1e0b09d6408f28e33335", default-features = false }

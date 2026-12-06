@@ -4,22 +4,28 @@
 //! the archive being worked on (or, below it, a part of it) are deleted, each read before. Records
 //! are never deleted here; they go with the hook on deleted documents.
 //!
-//! The batch counts documents over the whole tree: the kernel deletes a whole with its parts, so a
-//! part that has parts itself is deleted only once it is empty, its own parts first (leaves first).
-//! Frozen parts are kept and counted; a part above a frozen one stays as well.
+//! **Budget:** a batch deletes at most `limit` objects over the whole tree, counting each part with
+//! the images that go with it (from its view: the listed `images`, or all of them read page by page
+//! when the view cuts the list short). The kernel deletes a whole with its parts, so a part that
+//! has parts itself is deleted only once it is empty, its own parts first (leaves first). A single
+//! part that alone exceeds the budget is deleted in a batch of its own.
+//!
+//! Frozen parts are kept and counted; a part above a frozen one stays as well. `more` is set only
+//! when a deletable part remains: past the budget the walk goes on reading, without deleting,
+//! until it finds one. `kept` is complete only when `more` is false.
 
 use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
 use crate::view::{all_ends, is_frozen, listed};
-use crate::{END_CONTAINER, END_PARTS, Host, error};
+use crate::{END_CONTAINER, END_IMAGES, END_PARTS, Host, error};
 
-/// At most this many documents are deleted per call.
+/// At most this many objects are deleted per call.
 pub const PARTS_PER_CALL: usize = 50;
 
 /// Deepest nesting of archives followed.
-const MAX_DEPTH: usize = 32;
+pub const MAX_DEPTH: usize = 32;
 
 /// The outcome of one batch.
 #[derive(Debug, Default)]
@@ -28,19 +34,23 @@ pub struct Parts {
     pub ops: Vec<Value>,
     /// Documents deleted (the length of `ops`).
     pub deleted: usize,
-    /// Frozen parts kept; complete only when `more` is false (a batch stops at its limit).
+    /// Images that go with them.
+    pub images: usize,
+    /// Frozen parts kept; complete only when `more` is false.
     pub kept: usize,
     /// Deletable parts remain after this batch: call again.
     pub more: bool,
 }
 
-/// Plans the deletion of at most `limit` parts of `archive`, read as `system`; writes nothing.
+/// Plans the deletion of the parts of `archive` within `limit`, read as `system`; writes nothing.
 /// A target that is not bound to its whole is refused with `dms.not_a_part`.
 pub fn plan_delete_parts(system: &dyn Host, archive: &str, limit: usize) -> Result<Parts, String> {
     let view = system.get(archive)?;
     let mut walk = Walk {
         system,
         limit,
+        cost: 0,
+        full: false,
         out: Parts::default(),
         seen: HashSet::from([archive.to_string()]),
     };
@@ -49,7 +59,7 @@ pub fn plan_delete_parts(system: &dyn Host, archive: &str, limit: usize) -> Resu
     Ok(walk.out)
 }
 
-/// Deletes at most `limit` parts of `archive` as `system` (one order) and reports the batch.
+/// Deletes the parts of `archive` within `limit` as `system` (one order) and reports the batch.
 pub fn delete_parts(system: &dyn Host, archive: &str, limit: usize) -> Result<Parts, String> {
     let parts = plan_delete_parts(system, archive, limit)?;
     if !parts.ops.is_empty() {
@@ -61,6 +71,10 @@ pub fn delete_parts(system: &dyn Host, archive: &str, limit: usize) -> Result<Pa
 struct Walk<'a> {
     system: &'a dyn Host,
     limit: usize,
+    /// Objects deleted so far: parts and their images.
+    cost: usize,
+    /// The budget is spent: only look for a deletable part.
+    full: bool,
     out: Parts,
     seen: HashSet<String>,
 }
@@ -74,10 +88,6 @@ impl Walk<'_> {
         }
         let mut emptied = true;
         for part in parts {
-            if self.out.ops.len() >= self.limit {
-                self.out.more = true;
-                return Ok(false);
-            }
             if !self.seen.insert(part.clone()) {
                 return Err(chain(&part));
             }
@@ -94,15 +104,31 @@ impl Walk<'_> {
                 emptied = false;
                 continue;
             }
-            if !self.empty(&part, &pv, depth + 1)? {
+            let inner = self.empty(&part, &pv, depth + 1)?;
+            if self.out.more {
+                return Ok(false);
+            }
+            if !inner {
                 emptied = false;
                 continue;
             }
-            if self.out.ops.len() >= self.limit {
+            // deletable now
+            let images = if self.full {
+                0
+            } else {
+                all_ends(self.system, &part, &pv, END_IMAGES)?.len()
+            };
+            if self.full || (self.cost > 0 && self.cost + 1 + images > self.limit) {
+                self.full = true;
                 self.out.more = true;
                 return Ok(false);
             }
             self.out.ops.push(json!({ "op": "delete", "id": part }));
+            self.out.images += images;
+            self.cost += 1 + images;
+            if self.cost >= self.limit {
+                self.full = true;
+            }
         }
         Ok(emptied)
     }
@@ -112,6 +138,6 @@ fn chain(id: &str) -> String {
     error(
         "dms.container_chain",
         "the chain of archives is too deep or runs in a circle",
-        json!({ "id": id, "hint": "a circle is unlinked by a clerk" }),
+        json!({ "id": id, "hint": "a clerk unlinks container at the named part, then the archive is cleared again" }),
     )
 }
