@@ -1,7 +1,7 @@
 # 0003 — External agents render and unpack, working from lists
 
 - Status: accepted
-- Date: 2026-11-28
+- Date: 2026-11-28 (extended 2026-12-02 for unpackers)
 
 ## Context
 

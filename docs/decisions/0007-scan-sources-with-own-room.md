@@ -13,6 +13,10 @@ Documents from a scanner or a watched folder should be readable by the people re
 2. Its `readers` name the accounts and groups that read its documents (profile `sourceReader`).
 3. Only `import` and accounts that may write a document tie a document to a source.
 
+## Alternatives considered
+
+- **Rights assigned per room of a source:** rooms created at run time cannot carry assignments in kernel 0.11, so readers are an attribute of the source and the profile follows that path.
+
 ## Consequences
 
 Readers follow the source, not the room. With kernel 0.12 rights no longer take conditions; the readers then become assignments at the source's room (see [0008](0008-rights-at-rooms-for-kernel-0-12.md)).

@@ -17,3 +17,10 @@ New records start from [the template](0000-template.md).
 | [0006](0006-archive-files-are-parts.md) | Files taken out of an archive are parts of the archive, with limits on the tree | accepted |
 | [0007](0007-scan-sources-with-own-room.md) | Each scan source has its own room | accepted |
 | [0008](0008-rights-at-rooms-for-kernel-0-12.md) | With kernel 0.12, rights act at rooms and records become objects | proposed |
+| [0009](0009-renderings-per-tool-family-and-a-ladder.md) | Renderings are recorded per tool family, and a PDF climbs a ladder | accepted |
+| [0010](0010-new-content-discards-derived-results.md) | New content discards what was derived from the old content | accepted |
+| [0011](0011-importer-creates-but-does-not-read.md) | The importer may create documents but reads nothing | accepted |
+| [0012](0012-unpacking-is-not-resumed.md) | An interrupted unpacking is not resumed automatically | accepted |
+| [0013](0013-frozen-documents-keep-their-references.md) | Frozen documents keep their references; later links are held by the linking side | proposed |
+| [0014](0014-derive-for-renderers-and-unpackers.md) | Renderers and unpackers get the right `derive`, not write rights | proposed |
+| [0015](0015-images-and-parts-of-frozen-documents.md) | Images and parts of frozen documents are left out in 0.5 | proposed |

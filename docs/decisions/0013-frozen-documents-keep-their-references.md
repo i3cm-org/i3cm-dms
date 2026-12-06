@@ -1,0 +1,22 @@
+# 0013 — Frozen documents keep their references; later links are held by the linking side
+
+- Status: proposed
+- Date: 2026-12-06
+
+## Context
+
+With kernel 0.12 a frozen object keeps every reference attribute it carries itself. Links whose attribute lies on the other object stay free.
+
+## Decision
+
+1. On a frozen document, `concerns`, `source` and `duplicateOf` are fixed, and their targets cannot be deleted while the document exists.
+2. Binders hold their documents themselves (`Binder.items`), so documents can still be filed into binders after freezing.
+3. There is no separate filing type and no link operation of the module.
+
+## Alternatives considered
+
+- **A filing object of the module between document and target:** a third mechanism next to `concerns` and `items`, and it could not be created by the module's carrier.
+
+## Consequences
+
+Modules that want to relate objects to frozen documents later need an attribute on their own side. Existing links to binders move to `items` in the upgrade.

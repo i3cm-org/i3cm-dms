@@ -83,6 +83,8 @@ removes its rendering record to have it rendered again. Media types
 are compared as stored; `import` stores them in lower case without parameters.
 Mails get their `md` from the mail module and never match.
 
+**Open question.** This is the ladder as released in 0.4.3. Whether the text-layer stage stays in front of OCR is not decided: a PDF with a usable text layer ends there and is not passed to docling, so structure such as tables is not extracted. A scan that OCR renders successfully is not passed to docling either; an optional step for this on kernel 0.12 is under discussion.
+
 A lock takes an object with all its parts (and theirs, images included), and
 a lock on more objects than an account may hold fails for the whole list.
 `needsUnpack` therefore never offers an archive that has parts

@@ -11,7 +11,7 @@ Scans, uploaded files and mail attachments all need the same things: content, a 
 
 1. The attachment type of the mail module extends `dms:Document` and is a part of its mail.
 2. An attachment therefore inherits content, texts, title, file name and references, and appears in the work lists of renderers like any other document.
-3. The mail itself is not a document; the mail module decides its texts.
+3. The mail itself is a document too: the mail type extends `dms:Document` and declares its own content type (`message/rfc822`). Mails never appear in the renderers' work lists, and `render` refuses them (`dms.render_mail`); the mail module writes their texts.
 
 ## Alternatives considered
 
@@ -20,4 +20,4 @@ Scans, uploaded files and mail attachments all need the same things: content, a 
 
 ## Consequences
 
-One import chain serves every source of files. Changes to `dms:Document` reach attachments too, so they need agreement with the mail module. Mails are not rendered by this module (`dms.render_mail`): the mail module writes their texts.
+One import chain serves every source of files. Changes to `dms:Document` reach attachments too, so they need agreement with the mail module. Mails are documents but are not rendered by this module (`dms.render_mail`): the mail module writes their texts.

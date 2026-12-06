@@ -50,7 +50,7 @@ meant for accounts.
 A scan source stands for one scanner or watched folder. It has its own room below the module room, and its documents lie there.
 
 1. A `sourceAdmin` creates it with the operation `createScanSource` (`{name, location?, description?, readers?}`), which also creates its room. `location` is shown only; credentials never belong there, they stay in the importer's configuration.
-2. `readers` names the accounts and groups that may read the documents of this source. Assign `dms:sourceReader` to the same accounts or groups: the profile alone reads nothing, and neither does an entry in `readers` without the profile. Name a group instead of many accounts.
+2. `readers` names the accounts and groups that may read the documents of this source. Assign `dms:sourceReader` to the same accounts or groups: the profile alone reads nothing, and neither does an entry in `readers` without the profile. Name a group instead of many accounts. (Planned for 0.5: the module creates the assignment from `readers` itself; then `sourceReader` is not assigned by hand.)
 3. The importer agent gets `dms:importer` and calls `import` with `source` set to the id of the scan source. Imports into one source run one after the other; a file imported twice from the same source is refused as a duplicate.
 4. A `clerk` files documents onward, into another room or a binder. The readers of the source keep reading them, because the right follows the source.
 
