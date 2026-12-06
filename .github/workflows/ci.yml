@@ -1,0 +1,41 @@
+# Checks every push on the self-hosted runners; on a tag v<x.y.z> packs the module (unsigned),
+# then signs it on a GitHub-hosted runner and publishes it.
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v[0-9]*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    # Before the first tag: pin to a commit SHA of i3cm-org/.github instead of @main.
+    uses: i3cm-org/.github/.github/workflows/push.yml@main
+    with:
+      kind: module
+      public: false
+      tag-runner: github
+      rust-toolchain: stable
+      typecat: true
+      # The declarative part in i3cm/ still targets kernel 0.11.3; moves to 0.12 with the rooms step.
+      kernel-ref: v0.11.3
+
+  release:
+    needs: ci
+    if: github.ref_type == 'tag' && github.event_name == 'push'
+    # Before the first tag: pin to a commit SHA of i3cm-org/.github instead of @main.
+    uses: i3cm-org/.github/.github/workflows/release.yml@main
+    permissions:
+      contents: write
+    with:
+      kind: module
+      package-name: dms
+      package-sha256: ${{ needs.ci.outputs.package-sha256 }}
+      package-artifact: ${{ needs.ci.outputs.package-artifact }}
+      tuf-entry: false
+    secrets:
+      I3CM_SIGNING_KEY: ${{ secrets.I3CM_SIGNING_KEY }}
+      I3CM_REGISTRY_TOKEN: ${{ secrets.I3CM_REGISTRY_TOKEN }}
