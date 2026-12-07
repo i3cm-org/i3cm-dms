@@ -111,3 +111,4 @@ dms-error-part_follows_whole = Ein Teil liegt, wo sein Ganzes liegt; legen Sie d
 dms-error-foreign_type = Das Objekt gehört zu einem anderen Modul und wird von diesem bewegt.
 dms-error-reserved_room = Der Raum ist vom Modul reserviert.
 dms-error-not_a_part = Das zu löschende Objekt ist kein Teil des Archivs.
+dms-error-not_a_document = Abgelegt werden nur Dokumente; Bilder und Vermerke folgen ihrem Dokument.

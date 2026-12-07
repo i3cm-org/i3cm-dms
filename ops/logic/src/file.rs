@@ -84,6 +84,13 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
             "give one of the document's rooms as from, or leave it out to add a room",
         ));
     }
+    if from.is_some() && current.iter().any(|c| c == room) {
+        return Err(bad_param(
+            "from",
+            "the document lies in room already",
+            "leave out from to keep both rooms, or file into another room",
+        ));
+    }
     // 3: the document itself
     if !is_frozen(&view) && !caller.may(id, "write")? {
         return Err(denied(id, "filing a document that is not frozen needs the right to write it", id));

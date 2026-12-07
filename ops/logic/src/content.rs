@@ -10,8 +10,10 @@
 //!   of an archive also delete its parts through [`plan_delete_parts`] (at most
 //!   [`PARTS_PER_CALL`] documents, leaves first, only documents bound to the archive by
 //!   `container`; frozen parts are kept) and detach the unpacking record; all in the same order.
-//!   Parts left over (`partsMore`) end the hook without an error; a clerk deletes them by hand.
-//!   Until then, unpacking the archive again stops at their paths (`dms.duplicate_part`).
+//!   Parts left over (`partsMore`, or frozen parts kept: `partsKept`) end the hook without an
+//!   error; the archive then keeps (or gets) `unpackState` `started`, so it stays off the
+//!   unpackers' list until a clerk has deleted the leftovers (found by `archiveId`) and ended
+//!   `unpackState`. Without leftovers `started` is ended, and the new archive is unpacked again.
 
 use serde_json::{Value, json};
 
@@ -47,12 +49,8 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
         _ => {}
     }
     let replaced = old_hash.is_some();
-    let mut values = json!({ "contentHash": new_hash });
-    if replaced && attribute(&view, DOCUMENT, "unpackState").and_then(Value::as_str) == Some("started") {
-        // a new archive is unpacked again
-        values["unpackState"] = Value::Null;
-    }
-    let mut ops = vec![json!({ "op": "update", "id": id, "types": { DOCUMENT: values } })];
+    let state = attribute(&view, DOCUMENT, "unpackState").and_then(Value::as_str);
+    let mut ops = vec![json!({ "op": "update", "id": id, "types": { DOCUMENT: { "contentHash": new_hash } } })];
     let mut images = vec![];
     let mut parts = crate::parts::Parts::default();
     if replaced {
@@ -77,6 +75,19 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
         if !listed(&view, END_DUPLICATE).is_empty() {
             ops.push(json!({ "op": "unlink", "id": id, "end": END_DUPLICATE }));
+        }
+    }
+    if replaced {
+        let values = &mut ops[0]["types"][DOCUMENT];
+        if parts.more || parts.kept > 0 {
+            // parts are left over: the archive stays off the unpackers' list until a clerk has
+            // cleared them and ended `unpackState`; an archive waiting for its own archive waits on
+            if state.is_none() {
+                values["unpackState"] = json!("started");
+            }
+        } else if state == Some("started") {
+            // a new archive is unpacked again
+            values["unpackState"] = Value::Null;
         }
     }
     host.order(&Value::Array(ops))?;

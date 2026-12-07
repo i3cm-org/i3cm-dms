@@ -111,3 +111,4 @@ dms-error-part_follows_whole = A part lies where its whole lies; file the whole.
 dms-error-foreign_type = The object belongs to another module and is moved by it.
 dms-error-reserved_room = The room is reserved by the module.
 dms-error-not_a_part = The object to delete is not a part of the archive.
+dms-error-not_a_document = Only documents are filed; images and records follow their document.

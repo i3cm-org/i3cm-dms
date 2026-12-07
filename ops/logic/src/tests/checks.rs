@@ -191,6 +191,16 @@ fn file_moves_as_the_carrier() {
     s.moves = Some(moves.clone());
     run_file(&clerk, &s, &json!({ "id": ID, "room": "r-a" })).unwrap();
     assert!(s.ops().is_empty());
+    // the parts move with the document: an image needs the carrier's right on dms:Image too
+    let mut with_image = doc(json!({ "references": { "images": ["img"] } }));
+    with_image["types"] = json!([{ "type": "dms:Document" }]);
+    let mut s = carrier(with_image.clone());
+    s.moves = Some(moves.clone());
+    run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c" })).unwrap();
+    let mut s = carrier(with_image);
+    s.moves = Some(moves.iter().filter(|t| *t != "dms:Image").cloned().collect());
+    let e = run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    assert!(e.contains("rights.denied") && e.contains("dms:Image"), "{e}");
     // without place and remove on the attached record type, the kernel refuses the move
     let mut s = carrier(rendered);
     s.moves = Some(moves.into_iter().filter(|t| t != "dms:Rendition").collect());
@@ -319,4 +329,14 @@ fn sweeping_records_needs_write_on_documents_in_the_module_room() {
     let renderer = caller(&[(ID, "read"), (ID, "derive"), ("rec-1", "write")]);
     assert!(check_sweep(&renderer, &json!({})).unwrap_err().contains("rights.denied"));
     assert!(check_sweep(&clerk, &json!({ "after": 5 })).unwrap_err().contains("dms.bad_params"));
+}
+
+/// `from` while the document lies in `room` already: refused before the kernel is asked.
+#[test]
+fn file_with_from_refuses_a_document_already_in_room() {
+    let s = carrier(doc(json!({})));
+    let clerk = caller(&[("r-a", WRITE_DOCS), ("r-b", WRITE_DOCS), (ID, "write")]);
+    let e = file(&clerk, &s, json!({ "id": ID, "room": "r-a", "from": "r-b" })).unwrap_err();
+    assert!(e.contains("dms.bad_params") && e.contains("lies in room already"), "{e}");
+    assert!(s.ops().is_empty());
 }

@@ -297,3 +297,24 @@ fn no_code_reads_a_single_room() {
     assert_eq!(crate::view::rooms_of(&view), vec!["r1", "r2"]);
     assert!(crate::view::rooms_of(&serde_json::json!({ "room": "old" })).is_empty());
 }
+
+/// Frozen documents stay out of every work list until the module can record their rendering:
+/// each work filter names `_frozen = false`.
+#[test]
+fn work_lists_leave_out_frozen_documents() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i3cm/module.ts")).unwrap();
+    let flat: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
+    let filters = &flat[flat.find("export const filters").unwrap()..];
+    let names: Vec<&str> = filters
+        .split(": { type: \"dms:Document\"")
+        .filter_map(|chunk| chunk.rsplit(' ').next())
+        .filter(|n| n.starts_with("needs"))
+        .collect();
+    assert_eq!(names.len(), 9, "{names:?}");
+    for name in names {
+        let from = filters.find(&format!("{name}: {{")).unwrap();
+        let rest = &filters[from..];
+        let f = &rest[..rest.find(" },").unwrap()];
+        assert!(f.contains("_frozen = false"), "{name} takes frozen documents");
+    }
+}

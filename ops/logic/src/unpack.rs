@@ -489,7 +489,7 @@ fn parts(params: &Value) -> Result<Vec<NewPart<'_>>, String> {
             None => file_name(path),
         };
         out.push(NewPart {
-            ticket: ticket(p, "ticket", "upload the file with POST /v1/uploads and pass its pickup ticket")?,
+            ticket: ticket(p, "ticket", "upload the file (POST /v1/upload-tokens, then POST to the upload url with Authorization: Upload <token>) and pass the pickup ticket it answers")?,
             media_type: media_type_param(p, "mediaType")?,
             path,
             size,

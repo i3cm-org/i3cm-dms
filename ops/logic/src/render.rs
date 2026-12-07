@@ -325,7 +325,7 @@ fn images(params: &Value) -> Result<Vec<NewImage<'_>>, String> {
                 ));
             }
             Ok(NewImage {
-                ticket: ticket(i, "ticket", "upload the image with POST /v1/uploads and pass its pickup ticket")?,
+                ticket: ticket(i, "ticket", "upload the image (POST /v1/upload-tokens, then POST to the upload url with Authorization: Upload <token>) and pass the pickup ticket it answers")?,
                 media_type: media_type_param(i, "mediaType")?,
                 name,
                 page: count(i, "page")?,

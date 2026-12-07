@@ -18,7 +18,7 @@ export const profiles: ProfileDef[] = [
    * that the module can ask whether the account is a clerk in a room.
    */
   { name: "clerk", includes: ["dms:reader"],
-    selfService: "administers all documents and their images; assigning a document to a scan source or an image to a document is filing work and opens them to that source's readers by design",
+    selfService: "administers all documents and their images; reading follows rooms: a document is read by the readers of a scan source while it lies in the source's room, and filing it into another room with dms:file opens it to that room's readers by design",
     rights: [
     { sign: "+", art: ["write", "create", "delete"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
@@ -143,29 +143,30 @@ export const hooks: HookDef[] = [
  * tried yet, or whose family failed fewer than three times. A PDF climbs a ladder: its text layer
  * first (family `text`), OCR after the text layer was judged `poor` or `empty`, docling after OCR
  * was judged `poor` or `empty`. Media types are compared as stored, without parameters. Mails carry
- * `md` from their import and never match.
+ * `md` from their import and never match. Frozen documents are left out (`_frozen = false`): the
+ * module cannot record their rendering yet.
  */
 export const filters: Record<string, FilterDef> = {
   /** DOCX, PPTX, XLSX; PDFs after OCR judged them `poor` or `empty`. */
-  needsMdDocling: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
+  needsMdDocling: { type: "dms:Document", where: `_content.exists() and _frozen = false and _texts.md.empty()
     and ((_content.mediaType in ('application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') and mdStage.empty())
       or (_content.mediaType = 'application/pdf' and mdStage = 'ocr' and mdOutcome in ('poor', 'empty'))
       or (_content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') and mdStage = 'docling' and mdOutcome = 'failed' and mdTries < 3))` },
   /** The text layer of PDFs not tried yet; recorded as family `text`. */
-  needsMdTextLayer: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
+  needsMdTextLayer: { type: "dms:Document", where: `_content.exists() and _frozen = false and _texts.md.empty()
     and _content.mediaType = 'application/pdf'
     and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3))` },
   /** Images (TIFF, JPEG, PNG, WebP, BMP, GIF), and PDFs after their text layer was judged `poor` or `empty`. */
-  needsMdOcr: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
+  needsMdOcr: { type: "dms:Document", where: `_content.exists() and _frozen = false and _texts.md.empty()
     and ((_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage.empty())
       or (_content.mediaType = 'application/pdf' and mdStage = 'text' and mdOutcome in ('poor', 'empty'))
       or (_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage = 'ocr' and mdOutcome = 'failed' and mdTries < 3))` },
   /** ODT, ODS, ODP, DOC, XLS, PPT, RTF. */
-  needsMdConvert: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
+  needsMdConvert: { type: "dms:Document", where: `_content.exists() and _frozen = false and _texts.md.empty()
     and _content.mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf')
     and (mdStage.empty() or (mdStage = 'convert' and mdOutcome = 'failed' and mdTries < 3))` },
   /** Plain text, HTML, CSV, Markdown, and text parts of mails: delivery reports, headers, calendar entries, AMP. */
-  needsMdText: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
+  needsMdText: { type: "dms:Document", where: `_content.exists() and _frozen = false and _texts.md.empty()
     and _content.mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')
     and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3))` },
   /**
@@ -173,7 +174,7 @@ export const filters: Record<string, FilterDef> = {
    * runs. It overlaps needsMdTextLayer on fresh PDFs; a renderer takes them by lock, so none is done
    * twice.
    */
-  needsMdOcrFirst: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
+  needsMdOcrFirst: { type: "dms:Document", where: `_content.exists() and _frozen = false and _texts.md.empty()
     and ((_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage.empty())
       or (_content.mediaType = 'application/pdf' and mdStage = 'text' and mdOutcome in ('poor', 'empty'))
       or (_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage = 'ocr' and mdOutcome = 'failed' and mdTries < 3))` },
@@ -181,7 +182,7 @@ export const filters: Record<string, FilterDef> = {
    * The documents of the first five lists in one condition (their union would exceed the kernel's
    * limit of terms): overview and figures, not meant for locking.
    */
-  needsMd: { type: "dms:Document", where: `_content.exists() and _texts.md.empty()
+  needsMd: { type: "dms:Document", where: `_content.exists() and _frozen = false and _texts.md.empty()
     and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')
     and (mdStage.empty()
       or (_content.mediaType = 'application/pdf' and mdStage in ('text', 'ocr') and mdOutcome in ('poor', 'empty'))
@@ -191,7 +192,7 @@ export const filters: Record<string, FilterDef> = {
           or (mdStage = 'convert' and _content.mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf'))
           or (mdStage = 'text' and _content.mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html', 'application/pdf')))))` },
   /** Documents with md but without mdplain (the searched text); stored with setMdplain. */
-  needsMdplain: { type: "dms:Document", where: "_texts.md.exists() and _texts.mdplain.empty()" },
+  needsMdplain: { type: "dms:Document", where: "_frozen = false and _texts.md.exists() and _texts.mdplain.empty()" },
   /**
    * Work list of the unpackers: archives (ZIP, tar, gzip) not unpacked yet, or failed fewer than
    * three times before they had parts. An archive with parts (`unpackState` `started`) leaves the
@@ -199,7 +200,7 @@ export const filters: Record<string, FilterDef> = {
    * account may hold would fail for the whole list. An archive inside another waits (`waiting`)
    * until that one is finished.
    */
-  needsUnpack: { type: "dms:Document", where: `_content.exists()
+  needsUnpack: { type: "dms:Document", where: `_content.exists() and _frozen = false
     and _content.mediaType in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar')
     and unpackState.empty()
     and (unpackOutcome.empty() or (unpackOutcome = 'failed' and unpackTries < 3))` },

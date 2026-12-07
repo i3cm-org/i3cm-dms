@@ -380,3 +380,22 @@ fn no_error_of_import_names_a_hash() {
         assert!(!e.contains("sha256") && !e.contains("abc"), "{e}");
     }
 }
+
+/// The room of a scan source is refused as `room`: its documents come with `source`.
+#[test]
+fn import_refuses_the_room_of_a_scan_source() {
+    let (mut caller, mut system) = hosts(vec![]);
+    caller.rooms = json!({ "dms": "room-dms", "dms-nobody": "room-nobody" });
+    system.rooms = caller.rooms.clone();
+    system.views.insert(
+        ROOM.into(),
+        json!({ "id": ROOM, "types": [{ "type": "base:Room" }], "references": { "scanSource": [SRC] } }),
+    );
+    let p = json!({ "ticket": "tk_1", "mediaType": "application/pdf", "room": ROOM });
+    let e = import(&caller, &system, &p, NOW).unwrap_err();
+    assert!(e.contains("\"dms.reserved_room\"") && e.contains("\"status\":409"), "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+    // with source, the same room is where the document goes
+    import(&caller, &system, &params(), NOW).unwrap();
+    assert_eq!(caller.ops()[0]["room"], ROOM);
+}

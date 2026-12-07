@@ -37,8 +37,8 @@ pub struct Fake {
     /// type right such as `write@ns:Type` asked there is `false`, whatever `may` lists.
     pub room_ids: Vec<String>,
     /// When set, the types this identity has `place` and `remove` for: an order places, moves or
-    /// removes an object only if every explicit type of its view is listed, as the kernel checks
-    /// (`rights.denied` otherwise).
+    /// removes an object only if every explicit type of its view and of its parts (`images`,
+    /// `parts`) is listed, as the kernel checks (`rights.denied` otherwise).
     pub moves: Option<Vec<String>>,
 }
 
@@ -185,13 +185,18 @@ impl Host for Fake {
                 .filter(|o| matches!(o["op"].as_str(), Some("place" | "move" | "remove")))
             {
                 let id = op["id"].as_str().unwrap_or("");
-                let types: Vec<String> = self
-                    .views
-                    .get(id)
-                    .and_then(|v| v.get("types"))
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(|t| t["type"].as_str().map(String::from)).collect())
-                    .unwrap_or_default();
+                // the object and its parts (images, parts of an archive): a move checks them all
+                let mut ids = vec![id.to_string()];
+                if let Some(v) = self.views.get(id) {
+                    ids.extend(crate::view::listed(v, "images"));
+                    ids.extend(crate::view::listed(v, "parts"));
+                }
+                let types: Vec<String> = ids
+                    .iter()
+                    .filter_map(|i| self.views.get(i))
+                    .filter_map(|v| v.get("types").and_then(Value::as_array))
+                    .flat_map(|a| a.iter().filter_map(|t| t["type"].as_str().map(String::from)))
+                    .collect();
                 if let Some(t) = types.iter().find(|t| !allowed.contains(t)) {
                     self.poisoned.set(true);
                     return Err(error(

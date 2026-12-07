@@ -27,18 +27,21 @@ struct Doc<'a> {
     rendition: Option<(&'a str, &'a str, i64)>,
     unpack: Option<(&'a str, i64, i64)>,
     state: Option<&'a str>,
+    frozen: bool,
 }
 
 #[derive(Debug, PartialEq)]
 enum Val {
     Str(String),
     Num(i64),
+    Bool(bool),
 }
 
 impl Doc<'_> {
     fn get(&self, path: &str) -> Option<Val> {
         match path {
             "_content" => self.content.then(|| Val::Str("content".into())),
+            "_frozen" => Some(Val::Bool(self.frozen)),
             "_texts.md" => self.md.then(|| Val::Str("md".into())),
             "_content.mediaType" => self.content.then(|| Val::Str(self.media.into())),
             "mdStage" => self.rendition.map(|r| Val::Str(r.0.into())),
@@ -184,6 +187,7 @@ impl Eval<'_> {
         match self.next() {
             Tok::Str(s) => Val::Str(s),
             Tok::Num(n) => Val::Num(n),
+            Tok::Word(w) if w == "true" || w == "false" => Val::Bool(w == "true"),
             t => panic!("expected a literal, got {t:?}"),
         }
     }
@@ -287,9 +291,16 @@ fn work_lists_take_the_documents_of_the_ladder() {
                     rendition: *r,
                     unpack: None,
                     state: None,
+                    frozen: false,
                 };
                 let got: BTreeSet<&str> = filters.iter().filter(|(_, f)| matches(f, &doc)).map(|(n, _)| *n).collect();
                 assert_eq!(got, expected(&doc), "{m} content={content} md={md} {r:?}");
+                // a frozen document is in no list: its rendering cannot be recorded yet
+                let frozen = Doc { frozen: true, ..doc };
+                assert!(
+                    !filters.iter().any(|(_, f)| matches(f, &frozen)),
+                    "frozen {m} content={content} md={md} {r:?}"
+                );
                 // a list hands a document only to a family that handles its media type, so `render`
                 // accepts the family's report; poor hands it on exactly where the stage is not the last
                 for name in &got {
@@ -352,6 +363,7 @@ fn needs_unpack_takes_archives_until_they_are_closed() {
                         rendition: None,
                         unpack: *u,
                         state,
+                        frozen: false,
                     };
                     // an archive with parts or inside one still being unpacked is never offered:
                     // a lock takes all parts
@@ -364,6 +376,7 @@ fn needs_unpack_takes_archives_until_they_are_closed() {
                             Some(_) => false,
                         };
                     assert_eq!(matches(&f, &doc), want, "{m} content={content} {state:?} {u:?}");
+                    assert!(!matches(&f, &Doc { frozen: true, ..doc }), "frozen {m}");
                     taken += usize::from(want);
                 }
             }

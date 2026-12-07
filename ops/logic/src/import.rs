@@ -4,8 +4,9 @@
 //! Stores a file as a document in one order:
 //!
 //! 1. Room: the scan source's room (read as the carrier), else `room`, else the module room `dms`.
-//!    The module's reserved rooms (the placeholder room `dms-nobody`, the work room) are refused as
-//!    `room` (`dms.reserved_room`). Objects named in `concerns` that the caller cannot read refuse
+//!    The module's reserved rooms (the placeholder room `dms-nobody`, the work room) and the rooms
+//!    of scan sources are refused as `room` (`dms.reserved_room`; a source's documents come with
+//!    `source`). Objects named in `concerns` that the caller cannot read refuse
 //!    the import before anything is written (`dms.concern_not_readable`). The former parameter
 //!    `upload` is refused (`dms.bad_params`).
 //! 2. In the caller's identity first, so that the kernel checks the caller's rights before the
@@ -25,8 +26,8 @@ use serde_json::{Map, Value, json};
 use crate::time::{is_date, parse_rfc3339};
 use crate::view::{attribute, listed, strings};
 use crate::{
-    DOCUMENT, END_DUPLICATE, END_ROOM, END_SOURCE, HASH_PREFIX, Host, LINK_CONCERNS, LINK_DUPLICATE, LINK_SOURCE, SCAN_SOURCE, bad_param,
-    created, error, id_list, media_type_param, module_room, opt_str, reserved_room, reserved_rooms, ticket,
+    DOCUMENT, END_DUPLICATE, END_ROOM, END_SCAN_SOURCE, END_SOURCE, HASH_PREFIX, Host, LINK_CONCERNS, LINK_DUPLICATE, LINK_SOURCE,
+    SCAN_SOURCE, bad_param, created, error, id_list, media_type_param, module_room, opt_str, reserved_room, reserved_rooms, ticket,
 };
 
 /// Documents with the same content read per page and at most this many pages.
@@ -36,7 +37,11 @@ const DUPLICATE_PAGES: usize = 100;
 pub const MAX_CONCERNS: usize = 100;
 
 pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
-    let ticket = ticket(params, "ticket", "upload the file with POST /v1/uploads and pass its pickup ticket")?;
+    let ticket = ticket(
+        params,
+        "ticket",
+        "upload the file (POST /v1/upload-tokens, then POST to the upload url with Authorization: Upload <token>) and pass the pickup ticket it answers",
+    )?;
     let media_type = media_type_param(params, "mediaType")?;
     let filename = opt_str(params, "filename")?;
     let source = opt_str(params, "source")?;
@@ -80,7 +85,10 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             })?,
         None => match room_param {
             Some(r) => {
-                if reserved_rooms(system)?.iter().any(|x| x == r) {
+                // the reserved rooms, and the room of a scan source: documents come into it only
+                // through `source`, else its readers would read what does not stem from it
+                let source_room = system.get(r).is_ok_and(|v| !listed(&v, END_SCAN_SOURCE).is_empty());
+                if source_room || reserved_rooms(system)?.iter().any(|x| x == r) {
                     return Err(reserved_room("room", r));
                 }
                 r.to_string()

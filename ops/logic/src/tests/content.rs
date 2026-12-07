@@ -251,3 +251,45 @@ fn replaced_archive_deletes_its_parts_within_the_budget() {
     assert!(e.contains("dms.not_a_part"), "{e}");
     assert!(f.ops().is_empty());
 }
+
+/// Parts left over keep a replaced archive off the unpackers' list: `unpackState` stays (or
+/// becomes) `started` while `partsMore` is set or frozen parts are kept; without leftovers
+/// `started` is ended.
+#[test]
+fn leftover_parts_keep_the_archive_started() {
+    // more parts than one order deletes, archive was started
+    let ids: Vec<String> = (1..=60).map(|i| format!("p{i}")).collect();
+    let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
+    v["references"]["parts"] = json!(ids);
+    v["parts"][0]["attributes"]["unpackState"] = json!("started");
+    let mut f = Fake::new(v);
+    for p in &ids {
+        f = f.with(p, part_view(p, ID));
+    }
+    let out = run(&f);
+    assert_eq!(out["partsMore"], true);
+    assert!(
+        f.ops()[0]["types"]["dms:Document"].get("unpackState").is_none(),
+        "started stays: {}",
+        f.ops()[0]
+    );
+    // a frozen part is kept; the archive had no state: it becomes started
+    let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
+    v["references"]["parts"] = json!(["p1", "p2"]);
+    let mut frozen = part_view("p2", ID);
+    frozen["frozen"] = json!(true);
+    let f = Fake::new(v).with("p1", part_view("p1", ID)).with("p2", frozen);
+    let out = run(&f);
+    assert_eq!((out["partsKept"].clone(), out["partsMore"].clone()), (json!(1), json!(false)));
+    assert_eq!(f.ops()[0]["types"]["dms:Document"]["unpackState"], "started");
+    assert!(f.ops().contains(&json!({ "op": "delete", "id": "p1" })));
+    // a waiting archive keeps waiting, leftovers or not
+    let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
+    v["references"]["parts"] = json!(["p2"]);
+    v["parts"][0]["attributes"]["unpackState"] = json!("waiting");
+    let mut frozen = part_view("p2", ID);
+    frozen["frozen"] = json!(true);
+    let f = Fake::new(v).with("p2", frozen);
+    run(&f);
+    assert!(f.ops()[0]["types"]["dms:Document"].get("unpackState").is_none());
+}
