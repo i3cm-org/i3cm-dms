@@ -1,4 +1,4 @@
-# Checks every push on the self-hosted runners. Release (tags) is wired in once the signing key
+# Checks every push on GitHub-hosted runners (public repository). Release (tags) is wired in once the signing key
 # and the signed list exist.
 name: ci
 
@@ -15,7 +15,7 @@ jobs:
     uses: i3cm-org/.github/.github/workflows/push.yml@main
     with:
       kind: module
-      public: false
+      public: true
       tag-runner: github
       rust-toolchain: stable
       typecat: true
