@@ -2,7 +2,7 @@
 
 > **Status: in progress.** Nothing on this page is released. The released module is 0.4.3 for
 > kernel 0.11.3, and its interface is what the other pages describe. Version 0.5.0 will run on
-> kernel 0.12 only, and a tenant moves to it in one step. Details may change until 0.5.0 is tagged. The specification behind this page is a draft that has not yet been accepted; open questions are marked and collected at the end.
+> kernel 0.12 only, and a tenant moves to it in one step. Details may change until 0.5.0 is tagged. Open questions are marked and collected at the end.
 
 Kernel 0.12 changes how rights, frozen objects and files work. The module follows these changes in
 small steps. Each step is a commit on `main` and is reviewed before the next one starts.
@@ -10,9 +10,12 @@ small steps. Each step is a commit on `main` and is reviewed before the next one
 | Step | Content | State |
 |---|---|---|
 | logic without kernel dependency | `mdplain` cut by the module, rooms of an object as a list, deleting the parts of an archive in batches, reconciling records, checks for `file` and `retry` | done on `main`, not yet exposed through operations |
-| rooms and rights | rooms `dms` and `dms/work`, profiles without conditions, readers of a scan source as assignments at its room, `file`, `deleteScanSource` | planned; waiting for the kernel's filing rules |
-| records as objects | rendering and unpacking records become objects of their own in `dms/work`; `retry`, `sweepRecords` | planned |
+| records as objects | rendering and unpacking records become objects of their own in `dms/work`; `retry`, `sweepRecords` | planned, next |
+| rooms and rights | rooms `dms` and `dms/work`, profiles without conditions, readers of a scan source as assignments at its room, `file` | planned |
+| filing rule for scan sources | documents follow their source's room; `import` per source, `createScanSource`, `deleteScanSource` | planned; needs the kernel's filing rules |
+| docling after the first text | docling on every PDF and scan, replacing `md` on success; existing documents at a limited rate | planned |
 | frozen documents, references, tickets | derived texts on frozen documents, files passed as pickup tickets | planned |
+| images and parts of frozen documents | objects of their own next to the frozen document, in all its rooms; `alignRooms` | planned |
 | upgrade of existing tenants | one hook that moves records, rights and rooms of a tenant | planned |
 | pages, icons, colours | a setup page per level, icons and colours of the types | planned |
 
@@ -31,14 +34,14 @@ module changes accordingly.
   caller must be able to read the document and to write documents in the target room (and in the
   room it leaves when moving). For a document that is not frozen the caller must also be able to
   write the document itself, because placing a document in a room gives it every right that holds
-  there (*open question*: whether this extra check stays). It acts as the module's carrier, so
+  there. It acts as the module's carrier, so
   people's profiles no longer carry the kernel's `place` and `remove` rights. Parts of archives,
   objects of other modules, the work room `dms/work` and the rooms of scan sources are refused.
 - **`deleteScanSource`** (new) removes a scan source in steps: it stops new imports, ends the
   readers' assignments, moves the documents back to `dms` in batches, then deletes the source and
   its room when that room is empty. A source with frozen documents cannot be deleted.
-- Scan-source rooms directly below `dms` and `dms` as the fallback room are proposed. The filing
-  rule needs a kernel feature that is not available yet.
+- Scan-source rooms lie directly below `dms`, and `dms` is the fallback room. The filing rule needs
+  a kernel feature that is not available yet; the parts of this step that need it come later.
 
 ## Records of rendering and unpacking
 
@@ -55,11 +58,15 @@ frozen document keeps all its types unchanged, but its rendering may still be re
 
 ## Texts
 
+- **Rendering ladder.** The text layer or OCR gives a document a first text quickly, so it can be
+  found at once. docling then runs on every PDF and scan as well; when it succeeds, its `md`
+  replaces the first one, tables included. Documents already in a tenant go through docling too,
+  at a limited rate.
+
 - The module cuts `mdplain` from `md` itself when `md` is written. `render` and `finishUnpack` no
   longer take `mdplain`, and `setMdplain` is removed.
 - On a frozen document, a renderer can still add `md` and `mdplain` as derived texts. The kernel's
-  right `derive` covers exactly this; it is proposed that the renderer and unpacker profiles hold
-  it, the alternative being that only the module's carrier holds it (*open question*).
+  right `derive` covers exactly this; the renderer and unpacker profiles hold it.
 - `md` larger than 4 MiB is not cut into `mdplain`; the text is ended and the record names the
   reason.
 
@@ -88,11 +95,11 @@ frozen document keeps all its types unchanged, but its rendering may still be re
 - `dms:Binder` gets the reference itself (`items`), so a frozen document can still be put into a
   binder; existing `concerns` links to binders are moved to `items` by the upgrade hook. Whether
   dropping a file into a binder's folder keeps working depends on the kernel (*open question*).
-- Images of a frozen document are left out and recorded as pending, and a frozen archive is not
-  unpacked (closed as `skipped`). For mail attachments this is less than 0.4.3 offers. Whether
-  images and parts are added later as separate objects next to the frozen document, and whether
-  other modules must then call an operation to align their rooms, is an *open question*; nothing
-  is promised.
+- Images and parts that arise after freezing (page images, files of an archive) become objects of
+  their own with an ordinary reference to the frozen document. The module places each of them in
+  every room of the document, so its readers read them too. `file` keeps them in step when it
+  moves a document; a module that moves frozen documents by its own rules (such as mail with its
+  attachments) calls an operation `alignRooms`.
 
 ## Limits and behaviour to expect
 
@@ -124,11 +131,6 @@ frozen document keeps all its types unchanged, but its rendering may still be re
 
 ## Open questions
 
-- Whether the text-layer stage stays in front of OCR for PDFs.
-- Whether a scan that OCR renders successfully is also passed to docling (an optional step).
-- Whether `file` requires write access to a document that is not frozen.
-- Which profiles hold `derive`: renderers and unpackers, or only the module's carrier.
-- Whether images and parts are added to frozen documents later as separate objects.
-- Whether scan-source rooms always lie directly below `dms`, with `dms` as the fallback room.
-- Whether dropping a file into a binder's folder works with `items`.
 - Whether the kernel's full-text index skips the texts that `grep` skips.
+- Whether dropping a file into a binder's folder works with `items`.
+- Whether `alignRooms` is called per attachment or per mail (to be agreed with the mail module).

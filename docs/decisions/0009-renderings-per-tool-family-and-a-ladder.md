@@ -19,4 +19,4 @@ Different tools suit different files, and the same PDF may need more than one tr
 
 ## Consequences
 
-Each family has its own list, and the record shows what was tried. A PDF with a usable text layer ends at the text layer and is not passed to docling. Whether this stays is an open question (see [../planned.md](../planned.md#open-questions)).
+Each family has its own list, and the record shows what was tried. A PDF with a usable text layer ends at the text layer and is not passed to docling. With 0.5 the ladder stays as the quick first text, and docling runs afterwards on every PDF and scan and replaces `md` when it succeeds (see [0016](0016-docling-after-the-first-text.md)).

@@ -41,7 +41,7 @@ Neither profile can change a document's attributes, content or texts directly.
 
 **The ladder for PDFs.** A PDF goes to the text layer first. If the text layer is judged `poor` or
 `empty`, it goes to OCR. If OCR judges it `poor` or `empty`, it goes to docling. Report `poor`
-without texts on a stage another stage follows; the next stage needs the document without `md`. Whether the text-layer stage stays in front of OCR, and whether a successful OCR result is passed to docling, are open questions (see [types.md](types.md#named-filters)).
+without texts on a stage another stage follows; the next stage needs the document without `md`. With 0.5, docling also runs after a successful text layer or OCR and replaces `md` (see [../planned.md](../planned.md#texts)).
 
 **Conflicts.** The order of `render` is bound to the version of the document read at its start.
 While another agent holds the lock, a call gets `lock.held`. A second renderer without a lock gets

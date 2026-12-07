@@ -22,5 +22,6 @@ New records start from [the template](0000-template.md).
 | [0011](0011-importer-creates-but-does-not-read.md) | The importer may create documents but reads nothing | accepted |
 | [0012](0012-unpacking-is-not-resumed.md) | An interrupted unpacking is not resumed automatically | accepted |
 | [0013](0013-frozen-documents-keep-their-references.md) | Frozen documents keep their references; later links are held by the linking side | proposed |
-| [0014](0014-derive-for-renderers-and-unpackers.md) | Renderers and unpackers get the right `derive`, not write rights | proposed |
-| [0015](0015-images-and-parts-of-frozen-documents.md) | Images and parts of frozen documents are left out in 0.5 | proposed |
+| [0014](0014-derive-for-renderers-and-unpackers.md) | Renderers and unpackers get the right `derive`, not write rights | accepted |
+| [0015](0015-images-and-parts-of-frozen-documents.md) | Images and parts of frozen documents are objects of their own | accepted |
+| [0016](0016-docling-after-the-first-text.md) | docling runs after the first text and replaces it | accepted |

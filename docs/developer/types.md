@@ -83,7 +83,7 @@ removes its rendering record to have it rendered again. Media types
 are compared as stored; `import` stores them in lower case without parameters.
 Mails get their `md` from the mail module and never match.
 
-**Open question.** This is the ladder as released in 0.4.3. Whether the text-layer stage stays in front of OCR is not decided: a PDF with a usable text layer ends there and is not passed to docling, so structure such as tables is not extracted. A scan that OCR renders successfully is not passed to docling either; an optional step for this on kernel 0.12 is under discussion.
+**Planned for 0.5.** The ladder stays as the quick first text. On kernel 0.12, docling will also run after the text layer or OCR on every PDF and scan, and its `md` replaces the first one when it succeeds (see [../planned.md](../planned.md#texts)).
 
 A lock takes an object with all its parts (and theirs, images included), and
 a lock on more objects than an account may hold fails for the whole list.

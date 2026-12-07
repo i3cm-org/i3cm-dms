@@ -1,6 +1,6 @@
 # 0014 — Renderers and unpackers get the right `derive`, not write rights
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-06
 
 ## Context
@@ -19,4 +19,4 @@ Kernel 0.12 introduces a right `derive` for texts derived from an object, also w
 
 ## Consequences
 
-An agent with `derive` can write `md` and `mdplain` directly and could lock a document for a while; ending `md` puts the document back into its list. Which of the two forms applies is an open question.
+An agent with `derive` can write `md` and `mdplain` directly and could lock a document for a while; ending `md` puts the document back into its list. This follows the kernel's intent for worker profiles.
