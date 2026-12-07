@@ -1,36 +1,43 @@
 import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
 
-export const module = { name: "dms", requires: ["base"], mandatory: true };
-export const rooms: string[] = ["dms"];
+/** Requires kernel 0.12. */
+export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-alpha.1" };
+/**
+ * `dms`: the module room. `dms-nobody`: an empty placeholder room, the fixed room of `sourceReader`,
+ * so that an assignment of that profile without a room reads nothing. No code of the module puts
+ * anything there, and `file` and `import` refuse it.
+ */
+export const rooms: string[] = ["dms", "dms-nobody"];
 export const profiles: ProfileDef[] = [
   { name: "reader", rights: [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:UnpackAttempt", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
-  /** Files documents; may remove a rendition record to have a document rendered again, and the parts, record and `unpackState` of an archive to have it unpacked again. */
+  /**
+   * Files documents; may remove a rendition record to have a document rendered again, and the parts,
+   * record and `unpackState` of an archive to have it unpacked again. Places documents in rooms and
+   * moves them through the operation `file` (no `place` or `remove` of its own); reads rooms, so
+   * that the module can ask whether the account is a clerk in a room.
+   */
   { name: "clerk", includes: ["dms:reader"],
     selfService: "administers all documents and their images; assigning a document to a scan source or an image to a document is filing work and opens them to that source's readers by design",
     rights: [
     { sign: "+", art: ["write", "create", "delete"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
-    /** a move checks every part of the object, so also the attached rendering record */
-    { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Rendition", "dms:UnpackAttempt", "dms:Image", "dms:Binder"], room: "root" },
+    { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     { sign: "+", art: ["write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" } ] },
   /**
-   * Reads the documents (with their rendering records and images) of the scan sources that name the
-   * account or one of its groups in `readers`, also after a document was filed into another module's
-   * room: the right follows the source. Reads those scan sources themselves in the module room.
+   * Reads the documents (with their rendering records and images) of one scan source and the source
+   * itself. Assigned by an administrator at the room of the scan source (`room` in the assignment);
+   * an assignment without a room acts at the empty placeholder room `dms-nobody` and reads nothing.
    */
   { name: "sourceReader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:UnpackAttempt"], room: "root", when: "source.readers = %me" },
-    { sign: "+", art: ["read"], types: ["dms:Image"], room: "root", when: "document.source.readers = %me" },
-    { sign: "+", art: ["read"], types: ["dms:ScanSource"], room: "dms", when: "readers = %me" } ] },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:UnpackAttempt", "dms:Image", "dms:ScanSource"], room: "dms-nobody" } ] },
   /**
    * For renderers that produce `md` from the content: read documents and images everywhere (also
    * attachments in other modules' rooms), record attempts. Cannot change a document's attributes,
-   * content or texts; results are stored through the module's operation.
+   * content or texts and creates no images; results are stored through the module's operation.
    */
   { name: "renderer", rights: [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" },
-    { sign: "+", art: ["create", "write"], types: ["dms:Rendition"], room: "root" },
-    { sign: "+", art: ["create"], types: ["dms:Image"], room: "root" } ] },
+    { sign: "+", art: ["create", "write"], types: ["dms:Rendition"], room: "root" } ] },
   /**
    * For unpackers that take the files out of archives: read documents everywhere (also attachments
    * in other modules' rooms), record attempts. Cannot create or change documents; the parts are
@@ -39,35 +46,37 @@ export const profiles: ProfileDef[] = [
   { name: "unpacker", rights: [
     { sign: "+", art: ["read"], types: ["dms:Document"], room: "root" },
     { sign: "+", art: ["read", "create", "write"], types: ["dms:UnpackAttempt"], room: "root" } ] },
-  /** For scan importers: may create documents in the scan sources, reads nothing. */
+  /** For scan importers: may create documents in the module room and the rooms of scan sources, reads nothing. */
   { name: "importer", rights: [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" } ] },
   /** Manages scan sources and names their readers. */
   { name: "sourceAdmin",
-    selfService: "naming the readers of a scan source is the purpose of this administering profile; they read the documents of the source in every room, and only the import or a clerk ties a document to a source",
+    selfService: "naming the readers of a scan source is the purpose of this administering profile; the readers read the source's room through an assignment of dms:sourceReader made by an administrator",
     rights: [
     { sign: "+", art: ["read", "write", "create", "delete"], types: ["dms:ScanSource"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /**
    * Only for the module's carrier `system`: acts inside the module's operations and hooks, which
    * check what callers may do: duplicate search, `lastImportAt`, links to sources and originals,
-   * `contentHash`, the texts of renderers, deleting the images of an earlier `md` when a document is
-   * rendered again, and discarding derived results when the content is replaced; creates the parts
-   * of archives and deletes them with new content of their archive (documents with a `container`
-   * only). Creating is unconditional: the core checks a conditional create of a carrier at the end
-   * of the order against the caller, who may not create documents.
+   * `contentHash`, the texts and images of renderers, deleting the images of an earlier `md` when a
+   * document is rendered again, and discarding derived results when the content is replaced;
+   * creates the parts of archives and deletes them with new content of their archive (the code
+   * deletes only documents bound to the archive by `container`); places and moves documents for
+   * `file`, which checks the caller first.
    */
   { name: "keeper",
     selfService: "held only by the module's carrier, which writes only inside the module's operations and hooks",
     rights: [
     { sign: "+", art: ["read", "write"], types: ["dms:Document", "dms:ScanSource"], room: "root" },
-    { sign: "+", art: ["read", "delete"], types: ["dms:Image"], room: "root" },
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:Image"], room: "root" },
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "root" },
-    { sign: "+", art: ["delete"], types: ["dms:Document"], room: "root", when: "container.exists()" },
+    { sign: "+", art: ["delete"], types: ["dms:Document"], room: "root" },
+    /** a move checks every explicit type of the object, so also the attached records */
+    { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Rendition", "dms:UnpackAttempt"], room: "root" },
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:UnpackAttempt"], room: "root" },
-    /** the rooms of scan sources, so that `get` on a source shows its end `room` */
-    { sign: "+", art: ["read"], types: ["base:Room"], room: "dms" } ] },
+    /** the rooms of scan sources (`get` on a source shows its end `room`) and every room a document lies in (`file`) */
+    { sign: "+", art: ["read"], types: ["base:Room"], room: "root" } ] },
   /** Only for the module's carrier `rooms`: gives each scan source its own room under the module room. */
   { name: "roomMaker", rights: [
     { sign: "+", art: ["create"], types: ["base:Room"], room: "dms" },
@@ -82,16 +91,18 @@ export const carriers: CarrierDef[] = [
 ];
 /**
  * Code in `ops/` (WebAssembly component):
- * - `import {upload, mediaType, filename?, source?, room?, title?, documentDate?, sender?, concerns?}`
+ * - `import {ticket, mediaType, filename?, source?, room?, title?, documentDate?, sender?, concerns?}`
  *   stores a file as a document in a scan source (its room), a room or the module room; refuses a file already
- *   imported from the same source (`dms.duplicate`), otherwise links duplicates to the original;
+ *   imported from the same source (`dms.duplicate`), otherwise links duplicates to the original; `ticket`
+ *   is a pickup ticket; the module's reserved rooms are refused as `room` (`dms.reserved_room`);
  * - `render {id, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?, mdplain?,
- *   images?}` stores a renderer's result: rendering record, images, `md` and `mdplain`; with the
+ *   images?: [{ticket, mediaType, name, page?, caption?}]}` stores a renderer's result: rendering
+ *   record, images (created by the carrier), `md` and `mdplain`; with the
  *   outcome `ok`, or `poor` with texts at the last stage of the media type, images left from an
  *   earlier `md` are deleted first;
  * - `setMdplain {id, mdplain}` stores `mdplain` for a document that has `md` but none (filter
  *   `needsMdplain`), for renderers and clerks;
- * - `addParts {id, parts: [{upload, mediaType, path, size, filename?}], contentHash?, tool?, toolVersion?}` stores
+ * - `addParts {id, parts: [{ticket, mediaType, path, size, filename?}], contentHash?, tool?, toolVersion?}` stores
  *   up to 50 files of an archive as its parts (filter `needsUnpack`, profile `unpacker`); a path the
  *   archive has a part for already refuses the call (`dms.duplicate_part`); the archive gets
  *   `unpackState` `started` and leaves the list, archives inside wait (`waiting`);
@@ -99,7 +110,10 @@ export const carriers: CarrierDef[] = [
  *   attempt: `ok`, `empty` (not with parts), `skipped` or `failed`, with the table of contents as
  *   `md`, and releases the archives inside;
  * - `createScanSource {name, parent?, location?, description?, readers?}` creates a scan source
- *   with its own room under `parent` (by default the module room `dms`);
+ *   with its own room directly under the module room `dms` (`parent` only that room, else
+ *   `dms.bad_parent`);
+ * - `file {id, room, from?}` places a document in a room, or moves it from `from`, for a clerk in
+ *   both rooms (a document that is not frozen also needs the write right on it); the carrier moves;
  * - `onContent` is the content hook.
  */
 export const operations: OperationDef[] = [
@@ -109,6 +123,7 @@ export const operations: OperationDef[] = [
   { name: "addParts", impersonates: ["system"] },
   { name: "finishUnpack", impersonates: ["system"] },
   { name: "createScanSource", impersonates: ["rooms"] },
+  { name: "file", impersonates: ["system"] },
   { name: "onContent", impersonates: ["system"] },
   { name: "checkSourceLink" },
 ];
@@ -116,8 +131,8 @@ export const hooks: HookDef[] = [
   /** New content of a document (also of subtypes): new `contentHash`, derived results discarded. */
   { type: "dms:Document", on: "content", phase: "after", op: "onContent" },
   /**
-   * Linking a document to a scan source opens it to the source's readers in every room: needs the
-   * right to write the document (the carrier when importing, clerks when filing).
+   * Linking a document to a scan source needs the right to write the document (the carrier when
+   * importing, clerks when filing).
    */
   { type: "dms:Document", on: "link", end: "source", phase: "before", op: "checkSourceLink" },
 ];

@@ -29,29 +29,36 @@ fn ok_params() -> Value {
     json!({
         "id": ID, "stage": "docling", "outcome": "ok", "tool": "docling", "toolVersion": "2.5", "pages": 3, "tables": 1,
         "md": "# A\n\n![](images/img-001.png/img-001.png)", "mdplain": "# A",
-        "images": [ { "upload": "upl_i", "mediaType": "IMAGE/PNG", "name": "img-001.png", "page": 1, "caption": "Logo" } ],
+        "images": [ { "ticket": "tk_i", "mediaType": "IMAGE/PNG", "name": "img-001.png", "page": 1, "caption": "Logo" } ],
     })
 }
 
+/// The record in the renderer's identity; images and texts as the carrier: linking an image to its
+/// document as a part needs the right to write the document, which a renderer does not have.
 #[test]
-fn ok_writes_record_and_images_as_the_renderer_and_texts_as_the_carrier() {
+fn ok_writes_the_record_as_the_renderer_and_images_and_texts_as_the_carrier() {
     let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
     let out = render(&caller, &system, &ok_params(), NOW).unwrap();
     assert_eq!(out, json!({ "id": ID, "tries": 1 }));
     assert_eq!(
         caller.ops(),
-        vec![
-            json!({ "op": "attach", "id": ID, "type": "dms:Rendition", "values": {
+        vec![json!({ "op": "attach", "id": ID, "type": "dms:Rendition", "values": {
                 "mdStage": "docling", "mdOutcome": "ok", "mdTries": 1, "mdTriedAt": NOW, "mdTool": "docling",
-                "mdToolVersion": "2.5", "mdPages": 3, "mdTables": 1 } }),
-            json!({ "op": "create", "ref": "img0", "room": "room-d", "types": { "dms:Image": { "name": "img-001.png", "page": 1, "caption": "Logo" } } }),
-            json!({ "op": "content", "id": "img0", "mediaType": "image/png", "filename": "img-001.png", "upload": "upl_i" }),
-            json!({ "op": "link", "reference": "dms:Image.document", "from": "img0", "to": ID }),
-        ]
+                "mdToolVersion": "2.5", "mdPages": 3, "mdTables": 1 } })]
+    );
+    assert!(
+        caller
+            .ops()
+            .iter()
+            .all(|o| o["op"] != "create" && o["op"] != "link" && o["op"] != "content"),
+        "the renderer creates no image"
     );
     assert_eq!(
         system.ops(),
         vec![
+            json!({ "op": "create", "ref": "img0", "room": "room-d", "types": { "dms:Image": { "name": "img-001.png", "page": 1, "caption": "Logo" } } }),
+            json!({ "op": "content", "id": "img0", "mediaType": "image/png", "filename": "img-001.png", "ticket": "tk_i" }),
+            json!({ "op": "link", "reference": "dms:Image.document", "from": "img0", "to": ID }),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](images/img-001.png/img-001.png)" }),
             json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": "# A" }),
         ]
@@ -94,7 +101,7 @@ fn checks_refuse_before_anything_is_written() {
         ),
         (
             doc("application/pdf", &[], None, &[]),
-            json!({ "id": ID, "stage": "ocr", "outcome": "failed", "tool": "t", "images": [ { "upload": "u", "mediaType": "image/png", "name": "a.png" } ] }),
+            json!({ "id": ID, "stage": "ocr", "outcome": "failed", "tool": "t", "images": [ { "ticket": "u", "mediaType": "image/png", "name": "a.png" } ] }),
             "dms.render_payload_without_ok",
         ),
         (
@@ -144,7 +151,7 @@ fn checks_refuse_before_anything_is_written() {
 #[test]
 fn image_names_are_unique_in_the_call() {
     let mut p = ok_params();
-    p["images"] = json!([ { "upload": "u1", "mediaType": "image/png", "name": "a.png" }, { "upload": "u2", "mediaType": "image/png", "name": "a.png" } ]);
+    p["images"] = json!([ { "ticket": "u1", "mediaType": "image/png", "name": "a.png" }, { "ticket": "u2", "mediaType": "image/png", "name": "a.png" } ]);
     let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
     let e: serde_json::Value = serde_json::from_str(&render(&caller, &system, &p, NOW).unwrap_err()).unwrap();
     assert_eq!(
@@ -154,7 +161,7 @@ fn image_names_are_unique_in_the_call() {
     );
 
     let mut p = ok_params();
-    p["images"] = json!([ { "upload": "u1", "mediaType": "image/png", "name": "../x.png" } ]);
+    p["images"] = json!([ { "ticket": "u1", "mediaType": "image/png", "name": "../x.png" } ]);
     let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
     assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("images.name"));
 }
@@ -204,15 +211,15 @@ fn image_names_are_plain_and_unique_regardless_of_case() {
         assert!(crate::render::is_plain_name(good), "{good:?}");
     }
     let mut p = ok_params();
-    p["images"] = json!([ { "upload": "u1", "mediaType": "image/png", "name": "Img-1.png" }, { "upload": "u2", "mediaType": "image/png", "name": "img-1.PNG" } ]);
+    p["images"] = json!([ { "ticket": "u1", "mediaType": "image/png", "name": "Img-1.png" }, { "ticket": "u2", "mediaType": "image/png", "name": "img-1.PNG" } ]);
     let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
     assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("dms.image_name_taken"));
 }
 
 /// A document rendered again (`md` ended by hand) still has the images of its earlier `md`; the
 /// renderer numbers its images from `img-001` again. With `ok` the carrier deletes the old ones
-/// (read page by page) after the renderer's order, in one order with the texts; other outcomes
-/// leave them.
+/// (read page by page) after the renderer's order, in one order with the new images and the texts;
+/// other outcomes leave them.
 #[test]
 fn ok_replaces_the_images_of_an_earlier_md() {
     let mut view = doc("application/pdf", &[], Some(("docling", 1)), &["i0"]);
@@ -221,13 +228,13 @@ fn ok_replaces_the_images_of_an_earlier_md() {
     system.images = (0..500).map(|i| format!("i{i}")).collect();
     render(&caller, &system, &ok_params(), NOW).unwrap();
     assert!(
-        caller
+        system
             .ops()
             .iter()
             .any(|o| o["op"] == "create" && o["types"]["dms:Image"]["name"] == "img-001.png")
     );
     let orders = system.orders.borrow();
-    assert_eq!(orders.len(), 1, "deletes and texts in one order");
+    assert_eq!(orders.len(), 1, "deletes, new images and texts in one order");
     let ops = orders[0].as_array().unwrap();
     let deleted: Vec<_> = ops
         .iter()
@@ -235,8 +242,9 @@ fn ok_replaces_the_images_of_an_earlier_md() {
         .map(|o| o["id"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(deleted, (0..500).map(|i| format!("i{i}")).collect::<Vec<_>>());
-    assert_eq!(ops[500]["textType"], "dms:md");
-    assert_eq!(ops.len(), 502);
+    assert_eq!(ops[500]["op"], "create", "the new images after the deletions");
+    assert_eq!(ops[503]["textType"], "dms:md");
+    assert_eq!(ops.len(), 505);
     drop(orders);
 
     let (caller, mut system) = hosts(doc("application/pdf", &[], None, &["i1"]));
@@ -303,7 +311,7 @@ fn documents_without_content_and_wrong_types_are_refused() {
     assert!(render(&caller, &system, &ok_params(), NOW).unwrap_err().contains("dms.no_content"));
 
     let too_many: Vec<Value> = (0..=crate::render::MAX_IMAGES)
-        .map(|i| json!({ "upload": "u", "mediaType": "image/png", "name": format!("i{i}.png") }))
+        .map(|i| json!({ "ticket": "u", "mediaType": "image/png", "name": format!("i{i}.png") }))
         .collect();
     for (p, expected) in [
         (
@@ -327,7 +335,7 @@ fn documents_without_content_and_wrong_types_are_refused() {
             "\"param\":\"images\"",
         ),
         (
-            json!({ "id": ID, "stage": "ocr", "outcome": "ok", "tool": "t", "md": "a", "mdplain": "a", "images": [ { "upload": "u", "mediaType": "png", "name": "a.png" } ] }),
+            json!({ "id": ID, "stage": "ocr", "outcome": "ok", "tool": "t", "md": "a", "mdplain": "a", "images": [ { "ticket": "u", "mediaType": "png", "name": "a.png" } ] }),
             "\"param\":\"mediaType\"",
         ),
     ] {
@@ -374,7 +382,7 @@ fn poor_with_texts_on_an_intermediate_stage_is_refused() {
 
         // texts with images, images alone, or texts with a data: URI are refused as well, each with
         // its own error, before anything is written
-        let image = json!([ { "upload": "u", "mediaType": "image/png", "name": "a.png" } ]);
+        let image = json!([ { "ticket": "u", "mediaType": "image/png", "name": "a.png" } ]);
         for (p, expected) in [
             (
                 json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "md": "a", "mdplain": "a", "images": image }),
@@ -413,8 +421,8 @@ fn poor_with_texts_on_an_intermediate_stage_is_refused() {
     );
 }
 
-/// `poor` at the last stage stores its images like `ok`: created in the document's room, with their
-/// content, linked to the document; the images of an earlier md are deleted.
+/// `poor` at the last stage stores its images like `ok`: created by the carrier in the document's
+/// room, with their content, linked to the document; the images of an earlier md are deleted first.
 #[test]
 fn poor_at_the_last_stage_stores_its_images() {
     let (caller, system) = hosts(doc("application/pdf", &[], Some(("ocr", 1)), &["i1"]));
@@ -424,20 +432,16 @@ fn poor_at_the_last_stage_stores_its_images() {
     p["outcome"] = json!("poor");
     render(&caller, &system, &p, NOW).unwrap();
     let ops = caller.ops();
+    assert_eq!(ops.len(), 1);
     assert_eq!(ops[0]["op"], "update");
     assert_eq!(ops[0]["types"]["dms:Rendition"]["mdOutcome"], "poor");
-    assert_eq!(
-        ops[1..],
-        [
-            json!({ "op": "create", "ref": "img0", "room": "room-d", "types": { "dms:Image": { "name": "img-001.png", "page": 1, "caption": "Logo" } } }),
-            json!({ "op": "content", "id": "img0", "mediaType": "image/png", "filename": "img-001.png", "upload": "upl_i" }),
-            json!({ "op": "link", "reference": "dms:Image.document", "from": "img0", "to": ID }),
-        ]
-    );
     assert_eq!(
         system.ops(),
         vec![
             json!({ "op": "delete", "id": "i1" }),
+            json!({ "op": "create", "ref": "img0", "room": "room-d", "types": { "dms:Image": { "name": "img-001.png", "page": 1, "caption": "Logo" } } }),
+            json!({ "op": "content", "id": "img0", "mediaType": "image/png", "filename": "img-001.png", "ticket": "tk_i" }),
+            json!({ "op": "link", "reference": "dms:Image.document", "from": "img0", "to": ID }),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](images/img-001.png/img-001.png)" }),
             json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": "# A" }),
         ]
@@ -490,4 +494,18 @@ fn a_stage_that_does_not_handle_the_media_type_is_refused() {
         let p = json!({ "id": ID, "stage": stage, "outcome": "failed", "tool": "t" });
         render(&caller, &system, &p, NOW).unwrap_or_else(|e| panic!("{media} {stage}: {e}"));
     }
+}
+
+/// The former parameter `upload` of an image is refused with a hint before anything is written.
+#[test]
+fn render_refuses_upload() {
+    let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
+    let mut p = ok_params();
+    p["images"][0]["upload"] = json!("tk_i");
+    let e = render(&caller, &system, &p, NOW).unwrap_err();
+    assert!(
+        e.contains("\"dms.bad_params\"") && e.contains("\"param\":\"upload\"") && e.contains("ticket"),
+        "{e}"
+    );
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
 }

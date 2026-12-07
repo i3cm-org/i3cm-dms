@@ -7,11 +7,15 @@
 //! * No `contentHash` yet (first content): set it.
 //! * Another `sha256:` hash (content replaced): set the new hash, end `md` and `mdplain`, delete the
 //!   images, detach the rendition record and end the link `duplicateOf` (the content differs now);
-//!   of an archive also delete its parts (with theirs) and detach the unpacking record; all in the
-//!   same order.
+//!   of an archive also delete its parts through [`plan_delete_parts`] (at most
+//!   [`PARTS_PER_CALL`] documents, leaves first, only documents bound to the archive by
+//!   `container`; frozen parts are kept) and detach the unpacking record; all in the same order.
+//!   Parts left over (`partsMore`) end the hook without an error; a clerk deletes them by hand.
+//!   Until then, unpacking the archive again stops at their paths (`dms.duplicate_part`).
 
 use serde_json::{Value, json};
 
+use crate::parts::{PARTS_PER_CALL, plan_delete_parts};
 use crate::view::{all_ends, attribute, has_text, has_type, is_mail, listed};
 use crate::{DOCUMENT, END_DUPLICATE, END_IMAGES, END_PARTS, HASH_PREFIX, Host, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK, error};
 
@@ -50,7 +54,7 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     let mut ops = vec![json!({ "op": "update", "id": id, "types": { DOCUMENT: values } })];
     let mut images = vec![];
-    let mut parts = vec![];
+    let mut parts = crate::parts::Parts::default();
     if replaced {
         for text in [TEXT_MD, TEXT_MDPLAIN] {
             if has_text(&view, text) {
@@ -64,9 +68,9 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
         if has_type(&view, RENDITION) {
             ops.push(json!({ "op": "detach", "id": id, "type": RENDITION }));
         }
-        parts = all_ends(host, id, &view, END_PARTS)?;
-        for part in &parts {
-            ops.push(json!({ "op": "delete", "id": part }));
+        if !all_ends(host, id, &view, END_PARTS)?.is_empty() {
+            parts = plan_delete_parts(host, id, PARTS_PER_CALL)?;
+            ops.extend(parts.ops.iter().cloned());
         }
         if has_type(&view, UNPACK) {
             ops.push(json!({ "op": "detach", "id": id, "type": UNPACK }));
@@ -77,7 +81,7 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     host.order(&Value::Array(ops))?;
     Ok(
-        json!({ "changed": true, "replaced": replaced, "contentHash": new_hash, "imagesDeleted": images.len(), "partsDeleted": parts.len() }),
+        json!({ "changed": true, "replaced": replaced, "contentHash": new_hash, "imagesDeleted": images.len(), "partsDeleted": parts.deleted, "partsKept": parts.kept, "partsMore": parts.more }),
     )
 }
 

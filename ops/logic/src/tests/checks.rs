@@ -1,10 +1,11 @@
 use serde_json::{Value, json};
 
 use super::fake::{Fake, ID};
-use crate::file::{Filing, check_file};
+use crate::file::{Filing, check_file, file as run_file};
 use crate::retry::{Retry, What, check_retry, check_sweep, start_retry};
 
-const WRITE_DOCS: &str = "write@dms:Document";
+/// The question that says "clerk in this room": only `dms:clerk` may create binders.
+const WRITE_DOCS: &str = "create@dms:Binder";
 
 fn doc(extra: Value) -> Value {
     let mut d = json!({ "id": ID, "rooms": ["r-a", "r-b"], "types": [{ "type": "dms:Document" }], "references": {} });
@@ -23,8 +24,9 @@ fn carrier(view: Value) -> Fake {
         .with("r-c", room("r-c", json!({})))
         .with("r-src", room("r-src", json!({ "scanSource": ["s1"] })))
         .with("r-work", room("r-work", json!({})))
+        .with("r-nobody", room("r-nobody", json!({})))
         .with("img", json!({ "id": "img", "types": [{ "type": "dms:Image" }] }));
-    f.rooms = json!({ "dms": "r-dms", "dms/work": "r-work" });
+    f.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody", "dms/work": "r-work" });
     f
 }
 
@@ -32,7 +34,10 @@ fn carrier(view: Value) -> Fake {
 fn caller(may: &[(&str, &str)]) -> Fake {
     let mut f = Fake::new(json!({ "id": ID })).with("img", json!({ "id": "img" }));
     f.may_on = may.iter().map(|(i, a)| (i.to_string(), a.to_string())).collect();
-    f.rooms = json!({ "dms": "r-dms", "dms/work": "r-work" });
+    f.room_ids = ["r-a", "r-b", "r-c", "r-src", "r-work", "r-nobody", "r-dms", "r-x"]
+        .map(String::from)
+        .to_vec();
+    f.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody", "dms/work": "r-work" });
     f
 }
 
@@ -120,14 +125,77 @@ fn file_refuses_parts_foreign_types_and_reserved_rooms() {
     // the rights come first: without them a reserved room is just denied
     let e = file(&caller(&[(ID, "write")]), &s, json!({ "id": ID, "room": "r-work" })).unwrap_err();
     assert!(e.contains("rights.denied"), "{e}");
-    // no work room in the tenant: an error, not a pass
+    // no work room in the tenant yet: filing works, the placeholder room stays reserved
     let mut s = carrier(doc(json!({})));
-    s.rooms = json!({ "dms": "r-dms" });
-    assert!(
-        file(&all, &s, json!({ "id": ID, "room": "r-c" }))
-            .unwrap_err()
-            .contains("dms.no_work_room")
-    );
+    s.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody" });
+    assert!(file(&all, &s, json!({ "id": ID, "room": "r-c" })).is_ok());
+    let all = caller(&[("r-c", WRITE_DOCS), ("r-nobody", WRITE_DOCS), (ID, "write")]);
+    let e = file(&all, &s, json!({ "id": ID, "room": "r-nobody" })).unwrap_err();
+    assert!(e.contains("dms.reserved_room") && e.contains("\"status\":409"), "{e}");
+}
+
+/// The question at a room is `create@dms:Binder`: a type right asked at a room is always false,
+/// and `create@dms:Document` is held by importers as well.
+#[test]
+fn file_asks_for_the_clerk_in_the_room() {
+    let s = carrier(doc(json!({})));
+    // a type right at a room: the kernel answers false, so it cannot be the question
+    let writer = caller(&[("r-c", "write@dms:Document"), (ID, "write")]);
+    let e = file(&writer, &s, json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+    // an account with importer and reader: may create documents in the room and reads the
+    // document, but is no clerk there
+    let importer = caller(&[("r-c", "create@dms:Document"), (ID, "read")]);
+    let e = file(&importer, &s, json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+    // even with the write right on the document
+    let importer = caller(&[("r-c", "create@dms:Document"), (ID, "read"), (ID, "write")]);
+    assert!(file(&importer, &s, json!({ "id": ID, "room": "r-c" })).is_err());
+    assert!(s.ops().is_empty());
+}
+
+/// The types `keeper` may place and remove, as `module.ts` declares them.
+fn keeper_moves() -> Vec<String> {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i3cm/module.ts")).unwrap();
+    let flat: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
+    let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
+    let line = &keeper[keeper
+        .find(r#"art: ["place", "remove"], types: ["#)
+        .expect("keeper places and removes")..];
+    let from = line.find("types: [").unwrap() + 8;
+    let types = &line[from..from + line[from..].find(']').unwrap()];
+    types.split(',').map(|t| t.trim().trim_matches('"').to_string()).collect()
+}
+
+/// After the checks, the carrier places (without `from`) or moves (with `from`) and answers the
+/// rooms it reads afterwards; the kernel checks `place` and `remove` per explicit type, so a
+/// document with an attached rendering record needs the carrier's right on that type too.
+#[test]
+fn file_moves_as_the_carrier() {
+    let moves = keeper_moves();
+    assert_eq!(moves, ["dms:Document", "dms:Image", "dms:Rendition", "dms:UnpackAttempt"]);
+    let rendered = doc(json!({ "types": [{ "type": "dms:Document" }, { "type": "dms:Rendition" }] }));
+    let mut s = carrier(rendered.clone());
+    s.moves = Some(moves.clone());
+    let clerk = caller(&[("r-c", WRITE_DOCS), ("r-a", WRITE_DOCS), (ID, "write")]);
+    let out = run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c" })).unwrap();
+    assert_eq!(out, json!({ "id": ID, "rooms": ["r-a", "r-b"] }));
+    assert_eq!(s.ops(), vec![json!({ "op": "place", "id": ID, "room": "r-c" })]);
+    assert!(clerk.ops().is_empty(), "the caller moves nothing");
+    let mut s = carrier(rendered.clone());
+    s.moves = Some(moves.clone());
+    run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
+    assert_eq!(s.ops(), vec![json!({ "op": "move", "id": ID, "room": "r-c", "from": "r-a" })]);
+    // there already: nothing written
+    let mut s = carrier(rendered.clone());
+    s.moves = Some(moves.clone());
+    run_file(&clerk, &s, &json!({ "id": ID, "room": "r-a" })).unwrap();
+    assert!(s.ops().is_empty());
+    // without place and remove on the attached record type, the kernel refuses the move
+    let mut s = carrier(rendered);
+    s.moves = Some(moves.into_iter().filter(|t| t != "dms:Rendition").collect());
+    let e = run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
 }
 
 /// Only documents are filed; the target is a room the carrier can read; `from` is a room of the

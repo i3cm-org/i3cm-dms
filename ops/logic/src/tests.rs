@@ -20,7 +20,7 @@ fn module_declares_carriers_operations_and_hook() {
     let (ns, name) = crate::CARRIER_SYSTEM.split_once(':').unwrap();
     assert!(flat.contains(r#"name: "dms", requires"#) && ns == "dms");
     assert!(flat.contains(&format!(r#"{{ name: "{name}", profiles: ["keeper"] }}"#)), "carrier");
-    for op in ["import", "render", "setMdplain", "addParts", "finishUnpack", "onContent"] {
+    for op in ["import", "render", "setMdplain", "addParts", "finishUnpack", "onContent", "file"] {
         assert!(
             flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}"] }}"#)),
             "operation {op}"
@@ -44,20 +44,21 @@ fn module_declares_carriers_operations_and_hook() {
             && flat.contains(r#"{ name: "checkSourceLink" }"#),
         "hook on linking a source"
     );
-    // a move checks every part of the object: clerks move rendered documents
+    // clerks move documents through `file` only; they read rooms, so that `may` answers at a room
     let clerk = &flat[flat.find(r#"name: "clerk""#).unwrap()..flat.find(r#"name: "sourceReader""#).unwrap()];
     assert!(
-        clerk.contains(
-            r#"art: ["place", "remove"], types: ["dms:Document", "dms:Rendition", "dms:UnpackAttempt", "dms:Image", "dms:Binder"]"#
-        ),
-        "clerk moves documents with their rendering record"
+        !clerk.contains(r#""place""#) && !clerk.contains(r#""remove""#),
+        "clerk has no place or remove"
     );
+    assert!(clerk.contains(r#"{ sign: "+", art: ["read"], types: ["base:Room"], room: "root" }"#));
+    assert!(clerk.contains(r#"art: ["write", "create", "delete"], types: ["dms:Document", "dms:Image", "dms:Binder"]"#));
     // the unpacker records attempts and creates nothing; the carrier creates and deletes parts only
     let unpacker = &flat[flat.find(r#"name: "unpacker""#).unwrap()..flat.find(r#"name: "importer""#).unwrap()];
     assert_eq!(unpacker.matches("dms:Document").count(), 1, "the unpacker names documents once");
     assert!(unpacker.contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document"], room: "root" }"#));
     assert_eq!(unpacker.matches(r#"sign: "+""#).count(), 2, "two rights");
-    assert!(flat.contains(r#"{ sign: "+", art: ["delete"], types: ["dms:Document"], room: "root", when: "container.exists()" }"#));
+    // the carrier deletes documents without a condition; the code deletes only parts of the archive
+    assert!(flat.contains(r#"{ sign: "+", art: ["delete"], types: ["dms:Document"], room: "root" }"#));
     // the core checks a conditional create of a carrier in a module operation at the end of the
     // order against the caller (the unpacker), who may not create documents: unconditional
     assert!(flat.contains(r#"{ sign: "+", art: ["create"], types: ["dms:Document"], room: "root" }"#));
@@ -65,9 +66,45 @@ fn module_declares_carriers_operations_and_hook() {
     // `import` reads the end `room` of a scan source as `system`; `get` lists only readable targets
     let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
     assert!(
-        keeper.contains(r#"{ sign: "+", art: ["read"], types: ["base:Room"], room: "dms" }"#),
+        keeper.contains(r#"{ sign: "+", art: ["read"], types: ["base:Room"], room: "root" }"#),
         "keeper reads rooms"
     );
+    // the carrier creates the images of renderers, the renderer creates none
+    assert!(keeper.contains(r#"{ sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:Image"], room: "root" }"#));
+    let renderer = &flat[flat.find(r#"name: "renderer""#).unwrap()..flat.find(r#"name: "unpacker""#).unwrap()];
+    assert!(
+        !renderer.contains(r#"art: ["create"], types: ["dms:Image"]"#),
+        "renderer creates no images"
+    );
+    assert!(!renderer.contains(r#""create"], types: ["dms:Image""#));
+}
+
+/// Kernel 0.12 refuses profiles with conditions: no right in `profiles` has `when` or a sign other
+/// than `+`. `sourceReader` has one right at the empty placeholder room, which the module declares.
+#[test]
+fn profiles_have_no_conditions() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i3cm/module.ts")).unwrap();
+    let flat: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
+    let profiles = &flat[flat.find("export const profiles").unwrap()..flat.find("export const carriers").unwrap()];
+    // code only: comments may speak of conditions
+    let mut code = String::new();
+    let mut rest = profiles;
+    while let Some(i) = rest.find("/*") {
+        code.push_str(&rest[..i]);
+        rest = &rest[i + rest[i..].find("*/").unwrap() + 2..];
+    }
+    code.push_str(rest);
+    assert!(!code.contains("when"), "a right with a condition");
+    assert!(!code.contains(r#"sign: "-""#), "a right with the sign -");
+    assert_eq!(code.matches("sign:").count(), code.matches(r#"sign: "+""#).count());
+    let reader = &code[code.find(r#"name: "sourceReader""#).unwrap()..code.find(r#"name: "renderer""#).unwrap()];
+    assert_eq!(reader.matches("sign:").count(), 1, "one right");
+    assert!(reader.contains(
+        r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:UnpackAttempt", "dms:Image", "dms:ScanSource"], room: "dms-nobody" }"#
+    ));
+    assert!(flat.contains(r#"export const rooms: string[] = ["dms", "dms-nobody"];"#));
+    assert!(flat.contains(&format!(r#"rooms: string[] = ["dms", "{}"]"#, crate::PLACEHOLDER_ROOM)));
+    assert!(flat.contains(r#"version: "0.5.0-alpha.1""#));
 }
 
 /// The ladder of a PDF in the work lists: text layer, then OCR after `poor` or `empty`, then docling

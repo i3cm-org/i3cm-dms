@@ -1,5 +1,5 @@
 //! `render {id, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?, mdplain?,
-//! images?: [{upload, mediaType, name, page?, caption?}]} -> {id, tries}`
+//! images?: [{ticket, mediaType, name, page?, caption?}]} -> {id, tries}`
 //!
 //! Stores the result of a renderer. Renderers have no write right on documents; this operation is
 //! the only way to their texts. Checked before anything is written:
@@ -18,19 +18,22 @@
 //!   layer), plain text, HTML, CSV, Markdown and the text parts of mails; other media types are
 //!   handled by none.
 //!
-//! Then, in the renderer's identity, the rendering record (tries counted per tool family) and the
-//! new images in the document's first room (the kernel lists them in all its rooms), bound to the version of the document read before (two
-//! renderers without a lock cannot both write); then, as the carrier `system`, with texts: deleting
-//! the images the document still has, and `md` and `mdplain`. The images of a document belong to
-//! its `md`: they are replaced with it (here) and deleted with new content (`onContent`). The
+//! Then, in the renderer's identity, the rendering record (tries counted per tool family), bound to
+//! the version of the document read before (two renderers without a lock cannot both write); then,
+//! as the carrier `system`, with texts: deleting the images the document still has, the new images
+//! (created in the document's first room, the kernel lists them in all its rooms; content from the
+//! renderer's pickup tickets; linked to the document, which needs the right to write the document
+//! that renderers do not have), and `md` and `mdplain`. The images of a document belong to its
+//! `md`: they are replaced with it (here) and deleted with new content (`onContent`). The
 //! renderer's lock on the document belongs to the order and covers all of it; a failing step
-//! cancels the whole call.
+//! cancels the whole call. The former image parameter `upload` is refused (`dms.bad_params`).
 
 use serde_json::{Map, Value, json};
 
 use crate::view::{all_ends, attribute, has_text, has_type, is_mail, media_type, rooms_of};
 use crate::{
     END_IMAGES, Host, IMAGE, LINK_IMAGE, RENDITION, TEXT_MD, TEXT_MDPLAIN, bad_param, error, media_type_param, opt_str, opt_text, required,
+    ticket,
 };
 
 const STAGES: [&str; 4] = ["docling", "ocr", "convert", "text"];
@@ -41,7 +44,7 @@ pub const MAX_IMAGES: usize = 500;
 const MAX_NAME_BYTES: usize = 200;
 
 struct NewImage<'a> {
-    upload: &'a str,
+    ticket: &'a str,
     media_type: String,
     name: &'a str,
     page: Option<i64>,
@@ -162,7 +165,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         )
     })?;
 
-    // the record and the images in the renderer's identity
+    // the record in the renderer's identity
     let attached = has_type(&view, RENDITION);
     let tries = match attribute(&view, RENDITION, "mdStage").and_then(Value::as_str) {
         Some(s) if attached && s == stage => attribute(&view, RENDITION, "mdTries").and_then(Value::as_i64).unwrap_or(0) + 1,
@@ -180,12 +183,20 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     for (a, v) in figures {
         values.insert(a.into(), v.map_or(Value::Null, |n| json!(n)));
     }
-    let mut ops = vec![if attached {
+    let ops = vec![if attached {
         json!({ "op": "update", "id": id, "types": { RENDITION: values } })
     } else {
         values.retain(|_, v| !v.is_null());
         json!({ "op": "attach", "id": id, "type": RENDITION, "values": values })
     }];
+    let order = match view.get("_version").filter(|v| !v.is_null()) {
+        Some(v) => json!({ "ops": ops, "expectVersions": { id: v } }),
+        None => Value::Array(ops),
+    };
+    caller.order(&order)?;
+
+    // as the carrier: the images of the earlier md, the new images, then the texts
+    let mut ops: Vec<Value> = stale.iter().map(|i| json!({ "op": "delete", "id": i })).collect();
     for (i, img) in images.iter().enumerate() {
         let r = format!("img{i}");
         let mut attrs = Map::new();
@@ -197,17 +208,9 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             attrs.insert("caption".into(), json!(c));
         }
         ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { IMAGE: attrs } }));
-        ops.push(json!({ "op": "content", "id": r, "mediaType": img.media_type, "filename": img.name, "upload": img.upload }));
+        ops.push(json!({ "op": "content", "id": r, "mediaType": img.media_type, "filename": img.name, "ticket": img.ticket }));
         ops.push(json!({ "op": "link", "reference": LINK_IMAGE, "from": r, "to": id }));
     }
-    let order = match view.get("_version").filter(|v| !v.is_null()) {
-        Some(v) => json!({ "ops": ops, "expectVersions": { id: v } }),
-        None => Value::Array(ops),
-    };
-    caller.order(&order)?;
-
-    // as the carrier: the images of the earlier md, then the texts
-    let mut ops: Vec<Value> = stale.iter().map(|i| json!({ "op": "delete", "id": i })).collect();
     if let (Some(md), Some(mdplain)) = (md, mdplain) {
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MDPLAIN, "content": mdplain }));
@@ -310,7 +313,7 @@ fn images(params: &Value) -> Result<Vec<NewImage<'_>>, String> {
                 return Err(bad_param(
                     "images",
                     "every image is an object",
-                    "give {upload, mediaType, name, page?, caption?}",
+                    "give {ticket, mediaType, name, page?, caption?}",
                 ));
             }
             let name = required(i, "name", "give every image a file name, e.g. img-001.png")?;
@@ -322,7 +325,7 @@ fn images(params: &Value) -> Result<Vec<NewImage<'_>>, String> {
                 ));
             }
             Ok(NewImage {
-                upload: required(i, "upload", "upload the image with POST /v1/uploads and pass its handle")?,
+                ticket: ticket(i, "ticket", "upload the image with POST /v1/uploads and pass its pickup ticket")?,
                 media_type: media_type_param(i, "mediaType")?,
                 name,
                 page: count(i, "page")?,

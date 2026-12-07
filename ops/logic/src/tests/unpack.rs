@@ -37,7 +37,7 @@ fn hosts(view: Value) -> (Fake, Fake) {
 }
 
 fn part(path: &str, size: i64) -> Value {
-    json!({ "upload": format!("upl_{size}"), "mediaType": "Application/PDF", "path": path, "size": size })
+    json!({ "ticket": format!("tk_{size}"), "mediaType": "Application/PDF", "path": path, "size": size })
 }
 
 fn params(parts: Vec<Value>) -> Value {
@@ -65,10 +65,10 @@ fn parts_are_created_as_the_carrier_and_counted_in_the_callers_record() {
         system.ops(),
         vec![
             json!({ "op": "create", "ref": "p0", "room": "room-a", "types": { "dms:Document": { "title": "b.pdf", "archivePath": "a/b.pdf", "archiveId": ID } } }),
-            json!({ "op": "content", "id": "p0", "mediaType": "application/pdf", "filename": "b.pdf", "upload": "upl_10" }),
+            json!({ "op": "content", "id": "p0", "mediaType": "application/pdf", "filename": "b.pdf", "ticket": "tk_10" }),
             json!({ "op": "link", "reference": "dms:Document.container", "from": "p0", "to": ID }),
             json!({ "op": "create", "ref": "p1", "room": "room-a", "types": { "dms:Document": { "title": "c.pdf", "archivePath": "c.pdf", "archiveId": ID } } }),
-            json!({ "op": "content", "id": "p1", "mediaType": "application/pdf", "filename": "c.pdf", "upload": "upl_5" }),
+            json!({ "op": "content", "id": "p1", "mediaType": "application/pdf", "filename": "c.pdf", "ticket": "tk_5" }),
             json!({ "op": "link", "reference": "dms:Document.container", "from": "p1", "to": ID }),
             json!({ "op": "update", "id": ID, "types": { "dms:Document": { "unpackState": "started" } } }),
         ]
@@ -644,5 +644,19 @@ fn a_content_hash_needs_a_hash_to_match() {
     let (caller, system) = hosts(archive("application/zip", None, &[], None));
     let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok", "contentHash": 7 }), NOW).unwrap_err();
     assert!(e.contains("contentHash"), "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+}
+
+/// The former parameter `upload` of a part is refused with a hint before anything is written.
+#[test]
+fn add_parts_refuses_upload() {
+    let (caller, system) = hosts(archive("application/zip", None, &[], None));
+    let mut p = part("a.pdf", 3);
+    p["upload"] = json!("tk_3");
+    let e = add_parts(&caller, &system, &params(vec![p]), NOW).unwrap_err();
+    assert!(
+        e.contains("\"dms.bad_params\"") && e.contains("\"param\":\"upload\"") && e.contains("ticket"),
+        "{e}"
+    );
     assert!(caller.ops().is_empty() && system.ops().is_empty());
 }

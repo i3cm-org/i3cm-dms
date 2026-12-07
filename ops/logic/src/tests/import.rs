@@ -45,7 +45,7 @@ fn hosts(others: Vec<Value>) -> (Fake, Fake) {
 }
 
 fn params() -> Value {
-    json!({ "upload": "upl_1", "mediaType": "Application/PDF; x=y", "filename": "scan.pdf", "source": SRC, "concerns": ["c1", "c1", "c2"] })
+    json!({ "ticket": "tk_1", "mediaType": "Application/PDF; x=y", "filename": "scan.pdf", "source": SRC, "concerns": ["c1", "c1", "c2"] })
 }
 
 #[test]
@@ -57,7 +57,7 @@ fn the_callers_order_comes_before_any_write_of_the_carrier() {
         caller.ops(),
         vec![
             json!({ "op": "create", "ref": "d", "room": ROOM, "types": { "dms:Document": { "title": "scan.pdf" } } }),
-            json!({ "op": "content", "id": "d", "mediaType": "application/pdf", "upload": "upl_1", "filename": "scan.pdf" }),
+            json!({ "op": "content", "id": "d", "mediaType": "application/pdf", "ticket": "tk_1", "filename": "scan.pdf" }),
             json!({ "op": "link", "reference": "dms:Document.concerns", "from": "d", "to": "c1" }),
             json!({ "op": "link", "reference": "dms:Document.concerns", "from": "d", "to": "c2" }),
         ]
@@ -194,7 +194,7 @@ fn when_all_duplicates_point_to_an_original_that_one_is_taken() {
 #[test]
 fn without_a_source_nothing_is_refused_and_the_room_defaults_to_the_module_room() {
     let (caller, system) = hosts(vec![other("old", "2026-01-01T00:00:00Z", None, None)]);
-    let p = json!({ "upload": "u", "mediaType": "image/png", "room": "r1" });
+    let p = json!({ "ticket": "u", "mediaType": "image/png", "room": "r1" });
     let out = import(&caller, &system, &p, NOW).unwrap();
     assert_eq!(out["id"], DOC);
     assert_eq!(caller.ops()[0]["room"], "r1");
@@ -203,11 +203,11 @@ fn without_a_source_nothing_is_refused_and_the_room_defaults_to_the_module_room(
 
     let (mut caller, system) = hosts(vec![]);
     caller.rooms = json!({ "dms": "room-dms" });
-    import(&caller, &system, &json!({ "upload": "u", "mediaType": "image/png" }), NOW).unwrap();
+    import(&caller, &system, &json!({ "ticket": "u", "mediaType": "image/png" }), NOW).unwrap();
     assert_eq!(caller.ops()[0]["room"], "room-dms");
 
     let (caller, system) = hosts(vec![]);
-    let e = import(&caller, &system, &json!({ "upload": "u", "mediaType": "image/png" }), NOW).unwrap_err();
+    let e = import(&caller, &system, &json!({ "ticket": "u", "mediaType": "image/png" }), NOW).unwrap_err();
     assert!(e.contains("dms.no_module_room"), "{e}");
     assert!(caller.ops().is_empty());
 }
@@ -217,34 +217,34 @@ fn parameters_are_checked_before_anything_is_read_or_written() {
     let (caller, system) = hosts(vec![]);
     let many: Vec<String> = (0..=crate::import::MAX_CONCERNS).map(|i| format!("c{i}")).collect();
     for (p, param) in [
-        (json!({ "mediaType": "a/b", "room": "r" }), "upload"),
-        (json!({ "upload": "u", "room": "r" }), "mediaType"),
-        (json!({ "upload": "u", "mediaType": "; charset=utf-8", "room": "r" }), "mediaType"),
-        (json!({ "upload": "u", "mediaType": "pdf", "room": "r" }), "mediaType"),
+        (json!({ "mediaType": "a/b", "room": "r" }), "ticket"),
+        (json!({ "ticket": "u", "room": "r" }), "mediaType"),
+        (json!({ "ticket": "u", "mediaType": "; charset=utf-8", "room": "r" }), "mediaType"),
+        (json!({ "ticket": "u", "mediaType": "pdf", "room": "r" }), "mediaType"),
         (
-            json!({ "upload": "u", "mediaType": "a/b", "room": "r", "documentDate": "28.11.2026" }),
+            json!({ "ticket": "u", "mediaType": "a/b", "room": "r", "documentDate": "28.11.2026" }),
             "documentDate",
         ),
         (
-            json!({ "upload": "u", "mediaType": "a/b", "room": "r", "documentDate": "2026-02-30" }),
+            json!({ "ticket": "u", "mediaType": "a/b", "room": "r", "documentDate": "2026-02-30" }),
             "documentDate",
         ),
         (
-            json!({ "upload": "u", "mediaType": "a/b", "room": "r", "concerns": "c1" }),
+            json!({ "ticket": "u", "mediaType": "a/b", "room": "r", "concerns": "c1" }),
             "concerns",
         ),
         (
-            json!({ "upload": "u", "mediaType": "a/b", "room": "r", "concerns": [123, "c1"] }),
+            json!({ "ticket": "u", "mediaType": "a/b", "room": "r", "concerns": [123, "c1"] }),
             "concerns",
         ),
         (
-            json!({ "upload": "u", "mediaType": "a/b", "room": "r", "concerns": many }),
+            json!({ "ticket": "u", "mediaType": "a/b", "room": "r", "concerns": many }),
             "concerns",
         ),
-        (json!({ "upload": "u", "mediaType": "a/b", "room": "r", "title": 7 }), "title"),
-        (json!({ "upload": "u", "mediaType": "a/b", "room": "r", "sender": ["x"] }), "sender"),
-        (json!({ "upload": "u", "mediaType": "a/b", "source": SRC, "room": "r" }), "room"),
-        (json!({ "upload": "u", "mediaType": "a/b", "source": "not-an-id" }), "source"),
+        (json!({ "ticket": "u", "mediaType": "a/b", "room": "r", "title": 7 }), "title"),
+        (json!({ "ticket": "u", "mediaType": "a/b", "room": "r", "sender": ["x"] }), "sender"),
+        (json!({ "ticket": "u", "mediaType": "a/b", "source": SRC, "room": "r" }), "room"),
+        (json!({ "ticket": "u", "mediaType": "a/b", "source": "not-an-id" }), "source"),
     ] {
         let e = import(&caller, &system, &p, NOW).unwrap_err();
         assert!(e.contains(&format!("\"param\":\"{param}\"")), "{param}: {e}");
@@ -255,7 +255,7 @@ fn parameters_are_checked_before_anything_is_read_or_written() {
 #[test]
 fn title_and_date_are_taken_over() {
     let (caller, system) = hosts(vec![]);
-    let p = json!({ "upload": "u", "mediaType": "a/b", "room": "r", "title": " Invoice ", "documentDate": "2024-02-29", "sender": "ACME" });
+    let p = json!({ "ticket": "u", "mediaType": "a/b", "room": "r", "title": " Invoice ", "documentDate": "2024-02-29", "sender": "ACME" });
     import(&caller, &system, &p, NOW).unwrap();
     assert_eq!(
         caller.ops()[0]["types"]["dms:Document"],
@@ -287,4 +287,96 @@ fn errors_carry_hint_and_status() {
     let e: Value = serde_json::from_str(&import(&caller, &system, &params(), NOW).unwrap_err()).unwrap();
     assert_eq!(e["status"], 409);
     assert!(e["hint"].is_string() && e["params"]["hint"].is_string());
+}
+
+/// The module's reserved rooms are refused as `room`, as `file` refuses them: the placeholder room
+/// `dms-nobody` stays empty, and the work room (once the tenant has it) holds records only.
+#[test]
+fn import_refuses_the_reserved_rooms() {
+    for (rooms, room) in [
+        (json!({ "dms": "room-dms", "dms-nobody": "room-nobody" }), "room-nobody"),
+        (
+            json!({ "dms": "room-dms", "dms-nobody": "room-nobody", "dms/work": "room-work" }),
+            "room-work",
+        ),
+    ] {
+        let (mut caller, mut system) = hosts(vec![]);
+        caller.rooms = rooms.clone();
+        system.rooms = rooms;
+        let p = json!({ "ticket": "tk_1", "mediaType": "application/pdf", "room": room });
+        let e = import(&caller, &system, &p, NOW).unwrap_err();
+        assert!(
+            e.contains("\"dms.reserved_room\"") && e.contains("\"status\":409") && e.contains("hint"),
+            "{room}: {e}"
+        );
+        assert!(caller.ops().is_empty() && system.ops().is_empty(), "{room}: nothing written");
+    }
+    // another room of the tenant is taken
+    let (mut caller, mut system) = hosts(vec![]);
+    caller.rooms = json!({ "dms": "room-dms", "dms-nobody": "room-nobody" });
+    system.rooms = caller.rooms.clone();
+    let p = json!({ "ticket": "tk_1", "mediaType": "application/pdf", "room": "room-project" });
+    import(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(caller.ops()[0]["room"], "room-project");
+}
+
+/// The former parameter `upload` is refused with a hint, not ignored; the ticket is passed on to
+/// the kernel's `content` operation.
+#[test]
+fn import_refuses_upload_and_passes_the_ticket_on() {
+    let (caller, system) = hosts(vec![]);
+    let mut p = params();
+    p["upload"] = json!("tk_1");
+    let e = import(&caller, &system, &p, NOW).unwrap_err();
+    assert!(
+        e.contains("\"dms.bad_params\"") && e.contains("\"param\":\"upload\"") && e.contains("ticket"),
+        "{e}"
+    );
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+    // upload alone, without ticket: refused as upload as well
+    let e = import(&caller, &system, &json!({ "upload": "tk_1", "mediaType": "a/b", "room": "r" }), NOW).unwrap_err();
+    assert!(e.contains("\"param\":\"upload\""), "{e}");
+    let (caller, system) = hosts(vec![]);
+    import(&caller, &system, &params(), NOW).unwrap();
+    assert!(
+        caller
+            .ops()
+            .iter()
+            .any(|o| o["op"] == "content" && o["ticket"] == "tk_1" && o.get("upload").is_none())
+    );
+}
+
+/// No error of `import` names a content hash: the duplicate key is read only with the document.
+#[test]
+fn no_error_of_import_names_a_hash() {
+    let mut errors = vec![];
+    let (caller, system) = hosts(vec![other("old", "2026-01-01T00:00:00Z", Some(SRC), None)]);
+    let caller = caller.with("old", json!({ "id": "old" }));
+    errors.push(import(&caller, &system, &params(), NOW).unwrap_err());
+    let (caller, mut system) = hosts(vec![]);
+    system.views.insert(SRC.into(), json!({ "id": SRC, "references": {} }));
+    errors.push(import(&caller, &system, &params(), NOW).unwrap_err());
+    let (caller, system) = hosts(vec![]);
+    let mut p = params();
+    p["concerns"] = json!(["c9"]);
+    errors.push(import(&caller, &system, &p, NOW).unwrap_err());
+    let mut p = params();
+    p["upload"] = json!("x");
+    errors.push(import(&caller, &system, &p, NOW).unwrap_err());
+    let (mut caller, mut system) = hosts(vec![]);
+    caller.rooms = json!({ "dms-nobody": "room-nobody" });
+    system.rooms = caller.rooms.clone();
+    errors.push(
+        import(
+            &caller,
+            &system,
+            &json!({ "ticket": "t", "mediaType": "a/b", "room": "room-nobody" }),
+            NOW,
+        )
+        .unwrap_err(),
+    );
+    assert_eq!(errors.len(), 5);
+    for e in errors {
+        assert!(!e.contains("sha256") && !e.contains("abc"), "{e}");
+    }
 }

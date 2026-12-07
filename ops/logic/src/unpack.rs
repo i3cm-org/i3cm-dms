@@ -1,13 +1,14 @@
 //! Archives: an unpacker takes an archive from the named filter `needsUnpack`, stores its files as
 //! parts of it with `addParts`, group by group, and closes the attempt with `finishUnpack`.
 //!
-//! `addParts {id, parts: [{upload, mediaType, path, size, filename?}], contentHash?, tool?, toolVersion?} ->
+//! `addParts {id, parts: [{ticket, mediaType, path, size, filename?}], contentHash?, tool?, toolVersion?} ->
 //! {parts: [{path, id}]}`
 //!
 //! * at most 50 parts per call; `path` is the file's path in the archive with `/`: not empty, no
 //!   leading `/`, no empty, `.` or `..` segment, no backslash, no control characters, at most 1024
 //!   bytes, unique in the call; `size` is the unpacked size in bytes; `filename` defaults to the
-//!   last segment of `path`, made a plain file name;
+//!   last segment of `path`, made a plain file name; `ticket` is a pickup ticket (the former name
+//!   `upload` is refused, `dms.bad_params`);
 //! * the archive (`id`) must have content of an archive media type ([`ARCHIVES`]) and no closed
 //!   attempt (`ok`, `empty`, `skipped`: `dms.unpack_closed`); a path the archive already has a part
 //!   for refuses the call (`dms.duplicate_part`, 409, with `params.existing: [{path, id}]`); an
@@ -21,7 +22,7 @@
 //! * then, in the caller's identity and bound to the version of the archive read before, the
 //!   unpacking record `dms:UnpackAttempt` with `partial` and the counts; as the carrier `system`:
 //!   the parts (documents in the archive's first room, listed by the kernel in all its rooms, with
-//!   `archivePath` and `archiveId`, content from the caller's uploads, linked to the archive as
+//!   `archivePath` and `archiveId`, content from the caller's pickup tickets, linked to the archive as
 //!   `container`) and the counts of the tree on the outermost archive. Parts inherit the rights of
 //!   their archive and go with it. The archive gets `unpackState` `started`, which keeps it off the
 //!   work list for good (a lock would take all its parts); a part that is an archive itself gets
@@ -46,7 +47,7 @@ use crate::render::{has_data_uri, is_plain_name};
 use crate::view::{attribute, has_type, listed, media_type, rooms_of};
 use crate::{
     DOCUMENT, END_CONTAINER, END_PARTS, HASH_PREFIX, Host, LINK_CONTAINER, TEXT_MD, TEXT_MDPLAIN, UNPACK, bad_param, created, error,
-    media_type_param, opt_str, opt_text, quote, required,
+    media_type_param, opt_str, opt_text, quote, required, ticket,
 };
 
 /// The media types the unpackers take, as in the named filter `needsUnpack` of `module.ts`.
@@ -78,7 +79,7 @@ const MAX_NOTE_CHARS: usize = 2000;
 const OUTCOMES: [&str; 4] = ["ok", "empty", "skipped", "failed"];
 
 struct NewPart<'a> {
-    upload: &'a str,
+    ticket: &'a str,
     media_type: String,
     path: &'a str,
     size: i64,
@@ -203,7 +204,7 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
             attrs["unpackState"] = json!("waiting");
         }
         ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { DOCUMENT: attrs } }));
-        ops.push(json!({ "op": "content", "id": r, "mediaType": p.media_type, "filename": p.filename, "upload": p.upload }));
+        ops.push(json!({ "op": "content", "id": r, "mediaType": p.media_type, "filename": p.filename, "ticket": p.ticket }));
         ops.push(json!({ "op": "link", "reference": LINK_CONTAINER, "from": r, "to": id }));
     }
     // an archive with parts leaves the work list for good: a lock would take all its parts
@@ -432,7 +433,7 @@ fn parts(params: &Value) -> Result<Vec<NewPart<'_>>, String> {
             bad_param(
                 "parts",
                 "expected a list of parts",
-                "give a JSON array of {upload, mediaType, path, size}",
+                "give a JSON array of {ticket, mediaType, path, size}",
             )
         })?;
     if list.len() > MAX_PARTS_PER_CALL {
@@ -444,7 +445,7 @@ fn parts(params: &Value) -> Result<Vec<NewPart<'_>>, String> {
             return Err(bad_param(
                 "parts",
                 "every part is an object",
-                "give {upload, mediaType, path, size, filename?}",
+                "give {ticket, mediaType, path, size, filename?}",
             ));
         }
         let path = p
@@ -488,7 +489,7 @@ fn parts(params: &Value) -> Result<Vec<NewPart<'_>>, String> {
             None => file_name(path),
         };
         out.push(NewPart {
-            upload: required(p, "upload", "upload the file with POST /v1/uploads and pass its handle")?,
+            ticket: ticket(p, "ticket", "upload the file with POST /v1/uploads and pass its pickup ticket")?,
             media_type: media_type_param(p, "mediaType")?,
             path,
             size,

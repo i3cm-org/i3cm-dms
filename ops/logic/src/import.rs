@@ -1,20 +1,22 @@
-//! `import {upload, mediaType, filename?, source? | room?, title?, documentDate?, sender?,
+//! `import {ticket, mediaType, filename?, source? | room?, title?, documentDate?, sender?,
 //! concerns?: [id]} -> {id, duplicateOf?}`
 //!
 //! Stores a file as a document in one order:
 //!
 //! 1. Room: the scan source's room (read as the carrier), else `room`, else the module room `dms`.
-//!    Objects named in `concerns` that the caller cannot read refuse the import before anything is
-//!    written (`dms.concern_not_readable`).
+//!    The module's reserved rooms (the placeholder room `dms-nobody`, the work room) are refused as
+//!    `room` (`dms.reserved_room`). Objects named in `concerns` that the caller cannot read refuse
+//!    the import before anything is written (`dms.concern_not_readable`). The former parameter
+//!    `upload` is refused (`dms.bad_params`).
 //! 2. In the caller's identity first, so that the kernel checks the caller's rights before the
-//!    module touches anything: the document with its attributes, its content from the upload and its
-//!    links to `concerns`.
+//!    module touches anything: the document with its attributes, its content from the pickup
+//!    ticket and its links to `concerns`.
 //! 3. As the carrier: `lastImportAt` of the scan source (the kernel holds the source until the order
 //!    ends, so imports into one source run one after the other and the duplicate check below sees
 //!    every import committed before), the link to the source, and `contentHash` from the content's
 //!    hash as the kernel reports it.
 //! 4. Duplicates by `contentHash`, searched as the carrier page by page: one from the same source
-//!    refuses the import (`dms.duplicate`, the order is rolled back and the upload stays unused);
+//!    refuses the import (`dms.duplicate`, the order is rolled back and the ticket stays valid);
 //!    otherwise the document points to the original with `duplicateOf`. Ids of other documents are
 //!    reported only when the caller may read them.
 
@@ -24,7 +26,7 @@ use crate::time::{is_date, parse_rfc3339};
 use crate::view::{attribute, listed, strings};
 use crate::{
     DOCUMENT, END_DUPLICATE, END_ROOM, END_SOURCE, HASH_PREFIX, Host, LINK_CONCERNS, LINK_DUPLICATE, LINK_SOURCE, SCAN_SOURCE, bad_param,
-    created, error, id_list, media_type_param, module_room, opt_str, required,
+    created, error, id_list, media_type_param, module_room, opt_str, reserved_room, reserved_rooms, ticket,
 };
 
 /// Documents with the same content read per page and at most this many pages.
@@ -34,7 +36,7 @@ const DUPLICATE_PAGES: usize = 100;
 pub const MAX_CONCERNS: usize = 100;
 
 pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
-    let upload = required(params, "upload", "upload the file with POST /v1/uploads and pass its handle")?;
+    let ticket = ticket(params, "ticket", "upload the file with POST /v1/uploads and pass its pickup ticket")?;
     let media_type = media_type_param(params, "mediaType")?;
     let filename = opt_str(params, "filename")?;
     let source = opt_str(params, "source")?;
@@ -77,7 +79,12 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
                 )
             })?,
         None => match room_param {
-            Some(r) => r.to_string(),
+            Some(r) => {
+                if reserved_rooms(system)?.iter().any(|x| x == r) {
+                    return Err(reserved_room("room", r));
+                }
+                r.to_string()
+            }
             None => module_room(caller)?,
         },
     };
@@ -103,7 +110,7 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     if let Some(v) = sender {
         attrs.insert("sender".into(), json!(v));
     }
-    let mut content = json!({ "op": "content", "id": "d", "mediaType": media_type, "upload": upload });
+    let mut content = json!({ "op": "content", "id": "d", "mediaType": media_type, "ticket": ticket });
     if let Some(f) = filename {
         content["filename"] = json!(f);
     }

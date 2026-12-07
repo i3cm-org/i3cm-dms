@@ -1,12 +1,12 @@
 //! Operations and hooks of the dms module, written against a small `Host` trait so that they can be
 //! tested without the kernel. The component (`dms-ops`) implements `Host` on the kernel's
 //! connection and hands in one host per identity: the caller, and the module's carriers `system`
-//! and `rooms`.
+//! and `rooms`. Files come as pickup tickets (`ticket`); the bytes never pass through this code.
 //!
 //! * `import` stores a file as a document, in a scan source or a room, with its duplicate key;
 //!   a file already imported from the same source is refused.
-//! * `render` stores the result of a renderer: the rendering record, images and, when the
-//!   rendering succeeded, `md` and `mdplain`.
+//! * `render` stores the result of a renderer: the rendering record and, when the rendering
+//!   succeeded, images (created by the carrier `system`), `md` and `mdplain`.
 //! * `setMdplain` stores `mdplain` for a document that has `md` but no `mdplain`.
 //! * `createScanSource` creates a scan source with its own room and its readers.
 //! * `onContent` (hook after new content of a document): keeps `contentHash` in step with the
@@ -15,6 +15,8 @@
 //!   rendered again; the parts of an archive and its unpacking record go as well.
 //! * `addParts` and `finishUnpack` store what an unpacker takes out of an archive: its files as parts
 //!   of it, and the record of the attempt with the table of contents.
+//! * `file` places a document in a room, or moves it between rooms, for a clerk of both rooms;
+//!   the carrier `system` moves it.
 //!
 //! Building blocks for records as objects of their own and for rooms with several placements:
 //! `mdplain` (cutting `mdplain` from `md`), `parts` (deleting the parts of an archive in batches),
@@ -54,6 +56,7 @@ pub const IMAGE: &str = "dms:Image";
 pub const UNPACK: &str = "dms:UnpackAttempt";
 pub const SCAN_SOURCE: &str = "dms:ScanSource";
 pub const ROOM: &str = "base:Room";
+pub const BINDER: &str = "dms:Binder";
 pub const RENDER_RECORD: &str = "dms:RenderRecord";
 pub const UNPACK_RECORD: &str = "dms:UnpackRecord";
 
@@ -107,7 +110,9 @@ pub trait Host {
         Ok(json!({}))
     }
     /// Whether this identity may do `art` (`read`, `write`, `write@ns:Type`, `create@ns:Type`,
-    /// `remove`, `delete`) on the object now; `false` for objects it cannot see.
+    /// `remove`, `delete`) on the object now; `false` for objects it cannot see. At a room the
+    /// kernel answers only `create@ns:Type` (may an object of the type be created in it); a type
+    /// right such as `write@ns:Type` asked at a room is always `false`, as a room does not carry it.
     fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
         Ok(false)
     }
@@ -115,8 +120,44 @@ pub trait Host {
 
 /// Name of the module room.
 pub const MODULE_ROOM: &str = "dms";
-/// Name of the work room: only the records of rendering and unpacking lie there.
+/// Name of the work room: only the records of rendering and unpacking lie there. Not yet created
+/// by this version; checks that name it skip it while the tenant has no such room.
 pub const WORK_ROOM: &str = "dms/work";
+/// Name of the placeholder room: always empty. Profiles that are assigned at the room of a scan
+/// source have it as their fixed room, so that an assignment without a room reads nothing.
+pub const PLACEHOLDER_ROOM: &str = "dms-nobody";
+
+/// The ids of the module's reserved rooms that exist in this tenant: the placeholder room and the
+/// work room. No document is placed or imported there.
+pub(crate) fn reserved_rooms(host: &dyn Host) -> Result<Vec<String>, String> {
+    let rooms = host.rooms()?;
+    Ok([PLACEHOLDER_ROOM, WORK_ROOM]
+        .iter()
+        .filter_map(|n| rooms.get(*n).and_then(Value::as_str).map(String::from))
+        .collect())
+}
+
+/// The error for a reserved room named as `param`.
+pub(crate) fn reserved_room(param: &str, room: &str) -> String {
+    error(
+        "dms.reserved_room",
+        "the room is reserved",
+        json!({ "param": param, "room": room, "hint": "the placeholder room stays empty and the work room holds records only; a document comes into the room of a scan source through source" }),
+    )
+}
+
+/// A pickup ticket parameter. The former name `upload` is refused with a hint, so that callers move
+/// to `ticket` instead of having their value ignored.
+pub(crate) fn ticket<'a>(params: &'a Value, name: &str, hint: &str) -> Result<&'a str, String> {
+    if params.get("upload").is_some_and(|v| !v.is_null()) {
+        return Err(bad_param(
+            "upload",
+            "upload is now ticket",
+            "pass the pickup ticket (tk_…) as ticket",
+        ));
+    }
+    required(params, name, hint)
+}
 
 /// The id of the module room `dms`.
 pub(crate) fn module_room(host: &dyn Host) -> Result<String, String> {
@@ -164,7 +205,7 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.foreign_type"
         | "dms.reserved_room"
         | "dms.not_a_document" => 409,
-        "dms.bad_source" | "dms.no_module_room" | "dms.no_work_room" | "rights.denied" => 404,
+        "dms.bad_source" | "dms.no_module_room" | "rights.denied" => 404,
         "dms.render_mail"
         | "dms.poor_not_final"
         | "dms.stage_mismatch"
@@ -178,7 +219,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.container_chain"
         | "dms.outermost_not_unpacked"
         | "dms.unpack_payload"
-        | "dms.unpack_outcome" => 422,
+        | "dms.unpack_outcome"
+        | "dms.bad_parent" => 422,
         _ => 400,
     }
 }
@@ -275,11 +317,12 @@ pub(crate) fn is_not_found(e: &str) -> bool {
     error_id(e).as_deref() == Some("object.not_found")
 }
 
-/// Whether the caller may write documents in `room` (`write@dms:Document` asked at the room). The
-/// one place for this question in `file`, `retry` and `sweepRecords`: how the kernel answers a type
-/// right asked at a room is still to be confirmed; a change goes here only.
-pub fn may_write_documents_in(caller: &dyn Host, room: &str) -> Result<bool, String> {
-    caller.may(room, &format!("write@{DOCUMENT}"))
+/// Whether the caller is a clerk in `room`. At a room the kernel answers only `create@ns:Type`, and
+/// of the module's profiles only `dms:clerk` may create binders, so the question is
+/// `create@dms:Binder` (not `create@dms:Document`, which importers have as well). The one place for
+/// this question in `file`, `retry` and `sweepRecords`.
+pub fn is_clerk_in(caller: &dyn Host, room: &str) -> Result<bool, String> {
+    caller.may(room, &format!("create@{BINDER}"))
 }
 
 /// The id the kernel reported for a local name of an order.

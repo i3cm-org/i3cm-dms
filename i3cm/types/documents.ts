@@ -14,8 +14,8 @@ import { Carrier, Room } from "@i3cm/base";
  * documents at the opposite end `documents`. `contentHash` is the duplicate key with its method as
  * prefix (`sha256:<hex>` for files); `duplicateOf` points to the original with the same content.
  * A file taken out of an archive is a part of it (`container`, its path in `archivePath`): it lies
- * in the archive's room, is read and written with the rights on the archive, moves with it and is
- * deleted with it; `archiveId` repeats the archive's id for searching (queries do not follow
+ * in the rooms of its archive, is read and written with the rights on the archive, moves with it and
+ * is deleted with it; `archiveId` repeats the archive's id for searching (queries do not follow
  * references). The `md` of an archive is its table of contents.
  */
 @ns("dms") @hasContent()
@@ -105,9 +105,10 @@ export class Image {
 }
 
 /**
- * A scan source (a scanner or a watched folder) with its own room; documents imported from it
- * live there. `readers` are the accounts and groups allowed to read its documents. `location`
- * is shown only; it never holds credentials.
+ * A scan source (a scanner or a watched folder) with its own room directly under the module room;
+ * documents imported from it live there. `readers` names the accounts and groups meant to read its
+ * documents; the right itself comes from an assignment of `dms:sourceReader` at the source's room.
+ * `location` is shown only; it never holds credentials.
  */
 @ns("dms")
 export class ScanSource {

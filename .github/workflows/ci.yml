@@ -19,6 +19,6 @@ jobs:
       tag-runner: github
       rust-toolchain: stable
       typecat: true
-      # The declarative part in i3cm/ still targets kernel 0.11.3; moves to 0.12 with the rooms step.
-      kernel-ref: v0.11.3
+      # Kernel 0.12 has no tag yet: the declarative part is checked against this kernel commit.
+      kernel-ref: d0e1f6e1a032326c355c2c20806d331bcb7b3d8b
 

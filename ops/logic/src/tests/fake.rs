@@ -33,6 +33,13 @@ pub struct Fake {
     pub fail_orders: Option<String>,
     /// An order failed; the kernel fails the whole call even if the code went on.
     pub poisoned: Cell<bool>,
+    /// Ids this identity knows as rooms. At a room the kernel answers only `create@ns:Type`: a
+    /// type right such as `write@ns:Type` asked there is `false`, whatever `may` lists.
+    pub room_ids: Vec<String>,
+    /// When set, the types this identity has `place` and `remove` for: an order places, moves or
+    /// removes an object only if every explicit type of its view is listed, as the kernel checks
+    /// (`rights.denied` otherwise).
+    pub moves: Option<Vec<String>>,
 }
 
 /// Ids the kernel lists per end in an object view.
@@ -156,6 +163,10 @@ impl Host for Fake {
         Ok(json!({ "items": page, "next": next }))
     }
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+        let is_room = self.room_ids.iter().any(|r| r == id) || self.views.get(id).is_some_and(|v| crate::view::has_type(v, crate::ROOM));
+        if is_room && !art.starts_with("create@") {
+            return Ok(false);
+        }
         Ok(self.may.iter().any(|a| a == art) || self.may_on.iter().any(|(i, a)| i == id && a == art))
     }
     fn rooms(&self) -> Result<Value, String> {
@@ -166,6 +177,30 @@ impl Host for Fake {
         if let Some(e) = &self.fail_orders {
             self.poisoned.set(true);
             return Err(e.clone());
+        }
+        if let Some(allowed) = &self.moves {
+            let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();
+            for op in list
+                .iter()
+                .filter(|o| matches!(o["op"].as_str(), Some("place" | "move" | "remove")))
+            {
+                let id = op["id"].as_str().unwrap_or("");
+                let types: Vec<String> = self
+                    .views
+                    .get(id)
+                    .and_then(|v| v.get("types"))
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|t| t["type"].as_str().map(String::from)).collect())
+                    .unwrap_or_default();
+                if let Some(t) = types.iter().find(|t| !allowed.contains(t)) {
+                    self.poisoned.set(true);
+                    return Err(error(
+                        "rights.denied",
+                        "no place or remove for an explicit type of the object",
+                        json!({ "id": id, "type": t }),
+                    ));
+                }
+            }
         }
         Ok(if self.created.is_null() { json!({}) } else { self.created.clone() })
     }

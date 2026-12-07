@@ -74,6 +74,10 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::finish_unpack(&caller, &Kernel(&system), &params, &now())
             }
+            "file" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::file::file(&caller, &Kernel(&system), &params)
+            }
             "createScanSource" => {
                 let rooms = conn.impersonate(CARRIER_ROOMS)?;
                 dms_logic::create_scan_source(&caller, &Kernel(&rooms), &params)

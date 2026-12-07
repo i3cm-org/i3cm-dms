@@ -161,8 +161,12 @@ fn replaced_archive_discards_its_parts_and_unpacking_record() {
     v["referencesTruncated"] = json!(["parts"]);
     let mut f = Fake::new(v);
     f.ends_by.insert("parts".into(), (1..=3).map(|i| format!("p{i}")).collect());
+    for i in 1..=3 {
+        f = f.with(&format!("p{i}"), part_view(&format!("p{i}"), ID));
+    }
     let out = run(&f);
     assert_eq!(out["partsDeleted"], 3);
+    assert_eq!(out["partsMore"], false);
     let ops = f.ops();
     for p in ["p1", "p2", "p3"] {
         assert!(ops.contains(&json!({ "op": "delete", "id": p })), "{p}");
@@ -189,11 +193,61 @@ fn replaced_content_of_a_waiting_archive_keeps_it_waiting() {
 fn a_part_that_cannot_be_deleted_refuses_the_new_content() {
     let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
     v["references"]["parts"] = json!(["p1"]);
-    let mut f = Fake::new(v);
+    let mut f = Fake::new(v).with("p1", part_view("p1", ID));
     f.ends_by.insert("parts".into(), vec!["p1".into()]);
     f.fail_orders = Some(r#"{"error_id":"rights.denied","description":"not allowed or not found"}"#.into());
     let e = on_content(&f, &json!({ "id": ID })).unwrap_err();
     assert!(e.contains("rights.denied"), "{e}");
     assert_eq!(f.orders.borrow().len(), 1, "one order, which the kernel discards whole");
     assert!(f.ops().contains(&json!({ "op": "delete", "id": "p1" })));
+}
+
+/// A part of `container` without parts of its own.
+fn part_view(id: &str, container: &str) -> Value {
+    json!({ "id": id, "types": [{ "type": "dms:Document" }], "references": { "container": [container], "parts": [] } })
+}
+
+/// New content of an archive with 60 parts: the hook deletes 50 through `delete_parts` (leaves
+/// first, only parts bound to the archive), reports the rest and ends without an error.
+#[test]
+fn replaced_archive_deletes_its_parts_within_the_budget() {
+    let ids: Vec<String> = (1..=60).map(|i| format!("p{i}")).collect();
+    let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
+    v["references"]["parts"] = json!(ids);
+    let mut f = Fake::new(v);
+    f.ends_by.insert("parts".into(), ids.clone());
+    for p in &ids {
+        f = f.with(p, part_view(p, ID));
+    }
+    let out = run(&f);
+    assert_eq!((out["partsDeleted"].clone(), out["partsMore"].clone()), (json!(50), json!(true)));
+    let deletes = f.ops().iter().filter(|o| o["op"] == "delete").count();
+    assert_eq!(deletes, 50, "at most 50 deletions in one order");
+    assert_eq!(f.orders.borrow().len(), 1, "one order");
+
+    // an inner archive with 200 files: leaves first, the inner archive stays until it is empty
+    let inner: Vec<String> = (1..=200).map(|i| format!("q{i}")).collect();
+    let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
+    v["references"]["parts"] = json!(["inner"]);
+    let mut f = Fake::new(v).with(
+        "inner",
+        json!({ "id": "inner", "types": [{ "type": "dms:Document" }], "references": { "container": [ID], "parts": inner } }),
+    );
+    for q in &inner {
+        f = f.with(q, part_view(q, "inner"));
+    }
+    let out = run(&f);
+    assert_eq!((out["partsDeleted"].clone(), out["partsMore"].clone()), (json!(50), json!(true)));
+    assert!(
+        !f.ops().contains(&json!({ "op": "delete", "id": "inner" })),
+        "the inner archive waits"
+    );
+
+    // a target not bound to the archive is never deleted
+    let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
+    v["references"]["parts"] = json!(["x"]);
+    let f = Fake::new(v).with("x", part_view("x", "other"));
+    let e = on_content(&f, &json!({ "id": ID })).unwrap_err();
+    assert!(e.contains("dms.not_a_part"), "{e}");
+    assert!(f.ops().is_empty());
 }
