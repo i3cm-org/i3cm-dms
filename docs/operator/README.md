@@ -30,6 +30,28 @@ rendered in this version (`object.frozen`).
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
+## Coming from 0.4.3
+
+1. **Old assignments of `sourceReader`.** Assignments made for 0.4.3 name no room. They now act at
+   the empty placeholder room `dms-nobody` and silently read nothing. End them
+   (`GET /v1/assignments?carrier=<id>`, `DELETE /v1/assignments/<id>`) and assign
+   `dms:sourceReader` again at the room of each scan source (see
+   [../tenant-admin/README.md](../tenant-admin/README.md#scan-sources)).
+2. **Finding a source's room and readers.** `GET /v1/objects/<source id>` lists the source's room at
+   the end `room` and the accounts and groups meant to read it at the end `readers`. Assign each of
+   them at that room.
+3. **Sources below other sources.** 0.4.3 let `createScanSource` put a source's room below another
+   room, also below another source's room. Rights act downwards: an assignment at the upper room
+   also reads the documents of the lower source. Check the room tree
+   (`GET /v1/rooms/<id>/children`) before assigning.
+4. **Workers.** Renderers and unpackers send `ticket` instead of `upload` (in `images[]` and
+   `parts[]`), from the kernel's upload route (`POST /v1/upload-tokens`, then the upload URL; see
+   [../developer/operations.md](../developer/operations.md#files-and-tickets)). `render` and
+   `finishUnpack` still take `mdplain` in this version, and `render` still requires it with `md`.
+5. **Scripts that moved documents.** `place`, `move` and `remove` in orders, and
+   `POST /v1/objects/{id}/move`, give a clerk `rights.denied` now. Call the operation `dms:file`
+   instead.
+
 ## Installing
 
 The module is a package `dms-<version>.tar.gz`: the compiled catalog of the declarative part, the

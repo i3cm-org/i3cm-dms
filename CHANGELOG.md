@@ -9,6 +9,7 @@ Requires kernel 0.12 (built and checked against kernel commit
 `d0e1f6e1a032326c355c2c20806d331bcb7b3d8b`) and the module interface `i3cm:module@0.8.0`. It does
 not load on kernel 0.11.3; 0.4.3 remains the version for that kernel. This is an intermediate step:
 scan sources still need assignments by hand (see below), and it is not meant for production tenants.
+Coming from 0.4.3: see [docs/operator/README.md](docs/operator/README.md#coming-from-043).
 
 ### Breaking
 
@@ -24,12 +25,16 @@ scan sources still need assignments by hand (see below), and it is not meant for
   - `clerk` no longer has `place` and `remove`; it places and moves documents through the new
     operation `file`. It reads rooms (`read` on `base:Room`).
   - `renderer` no longer creates images; `render` creates them as the module's carrier.
-- **Readers of a scan source** read only what lies in the source's room. A document of a source
-  that a clerk filed into another room (and took out of the source's room) is no longer read by
-  them.
+- **Readers of a scan source** read only what lies in the source's room. Documents imported into a
+  source stay in its room in this version (`file` refuses the source's room as `from`); a clerk
+  can file them into further rooms. Documents of a source that 0.4.3 kept elsewhere are no longer
+  read by the source's readers.
 - **`createScanSource`** takes `parent` only when it is the module room `dms`
   (`dms.bad_parent`, 422).
-- **`import`** refuses the module's reserved rooms as `room` (`dms.reserved_room`, 409).
+- **`import`** refuses the module's reserved rooms and the rooms of scan sources as `room`
+  (`dms.reserved_room`, 409); documents of a source come with `source`.
+- **Frozen documents** are left out of all work lists (`_frozen = false`) until the module can
+  record their rendering.
 
 ### Added
 
@@ -45,9 +50,10 @@ scan sources still need assignments by hand (see below), and it is not meant for
 
 - The module's carrier deletes documents without a condition in its profile; the code deletes only
   parts bound to the archive it works on (`dms.not_a_part` otherwise).
-- New content of an archive deletes at most 50 of its parts per order, the innermost first. Parts
-  left over stay; a clerk deletes them. Until then, unpacking the archive again stops at their
-  paths with `dms.duplicate_part`.
+- New content of an archive deletes at most 50 of its parts per order, the innermost first; frozen
+  parts are kept. If parts are left over, the archive keeps (or gets) `unpackState` `started` and
+  stays off the unpackers' list until a clerk has deleted the leftovers and ended `unpackState`.
+- `file` refuses `from` while the document lies in `room` already (`dms.bad_params`).
 - The module interface is `i3cm:module@0.8.0`.
 
 ### Removed

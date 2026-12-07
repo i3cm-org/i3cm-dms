@@ -87,11 +87,16 @@ assignment, it holds in the profile's own fixed room. The full table is in
 | `sourceAdmin` | manages scan sources and names their readers |
 
 **Assign `sourceReader` per scan source, by hand, at the source's room.**
-`createScanSource` answers the id of the source's room as `room`. Then:
+`createScanSource` answers the id of the source's room as `room` (for an
+existing source: the end `room` in `GET /v1/objects/<source id>`). Carrier and
+room are ids (UUIDs). Then:
 
 ```sh
 curl -X POST "$I3CM/v1/assignments" -H "Authorization: Bearer $TOKEN" \
-  -d '{"profile": "dms:sourceReader", "carrier": "<account or group>", "room": "<room of the source>"}'
+  -H 'Content-Type: application/json' \
+  -d '{"profile": "dms:sourceReader", "carrier": "<account or group id>", "room": "<room id of the source>"}'
+# answers {"id": "<assignment id>"}; list with GET /v1/assignments?carrier=<id>,
+# end with DELETE /v1/assignments/<assignment id>
 ```
 
 - An assignment **without `room`** acts at the placeholder room `dms-nobody`
@@ -104,26 +109,37 @@ curl -X POST "$I3CM/v1/assignments" -H "Authorization: Bearer $TOKEN" \
   not make it impossible: the module's carrier and `clerk` hold their rights at
   the root room, which covers `dms-nobody` too, so a clerk could create a
   document there through the kernel's API. Whatever lies there would be read by
-  every account with an assignment of `sourceReader` without a room.
+  every account with an assignment of `sourceReader` without a room. `file`
+  cannot take it out again: delete it, or move it with an account that holds
+  `place` and `remove` for documents (`POST /v1/objects/<id>/move`).
 - Compared with 0.4.3, readers of a scan source lose the documents of the
   source that do not lie in the source's room (in 0.4.3 the right followed the
-  source into every room). Documents are imported into the source's room; one
-  that a clerk moved out of it is no longer read by the source's readers.
+  source into every room). Documents are imported into the source's room and
+  stay there in this version: `file` refuses the source's room as `from`, so a
+  clerk can file such a document into further rooms but not take it out.
 - Assign `sourceReader` only at rooms of scan sources: at any other room it
   reads every document there.
 
 ## Operations
 
 All operations take their files as pickup tickets (`ticket`, values `tk_…`,
-from `POST /v1/uploads`); the former parameter `upload` is refused with
-`dms.bad_params`. If a call fails, its tickets stay valid. Details:
+answered by the kernel's upload: `POST /v1/upload-tokens`, then the file to the
+upload URL with `Authorization: Upload <token>`; see the kernel's
+[Uploads](https://github.com/i3cm-org/i3cm-base/blob/main/docs/developer/api.md#uploads));
+the former parameter `upload` is refused with `dms.bad_params`. A ticket can be
+attached once; if a call fails, its tickets stay valid. Details and an example:
 [docs/developer/operations.md](docs/developer/operations.md).
 
 - **`import`** stores a file as a document in a scan source (its room), a room,
-  or the module room. The reserved rooms `dms-nobody` and (later) the work room
-  are refused as `room`.
+  or the module room. The reserved rooms `dms-nobody` and (later) the work room,
+  and the rooms of scan sources, are refused as `room` (use `source`).
 - **`render`** stores a renderer's result. The images are created by the
-  module's carrier; renderers no longer create images.
+  module's carrier; renderers no longer create images, but whoever may call
+  `render` thereby has images created. `mdplain` is still required with `md`
+  in this version.
+- **Frozen documents** are left out of the work lists in this version:
+  `render`, `addParts`, `finishUnpack` and `setMdplain` would fail on them
+  with `object.frozen`.
 - **`file {id, room, from?}`** places a document in one more room, or moves it
   from `from` to `room`. The caller must read the document and be a clerk in
   `room` (and in `from`); for a document that is not frozen, the caller must
@@ -132,18 +148,21 @@ from `POST /v1/uploads`); the former parameter `upload` is refused with
   `create@dms:Binder` at the room: of the module's profiles only `clerk` may
   create binders. A profile that may create documents but not binders
   therefore cannot use `file`. Parts of archives, objects of other modules,
-  `dms-nobody` and the rooms of scan sources are refused.
-- **Moving in views.** Dragging a document to another folder of a view is a
-  `move` of the kernel and needs `place` and `remove`, which `clerk` no longer
-  has. Clerks file documents with `dms:file`.
+  `dms-nobody` and the rooms of scan sources are refused (as `room` and as
+  `from`).
+- **No moving through the kernel.** `POST /v1/objects/{id}/move` and `place`,
+  `remove` or `move` in orders now give a clerk `rights.denied`: filing goes
+  only through the operation `dms:file`. The UI has nothing for this yet.
 - **`createScanSource`** creates a scan source with its own room directly below
   `dms`; `parent` is taken only when it is the module room.
 - **New content of an archive** deletes at most 50 of its parts per order, the
-  innermost first. Parts left over stay until a clerk deletes them; until then,
-  unpacking the archive again stops at their paths with `dms.duplicate_part`.
-- **Deleting a scan source** (`sourceAdmin`) deletes only the source. Its room
-  and the assignments of `sourceReader` there stay; a tenant administrator ends
-  the assignments and removes the room once it is empty.
+  innermost first; frozen parts are kept. If parts are left over, the archive
+  keeps `unpackState` `started` and stays off the unpackers' list: a clerk finds
+  the leftovers by `archiveId = <archive id>`, deletes them and ends
+  `unpackState`. Frozen leftovers cannot be deleted in this version.
+- **Deleting a scan source** (`sourceAdmin`) deletes only the source. End the
+  assignments of `sourceReader` at its room first; the room stays and a tenant
+  administrator removes it once it is empty.
 
 ## Errors
 
@@ -153,11 +172,11 @@ Errors are JSON objects with `error_id`, `description`, `params`, `hint` and
 | Error id | Status | Meaning |
 |---|---|---|
 | `dms.bad_parent` | 422 | `createScanSource`: `parent` is not the module room |
-| `dms.reserved_room` | 409 | `file`, `import`: the room is `dms-nobody`, the work room, or (for `file`) the room of a scan source |
+| `dms.reserved_room` | 409 | `file`, `import`: the room is `dms-nobody`, the work room, or the room of a scan source |
 | `dms.part_follows_whole` | 409 | `file`: a part lies where its whole lies |
 | `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
 | `dms.not_a_document` | 409 | `file`: only documents are filed |
-| `dms.not_a_part` | 409 | the module's carrier would delete a document that is not a part of the archive it works on; nothing is deleted |
+| `dms.not_a_part` | 409 | new content of an archive: a document to delete is not a part of it; nothing is written, so the new content is refused. A clerk unlinks `container` at the named document, or deletes it, then writes the content again |
 
 `dms.bad_params` also answers `upload` (now `ticket`). Passed through from the
 kernel: `ticket.invalid`, `placement.owned`, `object.last_room`. The full list

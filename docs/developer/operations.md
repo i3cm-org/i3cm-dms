@@ -8,15 +8,36 @@
 `ops/` holds the module's code as a WebAssembly component (`wasm32-wasip2`): the
 logic in `ops/logic` with unit tests, a thin component in `ops/component`.
 Operations are called with `POST /v1/modules/dms/ops/<name>` and a JSON object
-of parameters; files are uploaded first (`POST /v1/uploads`) and passed by
-their pickup ticket (`ticket`, a value `tk_…`). The former parameter `upload`
-is refused with `dms.bad_params` and a hint. A ticket the kernel does not know,
-or one already used or expired, gives `ticket.invalid` (409), passed through.
-If a call fails, its tickets stay valid and can be sent again. The module
-interface is `i3cm:module@0.8.0`. Each call is one order: if any step fails, nothing is written.
+of parameters; files are uploaded first and passed by their pickup ticket
+(see [Files and tickets](#files-and-tickets)). The module interface is
+`i3cm:module@0.8.0`. Each call is one order: if any step fails, nothing is written.
 The caller's rights are checked first; what callers may not do themselves the
 operations do as the carriers `system` (profile `keeper`) and `rooms` (profile
 `roomMaker`).
+
+### Files and tickets
+
+Files reach the kernel before the call, through its upload (see the kernel's
+[Uploads](https://github.com/i3cm-org/i3cm-base/blob/main/docs/developer/api.md#uploads)):
+ask for an upload token with `POST /v1/upload-tokens` (answer `token`, `url`,
+…), send the file to `url` with `Authorization: Upload <token>`, and take the
+pickup ticket `tk_…` from the answer. Operations take it as `ticket`; the former
+parameter `upload` is refused with `dms.bad_params` and a hint. A ticket can be
+attached once. A ticket the kernel does not know, or one already used or
+expired, gives `ticket.invalid` (409), passed through. If a call fails, its
+tickets stay valid and can be sent again.
+
+```sh
+T=$(curl -s -X POST -H "Authorization: Bearer $TOKEN" "$I3CM/v1/upload-tokens")
+URL=$(echo "$T" | jq -r .url); UT=$(echo "$T" | jq -r .token)
+TICKET=$(curl -s -X POST -H "Authorization: Upload $UT" -H "X-Filename: scan.pdf" \
+  --data-binary @scan.pdf "$URL?single=1&mediaType=application/pdf" | jq -r .ticket)
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  "$I3CM/v1/modules/dms/ops/import" \
+  -d "{\"ticket\": \"$TICKET\", \"mediaType\": \"application/pdf\", \"filename\": \"scan.pdf\", \"source\": \"<source id>\"}"
+# answers {"id": "<document id>"}, with "duplicateOf": "<id>" when an earlier document
+# with the same content exists and the caller may read it
+```
 
 ### `import`
 
@@ -28,8 +49,9 @@ else in `room`, else in the module room `dms`. Giving both `source` and `room`
 is refused. `source` must be an object id (a UUID): a malformed one gives
 `dms.bad_params`, one that names no scan source with its own room gives
 `dms.bad_source`. The module's reserved rooms are refused as `room`
-(`dms.reserved_room`, 409): the placeholder room `dms-nobody`, and the work
-room once a later version brings it. `title` defaults to the file name, else to `Document <date>`;
+(`dms.reserved_room`, 409): the placeholder room `dms-nobody`, the work room
+once a later version brings it, and the room of a scan source (its documents
+come with `source`). `title` defaults to the file name, else to `Document <date>`;
 `documentDate` is `YYYY-MM-DD`; `concerns` lists up to 100 object ids, each of
 which the caller must be able to read.
 
@@ -87,8 +109,12 @@ so two renderers without a lock cannot both write: the second gets
 `version.changed`. Then, with texts, the module's carrier deletes the images the
 document still has from an earlier `md` (at most 500; more are refused with
 `dms.too_many_images`), creates the new images and writes the texts; results
-without texts leave the images. A frozen document cannot be rendered in this
-version: the kernel refuses the record with `object.frozen`.
+without texts leave the images. Whoever may call `render` on a document can
+thereby have images created for it. `mdplain` is still required with `md` in
+this version. A frozen document cannot be rendered in this version: the kernel
+refuses the record with `object.frozen`, and no try is counted. The work lists
+leave frozen documents out (`_frozen = false`); the same refusal holds for
+`addParts`, `finishUnpack` and `setMdplain`.
 A failing step cancels the whole call. A document that has `md` is refused
 (`dms.md_present`). To render a document again, end `md` and `mdplain` and
 remove its rendering record (detach `dms:Rendition`), or give it new content.
@@ -223,7 +249,8 @@ in this order, before anything is written:
    binders (`create@dms:Document` would let importers through). A profile that
    may create documents but not binders therefore cannot use `file`. Both must
    be rooms (`dms.bad_params` otherwise); `from` must be a room of the
-   document. Otherwise `rights.denied`.
+   document, differ from `room`, and the document must not lie in `room`
+   already (`dms.bad_params`). Otherwise `rights.denied`.
 3. For a document that is not frozen, the caller must also be able to write
    it: placing an object in a room gives it every right that holds there, so a
    mere reader could otherwise take a document into a room where they write and
@@ -237,12 +264,28 @@ in this order, before anything is written:
 
 The module reads the document's rooms as its carrier (a clerk need not read
 every room of a document) and asks the questions as the caller. Then the
-carrier places (`place`) or moves (`move`) the document. A document already in
-`room` without `from` is left as it is. The kernel's own refusals pass through:
-`object.last_room` (the last room is never left) and `placement.owned`.
+carrier places (`place`) or moves (`move`) the document, with its images. A
+document already in `room` without `from` is left as it is. The kernel's own
+refusals pass through: `object.last_room` (the last room is never left),
+`placement.owned` (a placement the object has through its whole, which ends
+only with the whole's), `room.unknown` (a deleted room) and `lock.held` (another
+account holds a lock on the document).
 
-Dragging a document to another folder of a view is a `move` of the kernel and
-needs `place` and `remove`, which no profile for people has: clerks use `file`.
+A document in a scan source's room stays there in this version: the source's
+room is refused as `from`, so a clerk can only file it into further rooms.
+
+Room ids come from the kernel: `GET /v1/rooms` names the module rooms and
+`root`, `GET /v1/rooms/{id}/children` lists the rooms below one. Example:
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  "$I3CM/v1/modules/dms/ops/file" -d '{"id": "<document id>", "room": "<room id>"}'
+# answers {"id": "<document id>", "rooms": ["<room id>", "<room id>"]}
+```
+
+`POST /v1/objects/{id}/move` and `place`, `remove` or `move` in orders give a
+clerk `rights.denied`: no profile for people has `place` and `remove`. Filing
+goes only through `dms:file`; the UI has nothing for it yet.
 
 ### Hook `onContent`
 
@@ -254,11 +297,17 @@ deletes the images, detaches the rendering record and ends the link
 of an archive it also deletes its parts, at most 50 documents per order and
 the innermost first (an archive inside goes only once it is empty), detaches the
 unpacking record and ends its `unpackState`, so that the new archive is
-unpacked again. Parts left over end the hook without an error (`partsMore` in
-its answer); a clerk deletes them. Until then, unpacking the new archive stops
-at their paths with `dms.duplicate_part`. The carrier deletes only documents
-bound to the archive by `container`; any other target stops the hook with
-`dms.not_a_part` and nothing is written. Frozen parts are kept. All in the
+unpacked again. Frozen parts are kept. Parts left over (`partsMore` or
+`partsKept` in the hook's answer) end the hook without an error; the archive
+then keeps, or gets, `unpackState` `started` and stays off the unpackers' list.
+A clerk finds the leftovers by the query `archiveId = <archive id>`, deletes
+them and ends `unpackState`; the archive is then unpacked again. Frozen
+leftovers cannot be deleted; such an archive stays off the list in this
+version. An archive `waiting` inside another keeps waiting. The carrier deletes
+only documents bound to the archive by `container`; any other target stops the
+hook with `dms.not_a_part`, nothing is written, and the new content is refused:
+a clerk unlinks `container` at the named document or deletes it, then writes
+the content again. All in the
 order that wrote the content. A part the carrier may
 not delete refuses the new content as a whole: a part under someone else's
 lock, opened in an online office, or carrying a type of another module
@@ -308,11 +357,11 @@ next step) and `status` (the HTTP status).
 | `dms.content_changed` | 409 | `addParts`, `finishUnpack`: the archive has other content than `contentHash` names |
 | `dms.md_present` | 409 | `render`: the document has `md` already |
 | `dms.mdplain_present` | 409 | `setMdplain`: the document has `mdplain` already |
-| `dms.reserved_room` | 409 | `file`: `room` or `from` is `dms-nobody` or the room of a scan source; `import`: `room` is `dms-nobody` |
+| `dms.reserved_room` | 409 | `file`: `room` or `from` is `dms-nobody` or the room of a scan source; `import`: `room` is `dms-nobody` or the room of a scan source |
 | `dms.part_follows_whole` | 409 | `file`: the document is a part of an archive; file the archive |
 | `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
 | `dms.not_a_document` | 409 | `file`: the object is not a document |
-| `dms.not_a_part` | 409 | hook `onContent`: a document to delete is not bound to the archive; nothing is deleted |
+| `dms.not_a_part` | 409 | hook `onContent`: a document to delete is not bound to the archive; nothing is written and the new content is refused. A clerk unlinks `container` at the named document (`params.id`) or deletes it, then writes the content again |
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
 | `dms.poor_not_final` | 422 | `render`: `poor` with texts on a stage that another follows (text layer or OCR of a PDF) |
 | `dms.stage_mismatch` | 422 | `render`: the tool family `stage` does not handle the document's media type |
@@ -331,4 +380,5 @@ next step) and `status` (the HTTP status).
 
 Errors of the core (missing rights, a held lock, an object not found) are
 passed through with their own id and status, among them `ticket.invalid`
-(409), `placement.owned`, `object.last_room` and `object.frozen`.
+(409), `placement.owned`, `object.last_room`, `room.unknown`, `lock.held` and
+`object.frozen`.

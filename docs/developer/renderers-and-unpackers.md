@@ -25,16 +25,20 @@ Neither profile can change a document's attributes, content or texts directly.
 1. **Pick a list.** One list per tool family: `needsMdTextLayer`, `needsMdOcr`, `needsMdDocling`,
    `needsMdConvert`, `needsMdText`. An OCR renderer that runs without a text layer renderer uses
    `needsMdOcrFirst`.
-2. **Lock a few documents** by the filter, for example
+2. **Lock a few documents** by the filter (the lists leave frozen documents out; if a document
+   read with `frozen: true` comes your way anyway, skip it and release the lock: `render` would
+   fail with `object.frozen`), for example
    `POST /v1/locks {"filter": "@dms:needsMdOcr", "limit": 5}`. A lock takes a document with all its
    parts.
 3. **Read the content** (`GET /v1/objects/{id}/content`) and render it.
-4. **Upload images** (`POST /v1/uploads`) and keep their pickup tickets (`tk_…`). Name each image as `md` links it:
+4. **Upload images** (`POST /v1/upload-tokens`, then each image to the upload URL; see
+   [Files and tickets](operations.md#files-and-tickets)) and keep their pickup tickets (`tk_…`). Name each image as `md` links it:
    `images/<name>/<name>`. Never embed images as `data:` URIs.
 5. **Store the result** with `POST /v1/modules/dms/ops/render`, the lock in the header `I3cm-Lock`:
    `stage` (the tool family), `outcome` (`ok`, `poor`, `empty`, `skipped`, `failed`), tool name and
    version, figures, and with `ok` the texts `md` and `mdplain` and the images, each with its
    `ticket` (`upload` is refused). If the call fails, the tickets stay valid; send them again.
+   `mdplain` is still required with `md` in this version (and taken by `finishUnpack`).
 6. **Release the lock.** `render` does not release it. Release it yourself
    (`POST /v1/locks/{id}/release` or `DELETE /v1/locks/{id}`), or send `I3cm-Lock-Release: true`
    with the call. An unreleased lock expires after the kernel's lock time. A failed attempt stays in
@@ -51,7 +55,8 @@ after the first has written. In every case nothing is written.
 
 ## Unpacker loop
 
-1. **Lock archives** from `needsUnpack` (ZIP, tar, gzip). A lock takes an archive with all its
+1. **Lock archives** from `needsUnpack` (ZIP, tar, gzip); frozen archives are left out
+   (`addParts` and `finishUnpack` would fail with `object.frozen`). A lock takes an archive with all its
    parts. Refresh it (`POST /v1/locks/{id}/refresh`) during a long run of `addParts`.
 2. **Take the files out** and upload each one; keep its pickup ticket.
 3. **Store them in groups** of up to 50 with `addParts` (path, media type, size, `ticket`),
@@ -74,7 +79,7 @@ so give the profile to trusted agents only.
 
 - New content of a document ends its `md` and `mdplain`, deletes its images and its rendering
   record, and for an archive deletes up to 50 of its parts per order: the document comes back into
-  its list. If parts are left over, a new unpacking stops at their paths (`dms.duplicate_part`)
-  until a clerk has deleted them.
+  its list. If parts are left over (or frozen parts kept), the archive stays `started` and off the
+  unpackers' list until a clerk has deleted them and ended `unpackState`.
 - A document that has `md` is refused by `render` (`dms.md_present`). To render it again, a clerk
   ends `md` and `mdplain` and removes the rendering record.

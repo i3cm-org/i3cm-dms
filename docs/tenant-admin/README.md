@@ -51,14 +51,18 @@ which act only inside the module's operations and hooks. They are not meant for 
 
 ### Filing documents into rooms
 
-Dragging a document to another folder of a view is a `move` of the kernel and needs the rights
-`place` and `remove`. No profile for people has them. A clerk files documents with the operation
+`POST /v1/objects/{id}/move` and `place`, `remove` or `move` in orders need the kernel's rights
+`place` and `remove`. No profile for people has them, so a clerk gets `rights.denied` there; the UI
+has nothing for filing yet. A clerk files documents with the operation
 `file` (`POST /v1/modules/dms/ops/file` with `{"id", "room", "from"?}`): the caller must be a clerk
 in the target room (and in `from`), and for a document that is not frozen also able to write it.
 The module asks "is the caller a clerk in this room" as the right to create binders
 (`create@dms:Binder`) there. A profile of another module that may create documents but not binders
 therefore cannot use `file`. A clerk who may not read every room of a document can still file it;
-taking a document out of a room (`from`) takes it away from the readers of that room.
+taking a document out of a room (`from`) takes it away from the readers of that room. The rooms
+of scan sources and `dms-nobody` are refused, also as `from`. Room ids come from the kernel:
+`GET /v1/rooms` names the module rooms and `root`, `GET /v1/rooms/{id}/children` lists the rooms
+below one.
 
 ## Scan sources
 
@@ -74,17 +78,24 @@ module room, and its documents lie there.
 
    ```sh
    curl -X POST "$I3CM/v1/assignments" -H "Authorization: Bearer $TOKEN" \
-     -d '{"profile": "dms:sourceReader", "carrier": "<account or group>", "room": "<room of the source>"}'
+     -H 'Content-Type: application/json' \
+     -d '{"profile": "dms:sourceReader", "carrier": "<account or group id>", "room": "<room id of the source>"}'
+   # answers {"id": "<assignment id>"}
    ```
 
-   The assignment needs the right to grant in that room. Name the same accounts or groups in the
+   Carrier and room are ids (UUIDs). For an existing source, `GET /v1/objects/<source id>` names
+   its room at the end `room`. `GET /v1/assignments?carrier=<id>` lists the assignments of an
+   account or group, `DELETE /v1/assignments/<assignment id>` ends one. The assignment needs the
+   right to grant in that room. Name the same accounts or groups in the
    source's `readers`, so that the source shows who reads it; in this version `readers` gives no
    right by itself. (Planned: the module creates and ends these assignments from `readers` itself;
    see [../planned.md](../planned.md).)
 3. The importer agent gets `dms:importer` and calls `import` with `source` set to the id of the
    scan source. The document is created in the source's room. Imports into one source run one
    after the other; a file imported twice from the same source is refused as a duplicate.
-4. A `clerk` files documents onward with `file`, into another room or a binder.
+4. A `clerk` files documents into further rooms with `file`; they stay in the source's room as
+   well. A document goes into a binder through its reference `concerns` (writing the document),
+   not through `file`.
 
 **Warnings for this version:**
 
@@ -95,19 +106,23 @@ module room, and its documents lie there.
   kernel: the module's carrier and `clerk` hold their rights at the root room, which includes
   `dms-nobody`, so a clerk could still create a document there through the kernel's API or a view.
   Whatever lies in `dms-nobody` is read by every account with an assignment of `sourceReader`
-  without a room. If something ends up there, move it out.
+  without a room. If something ends up there, `file` cannot take it out (it refuses
+  `dms-nobody` as `from`): a clerk deletes it, or an account that holds `place` and `remove` for
+  documents moves it with `POST /v1/objects/{id}/move`.
 - **Assign `sourceReader` only at rooms of scan sources.** At any other room it reads every
   document there.
 - **Removing an account from `readers` does not end its assignment.** End the assignment as well
   (`DELETE /v1/assignments/{id}`).
 - **What readers lose compared with 0.4.3.** In 0.4.3 the right followed the source: readers read
-  a source's documents in every room. Now they read what lies in the source's room. A document a
-  clerk moved out of the source's room (with `from`) is no longer read by them; one a clerk
-  placed in one more room stays readable. Setting `source` on a document later does not bring it
-  into the source's room.
-- **Deleting a scan source.** A `sourceAdmin` may delete a scan source. Its documents stay in the
-  source's room, and the room and the assignments of `sourceReader` there stay too. End the
-  assignments, move or delete the documents, and remove the empty room. An operation that removes
+  a source's documents in every room. Now they read what lies in the source's room. Documents
+  imported into the source stay there in this version (`file` refuses the source's room as
+  `from`), so a clerk can file them into further rooms but not take them away from the readers.
+  Documents of the source that lie elsewhere (filed out under 0.4.3), and documents whose `source`
+  is set later, are not read by them.
+- **Deleting a scan source.** End the assignments of `sourceReader` at the source's room first,
+  then a `sourceAdmin` deletes the scan source. Its documents stay in the source's room, and the
+  room stays too. Delete the documents (or move them with `place` and `remove`), and remove the
+  empty room. An operation that removes
   a source together with its room and its readers is planned.
 
 ## Rooms
