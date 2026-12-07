@@ -86,8 +86,11 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         None => match room_param {
             Some(r) => {
                 // the reserved rooms, and the room of a scan source: documents come into it only
-                // through `source`, else its readers would read what does not stem from it
-                let source_room = system.get(r).is_ok_and(|v| !listed(&v, END_SCAN_SOURCE).is_empty());
+                // through `source`, else its readers would read what does not stem from it; the
+                // carrier looks only where the caller may create documents, elsewhere the kernel
+                // refuses the creation and nothing about the room is told
+                let source_room =
+                    caller.may(r, &format!("create@{DOCUMENT}"))? && system.get(r).is_ok_and(|v| !listed(&v, END_SCAN_SOURCE).is_empty());
                 if source_room || reserved_rooms(system)?.iter().any(|x| x == r) {
                     return Err(reserved_room("room", r));
                 }

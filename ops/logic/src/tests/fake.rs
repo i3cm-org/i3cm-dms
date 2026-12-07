@@ -38,7 +38,9 @@ pub struct Fake {
     pub room_ids: Vec<String>,
     /// When set, the types this identity has `place` and `remove` for: an order places, moves or
     /// removes an object only if every explicit type of its view and of its parts (`images`,
-    /// `parts`) is listed, as the kernel checks (`rights.denied` otherwise).
+    /// `parts`) is listed (`rights.denied` otherwise). Stricter than the kernel, which checks only
+    /// the object's own explicit types and lets the parts follow without a rights check; the
+    /// carrier holds the rights on the part types anyway, and the check keeps that so.
     pub moves: Option<Vec<String>>,
 }
 
@@ -185,7 +187,8 @@ impl Host for Fake {
                 .filter(|o| matches!(o["op"].as_str(), Some("place" | "move" | "remove")))
             {
                 let id = op["id"].as_str().unwrap_or("");
-                // the object and its parts (images, parts of an archive): a move checks them all
+                // the object and its parts (images, parts of an archive): all checked here, stricter
+                // than the kernel, which checks only the object itself
                 let mut ids = vec![id.to_string()];
                 if let Some(v) = self.views.get(id) {
                     ids.extend(crate::view::listed(v, "images"));

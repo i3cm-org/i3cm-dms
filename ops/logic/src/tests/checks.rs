@@ -191,7 +191,8 @@ fn file_moves_as_the_carrier() {
     s.moves = Some(moves.clone());
     run_file(&clerk, &s, &json!({ "id": ID, "room": "r-a" })).unwrap();
     assert!(s.ops().is_empty());
-    // the parts move with the document: an image needs the carrier's right on dms:Image too
+    // the parts move with the document; the test host (stricter than the kernel) wants the
+    // carrier's right on dms:Image too
     let mut with_image = doc(json!({ "references": { "images": ["img"] } }));
     with_image["types"] = json!([{ "type": "dms:Document" }]);
     let mut s = carrier(with_image.clone());
@@ -333,10 +334,14 @@ fn sweeping_records_needs_write_on_documents_in_the_module_room() {
 
 /// `from` while the document lies in `room` already: refused before the kernel is asked.
 #[test]
-fn file_with_from_refuses_a_document_already_in_room() {
+fn file_with_from_takes_a_document_out_of_from_when_it_lies_in_room_already() {
+    // in r-a and r-b; filing into r-a from r-b is the way out of r-b: the kernel's move places
+    // (nothing to do, the placement exists) and removes from r-b, so only r-a is left
     let s = carrier(doc(json!({})));
     let clerk = caller(&[("r-a", WRITE_DOCS), ("r-b", WRITE_DOCS), (ID, "write")]);
-    let e = file(&clerk, &s, json!({ "id": ID, "room": "r-a", "from": "r-b" })).unwrap_err();
-    assert!(e.contains("dms.bad_params") && e.contains("lies in room already"), "{e}");
-    assert!(s.ops().is_empty());
+    let f = file(&clerk, &s, json!({ "id": ID, "room": "r-a", "from": "r-b" })).unwrap();
+    assert!(!f.unchanged);
+    assert_eq!(f.from.as_deref(), Some("r-b"));
+    run_file(&clerk, &s, &json!({ "id": ID, "room": "r-a", "from": "r-b" })).unwrap();
+    assert_eq!(s.ops(), vec![json!({ "op": "move", "id": ID, "room": "r-a", "from": "r-b" })]);
 }

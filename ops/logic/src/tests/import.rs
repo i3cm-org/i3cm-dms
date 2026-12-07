@@ -392,6 +392,14 @@ fn import_refuses_the_room_of_a_scan_source() {
         json!({ "id": ROOM, "types": [{ "type": "base:Room" }], "references": { "scanSource": [SRC] } }),
     );
     let p = json!({ "ticket": "tk_1", "mediaType": "application/pdf", "room": ROOM });
+    // a caller without the right to create documents there learns nothing about the room: the
+    // module does not look, the creation goes to the kernel, which refuses it
+    import(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(caller.ops()[0]["room"], ROOM);
+    caller.orders.borrow_mut().clear();
+    system.orders.borrow_mut().clear();
+    // with the right, the module says why
+    caller.may_on.push((ROOM.into(), "create@dms:Document".into()));
     let e = import(&caller, &system, &p, NOW).unwrap_err();
     assert!(e.contains("\"dms.reserved_room\"") && e.contains("\"status\":409"), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
