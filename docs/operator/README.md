@@ -1,6 +1,8 @@
 # Running the module
 
-> Describes the released module 0.4.3 (kernel 0.11.3), which is also the interface on `main`.
+> Describes module 0.5.0-alpha.1 (unreleased, requires kernel 0.12) as built on this branch. What
+> is still to come for kernel 0.12 is in [../planned.md](../planned.md); the changes are in
+> [../../CHANGELOG.md](../../CHANGELOG.md).
 
 `dms` is a mandatory module of i3cm. Every tenant has it active from its creation. An operator
 installs a version of it on the server, keeps it in step with the kernel, and runs the agents that
@@ -11,12 +13,20 @@ render and unpack documents.
 | Module | Kernel | Module interface |
 |---|---|---|
 | 0.4.3 | 0.11.3 | `i3cm:module@0.6.6` |
-| 0.5.0 (in progress, see [../planned.md](../planned.md)) | 0.12 | `i3cm:module@0.8.0` (planned; depends on the kernel release) |
+| 0.5.0-alpha.1 (unreleased, this branch) | 0.12 (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.8.0` |
+| 0.5.0 (in progress, see [../planned.md](../planned.md)) | 0.12 | `i3cm:module@0.8.0` |
 
-A module version runs only on the kernel it names. Version 0.5.0 needs the interface of kernel
-0.12. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
+A module version runs only on the kernel it names. Version 0.5.0-alpha.1 needs kernel 0.12; it
+loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
 rights, which kernel 0.12 refuses (`module.conditions_unsupported`). Upgrade the kernel and the module together. A tenant moves from
 0.4.3 to 0.5.0 in one step, through the module's upgrade hook (planned: the tenant is locked during the upgrade, and its duration is not measured yet).
+
+**0.5.0-alpha.1 is an intermediate step, not for production tenants.** It has no upgrade hook yet:
+the readers of scan sources that 0.4.3 knew through `readers` get no assignments, and the
+rendering and unpacking records stay attached to their documents. What readers lose compared with
+0.4.3, and how to assign `sourceReader` by hand at the room of each scan source, is in
+[../tenant-admin/README.md](../tenant-admin/README.md#scan-sources). A frozen document cannot be
+rendered in this version (`object.frozen`).
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
@@ -35,18 +45,20 @@ to it in a background sync; until then the tenant answers `503 tenant.syncing`.
 ## What the module needs
 
 - **No configuration of its own.** It reads no settings and opens no connections.
-- **Its room.** The module room `dms` is created with the tenant. If it is missing, operations fail
-  with `dms.no_module_room`.
+- **Its rooms.** The module room `dms` and the empty placeholder room `dms-nobody` are created by
+  the kernel for the module in every tenant. If `dms` is missing, operations fail with `dms.no_module_room`. Nothing belongs in
+  `dms-nobody` (see [../tenant-admin/README.md](../tenant-admin/README.md#scan-sources)).
 - **Agents for the content.** Without renderers documents are stored and found by title, date and
   sender, but not by their text. Without unpackers archives stay closed. Give each agent an account
   with the profile `dms:renderer` or `dms:unpacker` (see
   [../developer/renderers-and-unpackers.md](../developer/renderers-and-unpackers.md)).
-- **Time for large archives.** New content of an archive deletes its parts in the same order. An
-  archive with thousands of parts may exceed the time limit of one order.
+- **Time for large archives.** New content of an archive deletes at most 50 of its parts in the
+  same order, the innermost first. Parts left over stay; a clerk deletes them, and until then a new
+  unpacking of the archive stops at their paths (`dms.duplicate_part`).
 
 ## Watching it
 
-In 0.4.3 (the views change with 0.5.0, see [../planned.md](../planned.md)):
+As in 0.4.3 (the views change later in 0.5.0, see [../planned.md](../planned.md)):
 
 - The view `rendering` shows rendering records by outcome and tool family. `untextured` shows
   documents that are still waiting for `md`.

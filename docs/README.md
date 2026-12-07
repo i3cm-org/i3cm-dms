@@ -1,8 +1,9 @@
 # Documentation
 
-Where to start, by what you want to do. These pages describe the released module 0.4.3 for kernel
-0.11.3, which is also the interface on `main`. Work for kernel 0.12 is in progress and listed in
-[planned.md](planned.md).
+Where to start, by what you want to do. These pages describe module 0.5.0-alpha.1 (unreleased),
+which requires kernel 0.12. The released module 0.4.3 for kernel 0.11.3 is described on `main`.
+What is still to come for kernel 0.12 is listed in [planned.md](planned.md), the changes per version
+in [../CHANGELOG.md](../CHANGELOG.md).
 
 | You want to | Read |
 |---|---|
@@ -12,7 +13,7 @@ Where to start, by what you want to do. These pages describe the released module
 | Write a renderer or an unpacker | [developer/renderers-and-unpackers.md](developer/renderers-and-unpackers.md) |
 | Install and run the module | [operator/README.md](operator/README.md) |
 | Give people and agents rights, set up scanners | [tenant-admin/README.md](tenant-admin/README.md) |
-| See what changes with kernel 0.12 | [planned.md](planned.md) |
+| See what is still to come for kernel 0.12 | [planned.md](planned.md) |
 
 The kernel's documentation explains objects, rooms, rights, views, the API and the file system that
 this module builds on: [i3cm-base/docs](https://github.com/i3cm-org/i3cm-base/tree/main/docs).

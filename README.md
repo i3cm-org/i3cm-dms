@@ -30,9 +30,21 @@ attachments are all documents.
 This repository holds the declarative part of the module (`i3cm/`: types,
 profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
-the storage, full-text search and file-system functions of the i3cm core. The
-module requires `base`, is mandatory (every tenant has it) and owns one room,
-the module room `dms`.
+the storage, full-text search and file-system functions of the i3cm core.
+
+**Version and kernel.** This branch holds module version `0.5.0-alpha.1`
+(unreleased), which **requires kernel 0.12** and the module interface
+`i3cm:module@0.8.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
+0.4.3 does not load on kernel 0.12. `0.5.0-alpha.1` is an intermediate step
+towards 0.5.0: what is still missing is listed in [docs/planned.md](docs/planned.md),
+the changes in [CHANGELOG.md](CHANGELOG.md).
+
+The module requires `base`, is mandatory (every tenant has it) and owns two
+rooms: the module room `dms`, and `dms-nobody`, an empty placeholder room (see
+[Profiles](#profiles)). Each scan source has its own room directly below `dms`.
+Rights act at rooms: the readers of a scan source read what lies in the
+source's room, through an assignment of `dms:sourceReader` at that room, which
+an administrator makes by hand in this version.
 
 The reference documentation is in [docs/](docs/README.md):
 
@@ -45,17 +57,111 @@ The reference documentation is in [docs/](docs/README.md):
 | [operator/README.md](docs/operator/README.md) | versions, installing, running |
 | [tenant-admin/README.md](docs/tenant-admin/README.md) | profiles, scan sources, rooms |
 | [decisions/](docs/decisions/README.md) | why the module is built this way |
-| [planned.md](docs/planned.md) | the rework for kernel 0.12 (in progress) |
+| [planned.md](docs/planned.md) | what is still to come for kernel 0.12 |
+| [CHANGELOG.md](CHANGELOG.md) | changes per version |
 
 ## At a glance
 
 - **Types:** `dms:Document` (content, media type, texts `txt`, `html`, `md`, `mdplain`), `dms:Image`
   (images of `md`), `dms:Rendition` and `dms:UnpackAttempt` (records of rendering and unpacking),
   `dms:ScanSource` (a scanner or watched folder with its own room), `dms:Binder` (a file folder).
-- **Operations:** `import`, `render`, `setMdplain`, `addParts`, `finishUnpack`, `createScanSource`;
-  hooks `onContent` and `checkSourceLink`.
+- **Operations:** `import`, `render`, `setMdplain`, `addParts`, `finishUnpack`, `createScanSource`,
+  `file`; hooks `onContent` and `checkSourceLink`.
 - **Profiles:** `reader`, `clerk`, `sourceReader`, `renderer`, `unpacker`, `importer`,
   `sourceAdmin`.
+
+## Profiles
+
+No profile carries a condition (kernel 0.12 refuses them). A right holds in the
+room an assignment names and in the rooms below it; without a room in the
+assignment, it holds in the profile's own fixed room. The full table is in
+[docs/tenant-admin/](docs/tenant-admin/README.md#profiles).
+
+| Profile | In short |
+|---|---|
+| `reader` | reads documents, records, images, scan sources and binders |
+| `clerk` | `reader`, plus writing, creating and deleting documents, images and binders; files documents into rooms through `file` (no `place` or `remove` of its own); reads rooms |
+| `sourceReader` | reads the documents, records and images of one scan source and the source itself, when assigned at the source's room |
+| `renderer`, `unpacker` | read documents everywhere and record their attempts; results only through `render`, `addParts`, `finishUnpack` |
+| `importer` | creates documents in the module room and the rooms of scan sources; reads nothing |
+| `sourceAdmin` | manages scan sources and names their readers |
+
+**Assign `sourceReader` per scan source, by hand, at the source's room.**
+`createScanSource` answers the id of the source's room as `room`. Then:
+
+```sh
+curl -X POST "$I3CM/v1/assignments" -H "Authorization: Bearer $TOKEN" \
+  -d '{"profile": "dms:sourceReader", "carrier": "<account or group>", "room": "<room of the source>"}'
+```
+
+- An assignment **without `room`** acts at the placeholder room `dms-nobody`
+  and reads nothing.
+- Naming an account or group in the source's `readers` gives no right in this
+  version, and removing it from `readers` does **not** end its assignment: end
+  the assignment as well.
+- **Never put anything into `dms-nobody`.** The module keeps it empty: no code of
+  the module puts anything there, and `file` and `import` refuse it. That does
+  not make it impossible: the module's carrier and `clerk` hold their rights at
+  the root room, which covers `dms-nobody` too, so a clerk could create a
+  document there through the kernel's API. Whatever lies there would be read by
+  every account with an assignment of `sourceReader` without a room.
+- Compared with 0.4.3, readers of a scan source lose the documents of the
+  source that do not lie in the source's room (in 0.4.3 the right followed the
+  source into every room). Documents are imported into the source's room; one
+  that a clerk moved out of it is no longer read by the source's readers.
+- Assign `sourceReader` only at rooms of scan sources: at any other room it
+  reads every document there.
+
+## Operations
+
+All operations take their files as pickup tickets (`ticket`, values `tk_…`,
+from `POST /v1/uploads`); the former parameter `upload` is refused with
+`dms.bad_params`. If a call fails, its tickets stay valid. Details:
+[docs/developer/operations.md](docs/developer/operations.md).
+
+- **`import`** stores a file as a document in a scan source (its room), a room,
+  or the module room. The reserved rooms `dms-nobody` and (later) the work room
+  are refused as `room`.
+- **`render`** stores a renderer's result. The images are created by the
+  module's carrier; renderers no longer create images.
+- **`file {id, room, from?}`** places a document in one more room, or moves it
+  from `from` to `room`. The caller must read the document and be a clerk in
+  `room` (and in `from`); for a document that is not frozen, the caller must
+  also be able to write it, because placing it gives it every right that holds
+  in the target room. `file` asks "is the caller a clerk here" as
+  `create@dms:Binder` at the room: of the module's profiles only `clerk` may
+  create binders. A profile that may create documents but not binders
+  therefore cannot use `file`. Parts of archives, objects of other modules,
+  `dms-nobody` and the rooms of scan sources are refused.
+- **Moving in views.** Dragging a document to another folder of a view is a
+  `move` of the kernel and needs `place` and `remove`, which `clerk` no longer
+  has. Clerks file documents with `dms:file`.
+- **`createScanSource`** creates a scan source with its own room directly below
+  `dms`; `parent` is taken only when it is the module room.
+- **New content of an archive** deletes at most 50 of its parts per order, the
+  innermost first. Parts left over stay until a clerk deletes them; until then,
+  unpacking the archive again stops at their paths with `dms.duplicate_part`.
+- **Deleting a scan source** (`sourceAdmin`) deletes only the source. Its room
+  and the assignments of `sourceReader` there stay; a tenant administrator ends
+  the assignments and removes the room once it is empty.
+
+## Errors
+
+Errors are JSON objects with `error_id`, `description`, `params`, `hint` and
+`status`. New in this version:
+
+| Error id | Status | Meaning |
+|---|---|---|
+| `dms.bad_parent` | 422 | `createScanSource`: `parent` is not the module room |
+| `dms.reserved_room` | 409 | `file`, `import`: the room is `dms-nobody`, the work room, or (for `file`) the room of a scan source |
+| `dms.part_follows_whole` | 409 | `file`: a part lies where its whole lies |
+| `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
+| `dms.not_a_document` | 409 | `file`: only documents are filed |
+| `dms.not_a_part` | 409 | the module's carrier would delete a document that is not a part of the archive it works on; nothing is deleted |
+
+`dms.bad_params` also answers `upload` (now `ticket`). Passed through from the
+kernel: `ticket.invalid`, `placement.owned`, `object.last_room`. The full list
+is in [docs/developer/operations.md](docs/developer/operations.md#errors).
 
 ## Build and test
 
@@ -64,10 +170,9 @@ cd ops && cargo test -p dms-logic
 cargo build --release --target wasm32-wasip2 -p dms-ops   # target/wasm32-wasip2/release/dms_ops.wasm
 ```
 
-Status: the released version is 0.4.3, for kernel 0.11.3 and the module interface
-`i3cm:module@0.6.6`. `main` is being reworked for kernel 0.12 (see [docs/planned.md](docs/planned.md));
-its interface is still that of 0.4.3. Every push runs lint, the kernel's `typecat check`, clippy,
-build and unit tests in continuous integration.
+Every push runs lint, the kernel's `typecat check` (against the kernel 0.12
+commit named in `.github/workflows/ci.yml`), clippy, build and unit tests in
+continuous integration.
 
 ## License
 

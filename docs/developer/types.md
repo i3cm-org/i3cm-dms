@@ -1,6 +1,7 @@
 # Types, named filters and views
 
-> Describes the released module 0.4.3 (kernel 0.11.3), which is also the interface on `main`. Changes for kernel 0.12 are listed in [../planned.md](../planned.md).
+> Describes module 0.5.0-alpha.1 (unreleased, requires kernel 0.12) as built on this branch. What
+> is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documents.ts`, profiles, filters, operations and hooks in `i3cm/module.ts`, views in `i3cm/aspects/documents.ts`, texts in `i3cm/i18n/`, the UI template in `i3cm/ui/dms.html`.
 
@@ -17,7 +18,7 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `source` (the scan source it was imported from), `duplicateOf` (the original
   with the same content). A file taken out of an archive is a part of it:
   `container` points to the archive (`@partOf` with `@inheritsRights`: it lies
-  in the archive's room, is read and written with the rights on the archive,
+  in the rooms of the archive, is read and written with the rights on the archive,
   moves with it and is deleted with it; the archive shows its parts at the end
   `parts`), `archivePath` is its path in the archive, `archiveId` repeats the
   archive's id so that its parts can be searched (queries do not follow
@@ -45,10 +46,12 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   (`document`) and deleted with it. Has content, a `name` (`md` links to it by
   that name), and optionally `page` and `caption`. The images of a document
   belong to its `md`: a new rendering replaces them, new content deletes them.
-- `dms:ScanSource`: a scanner or watched folder with its own room (`room`).
-  `name`, `location` (shown only, never credentials), `description`,
-  `lastImportAt`; `readers` are the accounts and groups that may read its
-  documents (profile `sourceReader`).
+- `dms:ScanSource`: a scanner or watched folder with its own room (`room`),
+  directly below the module room. `name`, `location` (shown only, never
+  credentials), `description`, `lastImportAt`; `readers` names the accounts and
+  groups meant to read its documents. In this version `readers` gives no right
+  by itself: they read through an assignment of `sourceReader` at the source's
+  room (see [../tenant-admin/README.md](../tenant-admin/README.md#scan-sources)).
 - `dms:Binder`: a file folder collecting documents (`name`, `description`); its
   documents are those that name it in `concerns`.
 

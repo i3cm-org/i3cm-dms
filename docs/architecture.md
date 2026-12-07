@@ -7,8 +7,8 @@ module is built and how a document travels from import to search. The why is in
 lock, named filter, view) are explained in the
 [kernel's documentation](https://github.com/i3cm-org/i3cm-base/tree/main/docs).
 
-> Describes the released module 0.4.3 (kernel 0.11.3), which is also the interface on `main`.
-> The changes for kernel 0.12 are in [planned.md](planned.md).
+> Describes module 0.5.0-alpha.1 (unreleased, requires kernel 0.12) as built on this branch. What
+> is still to come for kernel 0.12 is in [planned.md](planned.md).
 
 ```mermaid
 flowchart LR
@@ -51,7 +51,7 @@ system are functions of the kernel. The module uses them and does not rebuild th
 
 ## A document's way
 
-1. **In.** A file arrives through `import` (scan sources, uploads), as a mail attachment from the
+1. **In.** A file arrives through `import` (scan sources, uploads passed as pickup tickets), as a mail attachment from the
    mail module, or as a file dropped into a folder of a view. A hook keeps `contentHash` in step with
    the content. `import` uses it to find duplicates.
 2. **Into a list.** A document with content but without `md` appears in the work list of the tool
@@ -74,7 +74,8 @@ not do itself are done as one of the module's carriers. A carrier is an account 
 for the module. The module has two carriers:
 
 - `system` (profile `keeper`): duplicate search, links to sources and originals, `contentHash`, the
-  texts of renderers, the parts of archives, and discarding derived results on new content.
+  texts and images of renderers, the parts of archives, discarding derived results on new content,
+  and placing and moving documents for `file`.
 - `rooms` (profile `roomMaker`): the rooms of scan sources.
 
 Carriers act only inside the module's operations and hooks. Their profiles are not meant for people

@@ -29,3 +29,18 @@ See [../planned.md](../planned.md). Existing tenants move in one step through th
 
 - The filing rule needs a kernel feature that is not available yet; the step is split, and the parts that need it come later.
 - The order of the modules' upgrade hooks is open and affects how many leftovers stay on frozen documents.
+
+## Update for 0.5.0-alpha.1
+
+The step is split because the kernel's filing rules and assignments made from module code are not
+available yet. Built in 0.5.0-alpha.1:
+
+- profiles without conditions; `sourceReader` with one right at the new, empty placeholder room
+  `dms-nobody`, assigned by hand at the room of each scan source (point 1 without the filing rule);
+- point 3: `file`, with the clerk asked as `create@dms:Binder` at the room; it refuses
+  `dms-nobody` and the rooms of scan sources (the work room once it exists);
+- from point 4: scan-source rooms directly below `dms`.
+
+Still to come: the filing rule and the assignments from `readers` (point 1), the work room and the
+records as objects (points 2 and 5), `mdplain` cut by the module (point 6), and `deleteScanSource`
+(point 4).

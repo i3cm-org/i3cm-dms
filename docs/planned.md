@@ -1,20 +1,21 @@
 # Planned: the module on kernel 0.12
 
-> **Status: in progress.** Nothing on this page is released. The released module is 0.4.3 for
-> kernel 0.11.3, and its interface is what the other pages describe. Version 0.5.0 will run on
-> kernel 0.12 only, and a tenant moves to it in one step. Details may change until 0.5.0 is tagged. Open questions are marked and collected at the end.
+> **Status: in progress.** Except the rows marked done below, nothing on this page is built yet.
+> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-alpha.1 for kernel 0.12, which the
+> other pages describe. Version 0.5.0 will run on kernel 0.12 only, and a tenant moves to it in one
+> step. Details may change until 0.5.0 is tagged. Open questions are marked and collected at the end.
 
 Kernel 0.12 changes how rights, frozen objects and files work. The module follows these changes in
-small steps. Each step is a commit on `main` and is reviewed before the next one starts.
+small steps, each a pre-release `0.5.0-alpha.N` on a branch, reviewed before the next one starts.
 
 | Step | Content | State |
 |---|---|---|
-| logic without kernel dependency | `mdplain` cut by the module, rooms of an object as a list, deleting the parts of an archive in batches, reconciling records, checks for `file` and `retry` | done on `main`, not yet exposed through operations |
-| records as objects | rendering and unpacking records become objects of their own in `dms/work`; `retry`, `sweepRecords` | planned, next |
-| rooms and rights | rooms `dms` and `dms/work`, profiles without conditions, readers of a scan source as assignments at its room, `file` | planned |
-| filing rule for scan sources | documents follow their source's room; `import` per source, `createScanSource`, `deleteScanSource` | planned; needs the kernel's filing rules |
+| logic without kernel dependency | `mdplain` cut by the module, rooms of an object as a list, deleting the parts of an archive in batches, reconciling records, checks for `file` and `retry` | done |
+| runs on kernel 0.12 (0.5.0-alpha.1) | profiles without conditions, room `dms-nobody`, `sourceReader` assigned by hand at a source's room, pickup tickets, images created by the carrier, `file`, scan-source rooms directly below `dms`, module interface 0.8.0 | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
+| records as objects | rendering and unpacking records become objects of their own in `dms/work`; `retry`, `sweepRecords`; derived texts on frozen documents | planned, next |
+| readers and filing rule for scan sources | readers of a scan source as assignments the module makes at its room; documents follow their source's room; `import` per source, `deleteScanSource` | planned; needs the kernel's filing rules and assignments from module code |
 | docling after the first text | docling on every PDF and scan, replacing `md` on success; existing documents at a limited rate | planned |
-| frozen documents, references, tickets | derived texts on frozen documents, files passed as pickup tickets | planned |
+| frozen documents, references | binders hold their documents (`items`); the hook `checkSourceLink` goes | planned |
 | images and parts of frozen documents | objects of their own next to the frozen document, in all its rooms; `alignRooms` | planned |
 | upgrade of existing tenants | one hook that moves records, rights and rooms of a tenant | planned |
 | pages, icons, colours | a setup page per level, icons and colours of the types | planned |
@@ -24,23 +25,25 @@ small steps. Each step is a commit on `main` and is reviewed before the next one
 Kernel 0.12 drops conditions from rights: a right holds in a room and in the rooms below it. The
 module changes accordingly.
 
-- **Rooms.** The module owns `dms` and a new work room `dms/work` for the records of rendering and
-  unpacking. Scan sources keep a room of their own, always directly below `dms`.
+Already built in 0.5.0-alpha.1: profiles without conditions, the placeholder room `dms-nobody`,
+scan-source rooms directly below `dms` (`dms.bad_parent`), and `file` (see
+[developer/operations.md](developer/operations.md#file)). Still to come:
+
+- **Rooms.** A new work room `dms/work` for the records of rendering and unpacking. `file` and
+  `import` then refuse it as well.
 - **Readers of a scan source.** Naming an account or group in `readers` creates an assignment of
-  the profile `sourceReader` at the source's room. Removing it ends that assignment.
+  the profile `sourceReader` at the source's room. Removing it ends that assignment. With this
+  step `sourceReader` loses its fixed room `dms-nobody`. Until then an administrator assigns
+  `sourceReader` by hand at the source's room (see
+  [tenant-admin/README.md](tenant-admin/README.md#scan-sources)).
 - **Documents from a scan source** lie in the source's room. A filing rule of the module moves a
   document there when its `source` is set, and back to `dms` when it is removed.
-- **`file`** (new) files a document into one more room, or moves it from one room to another. The
-  caller must be able to read the document and to write documents in the target room (and in the
-  room it leaves when moving). For a document that is not frozen the caller must also be able to
-  write the document itself, because placing a document in a room gives it every right that holds
-  there. It acts as the module's carrier, so
-  people's profiles no longer carry the kernel's `place` and `remove` rights. Parts of archives,
-  objects of other modules, the work room `dms/work` and the rooms of scan sources are refused.
+- **`import` with `source`** creates the document in the module room `dms` and lets the filing
+  rule move it; the right to create documents is checked per source.
 - **`deleteScanSource`** (new) removes a scan source in steps: it stops new imports, ends the
   readers' assignments, moves the documents back to `dms` in batches, then deletes the source and
   its room when that room is empty. A source with frozen documents cannot be deleted.
-- Scan-source rooms lie directly below `dms`, and `dms` is the fallback room. The filing rule needs
+- `dms` is the fallback room of the filing rule. The filing rule needs
   a kernel feature that is not available yet; the parts of this step that need it come later.
 
 ## Records of rendering and unpacking
@@ -69,13 +72,6 @@ frozen document keeps all its types unchanged, but its rendering may still be re
   right `derive` covers exactly this; the renderer and unpacker profiles hold it.
 - `md` larger than 4 MiB is not cut into `mdplain`; the text is ended and the record names the
   reason.
-
-## Files
-
-- Operations take files as pickup tickets (`ticket`, values `tk_…`) instead of upload handles
-  (`upload`). This applies to `import`, to `images[]` in `render` and to `parts[]` in `addParts`.
-  A call with `upload` is refused with `dms.bad_params` and a hint.
-- If an order fails, the ticket stays valid and can be used again.
 
 ## Search
 
@@ -111,17 +107,16 @@ frozen document keeps all its types unchanged, but its rendering may still be re
 - Operations that change many objects work in batches of at most 50.
 - `import` with `source` checks the right to create documents in that source's room. An importer
   that holds it only at the source's room cannot pass `concerns`.
-- File parameters and the kernel's own check of `source` are to be confirmed on the released
-  kernel 0.12.
+- The kernel's own check of `source` is to be confirmed on the released kernel 0.12.
 
 ## Other changes for agents and administrators
 
 - `render` requires `contentHash` of the document as read.
-- An archive whose parts could not all be deleted in one order is marked `stale` and emptied in
-  batches through `retry`; the state `started` goes away.
+- An archive whose parts could not all be deleted in one order (new content deletes at most 50 per
+  order already) is marked `stale` and emptied in batches through `retry`; the state `started`
+  goes away.
 - The views `rendering` and `untextured` are replaced by a setup page.
 - `sourceAdmin` no longer deletes scan sources directly; `deleteScanSource` does it.
-- Scan sources lie directly below `dms` only.
 
 ## Removed
 

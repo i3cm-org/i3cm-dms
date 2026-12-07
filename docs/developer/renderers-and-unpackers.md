@@ -1,8 +1,8 @@
 # Writing a renderer or an unpacker
 
-> Describes the released module 0.4.3 (kernel 0.11.3), which is also the interface on `main`. With
-> kernel 0.12 the work lists select records instead of documents and files travel as tickets; see
-> [../planned.md](../planned.md).
+> Describes module 0.5.0-alpha.1 (unreleased, requires kernel 0.12) as built on this branch. What
+> is still to come for kernel 0.12 is in [../planned.md](../planned.md); there, for example, the work lists
+> select records instead of documents.
 
 The module does not read file contents itself. External agents do that work; they are not part
 of this repository, and any agent with the right profile can take the role: **renderers** turn
@@ -15,7 +15,7 @@ the filters in [types.md](types.md#named-filters).
 
 | Agent | Profile | What it can do |
 |---|---|---|
-| renderer | `dms:renderer` | read documents and images in every room, record rendering attempts; results only through `render` |
+| renderer | `dms:renderer` | read documents and images in every room, record rendering attempts; results only through `render`, which also creates the images as the module's carrier |
 | unpacker | `dms:unpacker` | read documents in every room, record unpacking attempts; parts only through `addParts` and `finishUnpack` |
 
 Neither profile can change a document's attributes, content or texts directly.
@@ -29,11 +29,12 @@ Neither profile can change a document's attributes, content or texts directly.
    `POST /v1/locks {"filter": "@dms:needsMdOcr", "limit": 5}`. A lock takes a document with all its
    parts.
 3. **Read the content** (`GET /v1/objects/{id}/content`) and render it.
-4. **Upload images** (`POST /v1/uploads`) and keep their handles. Name each image as `md` links it:
+4. **Upload images** (`POST /v1/uploads`) and keep their pickup tickets (`tk_…`). Name each image as `md` links it:
    `images/<name>/<name>`. Never embed images as `data:` URIs.
 5. **Store the result** with `POST /v1/modules/dms/ops/render`, the lock in the header `I3cm-Lock`:
    `stage` (the tool family), `outcome` (`ok`, `poor`, `empty`, `skipped`, `failed`), tool name and
-   version, figures, and with `ok` the texts `md` and `mdplain` and the images.
+   version, figures, and with `ok` the texts `md` and `mdplain` and the images, each with its
+   `ticket` (`upload` is refused). If the call fails, the tickets stay valid; send them again.
 6. **Release the lock.** `render` does not release it. Release it yourself
    (`POST /v1/locks/{id}/release` or `DELETE /v1/locks/{id}`), or send `I3cm-Lock-Release: true`
    with the call. An unreleased lock expires after the kernel's lock time. A failed attempt stays in
@@ -52,8 +53,8 @@ after the first has written. In every case nothing is written.
 
 1. **Lock archives** from `needsUnpack` (ZIP, tar, gzip). A lock takes an archive with all its
    parts. Refresh it (`POST /v1/locks/{id}/refresh`) during a long run of `addParts`.
-2. **Take the files out** and upload each one.
-3. **Store them in groups** of up to 50 with `addParts` (path, media type, size, upload handle),
+2. **Take the files out** and upload each one; keep its pickup ticket.
+3. **Store them in groups** of up to 50 with `addParts` (path, media type, size, `ticket`),
    with `contentHash` of the archive as read. It is optional, but without it a changed archive is
    not detected. Paths already stored are refused with `dms.duplicate_part` and listed: leave them
    out and send the rest again. If the archive waits for an outer archive
@@ -72,6 +73,8 @@ so give the profile to trusted agents only.
 ## What the module does after you
 
 - New content of a document ends its `md` and `mdplain`, deletes its images and its rendering
-  record, and for an archive deletes its parts: the document comes back into its list.
+  record, and for an archive deletes up to 50 of its parts per order: the document comes back into
+  its list. If parts are left over, a new unpacking stops at their paths (`dms.duplicate_part`)
+  until a clerk has deleted them.
 - A document that has `md` is refused by `render` (`dms.md_present`). To render it again, a clerk
   ends `md` and `mdplain` and removes the rendering record.

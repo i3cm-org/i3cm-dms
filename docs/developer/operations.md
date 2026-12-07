@@ -1,6 +1,7 @@
 # Operations, hooks and errors
 
-> Describes the released module 0.4.3 (kernel 0.11.3), which is also the interface on `main`. Changes for kernel 0.12 are listed in [../planned.md](../planned.md).
+> Describes module 0.5.0-alpha.1 (unreleased, requires kernel 0.12) as built on this branch. What
+> is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 ## Operations
 
@@ -8,21 +9,27 @@
 logic in `ops/logic` with unit tests, a thin component in `ops/component`.
 Operations are called with `POST /v1/modules/dms/ops/<name>` and a JSON object
 of parameters; files are uploaded first (`POST /v1/uploads`) and passed by
-their handle. Each call is one order: if any step fails, nothing is written.
+their pickup ticket (`ticket`, a value `tk_…`). The former parameter `upload`
+is refused with `dms.bad_params` and a hint. A ticket the kernel does not know,
+or one already used or expired, gives `ticket.invalid` (409), passed through.
+If a call fails, its tickets stay valid and can be sent again. The module
+interface is `i3cm:module@0.8.0`. Each call is one order: if any step fails, nothing is written.
 The caller's rights are checked first; what callers may not do themselves the
 operations do as the carriers `system` (profile `keeper`) and `rooms` (profile
 `roomMaker`).
 
 ### `import`
 
-`{upload, mediaType, filename?, source? | room?, title?, documentDate?,
+`{ticket, mediaType, filename?, source? | room?, title?, documentDate?,
 sender?, concerns?}` → `{id, duplicateOf?}`
 
 Stores a file as a document: in the room of the scan source `source` (its id),
 else in `room`, else in the module room `dms`. Giving both `source` and `room`
 is refused. `source` must be an object id (a UUID): a malformed one gives
 `dms.bad_params`, one that names no scan source with its own room gives
-`dms.bad_source`. `title` defaults to the file name, else to `Document <date>`;
+`dms.bad_source`. The module's reserved rooms are refused as `room`
+(`dms.reserved_room`, 409): the placeholder room `dms-nobody`, and the work
+room once a later version brings it. `title` defaults to the file name, else to `Document <date>`;
 `documentDate` is `YYYY-MM-DD`; `concerns` lists up to 100 object ids, each of
 which the caller must be able to read.
 
@@ -32,7 +39,8 @@ to it and `lastImportAt` is set; imports into one source run one after the
 other. `contentHash` is set from the content's SHA-256.
 
 Duplicates are found by `contentHash`. A file already imported from the same
-source is refused with `dms.duplicate` (the upload stays unused). Otherwise
+source is refused with `dms.duplicate` (the ticket stays valid). No error of
+`import` names a content hash. Otherwise
 the new document points to the original with `duplicateOf`: the oldest
 document with that content that is not itself a duplicate. Ids of other
 documents (`duplicateOf` in the result, `params.existing` in the error) are
@@ -41,14 +49,17 @@ reported only when the caller may read them.
 ### `render`
 
 `{id, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?,
-mdplain?, images?}` → `{id, tries}`
+mdplain?, images?: [{ticket, mediaType, name, page?, caption?}]}` → `{id, tries}`
 
 Stores a renderer's result for document `id`; `stage` and `outcome` take the
 values of `mdStage` and `mdOutcome`. It writes the rendering record (in the
 caller's identity; `tries` continues the count when the last attempt was of the
 same family and starts at 1 otherwise; `toolVersion`, `note` and the figures of
 an earlier attempt are cleared) and, for `ok`, the images in the document's
-room and the texts `md` and `mdplain`. `poor` may carry them too, but only at
+first room (the kernel lists them in all its rooms) and the texts `md` and
+`mdplain`. The images are created by the module's carrier: linking an image to
+its document as a part needs the right to write the document, which a renderer
+does not have. `poor` may carry them too, but only at
 the last stage of the document's media type: OCR and the text layer of a PDF
 are followed by the next stage, which needs the document without `md`, so
 there `poor` with texts is refused (`dms.poor_not_final`); a weak text found at
@@ -64,7 +75,7 @@ parts of mails, exactly as in the work lists; media type parameters and case do
 not matter. Any other combination, and any media type no family handles, is
 refused with `dms.stage_mismatch` before anything is written.
 
-`images` is a list of up to 500 `{upload, mediaType, name, page?, caption?}`.
+`images` is a list of up to 500 `{ticket, mediaType, name, page?, caption?}`.
 A name is a plain file name of at most 200 bytes: no leading dot, no
 surrounding spaces, no control characters and none of
 ``/ \ ( ) [ ] < > " ' ` * : ? | # %``. Names must be unique within one call,
@@ -75,8 +86,9 @@ The renderer's order is bound to the version of the document read at the start,
 so two renderers without a lock cannot both write: the second gets
 `version.changed`. Then, with texts, the module's carrier deletes the images the
 document still has from an earlier `md` (at most 500; more are refused with
-`dms.too_many_images`) and writes the texts; results without texts leave the
-images.
+`dms.too_many_images`), creates the new images and writes the texts; results
+without texts leave the images. A frozen document cannot be rendered in this
+version: the kernel refuses the record with `object.frozen`.
 A failing step cancels the whole call. A document that has `md` is refused
 (`dms.md_present`). To render a document again, end `md` and `mdplain` and
 remove its rendering record (detach `dms:Rendition`), or give it new content.
@@ -103,7 +115,7 @@ an empty text, a `data:` URI, a document without `md` or with `mdplain`.
 
 ### `addParts`
 
-`{id, parts: [{upload, mediaType, path, size, filename?}], contentHash?, tool?, toolVersion?}`
+`{id, parts: [{ticket, mediaType, path, size, filename?}], contentHash?, tool?, toolVersion?}`
 → `{parts: [{path, id}]}`
 
 Stores up to 50 files an unpacker took out of the archive `id` (filter
@@ -136,9 +148,9 @@ them, and so on) holds at most 10,000 parts and 4 GiB (`dms.too_many_parts`):
 close the archive with `skipped` and the note `archive.limit`. Then, in the
 caller's identity and bound to the version of the archive read before, the
 unpacking record (`partial`, counts added); as the module's carrier, the parts
-(documents in the archive's room with `title`, `archivePath` and `archiveId`, their
-content from the caller's uploads, which this uses up, linked to the archive
-as `container`) and the counts of the tree on the outermost archive. Parts are
+(documents in the archive's first room, listed by the kernel in all its rooms,
+with `title`, `archivePath` and `archiveId`, their content from the caller's
+tickets, linked to the archive as `container`) and the counts of the tree on the outermost archive. Parts are
 documents like any other and go through the renderers' lists. The room, the
 type and the attributes of a part are the module's; other fields of the call
 are ignored.
@@ -184,12 +196,53 @@ the header `I3cm-Lock`.
 `{name, parent?, location?, description?, readers?}` → `{id, room}`
 
 Creates a scan source, in the caller's identity, with its own room named like
-it under the room `parent` (by default the module room `dms`). The rights of
-`sourceAdmin` and of the module's carrier cover the module room and the rooms
-below it, so `parent` has to lie there. `readers` lists up to 50 ids of
+it directly below the module room `dms`, and answers the id of that room as
+`room`. `parent` may be left out; given, it must be the id of the module room
+(`dms.bad_parent`, 422 otherwise): rights act downwards, so the readers of a
+source above another would read the documents of the one below. `readers` is
+stored on the source but gives no right in this version: assign
+`dms:sourceReader` at the source's room (see
+[../tenant-admin/README.md](../tenant-admin/README.md#scan-sources)). `readers` lists up to 50 ids of
 accounts or groups the caller can read; name a group instead of many accounts.
 A `location` with credentials (`user@host`, `scheme://user:password@host`) is
 refused: credentials belong to the importer's configuration.
+
+### `file`
+
+`{id, room, from?}` → `{id, rooms}`
+
+Places the document `id` in one more room (`room`), or, with `from`, moves it
+from `from` to `room`. `rooms` lists the document's rooms afterwards. Checked
+in this order, before anything is written:
+
+1. The caller reads the document (else `object.not_found`); it is a
+   `dms:Document` (`dms.not_a_document`).
+2. The caller is a clerk in `room` and, with `from`, in `from`. The module asks
+   `create@dms:Binder` at the room: at a room the kernel answers only
+   `create@<type>`, and of the module's profiles only `clerk` may create
+   binders (`create@dms:Document` would let importers through). A profile that
+   may create documents but not binders therefore cannot use `file`. Both must
+   be rooms (`dms.bad_params` otherwise); `from` must be a room of the
+   document. Otherwise `rights.denied`.
+3. For a document that is not frozen, the caller must also be able to write
+   it: placing an object in a room gives it every right that holds there, so a
+   mere reader could otherwise take a document into a room where they write and
+   delete. For a frozen document the room rights are enough.
+4. Refused: a part of an archive (`dms.part_follows_whole`: parts lie where
+   their whole lies), an object with a type of another module
+   (`dms.foreign_type`: its module moves it), and as `room` or `from` the
+   placeholder room `dms-nobody` or the room of a scan source
+   (`dms.reserved_room`: documents come into a source's room only through
+   `import` with `source`).
+
+The module reads the document's rooms as its carrier (a clerk need not read
+every room of a document) and asks the questions as the caller. Then the
+carrier places (`place`) or moves (`move`) the document. A document already in
+`room` without `from` is left as it is. The kernel's own refusals pass through:
+`object.last_room` (the last room is never left) and `placement.owned`.
+
+Dragging a document to another folder of a view is a `move` of the kernel and
+needs `place` and `remove`, which no profile for people has: clerks use `file`.
 
 ### Hook `onContent`
 
@@ -198,18 +251,22 @@ writing content, and keeps `contentHash` in step with it. On first content it
 sets the hash. When the content was replaced, it also ends `md` and `mdplain`,
 deletes the images, detaches the rendering record and ends the link
 `duplicateOf`, so that the document falls into its renderer's filter again;
-of an archive it also deletes the parts (and theirs) and detaches the
+of an archive it also deletes its parts, at most 50 documents per order and
+the innermost first (an archive inside goes only once it is empty), detaches the
 unpacking record and ends its `unpackState`, so that the new archive is
-unpacked again. All in the
-order that wrote the content: replacing the content of an archive with
-thousands of parts may exceed the time of one order. A part the carrier may
+unpacked again. Parts left over end the hook without an error (`partsMore` in
+its answer); a clerk deletes them. Until then, unpacking the new archive stops
+at their paths with `dms.duplicate_part`. The carrier deletes only documents
+bound to the archive by `container`; any other target stops the hook with
+`dms.not_a_part` and nothing is written. Frozen parts are kept. All in the
+order that wrote the content. A part the carrier may
 not delete refuses the new content as a whole: a part under someone else's
 lock, opened in an online office, or carrying a type of another module
 (deleting needs the right for every type). Release it, or a clerk unlinks it
 from the archive, then write the content again. The hook deletes the parts of
-any document with new content; its carrier may delete documents only while
-they are parts (`container`), so a module that grants writing documents
-without deleting them still cannot have unrelated documents deleted.
+any document with new content; it deletes only documents whose `container` is
+the archive (or, below it, a part of it), so a module that grants writing
+documents without deleting them still cannot have unrelated documents deleted.
 Documents without content, content for which the core reports no hash, mails
 and hashes of other methods (another prefix than `sha256:`) are left alone;
 for those the owning module also keeps the parts of an archive.
@@ -218,11 +275,11 @@ Needs a core that ends a text with `"content": null`.
 ### Hook `checkSourceLink`
 
 Runs before a link at the end `source` of a document is made, from either
-side, in the identity of the order. The readers of a scan source read its
-documents in every room, so tying a document to a source needs the right to
-write the document (`write@dms:Document`), not only the source: `import` links
-as the module's carrier, a `clerk` files documents. Refused otherwise with
-`rights.denied`.
+side, in the identity of the order. Tying a document to a source needs the
+right to write the document (`write@dms:Document`), not only the source:
+`import` links as the module's carrier, a `clerk` files documents. Refused
+otherwise with `rights.denied`. Setting `source` does not move a document into
+the source's room in this version.
 
 ## Errors
 
@@ -231,7 +288,7 @@ next step) and `status` (the HTTP status).
 
 | Error id | Status | Meaning |
 |---|---|---|
-| `dms.bad_params` | 400 | a parameter is missing or malformed; `params.param` names it |
+| `dms.bad_params` | 400 | a parameter is missing or malformed; `params.param` names it; also the former parameter `upload` (now `ticket`) |
 | `dms.render_ok_without_texts` | 400 | `render`: outcome `ok`, or `poor` with texts, without both `md` and `mdplain` |
 | `dms.render_payload_without_ok` | 400 | `render`: texts or images with another outcome than `ok` or `poor` |
 | `dms.md_inline_image` | 400 | `render`, `setMdplain`, `finishUnpack`: a text embeds an image as a `data:` URI |
@@ -241,7 +298,7 @@ next step) and `status` (the HTTP status).
 | `dms.image_name_taken` | 400 | `render`: two images of the call have the same name (`params.name`) |
 | `dms.bad_source` | 404 | `import`: no scan source with its own room under this id |
 | `dms.no_module_room` | 404 | the module room `dms` is missing in this tenant |
-| `rights.denied` | 404 | `setMdplain`: the caller may neither record renderings for the document nor write it; hook `checkSourceLink`: linking a document to a scan source without the right to write the document |
+| `rights.denied` | 404 | `setMdplain`: the caller may neither record renderings for the document nor write it; hook `checkSourceLink`: linking a document to a scan source without the right to write the document; `file`: the caller is no clerk in `room` or `from`, or may not write a document that is not frozen |
 | `dms.duplicate` | 409 | `import`: the file was already imported from this scan source (`params.existing`, if readable) |
 | `dms.duplicate_part` | 409 | `addParts`: the archive has parts for some of the paths already (`params.existing`) |
 | `dms.unpack_closed` | 409 | `addParts`, `finishUnpack`: the archive's attempt is closed (`ok`, `empty`, `skipped`); to unpack it again a clerk deletes its parts and its record and ends `unpackState` |
@@ -251,6 +308,11 @@ next step) and `status` (the HTTP status).
 | `dms.content_changed` | 409 | `addParts`, `finishUnpack`: the archive has other content than `contentHash` names |
 | `dms.md_present` | 409 | `render`: the document has `md` already |
 | `dms.mdplain_present` | 409 | `setMdplain`: the document has `mdplain` already |
+| `dms.reserved_room` | 409 | `file`: `room` or `from` is `dms-nobody` or the room of a scan source; `import`: `room` is `dms-nobody` |
+| `dms.part_follows_whole` | 409 | `file`: the document is a part of an archive; file the archive |
+| `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
+| `dms.not_a_document` | 409 | `file`: the object is not a document |
+| `dms.not_a_part` | 409 | hook `onContent`: a document to delete is not bound to the archive; nothing is deleted |
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
 | `dms.poor_not_final` | 422 | `render`: `poor` with texts on a stage that another follows (text layer or OCR of a PDF) |
 | `dms.stage_mismatch` | 422 | `render`: the tool family `stage` does not handle the document's media type |
@@ -262,9 +324,11 @@ next step) and `status` (the HTTP status).
 | `dms.not_an_archive` | 422 | `addParts`, `finishUnpack`: the document is not an archive of `needsUnpack` |
 | `dms.too_many_parts` | 422 | `addParts`: the tree of the outermost archive would exceed 10,000 parts or 4 GiB |
 | `dms.outermost_not_unpacked` | 422 | `addParts`: an archive inside another whose outermost archive has no unpacking record |
-| `dms.container_chain` | 422 | `addParts`: the chain of archives is deeper than 16 or runs in a circle |
+| `dms.container_chain` | 422 | `addParts`: the chain of archives is deeper than 16 or runs in a circle; hook `onContent`: the parts of an archive nest deeper than 32 or in a circle |
+| `dms.bad_parent` | 422 | `createScanSource`: `parent` is not the module room |
 | `dms.unpack_outcome` | 422 | `finishUnpack`: `empty` for an archive with parts |
 | `dms.unpack_payload` | 422 | `finishUnpack`: a table of contents with another outcome than `ok` or `skipped` |
 
 Errors of the core (missing rights, a held lock, an object not found) are
-passed through with their own id and status.
+passed through with their own id and status, among them `ticket.invalid`
+(409), `placement.owned`, `object.last_room` and `object.frozen`.
