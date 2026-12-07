@@ -21,7 +21,9 @@ Files reach the kernel before the call, through its upload (see the kernel's
 [Uploads](https://github.com/i3cm-org/i3cm-base/blob/main/docs/developer/api.md#uploads)):
 ask for an upload token with `POST /v1/upload-tokens` (answer `token`, `url`,
 …), send the file to `url` with `Authorization: Upload <token>`, and take the
-pickup ticket `tk_…` from the answer. Operations take it as `ticket`; the former
+pickup ticket `tk_…` from the answer. One request (`?single=1`) takes files up
+to 64 MiB; larger files go through an upload session (see the kernel's
+[Uploads](https://github.com/i3cm-org/i3cm-base/blob/main/docs/developer/api.md#uploads)). Operations take it as `ticket`; the former
 parameter `upload` is refused with `dms.bad_params` and a hint. A ticket can be
 attached once. A ticket the kernel does not know, or one already used or
 expired, gives `ticket.invalid` (409), passed through. If a call fails, its
@@ -51,7 +53,8 @@ is refused. `source` must be an object id (a UUID): a malformed one gives
 `dms.bad_source`. The module's reserved rooms are refused as `room`
 (`dms.reserved_room`, 409): the placeholder room `dms-nobody`, the work room
 once a later version brings it, and the room of a scan source (its documents
-come with `source`). `title` defaults to the file name, else to `Document <date>`;
+come with `source`; the module says so only to a caller who may create
+documents in that room, anyone else gets the kernel's `rights.denied`). `title` defaults to the file name, else to `Document <date>`;
 `documentDate` is `YYYY-MM-DD`; `concerns` lists up to 100 object ids, each of
 which the caller must be able to read.
 
@@ -249,8 +252,8 @@ in this order, before anything is written:
    binders (`create@dms:Document` would let importers through). A profile that
    may create documents but not binders therefore cannot use `file`. Both must
    be rooms (`dms.bad_params` otherwise); `from` must be a room of the
-   document, differ from `room`, and the document must not lie in `room`
-   already (`dms.bad_params`). Otherwise `rights.denied`.
+   document and differ from `room` (`dms.bad_params`). Otherwise
+   `rights.denied`.
 3. For a document that is not frozen, the caller must also be able to write
    it: placing an object in a room gives it every right that holds there, so a
    mere reader could otherwise take a document into a room where they write and
@@ -265,7 +268,10 @@ in this order, before anything is written:
 The module reads the document's rooms as its carrier (a clerk need not read
 every room of a document) and asks the questions as the caller. Then the
 carrier places (`place`) or moves (`move`) the document, with its images. A
-document already in `room` without `from` is left as it is. The kernel's own
+document already in `room` without `from` is left as it is. With `from`, a
+document that lies in `room` already is taken out of `from` only: this is how
+a document leaves one of its rooms (the placement in `room` exists, the
+kernel's `move` only removes it from `from`). The kernel's own
 refusals pass through: `object.last_room` (the last room is never left),
 `placement.owned` (a placement the object has through its whole, which ends
 only with the whole's), `room.unknown` (a deleted room) and `lock.held` (another

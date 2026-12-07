@@ -37,9 +37,12 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
    (`GET /v1/assignments?carrier=<id>`, `DELETE /v1/assignments/<id>`) and assign
    `dms:sourceReader` again at the room of each scan source (see
    [../tenant-admin/README.md](../tenant-admin/README.md#scan-sources)).
-2. **Finding a source's room and readers.** `GET /v1/objects/<source id>` lists the source's room at
-   the end `room` and the accounts and groups meant to read it at the end `readers`. Assign each of
-   them at that room.
+2. **Finding a source's room and readers.** The object view (`GET /v1/objects/<source id>`) shows
+   no ends; ask them one by one: `GET /v1/objects/<source id>/ends/room` answers the source's room,
+   `GET /v1/objects/<source id>/ends/readers` the accounts and groups meant to read it (for many
+   sources at once: `POST /v1/objects/batch` with `"references": true`). The source lies in its own
+   room, so the `rooms` field of its object view names that room as well. Assign each reader at
+   that room.
 3. **Sources below other sources.** 0.4.3 let `createScanSource` put a source's room below another
    room, also below another source's room. Rights act downwards: an assignment at the upper room
    also reads the documents of the lower source. Check the room tree
@@ -51,6 +54,13 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 5. **Scripts that moved documents.** `place`, `move` and `remove` in orders, and
    `POST /v1/objects/{id}/move`, give a clerk `rights.denied` now. Call the operation `dms:file`
    instead.
+6. **Documents of a source filed elsewhere.** Documents of a source that were filed into other
+   rooms under 0.4.3 are no longer read by the source's readers: the right now acts only in the
+   source's room. In this version no document leaves a source room either (`file` refuses it as
+   `from`). Assign the readers at those other rooms too, where they should keep reading.
+7. **Importers that named a source room as `room`.** An importer that called `import` with `room`
+   set to a source's room instead of `source` now gets `dms.reserved_room` (409). Pass the source's
+   id as `source`.
 
 ## Installing
 

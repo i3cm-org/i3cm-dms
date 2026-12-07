@@ -88,7 +88,9 @@ assignment, it holds in the profile's own fixed room. The full table is in
 
 **Assign `sourceReader` per scan source, by hand, at the source's room.**
 `createScanSource` answers the id of the source's room as `room` (for an
-existing source: the end `room` in `GET /v1/objects/<source id>`). Carrier and
+existing source: `GET /v1/objects/<source id>/ends/room`, and its readers at
+`…/ends/readers`; the object view shows no ends, but its `rooms` field names the
+source's room, as the source lies in its own room). Carrier and
 room are ids (UUIDs). Then:
 
 ```sh
@@ -111,7 +113,11 @@ curl -X POST "$I3CM/v1/assignments" -H "Authorization: Bearer $TOKEN" \
   document there through the kernel's API. Whatever lies there would be read by
   every account with an assignment of `sourceReader` without a room. `file`
   cannot take it out again: delete it, or move it with an account that holds
-  `place` and `remove` for documents (`POST /v1/objects/<id>/move`).
+  `place` and `remove` for each explicit type of the object (`dms:Document`, and
+  `dms:Rendition` or `dms:UnpackAttempt` when a record is attached); in practice
+  the tenant administrator holds them. The call is
+  `POST /v1/objects/<id>/move` with `Content-Type: application/json` and
+  `{"room": "<room id>", "from": "<dms-nobody id>"}`.
 - Compared with 0.4.3, readers of a scan source lose the documents of the
   source that do not lie in the source's room (in 0.4.3 the right followed the
   source into every room). Documents are imported into the source's room and
@@ -124,7 +130,8 @@ curl -X POST "$I3CM/v1/assignments" -H "Authorization: Bearer $TOKEN" \
 
 All operations take their files as pickup tickets (`ticket`, values `tk_…`,
 answered by the kernel's upload: `POST /v1/upload-tokens`, then the file to the
-upload URL with `Authorization: Upload <token>`; see the kernel's
+upload URL with `Authorization: Upload <token>`, in one request up to 64 MiB,
+larger files through an upload session; see the kernel's
 [Uploads](https://github.com/i3cm-org/i3cm-base/blob/main/docs/developer/api.md#uploads));
 the former parameter `upload` is refused with `dms.bad_params`. A ticket can be
 attached once; if a call fails, its tickets stay valid. Details and an example:

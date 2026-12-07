@@ -53,7 +53,8 @@ Coming from 0.4.3: see [docs/operator/README.md](docs/operator/README.md#coming-
 - New content of an archive deletes at most 50 of its parts per order, the innermost first; frozen
   parts are kept. If parts are left over, the archive keeps (or gets) `unpackState` `started` and
   stays off the unpackers' list until a clerk has deleted the leftovers and ended `unpackState`.
-- `file` refuses `from` while the document lies in `room` already (`dms.bad_params`).
+- `file` with `from` also works when the document lies in `room` already: it takes the document
+  out of `from`, the way to leave one of several rooms.
 - The module interface is `i3cm:module@0.8.0`.
 
 ### Removed

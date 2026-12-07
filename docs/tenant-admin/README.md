@@ -83,8 +83,10 @@ module room, and its documents lie there.
    # answers {"id": "<assignment id>"}
    ```
 
-   Carrier and room are ids (UUIDs). For an existing source, `GET /v1/objects/<source id>` names
-   its room at the end `room`. `GET /v1/assignments?carrier=<id>` lists the assignments of an
+   Carrier and room are ids (UUIDs). For an existing source,
+   `GET /v1/objects/<source id>/ends/room` answers its room and `…/ends/readers` its readers (the
+   object view `GET /v1/objects/<source id>` shows no ends; its `rooms` field names the source's
+   room too, as the source lies in its own room). `GET /v1/assignments?carrier=<id>` lists the assignments of an
    account or group, `DELETE /v1/assignments/<assignment id>` ends one. The assignment needs the
    right to grant in that room. Name the same accounts or groups in the
    source's `readers`, so that the source shows who reads it; in this version `readers` gives no
@@ -108,7 +110,10 @@ module room, and its documents lie there.
   Whatever lies in `dms-nobody` is read by every account with an assignment of `sourceReader`
   without a room. If something ends up there, `file` cannot take it out (it refuses
   `dms-nobody` as `from`): a clerk deletes it, or an account that holds `place` and `remove` for
-  documents moves it with `POST /v1/objects/{id}/move`.
+  each explicit type of the object (`dms:Document`, and `dms:Rendition` or `dms:UnpackAttempt`
+  when a record is attached) moves it; in practice the tenant administrator holds them. The call
+  is `POST /v1/objects/{id}/move` with `Content-Type: application/json` and
+  `{"room": "<room id>", "from": "<dms-nobody id>"}`.
 - **Assign `sourceReader` only at rooms of scan sources.** At any other room it reads every
   document there.
 - **Removing an account from `readers` does not end its assignment.** End the assignment as well
