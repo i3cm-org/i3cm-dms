@@ -68,7 +68,9 @@ operations; a record written by hand is reset by the next `retry` or new content
    images** (the object view says `frozen: true`): the module cannot store them yet, leaves the
    tickets unused, sets `imagesPending` at the record and answers `imagesOmitted`. The answer
    carries `imagesOmitted` at every frozen document, also 0 and also for an outcome without `md`;
-   such an outcome leaves `imagesPending` as it was.
+   such an outcome leaves `imagesPending` as it was. When `md` is replaced, the images of the
+   earlier `md` are deleted; a frozen one among them is kept, and the answer counts it in
+   `imagesKept`.
 5. **Store the result** with `POST /v1/modules/dms/ops/render`, the lock in the header `I3cm-Lock`:
    the document's `id`, `contentHash`, `stage` (the tool family), `outcome` (`ok`, `poor`, `empty`,
    `skipped`, `failed`), tool name and version, figures, and with `ok` the text `md` and the
@@ -89,11 +91,13 @@ without `md` on a stage another stage follows; the next stage needs the document
 
 **Images.** An image (TIFF, JPEG, PNG, WebP, BMP, GIF) goes to OCR first; OCR is its last stage on
 the ladder, so `poor` with `md` is stored as the image's first text. **Report OCR `poor` on an image
-always with its `md`;** without any text report `empty`. A `poor` without `md` stores nothing, and
-the image is then in no list until a clerk calls `retry`. The family docling handles
-images too: it takes an image through `needsMdDocling` only after OCR found no text (`empty`), and
-otherwise through docling after an earlier stage (below), after OCR judged it `ok` or `poor`. A
-fresh image is in the OCR lists only. Only the lists keep this order; `render` does not check it. Do not send the image itself as an entry of `images`.
+always with its `md`;** without any text report `empty`. The module books a `poor` without `md` at
+the last stage of a media type as `empty` and adds `poor without md` to `mdNote`, so the image still
+goes on to docling. The family docling handles images too: it takes an image through
+`needsMdDocling` only after OCR found no text (`empty`), and otherwise through docling after an
+earlier stage (below), after OCR judged it `ok` or `poor`. A fresh image is in the OCR lists only.
+Only the lists keep this order; `render` does not check it. Do not send the image itself as an entry
+of `images`.
 
 ## docling after an earlier stage
 
@@ -119,11 +123,12 @@ include frozen documents (`derive`); send no images for them, as above.
 
 - `ok` with `md` (and images): replaces `md`, `mdplain` follows, the images of the earlier stage
   are deleted and yours created (not at a frozen document). The record says `mdStage = docling`,
-  `mdOutcome = ok`, `doclingOutcome = ok`.
+  `mdOutcome = ok`, `doclingOutcome = ok`, and `doclingNote` is emptied.
 - `skipped`, `poor`, `empty`, `failed`: `md` stays, and so do `mdStage` and `mdOutcome`. The record
-  keeps only `doclingOutcome` and `doclingTries`. These outcomes carry no `md` and no images, also
-  `poor`: such a call gets `dms.render_payload_without_ok` and stores nothing. `failed` brings the
-  record back until the third try.
+  keeps only `doclingOutcome`, `doclingTries` and `doclingNote` (`<tool> <toolVersion>: <note>` of
+  this try; the earlier stage keeps `mdTool` and `mdNote`). These outcomes carry no `md` and no
+  images, also `poor`: such a call gets `dms.render_payload_without_ok` and stores nothing. `failed`
+  brings the record back until the third try.
 - The answer's `tries` counts the tries of docling after an earlier stage (`doclingTries`).
 - A record no longer in either list (another renderer was faster, the third failure, a stage
   docling does not follow) gives the error `dms.md_present` (409), and nothing is written. Release
@@ -165,6 +170,11 @@ holds a lock on the **document** itself (a clerk editing it), the module's write
    of contents as `md` (no `mdplain`). Release the lock as for renderers.
 7. Parts are documents like any other and appear in the renderers' lists. An archive inside an
    archive gets its own record with `waiting` until the outer one is closed, then joins the list.
+
+**`dms.too_many_images`.** `render` refuses a document with more than 500 images of an earlier
+`md` to delete (frozen ones do not count), and counts no try: the record stays in its list.
+Release the lock without a report and skip the document; a clerk clears its images with `retry`,
+and it comes back to the list.
 
 **`dms.unpack_stale`.** `addParts` and `finishUnpack` refuse a record marked `stale`: parts of the
 archive's earlier content are still to be cleared. Release the lock without a report; a clerk

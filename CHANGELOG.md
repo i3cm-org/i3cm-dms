@@ -30,17 +30,22 @@ succeeds. Still an intermediate step, not meant for production tenants.
   `poor`) and `needsMdDoclingBacklog` (records marked `doclingBacklog`). A docling renderer takes
   from the backlog only while the current list is empty. `ok` replaces `md` and the images and sets
   `mdStage = docling`, `mdOutcome = ok`; any other outcome leaves `md`, `mdStage` and `mdOutcome`.
-- Fields of `dms:RenderRecord`: `doclingOutcome`, `doclingTries`, `doclingBacklog`. Nothing marks a
-  record for the backlog yet; the upgrade hook will.
-- The view `rendering` shows the three fields (`untextured` lists records without `md`, where
+- Fields of `dms:RenderRecord`: `doclingOutcome`, `doclingTries`, `doclingBacklog` and
+  `doclingNote` (tool, version and note of the last try of docling after an earlier stage without
+  `ok`; `ok` empties it). Nothing marks a record for the backlog yet; the upgrade hook will.
+- The view `rendering` shows the four fields (`untextured` lists records without `md`, where
   they are empty, and does not show them).
 - `render` keeps a frozen image of an earlier `md` instead of deleting it, and counts it in
-  `imagesKept` (as `retry` does).
+  `imagesKept` (as `retry` does); the limit of 500 earlier images per call counts only the images
+  to delete.
 
 ### Changed
 
 - `retry` (`what: "render"`), new content and an ended `md` also empty `doclingOutcome`,
-  `doclingTries` and `doclingBacklog`.
+  `doclingTries`, `doclingBacklog` and `doclingNote`.
+- `poor` without `md` at the last stage of a media type (OCR of an image, docling of a PDF) is
+  booked as `empty`, with `poor without md` in `mdNote`: an image then goes on to docling instead
+  of dropping out of every work list. At an earlier stage `poor` without `md` stays `poor`.
 - `dms.md_present` from a docling call carries a hint to release the lock (another renderer was
   faster, or docling is not due).
 

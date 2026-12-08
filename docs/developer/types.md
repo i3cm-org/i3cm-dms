@@ -45,10 +45,12 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   (see [Named filters](#named-filters)): the outcome of its last try and the
   tries, counted by the module, empty before the first. `ok` replaced `md`
   (`mdStage` is then `docling`); any other outcome left `md`, `mdStage` and
-  `mdOutcome` as the earlier stage did. `doclingBacklog` marks a record of the
-  backlog (a document that already had `md` when the tenant was upgraded); it
-  is `true` or empty. Every way of starting again (`retry`, new content, `md`
-  ended) empties these three fields with the rest of the attempt.
+  `mdOutcome` as the earlier stage did, and `doclingNote` keeps tool, version
+  and note of that try (`<tool> <toolVersion>: <note>`; `ok` empties it).
+  `doclingBacklog` marks a record of the backlog (a document that already had
+  `md` when the tenant was upgraded); it is `true` or empty. Every way of
+  starting again (`retry`, new content, `md` ended) empties these four fields
+  with the rest of the attempt.
 - `dms:UnpackRecord`: the unpacking record of an archive, in the work room.
   `documentId` and `document` as above. `unpackState` is `waiting` while the
   archive lies in another that is not finished, and `stale` while parts of
@@ -133,7 +135,8 @@ them, in lower case without parameters. Mails get their `md` from the mail
 module and have no record.
 
 Images (TIFF, JPEG, PNG, WebP, BMP, GIF) go to OCR first, which is their last
-stage: `poor` with `md` is stored. The family docling handles images too, but
+stage: `poor` with `md` is stored, `poor` without `md` is booked as `empty`
+(with `poor without md` in `mdNote`). The family docling handles images too, but
 `needsMdDocling` takes an image only after OCR found no text (`empty`), or
 after docling failed fewer than three times.
 
@@ -165,7 +168,7 @@ content.
 | `inbox` | documents without a document date, still to be filed; parts of archives are left out |
 | `binders` | binders by first letter with their documents; a file copied into a binder's folder becomes a document concerning it |
 | `sources` | scan sources by first letter with location, last import and their imported documents |
-| `rendering` | rendering records by outcome, then tool family, with tool, tries, figures, `imagesPending` and docling after an earlier stage (`doclingOutcome`, `doclingTries`, `doclingBacklog`); each with its document |
+| `rendering` | rendering records by outcome, then tool family, with tool, tries, figures, `imagesPending` and docling after an earlier stage (`doclingOutcome`, `doclingTries`, `doclingBacklog`, `doclingNote`); each with its document |
 | `untextured` | rendering records of documents still without `md` that some renderer can handle (filter `needsMd`), each with its document |
 
 A document appears in every view (in `rendering` and `untextured` below its

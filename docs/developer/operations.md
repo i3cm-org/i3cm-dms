@@ -86,8 +86,8 @@ is refused. `source` must be an object id (a UUID): a malformed one gives
 `dms-work`, and the room of a scan source (its documents come with `source`;
 the module checks this for every caller, so the answer tells whether an id is
 the room of a scan source). `title` defaults to the file name, else to
-`Document <date>`; `documentDate` is `YYYY-MM-DD`; `concerns` lists up to 100 object ids, each of
-which the caller must be able to read.
+`Document <date>`; `documentDate` is `YYYY-MM-DD`; `concerns` lists up to 100
+object ids, each of which the caller must be able to read.
 
 The document is created in the caller's identity, so the caller needs the
 right to create documents in that room. With a source, the document is linked
@@ -128,10 +128,11 @@ texts or images with another outcome than `ok` in docling after an earlier
 stage (`dms.render_payload_without_ok`); a mail (`dms.render_mail`); no content
 (`done: "no_content"`, the record is deleted; formerly `dms.no_content`);
 `stage` (`dms.stage_mismatch`); `poor` with `md` on a stage another follows
-(`dms.poor_not_final`); more than 500 images of an earlier `md` to replace
-(`dms.too_many_images`; no try is counted, so the record stays in its list: the
-module creates at most 500 images per call, so this needs images from
-elsewhere, and a clerk clears them with `retry`).
+(`dms.poor_not_final`); more than 500 images of an earlier `md` to delete
+(`dms.too_many_images`; frozen images, which are kept, do not count; no try is
+counted, so the record stays in its list: the module creates at most 500
+images per call, so this needs images from elsewhere, and a clerk clears them
+with `retry`).
 
 Then the first write: one update of the rendering record in the caller's
 identity, bound to the version of the record read at the start (another
@@ -152,7 +153,9 @@ carry `md` and images too, but only at the last stage of the document's media
 type: OCR and the text layer of a PDF are followed by the next stage, which
 needs the document without `md`, so there `poor` with `md` is refused
 (`dms.poor_not_final`); a weak text found at the end of the ladder is kept for
-search, and the record still says `poor`. Other outcomes carry no `md` and no
+search, and the record still says `poor`. There, `poor` without `md` is booked
+as `empty`, with `poor without md` added to `mdNote`, so the record stays in a
+work list. Other outcomes carry no `md` and no
 images (`dms.render_payload_without_ok`).
 
 `stage` must name a tool family that handles the document's media type, for
@@ -168,8 +171,8 @@ accepts docling for an image without `md` that OCR has not tried.
 **Images and OCR.** OCR is the last stage of an image. An OCR result judged
 `poor` must carry its `md`: it is stored and the image then waits for docling
 after an earlier stage. Without any text, report `empty`, which sends the image
-to docling through `needsMdDocling`. A `poor` without `md` stores nothing, and
-the image is then in no work list until a clerk calls `retry`.
+to docling through `needsMdDocling`. A `poor` without `md` is booked as `empty`
+in the same way, with `poor without md` in `mdNote`.
 
 `images` is a list of up to 500 `{ticket, mediaType, name, page?, caption?}`:
 the images that `md` links, each with the page it stems from (`page`, a whole
@@ -193,10 +196,12 @@ gets `dms.md_present` (409) and nothing is written. The try is counted in
   `md` are deleted, the new ones created, `md` replaced (and `mdplain` cut from
   it); the record says `mdStage = docling`, `mdOutcome = ok`, `mdTries`
   counted as for any family, `doclingOutcome = ok`, with tool and figures of
-  this call.
+  this call; `doclingNote` is emptied.
 - `skipped`, `poor`, `empty` and `failed` leave `md`, the images, `mdStage`,
   `mdOutcome` and the other fields of the earlier stage as they are; the
-  record's update writes only `doclingOutcome` and `doclingTries`. Such a call
+  record's update writes only `doclingOutcome`, `doclingTries` and
+  `doclingNote`, which keeps tool, version and note of the try
+  (`<tool> <toolVersion>: <note>`, without the parts not given). Such a call
   carries no `md` and no images, also with `poor`
   (`dms.render_payload_without_ok`).
 - At a frozen document `ok` replaces `md` without images, as below. Its new
@@ -209,12 +214,13 @@ keeps the images the document has, sets `imagesPending = true` at the record,
 adds `images omitted: frozen` to its `mdNote`. The answer carries
 `imagesOmitted` (the number of images the call gave, also 0) at every frozen
 document, whatever the outcome. A call that stores no `md` (`failed`, `empty`,
-`skipped`, `poor` without `md`) leaves `imagesPending` as it is, so the mark of
-an earlier attempt that stored `md` stays; its `mdNote` is set anew like on
-every call, without the note about images. This case is hardly reached in
-practice: a frozen document gets no new content, so its record rarely goes
-back to a stage after an attempt that stored `md`. A later version stores the
-images as objects of their own (see [../planned.md](../planned.md)).
+`skipped`, `poor` without `md` at an earlier stage) leaves `imagesPending` as
+it is, so the mark of an earlier attempt that stored `md` stays; its `mdNote`
+is set anew like on every call, without the note about images. This case is
+hardly reached in practice: a frozen document gets no new content, so its
+record rarely goes back to a stage after an attempt that stored `md`. A later
+version stores the images as objects of their own (see
+[../planned.md](../planned.md)).
 
 Also refused: texts with `data:` URIs (`dms.md_inline_image`), two images of
 the same name (`dms.image_name_taken`), documents the caller cannot read. A
@@ -414,13 +420,14 @@ module room). Everything as the module's carrier, in one order:
 
 - `render`: the rendering record is reset (every field of the attempt empty,
   `mdTries = 0`, `hasMd = false`, `mediaType` from the document; also
-  `doclingOutcome`, `doclingTries` and the backlog mark `doclingBacklog`, so
-  the document runs like a new one), `md` and `mdplain` are ended, the images
-  are deleted. Frozen images are kept and counted in `kept`. A missing record
-  is created (also for a document stored before records were objects, which
-  has none); a document whose media type no tool family handles (and a mail)
-  is `dms.not_renderable` (409). A document without content loses its
-  rendering record and is answered `done: "no_content"`; its texts stay.
+  `doclingOutcome`, `doclingTries`, `doclingNote` and the backlog mark
+  `doclingBacklog`, so the document runs like a new one), `md` and `mdplain`
+  are ended, the images are deleted. Frozen images are kept and counted in
+  `kept`. A missing record is created (also for a document stored before
+  records were objects, which has none); a document whose media type no tool
+  family handles (and a mail) is `dms.not_renderable` (409). A document without
+  content loses its rendering record and is answered `done: "no_content"`; its
+  texts stay.
 - `unpack`: the parts are deleted, at most 50 documents per call, the innermost
   first; frozen parts are kept. While deletable parts remain, the record is
   marked `stale` (the unpackers leave it alone) and the answer says

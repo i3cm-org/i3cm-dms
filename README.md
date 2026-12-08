@@ -179,8 +179,8 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
   has `md` from its text layer or OCR, `render` with `stage: "docling"` is
   taken while the record is in `needsMdDoclingAfter` or
   `needsMdDoclingBacklog`; `ok` replaces `md`, any other outcome leaves it and
-  counts the try (`doclingOutcome`, `doclingTries`). Otherwise such a call gets
-  `dms.md_present`.
+  counts the try (`doclingOutcome`, `doclingTries`, `doclingNote`). Otherwise
+  such a call gets `dms.md_present`.
 - **`addParts`** and **`finishUnpack`** store the files of an archive as its
   parts and close the attempt; `finishUnpack` also takes no `mdplain`.
 - **Settled matters answer with success** and a marker `done` instead of an
@@ -269,7 +269,8 @@ its own parallelism. Details:
 `filing`, `senders`, `inbox`, `binders`, `sources` show documents; `rendering`
 (by outcome and tool family) and `untextured` (still without `md`) show
 rendering records, each with its document; `rendering` also shows docling
-after an earlier stage (`doclingOutcome`, `doclingTries`, `doclingBacklog`).
+after an earlier stage (`doclingOutcome`, `doclingTries`, `doclingBacklog`,
+`doclingNote`).
 
 ## Frozen documents
 
@@ -280,7 +281,8 @@ This version handles frozen documents in an interim way:
   `render` stores `md` without them, sets `imagesPending` at the record and
   answers `imagesOmitted` (at every frozen document, also 0); a call that
   stores no `md` leaves `imagesPending` as it is. Renderers should send no
-  images for them.
+  images for them. A frozen image of an earlier `md` is kept when `md` is
+  replaced, and counted in the answer's `imagesKept`.
 - Frozen archives are not unpacked yet: `addParts` (also with an empty list)
   and `finishUnpack` close their record with `skipped`, note `frozen`, and
   answer `done: "frozen_archive"`.

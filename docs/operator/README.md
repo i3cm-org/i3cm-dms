@@ -119,7 +119,8 @@ see [../planned.md](../planned.md); until then the backlog stays empty).
   as objects of their own, and the record says `imagesPending`.
 - **Each document once.** docling leaves a document's `md` alone unless it succeeds. A document
   leaves both lists after docling tried it (`ok`, `poor`, `empty`, `skipped`) or failed three
-  times; the view `rendering` shows `doclingOutcome` and `doclingTries`.
+  times; the view `rendering` shows `doclingOutcome`, `doclingTries` and `doclingNote` (tool and
+  note of the last try without `ok`, so a third failure shows its reason).
 - **One document now.** A clerk's `retry` (`what: "render"`) resets a document, the backlog mark
   included: it runs through the ladder again like a new document and then reaches docling through
   the current list.
@@ -133,7 +134,7 @@ The views change later in 0.5.0 (see [../planned.md](../planned.md)):
 - A document that failed three times with one tool family leaves its list. It stays visible in
   `rendering` with outcome `failed`.
 - The records in `rendering` also show docling after an earlier stage: `doclingOutcome`,
-  `doclingTries` and the backlog mark `doclingBacklog`. To see how much is left, count the records
+  `doclingTries`, `doclingNote` and the backlog mark `doclingBacklog`. To see how much is left, count the records
   of `@dms:needsMdDoclingAfter` and `@dms:needsMdDoclingBacklog`.
 
 ## Building from source
