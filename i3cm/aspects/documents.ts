@@ -5,7 +5,7 @@ const documentNode = {
   attributes: { title: "title", date: "documentDate", sender: "sender", file: "_content.filename", concerns: "concerns.count()" },
   files: { "{_content.filename}": "_content", "text.md": "_texts.md", "text.plain.md": "_texts.mdplain" },
   subNodes: { images: { path: "images", folder: true } },
-  tabs: { concerns: { path: "concerns" } },
+  tabs: { concerns: { path: "concerns" }, binders: { path: "binders" } },
 };
 
 /** An image of a document: a folder named like the image, holding the image file. */
@@ -32,14 +32,14 @@ export const inbox = aspect("inbox", {
   nodes: { "dms:Document": documentNode, "dms:Image": imageNode },
 });
 
-/** Binders by first letter; files copied into a binder's folder become documents concerning it. */
+/** Binders by first letter, with their documents (`items`); files copied into a binder's folder become documents in it. */
 export const binders = aspect("binders", {
   entry: { type: "dms:Binder", groupBy: ["name.substring(0, 1).upper()"] },
   nodes: {
     "dms:Binder": {
-      attributes: { name: "name", documentCount: "documents.count()" },
-      subNodes: { documents: { path: "documents", folder: true, dropType: "dms:Document" } },
-      tabs: { documents: { path: "documents", columns: { title: "title", date: "documentDate", sender: "sender", file: "_content.filename" } } },
+      attributes: { name: "name", documentCount: "items.count()" },
+      subNodes: { documents: { path: "items", folder: true, dropType: "dms:Document" } },
+      tabs: { documents: { path: "items", columns: { title: "title", date: "documentDate", sender: "sender", file: "_content.filename" } } },
     },
     "dms:Document": documentNode,
     "dms:Image": imageNode,

@@ -46,7 +46,7 @@ pub use gone::on_gone;
 pub use import::import;
 pub use render::render;
 pub use retry::{retry, sweep_records};
-pub use source::{check_source_link, create_scan_source};
+pub use source::create_scan_source;
 pub use text::on_text;
 pub use unpack::{add_parts, finish_unpack};
 

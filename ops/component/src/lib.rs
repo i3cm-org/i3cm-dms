@@ -103,8 +103,6 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::on_gone(&Kernel(&system), &params)
             }
-            // in the identity of the order that links: its own right on the document counts
-            "checkSourceLink" => dms_logic::check_source_link(&caller, &params),
             other => Err(dms_logic::error(
                 "dms.unknown_operation",
                 "no such operation",

@@ -216,9 +216,16 @@ export class ScanSource {
   readers!: Ref<Carrier, "readableScanSources">[];
 }
 
-/** A binder (file folder) that collects documents; files copied into it become documents. */
+/**
+ * A binder (file folder) that collects documents. The binder holds its documents in `items`, a
+ * datum of the binder: filing a document into a binder needs the right to write the binder and to
+ * read the document, also when the document is frozen, and gives the binder a new version, not
+ * the document. Every document shows its binders at the opposite end `binders`. Files copied into
+ * a binder's folder become documents in it.
+ */
 @ns("dms")
 export class Binder {
   @indexed name!: string;
   description?: string;
+  items!: Ref<Document, "binders">[];
 }

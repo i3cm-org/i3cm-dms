@@ -13,8 +13,8 @@
 use serde_json::{Map, Value, json};
 
 use crate::{
-    DOCUMENT, Host, LINK_PARENT, LINK_READERS, LINK_SOURCE_ROOM, ROOM, SCAN_SOURCE, bad_param, created, error, id_list, module_room,
-    opt_str, required,
+    Host, LINK_PARENT, LINK_READERS, LINK_SOURCE_ROOM, ROOM, SCAN_SOURCE, bad_param, created, error, id_list, module_room, opt_str,
+    required,
 };
 
 /// At most this many readers; more are a case for a group.
@@ -74,27 +74,4 @@ fn has_credentials(location: &str) -> bool {
     let rest = location.split_once("://").map_or(location, |(_, r)| r);
     let authority = rest.split(['/', '\\']).next().unwrap_or("");
     authority.contains('@')
-}
-
-/// Hook `checkSourceLink`, before a link at the end `source` of a document (from either side):
-/// the readers of a scan source read its documents in every room, so tying a document to a source
-/// needs the right to write that document, not only the source. Scan sources link their imports
-/// as the carrier; clerks file documents; a source administrator cannot pull in documents of
-/// others that the account can only read.
-pub fn check_source_link(host: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = params.get("id").and_then(Value::as_str).ok_or_else(|| {
-        error(
-            "dms.bad_params",
-            "the hook needs the id of the document",
-            json!({ "hint": "called by the kernel with {\"id\": …, \"end\": \"source\"}" }),
-        )
-    })?;
-    if host.may(id, &format!("write@{DOCUMENT}"))? {
-        return Ok(json!({ "allowed": true }));
-    }
-    Err(error(
-        "rights.denied",
-        "linking a document to a scan source needs the right to write the document",
-        json!({ "id": id, "hint": "documents are filed into a scan source by dms:import or by an account with dms:clerk" }),
-    ))
 }

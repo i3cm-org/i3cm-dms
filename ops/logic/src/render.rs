@@ -36,8 +36,9 @@
 //! (`dms.too_many_images`, no try counted); the module creates at most 500 per call, so only
 //! images from elsewhere reach that limit, and a clerk clears them with `retry`. A frozen
 //! document gets `md` (a derived text) but no images: the module creates none, leaves the tickets
-//! unused, sets `imagesPending` at the record, adds `images omitted: frozen` to `mdNote`. At a frozen document the answer always carries `imagesOmitted` (the number of
-//! images given, also 0); a call that stores no `md` leaves `imagesPending` as it is.
+//! unused, sets `imagesPending` at the record, adds `images omitted: frozen` to `mdNote`. At a
+//! frozen document the answer always carries `imagesOmitted` (the number of images given, also 0);
+//! a call that stores no `md` leaves `imagesPending` as it is.
 //! A document whose content was removed since its record was made answers `done: "no_content"`
 //! and loses its record.
 //! The former image parameter `upload` is refused (`dms.bad_params`).
@@ -54,9 +55,10 @@
 //! <note>`) and which `ok` empties. The answer's `tries` is then `doclingTries`.
 //!
 //! **`poor` without `md` at the last stage** of the media type (OCR of an image, docling of a PDF,
-//! the only family of other types) is booked as `empty`, with `poor without md` in `mdNote`, so
-//! that the record stays in a list (an image goes on to docling); at an earlier stage `poor`
-//! without texts hands the document on, and in docling after an earlier stage it stays `poor`.
+//! the only family of other types) is booked as `empty`, with `poor without md` in `mdNote`: an
+//! image after OCR goes on to docling through the lists; at the other last stages no list takes
+//! the record, it stays closed as it did with `poor`. At an earlier stage `poor` without texts
+//! hands the document on, and in docling after an earlier stage it stays `poor`.
 
 use serde_json::{Map, Value, json};
 

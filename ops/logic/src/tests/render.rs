@@ -733,7 +733,7 @@ fn docling_after_an_earlier_stage_replaces_md_with_ok() {
         ("image/tiff", json!({ "mdNote": "stage unknown", "doclingBacklog": true })),
         (
             "application/pdf",
-            json!({ "mdStage": "ocr", "mdOutcome": "ok", "doclingOutcome": "failed", "doclingTries": 2 }),
+            json!({ "mdStage": "ocr", "mdOutcome": "ok", "doclingOutcome": "failed", "doclingTries": 2, "doclingNote": "docling 2.4: timeout" }),
         ),
     ];
     for (media, record) in cases {
@@ -756,7 +756,10 @@ fn docling_after_an_earlier_stage_replaces_md_with_ok() {
             "{media} {record}"
         );
         assert_eq!(rec["hasMd"], true);
-        assert_eq!(rec["doclingNote"], Value::Null, "{media} {record}: ok empties the note");
+        assert!(
+            rec.get("doclingNote").is_some_and(Value::is_null),
+            "{media} {record}: ok empties the note"
+        );
         assert_eq!(caller.orders.borrow()[0]["expectVersions"], json!({ REC: 7 }));
         assert_eq!(
             system.ops(),
@@ -1058,4 +1061,51 @@ fn poor_without_md_at_the_last_stage_is_empty() {
     render(&caller, &system, &bare("ocr", "poor"), NOW).unwrap();
     let rec = &caller.ops()[0]["types"][RR];
     assert_eq!((rec["mdOutcome"].clone(), rec["mdNote"].clone()), (json!("poor"), Value::Null));
+}
+
+/// `poor` without `md` at the other last stages, docling of a PDF and the only family of a type
+/// with one family (docling of a DOCX, conversion of an ODT), is booked as `empty` as well, with `poor without md` in
+/// `mdNote`; no work list takes such a record, it stays closed as it did with `poor`.
+#[test]
+fn poor_without_md_at_other_last_stages_is_empty_and_in_no_list() {
+    const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    const ALL: [&str; 9] = [
+        "needsMdTextLayer",
+        "needsMdOcr",
+        "needsMdOcrFirst",
+        "needsMdDocling",
+        "needsMdConvert",
+        "needsMdText",
+        "needsMd",
+        "needsMdDoclingAfter",
+        "needsMdDoclingBacklog",
+    ];
+    let cases = [
+        ("application/pdf", "docling", Some(("ocr", 1))),
+        (DOCX, "docling", None),
+        ("application/vnd.oasis.opendocument.text", "convert", None),
+    ];
+    for (media, stage, earlier) in cases {
+        let (caller, system) = hosts(doc(media, &[], earlier, &[]));
+        let out = render(&caller, &system, &bare(stage, "poor"), NOW).unwrap_or_else(|e| panic!("{media}: {e}"));
+        let rec = caller.ops()[0]["types"][RR].clone();
+        assert_eq!(out["id"], ID, "{media}");
+        assert_eq!(
+            (rec["mdStage"].clone(), rec["mdOutcome"].clone(), rec["hasMd"].clone()),
+            (json!(stage), json!("empty"), json!(false)),
+            "{media}"
+        );
+        assert!(
+            rec["mdNote"]
+                .as_str()
+                .is_some_and(|n| n.contains(crate::render::NOTE_POOR_WITHOUT_MD)),
+            "{media}: {rec}"
+        );
+        assert!(system.ops().is_empty(), "{media}: nothing stored");
+        let mut record = rec.clone();
+        record["mediaType"] = json!(media);
+        for list in ALL {
+            assert!(!super::filters::record_in(list, &record), "{media} in {list}");
+        }
+    }
 }

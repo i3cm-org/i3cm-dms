@@ -1,7 +1,7 @@
 import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
 
 /** Requires kernel 0.12. */
-export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-alpha.3" };
+export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-alpha.4" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
  * lie there (a second room under the root room until the kernel knows room paths such as
@@ -141,7 +141,6 @@ export const operations: OperationDef[] = [
   { name: "onContent", impersonates: ["system"], hookOnly: true },
   { name: "onText", impersonates: ["system"], hookOnly: true },
   { name: "onGone", impersonates: ["system"], hookOnly: true },
-  { name: "checkSourceLink" },
 ];
 export const hooks: HookDef[] = [
   /** New content of a document (also of subtypes): records, new `contentHash`, derived results discarded. */
@@ -150,11 +149,6 @@ export const hooks: HookDef[] = [
   { type: "dms:Document", on: "text", textType: "dms:md", phase: "after", op: "onText" },
   /** A document with content deleted (also parts deleted with their whole): its records go. */
   { filter: "@stored", on: "leave", op: "onGone" },
-  /**
-   * Linking a document to a scan source needs the right to write the document (the carrier when
-   * importing, clerks when filing).
-   */
-  { type: "dms:Document", on: "link", end: "source", phase: "before", op: "checkSourceLink" },
 ];
 
 /**

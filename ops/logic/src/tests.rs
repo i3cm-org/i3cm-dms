@@ -70,11 +70,13 @@ fn module_declares_carriers_operations_and_hook() {
             && flat.contains(r#"stored: { type: "dms:Document", where: "_content.exists()" }"#),
         "filter hook on deleted documents"
     );
+    // `source` is a datum of the document: the kernel asks for write on it, the module adds no hook
     assert!(
-        flat.contains(r#"{ type: "dms:Document", on: "link", end: "source", phase: "before", op: "checkSourceLink" }"#)
-            && flat.contains(r#"{ name: "checkSourceLink" }"#),
-        "hook on linking a source"
+        !flat.contains("checkSourceLink") && !flat.contains(r#"on: "link""#),
+        "no hook on linking a source"
     );
+    let component = include_str!("../../component/src/lib.rs");
+    assert!(!component.contains("checkSourceLink") && !component.contains("check_source_link"));
     // clerks move documents through `file` only; they read rooms, so that `may` answers at a room
     let clerk = &flat[flat.find(r#"name: "clerk""#).unwrap()..flat.find(r#"name: "sourceReader""#).unwrap()];
     assert!(
@@ -129,6 +131,52 @@ fn module_declares_carriers_operations_and_hook() {
     assert!(!reader.contains("Record") && !reader.contains("dms:Rendition") && !reader.contains("dms:UnpackAttempt"));
 }
 
+/// `src` with every run of white space made one space.
+fn flat_of(src: &str) -> String {
+    src.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Binders hold their documents themselves: `Binder.items` is a datum of the binder, so filing a
+/// document into a binder needs write on the binder and read on the document, also when the
+/// document is frozen. The view `binders` counts, lists and takes dropped files over `items`; every
+/// document node shows its binders over the opposite end, next to `concerns`.
+#[test]
+fn binders_hold_their_documents_in_items() {
+    let types = flat_of(include_str!("../../../i3cm/types/documents.ts"));
+    let binder = &types[types.find("export class Binder {").unwrap()..];
+    let binder = &binder[..binder.find('}').unwrap()];
+    assert!(binder.contains(r#"items!: Ref<Document, "binders">[];"#), "{binder}");
+    // the document keeps `concerns` as its own datum
+    assert!(types.contains(r#"concerns!: Ref<AnyObject, "documents">[];"#));
+
+    let aspects = flat_of(include_str!("../../../i3cm/aspects/documents.ts"));
+    let view = &aspects[aspects.find(r#"export const binders = aspect("binders""#).unwrap()..];
+    let view = &view[..view.find("export const").unwrap_or(view.len())];
+    assert!(view.contains(r#"documentCount: "items.count()""#), "{view}");
+    assert!(
+        view.contains(r#"documents: { path: "items", folder: true, dropType: "dms:Document" }"#),
+        "{view}"
+    );
+    assert!(view.contains(r#"documents: { path: "items", columns:"#), "{view}");
+    assert!(
+        !view.contains(r#"path: "documents""#) && !view.contains("documents.count()"),
+        "{view}"
+    );
+    let node = &aspects[aspects.find("const documentNode = {").unwrap()..];
+    let node = &node[..node.find("};").unwrap()];
+    assert!(
+        node.contains(r#"tabs: { concerns: { path: "concerns" }, binders: { path: "binders" } }"#),
+        "{node}"
+    );
+    assert!(node.contains(r#"concerns: "concerns.count()""#));
+    // every view that shows documents names the new tab
+    for lang in [include_str!("../../../i3cm/i18n/en.ftl"), include_str!("../../../i3cm/i18n/de.ftl")] {
+        for aspect in ["filing", "senders", "inbox", "binders", "sources", "rendering", "untextured"] {
+            assert!(lang.contains(&format!("dms-{aspect}--label-binders = ")), "{aspect}");
+        }
+    }
+}
+
 /// Kernel 0.12 refuses profiles with conditions: no right in `profiles` has `when` or a sign other
 /// than `+`. `sourceReader` has one right at the empty placeholder room, which the module declares.
 #[test]
@@ -155,9 +203,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.5.0-alpha.3""#));
+    assert!(flat.contains(r#"version: "0.5.0-alpha.4""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.5.0-alpha.3""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.5.0-alpha.4""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer, then OCR after `poor` or `empty`, then docling
