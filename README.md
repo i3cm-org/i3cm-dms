@@ -100,7 +100,9 @@ The reference documentation is in [docs/](docs/README.md):
   objects of their own: a `dms:Image` with `of` (the document's end
   `looseImages`) instead of `document`, a `dms:Document` with `containerOf`
   (the archive's end `looseParts`) instead of `container`. Both carry
-  `looseOf`, the id of their whole, set by the module; do not change it. An
+  `looseOf`, the id of their whole, set by the module; do not change it. The
+  module moves and deletes as loose objects only those its carrier created
+  with a matching `looseOf`. An
   image carries `document` or `of`, a part at most one of `container` and
   `containerOf`; an object bound in both forms is refused with
   `dms.bad_binding`.
@@ -246,20 +248,25 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
   create binders. A profile that may create documents but not binders
   therefore cannot use `file`. Parts of archives, objects of other modules,
   `dms-nobody` and the rooms of scan sources are refused (as `room` and as
-  `from`). **Loose images and parts come along:** `file` aligns them with the
-  document's rooms in the same call and answers `placed`, `removed` and, when
-  some are left (at most 50 movements per call), `more: true`; then call
-  `alignRooms {id}`, not `file` again (with `from`, the document is no longer
-  there). The caller needs the right to write each loose object, unless the
+  `from`). **Loose images and parts come along:** `file` moves the document
+  and aligns them with its new rooms in one order and answers `placed`,
+  `removed`, `skipped` (objects passed over) and, when some are left (at most
+  50 movements and 500 reads per call), `more: true` with `next`; then call
+  `alignRooms` with `next`, not `file` again (with `from`, the document is no
+  longer there). The caller needs the right to write each loose object, unless the
   caller is a clerk in a room the document lies in already; otherwise at most
   500 are checked one by one (`dms.too_many_loose` above). `file` without
   `from` into a room the document lies in moves nothing and aligns all the
   same.
-- **`alignRooms {id} | {ids: [id, …]} -> {placed, removed, more?: true}`**
+- **`alignRooms {id, at?} | {ids: [id, …], at?} -> {placed, removed, more?: true, next?, skipped?}`**
   puts the loose images and parts of each document named into the rooms of
   that document and takes them out of the others. Reading each document is
-  enough; an id the caller cannot read is not found, and nothing moves. At
-  most 50 ids and 50 movements per call; on `more`, call again. `{id}` aligns
+  enough; an id the caller cannot read is not found, an object that is not a
+  document is `dms.not_a_document`, and nothing moves. Only the module's own
+  loose objects move; anything else at the ends, objects gone meanwhile and
+  objects bound in both forms are passed over and named in `skipped`. At most
+  50 ids, 50 movements and 500 reads per call; on `more`, call again with
+  `next` as the parameters. `{id}` aligns
   only the loose objects directly at `id`, not those of its parts (they follow
   their whole through the kernel) and not those of a loose object that was
   frozen later and has loose objects of its own: align that one by its own
@@ -413,9 +420,9 @@ Errors are JSON objects with `error_id`, `description`, `params`, `hint` and
 | `dms.unpack_stale` | 409 | `addParts`, `finishUnpack`: leftover parts of earlier content are still to be cleared (`retry`) |
 | `dms.part_follows_whole` | 409 | `file`: a part lies where its whole lies |
 | `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
-| `dms.not_a_document` | 409 | `file`: only documents are filed |
+| `dms.not_a_document` | 409 | `file`, `alignRooms`: only documents are filed or aligned |
 | `dms.not_a_part` | 409 | new content of an archive: a document to delete is not a part of it; nothing is written, so the new content is refused. A clerk unlinks `container` at the named document, or deletes it, then writes the content again |
-| `dms.bad_binding` | 409 | `render`, `retry`, `alignRooms`, `file`, deleting parts: an image is bound by both `document` and `of`, or a document by both `container` and `containerOf`; a clerk unlinks one |
+| `dms.bad_binding` | 409 | `render`, `retry`, deleting parts (`alignRooms` and `file` pass such an object over): an image is bound by both `document` and `of`, or a document by both `container` and `containerOf`; a clerk unlinks one |
 | `dms.too_many_loose` | 409 | `file`: more than 500 loose images and parts to check one by one for a caller who is a clerk in none of the document's rooms; file as such a clerk |
 
 `dms.bad_params` also answers `upload` (now `ticket`) and `mdplain` in `render`

@@ -17,7 +17,9 @@ step, not meant for production tenants.
   the document's end `looseImages`) and `addParts` the files of a frozen archive as loose parts
   (`dms:Document` with `containerOf` instead of `container`, end `looseParts`). Both carry
   `looseOf`, the id of the whole, set by the module; do not change it. The module places each in
-  every room of its whole. `Image.document` is optional now; an image carries `document` or `of`,
+  every room of its whole. Only objects the module's carrier created with a matching `looseOf`
+  count as loose objects of a whole: anything else linked by `of` or `containerOf` is never moved
+  or deleted as loose. `Image.document` is optional now; an image carries `document` or `of`,
   a part at most one of `container` and `containerOf` (`dms.bad_binding` otherwise).
 - **Renderers send images for frozen documents** as for any other. `md` links them as
   `loose-images/<name>/<name>`: the module rewrites the image links of the renderer's `md` (only
@@ -32,16 +34,20 @@ step, not meant for production tenants.
 - **`file` takes loose objects along.** At a document with loose images or parts, the caller
   needs the right to write each of them, unless the caller is a clerk in a room the document lies
   in already; otherwise at most 500 are checked one by one (`dms.too_many_loose` above). `file`
-  aligns up to 50 movements and answers `placed`, `removed` and `more`; align the rest with
-  `alignRooms {id}`.
+  moves the document and up to 50 movements of its loose objects in one order and answers
+  `placed`, `removed`, `skipped` and `more` with `next`; align the rest with `alignRooms` and
+  `next`.
 - **`sweepRecords`** goes on after the unpacking records with loose images (`next: "image:"`) and
   loose parts (`next: "part:"`), and answers `kept` for frozen loose objects whose whole is gone.
 
 ### Added
 
-- Operation `alignRooms {id} | {ids}` → `{placed, removed, more?}`: puts the loose objects of each
-  document named into its rooms and out of others; for any reader of the documents, at most 50
-  ids and 50 movements per call. `{id}` aligns only the loose objects directly at `id`.
+- Operation `alignRooms {id, at?} | {ids, at?}` → `{placed, removed, more?, next?, skipped?}`: puts
+  the loose objects of each document named into its rooms and out of others; for any reader of
+  the documents, at most 50 ids, 50 movements and 500 objects read per call, `next` to go on from
+  where a call stopped. Objects that are no loose objects of the document, gone meanwhile or bound
+  in both forms are passed over and named in `skipped`; an id that is not a document is
+  `dms.not_a_document`. `{id}` aligns only the loose objects directly at `id`.
 - The hook `onGone` deletes the loose images and parts of a deleted document (at most 50,
   frozen ones left out); `sweepRecords` deletes loose objects whose whole is gone, only by their
   mark `looseOf`.

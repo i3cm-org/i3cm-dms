@@ -62,7 +62,8 @@ whole and a mark:
 `render` and `addParts` choose the form from `frozen` of the whole; both forms
 may stand side by side at one whole. An image carries `document` or `of`, a
 part at most one of `container` and `containerOf`; an object bound in both
-forms is refused with `dms.bad_binding` by the operations that read it.
+forms is refused with `dms.bad_binding` by `render`, `retry` and the deletion
+of parts; `alignRooms` and `file` pass it over and name it in `skipped`.
 
 - **`looseOf`** is the id of the whole, set by the module when it creates the
   object. It stays when the whole is gone and the reference ends; only by it
@@ -70,6 +71,14 @@ forms is refused with `dms.bad_binding` by the operations that read it.
   **Do not change it.** A clerk could, as clerks write the type; nothing is
   gained by it (a clerk may delete the object anyway), but the object is then
   no longer cleared with its whole.
+- **Only the module's own.** A plain reference can be linked by anyone who
+  may write the object, and `looseOf` can be set by anyone who writes the
+  type. The module therefore counts as a loose object of a whole only an
+  object that **its carrier created** (the kernel's `created_by`, which no
+  one can change) and whose `looseOf` names the whole. Anything else at the
+  ends `looseImages` and `looseParts` is never moved or deleted as loose:
+  `alignRooms` and `file` pass it over and name it in `skipped`; `render`,
+  `retry`, `onGone` and `sweepRecords` leave it alone.
 - **Rooms.** A plain reference passes no rights and no placements. The module
   creates a loose object in the first room of its whole and places it in all
   the others. It is read by whoever reads `dms:Image` or `dms:Document` in one
@@ -395,7 +404,7 @@ refused: credentials belong to the importer's configuration.
 
 ### `file`
 
-`{id, room, from?}` → `{id, rooms, placed?, removed?, more?}`
+`{id, room, from?}` → `{id, rooms, placed?, removed?, more?, next?, skipped?}`
 
 Places the document `id` in one more room (`room`), or, with `from`, moves it
 from `from` to `room`. `rooms` lists the document's rooms afterwards. Checked
@@ -421,8 +430,11 @@ in this order, before anything is written:
    placeholder room `dms-nobody`, the work room `dms-work` or the room of a
    scan source (`dms.reserved_room`: documents come into a source's room only through
    `import` with `source`).
-5. A document with loose images or parts takes them along, so the caller needs
-   the right to write each of them: otherwise a mere reader could take them
+5. A document with loose images or parts takes them along. The module first
+   plans their alignment with the rooms the document will have (its rooms,
+   plus `room`, minus `from`), as in [`alignRooms`](#alignrooms): at most 50
+   movements and 500 objects read. The caller needs the right to write each
+   loose object the plan takes along: otherwise a mere reader could take them
    into a room where they are a clerk and change or delete them there. **First
    the cheap question:** is the caller a clerk in a room the document lies in
    already? The loose objects lie in the same rooms, so the caller may write
@@ -430,7 +442,8 @@ in this order, before anything is written:
    loose object, for at most 500 of them (`dms.too_many_loose`, 409, above;
    only a caller who is a clerk in none of the document's rooms meets this
    limit); a missing right is `rights.denied`. Nothing is moved before all of
-   it holds.
+   it holds. Objects passed over (see [`alignRooms`](#alignrooms)) need no
+   right: they do not move.
 
 The module reads the document's rooms as its carrier (a clerk need not read
 every room of a document) and asks the questions as the caller. Then the
@@ -444,13 +457,15 @@ refusals pass through: `object.last_room` (the last room is never left),
 only with the whole's), `room.unknown` (a deleted room) and `lock.held` (another
 account holds a lock on the document).
 
-After the move (also when nothing was moved, because the document lies in
-`room` already), the loose objects are **aligned** with the document's rooms
-as in [`alignRooms`](#alignrooms), at most 50 movements: the answer then names
-`placed` and `removed`, and `more: true` when some are left. **Align the rest
-with `alignRooms {id}`, not with a second `file`:** with `from`, a second call
-fails, because the document no longer lies in `from`. A document without loose
-objects answers `{id, rooms}` as before.
+The move of the document and the movements of its loose objects go in **one
+order**: either all of it happens or none (also when nothing was moved,
+because the document lies in `room` already, the loose objects are aligned).
+At a document with loose objects the answer names `placed` and `removed`,
+`skipped` for objects passed over, and `more: true` with `next` when some are
+left. **Align the rest with `alignRooms` and `next` as its parameters, not
+with a second `file`:** with `from`, a second call fails, because the document
+no longer lies in `from`. A document without loose objects answers
+`{id, rooms}` as before.
 
 A document in a scan source's room stays there in this version: the source's
 room is refused as `from`, so a clerk can only file it into further rooms.
@@ -470,7 +485,7 @@ goes only through `dms:file`; the UI has nothing for it yet.
 
 ### `alignRooms`
 
-`{id}` or `{ids: [id, …]}` → `{placed, removed, more?}`
+`{id, at?}` or `{ids: [id, …], at?}` → `{placed, removed, more?, next?, skipped?}`
 
 Puts the loose images and parts of each document named into the rooms of that
 document (`place`, as the module's carrier) and takes them out of rooms the
@@ -479,29 +494,49 @@ loses its last room). `placed` and `removed` count the movements. A call with
 nothing out of step changes nothing.
 
 - **Who may call it:** whoever reads each document named; there is no other
-  check. A document the caller cannot read answers `object.not_found`, and
-  nothing moves, also for the other ids. The call only mirrors where the whole
-  lies; whoever moved the whole decided that.
+  check. A document the caller cannot read answers `object.not_found`, an
+  object that is not a `dms:Document` `dms.not_a_document`, and nothing
+  moves, also for the other ids. The call only mirrors where the whole lies;
+  whoever moved the whole decided that.
+- **Only loose objects of the document move** (see
+  [Loose images and parts](#loose-images-and-parts)). An object at the ends
+  that the module did not create for this document, an object gone
+  meanwhile, and one bound in both forms (`dms.bad_binding` elsewhere) are
+  passed over: the rest is aligned, and `skipped` names them (at most 50).
 - **Limits:** `id` and `ids` exclude each other; `ids` takes at most 50 ids
-  (`dms.bad_params` otherwise, also for none). At most 50 movements per call;
-  `more: true` means call again with the same parameters.
+  (`dms.bad_params` otherwise, also for none); an id named twice counts once.
+  At most 50 movements and 500 loose objects read per call. When a call stops
+  early it answers `more: true` and `next`: the parameters of the next call,
+  `{id, at}` or `{ids, at}` with the documents not done yet. `at` is the
+  position in the list of loose objects of the first of them, in the order the
+  kernel lists the ends, so the next call goes on there instead of reading the
+  first ones again. Pass `next` unchanged; repeat until there is no `more`.
+  `at` must be a whole number (`dms.bad_params`).
 - **`{id}` aligns only the loose objects directly at `id`** (`looseImages`,
   `looseParts`). It does not go to the parts of `id` (they follow their whole
   through the kernel) nor to loose objects of the loose objects: only a loose
   object that was frozen later can have loose objects of its own, and those
   are aligned by its own id.
+- **Races.** Loose objects created while the whole is being moved (a renderer
+  storing images at that moment) are created in the rooms the whole had when
+  they were created and can stay behind; a later `alignRooms {id}` heals that.
+  Two `alignRooms` calls for the same document at the same time can fail with
+  the kernel's `object.not_in_room` (both remove the same placement); calling
+  again heals that as well. Loose objects added while a caller goes through
+  `next` may be passed over in that run; a call from the start (`{id}` without
+  `at`) catches them.
 - **Duty of other modules.** The kernel moves nothing along a plain reference,
   and rules run no hooks. A module that moves frozen documents of `dms` by its
   own rules or operations calls `alignRooms` afterwards, as its carrier, with
   the ids of the documents moved (a mail module: the ids of all attachments of
   the mail, also of embedded mails), in calls of at most 50 ids, and repeats
-  each call while it answers `more`. Otherwise the loose images and parts stay
-  readable in the old rooms and are missing in the new ones.
+  the call with `next` while it answers `more`. Otherwise the loose images and
+  parts stay readable in the old rooms and are missing in the new ones.
 
 ```sh
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   "$I3CM/v1/modules/dms/ops/alignRooms" -d '{"ids": ["<attachment id>", "<attachment id>"]}'
-# answers {"placed": 4, "removed": 4}; with "more": true, call again
+# answers {"placed": 4, "removed": 4}; with "more": true, call again with "next" as the parameters
 ```
 
 ### `retry`
@@ -570,9 +605,10 @@ then loose images, then loose parts; `next` is the cursor for the next call
 (pass it unchanged as `after`; a value of another form is `dms.bad_params`),
 and it is absent at the end. A record is deleted only when its document cannot
 be found by the module's carrier. A loose object is deleted only by its own
-mark: `looseOf` set, its end at the whole (`of`, `containerOf`) empty, and the
-whole named in `looseOf` not found by the carrier. An image or document
-without `looseOf` is never deleted here, however unbound. A frozen loose object
+mark: `looseOf` set, created by the module's carrier, its end at the whole
+(`of`, `containerOf`) empty, and the whole named in `looseOf` not found by the
+carrier. An image or document without `looseOf`, or created by someone else,
+is never deleted here, however unbound. A frozen loose object
 whose whole is gone stays and is counted in `kept` (deleting it would take back
 the whole call). A record under an agent's
 lock fails the call with `lock.held` and a hint; try again later.
@@ -657,7 +693,8 @@ module's carrier it deletes the document's records of both kinds. A record
 under an agent's lock makes the whole delete fail with `lock.held` and a hint:
 deleting a document fails while a renderer or unpacker works on it; locks
 expire. It also deletes the loose images and parts of the deleted document
-(`looseOf` equal to its id), at most 50, frozen ones left out; deleting a
+(`looseOf` equal to its id, created by the carrier), at most 50, frozen ones
+left out; deleting a
 loose part runs the hook for it in turn. The deletions count against the time
 limit of the deleting order. Records and loose objects left by ways without
 hooks, or beyond the 50, are cleared by `sweepRecords`.
@@ -712,9 +749,9 @@ next step) and `status` (the HTTP status).
 | `dms.reserved_room` | 409 | `file`: `room` or `from` is `dms-nobody`, the work room `dms-work` or the room of a scan source; `import`: `room` is one of these |
 | `dms.part_follows_whole` | 409 | `file`: the document is a part of an archive; file the archive |
 | `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
-| `dms.not_a_document` | 409 | `file`: the object is not a document |
+| `dms.not_a_document` | 409 | `file`, `alignRooms`: the object is not a document |
 | `dms.not_a_part` | 409 | hook `onContent`, `retry` with `what: "unpack"`: a document to delete is not bound to the archive by `container` or `containerOf`; nothing is written and the new content is refused. A clerk unlinks the reference at the named document (`params.id`) or deletes it, then writes the content again |
-| `dms.bad_binding` | 409 | `render`, `retry`, `alignRooms`, `file`, deleting parts: an image is bound by both `document` and `of`, or a document by both `container` and `containerOf` (`params.ends`); a clerk unlinks one |
+| `dms.bad_binding` | 409 | `render`, `retry`, deleting parts (`alignRooms` and `file` pass such an object over, `skipped`): an image is bound by both `document` and `of`, or a document by both `container` and `containerOf` (`params.ends`); a clerk unlinks one |
 | `dms.too_many_loose` | 409 | `file`: more than 500 loose images and parts to check one by one, for a caller who is a clerk in none of the document's rooms (`params.count`); file it as a clerk of one of its rooms |
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
 | `dms.poor_not_final` | 422 | `render`: `poor` with texts on a stage that another follows (text layer or OCR of a PDF) |

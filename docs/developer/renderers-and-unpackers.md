@@ -68,7 +68,10 @@ operations; a record written by hand is reset by the next `retry` or new content
    as for any other**: the module stores them as loose images (objects of their own in the rooms
    of the document, see [Loose images and parts](operations.md#loose-images-and-parts)) and
    rewrites the image links of your `md` to `loose-images/<name>/<name>`; write `md` with
-   `images/<name>/<name>` as always. Versions 0.5.0-alpha.2 to alpha.4 stored no images there and
+   `images/<name>/<name>` as always. Only inline image links `![alt](images/<name>/<name>)` with
+   a name of the call are rewritten (also with `<…>` around the target or a title after it, and
+   also inside code blocks); reference links (`![alt][ref]` with `[ref]: …`), HTML `<img>` and
+   plain links stay as written, so use inline image links. Versions 0.5.0-alpha.2 to alpha.4 stored no images there and
    answered `imagesOmitted`; that answer is gone. When `md` is replaced, the images of the earlier
    `md` are deleted (at a frozen document its loose images); a frozen one among them is kept, and
    the answer counts it in `imagesKept`.
