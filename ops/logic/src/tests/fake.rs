@@ -58,6 +58,9 @@ pub struct Fake {
     pub moved: RefCell<HashMap<String, Vec<String>>>,
     /// The account of this identity; [`CARRIER_ACCOUNT`] when empty.
     pub me: String,
+    /// When set, a query of a type that is no record type answers the items carrying the type
+    /// (attached types included) that match the filter expression, if one is given.
+    pub typed_queries: bool,
 }
 
 /// Ids the kernel lists per end in an object view.
@@ -202,6 +205,15 @@ impl Host for Fake {
                 .query_items
                 .iter()
                 .filter(|v| crate::view::has_type(v, type_) && matches_where(v, type_, w))
+                .cloned()
+                .collect();
+            &filtered
+        } else if self.typed_queries {
+            let w = filter.get("where").and_then(Value::as_str).unwrap_or("");
+            filtered = self
+                .query_items
+                .iter()
+                .filter(|v| crate::view::has_type(v, type_) && (w.is_empty() || matches_where(v, type_, w)))
                 .cloned()
                 .collect();
             &filtered

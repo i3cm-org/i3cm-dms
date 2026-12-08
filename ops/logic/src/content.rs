@@ -173,7 +173,7 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
 
 /// Whether a new archive waits for the archive it lies in: that one's record has no attempt yet
 /// or is `partial`.
-fn waits(host: &dyn Host, view: &Value) -> Result<bool, String> {
+pub(crate) fn waits(host: &dyn Host, view: &Value) -> Result<bool, String> {
     let Some(container) = container_of(view) else {
         return Ok(false);
     };

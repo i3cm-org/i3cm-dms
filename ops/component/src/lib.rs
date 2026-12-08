@@ -111,6 +111,8 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::on_gone(&Kernel(&system), &params)
             }
+            // a lifecycle hook runs as the module's first carrier (`system`) already
+            "onUpgrade" => dms_logic::on_upgrade(&caller, &params),
             other => Err(dms_logic::error(
                 "dms.unknown_operation",
                 "no such operation",

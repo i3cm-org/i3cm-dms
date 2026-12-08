@@ -1,7 +1,7 @@
 import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
 
 /** Requires kernel 0.12. */
-export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-alpha.5" };
+export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-alpha.6" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
  * lie there (a second room under the root room until the kernel knows room paths such as
@@ -74,7 +74,9 @@ export const profiles: ProfileDef[] = [
    * carrier created whose `looseOf` names the whole; anything else linked by `of` or
    * `containerOf` is never moved or deleted); keeps the records of rendering and unpacking; places and
    * moves documents for `file`, which checks the caller first. The attached records of earlier
-   * versions are only read and detached.
+   * versions are only read and detached. In the hook `onUpgrade` it brings the stock of earlier
+   * versions over: records from the attached ones, and documents that earlier versions put into a
+   * binder through `concerns` into the binder's `items` (read and write on binders).
    */
   { name: "keeper",
     selfService: "held only by the module's carrier, which writes only inside the module's operations and hooks",
@@ -88,6 +90,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Rendition", "dms:UnpackAttempt"], room: "root" },
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
+    { sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" },
     /** the rooms of scan sources (`get` on a source shows its end `room`) and every room a document lies in (`file`) */
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" } ] },
   /** Only for the module's carrier `rooms`: gives each scan source its own room under the module room. */
@@ -135,7 +138,10 @@ export const carriers: CarrierDef[] = [
  *   clerk in a room of the document; `sweepRecords {after?}` deletes records whose document is gone,
  *   and loose images and parts whose whole is gone, for a clerk in the module room;
  * - `onContent`, `onText` and `onGone` are hooks: new content, a written or ended `md`, a deleted
- *   document (its records and its loose images and parts go).
+ *   document (its records and its loose images and parts go);
+ * - `onUpgrade` is the lifecycle hook: it brings the stock of versions before 0.5 over (records as
+ *   objects of their own, the backlog of docling, `mdplain`, binders over `items`); repeatable, it
+ *   writes nothing where the stock is in step, and leaves what is frozen as it is.
  */
 export const operations: OperationDef[] = [
   { name: "import", impersonates: ["system"] },
@@ -150,6 +156,7 @@ export const operations: OperationDef[] = [
   { name: "onContent", impersonates: ["system"], hookOnly: true },
   { name: "onText", impersonates: ["system"], hookOnly: true },
   { name: "onGone", impersonates: ["system"], hookOnly: true },
+  { name: "onUpgrade", hookOnly: true },
 ];
 export const hooks: HookDef[] = [
   /** New content of a document (also of subtypes): records, new `contentHash`, derived results discarded. */
@@ -158,6 +165,9 @@ export const hooks: HookDef[] = [
   { type: "dms:Document", on: "text", textType: "dms:md", phase: "after", op: "onText" },
   /** A document with content deleted (also parts deleted with their whole): its records and its loose images and parts go. */
   { filter: "@stored", on: "leave", op: "onGone" },
+  /** Lifecycle: the stock of earlier versions, in a tenant that gets the module or a new version of it (as the carrier `system`). */
+  { on: "activate", op: "onUpgrade" },
+  { on: "upgrade", op: "onUpgrade" },
 ];
 
 /**

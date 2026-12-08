@@ -17,7 +17,8 @@
 //! * `alignRooms` puts the loose images and parts of documents into the rooms of their whole.
 //! * Hooks: `onContent` (new content: records, `contentHash`, derived results discarded), `onText`
 //!   (new or ended `md`: `mdplain` cut from it, record in step), `onGone` (a deleted document: its
-//!   records go).
+//!   records go), `onUpgrade` (the stock of earlier versions brought to the records as objects of
+//!   their own, see [`upgrade`]).
 //!
 //! The records of rendering and unpacking are objects of their own in the work room, one per
 //! document and kind, found by `documentId` (`records`). They are the renderers' and unpackers'
@@ -43,6 +44,7 @@ pub mod source;
 pub mod text;
 pub mod time;
 pub mod unpack;
+pub mod upgrade;
 pub mod view;
 
 use serde_json::{Value, json};
@@ -56,6 +58,7 @@ pub use retry::{retry, sweep_records};
 pub use source::create_scan_source;
 pub use text::on_text;
 pub use unpack::{add_parts, finish_unpack};
+pub use upgrade::on_upgrade;
 
 /// The module's carriers as the catalog names them (qualified with the module).
 pub const CARRIER_SYSTEM: &str = "dms:system";
@@ -87,6 +90,8 @@ pub const LINK_UNPACK_RECORD: &str = "dms:UnpackRecord.document";
 pub const LINK_IMAGE_OF: &str = "dms:Image.of";
 /// A loose part at its frozen archive.
 pub const LINK_CONTAINER_OF: &str = "dms:Document.containerOf";
+/// A document in a binder (a datum of the binder).
+pub const LINK_BINDER_ITEMS: &str = "dms:Binder.items";
 
 pub const END_IMAGES: &str = "images";
 pub const END_PARTS: &str = "parts";
@@ -106,6 +111,12 @@ pub const END_LOOSE_IMAGES: &str = "looseImages";
 pub const END_LOOSE_PARTS: &str = "looseParts";
 /// End of a record at its document.
 pub const END_DOCUMENT: &str = "document";
+/// End of a document at the objects it concerns (versions before 0.5 put documents into binders so).
+pub const END_CONCERNS: &str = "concerns";
+/// End of any object at the documents that concern it.
+pub const END_DOCUMENTS: &str = "documents";
+/// End of a binder at its documents.
+pub const END_ITEMS: &str = "items";
 
 pub const TEXT_MD: &str = "dms:md";
 pub const TEXT_MDPLAIN: &str = "dms:mdplain";

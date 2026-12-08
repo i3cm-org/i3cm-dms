@@ -12,6 +12,7 @@ mod render;
 mod retry;
 mod source;
 mod unpack;
+mod upgrade;
 
 /// `i3cm/module.ts` as text.
 pub fn module_src() -> String {
@@ -217,9 +218,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.5.0-alpha.5""#));
+    assert!(flat.contains(r#"version: "0.5.0-alpha.6""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.5.0-alpha.5""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.5.0-alpha.6""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer, then OCR after `poor` or `empty`, then docling
@@ -375,6 +376,7 @@ fn documents_are_created_in_two_places_only() {
         ("file.rs", include_str!("file.rs")),
         ("retry.rs", include_str!("retry.rs")),
         ("loose.rs", include_str!("loose.rs")),
+        ("upgrade.rs", include_str!("upgrade.rs")),
     ];
     let creating: Vec<&str> = sources
         .iter()
@@ -405,6 +407,7 @@ fn no_code_reads_a_single_room() {
         ("file.rs", include_str!("file.rs")),
         ("retry.rs", include_str!("retry.rs")),
         ("loose.rs", include_str!("loose.rs")),
+        ("upgrade.rs", include_str!("upgrade.rs")),
         ("component", include_str!("../../component/src/lib.rs")),
     ];
     for (name, src) in sources {
