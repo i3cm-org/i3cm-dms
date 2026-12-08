@@ -554,10 +554,17 @@ fn a_section_reads_at_most_8_mib_of_md() {
         next,
         Cursor {
             step: Step::Mdplain,
-            after: Some("d003".into())
+            after: Some("d003".into()),
+            within: None
         }
     );
     assert_eq!(run.report.mdplain_written, 3);
+    // `mdplain` read counts too: with 3 MiB of it at each document, two documents fill the budget
+    apply(&mut f);
+    let mut run = Run::default();
+    let next = section(&f, &mut run, Cursor::start(Step::Mdplain)).unwrap().unwrap();
+    assert_eq!(next.after.as_deref(), Some("d002"));
+    assert_eq!((run.report.mdplain_checked, run.report.mdplain_written), (2, 0));
 }
 
 /// A binder frozen under an earlier version keeps its documents in `concerns`: nothing is linked or
