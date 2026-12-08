@@ -341,7 +341,14 @@ fn documents_without_content_and_wrong_types_are_refused() {
     let mut view = doc("application/pdf", &[], None, &[]);
     view["content"] = Value::Null;
     let (caller, system) = hosts(view);
-    assert!(render(&caller, &system, &ok_params(), NOW).unwrap_err().contains("dms.no_content"));
+    // content removed since the record was made: the record goes, the call succeeds with done
+    // (an error would leave the record in the work list for ever, without a try counted)
+    assert_eq!(
+        render(&caller, &system, &ok_params(), NOW).unwrap(),
+        json!({ "id": ID, "done": "no_content" })
+    );
+    assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": REC })]);
+    assert!(caller.ops().is_empty());
 
     let too_many: Vec<Value> = (0..=crate::render::MAX_IMAGES)
         .map(|i| json!({ "ticket": "u", "mediaType": "image/png", "name": format!("i{i}.png") }))
@@ -652,4 +659,29 @@ fn render_needs_derive_and_the_record() {
         assert!(e.contains("rights.denied"), "{drop}: {e}");
         assert!(caller.ops().is_empty() && system.ops().is_empty());
     }
+}
+
+/// At a frozen document every answer says `imagesOmitted`, also a call that stores nothing; such a
+/// call leaves `imagesPending` and the note as they are.
+#[test]
+fn a_frozen_document_always_answers_images_omitted_and_keeps_the_mark_without_md() {
+    let mut view = doc("application/pdf", &[], Some(("text", 1)), &[]);
+    view["frozen"] = json!(true);
+    view["_record"]["imagesPending"] = json!(true);
+    for outcome in ["failed", "empty", "skipped", "poor"] {
+        let (caller, system) = hosts(view.clone());
+        let out = render(&caller, &system, &bare("text", outcome), NOW).unwrap();
+        assert_eq!(out["imagesOmitted"], 0, "{outcome}");
+        let rec = &caller.ops()[0]["types"][RR];
+        assert!(rec.get("imagesPending").is_none(), "{outcome}: the mark stays");
+        assert!(rec["mdNote"].is_null(), "{outcome}: no note about images");
+        assert!(system.ops().is_empty());
+    }
+    // not frozen, nothing stored: no imagesOmitted, the mark untouched as well
+    let mut view = doc("application/pdf", &[], Some(("text", 1)), &[]);
+    view["_record"]["imagesPending"] = json!(true);
+    let (caller, system) = hosts(view);
+    let out = render(&caller, &system, &bare("text", "failed"), NOW).unwrap();
+    assert!(out.get("imagesOmitted").is_none());
+    assert!(caller.ops()[0]["types"][RR].get("imagesPending").is_none());
 }

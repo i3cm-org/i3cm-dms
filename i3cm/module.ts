@@ -14,7 +14,8 @@ export const profiles: ProfileDef[] = [
   { name: "reader", rights: [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
   /**
-   * Files documents; reads the records of rendering and unpacking and starts the work again
+   * Files documents; edits and deletes images but creates none (the renderers' images are
+   * created by the module); reads the records of rendering and unpacking and starts the work again
    * through the operation `retry` (no write right on records). Places documents in rooms and
    * moves them through the operation `file` (no `place` or `remove` of its own); reads rooms, so
    * that the module can ask whether the account is a clerk in a room.
@@ -22,7 +23,8 @@ export const profiles: ProfileDef[] = [
   { name: "clerk", includes: ["dms:reader"],
     selfService: "administers all documents and their images; reading follows rooms: a document is read by the readers of a scan source while it lies in the source's room, and filing it into another room with dms:file opens it to that room's readers by design",
     rights: [
-    { sign: "+", art: ["write", "create", "delete"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
+    { sign: "+", art: ["write", "create", "delete"], types: ["dms:Document", "dms:Binder"], room: "root" },
+    { sign: "+", art: ["write", "delete"], types: ["dms:Image"], room: "root" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     { sign: "+", art: ["read"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" } ] },
   /**

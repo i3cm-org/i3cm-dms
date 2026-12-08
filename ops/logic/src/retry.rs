@@ -8,6 +8,9 @@
 //! that is gone leaves only its records to delete; that needs the right of `sweepRecords`, and is
 //! answered with success and `done: "document_gone"` like the other operations.
 //!
+//! A renderer or unpacker holding the lock on a record makes `retry` fail with `lock.held` and
+//! the module's hint.
+//!
 //! `sweepRecords` deletes records whose document is gone (left by ways that run no hooks); the
 //! caller is a clerk in the module room.
 
@@ -15,8 +18,8 @@ use serde_json::{Value, json};
 
 use crate::parts::{PARTS_PER_CALL, plan_delete_parts};
 use crate::records::{
-    find_records, heal_gone, new_render_record, new_unpack_record, record_media_type, renderable, reset_render_record, reset_unpack_values,
-    unpackable,
+    DONE_NO_CONTENT, done, find_records, heal_gone, new_render_record, new_unpack_record, record_media_type, renderable,
+    reset_render_record, reset_unpack_values, unpackable,
 };
 use crate::view::{all_ends, attribute, has_text, has_type, is_frozen, is_mail, media_type, rooms_of};
 use crate::{
@@ -105,14 +108,15 @@ fn denied(id: &str) -> String {
     )
 }
 
-/// `retry {id, what: "render" | "unpack"} -> {id, kept, more?: true, done?: "document_gone"}`: the
+/// `retry {id, what: "render" | "unpack"} -> {id, kept, more?: true} | {id, done}`: the
 /// checks of [`check_retry`], then as the carrier `system`, in one order:
 ///
 /// * `render`: the rendering record is reset
 ///   ([`reset_render_values`](crate::records::reset_render_values), first, so that the text hook
 ///   finds it reset), `md` and `mdplain` are ended, the images are deleted; frozen images are kept
 ///   and counted in `kept` (checked before, never tried). A missing record is created when a tool
-///   family handles the media type, else `dms.not_renderable`.
+///   family handles the media type, else `dms.not_renderable`. A document without content loses
+///   its record and is answered `done: "no_content"`; its texts stay.
 /// * `unpack`: the parts are deleted within the budget of [`PARTS_PER_CALL`], leaves first, frozen
 ///   parts kept. While deletable parts remain, the record says `stale` (the unpackers leave it)
 ///   and the answer `more: true`: call again. Once none remains and none was kept, `md` and
@@ -140,6 +144,14 @@ pub fn retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
 fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, String> {
     let media = if is_mail(view) { None } else { record_media_type(view) };
     let records = find_records(system, RENDER_RECORD, id)?;
+    // without content there is nothing to render: the record goes, the texts stay
+    if !view.get("content").is_some_and(Value::is_object) {
+        let ops: Vec<Value> = records.iter().map(|(r, _)| json!({ "op": "delete", "id": r })).collect();
+        if !ops.is_empty() {
+            system.order(&Value::Array(ops)).map_err(locked)?;
+        }
+        return Ok(done(id, DONE_NO_CONTENT));
+    }
     let mut ops = vec![];
     match records.first() {
         Some((r, rv)) => {
@@ -179,7 +191,7 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
     if has_type(view, RENDITION) && !is_frozen(view) {
         ops.push(json!({ "op": "detach", "id": id, "type": RENDITION }));
     }
-    system.order(&Value::Array(ops))?;
+    system.order(&Value::Array(ops)).map_err(locked)?;
     Ok(json!({ "id": id, "kept": kept }))
 }
 
@@ -198,7 +210,7 @@ fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
     // cleared, its record goes
     if !unpackable(media_type(view)) && !parts.more {
         ops.extend(records.iter().map(|(r, _)| json!({ "op": "delete", "id": r })));
-        system.order(&Value::Array(ops))?;
+        system.order(&Value::Array(ops)).map_err(locked)?;
         return Ok(json!({ "id": id, "kept": parts.kept }));
     }
     let values = if parts.more {
@@ -237,12 +249,17 @@ fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
             ops.push(json!({ "op": "update", "id": id, "types": { DOCUMENT: { "unpackState": null } } }));
         }
     }
-    system.order(&Value::Array(ops))?;
+    system.order(&Value::Array(ops)).map_err(locked)?;
     let mut out = json!({ "id": id, "kept": parts.kept });
     if parts.more {
         out["more"] = json!(true);
     }
     Ok(out)
+}
+
+/// A held lock on a record or on the document, with the module's hint.
+fn locked(e: String) -> String {
+    with_hint(e, "lock.held", crate::gone::HINT_LOCKED)
 }
 
 /// Records deleted at most per call of `sweepRecords`, and records looked at per page.
@@ -287,9 +304,7 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         }
     }
     if !ops.is_empty() {
-        system
-            .order(&Value::Array(ops.clone()))
-            .map_err(|e| with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;
+        system.order(&Value::Array(ops.clone())).map_err(locked)?;
     }
     let next = match (&page.next, kind) {
         (Some(n), _) => Some(format!("{name}:{n}")),

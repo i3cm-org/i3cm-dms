@@ -32,15 +32,20 @@
 //! linked to the document, which renderers may not write), and `md`; the text hook cuts `mdplain`
 //! from it. A frozen document gets `md` (a derived text) but no images: the module creates none,
 //! leaves the tickets unused, sets `imagesPending` at the record, adds `images omitted: frozen`
-//! to `mdNote` and answers `imagesOmitted` (the number of images given, also 0).
+//! to `mdNote`. At a frozen document the answer always carries `imagesOmitted` (the number of
+//! images given, also 0); a call that stores no `md` leaves `imagesPending` as it is.
+//! A document whose content was removed since its record was made answers `done: "no_content"`
+//! and loses its record.
 //! The former image parameter `upload` is refused (`dms.bad_params`).
 
 use serde_json::{Map, Value, json};
 
 use crate::mdplain::{MAX_MD_BYTES, NOTE_TOO_LARGE};
-use crate::records::{Start, start_render_on};
+use crate::records::{DONE_NO_CONTENT, Start, done, start_render_on};
 use crate::view::{all_ends, is_frozen, is_mail, media_type, rooms_of};
-use crate::{END_IMAGES, Host, IMAGE, LINK_IMAGE, TEXT_MD, bad_param, error, media_type_param, opt_str, opt_text, required, ticket};
+use crate::{
+    END_IMAGES, Host, IMAGE, LINK_IMAGE, TEXT_MD, bad_param, error, media_type_param, opt_str, opt_text, required, ticket, with_hint,
+};
 
 const STAGES: [&str; 4] = ["docling", "ocr", "convert", "text"];
 const OUTCOMES: [&str; 5] = ["ok", "poor", "empty", "skipped", "failed"];
@@ -137,12 +142,14 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             json!({ "id": id, "hint": "the mail module writes the Markdown of a mail when importing it" }),
         ));
     }
+    // content removed since the record was made: nothing to render; the record goes, so that the
+    // document leaves the work list instead of coming back without a try counted
     if !view.get("content").is_some_and(Value::is_object) {
-        return Err(error(
-            "dms.no_content",
-            "the document has no content to render",
-            json!({ "id": id, "hint": "render documents with content only" }),
-        ));
+        let ops: Vec<Value> = state.records.iter().map(|(r, _)| json!({ "op": "delete", "id": r })).collect();
+        system
+            .order(&Value::Array(ops))
+            .map_err(|e| with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;
+        return Ok(done(id, DONE_NO_CONTENT));
     }
     let media = media_type(view);
     if !handles(stage, media) {
@@ -212,7 +219,11 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         "mdNote".into(),
         if notes.is_empty() { Value::Null } else { json!(notes.join("; ")) },
     );
-    values.insert("imagesPending".into(), if omitted { json!(true) } else { Value::Null });
+    // only a call that stores md says whether its images are pending; one that stores nothing
+    // leaves the mark as it is
+    if stores {
+        values.insert("imagesPending".into(), if omitted { json!(true) } else { Value::Null });
+    }
     for (a, v) in figures {
         values.insert(a.into(), v.map_or(Value::Null, |n| json!(n)));
     }
@@ -244,7 +255,8 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         system.order(&Value::Array(ops))?;
     }
     let mut out = json!({ "id": id, "tries": tries });
-    if omitted {
+    // at a frozen document always, also 0: no image of the call is stored
+    if frozen {
         out["imagesOmitted"] = json!(images.len());
     }
     Ok(out)

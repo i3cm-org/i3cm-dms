@@ -23,6 +23,9 @@
 //!    list until a clerk clears it with `dms:retry` (`what: "unpack"`).
 //!
 //! All in one order. A frozen document gets no new content, so step 3 meets no frozen document.
+//! A renderer or unpacker that holds the lock on a record makes the order fail with the kernel's
+//! `lock.held` (the new content is refused); the module adds a hint. One without a lock fails
+//! later at the record's version.
 
 use serde_json::{Value, json};
 
@@ -33,7 +36,7 @@ use crate::records::{
 use crate::view::{all_ends, attribute, has_text, has_type, is_mail, listed};
 use crate::{
     DOCUMENT, END_CONTAINER, END_DUPLICATE, END_IMAGES, END_PARTS, HASH_PREFIX, Host, RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN,
-    UNPACK, UNPACK_RECORD, error,
+    UNPACK, UNPACK_RECORD, error, with_hint,
 };
 
 pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -160,7 +163,8 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
             "same content"
         }));
     }
-    host.order(&Value::Array(ops))?;
+    host.order(&Value::Array(ops))
+        .map_err(|e| with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;
     Ok(json!({
         "changed": true, "replaced": replaced, "contentHash": if set_hash { new_hash.map_or(Value::Null, |h| json!(h)) } else { Value::Null },
         "records": created, "imagesDeleted": images.len(), "partsDeleted": parts.deleted, "partsKept": parts.kept, "partsMore": parts.more,

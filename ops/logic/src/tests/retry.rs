@@ -329,3 +329,35 @@ fn sweep_records_is_for_clerks_of_the_module_room() {
     assert!(e.contains("\"rights.denied\""), "{e}");
     assert!(system.ops().is_empty() && system.queries.borrow().is_empty());
 }
+
+/// A renderer or unpacker holding the lock on the record: `retry` fails with `lock.held` and the
+/// module's hint, for both kinds of work.
+#[test]
+fn retry_explains_a_held_lock() {
+    for what in ["render", "unpack"] {
+        let mut system = carrier(
+            doc("application/zip", &["dms:md"], json!({})),
+            vec![
+                record(UR, UREC, ID, json!({ "unpackOutcome": "ok" })),
+                record(RR, RREC, ID, json!({})),
+            ],
+        );
+        system.fail_orders = Some(error("lock.held", "locked", json!({ "id": UREC })));
+        let e = run(&clerk("r-a"), &system, what).unwrap_err();
+        let v: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(v["error_id"], "lock.held", "{what}");
+        assert!(v["hint"].as_str().unwrap().contains("try again"), "{what}: {e}");
+    }
+}
+
+/// A document whose content was removed: `retry` with `render` deletes its record (else it would
+/// stay in the work list without anything to render) and keeps its texts.
+#[test]
+fn retry_render_without_content_deletes_the_record() {
+    let mut view = doc("application/pdf", &["dms:md"], json!({}));
+    view["content"] = Value::Null;
+    let system = carrier(view, vec![record(RR, RREC, ID, json!({ "mediaType": "application/pdf" }))]);
+    let out = run(&clerk("r-a"), &system, "render").unwrap();
+    assert_eq!(out, json!({ "id": ID, "done": "no_content" }));
+    assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": RREC })]);
+}

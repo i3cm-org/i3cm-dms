@@ -17,6 +17,7 @@
 //! | the document is gone | deletes its records of both kinds | `{"id", "done": "document_gone"}` |
 //! | `md` is there, the record said `hasMd = false` | corrects the copies | `{"id", "done": "md_present"}` |
 //! | the archive is frozen | closes an open record with `skipped`, note `frozen`, one try | `{"id", "done": "frozen_archive"}` |
+//! | `render`, `retry`: the document has no content any more | deletes its rendering record | `{"id", "done": "no_content"}` |
 //!
 //! [`reset_render_values`] and [`reset_unpack_values`] put a record back to "not tried yet"; the
 //! hooks and `retry` share them, so that every way of starting again clears the same fields.
@@ -31,6 +32,7 @@ use crate::{
     normalize_media_type, quote,
 };
 
+pub const DONE_NO_CONTENT: &str = "no_content";
 pub const DONE_DOCUMENT_GONE: &str = "document_gone";
 pub const DONE_MD_PRESENT: &str = "md_present";
 pub const DONE_FROZEN_ARCHIVE: &str = "frozen_archive";
@@ -327,8 +329,8 @@ pub fn render_start(state: &RecordState, replaces_md: bool) -> Result<Decision, 
     if state.record().is_none() {
         return Err(error(
             "dms.not_renderable",
-            "the document has no rendering record: no tool family handles its media type",
-            json!({ "id": state.id, "hint": "only documents in the work lists of the renderers are rendered" }),
+            "the document has no rendering record: no tool family handles its media type, or it has none yet",
+            json!({ "id": state.id, "hint": "only documents in the work lists of the renderers are rendered; a clerk gives a document without a record yet one with dms:retry (what render)" }),
         ));
     }
     if state.has_md() && !replaces_md {

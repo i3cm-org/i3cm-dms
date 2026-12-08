@@ -85,7 +85,10 @@ fn module_declares_carriers_operations_and_hook() {
     // clerks read the records and start work again through `retry`; they write no record
     assert!(clerk.contains(r#"{ sign: "+", art: ["read"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" }"#));
     assert!(!clerk.contains("dms:Rendition") && !clerk.contains("dms:UnpackAttempt"));
-    assert!(clerk.contains(r#"art: ["write", "create", "delete"], types: ["dms:Document", "dms:Image", "dms:Binder"]"#));
+    assert!(clerk.contains(r#"{ sign: "+", art: ["write", "create", "delete"], types: ["dms:Document", "dms:Binder"], room: "root" }"#));
+    // images come from the renderers through the module; a clerk edits and deletes them only
+    assert!(clerk.contains(r#"{ sign: "+", art: ["write", "delete"], types: ["dms:Image"], room: "root" }"#));
+    assert_eq!(clerk.matches("dms:Image").count(), 1, "the clerk names images once: no create");
     // the unpacker records attempts and creates nothing; the carrier creates and deletes parts only
     let unpacker = &flat[flat.find(r#"name: "unpacker""#).unwrap()..flat.find(r#"name: "importer""#).unwrap()];
     assert_eq!(unpacker.matches("dms:Document").count(), 1, "the unpacker names documents once");

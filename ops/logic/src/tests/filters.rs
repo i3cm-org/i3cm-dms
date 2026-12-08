@@ -365,3 +365,27 @@ fn needs_unpack_takes_archives_until_they_are_closed() {
     }
     assert_eq!(taken, 1 + 3 * 3);
 }
+
+/// The kernel refuses a filter with more than this many terms (`filter.too_complex`).
+const MAX_TERMS: usize = 32;
+
+/// Every filter with a backquoted condition stays within the kernel's limit of terms. A term is a
+/// leaf of the condition, counted on the tokens: a comparison (`=`, `<`; a `<=` would count twice,
+/// so the count errs high), an `in (…)` list (one term however long) or a call (`.empty()`,
+/// `.exists()`); `and`, `or` and brackets are no terms. The kernel counts the same leaves.
+#[test]
+fn every_filter_stays_within_the_kernels_term_limit() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i3cm/module.ts")).unwrap();
+    let mut seen = 0;
+    for (at, head) in src.match_indices("where: `") {
+        let from = at + head.len();
+        let len = src[from..].find('`').unwrap();
+        let terms = tokens(&src[from..from + len])
+            .iter()
+            .filter(|t| matches!(t, Tok::Eq | Tok::Less | Tok::Call(..)) || matches!(t, Tok::Word(w) if w == "in"))
+            .count();
+        assert!(terms <= MAX_TERMS, "filter at byte {at} has {terms} terms");
+        seen += 1;
+    }
+    assert_eq!(seen, LISTS.len() + 1, "the seven render lists and needsUnpack");
+}

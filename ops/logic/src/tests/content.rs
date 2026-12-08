@@ -342,7 +342,11 @@ fn a_part_that_cannot_be_deleted_refuses_the_new_content() {
     let mut f = Fake::new(v).with("p1", part_view("p1", ID));
     f.ends_by.insert("parts".into(), vec!["p1".into()]);
     f.fail_orders = Some(r#"{"error_id":"rights.denied","description":"not allowed or not found"}"#.into());
-    let e = on_content(&f, &json!({ "id": ID })).unwrap_err();
+    let e = on_content(
+        &f,
+        &json!({ "phase": "after", "on": "content", "type": "dms:Document", "id": ID, "op": "onContent" }),
+    )
+    .unwrap_err();
     assert!(e.contains("rights.denied"), "{e}");
     assert_eq!(f.orders.borrow().len(), 1, "one order, which the kernel discards whole");
     assert!(f.ops().contains(&json!({ "op": "delete", "id": "p1" })));
@@ -393,7 +397,11 @@ fn replaced_archive_deletes_its_parts_within_the_budget() {
     let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
     v["references"]["parts"] = json!(["x"]);
     let f = Fake::new(v).with("x", part_view("x", "other"));
-    let e = on_content(&f, &json!({ "id": ID })).unwrap_err();
+    let e = on_content(
+        &f,
+        &json!({ "phase": "after", "on": "content", "type": "dms:Document", "id": ID, "op": "onContent" }),
+    )
+    .unwrap_err();
     assert!(e.contains("dms.not_a_part"), "{e}");
     assert!(f.ops().is_empty());
 }
@@ -444,4 +452,23 @@ fn leftover_parts_make_the_record_stale() {
     run(&f);
     let reset = f.ops().into_iter().find(|o| o["id"] == UREC).unwrap();
     assert_eq!(reset["types"][UR]["unpackState"], "stale");
+}
+
+/// A renderer holding the lock on the record: the kernel refuses the order with `lock.held`; the
+/// new content is refused as a whole, and the module adds a hint.
+#[test]
+fn a_held_lock_on_the_record_refuses_the_new_content_with_a_hint() {
+    let mut f = with_records(
+        Fake::new(view(Some("sha256:aaaa"), "application/pdf", &["dms:md"], &[], false)),
+        vec![rrec()],
+    );
+    f.fail_orders = Some(crate::error("lock.held", "locked", json!({ "id": RREC })));
+    let e = on_content(
+        &f,
+        &json!({ "phase": "after", "on": "content", "type": "dms:Document", "id": ID, "op": "onContent" }),
+    )
+    .unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "lock.held");
+    assert_eq!(v["hint"], crate::gone::HINT_LOCKED, "{e}");
 }
