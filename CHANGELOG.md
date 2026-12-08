@@ -6,21 +6,25 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 ## 0.5.0-alpha.6 (unreleased)
 
 Requires kernel 0.12 (built and checked against kernel commit
-`d0e1f6e1a032326c355c2c20806d331bcb7b3d8b`) and the module interface `i3cm:module@0.8.0`. The
-stock of earlier versions comes over through an upgrade hook. Still an intermediate step, not meant
+`d0e1f6e1a032326c355c2c20806d331bcb7b3d8b`) and the module interface `i3cm:module@0.8.0`. The stock
+of earlier versions comes over through a repeatable operation. Still an intermediate step, not meant
 for production tenants.
 
 ### Added
 
-- **Upgrade hook `onUpgrade`** (lifecycle hooks `activate` and `upgrade`, as the carrier
-  `system`): attached `dms:Rendition` and `dms:UnpackAttempt` and `unpackState` become records
-  (`dms:RenderRecord`, `dms:UnpackRecord`; `started` without an attempt becomes `stale`) and are
-  detached; documents and archives without a record get one, PDFs and images with `md` but
-  without a record with `mdNote = "stage unknown"`; `mdplain` is cut again from every `md`;
-  documents filed into binders through `concerns` are linked at `Binder.items` and the old link is
-  ended. Records of PDFs and images with `md` from their text layer or OCR are marked
-  `doclingBacklog` and fill `needsMdDoclingBacklog`. The hook is repeatable (a second run writes
-  nothing) and runs on every later version again. See README, "Upgrading from 0.4".
+- **Operation `upgradeStock {next?}`** (for a clerk in the module room, as the carrier `system`;
+  each call one order of at most 50 objects and 8 MiB of `md` and `mdplain`, continued with `next`
+  while the answer has `more: true`; counters in each answer): attached `dms:Rendition` and
+  `dms:UnpackAttempt` and `unpackState` become records (`dms:RenderRecord`, `dms:UnpackRecord`;
+  `started` without an attempt becomes `stale`) and are detached; documents and archives without a
+  record get one, PDFs and images with `md` but without a record with `mdNote = "stage unknown"`;
+  `mdplain` is cut again from every `md`; documents filed into binders through `concerns` are linked
+  at `Binder.items` and the old link is ended, a large binder over several calls. A mail or a
+  document of a media type no tool family handles only loses its old record (`withoutRecord`).
+  Records of PDFs and images with `md` from their text layer or OCR are marked `doclingBacklog` and
+  fill `needsMdDoclingBacklog`. It is repeatable (a run from the beginning over a stock brought over
+  writes nothing). The module declares no lifecycle hook: the new version comes in at once, and old
+  documents work as before until they are reached. See README, "Upgrading from 0.4".
 - The carrier's profile `keeper` reads and writes `dms:Binder`, to link documents at `items`.
 
 ### Changed
@@ -28,18 +32,18 @@ for production tenants.
 - **Frozen stock stays as it is.** At a document frozen before the upgrade the old record,
   `unpackState` and the link `concerns` stay for good; the document gets its new record and is put
   into its binders' `items` all the same. A binder frozen under 0.4.3 stays frozen and keeps its
-  documents at `concerns` (reachable at its end `documents`, not in the view `binders`). The hook
+  documents at `concerns` (reachable at its end `documents`, not in the view `binders`). Each answer
   counts all of it (`frozenSkipped`).
-- **`file` counts only the module's own loose objects.** Objects that others link to a document
-  by `of` or `containerOf` no longer count towards the limit of 500 (`dms.too_many_loose`) and no
+- **`file` counts only the module's own loose objects.** Objects that others link to a document by
+  `of` or `containerOf` no longer count towards the limit of 500 (`dms.too_many_loose`) and no
   longer make the answer carry `placed`, `removed` and `skipped`; they never block `file`.
 
 ### Limits
 
-- The kernel runs the hook in one order, all or nothing, and does not pass its answer on: this
-  version suits small tenants. The hook is cut into sections of 50 documents for the time the
-  kernel runs lifecycle hooks in sections. The readers of scan sources and documents in source
-  rooms are not brought over yet.
+- Each call of `upgradeStock` runs under the kernel's time limit for an order (10 s); the budget is
+  not measured on a large tenant yet. A call that exceeds it is taken back whole and meets the same
+  work again from the same `next`. The readers of scan sources and documents in source rooms are not
+  brought over yet.
 
 ## 0.5.0-alpha.5 (unreleased)
 

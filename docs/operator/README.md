@@ -19,14 +19,15 @@ render and unpack documents.
 A module version runs only on the kernel it names. Version 0.5.0-alpha.6 needs kernel 0.12; it
 loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
 rights, which kernel 0.12 refuses (`module.conditions_unsupported`). Upgrade the kernel and the module together. A tenant moves from
-0.4.3 to 0.5.0 in one step, through the module's upgrade hook `onUpgrade` (see
-[Upgrading from 0.4](#upgrading-from-04); its duration on large tenants is not measured yet).
+0.4.3 to 0.5.0 in one step; its stock is then brought over by the operation `upgradeStock`,
+called repeatedly (see [Upgrading from 0.4](#upgrading-from-04); its duration on large tenants
+is not measured yet).
 
-**0.5.0-alpha.6 is an intermediate step, not for production tenants.** Its upgrade hook brings
+**0.5.0-alpha.6 is an intermediate step, not for production tenants.** Its `upgradeStock` brings
 the records, `mdplain` and the binders of the stock over (see
 [Upgrading from 0.4](#upgrading-from-04)), but not yet the readers of scan sources: those that
 0.4.3 knew through `readers` get no assignments, and documents of a source stay where they lie.
-The hook runs in one order, so it suits small tenants only. What readers lose compared with 0.4.3, and how to
+What readers lose compared with 0.4.3, and how to
 assign `sourceReader` by hand at the room of each scan source, is in
 [../tenant-admin/README.md](../tenant-admin/README.md#scan-sources). Frozen documents are
 rendered (`md` through `derive`) and unpacked; their images and files are loose objects in the
@@ -34,65 +35,76 @@ rooms of the document. A tenant that ran 0.5.0-alpha.2 to alpha.4 has frozen doc
 without images (`imagesPending` at the record) and frozen archives left unpacked (note `frozen`):
 a clerk catches them up with `retry`. Modules that move frozen documents of `dms` (mail with its
 attachments) must call `dms:alignRooms` afterwards.
-Documents filed into binders by 0.4.3 (through `concerns`) show in the view `binders` once the
-upgrade hook has moved their links to `items`; those of a binder frozen under 0.4.3 do not.
+Documents filed into binders by 0.4.3 (through `concerns`) show in the view `binders` once
+`upgradeStock` has moved their links to `items`; those of a binder frozen under 0.4.3 do not.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
 ## Upgrading from 0.4
 
-A tenant that ran an earlier version of `dms` gets its stock brought over by the module's upgrade
-hook `onUpgrade`. The kernel runs it once per tenant when the new version comes in (after the
-next start of the server, in the background sync), as the module's carrier `system`. It also runs
-when the module is activated in a tenant that has no recorded version yet; in a new tenant it
-finds nothing to do.
+A tenant that ran an earlier version of `dms` gets its stock brought over by the operation
+`upgradeStock` (`POST /v1/modules/dms/ops/upgradeStock`), called by a clerk in the module room
+(profile `dms:clerk` at the room `dms` or above). The module declares no lifecycle hook for this on
+purpose: a hook runs in the one order that records the new version, under that order's time limit,
+and a large stock would keep the version from coming in at all. Each call of `upgradeStock` is an
+order of its own instead.
 
 **Sequence.**
 
 1. Stop the renderers and unpackers, or let their locks expire. A lock on a document or record
-   the hook writes makes the hook fail (`lock.held`); the kernel then leaves the module's sync of
-   that tenant undone and tries again at the next start.
-2. Install the new version and start the server. Until the hook has run in a tenant, the module's
-   operations there answer `module.upgrade_pending` (409); the rest of the tenant stays open.
-3. The hook runs its steps in one order, all or nothing:
+   a call writes makes that call fail (`lock.held`); call again with the same `next`.
+2. Install the new version and start the server. The module's operations are open at once.
+3. Call `upgradeStock` with `{}`, then with `{"next": <next of the answer>}` as long as the answer
+   has `more: true`. Each call handles at most 50 objects and reads no further document after
+   8 MiB of `md` and `mdplain`. The steps, in this order:
    1. the rendering records attached by earlier versions (`dms:Rendition`) become
-      `dms:RenderRecord` objects in the work room, and the old ones are detached;
+      `dms:RenderRecord` objects in the work room, and the old ones are detached; a mail, or a
+      document whose media type no tool family handles, gets no new record (`withoutRecord`);
    2. the unpacking records (`dms:UnpackAttempt`) and `unpackState` become `dms:UnpackRecord`
       objects (`waiting` stays, `started` without an attempt becomes `stale`);
    3. documents without a record get one: those without `md` whose media type a tool family
       handles, archives, and PDFs and images with `md` (`mdNote = "stage unknown"`);
    4. `mdplain` is cut again from every `md` and written where it differs;
    5. documents filed into a binder through `concerns` are linked at the binder's `items`, and
-      the link `concerns` is ended.
+      the link `concerns` is ended; a large binder takes several calls, and `next` then names
+      the binder and the position in it.
 4. Start the renderers and unpackers again (with the changes in
    [Coming from 0.4.3](#coming-from-043)). Archives marked `stale` wait for a clerk's `retry`.
 
-**Repeatable.** Each step looks at the target state before it writes; running the hook again
-writes nothing. Every later version of the module runs it again on its way in and so catches up
-whatever is still missing.
+**While it runs.** A document not reached yet works as under the earlier version, except that it
+is in no work list until it has a record (a clerk's `retry` gives it one at once), and documents
+filed through `concerns` show in the view `binders` only once their binder is reached. Renderers
+and unpackers may run again before the stock is through; they just do not see the documents not
+reached yet.
+
+**Repeatable.** Each step looks at the target state before it writes; calling `upgradeStock`
+from the beginning over a stock already brought over writes nothing. Run it once more after a
+later upgrade if in doubt.
 
 **Frozen stock.** A document frozen before the upgrade keeps its old record, its `unpackState`
 and its links `concerns` for good: they cannot be removed from a frozen document. It gets its new
 record all the same, and no work list reads the old one. It is put into its binders' `items` and
 keeps the old link. **A binder frozen under 0.4.3 stays frozen**: nothing can be linked at its
-`items`, so the hook leaves its documents at `concerns`. The view `binders` does not show them;
+`items`, so its documents stay at `concerns`. The view `binders` does not show them;
 they are reachable at the binder's end `documents` (`GET /v1/objects/<binder id>/ends/documents`).
-The hook counts all of this (`frozenSkipped`).
+Each answer counts all of this (`frozenSkipped`).
 
-**Stock and docling.** The hook marks the records of PDFs and images that already have `md` from
-their text layer or OCR (judged `ok`, or `poor` for an image), and those of PDFs and images with
-`md` but no earlier record, with `doclingBacklog = true`. They are the backlog
+**Stock and docling.** `upgradeStock` marks the records of PDFs and images that already have `md`
+from their text layer or OCR (judged `ok`, or `poor` for an image), and those of PDFs and images
+with `md` but no earlier record, with `doclingBacklog = true`. They are the backlog
 (`@dms:needsMdDoclingBacklog`): a docling renderer takes them only while no current work is
 waiting (see [How the backlog runs](#how-the-backlog-runs)). Records that failed three times come
 over unchanged and stay out of the lists; a clerk starts them again with `retry`.
 
-**Size and duration.** The kernel runs the hook in one order. Every document costs a few reads and
-one write per step, all within the order's time limit, so this version suits small tenants. The
-hook is cut into sections of 50 documents and is ready to run them in separate orders once the
-kernel offers that; a measurement on a large tenant follows with it.
+**Size and duration.** Each call is one order under the kernel's time limit for an order (10 s).
+Every document costs a few reads and at most one write per step; the budget of a call is meant to
+stay well within the limit, but it is not measured on a large tenant yet. A call that exceeds it
+is taken back whole (nothing half written), and the same `next` meets the same work again. Steps
+1 and 2 query only what is left; steps 3 to 5 go through every document and binder, so the
+number of calls grows with the size of the tenant (about one call per 50 documents for each of
+steps 3 and 4).
 
-**Checking the result.** The kernel records the run (audit action `lifecycle`) but not the hook's
-answer. Afterwards:
+**Checking the result.** Each answer carries the counters of its call; add them up. Afterwards:
 
 - `GET /v1/types/dms:Rendition/objects` and `GET /v1/types/dms:UnpackAttempt/objects` list the
   documents that still carry an old record: only frozen documents should be left;

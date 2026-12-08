@@ -37,5 +37,5 @@ document, also when the document is frozen, and gives only the binder a new vers
 document shows its binders in a tab next to `concerns`. Binders are never frozen (`@noFreeze`):
 a frozen binder would fix `items` and keep every document in it from being deleted. The hook
 `checkSourceLink` is removed: the kernel itself asks for the right to write the document before
-`source` is linked, as `source` is a datum of the document. Moving existing `concerns` links to binders into `items` waits for the
-upgrade hook.
+`source` is linked, as `source` is a datum of the document. Moving existing `concerns` links to binders into `items` is done by the
+operation `upgradeStock` (see [0018](0018-the-stock-moves-in-one-repeatable-hook.md)).

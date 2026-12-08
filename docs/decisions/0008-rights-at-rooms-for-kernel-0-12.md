@@ -23,7 +23,7 @@ Kernel 0.12 removes conditions from rights and freezes objects with all their ty
 
 ## Consequences
 
-See [../planned.md](../planned.md). Existing tenants move in one step through the module's upgrade hook. Until 0.5.0 is released this record is proposed.
+See [../planned.md](../planned.md). Existing tenants move in one step; their stock is brought over by the operation `upgradeStock`. Until 0.5.0 is released this record is proposed.
 
 ## Open questions
 

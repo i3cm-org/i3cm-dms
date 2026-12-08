@@ -69,8 +69,8 @@ The reference documentation is in [docs/](docs/README.md):
   unpacking, the agents' work items), `dms:ScanSource` (a scanner or watched folder with its own
   room), `dms:Binder` (a file folder holding its documents in `items`).
 - **Operations:** `import`, `render`, `addParts`, `finishUnpack`, `createScanSource`, `file`,
-  `alignRooms`, `retry`, `sweepRecords`; hooks `onContent`, `onText`, `onGone`, and the
-  lifecycle hook `onUpgrade` (see [Upgrading from 0.4](#upgrading-from-04)).
+  `alignRooms`, `retry`, `sweepRecords`, `upgradeStock` (see
+  [Upgrading from 0.4](#upgrading-from-04)); hooks `onContent`, `onText`, `onGone`.
 - **Profiles:** `reader`, `clerk`, `sourceReader`, `renderer`, `unpacker`, `importer`,
   `sourceAdmin`.
 
@@ -91,7 +91,7 @@ The reference documentation is in [docs/](docs/README.md):
   `dms:Binder.items`, which needs the right to write the binder and to read the
   document, also a frozen one; the binder gets a new version, the document does
   not. Each document shows its binders at the end `binders`. Earlier versions
-  filed through the document's `concerns`; the upgrade hook moves those links
+  filed through the document's `concerns`; `upgradeStock` moves those links
   to `items` (see [Upgrading from 0.4](#upgrading-from-04)).
 - `concerns`, `source` and `duplicateOf` are data of the document: linking
   needs the right to write the document, and the kernel checks it. The module
@@ -232,13 +232,16 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
   touched. A frozen loose object whose whole is gone stays and is counted in
   `kept`. Call it after deleting documents on a way that runs no hooks
   (`purge-object`).
+- **`upgradeStock {next?}`**, for a clerk in the module room: brings the stock
+  of versions before 0.5 over, one budgeted part per call, continued with
+  `next` while the answer has `more: true` (see
+  [Upgrading from 0.4](#upgrading-from-04)).
 - **Hooks:** `onContent` (new content: records created, `contentHash` set,
   derived results of replaced content discarded; refused with `lock.held` while
   a renderer or unpacker holds the lock on a record), `onText` (`md` written or
   ended: `mdplain` cut from it, the record in step), `onGone` (a deleted
   document: its records go, and its loose images and parts, at most 50;
-  `sweepRecords` clears the rest of a large archive), `onUpgrade` (the stock
-  of earlier versions, see [Upgrading from 0.4](#upgrading-from-04)). Deleting a document fails with `lock.held` while
+  `sweepRecords` clears the rest of a large archive). Deleting a document fails with `lock.held` while
   a renderer or unpacker holds the lock on its record. Empty a large archive
   with `retry` (`what: "unpack"`) before deleting it: deleting thousands of
   parts in one order may exceed its time limit.
@@ -444,17 +447,28 @@ is in [docs/developer/operations.md](docs/developer/operations.md#errors).
 
 ## Upgrading from 0.4
 
-A tenant with the stock of an earlier version is brought over by the
-lifecycle hook `onUpgrade`. It runs once per tenant when the new version
-comes in (and at an activation without a recorded version), as the module's
-carrier, in one order: all or nothing. Until it has run, the module's
-operations in the tenant answer `module.upgrade_pending`. Stop renderers and
-unpackers first: a lock on a document or record the hook writes makes it fail,
-and the kernel tries again at the next start.
+The stock of an earlier version is brought over by the operation
+`upgradeStock`, not by a lifecycle hook: a hook runs in the one order that
+records the new version, under that order's time limit, and a large tenant
+could keep the module from upgrading at all. The new version comes in at
+once and the module's operations stay open. A clerk in the module room then
+calls `upgradeStock` without parameters, and again with `next` of each answer
+as long as the answer has `more: true`. Each call is one order of its own,
+handles at most 50 objects and reads no further document after 8 MiB of `md`
+and `mdplain`. Stop renderers and unpackers first: a lock on a document or
+record the call writes makes it fail with `lock.held`; call again with the
+same `next`.
+
+Until the stock is through, a document not reached yet works as under the
+earlier version, except that it is in no work list (no record yet; `retry`
+gives it one), and documents filed through `concerns` show in the view
+`binders` only once their binder is reached.
 
 1. **Rendering records.** Each `dms:Rendition` attached to a document becomes
    a `dms:RenderRecord` in the work room with the same fields; the old one is
-   detached.
+   detached. A mail, or a document whose media type no tool family handles,
+   gets no record: its old one is only detached (counted in
+   `withoutRecord`).
 2. **Unpacking records.** Each `dms:UnpackAttempt` and each `unpackState`
    becomes a `dms:UnpackRecord` (`waiting` stays; `started` without an
    attempt becomes `stale`, cleared by a clerk's `retry`); the old ones are
@@ -465,7 +479,13 @@ and the kernel tries again at the next start.
    `mdNote = "stage unknown"`.
 4. **`mdplain`** is cut again from every `md` and written where it differs.
 5. **Binders.** Documents filed into a binder through `concerns` are linked
-   at the binder's `items`, and the link `concerns` is ended.
+   at the binder's `items`, and the link `concerns` is ended. A binder with
+   many documents is handled over several calls; `next` then holds the
+   position within the binder.
+
+Steps 1 and 2 find their work by queries for what is left; steps 3 to 5 go
+through every document and binder, so even a tenant brought over takes a
+number of calls proportional to its size.
 
 **docling.** Records of PDFs and images whose `md` came from their text
 layer or OCR (judged `ok`, or `poor` for an image), and those of step 3 with
@@ -473,23 +493,25 @@ layer or OCR (judged `ok`, or `poor` for an image), and those of step 3 with
 `needsMdDoclingBacklog`, after all current work. No record of the stock is
 excluded from docling.
 
-**Repeatable.** Every step checks the target state before it writes; a
-second run writes nothing, and every later version runs the hook again.
+**Repeatable.** Every step checks the target state before it writes; a run
+from the beginning over a stock already brought over writes nothing.
 
 **Frozen stock.** The kernel refuses to change a frozen document, so the
-hook leaves the old record, `unpackState` and the link `concerns` of a frozen
-document in place for good (no work list reads them); the new record is
-created all the same, and the document is put into its binders' `items`. **A
-binder frozen under 0.4.3 stays frozen and is not transferred:** its
+operation leaves the old record, `unpackState` and the link `concerns` of a
+frozen document in place for good (no work list reads them); the new record
+is created all the same, and the document is put into its binders' `items`.
+**A binder frozen under 0.4.3 stays frozen and is not transferred:** its
 documents stay at `concerns`, reachable at the binder's end `documents`, and
-the view `binders` does not show them. The hook counts what it leaves
+the view `binders` does not show them. Each answer counts what it leaves
 (`frozenSkipped`).
 
-**Size.** The hook runs in one order, so this version suits small tenants;
-it is cut into sections of 50 documents and will run them in separate orders
-once the kernel offers that. The readers of scan sources and the documents in
-source rooms are not brought over yet ([docs/planned.md](docs/planned.md)).
-Sequence and checks: [docs/operator/README.md](docs/operator/README.md#upgrading-from-04).
+**Time limit.** Each call is one order under the kernel's time limit for an
+order (10 s). The budget is meant to stay well within it but is not measured
+on large tenants yet; a call that exceeds it is taken back whole and the same
+`next` meets the same work again. The readers of scan sources and the
+documents in source rooms are not brought over yet
+([docs/planned.md](docs/planned.md)). Sequence and checks:
+[docs/operator/README.md](docs/operator/README.md#upgrading-from-04).
 
 ## Build and test
 

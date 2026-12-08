@@ -48,5 +48,5 @@ Built as follows:
 5. **Starting again** (`retry`, new content, `md` ended) empties the docling fields and the backlog
    mark; the document then runs like a new one.
 
-Marking existing documents for the backlog belongs to the upgrade hook, which comes later in 0.5;
-until then the backlog list stays empty.
+Marking existing documents for the backlog belongs to the upgrade of the stock (`upgradeStock`,
+0.5.0-alpha.6); until then the backlog list stays empty.

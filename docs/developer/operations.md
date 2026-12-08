@@ -630,6 +630,104 @@ does not take that query (`path.bad_filter`, `query.path_not_allowed`,
 `filter.bad`) is served by going through all records page by page, which takes
 more calls.
 
+### `upgradeStock`
+
+`{next?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
+frozenSkipped, doclingBacklog, more?, next?}`
+
+Brings the stock of versions before 0.5 over to the records as objects of
+their own, one budgeted part per call, as the module's carrier `system`. For a
+clerk in the module room (`rights.denied` otherwise): the work covers the whole
+tenant, as `sweepRecords` does. Call it without `next` to start, then again with
+`next` of each answer, unchanged, as long as the answer has `more: true`; a value
+of another form is `dms.bad_params`. Without `next` it starts from the
+beginning; a run from the beginning over a stock already brought over writes
+nothing.
+
+It is an operation, not the kernel's upgrade hook, on purpose: a lifecycle hook
+runs in the one order that records the new version, under that order's time
+limit, and a tenant whose stock does not fit would answer
+`module.upgrade_pending` for good. The module declares no lifecycle hook; the new
+version comes in at once, and the module's operations stay open while the stock
+is brought over. A document not reached yet works as under the earlier version
+except that it is in no work list (it has no record yet; `retry` gives it one),
+and documents filed through `concerns` are not shown in the view `binders` until
+step 5 has reached their binder.
+
+The steps, in this order:
+
+1. **Rendering records.** Each document with an attached `dms:Rendition` gets
+   a `dms:RenderRecord` with the fields of the old record (`mdStage`,
+   `mdOutcome`, `mdTries`, `mdTriedAt`, `mdTool`, `mdToolVersion`, `mdPages`,
+   `mdChars`, `mdTables`, `mdNote`), `documentId`, `mediaType` and `hasMd`
+   from the document; `dms:Rendition` is detached in the same order. A record
+   that docling would take after its text layer or OCR (`md` judged `ok`, or
+   an image with `md` from OCR judged `poor`) is marked `doclingBacklog =
+   true` (see [renderers-and-unpackers.md](renderers-and-unpackers.md)). A
+   mail, or a media type no tool family handles, gets no record; its old
+   record is only detached.
+2. **Unpacking records.** Each document with an attached `dms:UnpackAttempt`
+   or with `unpackState` gets a `dms:UnpackRecord` with the fields of the old
+   attempt. `unpackState = waiting` stays `waiting`; `started` with an
+   attached attempt gives no state; `started` without one (parts left over
+   from earlier content) gives `stale`, which a clerk clears with `retry`.
+   `dms:UnpackAttempt` is detached and `unpackState` ended.
+3. **Missing records.** Each document with content and without `md` whose
+   media type a tool family handles, and each archive, gets its record if it
+   has none, as with new content. A PDF or image with `md` but without a
+   record gets one with `hasMd = true`, `mdNote = "stage unknown"` and
+   `doclingBacklog = true`. Other documents with `md` get none; `retry`
+   creates one when needed.
+4. **`mdplain`.** Each document with `md` gets `mdplain` cut again; it is
+   written where it differs or is missing.
+5. **Binders.** Each link `concerns` from a document to a `dms:Binder`
+   becomes a link at `dms:Binder.items`; the link `concerns` is then ended.
+
+Steps 1 and 2 find their work by queries for the old types (`dms:Rendition`,
+`dms:UnpackAttempt`) and for documents with `unpackState`, so they get shorter as
+the stock comes over. Steps 3 and 4 go through every document and step 5 through
+every binder, since no query tells which of them still need work.
+
+**Repeatable.** Every step checks the target state first: a document with a
+record of its own is passed over, a document already in `items` is not linked
+again, `mdplain` in step is not written.
+
+**Frozen objects stay as they are.** At a frozen document the old record,
+`unpackState` and the link `concerns` cannot be removed (the kernel refuses
+with `object.frozen`, which would take back the whole call), so the operation
+asks for `frozen` first and leaves them: the new record is created all the
+same (it is an object of its own), and no work list reads the old one. A
+frozen document is put into the binder's `items` and keeps its `concerns`. A
+binder frozen under 0.4.3 stays frozen (`@noFreeze` only prevents new
+freezing): nothing can be linked at its `items`, so its documents stay at
+`concerns` and are reachable at the binder's end `documents`.
+
+**Budget.** A call handles at most 50 objects (documents, binders, and
+documents of one binder) and reads no further document once it has read 8 MiB
+of `md` and `mdplain`; it always handles at least one. A binder with more
+documents than fit is handled over several calls: `next` then names the binder
+and the position in its end `documents`. The position counts only the
+documents that stay at that end (frozen ones, objects that are not
+documents), since the others leave it when their `concerns` is ended. Each
+call is one order under the kernel's time limit for an order (10 s); the
+budget is meant to stay well within it, but it is not measured yet on large
+tenants. A call that exceeds the limit is taken back whole, nothing is half
+written, and the same `next` meets the same work again: there is no smaller
+budget to ask for yet.
+
+**Answer.** `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
+frozenSkipped, doclingBacklog, more?, next?}` with counters per step, as
+`{"renderRecords": {"created", "existing", "withoutRecord", "detached",
+"frozen", "doclingBacklog"}, "unpackRecords": {"created", "existing",
+"withoutRecord", "detached", "stateEnded", "frozen", "waiting", "stale"},
+"missingRecords": {"render", "unpack", "stageUnknown"}, "mdplain": {"checked",
+"written"}, "binders": {"linked", "present", "unlinked", "frozenDocuments",
+"frozenBinders", "frozenBinderLinks"}}`. `frozenSkipped` sums what stays at
+frozen objects, `doclingBacklog` the records marked for the backlog in this
+call. The counters are those of the call; add them up over the calls. To check
+the result, see
+[../operator/README.md](../operator/README.md#upgrading-from-04).
+
 ### Hook `onContent`
 
 Runs after new content of a document (also of subtypes), on every way of
@@ -710,73 +808,6 @@ left out; deleting a
 loose part runs the hook for it in turn. The deletions count against the time
 limit of the deleting order. Records and loose objects left by ways without
 hooks, or beyond the 50, are cleared by `sweepRecords`.
-
-### Hook `onUpgrade`
-
-The lifecycle hook (`on: "activate"` and `on: "upgrade"`): runs as the
-module's carrier `system` when a tenant gets the module or a new version of
-it, inside that order, all or nothing. Until it has run, the module's
-operations in the tenant answer `module.upgrade_pending` (409). It brings the
-stock of versions before 0.5 over to the records as objects of their own, in
-this order:
-
-1. **Rendering records.** Each document with an attached `dms:Rendition` gets
-   a `dms:RenderRecord` with the fields of the old record (`mdStage`,
-   `mdOutcome`, `mdTries`, `mdTriedAt`, `mdTool`, `mdToolVersion`, `mdPages`,
-   `mdChars`, `mdTables`, `mdNote`), `documentId`, `mediaType` and `hasMd`
-   from the document; `dms:Rendition` is detached in the same order. A record
-   that docling would take after its text layer or OCR (`md` judged `ok`, or
-   an image with `md` from OCR judged `poor`) is marked `doclingBacklog =
-   true` (see [renderers-and-unpackers.md](renderers-and-unpackers.md)). A
-   mail, or a media type no tool family handles, gets no record; its old
-   record is only detached.
-2. **Unpacking records.** Each document with an attached `dms:UnpackAttempt`
-   or with `unpackState` gets a `dms:UnpackRecord` with the fields of the old
-   attempt. `unpackState = waiting` stays `waiting`; `started` with an
-   attached attempt gives no state; `started` without one (parts left over
-   from earlier content) gives `stale`, which a clerk clears with `retry`.
-   `dms:UnpackAttempt` is detached and `unpackState` ended.
-3. **Missing records.** Each document with content and without `md` whose
-   media type a tool family handles, and each archive, gets its record if it
-   has none, as with new content. A PDF or image with `md` but without a
-   record gets one with `hasMd = true`, `mdNote = "stage unknown"` and
-   `doclingBacklog = true`. Other documents with `md` get none; `retry`
-   creates one when needed.
-4. **`mdplain`.** Each document with `md` gets `mdplain` cut again; it is
-   written where it differs or is missing.
-5. **Binders.** Each link `concerns` from a document to a `dms:Binder`
-   becomes a link at `dms:Binder.items`; the link `concerns` is then ended.
-
-**Repeatable.** Every step checks the target state first: a document with a
-record of its own is passed over, a document already in `items` is not linked
-again, `mdplain` in step is not written. A second run writes nothing.
-
-**Frozen objects stay as they are.** At a frozen document the old record,
-`unpackState` and the link `concerns` cannot be removed (the kernel refuses
-with `object.frozen`, which would take back the whole order), so the hook
-asks for `frozen` first and leaves them: the new record is created all the
-same (it is an object of its own), and no work list reads the old one. A
-frozen document is put into the binder's `items` and keeps its `concerns`. A
-binder frozen under 0.4.3 stays frozen (`@noFreeze` only prevents new
-freezing): nothing can be linked at its `items`, so its documents stay at
-`concerns` and are reachable at the binder's end `documents`.
-
-**Sections.** The work is cut into sections of at most 50 objects (and 8 MiB
-of `md` read in step 4); the kernel runs a lifecycle hook in one order, so the
-hook runs the sections one after the other in that order.
-
-**Answer.** `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
-frozenSkipped, doclingBacklog, sections}` with counters per step, as
-`{"renderRecords": {"created", "existing", "withoutRecord", "detached",
-"frozen", "doclingBacklog"}, "unpackRecords": {"created", "existing",
-"withoutRecord", "detached", "stateEnded", "frozen", "waiting", "stale"},
-"missingRecords": {"render", "unpack", "stageUnknown"}, "mdplain": {"checked",
-"written"}, "binders": {"linked", "present", "unlinked", "frozenDocuments",
-"frozenBinders", "frozenBinderLinks"}}`. `frozenSkipped` sums what stays at
-frozen objects, `doclingBacklog` the records marked for the backlog in this
-run. The kernel records that the hook ran (audit action `lifecycle`) but does
-not pass its answer on; to check the result, see
-[../operator/README.md](../operator/README.md#upgrading-from-04).
 
 ### Links without an operation
 

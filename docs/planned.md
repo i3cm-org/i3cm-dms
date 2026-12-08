@@ -17,8 +17,8 @@ small steps, each a pre-release `0.5.0-alpha.N` on a branch, reviewed before the
 | docling after the first text (0.5.0-alpha.3) | docling once more on PDFs and images after their text layer or OCR, replacing `md` on success; images reach docling also after OCR found no text; current work before the backlog | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | frozen documents, references (0.5.0-alpha.4) | binders hold their documents (`items`); the hook `checkSourceLink` goes | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | images and parts of frozen documents (0.5.0-alpha.5) | loose images and parts next to the frozen document (`of`, `containerOf`, mark `looseOf`), in all its rooms; `alignRooms`; `file` aligns them; `onGone` and `sweepRecords` delete them; `retry` catches up what 0.5.0-alpha.2 to alpha.4 left | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
-| upgrade of the stock (0.5.0-alpha.6) | the hook `onUpgrade`: records of earlier versions as objects, missing records, the docling backlog, `mdplain`, binders over `items`; repeatable, frozen stock counted | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md); runs in one order (small tenants) |
-| upgrade of readers and rooms | the hook also gives the readers of scan sources their assignments and moves documents into their source's room; runs in sections on large tenants, with a measured duration | planned; needs the kernel's filing rules, assignments from module code and lifecycle hooks in sections |
+| upgrade of the stock (0.5.0-alpha.6) | the operation `upgradeStock`, called until done: records of earlier versions as objects, missing records, the docling backlog, `mdplain`, binders over `items`; repeatable, frozen stock counted | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md); one budgeted order per call, duration not measured yet |
+| upgrade of readers and rooms | the readers of scan sources get their assignments and documents move into their source's room, in the same budgeted way, with a measured duration | planned; needs the kernel's filing rules and assignments from module code |
 | pages, icons, colours | a setup page per level, icons and colours of the types | planned |
 
 ## Rights act at rooms
@@ -52,7 +52,7 @@ scan-source rooms directly below `dms` (`dms.bad_parent`), and `file` (see
 
 Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). Still to come:
 
-- Built in 0.5.0-alpha.6: the upgrade hook moves the records attached by earlier versions
+- Built in 0.5.0-alpha.6: `upgradeStock` moves the records attached by earlier versions
   (`dms:Rendition`, `dms:UnpackAttempt`) to the new records. At documents frozen before the
   upgrade the old records stay attached for good; they are only read.
 - **One record per document.** The kernel cannot make `documentId` unique yet; a second record
@@ -64,7 +64,7 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
   image a first text quickly; docling then renders it once more and replaces `md` when it
   succeeds (lists `needsMdDoclingAfter` and `needsMdDoclingBacklog`, see
   [developer/renderers-and-unpackers.md](developer/renderers-and-unpackers.md#docling-after-an-earlier-stage)).
-  Built in 0.5.0-alpha.6: **the backlog.** The upgrade hook marks the records of documents that
+  Built in 0.5.0-alpha.6: **the backlog.** `upgradeStock` marks the records of documents that
   already have `md` (`doclingBacklog`): records moved from earlier versions after their text layer
   or OCR judged `ok` (images also `poor`), and PDFs and images with `md` but without a record
   (their stage is unknown). Documents already in a tenant then go through docling whenever no new
@@ -87,7 +87,7 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
 
 - Built in 0.5.0-alpha.4: binders hold their documents themselves (`items`), so a frozen document
   can still be put into a binder, and the hook `checkSourceLink` is gone (see
-  [../README.md](../README.md#frozen-documents)). Built in 0.5.0-alpha.6: the upgrade hook moves
+  [../README.md](../README.md#frozen-documents)). Built in 0.5.0-alpha.6: `upgradeStock` moves
   existing `concerns` links to binders to `items`.
 - A binder frozen under 0.4.3 stays frozen: `@noFreeze` keeps binders from being frozen from now
   on, but does not thaw one. Such a binder refuses `link` at `items` with `object.frozen`, and the
@@ -106,10 +106,11 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
 
 ## Limits and behaviour to expect
 
-- The upgrade hook runs in one order, all or nothing, as the kernel runs lifecycle hooks; on a
-  large tenant it may exceed the order's time limit. It is cut into sections of 50 documents and
-  will run them in separate orders once the kernel offers that. *To be measured:* its duration
-  per 1,000 documents.
+- `upgradeStock` runs one budgeted order per call (at most 50 objects, 8 MiB of `md` and
+  `mdplain`), each under the kernel's time limit for an order. *To be measured:* the duration of
+  a call and of the whole run per 1,000 documents. *Planned, if the kernel offers it:* running
+  the stock in budgeted orders on its own after an upgrade (for example a lifecycle hook that may
+  hand on to later orders), so that no clerk has to call it.
 
 - The cost per deleted document of a large archive is not measured yet.
 - Operations that change many objects work in batches of at most 50.

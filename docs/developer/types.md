@@ -105,8 +105,8 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   Binders are `@noFreeze`: a frozen binder would fix `items` and keep every
   document in it from being deleted.
   A binder that a document names in `concerns` is not one of its binders;
-  earlier versions filed that way, and the upgrade hook `onUpgrade` (see
-  [operations.md](operations.md#hook-onupgrade)) moves such links to `items`,
+  earlier versions filed that way, and the operation `upgradeStock` (see
+  [operations.md](operations.md#upgradestock)) moves such links to `items`,
   except at a binder frozen under 0.4.3.
 
 ## Records
