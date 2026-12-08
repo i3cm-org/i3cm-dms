@@ -16,7 +16,7 @@
 
 use serde_json::{Value, json};
 
-use crate::loose::{LOOSE_OF, check_binding, is_carriers, loose_of};
+use crate::loose::{LOOSE_OF, check_binding, is_carriers, is_loose_of, loose_of};
 use crate::parts::{PARTS_PER_CALL, plan_delete_parts};
 use crate::records::{
     DONE_NO_CONTENT, done, find_records, heal_gone, new_render_record, new_unpack_record, record_media_type, renderable,
