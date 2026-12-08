@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::fake::{Fake, ID};
+use super::fake::{CARRIER_ACCOUNT, Fake, ID};
 use crate::unpack::{MAX_TREE_BYTES, MAX_TREE_PARTS, file_name, is_archive, is_archive_path};
 use crate::{add_parts, finish_unpack, status_of};
 
@@ -156,7 +156,7 @@ fn a_later_group_adds_to_the_counts_and_searches_the_paths_it_brings() {
 fn paths_the_archive_has_refuse_the_call_before_anything_is_written() {
     let (caller, mut system) = hosts(archive("application/zip", None, &["x1"], Some(json!({ "unpackParts": 1 }))));
     system.query_items.extend([
-        json!({ "id": "x1", "parts": [ { "type": "dms:Document", "attributes": { "archivePath": "a.pdf" } } ],
+        json!({ "id": "x1", "created_by": CARRIER_ACCOUNT, "parts": [ { "type": "dms:Document", "attributes": { "archivePath": "a.pdf", "looseOf": ID } } ],
                 "references": { "container": [ID] } }),
         json!({ "id": "y", "parts": [ { "type": "dms:Document", "attributes": { "archivePath": "b.pdf" } } ],
                 "references": { "container": ["elsewhere"] } }),
@@ -520,12 +520,18 @@ fn paths_of_loose_parts_refuse_the_call() {
     view["references"]["looseParts"] = json!(["x1"]);
     let (caller, mut system) = hosts(view);
     system.query_items.push(
-        json!({ "id": "x1", "parts": [ { "type": "dms:Document", "attributes": { "archivePath": "a.pdf" } } ],
+        json!({ "id": "x1", "created_by": CARRIER_ACCOUNT, "parts": [ { "type": "dms:Document", "attributes": { "archivePath": "a.pdf", "looseOf": ID } } ],
                 "references": { "containerOf": [ID] } }),
     );
     let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
     assert!(e.contains("\"dms.duplicate_part\""), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
+    // the same path at an object someone else linked by containerOf: no part of the archive
+    for item in system.query_items.iter_mut().filter(|i| i["id"] == "x1") {
+        item["created_by"] = json!("acct-user");
+    }
+    let r = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW);
+    assert!(r.as_ref().err().is_none_or(|e| !e.contains("dms.duplicate_part")), "{r:?}");
 }
 
 /// An archive deleted meanwhile: its records go, the call answers with success and `done`.

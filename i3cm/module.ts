@@ -70,8 +70,9 @@ export const profiles: ProfileDef[] = [
    * derived results when the content is replaced; creates the parts of archives and deletes them
    * with new content of their archive or with `retry` (the code deletes only documents bound to
    * the archive by `container` or `containerOf`); creates the loose images and parts of frozen
-   * documents, places them in the rooms of their whole and deletes them with it (only objects
-   * marked `looseOf` by the module); keeps the records of rendering and unpacking; places and
+   * documents, places them in the rooms of their whole and deletes them with it (only objects the
+   * carrier created whose `looseOf` names the whole; anything else linked by `of` or
+   * `containerOf` is never moved or deleted); keeps the records of rendering and unpacking; places and
    * moves documents for `file`, which checks the caller first. The attached records of earlier
    * versions are only read and detached.
    */
@@ -127,9 +128,9 @@ export const carriers: CarrierDef[] = [
  * - `file {id, room, from?}` places a document in a room, or moves it from `from`, for a clerk in
  *   both rooms (a document that is not frozen also needs the write right on it); the carrier moves
  *   and aligns the document's loose images and parts with its rooms;
- * - `alignRooms {id} | {ids}` puts the loose images and parts of documents into the rooms of their
- *   whole, for any reader of the documents; a module that moves frozen documents of this module
- *   calls it afterwards;
+ * - `alignRooms {id, at?} | {ids, at?}` puts the loose images and parts of documents into the rooms
+ *   of their whole, for any reader of the documents (50 movements and 500 reads per call, `next`
+ *   to go on); a module that moves frozen documents of this module calls it afterwards;
  * - `retry {id, what}` starts rendering (`render`) or unpacking (`unpack`) of a document again, for a
  *   clerk in a room of the document; `sweepRecords {after?}` deletes records whose document is gone,
  *   and loose images and parts whose whole is gone, for a clerk in the module room;

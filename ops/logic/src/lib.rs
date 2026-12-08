@@ -122,6 +122,11 @@ pub trait Host {
     /// One object as the kernel's object view (`rooms`, `frozen`, `types`, `parts` with attributes per type,
     /// `content`, `texts`, `references`, `referencesTruncated`). An error if it cannot be read.
     fn get(&self, id: &str) -> Result<Value, String>;
+    /// The account this identity acts as; objects it creates carry it as `created_by`. Empty
+    /// when unknown: then no object counts as created by it.
+    fn me(&self) -> Result<String, String> {
+        Ok(String::new())
+    }
     /// Ids at a reference end of an object, from `offset`, at most `limit`.
     fn ends(&self, _id: &str, _end: &str, _offset: u32, _limit: u32) -> Result<Value, String> {
         Ok(json!([]))

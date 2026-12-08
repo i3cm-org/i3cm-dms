@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::fake::{Fake, ID};
+use super::fake::{CARRIER_ACCOUNT, Fake, ID};
 use crate::file::file;
 use crate::loose::{image_form, part_form, relink_images};
 use crate::{align_rooms, error, on_gone, retry, status_of, sweep_records};
@@ -22,7 +22,7 @@ fn whole(rooms: &[&str], loose: &[String]) -> Value {
 
 /// A loose image of `ID` in `rooms`.
 fn loose_image(id: &str, rooms: &[&str]) -> Value {
-    json!({ "id": id, "rooms": rooms, "types": [{ "type": "dms:Image" }],
+    json!({ "id": id, "rooms": rooms, "created_by": CARRIER_ACCOUNT, "types": [{ "type": "dms:Image" }],
             "parts": [{ "type": "dms:Image", "attributes": { "name": id, "looseOf": ID } }], "references": { "of": [ID] } })
 }
 
@@ -159,7 +159,9 @@ fn align_rooms_does_not_go_through_parts() {
         "p1".into(),
         json!({ "id": "p1", "frozen": true, "rooms": ["r-b"], "types": [{ "type": "dms:Document" }], "references": { "container": [ID], "looseImages": ["pl"] } }),
     );
-    system.views.insert("pl".into(), loose_image("pl", &["r-a"]));
+    let mut pl = loose_image("pl", &["r-a"]);
+    pl["parts"][0]["attributes"]["looseOf"] = json!("p1");
+    system.views.insert("pl".into(), pl);
     let out = align_rooms(&Fake::new(json!({ "id": ID })), &system, &json!({ "id": ID })).unwrap();
     assert_eq!(out, json!({ "placed": 0, "removed": 0 }));
     assert!(system.ops().is_empty());
@@ -181,6 +183,7 @@ fn align_rooms_takes_up_to_fifty_ids() {
     system.views.insert(OTHER.into(), other);
     let mut m1 = loose_image("m1", &["r-a"]);
     m1["references"]["of"] = json!([OTHER]);
+    m1["parts"][0]["attributes"]["looseOf"] = json!(OTHER);
     system.views.insert("m1".into(), m1);
     let reader = Fake::new(json!({ "id": ID })).with(OTHER, json!({ "id": OTHER }));
     let out = align_rooms(&reader, &system, &json!({ "ids": [ID, OTHER] })).unwrap();
@@ -216,9 +219,13 @@ fn align_rooms_moves_fifty_per_call() {
     let system = carrier(&["r-a", "r-b"], 60, &["r-a"]);
     let reader = Fake::new(json!({ "id": ID }));
     let out = align_rooms(&reader, &system, &json!({ "id": ID })).unwrap();
-    assert_eq!(out, json!({ "placed": 50, "removed": 0, "more": true }));
-    let out = align_rooms(&reader, &system, &json!({ "id": ID })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "placed": 50, "removed": 0, "more": true, "next": { "id": ID, "at": 50 } })
+    );
+    let out = align_rooms(&reader, &system, &out["next"]).unwrap();
     assert_eq!(out, json!({ "placed": 10, "removed": 0 }));
+    assert_eq!(system.ops().len(), 60);
 }
 
 /// `file` at a frozen document with loose images aligns them in the same call; a clerk in a room
@@ -272,13 +279,17 @@ fn file_moves_fifty_and_align_rooms_the_rest() {
     let out = file(&clerk, &system, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
     assert_eq!(
         out,
-        json!({ "id": ID, "rooms": ["r-c"], "placed": 25, "removed": 25, "more": true })
+        json!({ "id": ID, "rooms": ["r-c"], "placed": 25, "removed": 25, "more": true, "next": { "id": ID, "at": 25 } })
     );
     let e = file(&clerk, &system, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap_err();
     assert_eq!(error_of(&e)["params"]["param"], "from");
     let reader = Fake::new(json!({ "id": ID }));
-    let out = align_rooms(&reader, &system, &json!({ "id": ID })).unwrap();
-    assert_eq!(out, json!({ "placed": 25, "removed": 25, "more": true }));
+    let out = align_rooms(&reader, &system, &out["next"]).unwrap();
+    assert_eq!(
+        out,
+        json!({ "placed": 25, "removed": 25, "more": true, "next": { "id": ID, "at": 50 } })
+    );
+    // from the start again: the first 50 are in step, the last 10 move
     let out = align_rooms(&reader, &system, &json!({ "id": ID })).unwrap();
     assert_eq!(out, json!({ "placed": 10, "removed": 10 }));
     // without a move: aligned all the same
@@ -320,14 +331,14 @@ fn sweeper() -> Fake {
         if let Some(w) = loose_of {
             attrs["looseOf"] = json!(w);
         }
-        json!({ "id": id, "frozen": frozen, "types": [{ "type": "dms:Image" }], "parts": [{ "type": "dms:Image", "attributes": attrs }], "references": refs })
+        json!({ "id": id, "frozen": frozen, "created_by": CARRIER_ACCOUNT, "types": [{ "type": "dms:Image" }], "parts": [{ "type": "dms:Image", "attributes": attrs }], "references": refs })
     };
     let doc = |id: &str, loose_of: Option<&str>, refs: Value| {
         let mut attrs = json!({ "title": id, "archiveId": "gone-a" });
         if let Some(w) = loose_of {
             attrs["looseOf"] = json!(w);
         }
-        json!({ "id": id, "types": [{ "type": "dms:Document" }], "parts": [{ "type": "dms:Document", "attributes": attrs }], "references": refs })
+        json!({ "id": id, "created_by": CARRIER_ACCOUNT, "types": [{ "type": "dms:Document" }], "parts": [{ "type": "dms:Document", "attributes": attrs }], "references": refs })
     };
     let objects = vec![
         image("li", Some("gone-w"), json!({}), false),
@@ -379,15 +390,17 @@ fn sweep_records_deletes_loose_orphans_by_their_mark() {
 #[test]
 fn on_gone_deletes_the_loose_objects_of_the_whole() {
     let image = |id: &str, w: &str, frozen: bool| {
-        json!({ "id": id, "frozen": frozen, "types": [{ "type": "dms:Image" }],
+        json!({ "id": id, "frozen": frozen, "created_by": CARRIER_ACCOUNT, "types": [{ "type": "dms:Image" }],
                 "parts": [{ "type": "dms:Image", "attributes": { "name": id, "looseOf": w } }], "references": {} })
     };
     let mut system = Fake::default();
     let mut objects: Vec<Value> = (0..60).map(|i| image(&format!("l{i:02}"), ID, false)).collect();
     objects.insert(0, image("frozen", ID, true));
     objects.push(image("other", "someone-else", false));
-    objects.push(json!({ "id": "lp", "types": [{ "type": "dms:Document" }],
-                         "parts": [{ "type": "dms:Document", "attributes": { "title": "p", "looseOf": ID } }], "references": {} }));
+    objects.push(
+        json!({ "id": "lp", "created_by": CARRIER_ACCOUNT, "types": [{ "type": "dms:Document" }],
+                         "parts": [{ "type": "dms:Document", "attributes": { "title": "p", "looseOf": ID } }], "references": {} }),
+    );
     for o in objects {
         system.views.insert(o["id"].as_str().unwrap().into(), o.clone());
         system.query_items.push(o);
@@ -401,7 +414,7 @@ fn on_gone_deletes_the_loose_objects_of_the_whole() {
     let mut system = Fake::default();
     for o in [
         image("a", ID, false),
-        json!({ "id": "lp", "types": [{ "type": "dms:Document" }],
+        json!({ "id": "lp", "created_by": CARRIER_ACCOUNT, "types": [{ "type": "dms:Document" }],
                          "parts": [{ "type": "dms:Document", "attributes": { "title": "p", "looseOf": ID } }], "references": {} }),
     ] {
         system.views.insert(o["id"].as_str().unwrap().into(), o.clone());
@@ -465,7 +478,8 @@ fn retry_unpack_deletes_loose_parts() {
         );
         s.views.insert(
             "lp".into(),
-            json!({ "id": "lp", "types": [{ "type": "dms:Document" }], "references": lp_refs }),
+            json!({ "id": "lp", "created_by": CARRIER_ACCOUNT, "types": [{ "type": "dms:Document" }],
+                    "parts": [{ "type": "dms:Document", "attributes": { "title": "p", "looseOf": ID } }], "references": lp_refs }),
         );
         s
     };
@@ -490,4 +504,244 @@ fn retry_unpack_deletes_loose_parts() {
         (Some("urec"), &Value::Null)
     );
     assert_eq!(update["types"]["dms:UnpackRecord"]["unpackOutcome"], Value::Null);
+}
+
+/// A loose part of `ID` in `rooms`.
+fn loose_part(id: &str, rooms: &[&str]) -> Value {
+    json!({ "id": id, "rooms": rooms, "created_by": CARRIER_ACCOUNT, "types": [{ "type": "dms:Document" }],
+            "parts": [{ "type": "dms:Document", "attributes": { "title": id, "looseOf": ID } }], "references": { "containerOf": [ID] } })
+}
+
+/// Images linked to `ID` by `of` that are no loose objects of it: without `looseOf` (`fx`), with
+/// `looseOf` but created by someone else (`fy`), created by the carrier for another whole (`fz`).
+fn foreign(system: &mut Fake, rooms: &[&str]) -> Vec<String> {
+    let mut out = vec![];
+    for (id, loose_of, by) in [
+        ("fx", None, CARRIER_ACCOUNT),
+        ("fy", Some(ID), "acct-user"),
+        ("fz", Some("another"), CARRIER_ACCOUNT),
+    ] {
+        let mut v = loose_image(id, rooms);
+        v["created_by"] = json!(by);
+        match loose_of {
+            Some(w) => v["parts"][0]["attributes"]["looseOf"] = json!(w),
+            None => {
+                v["parts"][0]["attributes"].as_object_mut().unwrap().remove("looseOf");
+            }
+        }
+        system.views.insert(id.into(), v);
+        out.push(id.to_string());
+    }
+    out
+}
+
+/// Only loose objects of the document move: what someone else linked by `of` (without `looseOf`,
+/// with a `looseOf` of their own, or the carrier's for another whole) stays where it is and is
+/// named in `skipped`, in `alignRooms` and in `file`; `file` asks no write right for it.
+#[test]
+fn objects_linked_by_others_are_never_moved() {
+    let mut system = carrier(&["r-b"], 1, &["r-a"]);
+    let fs = foreign(&mut system, &["r-a"]);
+    let mut list = vec!["l000".to_string()];
+    list.extend(fs.clone());
+    system.views.get_mut(ID).unwrap()["references"]["looseImages"] = json!(list);
+    let reader = Fake::new(json!({ "id": ID }));
+    let out = align_rooms(&reader, &system, &json!({ "id": ID })).unwrap();
+    assert_eq!(out, json!({ "placed": 1, "removed": 1, "skipped": ["fx", "fy", "fz"] }));
+    assert!(system.ops().iter().all(|o| o["id"] == "l000"), "{:?}", system.ops());
+    // file: the document and its own loose image move, the others stay; no write right needed on them
+    let mut system = carrier(&["r-a"], 1, &["r-a"]);
+    foreign(&mut system, &["r-a"]);
+    system.views.get_mut(ID).unwrap()["references"]["looseImages"] = json!(list);
+    let writer = caller(&[("r-c", CLERK), ("l000", "write")]);
+    let out = file(&writer, &system, &json!({ "id": ID, "room": "r-c" })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": ID, "rooms": ["r-a", "r-c"], "placed": 1, "removed": 0, "skipped": ["fx", "fy", "fz"] })
+    );
+    assert!(system.ops().iter().all(|o| o["id"] == ID || o["id"] == "l000"));
+}
+
+/// Neither `retry`, nor `onGone`, nor `sweepRecords` deletes what someone else linked or marked:
+/// only loose objects the carrier created with `looseOf` naming the whole.
+#[test]
+fn objects_linked_by_others_are_never_deleted() {
+    // retry render
+    let mut system = Fake::new(whole(&["r-a"], &[]));
+    let fs = foreign(&mut system, &["r-a"]);
+    system.views.insert("l1".into(), loose_image("l1", &["r-a"]));
+    let mut list = vec!["l1".to_string()];
+    list.extend(fs);
+    system.views.get_mut(ID).unwrap()["references"]["looseImages"] = json!(list);
+    let rec = json!({ "id": "rrec", "_version": 2, "types": [{ "type": RR }],
+                      "parts": [{ "type": RR, "attributes": { "documentId": ID, "mediaType": "application/pdf", "hasMd": true } }],
+                      "references": { "document": [ID] } });
+    system.views.insert("rrec".into(), rec.clone());
+    system.query_items.push(rec);
+    let clerk = caller(&[("r-a", CLERK)]);
+    retry(&clerk, &system, &json!({ "id": ID, "what": "render" })).unwrap();
+    let deleted: Vec<Value> = system
+        .ops()
+        .into_iter()
+        .filter(|o| o["op"] == "delete")
+        .map(|o| o["id"].clone())
+        .collect();
+    assert_eq!(deleted, vec![json!("l1")]);
+    // retry unpack: a part linked by containerOf without the mark stays, and is no error
+    let view = json!({ "id": ID, "frozen": true, "rooms": ["r-a"], "types": [{ "type": "dms:Document" }],
+                       "content": { "sha256": "abc", "mediaType": "application/zip" },
+                       "references": { "looseParts": ["lp", "xp"] } });
+    let rec = json!({ "id": "urec", "_version": 2, "types": [{ "type": "dms:UnpackRecord" }],
+                      "parts": [{ "type": "dms:UnpackRecord", "attributes": { "documentId": ID } }],
+                      "references": { "document": [ID] } });
+    let mut system = Fake::new(view).with("urec", rec.clone());
+    system.query_items.push(rec);
+    system.views.insert("lp".into(), loose_part("lp", &["r-a"]));
+    let mut xp = loose_part("xp", &["r-a"]);
+    xp["created_by"] = json!("acct-user");
+    system.views.insert("xp".into(), xp);
+    retry(&clerk, &system, &json!({ "id": ID, "what": "unpack" })).unwrap();
+    let ops = system.ops();
+    assert!(ops.contains(&json!({ "op": "delete", "id": "lp" })));
+    assert!(!ops.iter().any(|o| o["id"] == "xp"), "{ops:?}");
+    // onGone: looseOf set by a user on their own object
+    let mut system = Fake::default();
+    let mut forged = loose_image("forged", &["r-a"]);
+    forged["created_by"] = json!("acct-user");
+    for o in [loose_image("l1", &["r-a"]), forged] {
+        system.views.insert(o["id"].as_str().unwrap().into(), o.clone());
+        system.query_items.push(o);
+    }
+    let out = on_gone(&system, &json!({ "id": ID, "deleted": true })).unwrap();
+    assert_eq!(out, json!({ "deleted": 1 }));
+    assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": "l1" })]);
+    // sweepRecords: the same mark on a user's object, its whole gone
+    let mut system = sweeper();
+    let mut forged = system.views["li"].clone();
+    forged["id"] = json!("lu");
+    forged["created_by"] = json!("acct-user");
+    system.views.insert("lu".into(), forged.clone());
+    system.query_items.push(forged);
+    let out = sweep_records(&caller(&[("r-dms", CLERK)]), &system, &json!({ "after": "image:" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 1, "kept": 1, "next": "part:" }));
+    assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": "li" })]);
+}
+
+/// `file` moves the document and its loose objects in one order; a loose object bound in both
+/// forms, or gone meanwhile, is passed over and named, and the rest moves with the document.
+#[test]
+fn file_moves_the_document_and_its_loose_objects_in_one_order() {
+    let mut system = carrier(&["r-a"], 2, &["r-a"]);
+    system.views.get_mut("l001").unwrap()["references"]["document"] = json!([ID]);
+    system.views.get_mut(ID).unwrap()["references"]["looseImages"] = json!(["l000", "l001", "gone"]);
+    let clerk = caller(&[("r-a", CLERK), ("r-c", CLERK)]);
+    let out = file(&clerk, &system, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": ID, "rooms": ["r-c"], "placed": 1, "removed": 1, "skipped": ["l001", "gone"] })
+    );
+    assert_eq!(system.orders.borrow().len(), 1, "one order");
+    assert_eq!(
+        system.ops(),
+        vec![
+            json!({ "op": "move", "id": ID, "room": "r-c", "from": "r-a" }),
+            json!({ "op": "place", "id": "l000", "room": "r-c" }),
+            json!({ "op": "remove", "id": "l000", "room": "r-a" }),
+        ]
+    );
+    // a failing order takes all of it back: the document does not move alone
+    let mut system = carrier(&["r-a"], 2, &["r-a"]);
+    system.fail_orders = Some(error("lock.held", "locked", json!({ "id": "l000" })));
+    let e = super::fake::atomically(&[&system], || file(&clerk, &system, &json!({ "id": ID, "room": "r-c" }))).unwrap_err();
+    assert!(e.contains("lock.held"), "{e}");
+    assert!(system.ops().is_empty());
+}
+
+/// `file` with loose parts (`containerOf`) moves them as it does loose images.
+#[test]
+fn file_takes_loose_parts_along() {
+    let mut system = carrier(&["r-a"], 1, &["r-a"]);
+    system.views.insert("p1".into(), loose_part("p1", &["r-a"]));
+    system.views.get_mut(ID).unwrap()["references"]["looseParts"] = json!(["p1"]);
+    let clerk = caller(&[("r-a", CLERK), ("r-c", CLERK)]);
+    let out = file(&clerk, &system, &json!({ "id": ID, "room": "r-c" })).unwrap();
+    assert_eq!(out, json!({ "id": ID, "rooms": ["r-a", "r-c"], "placed": 2, "removed": 0 }));
+    assert!(system.ops().contains(&json!({ "op": "place", "id": "p1", "room": "r-c" })));
+}
+
+/// `alignRooms`: images and parts alike; a bad object does not stop the others; ids named twice
+/// count once; an object that is not a document is refused before anything moves; `at` must be a
+/// position; at most 50 ids are named in `skipped`.
+#[test]
+fn align_rooms_passes_over_bad_objects_and_refuses_non_documents() {
+    let mut system = carrier(&["r-b"], 2, &["r-a"]);
+    system.views.get_mut("l000").unwrap()["references"]["document"] = json!([ID]);
+    system.views.insert("p1".into(), loose_part("p1", &["r-a"]));
+    let refs = &mut system.views.get_mut(ID).unwrap()["references"];
+    refs["looseImages"] = json!(["l000", "gone", "l001"]);
+    refs["looseParts"] = json!(["p1"]);
+    let reader = Fake::new(json!({ "id": ID })).with("l001", json!({ "id": "l001" }));
+    let out = align_rooms(&reader, &system, &json!({ "ids": [ID, ID] })).unwrap();
+    assert_eq!(out, json!({ "placed": 2, "removed": 2, "skipped": ["l000", "gone"] }));
+    assert!(system.ops().contains(&json!({ "op": "place", "id": "p1", "room": "r-b" })));
+    // a loose image named as the whole: not a document, nothing moves
+    let system = carrier(&["r-b"], 2, &["r-a"]);
+    let e = align_rooms(&reader, &system, &json!({ "ids": [ID, "l001"] })).unwrap_err();
+    assert_eq!(error_of(&e)["error_id"], "dms.not_a_document");
+    assert!(system.ops().is_empty());
+    for at in [json!(-1), json!("x"), json!(1.5)] {
+        let e = align_rooms(&reader, &system, &json!({ "id": ID, "at": at })).unwrap_err();
+        assert_eq!(error_of(&e)["params"]["param"], "at", "{at}");
+    }
+    // 60 objects linked by others: 50 named
+    let mut system = carrier(&["r-b"], 0, &[]);
+    let ids: Vec<String> = (0..60).map(|i| format!("x{i:02}")).collect();
+    for i in &ids {
+        let mut v = loose_image(i, &["r-a"]);
+        v["created_by"] = json!("acct-user");
+        system.views.insert(i.clone(), v);
+    }
+    system.views.get_mut(ID).unwrap()["references"]["looseImages"] = json!(ids);
+    let out = align_rooms(&reader, &system, &json!({ "id": ID })).unwrap();
+    assert_eq!(out["skipped"].as_array().unwrap().len(), 50);
+    assert_eq!((out["placed"].clone(), out.get("more")), (json!(0), None));
+}
+
+/// At most 500 objects read per call: past them `more` and `next` with the position, and the
+/// next call goes on from there instead of reading the first ones again.
+#[test]
+fn align_rooms_reads_500_per_call_and_goes_on_from_next() {
+    let mut system = carrier(&["r-a"], 510, &["r-a"]);
+    for i in 500..510 {
+        system.views.insert(format!("l{i:03}"), loose_image(&format!("l{i:03}"), &["r-b"]));
+    }
+    // the ids are listed in full by `ends` (the view cuts them at 100)
+    let reader = Fake::new(json!({ "id": ID }));
+    let out = align_rooms(&reader, &system, &json!({ "id": ID })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "placed": 0, "removed": 0, "more": true, "next": { "id": ID, "at": 500 } })
+    );
+    assert!(system.ops().is_empty());
+    let out = align_rooms(&reader, &system, &out["next"]).unwrap();
+    assert_eq!(out, json!({ "placed": 10, "removed": 10 }));
+    // with ids: next names the documents not done yet
+    const OTHER: &str = "00000000-0000-0000-0000-000000000002";
+    let mut system = carrier(&["r-a"], 510, &["r-b"]);
+    let mut other = whole(&["r-c"], &[]);
+    other["id"] = json!(OTHER);
+    system.views.insert(OTHER.into(), other);
+    let reader = Fake::new(json!({ "id": ID })).with(OTHER, json!({ "id": OTHER }));
+    let out = align_rooms(&reader, &system, &json!({ "ids": [ID, OTHER] })).unwrap();
+    assert_eq!(out["next"], json!({ "ids": [ID, OTHER], "at": 25 }));
+}
+
+/// Image links inside code blocks are rewritten as well; reference links and `<img>` stay.
+#[test]
+fn relink_images_works_on_inline_links_only() {
+    let md = "```\n![a](images/x.png/x.png)\n```\n![r][x]\n\n[x]: images/x.png/x.png\n<img src=\"images/x.png/x.png\">";
+    assert_eq!(
+        relink_images(md, &["x.png"]),
+        "```\n![a](loose-images/x.png/x.png)\n```\n![r][x]\n\n[x]: images/x.png/x.png\n<img src=\"images/x.png/x.png\">"
+    );
 }

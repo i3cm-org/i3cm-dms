@@ -25,6 +25,7 @@ import { Carrier, Room } from "@i3cm/base";
  * the rooms of the archive, read with the rights on documents in those rooms, not frozen with the
  * archive. `looseOf` is the archive's id, set by the module when it creates the loose part and
  * never to be changed: it tells the module which loose part to delete when the archive is gone.
+ * The module moves and deletes only loose parts it created itself with a matching `looseOf`.
  * A document is bound to an archive by at most one of `container` and `containerOf`.
  */
 @ns("dms") @hasContent()
@@ -209,7 +210,8 @@ export class UnpackAttempt {
  * loose image (`of`, the document's end `looseImages`): an object of its own that the module
  * places in the rooms of the document and deletes with it, and `md` links to it as
  * `loose-images/<name>/<name>`. `looseOf` is the document's id, set by the module when it creates
- * the loose image and never to be changed. An image carries `document` or `of`, not both.
+ * the loose image and never to be changed; the module moves and deletes only loose images it
+ * created itself with a matching `looseOf`. An image carries `document` or `of`, not both.
  */
 @ns("dms") @hasContent()
 export class Image {

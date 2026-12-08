@@ -61,7 +61,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::loose::{LOOSE_OF, part_form, place_in_rest};
+use crate::loose::{LOOSE_OF, is_loose_of, part_form, place_in_rest};
 use crate::records::{RecordState, Start, check_content, find_records, start_unpack};
 use crate::render::{has_data_uri, is_plain_name};
 use crate::view::{attribute, container_of, is_frozen, listed, media_type, rooms_of};
@@ -569,6 +569,8 @@ fn existing(system: &dyn Host, id: &str, view: &Value, parts: &[NewPart]) -> Res
     }
     let list = parts.iter().map(|p| quote(p.path)).collect::<Vec<_>>().join(", ");
     let filter = format!("archiveId = {} and archivePath in ({list})", quote(id));
+    // a loose part counts only if it is one of this archive (see `is_loose_of`)
+    let me = system.me()?;
     let mut found = vec![];
     let mut after: Option<String> = None;
     for _ in 0..PAGES {
@@ -578,7 +580,8 @@ fn existing(system: &dyn Host, id: &str, view: &Value, parts: &[NewPart]) -> Res
         }
         let page = system.query(DOCUMENT, &q)?;
         for item in page.get("items").and_then(Value::as_array).into_iter().flatten() {
-            if (listed(item, END_CONTAINER).iter().any(|c| c == id) || listed(item, END_CONTAINER_OF).iter().any(|c| c == id))
+            if (listed(item, END_CONTAINER).iter().any(|c| c == id)
+                || (listed(item, END_CONTAINER_OF).iter().any(|c| c == id) && is_loose_of(item, id, &me)))
                 && let (Some(p), Some(i)) = (
                     attribute(item, DOCUMENT, "archivePath").and_then(Value::as_str),
                     item.get("id").and_then(Value::as_str),

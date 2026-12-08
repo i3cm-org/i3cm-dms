@@ -66,7 +66,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::loose::{LOOSE_OF, check_binding, image_form, place_in_rest, relink_images};
+use crate::loose::{LOOSE_OF, check_binding, image_form, is_loose_of, place_in_rest, relink_images};
 use crate::mdplain::{MAX_MD_BYTES, NOTE_TOO_LARGE};
 use crate::records::{DONE_NO_CONTENT, Start, done, start_render_on};
 use crate::view::{all_ends, is_frozen, is_mail, media_type, rooms_of};
@@ -215,9 +215,15 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     // a frozen image of an earlier md is kept (it cannot be deleted) and counted, as in `retry`
     let mut kept = 0;
     let mut deletable = Vec::with_capacity(stale.len());
+    let me = if form.loose { system.me()? } else { String::new() };
     for image in stale {
         let iv = system.get(&image)?;
         check_binding(&iv, &image)?;
+        // at the end of loose images only those of this document are replaced; anything else
+        // linked there by someone else stays
+        if form.loose && !is_loose_of(&iv, id, &me) {
+            continue;
+        }
         if is_frozen(&iv) {
             kept += 1;
         } else {

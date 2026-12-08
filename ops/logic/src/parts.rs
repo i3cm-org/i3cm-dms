@@ -2,7 +2,8 @@
 //!
 //! The carrier may delete any document, so the check is here: only documents whose `container` or
 //! `containerOf` (a loose part of a frozen archive) is the archive being worked on (or, below it,
-//! a part of it) are deleted, each read before. Records and the loose objects of deleted parts are
+//! a part of it) are deleted, each read before. A loose part also needs its `looseOf` naming the
+//! archive and the carrier as its creator; anything else at the end `looseParts` is passed over. Records and the loose objects of deleted parts are
 //! never deleted here; they go with the hook on deleted documents.
 //!
 //! **Budget:** a batch deletes at most `limit` objects over the whole tree, counting each part with
@@ -19,7 +20,7 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
-use crate::loose::check_binding;
+use crate::loose::{check_binding, is_loose_of};
 use crate::view::{all_ends, is_frozen, listed};
 use crate::{END_CONTAINER, END_CONTAINER_OF, END_IMAGES, END_LOOSE_PARTS, END_PARTS, Host, error};
 
@@ -55,6 +56,7 @@ pub fn plan_delete_parts(system: &dyn Host, archive: &str, limit: usize) -> Resu
         full: false,
         out: Parts::default(),
         seen: HashSet::from([archive.to_string()]),
+        me: None,
     };
     walk.empty(archive, &view, 0)?;
     walk.out.deleted = walk.out.ops.len();
@@ -79,22 +81,36 @@ struct Walk<'a> {
     full: bool,
     out: Parts,
     seen: HashSet<String>,
+    /// The carrier's account, read once when a loose part is met.
+    me: Option<String>,
 }
 
 impl Walk<'_> {
     /// Deletes the parts of `whole` within the budget; true when none remains after this batch.
     fn empty(&mut self, whole: &str, view: &Value, depth: usize) -> Result<bool, String> {
         let mut parts = all_ends(self.system, whole, view, END_PARTS)?;
+        let n = parts.len();
         parts.extend(all_ends(self.system, whole, view, END_LOOSE_PARTS)?);
         if !parts.is_empty() && depth >= MAX_DEPTH {
             return Err(chain(whole));
         }
+        if parts.len() > n && self.me.is_none() {
+            self.me = Some(self.system.me()?);
+        }
         let mut emptied = true;
-        for part in parts {
+        for (k, part) in parts.into_iter().enumerate() {
             if !self.seen.insert(part.clone()) {
                 return Err(chain(&part));
             }
             let pv = self.system.get(&part)?;
+            // a loose part only if it is one of this archive; anything else linked there stays
+            // and keeps nothing back
+            if k >= n {
+                check_binding(&pv, &part)?;
+                if !is_loose_of(&pv, whole, self.me.as_deref().unwrap_or("")) {
+                    continue;
+                }
+            }
             if ![END_CONTAINER, END_CONTAINER_OF]
                 .iter()
                 .any(|end| listed(&pv, end).iter().any(|c| c == whole))

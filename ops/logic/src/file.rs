@@ -12,23 +12,25 @@
 //! 4. refused: a part (it lies where its whole lies), a type of another module (moved by its own
 //!    module), the placeholder room `dms-nobody`, the work room (once the tenant has it) and the
 //!    room of a scan source as `room` or `from` (documents get there only through `source`);
-//! 5. a document with loose images or parts ([`loose`](crate::loose)): they come along, so the
-//!    caller needs the right to write each of them, unless the caller is a clerk in a room the
-//!    document lies in already ([`check_loose_rights`]; more than 500 to check one by one:
-//!    `dms.too_many_loose`).
+//! 5. a document with loose images or parts ([`loose`](crate::loose)): they come along. The
+//!    module plans their alignment with the rooms the document will have (its rooms, plus `room`,
+//!    minus `from`), at most 50 movements and 500 objects read, and the caller needs the right to
+//!    write each loose object it takes along, unless the caller is a clerk in a room the document
+//!    lies in already (more than 500 loose objects to check one by one: `dms.too_many_loose`).
 //!
-//! A document already in `room` (without `from`) needs no move. After the move (or without one),
-//! the loose objects are aligned with the rooms of the document, at most 50 movements; the answer
-//! then names `placed` and `removed`, and `more` when some are left: `dms:alignRooms {id}` aligns
+//! A document already in `room` (without `from`) needs no move. The move of the document and the
+//! movements of its loose objects go in one order of the carrier `system`: either all happen or
+//! none. The answer then names `placed` and `removed`, `skipped` for objects passed over (see
+//! [`Alignment`]), and `more` with `next` when some are left: `dms:alignRooms` with `next` aligns
 //! the rest (a second `file` with the same `from` would fail, the document is no longer there).
 //! The rooms of the document are read as the carrier (a clerk may not read every room of a
-//! document), the questions are asked as the caller. Then the carrier `system` places the document
-//! (`place`) or moves it (`move` with `from`). Errors of the kernel pass through unchanged:
-//! `object.last_room`, and `placement.owned` for a placement the document has through its whole.
+//! document), the questions are asked as the caller. The carrier places the document (`place`) or
+//! moves it (`move` with `from`). Errors of the kernel pass through unchanged: `object.last_room`,
+//! and `placement.owned` for a placement the document has through its whole.
 
 use serde_json::{Value, json};
 
-use crate::loose::{ALIGN_PER_CALL, Alignment, check_loose_rights, loose_objects};
+use crate::loose::{ALIGN_PER_CALL, Alignment, check_loose_count, check_loose_writes, clerk_in_any, loose_objects};
 use crate::view::{has_type, is_frozen, listed, rooms_of};
 use crate::{
     DOCUMENT, END_CONTAINER, END_CONTAINER_OF, END_SCAN_SOURCE, Host, ROOM, bad_param, error, is_clerk_in, opt_str, required,
@@ -43,8 +45,10 @@ pub struct Filing {
     pub from: Option<String>,
     /// The document lies in `room` already and nothing is taken out: nothing to move.
     pub unchanged: bool,
-    /// The loose images and parts of the document, to align after the move.
-    pub loose: Vec<String>,
+    /// The number of loose images and parts at the document.
+    pub loose: usize,
+    /// The movements of the loose objects, planned for the rooms after the move.
+    pub alignment: Alignment,
 }
 
 pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Filing, String> {
@@ -121,37 +125,57 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
     }
     // 5: the loose objects come along
     let loose = loose_objects(system, id, &view)?;
-    check_loose_rights(caller, id, &current, &loose)?;
+    let mut alignment = Alignment::default();
+    if !loose.is_empty() {
+        let clerk = clerk_in_any(caller, &current)?;
+        if !clerk {
+            check_loose_count(id, loose.len())?;
+        }
+        let mut target: Vec<String> = current.iter().filter(|c| Some(c.as_str()) != from).cloned().collect();
+        if !target.iter().any(|c| c == room) {
+            target.push(room.to_string());
+        }
+        alignment.add(system, &system.me()?, id, &target, &loose, 0, ALIGN_PER_CALL)?;
+        if !clerk {
+            check_loose_writes(caller, id, &alignment.taken)?;
+        }
+    }
     let unchanged = from.is_none() && current.iter().any(|c| c == room);
     Ok(Filing {
         id: id.into(),
         room: room.into(),
         from: from.map(String::from),
         unchanged,
-        loose,
+        loose: loose.len(),
+        alignment,
     })
 }
 
-/// `file {id, room, from?} -> {id, rooms: [id], placed?, removed?, more?: true}`: the checks above,
-/// then the move as the carrier `system`; `rooms` as the carrier reads them afterwards. A document
-/// with loose objects gets them aligned with these rooms (`placed`, `removed`, `more`).
+/// `file {id, room, from?} -> {id, rooms: [id], placed?, removed?, more?: true, next?, skipped?}`:
+/// the checks above, then the move and the alignment of the loose objects as the carrier `system`
+/// in one order; `rooms` as the carrier reads them afterwards. `placed`, `removed` (and `more`,
+/// `next`, `skipped`) only at a document with loose objects.
 pub fn file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let f = check_file(caller, system, params)?;
+    let mut ops = vec![];
     if !f.unchanged {
-        let op = match &f.from {
+        ops.push(match &f.from {
             Some(from) => json!({ "op": "move", "id": f.id, "room": f.room, "from": from }),
             None => json!({ "op": "place", "id": f.id, "room": f.room }),
-        };
-        system.order(&json!([op]))?;
+        });
+    }
+    ops.extend(f.alignment.ops.iter().cloned());
+    if !ops.is_empty() {
+        system.order(&Value::Array(ops))?;
     }
     let rooms = rooms_of(&system.get(&f.id)?);
     let mut out = json!({ "id": f.id, "rooms": rooms });
-    if !f.loose.is_empty() {
-        let mut alignment = Alignment::default();
-        alignment.add(system, &rooms, &f.loose, ALIGN_PER_CALL)?;
-        alignment.apply(system)?;
-        for (k, v) in alignment.answer().as_object().into_iter().flatten() {
+    if f.loose > 0 {
+        for (k, v) in f.alignment.answer().as_object().into_iter().flatten() {
             out[k] = v.clone();
+        }
+        if let Some((_, at)) = &f.alignment.stop {
+            out["next"] = json!({ "id": f.id, "at": at });
         }
     }
     Ok(out)

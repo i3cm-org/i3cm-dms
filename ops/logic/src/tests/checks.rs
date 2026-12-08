@@ -56,7 +56,8 @@ fn file_needs_the_room_rights_and_writes_nothing() {
             room: "r-c".into(),
             from: None,
             unchanged: false,
-            loose: vec![]
+            loose: 0,
+            alignment: Default::default()
         }
     );
     // without the right in the target room

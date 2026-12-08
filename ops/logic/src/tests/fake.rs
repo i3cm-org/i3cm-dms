@@ -7,6 +7,10 @@ use crate::{Host, error};
 
 pub const ID: &str = "00000000-0000-0000-0000-000000000001";
 
+/// The account of the carrier in tests: `me` of every fake unless `me` is set, and `created_by`
+/// of the loose objects the module created.
+pub const CARRIER_ACCOUNT: &str = "acct-carrier";
+
 /// A host in one identity: serves object views it can read (each end cut at 100 ids and named in
 /// `referencesTruncated`, as the kernel does), `ends` per object and end, one query result, and
 /// records the orders; every order answers with `created`. Errors come in the kernel's JSON form.
@@ -52,6 +56,8 @@ pub struct Fake {
     pub track_rooms: bool,
     /// Rooms changed by orders, when `track_rooms` is set.
     pub moved: RefCell<HashMap<String, Vec<String>>>,
+    /// The account of this identity; [`CARRIER_ACCOUNT`] when empty.
+    pub me: String,
 }
 
 /// Ids the kernel lists per end in an object view.
@@ -103,6 +109,13 @@ pub fn atomically<T>(hosts: &[&Fake], op: impl FnOnce() -> Result<T, String>) ->
 }
 
 impl Host for Fake {
+    fn me(&self) -> Result<String, String> {
+        Ok(if self.me.is_empty() {
+            CARRIER_ACCOUNT.into()
+        } else {
+            self.me.clone()
+        })
+    }
     fn get(&self, id: &str) -> Result<Value, String> {
         // an image listed in `images` or at the end `images` of a view, without a view of its own:
         // a plain image, not frozen

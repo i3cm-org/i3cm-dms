@@ -19,6 +19,10 @@ impl dms_logic::Host for Kernel<'_> {
         parse(self.0.get(id)?)
     }
 
+    fn me(&self) -> Result<String, String> {
+        Ok(self.0.me())
+    }
+
     fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
         parse(self.0.ends(id, end, offset, limit)?)
     }

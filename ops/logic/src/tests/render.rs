@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::fake::{Fake, ID, atomically};
+use super::fake::{CARRIER_ACCOUNT, Fake, ID, atomically};
 use crate::render;
 use crate::render::has_data_uri;
 
@@ -655,22 +655,30 @@ fn a_frozen_document_gets_loose_images() {
 fn a_frozen_document_replaces_its_loose_images() {
     let mut view = doc("application/pdf", &[], None, &["part-img"]);
     view["frozen"] = json!(true);
-    view["references"]["looseImages"] = json!(["l1", "l2"]);
+    view["references"]["looseImages"] = json!(["l1", "l2", "fx"]);
     let (caller, mut system) = hosts(view.clone());
     system.images = vec!["part-img".into()];
+    // linked by someone else, with a mark of their own: no loose image of the document, it stays
+    system.views.insert(
+        "fx".into(),
+        json!({ "id": "fx", "created_by": "acct-user", "types": [{ "type": "dms:Image" }], "parts": [{ "type": "dms:Image", "attributes": { "looseOf": ID } }], "references": { "of": [ID] } }),
+    );
     system.views.insert(
         "l1".into(),
-        json!({ "id": "l1", "types": [{ "type": "dms:Image" }], "references": { "of": [ID] } }),
+        json!({ "id": "l1", "created_by": CARRIER_ACCOUNT, "types": [{ "type": "dms:Image" }], "parts": [{ "type": "dms:Image", "attributes": { "looseOf": ID } }], "references": { "of": [ID] } }),
     );
     system.views.insert(
         "l2".into(),
-        json!({ "id": "l2", "frozen": true, "types": [{ "type": "dms:Image" }], "references": { "of": [ID] } }),
+        json!({ "id": "l2", "frozen": true, "created_by": CARRIER_ACCOUNT, "types": [{ "type": "dms:Image" }], "parts": [{ "type": "dms:Image", "attributes": { "looseOf": ID } }], "references": { "of": [ID] } }),
     );
     let out = render(&caller, &system, &ok_params(), NOW).unwrap();
     assert_eq!(out, json!({ "id": ID, "tries": 1, "imagesKept": 1 }));
     let ops = system.ops();
     assert_eq!(ops[0], json!({ "op": "delete", "id": "l1" }));
-    assert!(!ops.iter().any(|o| o["id"] == "part-img" || o["id"] == "l2"), "{ops:?}");
+    assert!(
+        !ops.iter().any(|o| o["id"] == "part-img" || o["id"] == "l2" || o["id"] == "fx"),
+        "{ops:?}"
+    );
     // bound in both forms
     let (caller, mut system) = hosts(view);
     system.views.insert(
@@ -973,7 +981,7 @@ fn docling_after_an_earlier_stage_at_a_frozen_document() {
     system.images = vec!["i-old".into()];
     system.views.insert(
         "l-old".into(),
-        json!({ "id": "l-old", "types": [{ "type": "dms:Image" }], "references": { "of": [ID] } }),
+        json!({ "id": "l-old", "created_by": CARRIER_ACCOUNT, "types": [{ "type": "dms:Image" }], "parts": [{ "type": "dms:Image", "attributes": { "looseOf": ID } }], "references": { "of": [ID] } }),
     );
     let out = render(&caller, &system, &ok_params(), NOW).unwrap();
     assert_eq!(out, json!({ "id": ID, "tries": 1 }));

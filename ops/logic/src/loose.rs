@@ -15,8 +15,10 @@
 //!
 //! `looseOf` is the id of the whole, set by the module when it creates the object and never
 //! changed. It stays when the whole is gone and the reference ends; only by it do `onGone` and
-//! `sweepRecords` know a loose object whose whole is gone. Objects without it are never deleted
-//! as loose.
+//! `sweepRecords` know a loose object whose whole is gone. A plain reference can be linked by
+//! anyone who may write the object, so the module counts as loose objects of a whole only those
+//! whose `looseOf` names it and which the carrier created ([`is_loose_of`]); anything else at the
+//! ends `looseImages` and `looseParts` is never moved or deleted as loose.
 //!
 //! **Rooms.** A plain reference passes no rights and no placements: the module places each loose
 //! object in every room of its whole (created in the first, `place` in the others). Loose
@@ -49,6 +51,12 @@ pub const MAX_ALIGN_IDS: usize = 50;
 /// Loose objects checked one by one in `file` (write right each), when the caller is a clerk in
 /// none of the document's rooms.
 pub const MAX_LOOSE_CHECK: usize = 500;
+
+/// Objects read per call of `alignRooms`, and by `file` for its alignment.
+pub const ALIGN_READS: usize = 500;
+
+/// Ids named in `skipped` of `alignRooms` and `file`.
+pub const MAX_SKIPPED: usize = 50;
 
 /// Loose objects deleted per call of the hook `onGone`.
 pub const LOOSE_PER_GONE: usize = 50;
@@ -121,6 +129,19 @@ pub fn loose_of(view: &Value) -> Option<&str> {
         .or_else(|| attribute(view, DOCUMENT, LOOSE_OF))
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
+}
+
+/// Whether `view` is a loose object of `whole`: its `looseOf` names the whole and the carrier
+/// (account `me`) created it. Anyone who may write an object can link it to a whole by `of` or
+/// `containerOf` and even set `looseOf`; only the creator is beyond reach. The module moves and
+/// deletes as loose objects only those that pass.
+pub fn is_loose_of(view: &Value, whole: &str, me: &str) -> bool {
+    is_carriers(view, me) && loose_of(view) == Some(whole)
+}
+
+/// Whether the carrier (account `me`) created the object.
+pub fn is_carriers(view: &Value, me: &str) -> bool {
+    !me.is_empty() && view.get("created_by").and_then(Value::as_str) == Some(me)
 }
 
 /// The loose objects of a whole: its loose images, then its loose parts (only those directly at
@@ -225,37 +246,74 @@ fn is_listed_target(target: &str, names: &[&str]) -> bool {
 }
 
 /// The movements of one call: places before removes per object, so that an object never loses its
-/// last room.
-#[derive(Debug, Default)]
+/// last room. Reads at most [`ALIGN_READS`] objects per call; a call that stops early names the
+/// whole and the position in its list of loose objects to go on from (`stop`).
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Alignment {
     pub ops: Vec<Value>,
     pub placed: usize,
     pub removed: usize,
-    /// Loose objects still out of step after this call: call again.
+    /// Loose objects still unread or out of step after this call: call again.
     pub more: bool,
+    /// Where the call stopped: the whole and the position in its list of loose objects.
+    pub stop: Option<(String, usize)>,
+    /// Objects passed over (at most [`MAX_SKIPPED`] named): gone meanwhile, bound in both forms,
+    /// or not a loose object of the whole (see [`is_loose_of`]).
+    pub skipped: Vec<String>,
+    /// The loose objects of the whole read in this call and aligned (or in step already).
+    pub taken: Vec<String>,
+    reads: usize,
 }
 
 impl Alignment {
-    /// Adds the movements that bring the loose objects `loose` into the rooms `rooms` of their
-    /// whole, within `budget` movements over the whole call; read as `system`. An object that is
-    /// gone meanwhile is passed over.
-    pub fn add(&mut self, system: &dyn Host, rooms: &[String], loose: &[String], budget: usize) -> Result<(), String> {
-        for o in loose {
+    /// Adds the movements that bring the loose objects `loose` of `whole`, from position `at` on,
+    /// into the rooms `rooms`, within `budget` movements and [`ALIGN_READS`] reads over the whole
+    /// call; read as `system`, whose account is `me`. Only loose objects of `whole` move; anything
+    /// else at its ends is passed over and named in `skipped`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add(
+        &mut self,
+        system: &dyn Host,
+        me: &str,
+        whole: &str,
+        rooms: &[String],
+        loose: &[String],
+        at: usize,
+        budget: usize,
+    ) -> Result<(), String> {
+        for (i, o) in loose.iter().enumerate().skip(at) {
             if self.more {
                 return Ok(());
             }
+            if self.reads >= ALIGN_READS {
+                self.stop_at(whole, i);
+                return Ok(());
+            }
+            self.reads += 1;
             let view = match system.get(o) {
                 Ok(v) => v,
-                Err(e) if is_not_found(&e) => continue,
+                Err(e) if is_not_found(&e) => {
+                    self.skip(o);
+                    continue;
+                }
                 Err(e) => return Err(e),
             };
-            check_binding(&view, o)?;
+            if check_binding(&view, o).is_err() || !is_loose_of(&view, whole, me) {
+                self.skip(o);
+                continue;
+            }
             let have = rooms_of(&view);
             let places: Vec<&String> = rooms.iter().filter(|r| !have.contains(r)).collect();
             let removes: Vec<&String> = have.iter().filter(|r| !rooms.contains(r)).collect();
+            if !(places.is_empty() && removes.is_empty()) && self.placed + self.removed >= budget {
+                self.stop_at(whole, i);
+                return Ok(());
+            }
+            self.taken.push(o.clone());
             for (room, op) in places.iter().map(|r| (r, "place")).chain(removes.iter().map(|r| (r, "remove"))) {
                 if self.placed + self.removed >= budget {
-                    self.more = true;
+                    // this object again in the next call: its places are done, its removes follow
+                    self.stop_at(whole, i);
                     return Ok(());
                 }
                 self.ops.push(json!({ "op": op, "id": o, "room": room }));
@@ -269,6 +327,17 @@ impl Alignment {
         Ok(())
     }
 
+    fn stop_at(&mut self, whole: &str, at: usize) {
+        self.more = true;
+        self.stop = Some((whole.to_string(), at));
+    }
+
+    fn skip(&mut self, id: &str) {
+        if self.skipped.len() < MAX_SKIPPED && !self.skipped.iter().any(|s| s == id) {
+            self.skipped.push(id.to_string());
+        }
+    }
+
     /// Orders the movements as `system` (one order), if any.
     pub fn apply(&self, system: &dyn Host) -> Result<(), String> {
         if !self.ops.is_empty() {
@@ -277,24 +346,33 @@ impl Alignment {
         Ok(())
     }
 
-    /// `{placed, removed, more?: true}`.
+    /// `{placed, removed, more?: true, skipped?: [id]}`.
     pub fn answer(&self) -> Value {
         let mut out = json!({ "placed": self.placed, "removed": self.removed });
         if self.more {
             out["more"] = json!(true);
         }
+        if !self.skipped.is_empty() {
+            out["skipped"] = json!(self.skipped);
+        }
         out
     }
 }
 
-/// `alignRooms {id} | {ids: [id, …]} -> {placed, removed, more?: true}`: puts the loose objects
-/// of each document named into the rooms of that document and takes them out of the others. The
-/// caller reads each document (a document the caller cannot read answers `object.not_found`, and
-/// nothing moves); that is the only check: the call only mirrors where the whole lies. `{id}`
-/// aligns the loose objects directly at `id`, not those of its parts or of its loose objects; a
-/// loose object frozen later with loose objects of its own is aligned by its own id. At most 50
-/// ids and 50 movements per call; `more` tells the caller to call again. A call without anything
-/// out of step changes nothing.
+/// `alignRooms {id, at?} | {ids: [id, …], at?} -> {placed, removed, more?: true, next?, skipped?}`:
+/// puts the loose objects of each document named into the rooms of that document and takes them
+/// out of the others. Each id must be a document the caller reads (`object.not_found` for one the
+/// caller cannot read, `dms.not_a_document` for another object; nothing moves then); that is the
+/// only check: the call only mirrors where the whole lies. `{id}` aligns the loose objects
+/// directly at `id`, not those of its parts or of its loose objects; a loose object frozen later
+/// with loose objects of its own is aligned by its own id. Only loose objects of the document
+/// move: `looseOf` names it and the carrier created them; anything else at the ends, an object
+/// gone meanwhile and one bound in both forms are passed over and named in `skipped`.
+///
+/// At most 50 ids, 50 movements and 500 objects read per call. When the call stops early it
+/// answers `more` and `next`, the parameters of the next call (`{ids, at}` or `{id, at}`: the
+/// documents not done yet, `at` the position in the list of loose objects of the first, in the
+/// order of the kernel's ends). A call without anything out of step changes nothing.
 pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = opt_str(params, "id")?;
     let has_ids = params.get("ids").is_some_and(|v| !v.is_null());
@@ -305,7 +383,7 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
             "give id for one document or ids for several",
         ));
     }
-    let ids = match id {
+    let mut ids = match id {
         Some(i) => vec![i.to_string()],
         None => id_list(params, "ids", MAX_ALIGN_IDS, "send at most 50 ids per call")?,
     };
@@ -317,48 +395,85 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
             "give id, or ids as a list of document ids",
         ));
     }
-    // every id read by the caller first: a refusal moves nothing
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|i| seen.insert(i.clone()));
+    let at = match params.get("at") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().ok_or_else(|| {
+            bad_param(
+                "at",
+                "not a position",
+                "pass next of the previous answer unchanged, or leave at out",
+            )
+        })? as usize,
+    };
+    // every id read by the caller and checked first: a refusal moves nothing
+    let mut views = Vec::with_capacity(ids.len());
     for i in &ids {
         caller.get(i)?;
-    }
-    let mut alignment = Alignment::default();
-    for i in &ids {
         let view = system.get(i)?;
-        let loose = loose_objects(system, i, &view)?;
+        if !has_type(&view, DOCUMENT) {
+            return Err(error(
+                "dms.not_a_document",
+                "only documents have loose images and parts",
+                json!({ "id": i, "hint": "name documents; their loose images and parts follow them" }),
+            ));
+        }
+        views.push(view);
+    }
+    let me = system.me()?;
+    let mut alignment = Alignment::default();
+    let mut rest = vec![];
+    for (k, (i, view)) in ids.iter().zip(&views).enumerate() {
+        let loose = loose_objects(system, i, view)?;
         if loose.is_empty() {
             continue;
         }
-        alignment.add(system, &rooms_of(&view), &loose, ALIGN_PER_CALL)?;
+        alignment.add(system, &me, i, &rooms_of(view), &loose, if k == 0 { at } else { 0 }, ALIGN_PER_CALL)?;
         if alignment.more {
+            rest = ids[k..].to_vec();
             break;
         }
     }
     alignment.apply(system)?;
-    Ok(alignment.answer())
+    let mut out = alignment.answer();
+    if let Some((_, pos)) = &alignment.stop {
+        out["next"] = if id.is_some() {
+            json!({ "id": rest[0], "at": pos })
+        } else {
+            json!({ "ids": rest, "at": pos })
+        };
+    }
+    Ok(out)
 }
 
-/// The check of `file` at a document with loose objects, before anything moves: the loose objects
-/// come along into the target room, so the caller needs the right to write each of them. A clerk
-/// in one of the rooms the document lies in may write them there already (they lie in the same
-/// rooms): no check per object. Otherwise `write` per object, for at most [`MAX_LOOSE_CHECK`]
-/// (`dms.too_many_loose` above); a missing right is `rights.denied`.
-pub fn check_loose_rights(caller: &dyn Host, id: &str, rooms: &[String], loose: &[String]) -> Result<(), String> {
-    if loose.is_empty() {
-        return Ok(());
-    }
+/// Whether the caller is a clerk in one of `rooms` (the rooms a document lies in): such a caller
+/// may write the loose objects there already, and `file` checks no loose object one by one.
+pub fn clerk_in_any(caller: &dyn Host, rooms: &[String]) -> Result<bool, String> {
     for r in rooms {
         if crate::is_clerk_in(caller, r)? {
-            return Ok(());
+            return Ok(true);
         }
     }
-    if loose.len() > MAX_LOOSE_CHECK {
+    Ok(false)
+}
+
+/// More than [`MAX_LOOSE_CHECK`] loose objects to check one by one: `dms.too_many_loose`.
+pub fn check_loose_count(id: &str, count: usize) -> Result<(), String> {
+    if count > MAX_LOOSE_CHECK {
         return Err(error(
             "dms.too_many_loose",
             "the document has too many loose images and parts to check one by one",
-            json!({ "id": id, "count": loose.len(), "max": MAX_LOOSE_CHECK, "hint": "file it with an account that has the profile dms:clerk in a room the document lies in" }),
+            json!({ "id": id, "count": count, "max": MAX_LOOSE_CHECK, "hint": "file it with an account that has the profile dms:clerk in a room the document lies in" }),
         ));
     }
-    for o in loose {
+    Ok(())
+}
+
+/// The right to write each loose object `taken` along by `file`; a missing right is
+/// `rights.denied`.
+pub fn check_loose_writes(caller: &dyn Host, id: &str, taken: &[String]) -> Result<(), String> {
+    for o in taken {
         if !caller.may(o, "write")? {
             return Err(error(
                 "rights.denied",
@@ -371,10 +486,11 @@ pub fn check_loose_rights(caller: &dyn Host, id: &str, rooms: &[String], loose: 
 }
 
 /// The deletions of the loose objects of a whole `id` that is gone (hook `onGone`): images and
-/// documents with `looseOf` equal to `id`, found by query as `system`, at most `limit`; frozen
-/// ones are left out (deleting them would fail the whole order).
+/// documents with `looseOf` equal to `id` that the carrier created, found by query as `system`, at
+/// most `limit`; frozen ones are left out (deleting them would fail the whole order).
 pub fn loose_deletions(system: &dyn Host, id: &str, limit: usize) -> Result<Vec<Value>, String> {
     let mut ops = vec![];
+    let me = system.me()?;
     let filter = format!("{LOOSE_OF} = {}", quote(id));
     for type_ in [IMAGE, DOCUMENT] {
         let mut after: Option<String> = None;
@@ -403,7 +519,7 @@ pub fn loose_deletions(system: &dyn Host, id: &str, limit: usize) -> Result<Vec<
                     Err(e) if is_not_found(&e) => continue,
                     Err(e) => return Err(e),
                 };
-                if loose_of(&view) == Some(id) && !is_frozen(&view) {
+                if is_loose_of(&view, id, &me) && !is_frozen(&view) {
                     ops.push(json!({ "op": "delete", "id": o }));
                 }
             }

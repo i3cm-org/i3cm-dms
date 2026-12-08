@@ -16,7 +16,7 @@
 
 use serde_json::{Value, json};
 
-use crate::loose::{LOOSE_OF, check_binding, loose_of};
+use crate::loose::{LOOSE_OF, check_binding, is_carriers, loose_of};
 use crate::parts::{PARTS_PER_CALL, plan_delete_parts};
 use crate::records::{
     DONE_NO_CONTENT, done, find_records, heal_gone, new_render_record, new_unpack_record, record_media_type, renderable,
@@ -183,11 +183,17 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
         }
     }
     let mut kept = 0;
-    let mut images = all_ends(system, id, view, END_IMAGES)?;
-    images.extend(all_ends(system, id, view, END_LOOSE_IMAGES)?);
-    for image in images {
+    let parts = all_ends(system, id, view, END_IMAGES)?;
+    let loose = all_ends(system, id, view, END_LOOSE_IMAGES)?;
+    let me = if loose.is_empty() { String::new() } else { system.me()? };
+    let n = parts.len();
+    for (k, image) in parts.into_iter().chain(loose).enumerate() {
         let iv = system.get(&image)?;
         check_binding(&iv, &image)?;
+        // a loose image only if it is one of this document; anything else linked there stays
+        if k >= n && !is_loose_of(&iv, id, &me) {
+            continue;
+        }
         if is_frozen(&iv) {
             kept += 1;
         } else {
@@ -289,9 +295,10 @@ const SWEEP_KINDS: [(&str, &str); 4] = [
 /// * A record is deleted only when its document cannot be read by the carrier
 ///   (`object.not_found`). The records are found by a query for an empty end `document`; a kernel
 ///   that does not take that query is served by going through all records page by page.
-/// * A loose object is deleted only by its own mark: `looseOf` set, its end at the whole (`of`,
-///   `containerOf`) empty, and the whole named by `looseOf` gone for the carrier. An image or
-///   document without `looseOf` is never touched, whatever it lacks. A frozen loose object whose
+/// * A loose object is deleted only by its own mark: `looseOf` set, created by the carrier, its
+///   end at the whole (`of`, `containerOf`) empty, and the whole named by `looseOf` gone for the
+///   carrier. An image or document without `looseOf`, or not created by the carrier, is never
+///   touched, whatever it lacks. A frozen loose object whose
 ///   whole is gone stays and is counted in `kept` (deleting it would fail the whole batch).
 pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let after = check_sweep(caller, params)?;
@@ -320,6 +327,7 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         page.next
     } else {
         let end = if type_ == IMAGE { END_OF } else { END_CONTAINER_OF };
+        let me = system.me()?;
         let page = loose_page(system, type_, end, cursor.as_deref())?;
         for (o, _) in &page.records {
             let view = match system.get(o) {
@@ -328,7 +336,9 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
                 Err(e) => return Err(e),
             };
             // only by the module's own mark, never by a missing binding alone
-            let Some(whole) = loose_of(&view) else { continue };
+            let Some(whole) = loose_of(&view).filter(|_| is_carriers(&view, &me)) else {
+                continue;
+            };
             if !listed(&view, end).is_empty() || !gone(system, whole)? {
                 continue;
             }
