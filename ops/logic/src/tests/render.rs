@@ -796,10 +796,11 @@ fn docling_after_an_earlier_stage_keeps_md_without_ok() {
     ));
     assert_eq!(render(&caller, &system, &docling("failed"), NOW).unwrap()["tries"], 3);
     assert_eq!(caller.ops()[0]["types"][RR]["doclingTries"], 3);
-    // poor with texts, or images, would replace md: refused, nothing written
+    // poor with texts, with or without images, would replace md: refused, nothing written (images
+    // without md are refused before, as at every stage)
     for extra in [
         json!({ "md": "better?" }),
-        json!({ "images": [{ "ticket": "tk_i", "mediaType": "image/png", "name": "a.png" }] }),
+        json!({ "md": "better?", "images": [{ "ticket": "tk_i", "mediaType": "image/png", "name": "a.png" }] }),
     ] {
         let (caller, system) = hosts(with_md("image/jpeg", json!({ "mdStage": "ocr", "mdOutcome": "ok" }), &[]));
         let mut p = docling("poor");

@@ -356,7 +356,7 @@ pub fn render_start(state: &RecordState, docling: bool) -> Result<Decision, Stri
             return Ok(Decision::Proceed);
         }
         let hint = if docling {
-            "docling is not due for this document (any more): another renderer was faster, or its md is final; release the lock"
+            "docling is not due for this document (any more): another renderer was faster, or its md is final; release the lock (to render it again, a clerk calls dms:retry with what render)"
         } else {
             "to render it again, call dms:retry with what render"
         };
