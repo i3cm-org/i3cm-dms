@@ -3,8 +3,9 @@
 //! The carrier may delete any document, so the check is here: only documents whose `container` or
 //! `containerOf` (a loose part of a frozen archive) is the archive being worked on (or, below it,
 //! a part of it) are deleted, each read before. A loose part also needs its `looseOf` naming the
-//! archive and the carrier as its creator; anything else at the end `looseParts` is passed over. Records and the loose objects of deleted parts are
-//! never deleted here; they go with the hook on deleted documents.
+//! archive and the carrier as its creator; anything else at the end `looseParts` is passed over,
+//! however it is bound. Records and the loose objects of deleted parts are never deleted here;
+//! they go with the hook on deleted documents.
 //!
 //! **Budget:** a batch deletes at most `limit` objects over the whole tree, counting each part with
 //! the images that go with it (from its view: the listed `images`, or all of them read page by page
@@ -105,11 +106,8 @@ impl Walk<'_> {
             let pv = self.system.get(&part)?;
             // a loose part only if it is one of this archive; anything else linked there stays
             // and keeps nothing back
-            if k >= n {
-                check_binding(&pv, &part)?;
-                if !is_loose_of(&pv, whole, self.me.as_deref().unwrap_or("")) {
-                    continue;
-                }
+            if k >= n && !is_loose_of(&pv, whole, self.me.as_deref().unwrap_or("")) {
+                continue;
             }
             if ![END_CONTAINER, END_CONTAINER_OF]
                 .iter()

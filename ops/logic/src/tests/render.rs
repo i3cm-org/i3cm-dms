@@ -655,7 +655,7 @@ fn a_frozen_document_gets_loose_images() {
 fn a_frozen_document_replaces_its_loose_images() {
     let mut view = doc("application/pdf", &[], None, &["part-img"]);
     view["frozen"] = json!(true);
-    view["references"]["looseImages"] = json!(["l1", "l2", "fx"]);
+    view["references"]["looseImages"] = json!(["l1", "l2", "fx", "fn", "fz", "fb"]);
     let (caller, mut system) = hosts(view.clone());
     system.images = vec!["part-img".into()];
     // linked by someone else, with a mark of their own: no loose image of the document, it stays
@@ -663,6 +663,18 @@ fn a_frozen_document_replaces_its_loose_images() {
         "fx".into(),
         json!({ "id": "fx", "created_by": "acct-user", "types": [{ "type": "dms:Image" }], "parts": [{ "type": "dms:Image", "attributes": { "looseOf": ID } }], "references": { "of": [ID] } }),
     );
+    // the carrier's without the mark, the carrier's for another document, and someone else's bound
+    // in both forms (no dms.bad_binding: it is not the document's own)
+    for (i, by, attrs, refs) in [
+        ("fn", CARRIER_ACCOUNT, json!({}), json!({ "of": [ID] })),
+        ("fz", CARRIER_ACCOUNT, json!({ "looseOf": "another" }), json!({ "of": [ID] })),
+        ("fb", "acct-user", json!({ "looseOf": ID }), json!({ "of": [ID], "document": [ID] })),
+    ] {
+        system.views.insert(
+            i.into(),
+            json!({ "id": i, "created_by": by, "types": [{ "type": "dms:Image" }], "parts": [{ "type": "dms:Image", "attributes": attrs }], "references": refs }),
+        );
+    }
     system.views.insert(
         "l1".into(),
         json!({ "id": "l1", "created_by": CARRIER_ACCOUNT, "types": [{ "type": "dms:Image" }], "parts": [{ "type": "dms:Image", "attributes": { "looseOf": ID } }], "references": { "of": [ID] } }),
@@ -676,14 +688,15 @@ fn a_frozen_document_replaces_its_loose_images() {
     let ops = system.ops();
     assert_eq!(ops[0], json!({ "op": "delete", "id": "l1" }));
     assert!(
-        !ops.iter().any(|o| o["id"] == "part-img" || o["id"] == "l2" || o["id"] == "fx"),
+        !ops.iter()
+            .any(|o| ["part-img", "l2", "fx", "fn", "fz", "fb"].contains(&o["id"].as_str().unwrap_or(""))),
         "{ops:?}"
     );
     // bound in both forms
     let (caller, mut system) = hosts(view);
     system.views.insert(
         "l1".into(),
-        json!({ "id": "l1", "types": [{ "type": "dms:Image" }], "references": { "of": [ID], "document": [ID] } }),
+        json!({ "id": "l1", "created_by": CARRIER_ACCOUNT, "types": [{ "type": "dms:Image" }], "parts": [{ "type": "dms:Image", "attributes": { "looseOf": ID } }], "references": { "of": [ID], "document": [ID] } }),
     );
     system.views.insert(
         "l2".into(),

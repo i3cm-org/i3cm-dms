@@ -218,12 +218,12 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     let me = if form.loose { system.me()? } else { String::new() };
     for image in stale {
         let iv = system.get(&image)?;
-        check_binding(&iv, &image)?;
         // at the end of loose images only those of this document are replaced; anything else
-        // linked there by someone else stays
+        // linked there by someone else stays, however it is bound
         if form.loose && !is_loose_of(&iv, id, &me) {
             continue;
         }
+        check_binding(&iv, &image)?;
         if is_frozen(&iv) {
             kept += 1;
         } else {

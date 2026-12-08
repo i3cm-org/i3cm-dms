@@ -189,11 +189,12 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
     let n = parts.len();
     for (k, image) in parts.into_iter().chain(loose).enumerate() {
         let iv = system.get(&image)?;
-        check_binding(&iv, &image)?;
-        // a loose image only if it is one of this document; anything else linked there stays
+        // a loose image only if it is one of this document; anything else linked there stays,
+        // however it is bound
         if k >= n && !is_loose_of(&iv, id, &me) {
             continue;
         }
+        check_binding(&iv, &image)?;
         if is_frozen(&iv) {
             kept += 1;
         } else {
