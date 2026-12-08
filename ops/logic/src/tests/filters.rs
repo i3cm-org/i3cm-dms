@@ -32,8 +32,8 @@ struct Doc<'a> {
     rendition: Option<(&'a str, &'a str, i64)>,
     unpack: Option<(&'a str, i64, i64)>,
     state: Option<&'a str>,
-    /// `doclingOutcome`, `doclingTries`.
-    docling: Option<(&'a str, i64)>,
+    /// `doclingOutcome`, `doclingTries` (`None`: empty).
+    docling: Option<(&'a str, Option<i64>)>,
     backlog: Option<bool>,
 }
 
@@ -57,7 +57,7 @@ impl Doc<'_> {
             "unpackParts" => self.unpack.map(|u| Val::Num(u.2)),
             "unpackState" => self.state.map(|s| Val::Str(s.into())),
             "doclingOutcome" => self.docling.map(|d| Val::Str(d.0.into())),
-            "doclingTries" => self.docling.map(|d| Val::Num(d.1)),
+            "doclingTries" => self.docling.and_then(|d| d.1).map(Val::Num),
             "doclingBacklog" => self.backlog.map(Val::Bool),
             other => panic!("unknown path {other}"),
         }
@@ -475,10 +475,13 @@ fn docling_after_and_its_two_filters_agree() {
             renditions.push(Some((stage, outcome, 1)));
         }
     }
+    // tries 0 and empty as well: the module never writes them so, the function and the filters
+    // still agree (empty tries is no number below three)
     let mut doclings = vec![None];
     for outcome in OUTCOMES {
-        for tries in 1..=3 {
-            doclings.push(Some((outcome, tries)));
+        doclings.push(Some((outcome, None)));
+        for tries in 0..=3 {
+            doclings.push(Some((outcome, Some(tries))));
         }
     }
     let (mut current, mut kept) = (0, 0);
@@ -521,7 +524,7 @@ fn docling_after_takes_pdfs_after_ok_and_images_after_ok_and_poor() {
         media: &'a str,
         md: bool,
         rendition: Option<(&'a str, &'a str, i64)>,
-        docling: Option<(&'a str, i64)>,
+        docling: Option<(&'a str, Option<i64>)>,
         backlog: Option<bool>,
     ) -> Doc<'a> {
         Doc {
@@ -565,24 +568,27 @@ fn docling_after_takes_pdfs_after_ok_and_images_after_ok_and_poor() {
         lists(&at(JPEG, false, None, None, None)),
         only(&["needsMdOcr", "needsMdOcrFirst", "needsMd"])
     );
-    // after docling: skipped, ok and the third failure leave both lists; failed below three comes back
+    // after docling: skipped, ok, the third failure and a failure without tries leave both lists;
+    // failed below three comes back
     for (outcome, tries, back) in [
-        ("skipped", 1, false),
-        ("ok", 1, false),
-        ("failed", 1, true),
-        ("failed", 2, true),
-        ("failed", 3, false),
+        ("skipped", Some(1), false),
+        ("ok", Some(1), false),
+        ("failed", Some(0), true),
+        ("failed", Some(1), true),
+        ("failed", Some(2), true),
+        ("failed", Some(3), false),
+        ("failed", None, false),
     ] {
         let d = at(JPEG, true, Some(("ocr", "poor", 1)), Some((outcome, tries)), None);
-        assert_eq!(queue(&d).is_some(), back, "{outcome} {tries}");
-        assert_eq!(lists(&d).is_empty(), !back, "{outcome} {tries}");
+        assert_eq!(queue(&d).is_some(), back, "{outcome} {tries:?}");
+        assert_eq!(lists(&d).is_empty(), !back, "{outcome} {tries:?}");
     }
     // the backlog: also without a stage (stage unknown), never in the current list
     for r in [None, Some(("ocr", "ok", 1)), Some(("text", "poor", 1))] {
         let d = at(PDF, true, r, None, Some(true));
         assert_eq!(queue(&d), Some(Queue::Backlog), "{r:?}");
         assert_eq!(lists(&d), only(&["needsMdDoclingBacklog"]), "{r:?}");
-        let done = at(PDF, true, r, Some(("ok", 1)), Some(true));
+        let done = at(PDF, true, r, Some(("ok", Some(1))), Some(true));
         assert!(lists(&done).is_empty() && queue(&done).is_none(), "{r:?} after ok");
     }
 }

@@ -1,5 +1,5 @@
 //! `render {id, contentHash, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?,
-//! images?: [{ticket, mediaType, name, page?, caption?}]} -> {id, tries, imagesOmitted?}`
+//! images?: [{ticket, mediaType, name, page?, caption?}]} -> {id, tries, imagesOmitted?, imagesKept?}`
 //!
 //! Stores the result of a renderer. `id` is the document; its rendering record
 //! (`dms:RenderRecord`, found by `documentId`) is the renderer's work item and lock. Renderers
@@ -31,7 +31,10 @@
 //! After that, as the carrier `system`, with texts: deleting the images the document still has,
 //! the new images (created in the document's first room, the kernel lists them in all its rooms;
 //! linked to the document, which renderers may not write), and `md`; the text hook cuts `mdplain`
-//! from it. A frozen document gets `md` (a derived text) but no images: the module creates none,
+//! from it. A frozen image of the earlier `md` is kept, not deleted, and counted in `imagesKept`.
+//! More than 500 images of an earlier `md` are refused (`dms.too_many_images`, no try counted); the
+//! module creates at most 500 per call, so only images from elsewhere reach that limit, and a clerk
+//! clears them with `retry`. A frozen document gets `md` (a derived text) but no images: the module creates none,
 //! leaves the tickets unused, sets `imagesPending` at the record, adds `images omitted: frozen`
 //! to `mdNote`. At a frozen document the answer always carries `imagesOmitted` (the number of
 //! images given, also 0); a call that stores no `md` leaves `imagesPending` as it is.
@@ -201,6 +204,17 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             json!({ "id": id, "count": stale.len(), "hint": "a clerk starts the rendering again with dms:retry (what render), then render again" }),
         ));
     }
+    // a frozen image of an earlier md is kept (it cannot be deleted) and counted, as in `retry`
+    let mut kept = 0;
+    let mut deletable = Vec::with_capacity(stale.len());
+    for image in stale {
+        if is_frozen(&system.get(&image)?) {
+            kept += 1;
+        } else {
+            deletable.push(image);
+        }
+    }
+    let stale = deletable;
     // parts follow their whole: created in its first room, the kernel lists them in all of them
     let room = if stores && !frozen && !images.is_empty() {
         Some(rooms_of(view).into_iter().next().ok_or_else(|| {
@@ -298,6 +312,9 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     // at a frozen document always, also 0: no image of the call is stored
     if frozen {
         out["imagesOmitted"] = json!(images.len());
+    }
+    if kept > 0 {
+        out["imagesKept"] = json!(kept);
     }
     Ok(out)
 }

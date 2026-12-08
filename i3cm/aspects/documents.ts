@@ -60,8 +60,18 @@ export const sources = aspect("sources", {
   },
 });
 
-/** A rendering record: the attempt, docling after an earlier stage, and its document as a sub-node. */
+/** A rendering record: the attempt, and its document as a sub-node (records still without `md`). */
 const renderRecordNode = {
+  attributes: {
+    mediaType: "mediaType", stage: "mdStage", outcome: "mdOutcome", tool: "mdTool",
+    toolVersion: "mdToolVersion", tries: "mdTries", triedAt: "mdTriedAt", pages: "mdPages",
+    chars: "mdChars", tables: "mdTables", note: "mdNote", imagesPending: "imagesPending", documentId: "documentId",
+  },
+  subNodes: { document: { path: "document" } },
+};
+
+/** A rendering record as above, with docling after an earlier stage. */
+const renderedRecordNode = {
   attributes: {
     mediaType: "mediaType", stage: "mdStage", outcome: "mdOutcome", tool: "mdTool",
     toolVersion: "mdToolVersion", tries: "mdTries", triedAt: "mdTriedAt", pages: "mdPages",
@@ -78,7 +88,7 @@ const renderRecordNode = {
  */
 export const rendering = aspect("rendering", {
   entry: { type: "dms:RenderRecord", groupBy: ["mdOutcome", "mdStage"] },
-  nodes: { "dms:RenderRecord": renderRecordNode, "dms:Document": documentNode, "dms:Image": imageNode },
+  nodes: { "dms:RenderRecord": renderedRecordNode, "dms:Document": documentNode, "dms:Image": imageNode },
 });
 
 /** Work list: rendering records of documents still without `md` that some renderer can handle. */

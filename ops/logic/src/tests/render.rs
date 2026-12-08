@@ -787,6 +787,11 @@ fn docling_after_an_earlier_stage_keeps_md_without_ok() {
             "{outcome}: only the attempt"
         );
         assert!(system.ops().is_empty(), "{outcome}: md stays");
+        assert_eq!(
+            caller.orders.borrow()[0]["expectVersions"],
+            json!({ REC: 7 }),
+            "{outcome}: bound to the version read"
+        );
     }
     // the tries go on from the record
     let (caller, system) = hosts(with_md(
@@ -914,4 +919,67 @@ fn docling_after_an_earlier_stage_at_a_frozen_document() {
         system.ops(),
         vec![json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](images/img-001.png/img-001.png)" })]
     );
+    // without images in the call: imagesPending all the same, imagesOmitted 0
+    let mut view = with_md("application/pdf", json!({ "mdStage": "text", "mdOutcome": "ok" }), &[]);
+    view["frozen"] = json!(true);
+    let (caller, system) = hosts(view);
+    let mut p = ok_params();
+    p["images"] = json!([]);
+    let out = render(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(out, json!({ "id": ID, "tries": 1, "imagesOmitted": 0 }));
+    assert_eq!(caller.ops()[0]["types"][RR]["imagesPending"], true);
+}
+
+/// Two renderers at docling after an earlier stage: the first update is bound to the version read,
+/// so the slower one gets `version.changed` and nothing is written, for `ok` and for other outcomes.
+#[test]
+fn docling_after_an_earlier_stage_loses_a_race_without_writing() {
+    for p in [ok_params(), docling("failed")] {
+        let (mut caller, system) = hosts(with_md(
+            "application/pdf",
+            json!({ "mdStage": "ocr", "mdOutcome": "ok" }),
+            &["i-old"],
+        ));
+        caller.fail_orders = Some(crate::error("version.changed", "changed", json!({ "id": REC })));
+        let e = atomically(&[&caller, &system], || render(&caller, &system, &p, NOW)).unwrap_err();
+        assert!(e.contains("version.changed"), "{p}: {e}");
+        assert!(caller.ops().is_empty() && system.ops().is_empty(), "{p}: nothing written");
+    }
+}
+
+/// A frozen image of an earlier `md` cannot be deleted: `ok` keeps it, deletes the others and
+/// counts it in `imagesKept`, as `retry` does; without frozen images the answer has no
+/// `imagesKept`.
+#[test]
+fn ok_keeps_frozen_images_of_an_earlier_md() {
+    let frozen_image = json!({ "id": "i1", "types": [{ "type": "dms:Image" }], "frozen": true });
+    let (caller, system) = hosts(with_md(
+        "application/pdf",
+        json!({ "mdStage": "ocr", "mdOutcome": "ok" }),
+        &["i1", "i2"],
+    ));
+    let mut system = system.with("i1", frozen_image.clone());
+    system.images = vec!["i1".into(), "i2".into()];
+    let mut p = ok_params();
+    p["images"] = json!([]);
+    let out = render(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(out, json!({ "id": ID, "tries": 1, "imagesKept": 1 }));
+    assert_eq!(
+        system.ops(),
+        vec![
+            json!({ "op": "delete", "id": "i2" }),
+            json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](images/img-001.png/img-001.png)" }),
+        ]
+    );
+    // on the ladder as well
+    let (caller, system) = hosts(doc("application/pdf", &[], None, &["i1"]));
+    let mut system = system.with("i1", frozen_image);
+    system.images = vec!["i1".into()];
+    let out = render(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(out["imagesKept"], 1);
+    assert!(system.ops().iter().all(|o| o["op"] != "delete"));
+    // none frozen: no imagesKept
+    let (caller, mut system) = hosts(doc("application/pdf", &[], None, &["i2"]));
+    system.images = vec!["i2".into()];
+    assert!(render(&caller, &system, &p, NOW).unwrap().get("imagesKept").is_none());
 }

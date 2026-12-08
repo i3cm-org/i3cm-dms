@@ -98,7 +98,17 @@ pub fn atomically<T>(hosts: &[&Fake], op: impl FnOnce() -> Result<T, String>) ->
 
 impl Host for Fake {
     fn get(&self, id: &str) -> Result<Value, String> {
-        let mut v = self.views.get(id).cloned().ok_or_else(|| {
+        // an image listed in `images` or at the end `images` of a view, without a view of its own:
+        // a plain image, not frozen
+        let plain_image = || {
+            let listed = self.images.iter().any(|i| i == id)
+                || self
+                    .views
+                    .values()
+                    .any(|v| crate::view::listed(v, "images").iter().any(|i| i == id));
+            listed.then(|| json!({ "id": id, "types": [{ "type": "dms:Image" }] }))
+        };
+        let mut v = self.views.get(id).cloned().or_else(plain_image).ok_or_else(|| {
             error(
                 "object.not_found",
                 "no object under this id",
