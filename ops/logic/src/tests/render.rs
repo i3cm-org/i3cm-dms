@@ -352,7 +352,8 @@ fn documents_without_content_and_wrong_types_are_refused() {
     // with a second record: that one goes on the way, the kept one after it, each once
     let mut view = doc("application/pdf", &[], None, &[]);
     view["content"] = Value::Null;
-    let (caller, system) = hosts(view);
+    let (mut caller, system) = hosts(view);
+    caller.may_on.push(("rec-2".into(), "write".into()));
     let mut second = system.query_items[0].clone();
     second["id"] = json!("rec-2");
     let mut system = system.with("rec-2", second.clone());
