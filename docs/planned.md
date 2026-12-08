@@ -87,8 +87,10 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
 - Built in 0.5.0-alpha.4: binders hold their documents themselves (`items`), so a frozen document
   can still be put into a binder, and the hook `checkSourceLink` is gone (see
   [../README.md](../README.md#frozen-documents)). Still to come: the upgrade hook moves existing
-  `concerns` links to binders to `items`; until then such links show only at the binder's end
-  `documents`, not in the view `binders`.
+  `concerns` links to binders to `items`. Until then a document that 0.4.3 filed into a binder
+  through its `concerns` is not among the binder's `items`: the view `binders` (count, folder and
+  tab `documents`) does not show it; the link is still found at the binder's end `documents`
+  (`GET /v1/objects/<binder id>/ends/documents`).
 - Images and parts that arise after freezing (page images, files of an archive) become objects of
   their own with an ordinary reference to the frozen document. The module places each of them in
   every room of the document, so its readers read them too. `file` keeps them in step when it

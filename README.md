@@ -94,7 +94,7 @@ The reference documentation is in [docs/](docs/README.md):
   moves those links to `items`.
 - `concerns`, `source` and `duplicateOf` are data of the document: linking
   needs the right to write the document, and the kernel checks it. The module
-  adds no hook (`checkSourceLink` is gone).
+  adds no hook.
 
 Details: [docs/developer/types.md](docs/developer/types.md).
 
@@ -278,7 +278,10 @@ its own parallelism. Details:
 
 `filing`, `senders`, `inbox`, `binders`, `sources` show documents; `binders`
 lists each binder's `items` (count, folder and tab `documents`), and a file
-copied into a binder's folder becomes a document in it. Every document shows
+copied into a binder's folder becomes a document in it. The drop links the new
+document at `items`, so it needs the right to write the binder (and to create
+documents); up to 0.4.3 it linked at the document's `concerns`, and reading
+the binder was enough. Every document shows
 the tabs `concerns` and `binders`. `rendering`
 (by outcome and tool family) and `untextured` (still without `md`) show
 rendering records, each with its document; `rendering` also shows docling
@@ -298,7 +301,8 @@ What still works on a frozen document:
   change an attribute, the content or `txt` and `html`.
 - **Binders.** A clerk puts a frozen document into a binder or takes it out
   (`link` or `unlink` at `dms:Binder.items`): this changes the binder, not the
-  document.
+  document. Binders themselves are never frozen (`@noFreeze`): a frozen binder
+  would fix `items` and keep every document in it from being deleted.
 - **Filing into rooms** through `dms:file`, for a caller who reads the
   document and is a clerk in the rooms.
 - **Its record** (`@noFreeze`) and `retry`.
@@ -316,10 +320,11 @@ What does not:
 
 Images and archives are handled in an interim way:
 
-- Frozen documents are rendered like any other. Images cannot become parts of a frozen document yet:
-  `render` stores `md` without them, sets `imagesPending` at the record and
-  answers `imagesOmitted` (at every frozen document, also 0); a call that
-  stores no `md` leaves `imagesPending` as it is. Renderers should send no
+- Frozen documents are rendered like any other. Images cannot become parts of
+  a frozen document yet: `render` stores `md` without them, sets
+  `imagesPending` at the record and answers `imagesOmitted` (at every frozen
+  document, also 0); a call that stores no `md` leaves `imagesPending` as it
+  is. Renderers should send no
   images for them. A frozen image of an earlier `md` is kept when `md` is
   replaced, and counted in the answer's `imagesKept`.
 - Frozen archives are not unpacked yet: `addParts` (also with an empty list)

@@ -22,8 +22,8 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `source` (the scan source it was imported from), `duplicateOf` (the original
   with the same content). These three are data of the document: linking and
   unlinking need the right to write it, and on a frozen document they are
-  fixed. The binders holding a document show at its end `binders`. A file taken out of an archive is a part of it:
-  `container` points to the archive (`@partOf` with `@inheritsRights`: it lies
+  fixed. The binders holding a document show at its end `binders`. A file
+  taken out of an archive is a part of it: `container` points to the archive (`@partOf` with `@inheritsRights`: it lies
   in the rooms of the archive, is read and written with the rights on the archive,
   moves with it and is deleted with it; the archive shows its parts at the end
   `parts`), `archivePath` is its path in the archive, `archiveId` repeats the
@@ -84,6 +84,8 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   filing a document into a binder is a `link` at `dms:Binder.items` and needs
   the right to write the binder and to read the document, also when the
   document is frozen; the binder gets a new version, the document does not.
+  Binders are `@noFreeze`: a frozen binder would fix `items` and keep every
+  document in it from being deleted.
   A binder that a document names in `concerns` is not one of its binders;
   earlier versions filed that way, and the upgrade hook (still to come, see
   [../planned.md](../planned.md)) moves such links to `items`.
@@ -174,7 +176,7 @@ content.
 | `filing` | documents by document date: year, then month; undated ones in their own group |
 | `senders` | documents by sender |
 | `inbox` | documents without a document date, still to be filed; parts of archives are left out |
-| `binders` | binders by first letter with their documents (`items`: count, folder `documents` and tab `documents`); a file copied into a binder's folder becomes a document in it (linked at `items`) |
+| `binders` | binders by first letter with their documents (`items`: count, folder `documents` and tab `documents`); a file copied into a binder's folder becomes a document in it, linked at `items`: the drop needs the right to write the binder and to create documents (up to 0.4.3 it linked at the document's `concerns`, and reading the binder was enough) |
 | `sources` | scan sources by first letter with location, last import and their imported documents |
 | `rendering` | rendering records by outcome, then tool family, with tool, tries, figures, `imagesPending` and docling after an earlier stage (`doclingOutcome`, `doclingTries`, `doclingBacklog`, `doclingNote`); each with its document |
 | `untextured` | rendering records of documents still without `md` that some renderer can handle (filter `needsMd`), each with its document |

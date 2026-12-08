@@ -17,12 +17,16 @@ intermediate step, not meant for production tenants.
   `dms:Binder.items` (from the binder to the document), which needs the right to write the binder
   and to read the document, also a frozen one. The view `binders` counts and lists `items`
   (attribute `documentCount`, folder and tab `documents`), and a file dropped into a binder's
-  folder is linked there. A binder named in a document's `concerns` no longer counts as holding
-  it; existing links of that kind do not show in `binders` until the upgrade hook moves them.
+  folder is linked there: the drop now needs the right to write the binder (and to create
+  documents), where reading the binder was enough before. A binder named in a document's
+  `concerns` no longer counts as holding it; existing links of that kind do not show in `binders`
+  until the upgrade hook moves them.
 - **The hook `checkSourceLink` is removed**, with its operation. `source` is a datum of the
   document, and the kernel asks for the right to write the document before linking it; an account
   that only reads a document cannot tie it to a scan source, as before. The module no longer
   declares the operation `dms:checkSourceLink`.
+- **Binders are never frozen** (`@noFreeze`): a frozen binder would fix `items` and keep every
+  document in it from being deleted.
 
 ### Added
 

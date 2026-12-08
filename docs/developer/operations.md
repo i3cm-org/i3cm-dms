@@ -560,9 +560,8 @@ the kind of each end:
   enough there), and the document gets a new version. On a frozen document they
   are fixed. An account that can only read a document cannot tie it to a scan
   source, even with the right to write the source. Setting `source` does not
-  move a document into the source's room in this version. (Up to
-  0.5.0-alpha.3 the hook `checkSourceLink` checked this for `source`; it is
-  gone.)
+  move a document into the source's room in this version. (In 0.4.3 the
+  hook `checkSourceLink` checked this for `source`; it is gone.)
 - **`items` of a binder** is a datum of the binder. Filing a document into a
   binder is an ordinary `link` at `dms:Binder.items` (`{"op": "link",
   "reference": "dms:Binder.items", "from": "<binder id>", "to": "<document
