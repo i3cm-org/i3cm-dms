@@ -1,6 +1,6 @@
 # Writing a renderer or an unpacker
 
-> Describes module 0.5.0-alpha.4 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.5 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The module does not read file contents itself. External agents do that work; they are not part
@@ -64,13 +64,14 @@ operations; a record written by hand is reset by the next `retry` or new content
    [Files and tickets](operations.md#files-and-tickets)) and keep their pickup tickets (`tk_…`).
    Name each image as `md` links it: `images/<name>/<name>`; give `page` and `caption` when the
    tool reports them. Never embed images as `data:` URIs, and do not send the original of a
-   document that is itself an image as an entry of `images`. **For a frozen document send no
-   images** (the object view says `frozen: true`): the module cannot store them yet, leaves the
-   tickets unused, sets `imagesPending` at the record and answers `imagesOmitted`. The answer
-   carries `imagesOmitted` at every frozen document, also 0 and also for an outcome without `md`;
-   such an outcome leaves `imagesPending` as it was. When `md` is replaced, the images of the
-   earlier `md` are deleted; a frozen one among them is kept, and the answer counts it in
-   `imagesKept`.
+   document that is itself an image as an entry of `images`. **For a frozen document send images
+   as for any other**: the module stores them as loose images (objects of their own in the rooms
+   of the document, see [Loose images and parts](operations.md#loose-images-and-parts)) and
+   rewrites the image links of your `md` to `loose-images/<name>/<name>`; write `md` with
+   `images/<name>/<name>` as always. Versions 0.5.0-alpha.2 to alpha.4 stored no images there and
+   answered `imagesOmitted`; that answer is gone. When `md` is replaced, the images of the earlier
+   `md` are deleted (at a frozen document its loose images); a frozen one among them is kept, and
+   the answer counts it in `imagesKept`.
 5. **Store the result** with `POST /v1/modules/dms/ops/render`, the lock in the header `I3cm-Lock`:
    the document's `id`, `contentHash`, `stage` (the tool family), `outcome` (`ok`, `poor`, `empty`,
    `skipped`, `failed`), tool name and version, figures, and with `ok` the text `md` and the
@@ -117,12 +118,12 @@ times (`doclingTries`). No record is in both lists.
 `needsMdDoclingAfter` is empty. Check the current list before each lock of backlog records, so new
 documents always come first and the backlog runs in every idle time. The module does not limit an
 amount per time; limit the load through the number of documents you render at once. The lists also
-include frozen documents (`derive`); send no images for them, as above.
+include frozen documents (`derive`); send their images as for any other, as above.
 
 **The call** is `render` with `stage: "docling"`, as on the ladder, with `contentHash`:
 
 - `ok` with `md` (and images): replaces `md`, `mdplain` follows, the images of the earlier stage
-  are deleted and yours created (not at a frozen document). The record says `mdStage = docling`,
+  are deleted and yours created (at a frozen document as loose images). The record says `mdStage = docling`,
   `mdOutcome = ok`, `doclingOutcome = ok`, and `doclingNote` is emptied.
 - `skipped`, `poor`, `empty`, `failed`: `md` stays, and so do `mdStage` and `mdOutcome`. The record
   keeps only `doclingOutcome`, `doclingTries` and `doclingNote` (`<tool> <toolVersion>: <note>` of
@@ -155,9 +156,13 @@ holds a lock on the **document** itself (a clerk editing it), the module's write
 1. **Lock records** from `needsUnpack` (ZIP, tar, gzip). Refresh the lock
    (`POST /v1/locks/{id}/refresh`) during a long run of `addParts`.
 2. **Read the archive** named in `documentId`; keep `content.sha256` and whether it is `frozen`.
-3. **A frozen archive** is not unpacked in this version: close it at once with `addParts` and an
-   empty `parts` list, or with `finishUnpack`. The answer is `done: "frozen_archive"`, the record
-   is closed (`skipped`, note `frozen`) and leaves the list. Upload nothing for it.
+3. **A frozen archive** is unpacked like any other: its files become loose parts (objects of
+   their own in the rooms of the archive, see
+   [Loose images and parts](operations.md#loose-images-and-parts)); nothing changes for you.
+   `addParts` with an empty `parts` list is `dms.bad_params` at every archive, and neither
+   `addParts` nor `finishUnpack` answers `done: "frozen_archive"` any more (versions 0.5.0-alpha.2
+   to alpha.4 closed frozen archives that way; a clerk puts them back into the list with
+   `retry`).
 4. **Take the files out** and upload each one; keep its pickup ticket.
 5. **Store them in groups** of up to 50 with `addParts` (path, media type, size, `ticket`), with
    `contentHash` of the archive as read. It is optional, but without it a changed archive is not
@@ -195,7 +200,7 @@ trusted agents only.
   the document comes back into its list. For an archive the module deletes up to 50 of its parts
   per order; if parts are left over (or frozen parts kept), the record is marked `stale` and stays
   off the list until a clerk has cleared it with `retry`.
-- Deleting a document deletes its records. It fails with `lock.held` while you hold the lock on
+- Deleting a document deletes its records and its loose images and parts. It fails with `lock.held` while you hold the lock on
   one of them, also when the document goes as a part of its archive or as an attachment of its
   mail: release locks you do not need.
 - To render or unpack a document again, a clerk calls `retry`.

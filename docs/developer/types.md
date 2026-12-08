@@ -1,6 +1,6 @@
 # Types, named filters and views
 
-> Describes module 0.5.0-alpha.4 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.5 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documents.ts`, profiles, filters, operations and hooks in `i3cm/module.ts`, views in `i3cm/aspects/documents.ts`, texts in `i3cm/i18n/`, the UI template in `i3cm/ui/dms.html`.
@@ -8,31 +8,38 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
 ## Types
 
 - `dms:Document`: binary content with media type and file name, versions from
-  the object history, and four texts. `txt` and `html` are the verbatim parts
-  of a mail (empty for scans and files); `md` is the best Markdown of the
-  content, with images only as links to its parts (`images/<name>/<name>`),
-  never embedded; `mdplain` is cut from `md` by the module whenever `md` is
-  written, on every way (without images, HTML comments and raw HTML; links keep
-  their text), and is the only searched text. `md` and `mdplain` are **derived
-  texts** (`@derivedTexts`): they stay writable with the right `derive` when the
+  the object history, and four texts. `txt` and `html` are the verbatim parts of
+  a mail (empty for scans and files); `md` is the best Markdown of the content,
+  with images only as links to its parts (`images/<name>/<name>`), never
+  embedded; `mdplain` is cut from `md` by the module whenever `md` is written,
+  on every way (without images, HTML comments and raw HTML; links keep their
+  text), and is the only searched text. `md` and `mdplain` are **derived texts**
+  (`@derivedTexts`): they stay writable with the right `derive` when the
   document is frozen; `txt` and `html` are content and freeze with it.
   Attributes: `title`, `documentDate`, `sender`, `contentHash` (the duplicate
   key with its method as prefix, `sha256:<hex>` for files). References:
   `concerns` (any objects; each shows its documents at the end `documents`),
   `source` (the scan source it was imported from), `duplicateOf` (the original
   with the same content). These three are data of the document: linking and
-  unlinking need the right to write it, and on a frozen document they are
-  fixed. The binders holding a document show at its end `binders`. A file
-  taken out of an archive is a part of it: `container` points to the archive (`@partOf` with `@inheritsRights`: it lies
-  in the rooms of the archive, is read and written with the rights on the archive,
-  moves with it and is deleted with it; the archive shows its parts at the end
-  `parts`), `archivePath` is its path in the archive, `archiveId` repeats the
-  archive's id so that its parts can be searched (queries do not follow
-  references). `addParts` finds duplicate paths and `finishUnpack` the
-  archives inside through `archiveId`: a clerk who changes it hides a part
-  from both. The `md` of an archive is its table of contents. `unpackState` at
-  the document is kept from earlier versions only; the module ends it and no
-  longer writes it.
+  unlinking need the right to write it, and on a frozen document they are fixed.
+  The binders holding a document show at its end `binders`. A file taken out of
+  an archive is a part of it: `container` points to the archive (`@partOf` with
+  `@inheritsRights`: it lies in the rooms of the archive, is read and written
+  with the rights on the archive, moves with it and is deleted with it; the
+  archive shows its parts at the end `parts`), `archivePath` is its path in the
+  archive, `archiveId` repeats the archive's id so that its parts can be
+  searched (queries do not follow references). A file taken out of a **frozen**
+  archive is a **loose part** instead: `containerOf` points to the archive (a
+  plain reference; the archive shows its loose parts at the end `looseParts`),
+  and `looseOf` holds the archive's id, set by the module and never to be
+  changed. The module places a loose part in all rooms of the archive and
+  deletes it with the archive; it is read with the rights on documents in those
+  rooms and is not frozen with the archive. A document carries at most one of
+  `container` and `containerOf`. `addParts` finds duplicate paths and
+  `finishUnpack` the archives inside through `archiveId`: a clerk who changes it
+  hides a part from both. The `md` of an archive is its table of contents.
+  `unpackState` at the document is kept from earlier versions only; the module
+  ends it and no longer writes it.
 - `dms:RenderRecord`: the rendering record of a document, an object of its own
   in the work room `dms-work` (see [Records](#records)). `documentId` and the
   end `document` name the document; `mediaType` (lower case, without
@@ -42,7 +49,9 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `failed`), `mdTries` the tries of that family (0 before the first),
   `mdTriedAt` the time. `mdTool`, `mdToolVersion`, `mdPages`, `mdChars`,
   `mdTables` and `mdNote` describe the tool and its result. `imagesPending`
-  says that `md` was stored for a frozen document without its images.
+  says that `md` was stored for a frozen document without its images, by
+  0.5.0-alpha.2 to alpha.4; `retry` renders it again with loose images, and
+  every call of `render` that stores `md` empties it.
   `doclingOutcome` and `doclingTries` record docling after an earlier stage
   (see [Named filters](#named-filters)): the outcome of its last try and the
   tries, counted by the module, empty before the first. `ok` replaced `md`
@@ -58,13 +67,14 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   archive lies in another that is not finished, and `stale` while parts of
   earlier content are still to be cleared (`retry`). `unpackOutcome` is
   `partial` while parts are being added, then `ok`, `empty` (no files),
-  `skipped` (reason in `unpackNote`, e.g. `archive.encrypted`,
-  `archive.limit`, `frozen`) or `failed`. `unpackParts` and `unpackBytes`
-  count the archive's parts and their unpacked size; only at the record of an
+  `skipped` (reason in `unpackNote`, e.g. `archive.encrypted`, `archive.limit`,
+  or `frozen` for a frozen archive that 0.5.0-alpha.2 to alpha.4 did not unpack,
+  which `retry` unpacks now) or `failed`. `unpackParts` and `unpackBytes` count
+  the archive's parts and their unpacked size; only at the record of an
   outermost archive, `unpackTreeParts` and `unpackTreeBytes` count the whole
   tree of archives inside it. `unpackTries` counts finished attempts;
-  `unpackTriedAt`, `unpackTool`, `unpackToolVersion`, `unpackTotal` (entries
-  the archive lists) describe the last one.
+  `unpackTriedAt`, `unpackTool`, `unpackToolVersion`, `unpackTotal` (entries the
+  archive lists) describe the last one.
 - `dms:Rendition` and `dms:UnpackAttempt`: the records of versions before
   0.5.0-alpha.2, attached to documents. **Read only**: no filter reads them, no
   code writes them; `retry` and new content detach them from documents that
@@ -73,6 +83,14 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   (`document`) and deleted with it. Has content, a `name` (`md` links to it by
   that name), and optionally `page` and `caption`. The images of a document
   belong to its `md`: a new rendering replaces them, new content deletes them.
+  An image of a **frozen** document is a **loose image** instead: `of` points
+  to the document (a plain reference; the document shows its loose images at
+  the end `looseImages`), and `looseOf` holds the document's id, set by the
+  module and never to be changed. `md` links it as
+  `loose-images/<name>/<name>`. The module places a loose image in all rooms of
+  the document and deletes it with the document; it is read with the rights on
+  images in those rooms and is not frozen with the document. An image carries
+  `document` or `of`, not both.
 - `dms:ScanSource`: a scanner or watched folder with its own room (`room`),
   directly below the module room. `name`, `location` (shown only, never
   credentials), `description`, `lastImportAt`; `readers` names the accounts and
@@ -187,4 +205,5 @@ objects it concerns, with the tabs `concerns` and `binders` (the binders
 holding it), and as files: the content under its file name,
 `text.md` (`md`), `text.plain.md` (`mdplain`) and a folder `images` with one
 folder per image holding the image file (hence the link
-`images/<name>/<name>`).
+`images/<name>/<name>`); a frozen document has its loose images in a folder
+`loose-images` beside it (hence the link `loose-images/<name>/<name>`).

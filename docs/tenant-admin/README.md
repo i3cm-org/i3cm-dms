@@ -1,6 +1,6 @@
 # Setting up documents in a tenant
 
-> Describes module 0.5.0-alpha.4 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.5 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md). This version is an
 > intermediate step: the readers of scan sources are assigned by hand (see below).
 
@@ -64,10 +64,13 @@ answer says `more: true`; at most 50 parts go per call). The clerk must be a cle
 document. `retry` also gives a document without a record one: documents stored under 0.5.0-alpha.1
 have none and stay out of the work lists until they get new content or `retry`. While a renderer or
 unpacker holds the lock on the record, `retry` fails with `lock.held`; try again when the lock is
-released. Frozen images and parts are kept. After redacting a document's content or `md`, call
+released. Frozen images and parts are kept; the loose images and parts of a frozen document are
+replaced like any other. Records that 0.5.0-alpha.2 to alpha.4 marked `imagesPending`, and frozen
+archives they closed with the note `frozen`, are caught up the same way. After redacting a document's content or `md`, call
 `retry` as well: redacting runs no hooks of the module. Records of documents deleted without hooks
 are cleared with `sweepRecords` (`{}` first, then `{"after": "<next>"}` until the answer has no
-`next`), by a clerk in the module room. Details:
+`next`), by a clerk in the module room; it also deletes loose images and parts whose whole is
+gone. Details:
 [../developer/operations.md](../developer/operations.md#retry).
 
 ### Filing documents into rooms
@@ -81,7 +84,11 @@ The module asks "is the caller a clerk in this room" as the right to create bind
 (`create@dms:Binder`) there. A profile of another module that may create documents but not binders
 therefore cannot use `file`. A clerk who may not read every room of a document can still file it;
 taking a document out of a room (`from`) takes it away from the readers of that room. The rooms
-of scan sources and `dms-nobody` are refused, also as `from`. Room ids come from the kernel:
+of scan sources and `dms-nobody` are refused, also as `from`. A frozen document takes its loose
+images and parts along: the caller must be able to write them, which a clerk in a room the
+document lies in already can; `file` aligns up to 50 of them and answers `more` when some are
+left, and `alignRooms {"id"}` aligns the rest. Loose objects are not frozen: a clerk in one of
+their rooms may change and delete them. Room ids come from the kernel:
 `GET /v1/rooms` names the module rooms and `root`, `GET /v1/rooms/{id}/children` lists the rooms
 below one.
 

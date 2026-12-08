@@ -1,6 +1,6 @@
 # Running the module
 
-> Describes module 0.5.0-alpha.4 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.5 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md); the changes are in
 > [../../CHANGELOG.md](../../CHANGELOG.md).
 
@@ -13,22 +13,26 @@ render and unpack documents.
 | Module | Kernel | Module interface |
 |---|---|---|
 | 0.4.3 | 0.11.3 | `i3cm:module@0.6.6` |
-| 0.5.0-alpha.4 (unreleased, this branch) | 0.12 (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.8.0` |
+| 0.5.0-alpha.5 (unreleased, this branch) | 0.12 (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.8.0` |
 | 0.5.0 (in progress, see [../planned.md](../planned.md)) | 0.12 | `i3cm:module@0.8.0` |
 
-A module version runs only on the kernel it names. Version 0.5.0-alpha.4 needs kernel 0.12; it
+A module version runs only on the kernel it names. Version 0.5.0-alpha.5 needs kernel 0.12; it
 loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
 rights, which kernel 0.12 refuses (`module.conditions_unsupported`). Upgrade the kernel and the module together. A tenant moves from
 0.4.3 to 0.5.0 in one step, through the module's upgrade hook (planned: the tenant is locked during the upgrade, and its duration is not measured yet).
 
-**0.5.0-alpha.4 is an intermediate step, not for production tenants.** It has no upgrade hook yet:
+**0.5.0-alpha.5 is an intermediate step, not for production tenants.** It has no upgrade hook yet:
 the readers of scan sources that 0.4.3 knew through `readers` get no assignments, and the
 rendering and unpacking records of 0.4.3 stay attached to their documents and are only read;
 existing documents get their new records (`dms:RenderRecord`, `dms:UnpackRecord`) only with new
 content, a new `md`, or a clerk's `retry`. What readers lose compared with 0.4.3, and how to
 assign `sourceReader` by hand at the room of each scan source, is in
 [../tenant-admin/README.md](../tenant-admin/README.md#scan-sources). Frozen documents are
-rendered (`md` through `derive`), but get no images yet, and frozen archives are not unpacked.
+rendered (`md` through `derive`) and unpacked; their images and files are loose objects in the
+rooms of the document. A tenant that ran 0.5.0-alpha.2 to alpha.4 has frozen documents rendered
+without images (`imagesPending` at the record) and frozen archives left unpacked (note `frozen`):
+a clerk catches them up with `retry`. Modules that move frozen documents of `dms` (mail with its
+attachments) must call `dms:alignRooms` afterwards.
 Documents filed into binders by 0.4.3 (through `concerns`) do not show in the view `binders`, which
 lists a binder's `items`; the upgrade hook will move these links.
 
@@ -116,9 +120,8 @@ see [../planned.md](../planned.md); until then the backlog stays empty).
   through docling. The load is limited by the renderer: run it with as many documents at once as
   the machine can carry. A large mail archive may take days; search works all the time on the
   earlier text.
-- **Frozen documents.** A frozen document gets the new `md` of docling (a derived text), but no
-  images yet: its image links stay unresolved until the module stores images of frozen documents
-  as objects of their own, and the record says `imagesPending`.
+- **Frozen documents.** A frozen document gets the new `md` of docling (a derived text) and its
+  images as loose images, which replace the loose images of the earlier `md`.
 - **Each document once.** docling leaves a document's `md` alone unless it succeeds. A document
   leaves both lists after docling tried it (`ok`, `poor`, `empty`, `skipped`) or failed three
   times; the view `rendering` shows `doclingOutcome`, `doclingTries` and `doclingNote` (tool and

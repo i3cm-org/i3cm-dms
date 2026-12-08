@@ -32,10 +32,10 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.5.0-alpha.4`
+**Version and kernel.** This branch holds module version `0.5.0-alpha.5`
 (unreleased), which **requires kernel 0.12** and the module interface
 `i3cm:module@0.8.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
-0.4.3 does not load on kernel 0.12. `0.5.0-alpha.4` is an intermediate step
+0.4.3 does not load on kernel 0.12. `0.5.0-alpha.5` is an intermediate step
 towards 0.5.0: what is still missing is listed in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).
 
@@ -69,7 +69,7 @@ The reference documentation is in [docs/](docs/README.md):
   unpacking, the agents' work items), `dms:ScanSource` (a scanner or watched folder with its own
   room), `dms:Binder` (a file folder holding its documents in `items`).
 - **Operations:** `import`, `render`, `addParts`, `finishUnpack`, `createScanSource`, `file`,
-  `retry`, `sweepRecords`; hooks `onContent`, `onText`, `onGone`.
+  `alignRooms`, `retry`, `sweepRecords`; hooks `onContent`, `onText`, `onGone`.
 - **Profiles:** `reader`, `clerk`, `sourceReader`, `renderer`, `unpacker`, `importer`,
   `sourceAdmin`.
 
@@ -95,6 +95,15 @@ The reference documentation is in [docs/](docs/README.md):
 - `concerns`, `source` and `duplicateOf` are data of the document: linking
   needs the right to write the document, and the kernel checks it. The module
   adds no hook.
+- **Loose images and parts.** A frozen document takes no new parts, so its
+  images (`render`) and the files of a frozen archive (`addParts`) are
+  objects of their own: a `dms:Image` with `of` (the document's end
+  `looseImages`) instead of `document`, a `dms:Document` with `containerOf`
+  (the archive's end `looseParts`) instead of `container`. Both carry
+  `looseOf`, the id of their whole, set by the module; do not change it. An
+  image carries `document` or `of`, a part at most one of `container` and
+  `containerOf`; an object bound in both forms is refused with
+  `dms.bad_binding`.
 
 Details: [docs/developer/types.md](docs/developer/types.md).
 
@@ -192,28 +201,39 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
   counts the try (`doclingOutcome`, `doclingTries`, `doclingNote`). Otherwise
   such a call gets `dms.md_present`.
 - **`addParts`** and **`finishUnpack`** store the files of an archive as its
-  parts and close the attempt; `finishUnpack` also takes no `mdplain`.
+  parts and close the attempt; `finishUnpack` also takes no `mdplain`. An
+  empty list of `parts` is `dms.bad_params` at every archive, frozen or not.
+- **At a frozen document** `render` creates loose images and links them in
+  `md` as `loose-images/<name>/<name>`, and `addParts` creates loose parts
+  (see [Frozen documents](#frozen-documents)). Neither answers
+  `imagesOmitted` or `done: "frozen_archive"` any more.
 - **Settled matters answer with success** and a marker `done` instead of an
   error: `document_gone` (the document was deleted; its records are deleted),
   `md_present` (`render`: `md` is there, the record is corrected),
-  `frozen_archive` (`addParts`, `finishUnpack`: the frozen archive's record is
-  closed), `no_content` (`render`, `retry` with `render`: the document's
+  `no_content` (`render`, `retry` with `render`: the document's
   content was removed; its rendering record is deleted). Such an answer stored
   nothing of the call.
 - **`retry {id, what}`** (`what`: `render` or `unpack`), for a clerk in a room
   of the document: resets the record so the document is back in its work list,
-  ends `md` and `mdplain`, deletes the images, or the parts of an archive (50
+  ends `md` and `mdplain`, deletes the images (also the loose images of a
+  frozen document), or the parts of an archive (also its loose parts; 50
   per call; `more: true` means call again; frozen images and parts are kept
   and counted in `kept`). It also gives a document without a record yet one,
   such as a document stored under 0.5.0-alpha.1. It fails with `lock.held`
   (and a hint) while a renderer or unpacker holds the lock on the record.
 - **`sweepRecords {after?}`**, for a clerk in the module room: deletes records
-  whose document is gone, one page of 50 per call, continued with `next`.
+  whose document is gone, then loose images and parts whose whole is gone,
+  one page of 50 per call, continued with `next`. A loose object is deleted
+  only by its mark `looseOf`; an image or document without it is never
+  touched. A frozen loose object whose whole is gone stays and is counted in
+  `kept`. Call it after deleting documents on a way that runs no hooks
+  (`purge-object`).
 - **Hooks:** `onContent` (new content: records created, `contentHash` set,
   derived results of replaced content discarded; refused with `lock.held` while
   a renderer or unpacker holds the lock on a record), `onText` (`md` written or
   ended: `mdplain` cut from it, the record in step), `onGone` (a deleted
-  document: its records go). Deleting a document fails with `lock.held` while
+  document: its records go, and its loose images and parts, at most 50;
+  `sweepRecords` clears the rest of a large archive). Deleting a document fails with `lock.held` while
   a renderer or unpacker holds the lock on its record. Empty a large archive
   with `retry` (`what: "unpack"`) before deleting it: deleting thousands of
   parts in one order may exceed its time limit.
@@ -226,7 +246,27 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
   create binders. A profile that may create documents but not binders
   therefore cannot use `file`. Parts of archives, objects of other modules,
   `dms-nobody` and the rooms of scan sources are refused (as `room` and as
-  `from`).
+  `from`). **Loose images and parts come along:** `file` aligns them with the
+  document's rooms in the same call and answers `placed`, `removed` and, when
+  some are left (at most 50 movements per call), `more: true`; then call
+  `alignRooms {id}`, not `file` again (with `from`, the document is no longer
+  there). The caller needs the right to write each loose object, unless the
+  caller is a clerk in a room the document lies in already; otherwise at most
+  500 are checked one by one (`dms.too_many_loose` above). `file` without
+  `from` into a room the document lies in moves nothing and aligns all the
+  same.
+- **`alignRooms {id} | {ids: [id, …]} -> {placed, removed, more?: true}`**
+  puts the loose images and parts of each document named into the rooms of
+  that document and takes them out of the others. Reading each document is
+  enough; an id the caller cannot read is not found, and nothing moves. At
+  most 50 ids and 50 movements per call; on `more`, call again. `{id}` aligns
+  only the loose objects directly at `id`, not those of its parts (they follow
+  their whole through the kernel) and not those of a loose object that was
+  frozen later and has loose objects of its own: align that one by its own
+  id. **A module that moves frozen documents of `dms` by its own rules or
+  operations** (for example mail attachments with their mail) **must call
+  `alignRooms` afterwards**; otherwise loose images and parts stay readable
+  in the old rooms and are missing in the new ones.
 - **No moving through the kernel.** `POST /v1/objects/{id}/move` and `place`,
   `remove` or `move` in orders now give a clerk `rights.denied`: filing goes
   only through the operation `dms:file`. The UI has nothing for this yet.
@@ -276,7 +316,9 @@ its own parallelism. Details:
 
 ## Views
 
-`filing`, `senders`, `inbox`, `binders`, `sources` show documents; `binders`
+`filing`, `senders`, `inbox`, `binders`, `sources` show documents, each with
+its images in the folder `images` and, at a frozen document, its loose images
+in the folder `loose-images` (the target of its `md` links); `binders`
 lists each binder's `items` (count, folder and tab `documents`), and a file
 copied into a binder's folder becomes a document in it. The drop links the new
 document at `items`, so it needs the right to write the binder (and to create
@@ -315,21 +357,38 @@ What does not:
 - Every object these references point to **cannot be deleted** while the
   document exists: the objects it concerns, its scan source and its original.
 - Deleting the document, changing its attributes, content, `txt` or `html`.
-- New parts through `@partOf`: images and archive parts are not created at a
-  frozen document in this version (below).
+- New parts through `@partOf`. New images and archive files come in the loose
+  form instead (below).
 
-Images and archives are handled in an interim way:
+**Loose images and parts.** Frozen documents are rendered and unpacked like
+any other; what would be a new part is an object of its own:
 
-- Frozen documents are rendered like any other. Images cannot become parts of
-  a frozen document yet: `render` stores `md` without them, sets
-  `imagesPending` at the record and answers `imagesOmitted` (at every frozen
-  document, also 0); a call that stores no `md` leaves `imagesPending` as it
-  is. Renderers should send no
-  images for them. A frozen image of an earlier `md` is kept when `md` is
-  replaced, and counted in the answer's `imagesKept`.
-- Frozen archives are not unpacked yet: `addParts` (also with an empty list)
-  and `finishUnpack` close their record with `skipped`, note `frozen`, and
-  answer `done: "frozen_archive"`.
+- `render` creates each image as a loose image (`of`, `looseOf`) and writes
+  the image links of `md` as `loose-images/<name>/<name>`; the views show
+  them in the folder `loose-images`. Renderers send images as for any
+  document. The loose images of an earlier `md` are replaced; a frozen one is
+  kept and counted in `imagesKept`. The images the document had as parts when
+  it froze stay.
+- `addParts` creates the files of a frozen archive as loose parts
+  (`containerOf`, `looseOf`, with `archivePath` and `archiveId`); an archive
+  among them is unpacked in turn, as inside any archive.
+- **Rooms, not rights.** A plain reference passes no rights: the module puts
+  each loose object into every room of its whole. A loose object is read by
+  whoever reads images or documents of `dms` in one of those rooms; an
+  account that reads the whole only through a type of another module (a mail
+  through a profile of `mail`) does not read its loose objects unless its
+  profiles give `read` on `dms:Image` and `dms:Document` there.
+- **Not frozen.** Loose objects do not freeze with their whole, so `retry`
+  can replace them: a clerk in one of their rooms may change and delete them.
+- **They follow the whole through the module only.** `file` aligns them; a
+  move on any other way leaves them behind until `alignRooms` is called
+  (see Operations). When the whole is deleted, `onGone` deletes its loose
+  objects (at most 50; `sweepRecords` clears the rest).
+- **Catching up.** Records rendered or unpacked by 0.5.0-alpha.2 to alpha.4
+  at a frozen document carry `imagesPending` (`md` without its images) or
+  `unpackNote = "frozen"` (an archive left unpacked). `retry` with `render` or
+  `unpack` puts them back into the work lists, and the drones render or
+  unpack them again, now with loose images and parts.
 - `retry` works on frozen documents too; frozen images and parts are kept.
 - Records are never frozen (`@noFreeze`), so a frozen document's record still
   changes.
@@ -356,12 +415,15 @@ Errors are JSON objects with `error_id`, `description`, `params`, `hint` and
 | `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
 | `dms.not_a_document` | 409 | `file`: only documents are filed |
 | `dms.not_a_part` | 409 | new content of an archive: a document to delete is not a part of it; nothing is written, so the new content is refused. A clerk unlinks `container` at the named document, or deletes it, then writes the content again |
+| `dms.bad_binding` | 409 | `render`, `retry`, `alignRooms`, `file`, deleting parts: an image is bound by both `document` and `of`, or a document by both `container` and `containerOf`; a clerk unlinks one |
+| `dms.too_many_loose` | 409 | `file`: more than 500 loose images and parts to check one by one for a caller who is a clerk in none of the document's rooms; file as such a clerk |
 
 `dms.bad_params` also answers `upload` (now `ticket`) and `mdplain` in `render`
 and `finishUnpack`. `dms.content_changed` now also answers `render`. Removed:
 `dms.mdplain_present` and `dms.no_md` (with `setMdplain`). Settled matters are
 no errors but markers `done` in success answers (`document_gone`,
-`md_present`, `frozen_archive`, `no_content`); `render` without content no
+`md_present`, `no_content`; `frozen_archive` only from 0.5.0-alpha.2 to
+alpha.4); `render` without content no
 longer answers `dms.no_content`. Passed through from the kernel:
 `ticket.invalid`, `placement.owned`, `object.last_room`, `object.frozen`,
 `version.changed`, `lock.held`. The full list

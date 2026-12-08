@@ -35,7 +35,7 @@ the binder: putting a document into a binder needs the right to write the binder
 document, also when the document is frozen, and gives only the binder a new version. The view
 `binders` counts and lists `items`, and a file dropped into a binder's folder is linked there; each
 document shows its binders in a tab next to `concerns`. Binders are never frozen (`@noFreeze`):
-a frozen binder would fix `items` and keep every document in it from being deleted. The hook `checkSourceLink` is removed: the
-kernel itself asks for the right to write the document before `source` is linked, as `source` is a
-datum of the document. Moving existing `concerns` links to binders into `items` waits for the
+a frozen binder would fix `items` and keep every document in it from being deleted. The hook
+`checkSourceLink` is removed: the kernel itself asks for the right to write the document before
+`source` is linked, as `source` is a datum of the document. Moving existing `concerns` links to binders into `items` waits for the
 upgrade hook.

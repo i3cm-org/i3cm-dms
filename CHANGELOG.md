@@ -3,6 +3,61 @@
 All notable changes to the `dms` module. Versions follow semantic versioning; pre-releases
 (`-alpha.N`) are steps towards the next version and are not tagged.
 
+## 0.5.0-alpha.5 (unreleased)
+
+Requires kernel 0.12 (built and checked against kernel commit
+`d0e1f6e1a032326c355c2c20806d331bcb7b3d8b`) and the module interface `i3cm:module@0.8.0`. Frozen
+documents get their images and archive files as loose objects of their own. Still an intermediate
+step, not meant for production tenants.
+
+### Breaking
+
+- **Loose images and parts at frozen documents.** A frozen document takes no new parts, so
+  `render` now creates its images as loose images (`dms:Image` with `of` instead of `document`,
+  the document's end `looseImages`) and `addParts` the files of a frozen archive as loose parts
+  (`dms:Document` with `containerOf` instead of `container`, end `looseParts`). Both carry
+  `looseOf`, the id of the whole, set by the module; do not change it. The module places each in
+  every room of its whole. `Image.document` is optional now; an image carries `document` or `of`,
+  a part at most one of `container` and `containerOf` (`dms.bad_binding` otherwise).
+- **Renderers send images for frozen documents** as for any other. `md` links them as
+  `loose-images/<name>/<name>`: the module rewrites the image links of the renderer's `md` (only
+  image links, only names of the call). `render` no longer answers `imagesOmitted` and no longer
+  adds `images omitted: frozen` to `mdNote`; a call that stores `md` empties `imagesPending`.
+- **Frozen archives are unpacked.** `addParts` and `finishUnpack` no longer answer
+  `done: "frozen_archive"` or close the record of a frozen archive; an empty list of `parts` is
+  `dms.bad_params` at every archive.
+- **Modules that move frozen documents of `dms`** by their own rules or operations (mail with its
+  attachments) must call `dms:alignRooms` afterwards and repeat it on `more`; otherwise loose
+  images and parts stay readable in the old rooms and are missing in the new ones.
+- **`file` takes loose objects along.** At a document with loose images or parts, the caller
+  needs the right to write each of them, unless the caller is a clerk in a room the document lies
+  in already; otherwise at most 500 are checked one by one (`dms.too_many_loose` above). `file`
+  aligns up to 50 movements and answers `placed`, `removed` and `more`; align the rest with
+  `alignRooms {id}`.
+- **`sweepRecords`** goes on after the unpacking records with loose images (`next: "image:"`) and
+  loose parts (`next: "part:"`), and answers `kept` for frozen loose objects whose whole is gone.
+
+### Added
+
+- Operation `alignRooms {id} | {ids}` → `{placed, removed, more?}`: puts the loose objects of each
+  document named into its rooms and out of others; for any reader of the documents, at most 50
+  ids and 50 movements per call. `{id}` aligns only the loose objects directly at `id`.
+- The hook `onGone` deletes the loose images and parts of a deleted document (at most 50,
+  frozen ones left out); `sweepRecords` deletes loose objects whose whole is gone, only by their
+  mark `looseOf`.
+- `retry` deletes the loose images of a frozen document (`render`) and the loose parts of a frozen
+  archive (`unpack`). Records that 0.5.0-alpha.2 to alpha.4 left with `imagesPending`, and frozen
+  archives they closed with the note `frozen`, are caught up this way.
+- Views: a frozen document shows its loose images in a folder `loose-images`.
+- Errors `dms.bad_binding` and `dms.too_many_loose` (409).
+- The chain of archives, the counts of the tree and the check of paths in `addParts` and the hook
+  `onContent` follow `containerOf` as well as `container`.
+
+### Changed
+
+- Documentation: an ADR update on images and parts of frozen documents; `docs/planned.md` says
+  that a binder frozen under 0.4.3 stays frozen and keeps its `concerns` links.
+
 ## 0.5.0-alpha.4 (unreleased)
 
 Requires kernel 0.12 (built and checked against kernel commit

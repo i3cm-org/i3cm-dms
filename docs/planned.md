@@ -1,7 +1,7 @@
 # Planned: the module on kernel 0.12
 
 > **Status: in progress.** Except the rows marked done below, nothing on this page is built yet.
-> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-alpha.4 for kernel 0.12, which the
+> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-alpha.5 for kernel 0.12, which the
 > other pages describe. Version 0.5.0 will run on kernel 0.12 only, and a tenant moves to it in one
 > step. Details may change until 0.5.0 is tagged. Open questions are marked and collected at the end.
 
@@ -16,7 +16,7 @@ small steps, each a pre-release `0.5.0-alpha.N` on a branch, reviewed before the
 | readers and filing rule for scan sources | readers of a scan source as assignments the module makes at its room; documents follow their source's room; `import` per source, `deleteScanSource` | planned; needs the kernel's filing rules and assignments from module code |
 | docling after the first text (0.5.0-alpha.3) | docling once more on PDFs and images after their text layer or OCR, replacing `md` on success; images reach docling also after OCR found no text; current work before the backlog | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md); the backlog fills with the upgrade |
 | frozen documents, references (0.5.0-alpha.4) | binders hold their documents (`items`); the hook `checkSourceLink` goes | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md); existing links to binders move with the upgrade |
-| images and parts of frozen documents | objects of their own next to the frozen document, in all its rooms; `alignRooms` | planned |
+| images and parts of frozen documents (0.5.0-alpha.5) | loose images and parts next to the frozen document (`of`, `containerOf`, mark `looseOf`), in all its rooms; `alignRooms`; `file` aligns them; `onGone` and `sweepRecords` delete them; `retry` catches up what 0.5.0-alpha.2 to alpha.4 left | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | upgrade of existing tenants | one hook that moves records, rights and rooms of a tenant, and marks existing documents with `md` for the docling backlog | planned |
 | pages, icons, colours | a setup page per level, icons and colours of the types | planned |
 
@@ -91,11 +91,19 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
   through its `concerns` is not among the binder's `items`: the view `binders` (count, folder and
   tab `documents`) does not show it; the link is still found at the binder's end `documents`
   (`GET /v1/objects/<binder id>/ends/documents`).
-- Images and parts that arise after freezing (page images, files of an archive) become objects of
-  their own with an ordinary reference to the frozen document. The module places each of them in
-  every room of the document, so its readers read them too. `file` keeps them in step when it
-  moves a document; a module that moves frozen documents by its own rules (such as mail with its
-  attachments) calls an operation `alignRooms`.
+- A binder frozen under 0.4.3 stays frozen: `@noFreeze` keeps binders from being frozen from now
+  on, but does not thaw one. Such a binder refuses `link` at `items` with `object.frozen`, and the
+  upgrade cannot move its `concerns` links into `items`; its documents stay reachable through the
+  binder's end `documents` only.
+- Built in 0.5.0-alpha.5: images and parts that arise after freezing (page images, files of an
+  archive) are loose objects of their own with an ordinary reference to the frozen document and
+  the mark `looseOf` (see
+  [developer/operations.md](developer/operations.md#loose-images-and-parts)). The module places
+  each of them in every room of the document; `file` keeps them in step when it moves a document,
+  and a module that moves frozen documents by its own rules (such as mail with its attachments)
+  calls `alignRooms` afterwards, with the ids of the moved documents in calls of at most 50.
+- *To be measured at runtime:* the time `file` needs to check 500 loose objects one by one, and
+  what `onGone` adds to the delete of an archive with many loose parts.
 
 ## Limits and behaviour to expect
 
@@ -108,11 +116,13 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
 ## Other changes for agents and administrators
 
 - The views `rendering` and `untextured` are replaced by a setup page.
-- Images of frozen documents (`imagesPending`) and frozen archives are handled as objects of their
-  own next to the document (see above).
+- Records that 0.5.0-alpha.2 to alpha.4 left with `imagesPending`, and frozen archives they closed
+  with the note `frozen`, are listed on the setup page, so that a clerk catches them up with
+  `retry`.
 - `sourceAdmin` no longer deletes scan sources directly; `deleteScanSource` does it.
 
 ## Open questions
 
 - Whether the kernel's full-text index skips the texts that `grep` skips.
-- Whether `alignRooms` is called per attachment or per mail (to be agreed with the mail module).
+- Whether a view's sub-node can show two ends in one folder; then `md` of a frozen document could
+  link its loose images as `images/…` like any other, and the folder `loose-images` would go.
