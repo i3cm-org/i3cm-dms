@@ -2,7 +2,7 @@ use serde_json::{Map, Value, json};
 
 use super::fake::{Fake, ID, atomically};
 use crate::records::{
-    Decision, Healing, Start, guard, heal, read_record_state, record_media_type, render_start, retry_start, start_render, start_unpack,
+    Decision, Healing, Start, guard, read_record_state, record_media_type, render_start, retry_start, start_render, start_unpack,
     unpack_start,
 };
 use crate::{RENDER_RECORD, UNPACK_RECORD, error, normalize_media_type};
