@@ -458,6 +458,27 @@ pub fn clerk_in_any(caller: &dyn Host, rooms: &[String]) -> Result<bool, String>
     Ok(false)
 }
 
+/// The number of the module's own loose objects of `whole` among `loose` ([`is_loose_of`]), read
+/// as the carrier (account `me`); counting stops at one more than `cap`. Objects gone meanwhile and
+/// objects of others do not count.
+pub fn count_own_loose(system: &dyn Host, me: &str, whole: &str, loose: &[String], cap: usize) -> Result<usize, String> {
+    let mut n = 0;
+    for o in loose {
+        let view = match system.get(o) {
+            Ok(v) => v,
+            Err(e) if is_not_found(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        if is_loose_of(&view, whole, me) {
+            n += 1;
+            if n > cap {
+                break;
+            }
+        }
+    }
+    Ok(n)
+}
+
 /// More than [`MAX_LOOSE_CHECK`] loose objects to check one by one: `dms.too_many_loose`.
 pub fn check_loose_count(id: &str, count: usize) -> Result<(), String> {
     if count > MAX_LOOSE_CHECK {

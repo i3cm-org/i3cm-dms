@@ -324,6 +324,27 @@ fn file_checks_at_most_500_loose_objects_one_by_one() {
     assert!(file(&elsewhere, &system, &json!({ "id": ID, "room": "r-c" })).is_ok());
 }
 
+/// Only the module's own loose objects count towards the limit of 500: 501 objects that others
+/// linked by `of` do not stop a caller who is a clerk nowhere the document lies, and the answer
+/// names no movements (the document has no loose objects of its own).
+#[test]
+fn objects_linked_by_others_do_not_count_towards_the_limit() {
+    let mut system = carrier(&["r-a"], 501, &["r-a"]);
+    for v in system.views.values_mut().filter(|v| v["created_by"] == CARRIER_ACCOUNT) {
+        v["created_by"] = json!("acct-user");
+    }
+    let elsewhere = caller(&[("r-c", CLERK)]);
+    let out = file(&elsewhere, &system, &json!({ "id": ID, "room": "r-c" })).unwrap();
+    assert_eq!(out, json!({ "id": ID, "rooms": ["r-a", "r-c"] }));
+    assert_eq!(system.ops(), vec![json!({ "op": "place", "id": ID, "room": "r-c" })]);
+    // one of them the module's own: counted, moved, and its write right asked
+    system.views.get_mut("l000").unwrap()["created_by"] = json!(CARRIER_ACCOUNT);
+    system.moved.borrow_mut().clear();
+    system.orders.borrow_mut().clear();
+    let e = file(&elsewhere, &system, &json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    assert_eq!(error_of(&e)["error_id"], "rights.denied");
+}
+
 /// The sweeper for loose objects: images and parts, read as the carrier.
 fn sweeper() -> Fake {
     let image = |id: &str, loose_of: Option<&str>, refs: Value, frozen: bool| {

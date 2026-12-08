@@ -17,6 +17,9 @@
 //!    minus `from`), at most 50 movements and 500 objects read, and the caller needs the right to
 //!    write each loose object it takes along, unless the caller is a clerk in a room the document
 //!    lies in already (more than 500 loose objects to check one by one: `dms.too_many_loose`).
+//!    Only the module's own loose objects count ([`is_loose_of`](crate::loose::is_loose_of)):
+//!    objects that others link to the document by `of` or `containerOf` are passed over and never
+//!    block filing.
 //!
 //! A document already in `room` (without `from`) needs no move. The move of the document and the
 //! movements of its loose objects go in one order of the carrier `system`: either all happen or
@@ -30,7 +33,9 @@
 
 use serde_json::{Value, json};
 
-use crate::loose::{ALIGN_PER_CALL, Alignment, check_loose_count, check_loose_writes, clerk_in_any, loose_objects};
+use crate::loose::{
+    ALIGN_PER_CALL, Alignment, MAX_LOOSE_CHECK, check_loose_count, check_loose_writes, clerk_in_any, count_own_loose, loose_objects,
+};
 use crate::view::{has_type, is_frozen, listed, rooms_of};
 use crate::{
     DOCUMENT, END_CONTAINER, END_CONTAINER_OF, END_SCAN_SOURCE, Host, ROOM, bad_param, error, is_clerk_in, opt_str, required,
@@ -45,7 +50,8 @@ pub struct Filing {
     pub from: Option<String>,
     /// The document lies in `room` already and nothing is taken out: nothing to move.
     pub unchanged: bool,
-    /// The number of loose images and parts at the document.
+    /// The number of the module's own loose images and parts at the document (counted up to one
+    /// more than the most that are checked one by one).
     pub loose: usize,
     /// The movements of the loose objects, planned for the rooms after the move.
     pub alignment: Alignment,
@@ -123,13 +129,15 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
             return Err(reserved_room(if *r == room { "room" } else { "from" }, r));
         }
     }
-    // 5: the loose objects come along
+    // 5: the loose objects come along; only the module's own count (others may link objects of
+    // theirs to the document, which must not block filing it)
     let loose = loose_objects(system, id, &view)?;
+    let own = count_own_loose(system, &system.me()?, id, &loose, MAX_LOOSE_CHECK)?;
     let mut alignment = Alignment::default();
-    if !loose.is_empty() {
+    if own > 0 {
         let clerk = clerk_in_any(caller, &current)?;
         if !clerk {
-            check_loose_count(id, loose.len())?;
+            check_loose_count(id, own)?;
         }
         let mut target: Vec<String> = current.iter().filter(|c| Some(c.as_str()) != from).cloned().collect();
         if !target.iter().any(|c| c == room) {
@@ -146,7 +154,7 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
         room: room.into(),
         from: from.map(String::from),
         unchanged,
-        loose: loose.len(),
+        loose: own,
         alignment,
     })
 }
