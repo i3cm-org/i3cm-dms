@@ -18,6 +18,10 @@ created by the module with the content. The work lists select records, and an ag
 records, not documents. A record names its document in `documentId` (and at the end `document`);
 the operations take the id of the **document**.
 
+**Coming from 0.5.0-alpha.1.** Documents stored under 0.5.0-alpha.1 that have no `md` have no
+record yet and are in no list. They join the lists when they get new content, or when a clerk
+calls `retry` for them; until then `render` refuses them with `dms.not_renderable`.
+
 ## Rights
 
 | Agent | Profile | What it can do |
@@ -43,7 +47,15 @@ operations; a record written by hand is reset by the next `retry` or new content
    `needsMdOcrFirst`.
 2. **Lock a few records** by the filter, for example
    `POST /v1/locks {"filter": "@dms:needsMdOcr", "limit": 5}`. Frozen documents are in the lists
-   like any other: do not skip them.
+   like any other: do not skip them. The answer names the locked **records**, and each record
+   names its document:
+
+   ```text
+   POST /v1/locks {"filter": "@dms:needsMdOcr", "limit": 5}
+     → {"lock": "lk_…", "mode": …, "objects": ["<record id>", …], "expires": …}
+   GET /v1/objects/<record id>
+     → the attribute documentId of the part dms:RenderRecord: "<document id>"
+   ```
 3. **Read the document** named in the record's `documentId` (`GET /v1/objects/{id}`) and keep
    `content.sha256` of the object view: you send it back as `contentHash` (`sha256:<hex>`). Read
    the content (`GET /v1/objects/{id}/content`) and render it.
@@ -53,7 +65,9 @@ operations; a record written by hand is reset by the next `retry` or new content
    tool reports them. Never embed images as `data:` URIs, and do not send the original of a
    document that is itself an image as an entry of `images`. **For a frozen document send no
    images** (the object view says `frozen: true`): the module cannot store them yet, leaves the
-   tickets unused, sets `imagesPending` at the record and answers `imagesOmitted`.
+   tickets unused, sets `imagesPending` at the record and answers `imagesOmitted`. The answer
+   carries `imagesOmitted` at every frozen document, also 0 and also for an outcome without `md`;
+   such an outcome leaves `imagesPending` as it was.
 5. **Store the result** with `POST /v1/modules/dms/ops/render`, the lock in the header `I3cm-Lock`:
    the document's `id`, `contentHash`, `stage` (the tool family), `outcome` (`ok`, `poor`, `empty`,
    `skipped`, `failed`), tool name and version, figures, and with `ok` the text `md` and the
@@ -61,7 +75,8 @@ operations; a record written by hand is reset by the next `retry` or new content
    the parameter. If the call fails, the tickets stay valid; send them again.
 6. **Read the answer.** `{id, tries}` stored the result. `{id, done: …}` stored nothing because
    the matter was settled (`document_gone`: the document was deleted and its record with it;
-   `md_present`: the document has `md` already, the record was corrected); take the next record.
+   `md_present`: the document has `md` already, the record was corrected; `no_content`: the
+   document's content was removed, its record deleted); take the next record.
 7. **Release the lock.** `render` does not release it. Release it yourself
    (`POST /v1/locks/{id}/release` or `DELETE /v1/locks/{id}`), or send `I3cm-Lock-Release: true`
    with the call. An unreleased lock expires after the kernel's lock time. A failed attempt stays in
@@ -78,7 +93,9 @@ While another agent holds the record's lock, a call gets `lock.held`. A second r
 lock gets `version.changed` if the first wrote in between, and `dms.md_present` if it reads the
 document after the first has written. `dms.md_present` is an error only while the record agrees
 that `md` is there; when `md` came another way and the record did not know it yet, the answer is
-`done: "md_present"` with success. Other content than `contentHash` names gives
+`done: "md_present"` with success. On `version.changed` someone wrote the record since you read
+it (new content, a `retry`, another renderer): release the lock and store nothing; if the
+document still needs work, its record comes back in the list. Other content than `contentHash` names gives
 `dms.content_changed`: release the lock, the new content comes back in the list. While someone
 else holds a lock on the **document** itself (a clerk editing it), the module's writes fail with
 `lock.held`; release the record's lock and try again later. In every error case nothing is

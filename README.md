@@ -94,14 +94,14 @@ No profile carries a condition (kernel 0.12 refuses them). A right holds in the
 room an assignment names and in the rooms below it; without a room in the
 assignment, it holds in the profile's own fixed room. The records lie in
 `dms-work` directly below the root room: a `clerk` assigned at a room other
-than the root room (also at `dms`) does not reach them and cannot use
-`retry`. The full table is in
+than the root room (also at `dms`) does not read the records; `retry` still
+works for documents in its rooms, `sweepRecords` does not. The full table is in
 [docs/tenant-admin/](docs/tenant-admin/README.md#profiles).
 
 | Profile | In short |
 |---|---|
 | `reader` | reads documents, images, scan sources and binders |
-| `clerk` | `reader`, plus writing, creating and deleting documents, images and binders; files documents into rooms through `file` (no `place` or `remove` of its own); reads rooms; reads the records in `dms-work` and starts work again through `retry`; clears orphaned records with `sweepRecords` |
+| `clerk` | `reader`, plus writing, creating and deleting documents and binders, writing and deleting images (it creates none); files documents into rooms through `file` (no `place` or `remove` of its own); reads rooms; reads the records in `dms-work` and starts work again through `retry`; clears orphaned records with `sweepRecords` |
 | `sourceReader` | reads the documents and images of one scan source and the source itself, when assigned at the source's room |
 | `renderer` | reads documents and images everywhere, reads and writes rendering records, `derive` on documents; results only through `render` |
 | `unpacker` | reads documents everywhere, reads and writes unpacking records, `derive` on documents; parts only through `addParts` and `finishUnpack` |
@@ -140,6 +140,12 @@ curl -X POST "$I3CM/v1/assignments" -H "Authorization: Bearer $TOKEN" \
   the tenant administrator holds them. The call is
   `POST /v1/objects/<id>/move` with `Content-Type: application/json` and
   `{"room": "<room id>", "from": "<dms-nobody id>"}`.
+- **Never put anything but the records into `dms-work`.** The module keeps
+  only its records there, and `file` and `import` refuse it. A `clerk` at the
+  root room could still create a document there through the kernel's API;
+  whatever lies there is read by every account that reads the records there
+  (clerks at the root room, renderers, unpackers). Delete it, or move it out
+  as described for `dms-nobody`.
 - Compared with 0.4.3, readers of a scan source lose the documents of the
   source that do not lie in the source's room (in 0.4.3 the right followed the
   source into every room). Documents are imported into the source's room and
@@ -175,16 +181,21 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
   error: `document_gone` (the document was deleted; its records are deleted),
   `md_present` (`render`: `md` is there, the record is corrected),
   `frozen_archive` (`addParts`, `finishUnpack`: the frozen archive's record is
-  closed). Such an answer stored nothing of the call.
+  closed), `no_content` (`render`, `retry` with `render`: the document's
+  content was removed; its rendering record is deleted). Such an answer stored
+  nothing of the call.
 - **`retry {id, what}`** (`what`: `render` or `unpack`), for a clerk in a room
   of the document: resets the record so the document is back in its work list,
   ends `md` and `mdplain`, deletes the images, or the parts of an archive (50
   per call; `more: true` means call again; frozen images and parts are kept
-  and counted in `kept`).
+  and counted in `kept`). It also gives a document without a record yet one,
+  such as a document stored under 0.5.0-alpha.1. It fails with `lock.held`
+  (and a hint) while a renderer or unpacker holds the lock on the record.
 - **`sweepRecords {after?}`**, for a clerk in the module room: deletes records
   whose document is gone, one page of 50 per call, continued with `next`.
 - **Hooks:** `onContent` (new content: records created, `contentHash` set,
-  derived results of replaced content discarded), `onText` (`md` written or
+  derived results of replaced content discarded; refused with `lock.held` while
+  a renderer or unpacker holds the lock on a record), `onText` (`md` written or
   ended: `mdplain` cut from it, the record in step), `onGone` (a deleted
   document: its records go). Deleting a document fails with `lock.held` while
   a renderer or unpacker holds the lock on its record. Empty a large archive
@@ -237,7 +248,9 @@ This version handles frozen documents in an interim way:
 - They are rendered like any other: `md` and `mdplain` are derived texts,
   written with `derive`. Images cannot become parts of a frozen document yet:
   `render` stores `md` without them, sets `imagesPending` at the record and
-  answers `imagesOmitted`; renderers should send no images for them.
+  answers `imagesOmitted` (at every frozen document, also 0); a call that
+  stores no `md` leaves `imagesPending` as it is. Renderers should send no
+  images for them.
 - Frozen archives are not unpacked yet: `addParts` (also with an empty list)
   and `finishUnpack` close their record with `skipped`, note `frozen`, and
   answer `done: "frozen_archive"`.
@@ -261,7 +274,7 @@ Errors are JSON objects with `error_id`, `description`, `params`, `hint` and
 |---|---|---|
 | `dms.bad_parent` | 422 | `createScanSource`: `parent` is not the module room |
 | `dms.reserved_room` | 409 | `file`, `import`: the room is `dms-nobody`, the work room `dms-work`, or the room of a scan source |
-| `dms.not_renderable` | 409 | `render`: the document has no rendering record; `retry`: no tool family handles the document's media type |
+| `dms.not_renderable` | 409 | `render`: the document has no rendering record (no tool family handles its media type, or the document has no record yet: use `retry`); `retry`: no tool family handles the document's media type |
 | `dms.unpack_stale` | 409 | `addParts`, `finishUnpack`: leftover parts of earlier content are still to be cleared (`retry`) |
 | `dms.part_follows_whole` | 409 | `file`: a part lies where its whole lies |
 | `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
@@ -272,7 +285,8 @@ Errors are JSON objects with `error_id`, `description`, `params`, `hint` and
 and `finishUnpack`. `dms.content_changed` now also answers `render`. Removed:
 `dms.mdplain_present` and `dms.no_md` (with `setMdplain`). Settled matters are
 no errors but markers `done` in success answers (`document_gone`,
-`md_present`, `frozen_archive`). Passed through from the kernel:
+`md_present`, `frozen_archive`, `no_content`); `render` without content no
+longer answers `dms.no_content`. Passed through from the kernel:
 `ticket.invalid`, `placement.owned`, `object.last_room`, `object.frozen`,
 `version.changed`, `lock.held`. The full list
 is in [docs/developer/operations.md](docs/developer/operations.md#errors).

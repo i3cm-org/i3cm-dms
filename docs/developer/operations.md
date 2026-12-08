@@ -40,6 +40,7 @@ correction back:
 | `document_gone` | the document was deleted | deleted its records of both kinds |
 | `md_present` | `render`: the document has `md`, but its record said `hasMd = false` (for example after `md` was written another way) | set `hasMd` and `mediaType` of the record from the document |
 | `frozen_archive` | `addParts`, `finishUnpack`: the archive is frozen | closed an open record with `skipped`, note `frozen`, one try counted |
+| `no_content` | `render`, `retry` with `what: "render"`: the document's content was removed | deleted its rendering record, so that the document leaves the work lists; its texts stay |
 
 An answer with `done` stored nothing of the call: release the lock and take
 the next record. A second record of the same kind for a document (possible
@@ -120,9 +121,9 @@ Checked before anything is written, in this order: the parameters; the caller
 (reads the document, writes its record, `derive` on the document); a gone
 document (`done: "document_gone"`); other content (`dms.content_changed`); no
 rendering record (`dms.not_renderable`, 409: no tool family handles the media
-type); `md` present (`done: "md_present"` when the record said otherwise,
+type, or the document has no record yet: a clerk gives it one with `retry`); `md` present (`done: "md_present"` when the record said otherwise,
 else `dms.md_present`, 409); a mail (`dms.render_mail`); no content
-(`dms.no_content`); `stage` (`dms.stage_mismatch`); `poor` with `md` on a stage
+(`done: "no_content"`, the record is deleted; formerly `dms.no_content`); `stage` (`dms.stage_mismatch`); `poor` with `md` on a stage
 another follows (`dms.poor_not_final`); more than 500 images of an earlier `md`
 to replace (`dms.too_many_images`).
 
@@ -167,8 +168,11 @@ that is itself an image as an entry of `images`: the content is there already.
 written with `derive`. Images cannot become parts of a frozen document in this
 version: the module creates none, leaves the tickets unused (they expire),
 keeps the images the document has, sets `imagesPending = true` at the record,
-adds `images omitted: frozen` to its `mdNote` and answers `imagesOmitted` (the
-number of images the call gave, also 0). A later version stores them as
+adds `images omitted: frozen` to its `mdNote`. The answer carries
+`imagesOmitted` (the number of images the call gave, also 0) at every frozen
+document, whatever the outcome. A call that stores no `md` (`failed`, `empty`,
+`skipped`, `poor` without `md`) leaves `imagesPending` and `mdNote` without
+that addition: the mark of an earlier attempt that stored `md` stays. A later version stores them as
 objects of their own (see [../planned.md](../planned.md)).
 
 Also refused: texts with `data:` URIs (`dms.md_inline_image`), two images of
@@ -370,8 +374,11 @@ module room). Everything as the module's carrier, in one order:
 - `render`: the rendering record is reset (every field of the attempt empty,
   `mdTries = 0`, `hasMd = false`, `mediaType` from the document), `md` and
   `mdplain` are ended, the images are deleted. Frozen images are kept and
-  counted in `kept`. A missing record is created; a document whose media type
-  no tool family handles (and a mail) is `dms.not_renderable` (409).
+  counted in `kept`. A missing record is created (also for a document stored
+  before records were objects, which has none); a document whose media type
+  no tool family handles (and a mail) is `dms.not_renderable` (409). A
+  document without content loses its rendering record and is answered
+  `done: "no_content"`; its texts stay.
 - `unpack`: the parts are deleted, at most 50 documents per call, the innermost
   first; frozen parts are kept. While deletable parts remain, the record is
   marked `stale` (the unpackers leave it alone) and the answer says
@@ -386,6 +393,10 @@ module room). Everything as the module's carrier, in one order:
 
 Records attached by versions before 0.5 (`dms:Rendition`, `dms:UnpackAttempt`)
 are detached from a document that is not frozen.
+
+While a renderer or unpacker holds the lock on the record, the order fails with
+the kernel's `lock.held` (nothing is written); the module adds a hint. Try again
+when the lock is released.
 
 ```sh
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -432,7 +443,10 @@ It writes only what changes:
    deletes the images, ends the link `duplicateOf`, and resets the records
    with the new media type (or deletes a record of a kind the new media type no
    longer has), so that the document falls into its work list again. A
-   renderer still working on the old content fails at the record's version.
+   renderer or unpacker that holds the lock on a record makes the whole order
+   fail with `lock.held` (the module adds a hint): the new content is refused
+   until the lock is released. A renderer that works without a lock fails
+   later at the record's version.
    Records attached by earlier versions are detached.
 4. **Parts of an archive** with replaced content are deleted, at most 50
    documents per order and the innermost first (an archive inside goes only
@@ -518,7 +532,7 @@ next step) and `status` (the HTTP status).
 | `dms.archive_waiting` | 409 | `addParts`, `finishUnpack`: the archive waits for the archive it is a part of (abandoned: a clerk calls `retry` with `what: "unpack"` on it) |
 | `dms.content_changed` | 409 | `render`, `addParts`, `finishUnpack`: the document has other content than `contentHash` names |
 | `dms.md_present` | 409 | `render`: the document has `md` already and its record says so; to render it again a clerk calls `retry` with `what: "render"` |
-| `dms.not_renderable` | 409 | `render`: the document has no rendering record (no tool family handles its media type); `retry` with `what: "render"`: no tool family handles the document's media type, or it is a mail |
+| `dms.not_renderable` | 409 | `render`: the document has no rendering record (no tool family handles its media type, or the document has no record yet: use `retry`); `retry` with `what: "render"`: no tool family handles the document's media type, or it is a mail |
 | `dms.reserved_room` | 409 | `file`: `room` or `from` is `dms-nobody`, the work room `dms-work` or the room of a scan source; `import`: `room` is one of these |
 | `dms.part_follows_whole` | 409 | `file`: the document is a part of an archive; file the archive |
 | `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
@@ -527,7 +541,7 @@ next step) and `status` (the HTTP status).
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
 | `dms.poor_not_final` | 422 | `render`: `poor` with texts on a stage that another follows (text layer or OCR of a PDF) |
 | `dms.stage_mismatch` | 422 | `render`: the tool family `stage` does not handle the document's media type |
-| `dms.no_content` | 422 | `render`, `addParts`, `finishUnpack`: the document has no content |
+| `dms.no_content` | 422 | `addParts`, `finishUnpack`: the document has no content (`render` answers `done: "no_content"`) |
 | `dms.too_many_images` | 422 | `render`: more than 500 images of an earlier `md` to replace |
 | `dms.concern_not_readable` | 422 | `import`: the caller cannot read an object named in `concerns` (`params.concern`) |
 | `dms.too_many_duplicates` | 422 | `import`: more than 10,000 documents have the same content; `addParts`: too many documents with the paths of the call to check |
@@ -542,10 +556,11 @@ next step) and `status` (the HTTP status).
 Errors of the core (missing rights, a held lock, an object not found) are
 passed through with their own id and status, among them `ticket.invalid`
 (409), `placement.owned`, `object.last_room`, `room.unknown`, `lock.held`,
-`version.changed` and `object.frozen`. `lock.held` from the hooks `onText` and
-`onGone` and from `sweepRecords` carries a hint of the module.
+`version.changed` and `object.frozen`. `lock.held` from the hooks `onContent`,
+`onText` and `onGone` and from `retry` and `sweepRecords` carries a hint of the
+module.
 
 Settled matters are no errors: `render`, `addParts`, `finishUnpack` and
 `retry` answer them with success and `done` (`document_gone`, `md_present`,
-`frozen_archive`; see [Records and `done`](#records-and-done)). Removed in
+`frozen_archive`, `no_content`; see [Records and `done`](#records-and-done)). Removed in
 0.5.0-alpha.2: `dms.mdplain_present` and `dms.no_md` (with `setMdplain`).

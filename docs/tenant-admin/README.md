@@ -39,7 +39,7 @@ assignment names, and in the rooms below it.
 | Profile | Fixed room | Rights |
 |---|---|---|
 | `reader` | root | reads documents, images, scan sources and binders |
-| `clerk` | root; records in `dms-work` | `reader`, plus: writes, creates and deletes documents, images and binders; reads rooms; reads the rendering and unpacking records in `dms-work`. Has a document rendered or an archive unpacked again through the operation `retry`, and clears records of deleted documents through `sweepRecords`; it does not write records itself. Places and moves documents only through the operation `file`: it has no `place` or `remove` of its own |
+| `clerk` | root; records in `dms-work` | `reader`, plus: writes, creates and deletes documents and binders; writes and deletes images but creates none (the renderers' images are created by the module); reads rooms; reads the rendering and unpacking records in `dms-work`. Has a document rendered or an archive unpacked again through the operation `retry`, and clears records of deleted documents through `sweepRecords`; it does not write records itself. Places and moves documents only through the operation `file`: it has no `place` or `remove` of its own |
 | `sourceReader` | `dms-nobody` (empty) | reads documents, images and scan sources. Meant to be assigned at the room of a scan source: it then reads the source and what lies in its room |
 | `renderer` | root; records in `dms-work` | reads documents and images; `derive` on documents (the derived texts `md` and `mdplain`, also of frozen documents); reads and writes rendering records, its work items. Cannot change a document's attributes, content or other texts and creates no images (results go through `render`) |
 | `unpacker` | root; records in `dms-work` | reads documents; `derive` on documents; reads and writes unpacking records. Cannot create or change documents (parts go through `addParts`); it writes unpacking records, the counts of the limits included, so give it only to trusted unpackers |
@@ -51,15 +51,20 @@ which act only inside the module's operations and hooks. They are not meant for 
 
 **Assignments at a room and the records.** An assignment that names a room lets all rights of the
 profile act there. The records lie in `dms-work`, directly below the root room: a `clerk`,
-`renderer` or `unpacker` assigned at another room (also at `dms`) does not reach them. Assign
-these profiles without a room, or at the root room.
+`renderer` or `unpacker` assigned at another room (also at `dms`) does not reach them. Such a
+clerk does not read the records; `retry` still works for documents in its rooms, `sweepRecords`
+does not. Renderers and unpackers need the records: assign them without a room, or at the root
+room.
 
 ### Starting work again
 
 A clerk has a document rendered again with `POST /v1/modules/dms/ops/retry` and
 `{"id": "<document id>", "what": "render"}`, and an archive unpacked again with
 `"what": "unpack"` (repeat while the answer says `more: true`; at most 50 parts go per call). The
-clerk must be a clerk in a room of the document. Frozen images and parts are kept. After redacting
+clerk must be a clerk in a room of the document. `retry` also gives a document without a record
+one: documents stored under 0.5.0-alpha.1 have none and stay out of the work lists until they get
+new content or `retry`. While a renderer or unpacker holds the lock on the record, `retry` fails
+with `lock.held`; try again when the lock is released. Frozen images and parts are kept. After redacting
 a document's content or `md`, call `retry` as well: redacting runs no hooks of the module. Records
 of documents deleted without hooks are cleared with `sweepRecords` (`{}` first, then `{"after":
 "<next>"}` until the answer has no `next`), by a clerk in the module room. Details:
@@ -130,6 +135,11 @@ module room, and its documents lie there.
   when a record of an earlier version is attached) moves it; in practice the tenant administrator holds them. The call
   is `POST /v1/objects/{id}/move` with `Content-Type: application/json` and
   `{"room": "<room id>", "from": "<dms-nobody id>"}`.
+- **Never put anything but the records into `dms-work`.** The module keeps only its records there,
+  and `file` and `import` refuse it. As with `dms-nobody` this is a rule of the module, not a lock
+  of the kernel: a clerk at the root room could create a document there through the kernel's API.
+  Whatever lies there is read by every account that reads the records there (clerks at the root
+  room, renderers, unpackers). Delete it, or move it out as described for `dms-nobody`.
 - **Assign `sourceReader` only at rooms of scan sources.** At any other room it reads every
   document there.
 - **Removing an account from `readers` does not end its assignment.** End the assignment as well

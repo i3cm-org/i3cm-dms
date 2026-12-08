@@ -29,8 +29,8 @@ meant for production tenants; existing records are not moved yet (no upgrade hoo
   record said otherwise; the record is corrected), `frozen_archive` (`addParts`, `finishUnpack`).
   `dms.md_present` remains for a record that already says `hasMd`.
 - **Frozen documents are in the work lists again.** `render` stores `md` for them without images:
-  it answers `imagesOmitted` (the number of images given, unused) and sets `imagesPending` at the
-  record. A frozen archive is not unpacked: `addParts` (an empty list suffices) and `finishUnpack`
+  it answers `imagesOmitted` (the number of images given, unused; at every frozen document, also
+  0) and sets `imagesPending` at the record when it stores `md`. A frozen archive is not unpacked: `addParts` (an empty list suffices) and `finishUnpack`
   close its record with `skipped`, note `frozen`.
 - **Leftover parts are `stale`.** An archive whose parts of earlier content are not all deleted has
   its record marked `stale` (formerly `unpackState` `started` at the document); `addParts` and
@@ -40,6 +40,13 @@ meant for production tenants; existing records are not moved yet (no upgrade hoo
   records in the work room and hold `derive` on documents.
 - **Removed:** the operation `setMdplain`, the filter `needsMdplain`, the errors
   `dms.mdplain_present` and `dms.no_md`; `addParts` no longer sets `unpackState` at the archive.
+- **Documents of 0.5.0-alpha.1 have no record.** Existing documents without `md` stay out of the
+  work lists until they get new content or a clerk calls `retry` for them; `render` refuses them
+  with `dms.not_renderable`, whose hint names `retry`.
+- **`render` without content** answers `done: "no_content"` and deletes the rendering record
+  instead of `dms.no_content`; `retry` with `what: "render"` does the same.
+- **`clerk` no longer creates images.** It writes and deletes them; images come from the
+  renderers through `render`.
 
 ### Added
 
@@ -56,7 +63,9 @@ meant for production tenants; existing records are not moved yet (no upgrade hoo
   records of a deleted document, through the new named filter `stored`). `onContent` creates and
   resets records.
 - Errors `dms.not_renderable` (409) and `dms.unpack_stale` (409).
-- `lock.held` from the hooks and `sweepRecords` carries a hint of the module.
+- `lock.held` from the hooks (`onContent` included), `retry` and `sweepRecords` carries a hint of
+  the module: new content and `retry` fail while a renderer or unpacker holds the lock on a
+  record.
 
 ### Changed
 
