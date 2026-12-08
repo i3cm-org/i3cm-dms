@@ -32,10 +32,10 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.5.0-alpha.3`
+**Version and kernel.** This branch holds module version `0.5.0-alpha.4`
 (unreleased), which **requires kernel 0.12** and the module interface
 `i3cm:module@0.8.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
-0.4.3 does not load on kernel 0.12. `0.5.0-alpha.3` is an intermediate step
+0.4.3 does not load on kernel 0.12. `0.5.0-alpha.4` is an intermediate step
 towards 0.5.0: what is still missing is listed in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).
 
@@ -67,9 +67,9 @@ The reference documentation is in [docs/](docs/README.md):
 - **Types:** `dms:Document` (content, media type, texts `txt`, `html`, `md`, `mdplain`), `dms:Image`
   (images of `md`), `dms:RenderRecord` and `dms:UnpackRecord` (records of rendering and
   unpacking, the agents' work items), `dms:ScanSource` (a scanner or watched folder with its own
-  room), `dms:Binder` (a file folder).
+  room), `dms:Binder` (a file folder holding its documents in `items`).
 - **Operations:** `import`, `render`, `addParts`, `finishUnpack`, `createScanSource`, `file`,
-  `retry`, `sweepRecords`; hooks `onContent`, `onText`, `onGone` and `checkSourceLink`.
+  `retry`, `sweepRecords`; hooks `onContent`, `onText`, `onGone`.
 - **Profiles:** `reader`, `clerk`, `sourceReader`, `renderer`, `unpacker`, `importer`,
   `sourceAdmin`.
 
@@ -85,6 +85,16 @@ The reference documentation is in [docs/](docs/README.md):
   keeps them; renderers and unpackers lock them.
 - `dms:Rendition` and `dms:UnpackAttempt`, the records attached to documents by
   earlier versions, are read only.
+- `dms:Binder` holds its documents in `items` (`Ref<Document, "binders">[]`), a
+  datum of the binder: filing a document into a binder is a `link` at
+  `dms:Binder.items`, which needs the right to write the binder and to read the
+  document, also a frozen one; the binder gets a new version, the document does
+  not. Each document shows its binders at the end `binders`. Earlier versions
+  filed through the document's `concerns`; the upgrade hook (still to come)
+  moves those links to `items`.
+- `concerns`, `source` and `duplicateOf` are data of the document: linking
+  needs the right to write the document, and the kernel checks it. The module
+  adds no hook (`checkSourceLink` is gone).
 
 Details: [docs/developer/types.md](docs/developer/types.md).
 
@@ -102,7 +112,7 @@ or above. The full table is in
 | Profile | In short |
 |---|---|
 | `reader` | reads documents, images, scan sources and binders |
-| `clerk` | `reader`, plus writing, creating and deleting documents and binders, writing and deleting images (it creates none); files documents into rooms through `file` (no `place` or `remove` of its own); reads rooms; reads the records in `dms-work` and starts work again through `retry`; clears orphaned records with `sweepRecords` |
+| `clerk` | `reader`, plus writing, creating and deleting documents and binders, writing and deleting images (it creates none); puts documents into binders (`items`), frozen ones too; files documents into rooms through `file` (no `place` or `remove` of its own); reads rooms; reads the records in `dms-work` and starts work again through `retry`; clears orphaned records with `sweepRecords` |
 | `sourceReader` | reads the documents and images of one scan source and the source itself, when assigned at the source's room |
 | `renderer` | reads documents and images everywhere, reads and writes rendering records, `derive` on documents; results only through `render` |
 | `unpacker` | reads documents everywhere, reads and writes unpacking records, `derive` on documents; parts only through `addParts` and `finishUnpack` |
@@ -266,7 +276,10 @@ its own parallelism. Details:
 
 ## Views
 
-`filing`, `senders`, `inbox`, `binders`, `sources` show documents; `rendering`
+`filing`, `senders`, `inbox`, `binders`, `sources` show documents; `binders`
+lists each binder's `items` (count, folder and tab `documents`), and a file
+copied into a binder's folder becomes a document in it. Every document shows
+the tabs `concerns` and `binders`. `rendering`
 (by outcome and tool family) and `untextured` (still without `md`) show
 rendering records, each with its document; `rendering` also shows docling
 after an earlier stage (`doclingOutcome`, `doclingTries`, `doclingBacklog`,
@@ -274,10 +287,36 @@ after an earlier stage (`doclingOutcome`, `doclingTries`, `doclingBacklog`,
 
 ## Frozen documents
 
-This version handles frozen documents in an interim way:
+A frozen document keeps its content, its attributes and the references it holds
+itself; what is derived from it can still change.
 
-- They are rendered like any other: `md` and `mdplain` are derived texts,
-  written with `derive`. Images cannot become parts of a frozen document yet:
+What still works on a frozen document:
+
+- **Derived texts.** `md` and `mdplain` are written with the right `derive`
+  (renderers have it, through `render`); `mdplain` follows `md` as always. An
+  account with `derive` may also take a write lock on the document. It cannot
+  change an attribute, the content or `txt` and `html`.
+- **Binders.** A clerk puts a frozen document into a binder or takes it out
+  (`link` or `unlink` at `dms:Binder.items`): this changes the binder, not the
+  document.
+- **Filing into rooms** through `dms:file`, for a caller who reads the
+  document and is a clerk in the rooms.
+- **Its record** (`@noFreeze`) and `retry`.
+
+What does not:
+
+- `concerns`, `source` and `duplicateOf` are fixed: they can be neither linked
+  nor unlinked. Objects of other modules that want to relate to a frozen
+  document later need a reference of their own pointing to it, or a binder.
+- Every object these references point to **cannot be deleted** while the
+  document exists: the objects it concerns, its scan source and its original.
+- Deleting the document, changing its attributes, content, `txt` or `html`.
+- New parts through `@partOf`: images and archive parts are not created at a
+  frozen document in this version (below).
+
+Images and archives are handled in an interim way:
+
+- Frozen documents are rendered like any other. Images cannot become parts of a frozen document yet:
   `render` stores `md` without them, sets `imagesPending` at the record and
   answers `imagesOmitted` (at every frozen document, also 0); a call that
   stores no `md` leaves `imagesPending` as it is. Renderers should send no

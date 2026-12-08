@@ -1,7 +1,7 @@
 # Planned: the module on kernel 0.12
 
 > **Status: in progress.** Except the rows marked done below, nothing on this page is built yet.
-> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-alpha.3 for kernel 0.12, which the
+> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-alpha.4 for kernel 0.12, which the
 > other pages describe. Version 0.5.0 will run on kernel 0.12 only, and a tenant moves to it in one
 > step. Details may change until 0.5.0 is tagged. Open questions are marked and collected at the end.
 
@@ -15,7 +15,7 @@ small steps, each a pre-release `0.5.0-alpha.N` on a branch, reviewed before the
 | records as objects (0.5.0-alpha.2) | rendering and unpacking records as objects of their own in the work room `dms-work`; work lists on records; `retry`, `sweepRecords`; hooks `onText` and `onGone`; `mdplain` cut by the module; `contentHash` in `render`; `derive` and derived texts on frozen documents (without images and unpacking yet) | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | readers and filing rule for scan sources | readers of a scan source as assignments the module makes at its room; documents follow their source's room; `import` per source, `deleteScanSource` | planned; needs the kernel's filing rules and assignments from module code |
 | docling after the first text (0.5.0-alpha.3) | docling once more on PDFs and images after their text layer or OCR, replacing `md` on success; images reach docling also after OCR found no text; current work before the backlog | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md); the backlog fills with the upgrade |
-| frozen documents, references | binders hold their documents (`items`); the hook `checkSourceLink` goes | planned |
+| frozen documents, references (0.5.0-alpha.4) | binders hold their documents (`items`); the hook `checkSourceLink` goes | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md); existing links to binders move with the upgrade |
 | images and parts of frozen documents | objects of their own next to the frozen document, in all its rooms; `alignRooms` | planned |
 | upgrade of existing tenants | one hook that moves records, rights and rooms of a tenant, and marks existing documents with `md` for the docling backlog | planned |
 | pages, icons, colours | a setup page per level, icons and colours of the types | planned |
@@ -84,12 +84,11 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
 
 ## Frozen documents and references
 
-- On a frozen document, `concerns`, `source` and `duplicateOf` are fixed, and the objects they point
-  to cannot be deleted while the document exists (this includes its scan source). Later links must
-  be held by the linking side.
-- `dms:Binder` gets the reference itself (`items`), so a frozen document can still be put into a
-  binder; existing `concerns` links to binders are moved to `items` by the upgrade hook. Whether
-  dropping a file into a binder's folder keeps working depends on the kernel (*open question*).
+- Built in 0.5.0-alpha.4: binders hold their documents themselves (`items`), so a frozen document
+  can still be put into a binder, and the hook `checkSourceLink` is gone (see
+  [../README.md](../README.md#frozen-documents)). Still to come: the upgrade hook moves existing
+  `concerns` links to binders to `items`; until then such links show only at the binder's end
+  `documents`, not in the view `binders`.
 - Images and parts that arise after freezing (page images, files of an archive) become objects of
   their own with an ordinary reference to the frozen document. The module places each of them in
   every room of the document, so its readers read them too. `file` keeps them in step when it
@@ -111,13 +110,7 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
   own next to the document (see above).
 - `sourceAdmin` no longer deletes scan sources directly; `deleteScanSource` does it.
 
-## Removed
-
-- The hook `checkSourceLink`: from kernel 0.12 on, the kernel itself checks who may set a
-  document's `source`.
-
 ## Open questions
 
 - Whether the kernel's full-text index skips the texts that `grep` skips.
-- Whether dropping a file into a binder's folder works with `items`.
 - Whether `alignRooms` is called per attachment or per mail (to be agreed with the mail module).

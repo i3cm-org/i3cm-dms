@@ -26,3 +26,14 @@ Modules that want to relate objects to frozen documents later need an attribute 
 The records of rendering and unpacking are objects of their own and never frozen (see
 [0017](0017-records-are-objects-of-their-own.md)), so a frozen document still has its rendering
 recorded. The points of this record are not built yet.
+
+## Update for 0.5.0-alpha.4
+
+Points 1 to 3 are built. `dms:Binder` declares `items` (`Ref<Document, "binders">[]`), a datum of
+the binder: putting a document into a binder needs the right to write the binder and to read the
+document, also when the document is frozen, and gives only the binder a new version. The view
+`binders` counts and lists `items`, and a file dropped into a binder's folder is linked there; each
+document shows its binders in a tab next to `concerns`. The hook `checkSourceLink` is removed: the
+kernel itself asks for the right to write the document before `source` is linked, as `source` is a
+datum of the document. Moving existing `concerns` links to binders into `items` waits for the
+upgrade hook.

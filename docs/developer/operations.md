@@ -1,6 +1,6 @@
 # Operations, hooks and errors
 
-> Describes module 0.5.0-alpha.3 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.4 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 ## Operations
@@ -154,9 +154,12 @@ type: OCR and the text layer of a PDF are followed by the next stage, which
 needs the document without `md`, so there `poor` with `md` is refused
 (`dms.poor_not_final`); a weak text found at the end of the ladder is kept for
 search, and the record still says `poor`. There, `poor` without `md` is booked
-as `empty`, with `poor without md` added to `mdNote`, so the record stays in a
-work list. Other outcomes carry no `md` and no
-images (`dms.render_payload_without_ok`).
+as `empty`, with `poor without md` added to `mdNote`. For an image after OCR
+this keeps the record in a work list: it goes on to docling. At the other last
+stages (docling of a PDF, the only family of other types) no list takes the
+record; it stays closed as it did with `poor`. The answer does not report the
+booking; the trace is in `mdNote`. Other outcomes carry no `md` and no images
+(`dms.render_payload_without_ok`).
 
 `stage` must name a tool family that handles the document's media type, for
 every outcome: `docling` for PDF, the Office Open XML formats and images,
@@ -547,14 +550,25 @@ under an agent's lock makes the whole delete fail with `lock.held` and a hint:
 deleting a document fails while a renderer or unpacker works on it; locks
 expire. Records left by ways without hooks are cleared by `sweepRecords`.
 
-### Hook `checkSourceLink`
+### Links without an operation
 
-Runs before a link at the end `source` of a document is made, from either
-side, in the identity of the order. Tying a document to a source needs the
-right to write the document (`write@dms:Document`), not only the source:
-`import` links as the module's carrier, a `clerk` files documents. Refused
-otherwise with `rights.denied`. Setting `source` does not move a document into
-the source's room in this version.
+The module has no operation and no hook for links; the kernel checks them by
+the kind of each end:
+
+- **`source`, `concerns`, `duplicateOf`** are data of the document. Linking
+  and unlinking need the right to write the document (reading the target is
+  enough there), and the document gets a new version. On a frozen document they
+  are fixed. An account that can only read a document cannot tie it to a scan
+  source, even with the right to write the source. Setting `source` does not
+  move a document into the source's room in this version. (Up to
+  0.5.0-alpha.3 the hook `checkSourceLink` checked this for `source`; it is
+  gone.)
+- **`items` of a binder** is a datum of the binder. Filing a document into a
+  binder is an ordinary `link` at `dms:Binder.items` (`{"op": "link",
+  "reference": "dms:Binder.items", "from": "<binder id>", "to": "<document
+  id>"}`): it needs the right to write the binder and to read the document, also
+  when the document is frozen, and gives the binder a new version, not the
+  document.
 
 ## Errors
 
@@ -573,7 +587,7 @@ next step) and `status` (the HTTP status).
 | `dms.image_name_taken` | 400 | `render`: two images of the call have the same name (`params.name`) |
 | `dms.bad_source` | 404 | `import`: no scan source with its own room under this id |
 | `dms.no_module_room` | 404 | the module room `dms` is missing in this tenant |
-| `rights.denied` | 404 | `render`, `addParts`, `finishUnpack`: the caller may not write the document's record or lacks `derive` on the document; `retry`: the caller is no clerk in a room of the document (for a gone document: in the module room); `sweepRecords`: the caller is no clerk in the module room; hook `checkSourceLink`: linking a document to a scan source without the right to write the document; `file`: the caller is no clerk in `room` or `from`, or may not write a document that is not frozen |
+| `rights.denied` | 404 | `render`, `addParts`, `finishUnpack`: the caller may not write the document's record or lacks `derive` on the document; `retry`: the caller is no clerk in a room of the document (for a gone document: in the module room); `sweepRecords`: the caller is no clerk in the module room; `file`: the caller is no clerk in `room` or `from`, or may not write a document that is not frozen |
 | `dms.duplicate` | 409 | `import`: the file was already imported from this scan source (`params.existing`, if readable) |
 | `dms.duplicate_part` | 409 | `addParts`: the archive has parts for some of the paths already (`params.existing`) |
 | `dms.unpack_closed` | 409 | `addParts`, `finishUnpack`: the archive's attempt is closed (`ok`, `empty`, `skipped`); to unpack it again a clerk calls `retry` with `what: "unpack"` |

@@ -3,6 +3,38 @@
 All notable changes to the `dms` module. Versions follow semantic versioning; pre-releases
 (`-alpha.N`) are steps towards the next version and are not tagged.
 
+## 0.5.0-alpha.4 (unreleased)
+
+Requires kernel 0.12 (built and checked against kernel commit
+`d0e1f6e1a032326c355c2c20806d331bcb7b3d8b`) and the module interface `i3cm:module@0.8.0`. Binders
+hold their documents themselves, so frozen documents can still be put into binders. Still an
+intermediate step, not meant for production tenants.
+
+### Breaking
+
+- **Binders hold their documents in `items`.** `dms:Binder` declares `items`
+  (`Ref<Document, "binders">[]`); a document is put into a binder with a `link` at
+  `dms:Binder.items` (from the binder to the document), which needs the right to write the binder
+  and to read the document, also a frozen one. The view `binders` counts and lists `items`
+  (attribute `documentCount`, folder and tab `documents`), and a file dropped into a binder's
+  folder is linked there. A binder named in a document's `concerns` no longer counts as holding
+  it; existing links of that kind do not show in `binders` until the upgrade hook moves them.
+- **The hook `checkSourceLink` is removed**, with its operation. `source` is a datum of the
+  document, and the kernel asks for the right to write the document before linking it; an account
+  that only reads a document cannot tie it to a scan source, as before. The module no longer
+  declares the operation `dms:checkSourceLink`.
+
+### Added
+
+- Every document shows the binders holding it in a tab `binders`, next to `concerns`.
+- README: the section "Frozen documents" says what still works on a frozen document and what
+  does not.
+
+### Changed
+
+- The description of `poor` without `md` at the last stage: only an image after OCR stays in a
+  work list (it goes on to docling); at the other last stages the record stays closed.
+
 ## 0.5.0-alpha.3 (unreleased)
 
 Requires kernel 0.12 (built and checked against kernel commit
@@ -43,9 +75,11 @@ succeeds. Still an intermediate step, not meant for production tenants.
 
 - `retry` (`what: "render"`), new content and an ended `md` also empty `doclingOutcome`,
   `doclingTries`, `doclingBacklog` and `doclingNote`.
-- `poor` without `md` at the last stage of a media type (OCR of an image, docling of a PDF) is
-  booked as `empty`, with `poor without md` in `mdNote`: an image then goes on to docling instead
-  of dropping out of every work list. At an earlier stage `poor` without `md` stays `poor`.
+- `poor` without `md` at the last stage of a media type (OCR of an image, docling of a PDF, the
+  only family of other types such as docling for Office Open XML or conversion for OpenDocument)
+  is booked as `empty`, with `poor without md` in `mdNote`: an image then goes on to docling
+  instead of dropping out of every work list; at the other last stages the record stays closed as
+  it did with `poor`. At an earlier stage `poor` without `md` stays `poor`.
 - `dms.md_present` from a docling call carries a hint to release the lock (another renderer was
   faster, or docling is not due).
 

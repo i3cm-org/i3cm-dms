@@ -1,6 +1,6 @@
 # Types, named filters and views
 
-> Describes module 0.5.0-alpha.3 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.4 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documents.ts`, profiles, filters, operations and hooks in `i3cm/module.ts`, views in `i3cm/aspects/documents.ts`, texts in `i3cm/i18n/`, the UI template in `i3cm/ui/dms.html`.
@@ -20,7 +20,9 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   key with its method as prefix, `sha256:<hex>` for files). References:
   `concerns` (any objects; each shows its documents at the end `documents`),
   `source` (the scan source it was imported from), `duplicateOf` (the original
-  with the same content). A file taken out of an archive is a part of it:
+  with the same content). These three are data of the document: linking and
+  unlinking need the right to write it, and on a frozen document they are
+  fixed. The binders holding a document show at its end `binders`. A file taken out of an archive is a part of it:
   `container` points to the archive (`@partOf` with `@inheritsRights`: it lies
   in the rooms of the archive, is read and written with the rights on the archive,
   moves with it and is deleted with it; the archive shows its parts at the end
@@ -77,8 +79,14 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   groups meant to read its documents. In this version `readers` gives no right
   by itself: they read through an assignment of `sourceReader` at the source's
   room (see [../tenant-admin/README.md](../tenant-admin/README.md#scan-sources)).
-- `dms:Binder`: a file folder collecting documents (`name`, `description`); its
-  documents are those that name it in `concerns`.
+- `dms:Binder`: a file folder collecting documents (`name`, `description`,
+  `items`). `items` (`Ref<Document, "binders">[]`) is a datum of the binder:
+  filing a document into a binder is a `link` at `dms:Binder.items` and needs
+  the right to write the binder and to read the document, also when the
+  document is frozen; the binder gets a new version, the document does not.
+  A binder that a document names in `concerns` is not one of its binders;
+  earlier versions filed that way, and the upgrade hook (still to come, see
+  [../planned.md](../planned.md)) moves such links to `items`.
 
 ## Records
 
@@ -166,14 +174,15 @@ content.
 | `filing` | documents by document date: year, then month; undated ones in their own group |
 | `senders` | documents by sender |
 | `inbox` | documents without a document date, still to be filed; parts of archives are left out |
-| `binders` | binders by first letter with their documents; a file copied into a binder's folder becomes a document concerning it |
+| `binders` | binders by first letter with their documents (`items`: count, folder `documents` and tab `documents`); a file copied into a binder's folder becomes a document in it (linked at `items`) |
 | `sources` | scan sources by first letter with location, last import and their imported documents |
 | `rendering` | rendering records by outcome, then tool family, with tool, tries, figures, `imagesPending` and docling after an earlier stage (`doclingOutcome`, `doclingTries`, `doclingBacklog`, `doclingNote`); each with its document |
 | `untextured` | rendering records of documents still without `md` that some renderer can handle (filter `needsMd`), each with its document |
 
 A document appears in every view (in `rendering` and `untextured` below its
 record) with title, date, sender, file name and the number of
-objects it concerns, and as files: the content under its file name,
+objects it concerns, with the tabs `concerns` and `binders` (the binders
+holding it), and as files: the content under its file name,
 `text.md` (`md`), `text.plain.md` (`mdplain`) and a folder `images` with one
 folder per image holding the image file (hence the link
 `images/<name>/<name>`).

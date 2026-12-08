@@ -1,6 +1,6 @@
 # Setting up documents in a tenant
 
-> Describes module 0.5.0-alpha.3 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.4 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md). This version is an
 > intermediate step: the readers of scan sources are assigned by hand (see below).
 
@@ -39,7 +39,7 @@ assignment names, and in the rooms below it.
 | Profile | Fixed room | Rights |
 |---|---|---|
 | `reader` | root | reads documents, images, scan sources and binders |
-| `clerk` | root; records in `dms-work` | `reader`, plus: writes, creates and deletes documents and binders; writes and deletes images but creates none (the renderers' images are created by the module); reads rooms; reads the rendering and unpacking records in `dms-work`. Has a document rendered or an archive unpacked again through the operation `retry`, and clears records of deleted documents through `sweepRecords`; it does not write records itself. Places and moves documents only through the operation `file`: it has no `place` or `remove` of its own |
+| `clerk` | root; records in `dms-work` | `reader`, plus: writes, creates and deletes documents and binders; puts documents into binders (`items`), frozen ones too; writes and deletes images but creates none (the renderers' images are created by the module); reads rooms; reads the rendering and unpacking records in `dms-work`. Has a document rendered or an archive unpacked again through the operation `retry`, and clears records of deleted documents through `sweepRecords`; it does not write records itself. Places and moves documents only through the operation `file`: it has no `place` or `remove` of its own |
 | `sourceReader` | `dms-nobody` (empty) | reads documents, images and scan sources. Meant to be assigned at the room of a scan source: it then reads the source and what lies in its room |
 | `renderer` | root; records in `dms-work` | reads documents and images; `derive` on documents (the derived texts `md` and `mdplain`, also of frozen documents); reads and writes rendering records, its work items. Cannot change a document's attributes, content or other texts and creates no images (results go through `render`) |
 | `unpacker` | root; records in `dms-work` | reads documents; `derive` on documents; reads and writes unpacking records. Cannot create or change documents (parts go through `addParts`); it writes unpacking records, the counts of the limits included, so give it only to trusted unpackers |
@@ -117,8 +117,8 @@ module room, and its documents lie there.
    scan source. The document is created in the source's room. Imports into one source run one
    after the other; a file imported twice from the same source is refused as a duplicate.
 4. A `clerk` files documents into further rooms with `file`; they stay in the source's room as
-   well. A document goes into a binder through its reference `concerns` (writing the document),
-   not through `file`.
+   well. A document goes into a binder through the binder's reference `items` (writing the
+   binder, reading the document; also a frozen document), not through `file`.
 
 **Warnings for this version:**
 

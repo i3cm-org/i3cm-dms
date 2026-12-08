@@ -1,6 +1,6 @@
 # Documentation
 
-Where to start, by what you want to do. These pages describe module 0.5.0-alpha.3 (unreleased),
+Where to start, by what you want to do. These pages describe module 0.5.0-alpha.4 (unreleased),
 which requires kernel 0.12. The released module 0.4.3 for kernel 0.11.3 is described on `main`.
 What is still to come for kernel 0.12 is listed in [planned.md](planned.md), the changes per version
 in [../CHANGELOG.md](../CHANGELOG.md).
