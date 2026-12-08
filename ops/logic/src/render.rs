@@ -145,7 +145,8 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     // content removed since the record was made: nothing to render; the record goes, so that the
     // document leaves the work list instead of coming back without a try counted
     if !view.get("content").is_some_and(Value::is_object) {
-        let ops: Vec<Value> = state.records.iter().map(|(r, _)| json!({ "op": "delete", "id": r })).collect();
+        // a second record was deleted on the way (`Start::Proceed`); the one kept goes now
+        let ops: Vec<Value> = state.record().iter().map(|(r, _)| json!({ "op": "delete", "id": r })).collect();
         system
             .order(&Value::Array(ops))
             .map_err(|e| with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;

@@ -349,6 +349,22 @@ fn documents_without_content_and_wrong_types_are_refused() {
     );
     assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": REC })]);
     assert!(caller.ops().is_empty());
+    // with a second record: that one goes on the way, the kept one after it, each once
+    let mut view = doc("application/pdf", &[], None, &[]);
+    view["content"] = Value::Null;
+    let (caller, system) = hosts(view);
+    let mut second = system.query_items[0].clone();
+    second["id"] = json!("rec-2");
+    let mut system = system.with("rec-2", second.clone());
+    system.query_items.push(second);
+    assert_eq!(
+        render(&caller, &system, &ok_params(), NOW).unwrap(),
+        json!({ "id": ID, "done": "no_content" })
+    );
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "delete", "id": "rec-2" }), json!({ "op": "delete", "id": REC })]
+    );
 
     let too_many: Vec<Value> = (0..=crate::render::MAX_IMAGES)
         .map(|i| json!({ "ticket": "u", "mediaType": "image/png", "name": format!("i{i}.png") }))
@@ -662,7 +678,9 @@ fn render_needs_derive_and_the_record() {
 }
 
 /// At a frozen document every answer says `imagesOmitted`, also a call that stores nothing; such a
-/// call leaves `imagesPending` and the note as they are.
+/// call leaves `imagesPending` as it is, and its `mdNote` (set anew by every call) gets no note
+/// about images. Hardly reached in practice: a frozen document gets no new content, so its record
+/// rarely goes back to a stage after an attempt that stored `md`.
 #[test]
 fn a_frozen_document_always_answers_images_omitted_and_keeps_the_mark_without_md() {
     let mut view = doc("application/pdf", &[], Some(("text", 1)), &[]);
