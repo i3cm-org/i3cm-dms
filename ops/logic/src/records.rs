@@ -110,6 +110,7 @@ pub fn reset_render_values(media: &str) -> Map<String, Value> {
         "doclingOutcome",
         "doclingTries",
         "doclingBacklog",
+        "doclingNote",
     ] {
         v.insert(f.into(), Value::Null);
     }

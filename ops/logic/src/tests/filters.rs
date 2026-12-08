@@ -230,6 +230,28 @@ fn matches(filter: &str, doc: &Doc) -> bool {
     v
 }
 
+/// Whether a record as the module writes it (with its copies `hasMd` and `mediaType`) is in the
+/// named filter.
+pub(super) fn record_in(name: &'static str, record: &Value) -> bool {
+    let text = |k: &str| record.get(k).and_then(Value::as_str);
+    let doc = Doc {
+        md: record.get("hasMd").and_then(Value::as_bool).unwrap_or(false),
+        media: text("mediaType").expect("a media type"),
+        rendition: text("mdStage").map(|st| {
+            (
+                st,
+                text("mdOutcome").expect("an outcome"),
+                record.get("mdTries").and_then(Value::as_i64).unwrap_or(0),
+            )
+        }),
+        unpack: None,
+        state: None,
+        docling: text("doclingOutcome").map(|o| (o, record.get("doclingTries").and_then(Value::as_i64))),
+        backlog: record.get("doclingBacklog").and_then(Value::as_bool),
+    };
+    matches(&named(&[name])[0].1, &doc)
+}
+
 /// The work lists a document belongs in, written out from the ladder: fresh documents go to the
 /// first family of their media type (an image to OCR, though docling handles it too); a failure
 /// below three tries goes back to its family; a PDF judged poor or empty climbs from the text layer

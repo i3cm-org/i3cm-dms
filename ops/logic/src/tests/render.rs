@@ -756,6 +756,7 @@ fn docling_after_an_earlier_stage_replaces_md_with_ok() {
             "{media} {record}"
         );
         assert_eq!(rec["hasMd"], true);
+        assert_eq!(rec["doclingNote"], Value::Null, "{media} {record}: ok empties the note");
         assert_eq!(caller.orders.borrow()[0]["expectVersions"], json!({ REC: 7 }));
         assert_eq!(
             system.ops(),
@@ -783,7 +784,8 @@ fn docling_after_an_earlier_stage_keeps_md_without_ok() {
         assert_eq!(out, json!({ "id": ID, "tries": 1 }), "{outcome}");
         assert_eq!(
             caller.ops(),
-            vec![json!({ "op": "update", "id": REC, "types": { RR: { "doclingOutcome": outcome, "doclingTries": 1 } } })],
+            vec![json!({ "op": "update", "id": REC, "types": { RR: {
+                "doclingOutcome": outcome, "doclingTries": 1, "doclingNote": "docling" } } })],
             "{outcome}: only the attempt"
         );
         assert!(system.ops().is_empty(), "{outcome}: md stays");
@@ -801,6 +803,28 @@ fn docling_after_an_earlier_stage_keeps_md_without_ok() {
     ));
     assert_eq!(render(&caller, &system, &docling("failed"), NOW).unwrap()["tries"], 3);
     assert_eq!(caller.ops()[0]["types"][RR]["doclingTries"], 3);
+    // tool, version and note of the try are kept in doclingNote, each try overwrites the last one
+    let (caller, system) = hosts(with_md(
+        "application/pdf",
+        json!({ "mdStage": "text", "mdOutcome": "ok", "mdTool": "pdftotext", "mdNote": "text layer",
+                "doclingOutcome": "failed", "doclingTries": 1, "doclingNote": "docling 2.0: earlier" }),
+        &[],
+    ));
+    let mut p = docling("failed");
+    p["toolVersion"] = json!("2.1");
+    p["note"] = json!("timeout after 600 s");
+    render(&caller, &system, &p, NOW).unwrap();
+    let rec = &caller.ops()[0]["types"][RR];
+    assert_eq!(rec["doclingNote"], "docling 2.1: timeout after 600 s");
+    assert!(
+        rec.get("mdTool").is_none() && rec.get("mdNote").is_none(),
+        "the earlier stage keeps its own"
+    );
+    let (caller, system) = hosts(with_md("image/png", json!({ "mdStage": "ocr", "mdOutcome": "ok" }), &[]));
+    let mut p = docling("skipped");
+    p["note"] = json!("too many pages");
+    render(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(caller.ops()[0]["types"][RR]["doclingNote"], "docling: too many pages");
     // poor with texts, with or without images, would replace md: refused, nothing written (images
     // without md are refused before, as at every stage)
     for extra in [
@@ -982,4 +1006,56 @@ fn ok_keeps_frozen_images_of_an_earlier_md() {
     let (caller, mut system) = hosts(doc("application/pdf", &[], None, &["i2"]));
     system.images = vec!["i2".into()];
     assert!(render(&caller, &system, &p, NOW).unwrap().get("imagesKept").is_none());
+}
+
+/// The limit of 500 counts only the images of an earlier `md` that are deleted: 501 frozen ones and
+/// one plain one are no reason to refuse; the plain one goes, the frozen ones stay and are counted.
+#[test]
+fn frozen_earlier_images_do_not_count_against_the_limit() {
+    let mut view = doc("application/pdf", &[], None, &["f0"]);
+    view["referencesTruncated"] = json!(["images"]);
+    let (caller, mut system) = hosts(view);
+    system.images = (0..501).map(|i| format!("f{i}")).chain(["plain".to_string()]).collect();
+    for i in 0..501 {
+        let id = format!("f{i}");
+        system = system.with(&id, json!({ "id": id, "types": [{ "type": "dms:Image" }], "frozen": true }));
+    }
+    let mut p = ok_params();
+    p["images"] = json!([]);
+    let out = render(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(out["imagesKept"], 501);
+    let deleted: Vec<Value> = system.ops().into_iter().filter(|o| o["op"] == "delete").collect();
+    assert_eq!(deleted, vec![json!({ "op": "delete", "id": "plain" })]);
+}
+
+/// `poor` without `md` at the last stage of the ladder (OCR of an image) is booked as `empty` with
+/// `poor without md` in `mdNote`: the image goes on to docling through the lists. At an earlier
+/// stage (OCR of a PDF) `poor` without texts stays `poor` and hands the document on.
+#[test]
+fn poor_without_md_at_the_last_stage_is_empty() {
+    let (caller, system) = hosts(doc("image/jpeg", &[], None, &[]));
+    let mut p = bare("ocr", "poor");
+    p["note"] = json!("blurred");
+    let out = render(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(out, json!({ "id": ID, "tries": 1 }));
+    let rec = caller.ops()[0]["types"][RR].clone();
+    assert_eq!(
+        (
+            rec["mdStage"].clone(),
+            rec["mdOutcome"].clone(),
+            rec["hasMd"].clone(),
+            rec["mdNote"].clone()
+        ),
+        (json!("ocr"), json!("empty"), json!(false), json!("blurred; poor without md"))
+    );
+    assert!(system.ops().is_empty(), "nothing stored");
+    // the record as written, with its copy of the media type, is in the list for docling
+    let mut record = rec.clone();
+    record["mediaType"] = json!("image/jpeg");
+    assert!(super::filters::record_in("needsMdDocling", &record), "the image goes on to docling");
+    // an earlier stage: poor stays poor
+    let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
+    render(&caller, &system, &bare("ocr", "poor"), NOW).unwrap();
+    let rec = &caller.ops()[0]["types"][RR];
+    assert_eq!((rec["mdOutcome"].clone(), rec["mdNote"].clone()), (json!("poor"), Value::Null));
 }

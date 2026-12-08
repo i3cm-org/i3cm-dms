@@ -145,6 +145,7 @@ dms-rendering--label-imagesPending = Images pending
 dms-rendering--label-doclingOutcome = docling after
 dms-rendering--label-doclingTries = docling tries
 dms-rendering--label-doclingBacklog = docling backlog
+dms-rendering--label-doclingNote = docling note
 dms-rendering--label-documentId = Document id
 dms-rendering--label-document = Document
 dms-rendering--label-date = Document date

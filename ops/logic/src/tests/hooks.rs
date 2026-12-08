@@ -230,13 +230,20 @@ fn ended_md_empties_the_docling_fields() {
             RR,
             RREC,
             json!({ "mediaType": "image/jpeg", "hasMd": true, "mdStage": "docling", "mdOutcome": "ok", "mdTries": 1,
-                    "doclingOutcome": "ok", "doclingTries": 1, "doclingBacklog": true }),
+                    "doclingOutcome": "ok", "doclingTries": 1, "doclingBacklog": true, "doclingNote": "docling 2.1: timeout" }),
         )],
     );
     on_text(&f, &hook()).unwrap();
     let ops = f.ops();
     let reset = &ops.last().unwrap()["types"][RR];
-    for field in ["doclingOutcome", "doclingTries", "doclingBacklog", "mdStage", "mdOutcome"] {
+    for field in [
+        "doclingOutcome",
+        "doclingTries",
+        "doclingBacklog",
+        "doclingNote",
+        "mdStage",
+        "mdOutcome",
+    ] {
         assert!(reset.get(field).is_some_and(Value::is_null), "{field}: {reset}");
     }
     assert_eq!(reset["hasMd"], false);

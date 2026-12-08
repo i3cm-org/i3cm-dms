@@ -484,7 +484,7 @@ fn replaced_content_empties_the_docling_fields() {
             RREC,
             ID,
             json!({ "mediaType": "application/pdf", "hasMd": true, "mdStage": "ocr", "mdOutcome": "ok",
-                    "doclingOutcome": "failed", "doclingTries": 2, "doclingBacklog": true }),
+                    "doclingOutcome": "failed", "doclingTries": 2, "doclingBacklog": true, "doclingNote": "docling 2.1: timeout" }),
         )],
     );
     run(&f);
@@ -493,7 +493,7 @@ fn replaced_content_empties_the_docling_fields() {
         .iter()
         .find(|o| o["op"] == "update" && o["id"] == RREC)
         .expect("the record is reset");
-    for field in ["doclingOutcome", "doclingTries", "doclingBacklog"] {
+    for field in ["doclingOutcome", "doclingTries", "doclingBacklog", "doclingNote"] {
         assert!(reset["types"][RR].get(field).is_some_and(Value::is_null), "{field}: {reset}");
     }
 }

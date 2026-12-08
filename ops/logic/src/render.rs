@@ -32,11 +32,11 @@
 //! the new images (created in the document's first room, the kernel lists them in all its rooms;
 //! linked to the document, which renderers may not write), and `md`; the text hook cuts `mdplain`
 //! from it. A frozen image of the earlier `md` is kept, not deleted, and counted in `imagesKept`.
-//! More than 500 images of an earlier `md` are refused (`dms.too_many_images`, no try counted); the
-//! module creates at most 500 per call, so only images from elsewhere reach that limit, and a clerk
-//! clears them with `retry`. A frozen document gets `md` (a derived text) but no images: the module creates none,
-//! leaves the tickets unused, sets `imagesPending` at the record, adds `images omitted: frozen`
-//! to `mdNote`. At a frozen document the answer always carries `imagesOmitted` (the number of
+//! More than 500 images of an earlier `md` to delete (frozen ones not counted) are refused
+//! (`dms.too_many_images`, no try counted); the module creates at most 500 per call, so only
+//! images from elsewhere reach that limit, and a clerk clears them with `retry`. A frozen
+//! document gets `md` (a derived text) but no images: the module creates none, leaves the tickets
+//! unused, sets `imagesPending` at the record, adds `images omitted: frozen` to `mdNote`. At a frozen document the answer always carries `imagesOmitted` (the number of
 //! images given, also 0); a call that stores no `md` leaves `imagesPending` as it is.
 //! A document whose content was removed since its record was made answers `done: "no_content"`
 //! and loses its record.
@@ -49,8 +49,14 @@
 //! `doclingTries`, its outcome in `doclingOutcome`. `ok` replaces `md` (and so `mdplain`) and the
 //! images as a new rendering does and sets `mdStage = docling`, `mdOutcome = ok`; any other outcome
 //! leaves `md`, `mdStage` and `mdOutcome` as they are, carries no texts and no images
-//! (`dms.render_payload_without_ok`, also for `poor`) and writes only `doclingOutcome` and
-//! `doclingTries`. The answer's `tries` is then `doclingTries`.
+//! (`dms.render_payload_without_ok`, also for `poor`) and writes only `doclingOutcome`,
+//! `doclingTries` and `doclingNote`, which keeps tool and note of the try (`<tool> <toolVersion>:
+//! <note>`) and which `ok` empties. The answer's `tries` is then `doclingTries`.
+//!
+//! **`poor` without `md` at the last stage** of the media type (OCR of an image, docling of a PDF,
+//! the only family of other types) is booked as `empty`, with `poor without md` in `mdNote`, so
+//! that the record stays in a list (an image goes on to docling); at an earlier stage `poor`
+//! without texts hands the document on, and in docling after an earlier stage it stays `poor`.
 
 use serde_json::{Map, Value, json};
 
@@ -197,13 +203,6 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     } else {
         vec![]
     };
-    if stale.len() > MAX_IMAGES {
-        return Err(error(
-            "dms.too_many_images",
-            "the document has too many images of an earlier md to replace in one call",
-            json!({ "id": id, "count": stale.len(), "hint": "a clerk starts the rendering again with dms:retry (what render), then render again" }),
-        ));
-    }
     // a frozen image of an earlier md is kept (it cannot be deleted) and counted, as in `retry`
     let mut kept = 0;
     let mut deletable = Vec::with_capacity(stale.len());
@@ -215,6 +214,14 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         }
     }
     let stale = deletable;
+    // the limit counts only the images to delete; frozen ones stay and cost nothing
+    if stale.len() > MAX_IMAGES {
+        return Err(error(
+            "dms.too_many_images",
+            "the document has too many images of an earlier md to replace in one call",
+            json!({ "id": id, "count": stale.len(), "hint": "a clerk starts the rendering again with dms:retry (what render), then render again" }),
+        ));
+    }
     // parts follow their whole: created in its first room, the kernel lists them in all of them
     let room = if stores && !frozen && !images.is_empty() {
         Some(rooms_of(view).into_iter().next().ok_or_else(|| {
@@ -235,6 +242,8 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         let mut values = Map::new();
         values.insert("doclingOutcome".into(), json!(outcome));
         values.insert("doclingTries".into(), json!(docling_tries));
+        // tool and note of the try, which mdTool and mdNote (of the earlier stage) do not take
+        values.insert("doclingNote".into(), json!(docling_note(tool, tool_version, note)));
         let first = state.first_update(values).expect("a record to proceed with");
         caller.order(&first)?;
         let mut out = json!({ "id": id, "tries": docling_tries });
@@ -248,8 +257,14 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         Some(s) if s == stage => state.attribute("mdTries").and_then(Value::as_i64).unwrap_or(0) + 1,
         _ => 1,
     };
+    // `poor` without md at the last stage would leave the record in no list: booked as `empty`
+    let poor_without_md = outcome == "poor" && !stores && !after && is_last_stage(media, stage);
+    let outcome = if poor_without_md { "empty" } else { outcome };
     let omitted = frozen && stores;
     let mut notes: Vec<&str> = note.into_iter().collect();
+    if poor_without_md {
+        notes.push(NOTE_POOR_WITHOUT_MD);
+    }
     if omitted {
         notes.push(NOTE_IMAGES_OMITTED);
     }
@@ -280,6 +295,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     if after {
         values.insert("doclingOutcome".into(), json!(outcome));
         values.insert("doclingTries".into(), json!(docling_tries));
+        values.insert("doclingNote".into(), Value::Null);
     }
     let first = state.first_update(values).expect("a record to proceed with");
     caller.order(&first)?;
@@ -317,6 +333,24 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         out["imagesKept"] = json!(kept);
     }
     Ok(out)
+}
+
+/// `mdNote` addition when `poor` without `md` at the last stage was booked as `empty`.
+pub const NOTE_POOR_WITHOUT_MD: &str = "poor without md";
+
+/// `doclingNote` of a try of docling after an earlier stage without `ok`:
+/// `<tool> <toolVersion>: <note>`, without the parts not given.
+pub fn docling_note(tool: &str, tool_version: Option<&str>, note: Option<&str>) -> String {
+    let mut text = tool.to_string();
+    if let Some(v) = tool_version {
+        text.push(' ');
+        text.push_str(v);
+    }
+    if let Some(n) = note {
+        text.push_str(": ");
+        text.push_str(n);
+    }
+    text
 }
 
 /// `mdNote` addition when a frozen document got `md` without its images.

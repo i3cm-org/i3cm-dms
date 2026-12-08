@@ -371,13 +371,13 @@ fn retry_render_empties_the_backlog_mark() {
         RREC,
         ID,
         json!({ "mediaType": "image/png", "hasMd": true, "mdNote": "stage unknown", "mdTries": 0,
-                "doclingOutcome": "failed", "doclingTries": 1, "doclingBacklog": true }),
+                "doclingOutcome": "failed", "doclingTries": 1, "doclingBacklog": true, "doclingNote": "docling 2.1: timeout" }),
     );
     let system = carrier(doc("image/png", &["dms:md"], json!({})), vec![rec]);
     run(&clerk("r-a"), &system, "render").unwrap();
     let ops = system.ops();
     let reset = &ops[0]["types"][RR];
-    for field in ["doclingOutcome", "doclingTries", "doclingBacklog", "mdNote"] {
+    for field in ["doclingOutcome", "doclingTries", "doclingBacklog", "doclingNote", "mdNote"] {
         assert!(reset.get(field).is_some_and(Value::is_null), "{field}: {reset}");
     }
 }

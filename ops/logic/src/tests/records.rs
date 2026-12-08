@@ -385,6 +385,7 @@ fn reset_values_clear_every_attempt_field() {
         "doclingOutcome",
         "doclingTries",
         "doclingBacklog",
+        "doclingNote",
     ] {
         assert_eq!(r[f], Value::Null, "{f}");
     }

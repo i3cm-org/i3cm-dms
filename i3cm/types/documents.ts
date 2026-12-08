@@ -59,7 +59,8 @@ export class Document {
  * - `mdOutcome`: `ok` closes the gap; `poor` and `empty` close it, except that a PDF then climbs
  *   from its text layer (`text`) to OCR and from OCR to docling; `skipped` closes it; `failed`
  *   keeps it open for the same family until the third try. At the last stage `poor` may come with
- *   `md`, which the module then stores for search.
+ *   `md`, which the module then stores for search; `poor` without `md` there is booked as `empty`
+ *   (with `poor without md` in `mdNote`).
  * - `mdTries`: tries of the family in `mdStage`, counted by the module; 0 before the first.
  * - `mdPages`, `mdChars`, `mdTables`: figures of the result, if the renderer reports them.
  * - `imagesPending`: `md` was stored for a frozen document without its images (the module does
@@ -72,6 +73,9 @@ export class Document {
  * - `doclingBacklog`: the document had `md` already when the module was upgraded; docling after an
  *   earlier stage takes it from the backlog (named filter `needsMdDoclingBacklog`), after the
  *   current work. Only ever `true` or empty.
+ * - `doclingNote`: tool, version and note of the last try of docling after an earlier stage without
+ *   `ok` (`<tool> <toolVersion>: <note>`), which `mdTool` and `mdNote` (of the stage the `md` is
+ *   from) do not take. Each try overwrites it; `ok` empties it, as does every reset of the record.
  *
  * Every way of starting again (new content, `md` ended, `dms:retry`) empties all fields of an
  * attempt, the docling fields and the backlog mark included.
@@ -96,6 +100,7 @@ export class RenderRecord {
   @indexed doclingOutcome?: Enum<"ok" | "poor" | "empty" | "skipped" | "failed">;
   doclingTries?: Int;
   @indexed doclingBacklog?: boolean;
+  doclingNote?: string;
 }
 
 /**

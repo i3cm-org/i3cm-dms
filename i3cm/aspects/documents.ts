@@ -77,7 +77,7 @@ const renderedRecordNode = {
     toolVersion: "mdToolVersion", tries: "mdTries", triedAt: "mdTriedAt", pages: "mdPages",
     chars: "mdChars", tables: "mdTables", note: "mdNote", imagesPending: "imagesPending",
     doclingOutcome: "doclingOutcome", doclingTries: "doclingTries", doclingBacklog: "doclingBacklog",
-    documentId: "documentId",
+    doclingNote: "doclingNote", documentId: "documentId",
   },
   subNodes: { document: { path: "document" } },
 };
