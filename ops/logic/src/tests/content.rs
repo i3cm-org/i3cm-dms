@@ -472,3 +472,28 @@ fn a_held_lock_on_the_record_refuses_the_new_content_with_a_hint() {
     assert_eq!(v["error_id"], "lock.held");
     assert_eq!(v["hint"], crate::gone::HINT_LOCKED, "{e}");
 }
+
+/// New content at a record after docling: the docling fields and the backlog mark are emptied with
+/// the rest of the attempt.
+#[test]
+fn replaced_content_empties_the_docling_fields() {
+    let f = with_records(
+        Fake::new(view(Some("sha256:aaaa"), "application/pdf", &["dms:md"], &[], false)),
+        vec![record(
+            RR,
+            RREC,
+            ID,
+            json!({ "mediaType": "application/pdf", "hasMd": true, "mdStage": "ocr", "mdOutcome": "ok",
+                    "doclingOutcome": "failed", "doclingTries": 2, "doclingBacklog": true }),
+        )],
+    );
+    run(&f);
+    let ops = f.ops();
+    let reset = ops
+        .iter()
+        .find(|o| o["op"] == "update" && o["id"] == RREC)
+        .expect("the record is reset");
+    for field in ["doclingOutcome", "doclingTries", "doclingBacklog"] {
+        assert!(reset["types"][RR].get(field).is_some_and(Value::is_null), "{field}: {reset}");
+    }
+}

@@ -155,9 +155,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.5.0-alpha.2""#));
+    assert!(flat.contains(r#"version: "0.5.0-alpha.3""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.5.0-alpha.2""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.5.0-alpha.3""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer, then OCR after `poor` or `empty`, then docling

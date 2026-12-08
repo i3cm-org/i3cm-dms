@@ -511,7 +511,6 @@ fn a_stage_that_does_not_handle_the_media_type_is_refused() {
     let texts = json!({ "md": "a" });
     for (media, stage) in [
         ("image/png", "text"),
-        ("image/png", "docling"),
         ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "convert"),
         ("application/msword", "docling"),
         ("text/plain", "ocr"),
@@ -539,6 +538,7 @@ fn a_stage_that_does_not_handle_the_media_type_is_refused() {
     assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("\"dms.render_mail\""));
     for (media, stage) in [
         ("IMAGE/PNG", "ocr"),
+        ("image/png", "docling"),
         ("text/plain; charset=utf-8", "text"),
         ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "docling"),
         ("text/rtf", "convert"),
@@ -703,4 +703,214 @@ fn a_frozen_document_always_answers_images_omitted_and_keeps_the_mark_without_md
     let out = render(&caller, &system, &bare("text", "failed"), NOW).unwrap();
     assert!(out.get("imagesOmitted").is_none());
     assert!(caller.ops()[0]["types"][RR].get("imagesPending").is_none());
+}
+
+/// A document with `md` from an earlier stage; `record` holds the attributes of its record beyond
+/// the copies.
+fn with_md(media: &str, record: Value, images: &[&str]) -> Value {
+    let mut v = doc(media, &["dms:md"], None, images);
+    v["_record"] = record;
+    v
+}
+
+fn docling(outcome: &str) -> Value {
+    let mut p = bare("docling", outcome);
+    p["tool"] = json!("docling");
+    p
+}
+
+/// docling after an earlier stage, `ok`: a PDF after its text layer or OCR, an image after OCR
+/// judged ok or poor, and a record of the backlog without a stage are taken; `md` and the images
+/// of the earlier stage are replaced, the record says `mdStage = docling`, `mdOutcome = ok`,
+/// `doclingOutcome = ok` and counts the docling try.
+#[test]
+fn docling_after_an_earlier_stage_replaces_md_with_ok() {
+    let cases = [
+        ("application/pdf", json!({ "mdStage": "text", "mdOutcome": "ok", "mdTries": 1 })),
+        ("application/pdf", json!({ "mdStage": "ocr", "mdOutcome": "ok", "mdTries": 1 })),
+        ("image/jpeg", json!({ "mdStage": "ocr", "mdOutcome": "ok", "mdTries": 1 })),
+        ("image/jpeg", json!({ "mdStage": "ocr", "mdOutcome": "poor", "mdTries": 2 })),
+        ("image/tiff", json!({ "mdNote": "stage unknown", "doclingBacklog": true })),
+        (
+            "application/pdf",
+            json!({ "mdStage": "ocr", "mdOutcome": "ok", "doclingOutcome": "failed", "doclingTries": 2 }),
+        ),
+    ];
+    for (media, record) in cases {
+        let (caller, mut system) = hosts(with_md(media, record.clone(), &["i-old"]));
+        system.images = vec!["i-old".into()];
+        let mut p = ok_params();
+        p["images"] = json!([]);
+        let out = render(&caller, &system, &p, NOW).unwrap_or_else(|e| panic!("{media} {record}: {e}"));
+        let tries = record.get("doclingTries").and_then(Value::as_i64).unwrap_or(0) + 1;
+        assert_eq!(out, json!({ "id": ID, "tries": tries }), "{media} {record}");
+        let rec = &caller.ops()[0]["types"][RR];
+        assert_eq!(
+            (
+                rec["mdStage"].clone(),
+                rec["mdOutcome"].clone(),
+                rec["doclingOutcome"].clone(),
+                rec["doclingTries"].clone()
+            ),
+            (json!("docling"), json!("ok"), json!("ok"), json!(tries)),
+            "{media} {record}"
+        );
+        assert_eq!(rec["hasMd"], true);
+        assert_eq!(caller.orders.borrow()[0]["expectVersions"], json!({ REC: 7 }));
+        assert_eq!(
+            system.ops(),
+            vec![
+                json!({ "op": "delete", "id": "i-old" }),
+                json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](images/img-001.png/img-001.png)" }),
+            ],
+            "{media} {record}: the images of the earlier md go, md is replaced"
+        );
+    }
+}
+
+/// docling after an earlier stage, any other outcome: `md`, `mdStage` and `mdOutcome` stay, the
+/// record keeps only the attempt (`doclingOutcome`, `doclingTries` counted from empty as 0), and
+/// nothing is written as the carrier. With texts or images such a call is refused, also `poor`.
+#[test]
+fn docling_after_an_earlier_stage_keeps_md_without_ok() {
+    for outcome in ["skipped", "poor", "empty", "failed"] {
+        let (caller, system) = hosts(with_md(
+            "image/jpeg",
+            json!({ "mdStage": "ocr", "mdOutcome": "poor", "mdTries": 1 }),
+            &[],
+        ));
+        let out = render(&caller, &system, &docling(outcome), NOW).unwrap();
+        assert_eq!(out, json!({ "id": ID, "tries": 1 }), "{outcome}");
+        assert_eq!(
+            caller.ops(),
+            vec![json!({ "op": "update", "id": REC, "types": { RR: { "doclingOutcome": outcome, "doclingTries": 1 } } })],
+            "{outcome}: only the attempt"
+        );
+        assert!(system.ops().is_empty(), "{outcome}: md stays");
+    }
+    // the tries go on from the record
+    let (caller, system) = hosts(with_md(
+        "application/pdf",
+        json!({ "mdStage": "text", "mdOutcome": "ok", "doclingOutcome": "failed", "doclingTries": 2 }),
+        &[],
+    ));
+    assert_eq!(render(&caller, &system, &docling("failed"), NOW).unwrap()["tries"], 3);
+    assert_eq!(caller.ops()[0]["types"][RR]["doclingTries"], 3);
+    // poor with texts, or images, would replace md: refused, nothing written
+    for extra in [
+        json!({ "md": "better?" }),
+        json!({ "images": [{ "ticket": "tk_i", "mediaType": "image/png", "name": "a.png" }] }),
+    ] {
+        let (caller, system) = hosts(with_md("image/jpeg", json!({ "mdStage": "ocr", "mdOutcome": "ok" }), &[]));
+        let mut p = docling("poor");
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let e = render(&caller, &system, &p, NOW).unwrap_err();
+        assert!(e.contains("\"dms.render_payload_without_ok\""), "{extra}: {e}");
+        assert!(caller.ops().is_empty() && system.ops().is_empty(), "{extra}: nothing written");
+    }
+}
+
+/// docling at a document with `md` that docling after an earlier stage does not offer (another
+/// renderer was faster, docling was there already, the third failure, a DOCX, a stage of its own, a
+/// record marked false): the error `dms.md_present`, nothing written. Other families get the error
+/// at every document with `md`. `done: "md_present"` comes only from a record that said
+/// `hasMd = false`.
+#[test]
+fn docling_where_it_is_not_due_is_md_present() {
+    let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    let cases = [
+        (
+            "application/pdf",
+            json!({ "mdStage": "ocr", "mdOutcome": "ok", "doclingOutcome": "ok", "doclingTries": 1 }),
+        ),
+        (
+            "application/pdf",
+            json!({ "mdStage": "ocr", "mdOutcome": "ok", "doclingOutcome": "skipped", "doclingTries": 1 }),
+        ),
+        (
+            "image/jpeg",
+            json!({ "mdStage": "ocr", "mdOutcome": "poor", "doclingOutcome": "failed", "doclingTries": 3 }),
+        ),
+        ("application/pdf", json!({ "mdStage": "docling", "mdOutcome": "ok" })),
+        ("application/pdf", json!({ "mdStage": "docling", "mdOutcome": "poor" })),
+        (docx, json!({ "mdStage": "docling", "mdOutcome": "ok" })),
+        ("application/pdf", json!({})),
+        (
+            "application/pdf",
+            json!({ "mdStage": "ocr", "mdOutcome": "ok", "doclingBacklog": false }),
+        ),
+        ("text/plain", json!({ "mdStage": "text", "mdOutcome": "ok" })),
+    ];
+    for (media, record) in cases {
+        let (caller, system) = hosts(with_md(media, record.clone(), &[]));
+        let e = atomically(&[&caller, &system], || render(&caller, &system, &ok_params(), NOW)).unwrap_err();
+        assert!(
+            e.contains("\"dms.md_present\"") && e.contains("\"status\":409"),
+            "{media} {record}: {e}"
+        );
+        assert!(caller.ops().is_empty() && system.ops().is_empty(), "{media} {record}");
+    }
+    // another family at a record docling after an earlier stage offers: the error as well
+    let (caller, system) = hosts(with_md("application/pdf", json!({ "mdStage": "ocr", "mdOutcome": "ok" }), &[]));
+    let mut p = ok_params();
+    p["stage"] = json!("ocr");
+    assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("\"dms.md_present\""));
+    // a record that said hasMd = false is healed with done, also for docling
+    let (caller, system) = hosts(with_md("application/pdf", json!({ "mdStage": "ocr", "mdOutcome": "ok" }), &[]));
+    let mut rec = record_of(&with_md("application/pdf", json!({ "mdStage": "ocr", "mdOutcome": "ok" }), &[]));
+    rec["parts"][0]["attributes"]["hasMd"] = json!(false);
+    let mut system = system.with(REC, rec.clone());
+    system.query_items = vec![rec];
+    let out = atomically(&[&caller, &system], || render(&caller, &system, &docling("skipped"), NOW)).unwrap();
+    assert_eq!(out, json!({ "id": ID, "done": "md_present" }));
+    assert!(caller.ops().is_empty());
+}
+
+/// Images reach docling: a JPEG whose OCR found no text is taken by docling through the ladder
+/// and gets `md`; OCR judged poor stores the text at the image, which then waits for docling after
+/// an earlier stage.
+#[test]
+fn images_reach_docling_after_ocr() {
+    let (caller, system) = hosts(doc("image/jpeg", &[], Some(("ocr", 1)), &[]));
+    let out = render(&caller, &system, &ok_params(), NOW).unwrap();
+    assert_eq!(out["tries"], 1);
+    let rec = &caller.ops()[0]["types"][RR];
+    assert_eq!((rec["mdStage"].clone(), rec["hasMd"].clone()), (json!("docling"), json!(true)));
+    assert!(rec.get("doclingOutcome").is_none(), "through the ladder, not docling after");
+    assert!(system.ops().iter().any(|o| o["op"] == "text"));
+
+    let (caller, system) = hosts(doc("image/jpeg", &[], None, &[]));
+    let p = json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "poor", "tool": "t", "md": "Konto 1" });
+    render(&caller, &system, &p, NOW).unwrap();
+    let mut rec = caller.ops()[0]["types"][RR].as_object().unwrap().clone();
+    assert_eq!(
+        (rec["mdStage"].clone(), rec["mdOutcome"].clone(), rec["hasMd"].clone()),
+        (json!("ocr"), json!("poor"), json!(true))
+    );
+    rec.insert("mediaType".into(), json!("image/jpeg"));
+    assert_eq!(
+        crate::docling::docling_after(|n| rec.get(n).filter(|v| !v.is_null())),
+        Some(crate::docling::Queue::Current)
+    );
+}
+
+/// docling after an earlier stage at a frozen document: `md` is replaced (a derived text), no
+/// image is created or deleted, the record says `imagesPending`.
+#[test]
+fn docling_after_an_earlier_stage_at_a_frozen_document() {
+    let mut view = with_md("application/pdf", json!({ "mdStage": "text", "mdOutcome": "ok" }), &["i-old"]);
+    view["frozen"] = json!(true);
+    let (caller, mut system) = hosts(view);
+    system.images = vec!["i-old".into()];
+    let out = render(&caller, &system, &ok_params(), NOW).unwrap();
+    assert_eq!(out, json!({ "id": ID, "tries": 1, "imagesOmitted": 1 }));
+    let rec = &caller.ops()[0]["types"][RR];
+    assert_eq!(
+        (rec["doclingOutcome"].clone(), rec["imagesPending"].clone()),
+        (json!("ok"), json!(true))
+    );
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](images/img-001.png/img-001.png)" })]
+    );
 }

@@ -218,3 +218,26 @@ fn a_held_lock_on_a_record_of_a_deleted_document_is_explained() {
     assert_eq!(v["error_id"], "lock.held");
     assert!(v["hint"].as_str().unwrap().contains("lock"), "{e}");
 }
+
+/// `md` ended at a record after docling: the reset empties the docling fields and the backlog mark
+/// too, so that the document runs like a new one (the same reset as new content and `retry`).
+#[test]
+fn ended_md_empties_the_docling_fields() {
+    let f = carrier(
+        "image/jpeg",
+        &[],
+        vec![record(
+            RR,
+            RREC,
+            json!({ "mediaType": "image/jpeg", "hasMd": true, "mdStage": "docling", "mdOutcome": "ok", "mdTries": 1,
+                    "doclingOutcome": "ok", "doclingTries": 1, "doclingBacklog": true }),
+        )],
+    );
+    on_text(&f, &hook()).unwrap();
+    let ops = f.ops();
+    let reset = &ops.last().unwrap()["types"][RR];
+    for field in ["doclingOutcome", "doclingTries", "doclingBacklog", "mdStage", "mdOutcome"] {
+        assert!(reset.get(field).is_some_and(Value::is_null), "{field}: {reset}");
+    }
+    assert_eq!(reset["hasMd"], false);
+}

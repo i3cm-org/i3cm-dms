@@ -1,7 +1,7 @@
 import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
 
 /** Requires kernel 0.12. */
-export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-alpha.2" };
+export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-alpha.3" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
  * lie there (a second room under the root room until the kernel knows room paths such as
@@ -163,16 +163,23 @@ export const hooks: HookDef[] = [
  * Each holds records of documents without `md` (`hasMd = false`) whose media type the family
  * handles and that were not tried yet, or whose family failed fewer than three times. A PDF climbs
  * a ladder: its text layer first (family `text`), OCR after the text layer was judged `poor` or
- * `empty`, docling after OCR was judged `poor` or `empty`. Media types are copies of the
- * document's, lower case without parameters. Mails have no record. Frozen documents are in the
- * lists like any other: their derived texts are written with `derive`.
+ * `empty`, docling after OCR was judged `poor` or `empty`. An image goes to OCR first, and to
+ * docling after OCR found no text. Documents with `md` from their text layer or OCR come to
+ * docling once more through two lists of their own (needsMdDoclingAfter, needsMdDoclingBacklog).
+ * Media types are copies of the document's, lower case without parameters. Mails have no record.
+ * Frozen documents are in the lists like any other: their derived texts are written with `derive`.
  */
 export const filters: Record<string, FilterDef> = {
-  /** DOCX, PPTX, XLSX; PDFs after OCR judged them `poor` or `empty`. */
+  /**
+   * DOCX, PPTX, XLSX; PDFs after OCR judged them `poor` or `empty`; images after OCR found no text
+   * (`empty`; an image judged `poor` keeps its OCR text as `md` and comes to docling through
+   * needsMdDoclingAfter).
+   */
   needsMdDocling: { type: "dms:RenderRecord", where: `hasMd = false
     and ((mediaType in ('application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') and mdStage.empty())
       or (mediaType = 'application/pdf' and mdStage = 'ocr' and mdOutcome in ('poor', 'empty'))
-      or (mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') and mdStage = 'docling' and mdOutcome = 'failed' and mdTries < 3))` },
+      or (mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage = 'ocr' and mdOutcome = 'empty')
+      or (mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage = 'docling' and mdOutcome = 'failed' and mdTries < 3))` },
   /** The text layer of PDFs not tried yet; recorded as family `text`. */
   needsMdTextLayer: { type: "dms:RenderRecord", where: `hasMd = false
     and mediaType = 'application/pdf'
@@ -207,11 +214,35 @@ export const filters: Record<string, FilterDef> = {
     and mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')
     and (mdStage.empty()
       or (mediaType = 'application/pdf' and mdStage in ('text', 'ocr') and mdOutcome in ('poor', 'empty'))
+      or (mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage = 'ocr' and mdOutcome = 'empty')
       or (mdOutcome = 'failed' and mdTries < 3
-        and ((mdStage = 'docling' and mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))
+        and ((mdStage = 'docling' and mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif'))
           or (mdStage = 'ocr' and mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf'))
           or (mdStage = 'convert' and mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf'))
           or (mdStage = 'text' and mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html', 'application/pdf')))))` },
+  /**
+   * docling after an earlier stage, current work: PDFs and images whose `md` came from their text
+   * layer or OCR judged `ok`, and images whose OCR was judged `poor` (kept as `md` until then);
+   * not yet tried by docling, or failed fewer than three times. A call of `dms:render` with stage
+   * `docling` and outcome `ok` replaces `md`; any other outcome leaves it. Records of the backlog
+   * are not here.
+   */
+  needsMdDoclingAfter: { type: "dms:RenderRecord", where: `hasMd = true
+    and mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif')
+    and ((mdStage in ('text', 'ocr') and mdOutcome = 'ok')
+      or (mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage = 'ocr' and mdOutcome = 'poor'))
+    and (doclingOutcome.empty() or (doclingOutcome = 'failed' and doclingTries < 3))
+    and doclingBacklog.empty()` },
+  /**
+   * docling after an earlier stage, backlog: records marked `doclingBacklog` (documents that had
+   * `md` already when the module was upgraded), whatever their stage; not yet tried by docling, or
+   * failed fewer than three times. The docling renderer takes from this list only while
+   * needsMdDoclingAfter is empty, so that new documents come first.
+   */
+  needsMdDoclingBacklog: { type: "dms:RenderRecord", where: `hasMd = true
+    and mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif')
+    and doclingBacklog = true
+    and (doclingOutcome.empty() or (doclingOutcome = 'failed' and doclingTries < 3))` },
   /**
    * Work list of the unpackers, on the unpacking records (`dms:UnpackRecord`; only archives have
    * one: ZIP, tar, gzip): not unpacked yet, or failed fewer than three times. While parts are added

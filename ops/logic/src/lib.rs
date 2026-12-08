@@ -24,6 +24,7 @@
 //! with the right `derive`.
 
 pub mod content;
+pub mod docling;
 pub mod file;
 pub mod gone;
 pub mod import;

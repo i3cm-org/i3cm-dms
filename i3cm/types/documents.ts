@@ -64,6 +64,17 @@ export class Document {
  * - `mdPages`, `mdChars`, `mdTables`: figures of the result, if the renderer reports them.
  * - `imagesPending`: `md` was stored for a frozen document without its images (the module does
  *   not create images of frozen documents yet).
+ * - `doclingOutcome`, `doclingTries`: docling after an earlier stage, for PDFs and images whose
+ *   `md` came from their text layer or OCR (named filter `needsMdDoclingAfter`): the outcome of
+ *   its last try and the tries, counted by the module. `ok` replaced `md` (then `mdStage` is
+ *   `docling`); any other outcome left `md`, `mdStage` and `mdOutcome` as the earlier stage did;
+ *   `failed` keeps the record in the list until the third try. Empty before the first try.
+ * - `doclingBacklog`: the document had `md` already when the module was upgraded; docling after an
+ *   earlier stage takes it from the backlog (named filter `needsMdDoclingBacklog`), after the
+ *   current work. Only ever `true` or empty.
+ *
+ * Every way of starting again (new content, `md` ended, `dms:retry`) empties all fields of an
+ * attempt, the docling fields and the backlog mark included.
  */
 @ns("dms") @noFreeze
 export class RenderRecord {
@@ -82,6 +93,9 @@ export class RenderRecord {
   mdTables?: Int;
   mdNote?: string;
   @indexed imagesPending?: boolean;
+  @indexed doclingOutcome?: Enum<"ok" | "poor" | "empty" | "skipped" | "failed">;
+  doclingTries?: Int;
+  @indexed doclingBacklog?: boolean;
 }
 
 /**

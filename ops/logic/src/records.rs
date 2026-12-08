@@ -24,6 +24,7 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::docling::{Queue, docling_after};
 use crate::render::FAMILIES;
 use crate::unpack::is_archive;
 use crate::view::{attribute, has_text, is_frozen, media_type};
@@ -90,8 +91,9 @@ pub fn renderable(media: Option<&str>) -> bool {
     FAMILIES.iter().any(|(_, types)| types.iter().any(|t| t.eq_ignore_ascii_case(&m)))
 }
 
-/// The values of a rendering record that was not tried yet: every field of an attempt empty,
-/// `mdTries = 0`, `hasMd = false`, `mediaType` as given.
+/// The values of a rendering record that was not tried yet: every field of an attempt empty (also
+/// those of docling after an earlier stage and the backlog mark), `mdTries = 0`, `hasMd = false`,
+/// `mediaType` as given. A document reset so runs like a new one.
 pub fn reset_render_values(media: &str) -> Map<String, Value> {
     let mut v = Map::new();
     for f in [
@@ -105,6 +107,9 @@ pub fn reset_render_values(media: &str) -> Map<String, Value> {
         "mdTables",
         "mdNote",
         "imagesPending",
+        "doclingOutcome",
+        "doclingTries",
+        "doclingBacklog",
     ] {
         v.insert(f.into(), Value::Null);
     }
@@ -218,6 +223,15 @@ impl RecordState {
     pub fn attribute(&self, name: &str) -> Option<&Value> {
         attribute(&self.record()?.1, self.type_, name)
     }
+    /// Whether docling after an earlier stage is due for the kept rendering record
+    /// ([`docling_after`]), read with its copies corrected from the document.
+    pub fn docling_after(&self) -> Option<Queue> {
+        if self.type_ != RENDER_RECORD {
+            return None;
+        }
+        let copies = self.copies();
+        docling_after(|name| copies.get(name).or_else(|| self.attribute(name)))
+    }
     /// The copies of a rendering record that differ from the document (`hasMd`, `mediaType`), with
     /// the values of the document; empty for unpacking records and in-step copies.
     pub fn copies(&self) -> Map<String, Value> {
@@ -320,9 +334,10 @@ pub enum Decision {
 }
 
 /// `render`: a gone document or `md` present at a record that said otherwise are done; `md`
-/// present at a record in step is the error `dms.md_present`. `replaces_md` lets a call that may
-/// replace `md` (docling after OCR) proceed with `md` present.
-pub fn render_start(state: &RecordState, replaces_md: bool) -> Result<Decision, String> {
+/// present at a record in step is the error `dms.md_present`, except for a call of the family
+/// docling (`docling`) at a record that [`docling_after`] offers: that call may replace `md`. When
+/// another renderer was faster, the record is no longer offered and the call gets the error.
+pub fn render_start(state: &RecordState, docling: bool) -> Result<Decision, String> {
     if state.gone() {
         return Ok(Decision::Done(Healing::DocumentGone));
     }
@@ -333,15 +348,23 @@ pub fn render_start(state: &RecordState, replaces_md: bool) -> Result<Decision, 
             json!({ "id": state.id, "hint": "only documents in the work lists of the renderers are rendered; a clerk gives a document without a record yet one with dms:retry (what render)" }),
         ));
     }
-    if state.has_md() && !replaces_md {
-        if state.said_md() == Some(true) {
-            return Err(error(
-                "dms.md_present",
-                "the document has md already",
-                json!({ "id": state.id, "hint": "to render it again, call dms:retry with what render" }),
-            ));
+    if state.has_md() {
+        if state.said_md() != Some(true) {
+            return Ok(Decision::Done(Healing::MdPresent));
         }
-        return Ok(Decision::Done(Healing::MdPresent));
+        if docling && state.docling_after().is_some() {
+            return Ok(Decision::Proceed);
+        }
+        let hint = if docling {
+            "docling is not due for this document (any more): another renderer was faster, or its md is final; release the lock"
+        } else {
+            "to render it again, call dms:retry with what render"
+        };
+        return Err(error(
+            "dms.md_present",
+            "the document has md already",
+            json!({ "id": state.id, "hint": hint }),
+        ));
     }
     Ok(Decision::Proceed)
 }
@@ -456,23 +479,23 @@ pub enum Start {
 }
 
 /// The start of `render` (`RENDER_RECORD`) in its order: read, guard, decide, heal.
-pub fn start_render(caller: &dyn Host, system: &dyn Host, id: &str, replaces_md: bool) -> Result<Start, String> {
+pub fn start_render(caller: &dyn Host, system: &dyn Host, id: &str, docling: bool) -> Result<Start, String> {
     let state = read_record_state(system, RENDER_RECORD, id)?;
     guard(caller, &state)?;
-    let decision = render_start(&state, replaces_md)?;
+    let decision = render_start(&state, docling)?;
     finish(system, state, decision)
 }
 
 /// The start of `render` bound to the content the renderer worked on (`contentHash`,
 /// `sha256:<hex>`): read, guard, then a gone document is healed, other content refuses the call
 /// with `dms.content_changed` (nothing written, nothing to heal), and only then the decision.
-pub fn start_render_on(caller: &dyn Host, system: &dyn Host, id: &str, replaces_md: bool, content_hash: &str) -> Result<Start, String> {
+pub fn start_render_on(caller: &dyn Host, system: &dyn Host, id: &str, docling: bool, content_hash: &str) -> Result<Start, String> {
     let state = read_record_state(system, RENDER_RECORD, id)?;
     guard(caller, &state)?;
     if let Some(d) = state.document.as_ref().filter(|d| d.get("content").is_some_and(Value::is_object)) {
         check_content(d, id, content_hash)?;
     }
-    let decision = render_start(&state, replaces_md)?;
+    let decision = render_start(&state, docling)?;
     finish(system, state, decision)
 }
 

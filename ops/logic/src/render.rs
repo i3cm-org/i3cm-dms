@@ -20,7 +20,8 @@
 //! * a document without a record (no tool family handles its media type) is refused
 //!   (`dms.not_renderable`); a document that is gone, or that has `md` while its record said
 //!   otherwise, is answered with success and `done` after the record is corrected
-//!   ([`records`](crate::records)); `md` present at a record in step is `dms.md_present`;
+//!   ([`records`](crate::records)); `md` present at a record in step is `dms.md_present`,
+//!   except for docling after an earlier stage (below);
 //! * the stage must be a tool family that handles the document's media type, for every outcome
 //!   (`dms.stage_mismatch`).
 //!
@@ -37,6 +38,16 @@
 //! A document whose content was removed since its record was made answers `done: "no_content"`
 //! and loses its record.
 //! The former image parameter `upload` is refused (`dms.bad_params`).
+//!
+//! **docling after an earlier stage.** A call of the family docling at a document with `md` is
+//! taken exactly when [`docling_after`](crate::docling::docling_after) offers its record (a PDF or
+//! an image whose `md` came from its text layer or OCR, or a record of the backlog); else it is
+//! `dms.md_present`, also when another renderer was faster. Its tries are counted in
+//! `doclingTries`, its outcome in `doclingOutcome`. `ok` replaces `md` (and so `mdplain`) and the
+//! images as a new rendering does and sets `mdStage = docling`, `mdOutcome = ok`; any other outcome
+//! leaves `md`, `mdStage` and `mdOutcome` as they are, carries no texts and no images
+//! (`dms.render_payload_without_ok`, also for `poor`) and writes only `doclingOutcome` and
+//! `doclingTries`. The answer's `tries` is then `doclingTries`.
 
 use serde_json::{Map, Value, json};
 
@@ -130,10 +141,19 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     }
 
     // the record: read as the carrier, the caller guarded, a settled matter healed
-    let state = match start_render_on(caller, system, id, false, content_hash)? {
+    let state = match start_render_on(caller, system, id, stage == "docling", content_hash)? {
         Start::Answer(a) => return Ok(a),
         Start::Proceed(state) => state,
     };
+    // docling after an earlier stage: the document keeps its md unless docling succeeds
+    let after = state.has_md();
+    if after && carries && outcome != "ok" {
+        return Err(error(
+            "dms.render_payload_without_ok",
+            "after an earlier stage, only the outcome ok carries texts and images",
+            json!({ "id": id, "outcome": outcome, "hint": "report the outcome without texts and images; the md of the earlier stage stays" }),
+        ));
+    }
     let view = state.document.as_ref().expect("a document that is not gone");
     if is_mail(view) {
         return Err(error(
@@ -194,6 +214,21 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         None
     };
 
+    // docling after an earlier stage: its tries are counted apart from those of the earlier stage
+    let docling_tries = state.attribute("doclingTries").and_then(Value::as_i64).unwrap_or(0) + 1;
+    if after && outcome != "ok" {
+        // md, mdStage and mdOutcome stay as the earlier stage left them; only the attempt is kept
+        let mut values = Map::new();
+        values.insert("doclingOutcome".into(), json!(outcome));
+        values.insert("doclingTries".into(), json!(docling_tries));
+        let first = state.first_update(values).expect("a record to proceed with");
+        caller.order(&first)?;
+        let mut out = json!({ "id": id, "tries": docling_tries });
+        if frozen {
+            out["imagesOmitted"] = json!(0);
+        }
+        return Ok(out);
+    }
     // first write: the record in the renderer's identity, bound to the version read
     let tries = match state.attribute("mdStage").and_then(Value::as_str) {
         Some(s) if s == stage => state.attribute("mdTries").and_then(Value::as_i64).unwrap_or(0) + 1,
@@ -228,6 +263,10 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     for (a, v) in figures {
         values.insert(a.into(), v.map_or(Value::Null, |n| json!(n)));
     }
+    if after {
+        values.insert("doclingOutcome".into(), json!(outcome));
+        values.insert("doclingTries".into(), json!(docling_tries));
+    }
     let first = state.first_update(values).expect("a record to proceed with");
     caller.order(&first)?;
 
@@ -255,7 +294,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     if !ops.is_empty() {
         system.order(&Value::Array(ops))?;
     }
-    let mut out = json!({ "id": id, "tries": tries });
+    let mut out = json!({ "id": id, "tries": if after { docling_tries } else { tries } });
     // at a frozen document always, also 0: no image of the call is stored
     if frozen {
         out["imagesOmitted"] = json!(images.len());
@@ -266,9 +305,25 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
 /// `mdNote` addition when a frozen document got `md` without its images.
 pub const NOTE_IMAGES_OMITTED: &str = "images omitted: frozen";
 
-/// The media types each tool family handles, as in the named filters of `module.ts`.
+/// The media types each tool family handles, as in the named filters of `module.ts`. docling takes
+/// images only after OCR: through the ladder after OCR found no text, or as docling after an
+/// earlier stage ([`docling`](crate::docling)); a fresh image is in the OCR lists only.
 pub const FAMILIES: [(&str, &[&str]); 4] = [
-    ("docling", &[PDF, DOCX, PPTX, XLSX]),
+    (
+        "docling",
+        &[
+            PDF,
+            DOCX,
+            PPTX,
+            XLSX,
+            "image/tiff",
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "image/bmp",
+            "image/gif",
+        ],
+    ),
     (
         "ocr",
         &["image/tiff", "image/jpeg", "image/png", "image/webp", "image/bmp", "image/gif", PDF],
@@ -320,7 +375,9 @@ pub fn handles(stage: &str, media_type: Option<&str>) -> bool {
 
 /// Whether no stage follows `stage` for a document of this media type. Only a PDF climbs a ladder:
 /// its text layer (`text`) and OCR are followed by the next stage when judged poor (see the named
-/// filters in `module.ts`).
+/// filters in `module.ts`). For an image OCR is the last stage: `poor` keeps its `md` until docling
+/// after an earlier stage replaces it; only an image whose OCR found no text (`empty`) goes on to
+/// docling through the lists.
 pub fn is_last_stage(media_type: Option<&str>, stage: &str) -> bool {
     let pdf = media_type.is_some_and(|m| m.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(PDF));
     !(pdf && (stage == "text" || stage == "ocr"))

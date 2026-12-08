@@ -143,9 +143,21 @@ fn md_present_with_a_record_in_step_is_an_error() {
     let e = start_render(&drone(), &sys, ID, false).unwrap_err();
     assert!(e.contains("dms.md_present") && e.contains("\"status\":409"), "{e}");
     assert!(sys.ops().is_empty());
-    // a call that may replace md goes on
+    // docling at a record docling after an earlier stage does not offer: the error as well
+    let state = read_record_state(&sys, RENDER_RECORD, ID).unwrap();
+    assert!(render_start(&state, true).unwrap_err().contains("dms.md_present"));
+    // docling at a record it offers goes on (md from OCR judged ok); another family does not
+    let sys = system(
+        Some(document("application/pdf", &["dms:md"])),
+        vec![record(
+            REC,
+            RENDER_RECORD,
+            json!({ "mediaType": "application/pdf", "hasMd": true, "mdStage": "ocr", "mdOutcome": "ok" }),
+        )],
+    );
     let state = read_record_state(&sys, RENDER_RECORD, ID).unwrap();
     assert_eq!(render_start(&state, true).unwrap(), Decision::Proceed);
+    assert!(render_start(&state, false).unwrap_err().contains("dms.md_present"));
 }
 
 /// A gone document: its records of both kinds are deleted, with success.
@@ -370,6 +382,9 @@ fn reset_values_clear_every_attempt_field() {
         "mdTables",
         "mdNote",
         "imagesPending",
+        "doclingOutcome",
+        "doclingTries",
+        "doclingBacklog",
     ] {
         assert_eq!(r[f], Value::Null, "{f}");
     }

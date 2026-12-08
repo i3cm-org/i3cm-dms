@@ -60,12 +60,14 @@ export const sources = aspect("sources", {
   },
 });
 
-/** A rendering record: the attempt, and its document as a sub-node. */
+/** A rendering record: the attempt, docling after an earlier stage, and its document as a sub-node. */
 const renderRecordNode = {
   attributes: {
     mediaType: "mediaType", stage: "mdStage", outcome: "mdOutcome", tool: "mdTool",
     toolVersion: "mdToolVersion", tries: "mdTries", triedAt: "mdTriedAt", pages: "mdPages",
-    chars: "mdChars", tables: "mdTables", note: "mdNote", imagesPending: "imagesPending", documentId: "documentId",
+    chars: "mdChars", tables: "mdTables", note: "mdNote", imagesPending: "imagesPending",
+    doclingOutcome: "doclingOutcome", doclingTries: "doclingTries", doclingBacklog: "doclingBacklog",
+    documentId: "documentId",
   },
   subNodes: { document: { path: "document" } },
 };

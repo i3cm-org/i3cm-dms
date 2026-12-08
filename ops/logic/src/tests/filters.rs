@@ -7,6 +7,9 @@
 
 use std::collections::BTreeSet;
 
+use serde_json::{Map, Value, json};
+
+use crate::docling::{DOCLING_AFTER_TYPES, DOCLING_AFTER_WHERE, DOCLING_BACKLOG_WHERE, IMAGE_TYPES, Queue, docling_after};
 use crate::render::{FAMILIES, handles, is_last_stage};
 
 const LISTS: [&str; 7] = [
@@ -29,6 +32,9 @@ struct Doc<'a> {
     rendition: Option<(&'a str, &'a str, i64)>,
     unpack: Option<(&'a str, i64, i64)>,
     state: Option<&'a str>,
+    /// `doclingOutcome`, `doclingTries`.
+    docling: Option<(&'a str, i64)>,
+    backlog: Option<bool>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -50,6 +56,9 @@ impl Doc<'_> {
             "unpackTries" => self.unpack.map(|u| Val::Num(u.1)),
             "unpackParts" => self.unpack.map(|u| Val::Num(u.2)),
             "unpackState" => self.state.map(|s| Val::Str(s.into())),
+            "doclingOutcome" => self.docling.map(|d| Val::Str(d.0.into())),
+            "doclingTries" => self.docling.map(|d| Val::Num(d.1)),
+            "doclingBacklog" => self.backlog.map(Val::Bool),
             other => panic!("unknown path {other}"),
         }
     }
@@ -222,14 +231,16 @@ fn matches(filter: &str, doc: &Doc) -> bool {
 }
 
 /// The work lists a document belongs in, written out from the ladder: fresh documents go to the
-/// first family of their media type; a failure below three tries goes back to its family; a PDF
-/// judged poor or empty climbs from the text layer to OCR and from OCR to docling.
+/// first family of their media type (an image to OCR, though docling handles it too); a failure
+/// below three tries goes back to its family; a PDF judged poor or empty climbs from the text layer
+/// to OCR and from OCR to docling; an image whose OCR found no text goes on to docling.
 fn expected(doc: &Doc) -> BTreeSet<&'static str> {
     let mut out = BTreeSet::new();
     if doc.md {
         return out;
     }
     let pdf = doc.media == PDF;
+    let image = IMAGE_TYPES.contains(&doc.media);
     let family = |stage: &str| -> Vec<&'static str> {
         if !handles(stage, Some(doc.media)) {
             return vec![];
@@ -245,10 +256,14 @@ fn expected(doc: &Doc) -> BTreeSet<&'static str> {
     };
     match doc.rendition {
         None if pdf => out.extend(["needsMdTextLayer", "needsMdOcrFirst"]),
+        None if image => out.extend(family("ocr")),
         None => out.extend(STAGES.iter().flat_map(|s| family(s))),
         Some((stage, "failed", tries)) if tries < 3 => out.extend(family(stage)),
         Some(("text", "poor" | "empty", _)) if pdf => out.extend(["needsMdOcr", "needsMdOcrFirst"]),
         Some(("ocr", "poor" | "empty", _)) if pdf => {
+            out.insert("needsMdDocling");
+        }
+        Some(("ocr", "empty", _)) if image => {
             out.insert("needsMdDocling");
         }
         Some(_) => {}
@@ -297,6 +312,8 @@ fn work_lists_take_the_documents_of_the_ladder() {
                     rendition: *r,
                     unpack: None,
                     state: None,
+                    docling: None,
+                    backlog: None,
                 };
                 let got: BTreeSet<&str> = filters.iter().filter(|(_, f)| matches(f, &doc)).map(|(n, _)| *n).collect();
                 assert_eq!(got, expected(&doc), "{m} md={md} {r:?}");
@@ -350,6 +367,8 @@ fn needs_unpack_takes_archives_until_they_are_closed() {
                 rendition: None,
                 unpack: *u,
                 state,
+                docling: None,
+                backlog: None,
             };
             // a record with parts being added (`partial`), waiting for its archive or with
             // leftover parts is never offered
@@ -387,5 +406,183 @@ fn every_filter_stays_within_the_kernels_term_limit() {
         assert!(terms <= MAX_TERMS, "filter at byte {at} has {terms} terms");
         seen += 1;
     }
-    assert_eq!(seen, LISTS.len() + 1, "the seven render lists and needsUnpack");
+    assert_eq!(
+        seen,
+        LISTS.len() + 3,
+        "the seven render lists, the two of docling after and needsUnpack"
+    );
+}
+
+/// The attributes of a sample record as the module reads them, for [`docling_after`].
+fn attributes(doc: &Doc) -> Map<String, Value> {
+    let mut a = Map::new();
+    for path in [
+        "hasMd",
+        "mediaType",
+        "mdStage",
+        "mdOutcome",
+        "mdTries",
+        "doclingOutcome",
+        "doclingTries",
+        "doclingBacklog",
+    ] {
+        if let Some(v) = doc.get(path) {
+            a.insert(
+                path.into(),
+                match v {
+                    Val::Str(s) => json!(s),
+                    Val::Num(n) => json!(n),
+                    Val::Bool(b) => json!(b),
+                },
+            );
+        }
+    }
+    a
+}
+
+fn queue(doc: &Doc) -> Option<Queue> {
+    let a = attributes(doc);
+    docling_after(|name| a.get(name))
+}
+
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// docling after an earlier stage: the function and the two named filters give the same answer
+/// for every sample record (every media type of the families, with and without `md`, every stage
+/// and outcome, every docling outcome and try, with and without the backlog mark), and no record
+/// is in both lists. The conditions in `module.ts` are the constants next to the function.
+#[test]
+fn docling_after_and_its_two_filters_agree() {
+    let lists = named(&["needsMdDoclingAfter", "needsMdDoclingBacklog"]);
+    let (after, backlog) = (&lists[0].1, &lists[1].1);
+    assert_eq!(flat(after), flat(DOCLING_AFTER_WHERE), "needsMdDoclingAfter");
+    assert_eq!(flat(backlog), flat(DOCLING_BACKLOG_WHERE), "needsMdDoclingBacklog");
+    for name in ["needsMdDoclingAfter", "needsMdDoclingBacklog"] {
+        assert!(crate::tests::module_src().contains(&format!("  {name}: {{ type: \"dms:RenderRecord\", where: `hasMd = true")));
+    }
+    let mut media: Vec<&str> = FAMILIES.iter().flat_map(|(_, t)| t.iter().copied()).collect();
+    media.sort();
+    media.dedup();
+    media.push("application/zip");
+    for m in DOCLING_AFTER_TYPES {
+        assert!(handles("docling", Some(m)), "the family docling takes {m}");
+    }
+    let mut renditions = vec![None];
+    for stage in STAGES {
+        for outcome in OUTCOMES {
+            renditions.push(Some((stage, outcome, 1)));
+        }
+    }
+    let mut doclings = vec![None];
+    for outcome in OUTCOMES {
+        for tries in 1..=3 {
+            doclings.push(Some((outcome, tries)));
+        }
+    }
+    let (mut current, mut kept) = (0, 0);
+    for m in &media {
+        for md in [false, true] {
+            for r in &renditions {
+                for d in &doclings {
+                    for b in [None, Some(true), Some(false)] {
+                        let doc = Doc {
+                            md,
+                            media: m,
+                            rendition: *r,
+                            unpack: None,
+                            state: None,
+                            docling: *d,
+                            backlog: b,
+                        };
+                        let q = queue(&doc);
+                        let (in_after, in_backlog) = (matches(after, &doc), matches(backlog, &doc));
+                        let case = format!("{m} md={md} {r:?} {d:?} backlog={b:?}");
+                        assert_eq!(in_after, q == Some(Queue::Current), "{case}");
+                        assert_eq!(in_backlog, q == Some(Queue::Backlog), "{case}");
+                        assert!(!(in_after && in_backlog), "{case}: in both");
+                        current += usize::from(in_after);
+                        kept += usize::from(in_backlog);
+                    }
+                }
+            }
+        }
+    }
+    assert!(current > 0 && kept > 0, "{current} {kept}");
+}
+
+/// The cases of docling after an earlier stage one by one.
+#[test]
+fn docling_after_takes_pdfs_after_ok_and_images_after_ok_and_poor() {
+    const JPEG: &str = "image/jpeg";
+    const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    fn at<'a>(
+        media: &'a str,
+        md: bool,
+        rendition: Option<(&'a str, &'a str, i64)>,
+        docling: Option<(&'a str, i64)>,
+        backlog: Option<bool>,
+    ) -> Doc<'a> {
+        Doc {
+            md,
+            media,
+            rendition,
+            unpack: None,
+            state: None,
+            docling,
+            backlog,
+        }
+    }
+    let lists = |doc: &Doc| -> BTreeSet<&'static str> {
+        let mut all = LISTS.to_vec();
+        all.extend(["needsMdDoclingAfter", "needsMdDoclingBacklog"]);
+        named(&all).into_iter().filter(|(_, f)| matches(f, doc)).map(|(n, _)| n).collect()
+    };
+    fn only(names: &[&'static str]) -> BTreeSet<&'static str> {
+        names.iter().copied().collect()
+    }
+    // md from the text layer or OCR judged ok: current work, for a PDF and an image
+    for (media, stage) in [(PDF, "text"), (PDF, "ocr"), (JPEG, "ocr")] {
+        let d = at(media, true, Some((stage, "ok", 1)), None, None);
+        assert_eq!(queue(&d), Some(Queue::Current), "{media} {stage}");
+        assert_eq!(lists(&d), only(&["needsMdDoclingAfter"]), "{media} {stage}");
+    }
+    // not a DOCX, and not after docling itself
+    assert_eq!(queue(&at(DOCX, true, Some(("docling", "ok", 1)), None, None)), None);
+    assert_eq!(queue(&at(PDF, true, Some(("docling", "ok", 1)), None, None)), None);
+    // an image judged poor by OCR keeps md and is current work; a PDF judged poor has no md and
+    // climbs the ladder instead
+    let jpeg_poor = at(JPEG, true, Some(("ocr", "poor", 1)), None, None);
+    assert_eq!(lists(&jpeg_poor), only(&["needsMdDoclingAfter"]));
+    let pdf_poor = at(PDF, false, Some(("ocr", "poor", 1)), None, None);
+    assert_eq!(lists(&pdf_poor), only(&["needsMdDocling", "needsMd"]));
+    // an image whose OCR found no text has no md and goes to docling through the ladder
+    let jpeg_empty = at(JPEG, false, Some(("ocr", "empty", 1)), None, None);
+    assert_eq!(lists(&jpeg_empty), only(&["needsMdDocling", "needsMd"]));
+    // a fresh image: OCR first, not docling
+    assert_eq!(
+        lists(&at(JPEG, false, None, None, None)),
+        only(&["needsMdOcr", "needsMdOcrFirst", "needsMd"])
+    );
+    // after docling: skipped, ok and the third failure leave both lists; failed below three comes back
+    for (outcome, tries, back) in [
+        ("skipped", 1, false),
+        ("ok", 1, false),
+        ("failed", 1, true),
+        ("failed", 2, true),
+        ("failed", 3, false),
+    ] {
+        let d = at(JPEG, true, Some(("ocr", "poor", 1)), Some((outcome, tries)), None);
+        assert_eq!(queue(&d).is_some(), back, "{outcome} {tries}");
+        assert_eq!(lists(&d).is_empty(), !back, "{outcome} {tries}");
+    }
+    // the backlog: also without a stage (stage unknown), never in the current list
+    for r in [None, Some(("ocr", "ok", 1)), Some(("text", "poor", 1))] {
+        let d = at(PDF, true, r, None, Some(true));
+        assert_eq!(queue(&d), Some(Queue::Backlog), "{r:?}");
+        assert_eq!(lists(&d), only(&["needsMdDoclingBacklog"]), "{r:?}");
+        let done = at(PDF, true, r, Some(("ok", 1)), Some(true));
+        assert!(lists(&done).is_empty() && queue(&done).is_none(), "{r:?} after ok");
+    }
 }
