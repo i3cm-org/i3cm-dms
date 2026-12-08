@@ -151,7 +151,7 @@ fn binders_hold_their_documents_in_items() {
 
     let aspects = flat_of(include_str!("../../../i3cm/aspects/documents.ts"));
     let view = &aspects[aspects.find(r#"export const binders = aspect("binders""#).unwrap()..];
-    let view = &view[..view.find("export const").unwrap_or(view.len())];
+    let view = &view[..view[1..].find("export const").map_or(view.len(), |i| i + 1)];
     assert!(view.contains(r#"documentCount: "items.count()""#), "{view}");
     assert!(
         view.contains(r#"documents: { path: "items", folder: true, dropType: "dms:Document" }"#),
