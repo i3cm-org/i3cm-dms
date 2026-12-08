@@ -53,8 +53,8 @@ is refused. `source` must be an object id (a UUID): a malformed one gives
 `dms.bad_source`. The module's reserved rooms are refused as `room`
 (`dms.reserved_room`, 409): the placeholder room `dms-nobody`, the work room
 once a later version brings it, and the room of a scan source (its documents
-come with `source`; the module says so only to a caller who may create
-documents in that room, anyone else gets the kernel's `rights.denied`). `title` defaults to the file name, else to `Document <date>`;
+come with `source`; the module checks this for every caller, so the answer
+tells whether an id is the room of a scan source). `title` defaults to the file name, else to `Document <date>`;
 `documentDate` is `YYYY-MM-DD`; `concerns` lists up to 100 object ids, each of
 which the caller must be able to read.
 
