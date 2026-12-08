@@ -5,34 +5,35 @@
 //!
 //! * `import` stores a file as a document, in a scan source or a room, with its duplicate key;
 //!   a file already imported from the same source is refused.
-//! * `render` stores the result of a renderer: the rendering record and, when the rendering
-//!   succeeded, images (created by the carrier `system`), `md` and `mdplain`.
-//! * `setMdplain` stores `mdplain` for a document that has `md` but no `mdplain`.
+//! * `render` stores the result of a renderer: its rendering record (`dms:RenderRecord`) and,
+//!   when the rendering succeeded, images (created by the carrier `system`) and `md`.
 //! * `createScanSource` creates a scan source with its own room and its readers.
-//! * `onContent` (hook after new content of a document): keeps `contentHash` in step with the
-//!   content and, when the content was replaced, discards what was derived from the old one
-//!   (`md`, `mdplain`, images, rendition record, the link `duplicateOf`), so that the document is
-//!   rendered again; the parts of an archive and its unpacking record go as well.
 //! * `addParts` and `finishUnpack` store what an unpacker takes out of an archive: its files as parts
-//!   of it, and the record of the attempt with the table of contents.
+//!   of it, the record of the attempt (`dms:UnpackRecord`) and the table of contents.
 //! * `file` places a document in a room, or moves it between rooms, for a clerk of both rooms;
 //!   the carrier `system` moves it.
+//! * `retry` starts rendering or unpacking of a document again; `sweepRecords` deletes records
+//!   whose document is gone.
+//! * Hooks: `onContent` (new content: records, `contentHash`, derived results discarded), `onText`
+//!   (new or ended `md`: `mdplain` cut from it, record in step), `onGone` (a deleted document: its
+//!   records go).
 //!
-//! Building blocks for records as objects of their own and for rooms with several placements:
-//! `mdplain` (cutting `mdplain` from `md`), `parts` (deleting the parts of an archive in batches),
-//! `records` (reconciling a record with its document, answers with `done`), `file` and `retry`
-//! (the checks of the operations `file`, `retry` and `sweepRecords`).
+//! The records of rendering and unpacking are objects of their own in the work room, one per
+//! document and kind, found by `documentId` (`records`). They are the renderers' and unpackers'
+//! work items, also for frozen documents, whose derived texts `md` and `mdplain` the module writes
+//! with the right `derive`.
 
 pub mod content;
 pub mod file;
+pub mod gone;
 pub mod import;
 pub mod mdplain;
 pub mod parts;
-pub mod plain;
 pub mod records;
 pub mod render;
 pub mod retry;
 pub mod source;
+pub mod text;
 pub mod time;
 pub mod unpack;
 pub mod view;
@@ -40,10 +41,12 @@ pub mod view;
 use serde_json::{Value, json};
 
 pub use content::on_content;
+pub use gone::on_gone;
 pub use import::import;
-pub use plain::set_mdplain;
 pub use render::render;
+pub use retry::{retry, sweep_records};
 pub use source::{check_source_link, create_scan_source};
+pub use text::on_text;
 pub use unpack::{add_parts, finish_unpack};
 
 /// The module's carriers as the catalog names them (qualified with the module).
@@ -51,8 +54,10 @@ pub const CARRIER_SYSTEM: &str = "dms:system";
 pub const CARRIER_ROOMS: &str = "dms:rooms";
 
 pub const DOCUMENT: &str = "dms:Document";
+/// The attached rendering record of versions before 0.5: only read and detached.
 pub const RENDITION: &str = "dms:Rendition";
 pub const IMAGE: &str = "dms:Image";
+/// The attached unpacking record of versions before 0.5: only read and detached.
 pub const UNPACK: &str = "dms:UnpackAttempt";
 pub const SCAN_SOURCE: &str = "dms:ScanSource";
 pub const ROOM: &str = "base:Room";
@@ -68,6 +73,8 @@ pub const LINK_CONTAINER: &str = "dms:Document.container";
 pub const LINK_SOURCE_ROOM: &str = "dms:ScanSource.room";
 pub const LINK_READERS: &str = "dms:ScanSource.readers";
 pub const LINK_PARENT: &str = "base:Room.parent";
+pub const LINK_RENDER_RECORD: &str = "dms:RenderRecord.document";
+pub const LINK_UNPACK_RECORD: &str = "dms:UnpackRecord.document";
 
 pub const END_IMAGES: &str = "images";
 pub const END_PARTS: &str = "parts";
@@ -79,6 +86,8 @@ pub const END_ROOM: &str = "room";
 pub const END_SCAN_SOURCE: &str = "scanSource";
 /// End of a loose part at its frozen whole (only with loose parts).
 pub const END_CONTAINER_OF: &str = "containerOf";
+/// End of a record at its document.
+pub const END_DOCUMENT: &str = "document";
 
 pub const TEXT_MD: &str = "dms:md";
 pub const TEXT_MDPLAIN: &str = "dms:mdplain";
@@ -109,6 +118,14 @@ pub trait Host {
     fn rooms(&self) -> Result<Value, String> {
         Ok(json!({}))
     }
+    /// A text of an object (`text_type` qualified, e.g. `dms:md`); an error if it cannot be read.
+    fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
+        Err(error(
+            "object.not_found",
+            "no such text",
+            json!({ "id": id, "textType": text_type }),
+        ))
+    }
     /// Whether this identity may do `art` (`read`, `write`, `write@ns:Type`, `create@ns:Type`,
     /// `remove`, `delete`) on the object now; `false` for objects it cannot see. At a room the
     /// kernel answers only `create@ns:Type` (may an object of the type be created in it); a type
@@ -120,9 +137,10 @@ pub trait Host {
 
 /// Name of the module room.
 pub const MODULE_ROOM: &str = "dms";
-/// Name of the work room: only the records of rendering and unpacking lie there. Not yet created
-/// by this version; checks that name it skip it while the tenant has no such room.
-pub const WORK_ROOM: &str = "dms/work";
+/// Name of the work room: only the records of rendering and unpacking lie there. A second room of
+/// the module under the root room, as the kernel knows no room paths in the manifest yet; checks
+/// that name it skip it while a tenant has no such room.
+pub const WORK_ROOM: &str = "dms-work";
 /// Name of the placeholder room: always empty. Profiles that are assigned at the room of a scan
 /// source have it as their fixed room, so that an assignment without a room reads nothing.
 pub const PLACEHOLDER_ROOM: &str = "dms-nobody";
@@ -135,6 +153,20 @@ pub(crate) fn reserved_rooms(host: &dyn Host) -> Result<Vec<String>, String> {
         .iter()
         .filter_map(|n| rooms.get(*n).and_then(Value::as_str).map(String::from))
         .collect())
+}
+
+/// An error of the kernel with the module's `hint` (the next step) put in, for errors the module
+/// can explain (`lock.held` while a drone works on a record); other text stays as it is.
+pub(crate) fn with_hint(e: String, id: &str, hint: &str) -> String {
+    if error_id(&e).as_deref() != Some(id) {
+        return e;
+    }
+    let mut v: Value = serde_json::from_str(&e).unwrap_or(Value::Null);
+    v["hint"] = json!(hint);
+    if let Some(p) = v.get_mut("params").filter(|p| p.is_object()) {
+        p["hint"] = json!(hint);
+    }
+    v.to_string()
 }
 
 /// The error for a reserved room named as `param`.
@@ -198,7 +230,7 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.archive_waiting"
         | "dms.content_changed"
         | "dms.md_present"
-        | "dms.mdplain_present"
+        | "dms.unpack_stale"
         | "dms.not_renderable"
         | "dms.not_a_part"
         | "dms.part_follows_whole"
@@ -211,7 +243,6 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.stage_mismatch"
         | "dms.too_many_images"
         | "dms.no_content"
-        | "dms.no_md"
         | "dms.concern_not_readable"
         | "dms.too_many_duplicates"
         | "dms.not_an_archive"

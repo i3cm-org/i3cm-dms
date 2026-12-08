@@ -33,10 +33,10 @@ fn system(doc: Option<Value>, records: Vec<Value>) -> Fake {
     f
 }
 
-/// A drone that reads the document and may write the record.
+/// A drone that reads the document, may write the record and has `derive` on the document.
 fn drone() -> Fake {
     let mut f = Fake::new(json!({ "id": ID }));
-    f.may_on = vec![(REC.into(), "write".into())];
+    f.may_on = vec![(REC.into(), "write".into()), (ID.into(), "derive".into())];
     f
 }
 
@@ -255,7 +255,10 @@ fn extra_records_are_deleted_after_the_guard() {
     );
     assert!(start_render(&drone(), &sys2, ID, false).unwrap_err().contains("rights.denied"));
     assert!(sys2.orders.borrow().is_empty());
-    assert_eq!(sys.queries.borrow()[0], json!({ "equals": { "documentId": ID } }));
+    assert_eq!(
+        sys.queries.borrow()[0],
+        json!({ "where": format!("documentId = '{ID}'"), "limit": 20 })
+    );
 }
 
 /// `retry` resets: it proceeds with `md` present and heals only a gone document.
@@ -297,7 +300,7 @@ fn a_frozen_archive_closes_its_record_with_success() {
     assert_eq!(
         sys.ops(),
         vec![
-            json!({ "op": "update", "id": REC, "types": { UNPACK_RECORD: { "unpackOutcome": "skipped", "unpackState": null, "unpackNote": "frozen" } } })
+            json!({ "op": "update", "id": REC, "types": { UNPACK_RECORD: { "unpackOutcome": "skipped", "unpackState": null, "unpackNote": "frozen", "unpackTries": 1 } } })
         ]
     );
     // closed already: nothing written, the same answer
@@ -314,9 +317,70 @@ fn a_frozen_archive_closes_its_record_with_success() {
     assert_eq!(unpack_start(&state).unwrap(), Decision::Done(Healing::FrozenArchive));
     heal(&sys, &state, Healing::FrozenArchive).unwrap();
     assert!(sys.ops().is_empty());
+    // a failed or partial record is still open: closed, one more try
+    for open in [
+        json!({ "unpackOutcome": "failed", "unpackTries": 2 }),
+        json!({ "unpackOutcome": "partial", "unpackTries": 2 }),
+    ] {
+        let mut d = document("application/zip", &[]);
+        d["frozen"] = json!(true);
+        let sys = system(Some(d), vec![record(REC, UNPACK_RECORD, open)]);
+        start_unpack(&caller, &sys, ID).unwrap();
+        assert_eq!(sys.ops()[0]["types"][UNPACK_RECORD]["unpackTries"], 3);
+        assert_eq!(sys.ops()[0]["types"][UNPACK_RECORD]["unpackOutcome"], "skipped");
+    }
 
     let e = start_unpack(&caller, &system(Some(document("application/pdf", &[])), vec![]), ID).unwrap_err();
     assert!(e.contains("dms.not_an_archive"));
     let sys = system(Some(document("application/zip", &[])), vec![record(REC, UNPACK_RECORD, json!({}))]);
     assert!(matches!(start_unpack(&caller, &sys, ID).unwrap(), Start::Proceed(s) if s.version() == Some(json!(7))));
+}
+
+/// The guard asks for `derive` on the document: a drone that may write its record but has no
+/// `derive` is denied before anything is written, for frozen and other documents.
+#[test]
+fn the_guard_needs_derive_on_the_document() {
+    for frozen in [false, true] {
+        let mut doc = document("application/pdf", &[]);
+        doc["frozen"] = json!(frozen);
+        let sys = system(Some(doc), vec![record(REC, RENDER_RECORD, json!({ "hasMd": false }))]);
+        let mut caller = Fake::new(json!({ "id": ID }));
+        caller.may_on = vec![(REC.into(), "write".into())];
+        let e = start_render(&caller, &sys, ID, false).unwrap_err();
+        assert!(e.contains("rights.denied") && e.contains("derive"), "{e}");
+        assert!(sys.orders.borrow().is_empty());
+        caller.may_on.push((ID.into(), "derive".into()));
+        assert!(matches!(start_render(&caller, &sys, ID, false).unwrap(), Start::Proceed(_)));
+    }
+}
+
+/// The values that reset a record clear every field of an attempt and keep the copies.
+#[test]
+fn reset_values_clear_every_attempt_field() {
+    use crate::records::{reset_render_values, reset_unpack_values};
+    let r = reset_render_values("application/pdf");
+    for f in [
+        "mdStage",
+        "mdOutcome",
+        "mdTriedAt",
+        "mdTool",
+        "mdToolVersion",
+        "mdPages",
+        "mdChars",
+        "mdTables",
+        "mdNote",
+        "imagesPending",
+    ] {
+        assert_eq!(r[f], Value::Null, "{f}");
+    }
+    assert_eq!(
+        (r["mdTries"].clone(), r["hasMd"].clone(), r["mediaType"].clone()),
+        (json!(0), json!(false), json!("application/pdf"))
+    );
+    let u = reset_unpack_values(Some("stale"));
+    assert_eq!(u["unpackState"], "stale");
+    assert_eq!(
+        (u["unpackParts"].clone(), u["unpackTries"].clone(), u["unpackOutcome"].clone()),
+        (json!(0), json!(0), Value::Null)
+    );
 }

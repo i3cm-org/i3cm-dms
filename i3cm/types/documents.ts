@@ -1,4 +1,4 @@
-import { ns, hasContent, texts, noGrep, indexed, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
+import { ns, hasContent, texts, derivedTexts, noGrep, noFreeze, indexed, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 
 /**
@@ -8,8 +8,11 @@ import { Carrier, Room } from "@i3cm/base";
  * - `html`: the HTML part of a mail, verbatim (empty for scans and files);
  * - `md`: the best Markdown of the content; images only as links to the parts in `images`, never
  *   embedded;
- * - `mdplain`: `md` without images, stored together with `md` by the renderer or later with
- *   `setMdplain`. Only this text is searched.
+ * - `mdplain`: cut from `md` by the module whenever `md` is written, on every way: without images,
+ *   image placeholders, HTML comments and raw HTML; links keep their text; control characters
+ *   other than newline and tab go. Ended with `md`. Only this text is searched.
+ * `md` and `mdplain` are derived texts: they stay writable with the right `derive` when the
+ * document is frozen; `txt` and `html` are content and freeze with it.
  * A document can be attached to any object through `concerns`; every object then shows its
  * documents at the opposite end `documents`. `contentHash` is the duplicate key with its method as
  * prefix (`sha256:<hex>` for files); `duplicateOf` points to the original with the same content.
@@ -20,6 +23,7 @@ import { Carrier, Room } from "@i3cm/base";
  */
 @ns("dms") @hasContent()
 @texts("txt:text/plain", "html:text/html", "md:text/markdown", "mdplain:text/markdown")
+@derivedTexts("md", "mdplain")
 @noGrep("txt", "html", "md")
 export class Document {
   @indexed title!: string;
@@ -34,16 +38,90 @@ export class Document {
   /** Id of the archive (`container`), kept by the module so that the parts of an archive can be searched. */
   @indexed archiveId?: string;
   /**
-   * Of an archive, kept by the module: `started` once it has parts (it then leaves the unpackers'
-   * work list for good), `waiting` until the archive it is a part of is finished.
+   * Of an archive, written by versions before 0.5.0-alpha.2: `started` once it had parts, `waiting`
+   * until the archive it is a part of was finished. Only read and ended now; the unpacking record
+   * (`dms:UnpackRecord`) carries the state.
    */
   @indexed unpackState?: Enum<"waiting" | "started">;
 }
 
 /**
- * Record of the last attempt to produce `md` for a document, attached to it. Written by the
- * operation that stores the result of a renderer, in the renderer's identity; a clerk removes it to
- * have the document rendered again.
+ * Record of producing `md` for one document: the renderers' work item, an object of its own in the
+ * work room, for frozen documents as for any other. Created with the document's content by the
+ * module, one per document whose media type a tool family handles; a renderer locks it through a
+ * named filter and stores its result with `dms:render`. Never frozen.
+ * - `document`: the document (optional, so that a record never holds up a delete); `documentId`
+ *   repeats its id and stays when the document is gone.
+ * - `mediaType`, `hasMd`: copies of the document's media type (lower case, without parameters)
+ *   and of whether it has `md`, kept by the module for the filters.
+ * - `mdStage`: the tool family of the last attempt (`docling`, `ocr`, `convert`, `text`), empty
+ *   before the first; the filters follow it, not the free tool name `mdTool`.
+ * - `mdOutcome`: `ok` closes the gap; `poor` and `empty` close it, except that a PDF then climbs
+ *   from its text layer (`text`) to OCR and from OCR to docling; `skipped` closes it; `failed`
+ *   keeps it open for the same family until the third try. At the last stage `poor` may come with
+ *   `md`, which the module then stores for search.
+ * - `mdTries`: tries of the family in `mdStage`, counted by the module; 0 before the first.
+ * - `mdPages`, `mdChars`, `mdTables`: figures of the result, if the renderer reports them.
+ * - `imagesPending`: `md` was stored for a frozen document without its images (the module does
+ *   not create images of frozen documents yet).
+ */
+@ns("dms") @noFreeze
+export class RenderRecord {
+  document?: Ref<Document, "renderRecord", "0..1">;
+  @indexed documentId!: string;
+  @indexed mediaType!: string;
+  @indexed hasMd!: boolean;
+  @indexed mdStage?: Enum<"docling" | "ocr" | "convert" | "text">;
+  @indexed mdOutcome?: Enum<"ok" | "poor" | "empty" | "skipped" | "failed">;
+  mdTries!: Int;
+  mdTriedAt?: DateTime;
+  mdTool?: string;
+  mdToolVersion?: string;
+  mdPages?: Int;
+  mdChars?: Int;
+  mdTables?: Int;
+  mdNote?: string;
+  @indexed imagesPending?: boolean;
+}
+
+/**
+ * Record of unpacking one archive: the unpackers' work item, an object of its own in the work
+ * room. Created with the archive's content by the module; an unpacker locks it through the named
+ * filter `needsUnpack` and stores parts with `dms:addParts` and `dms:finishUnpack`. Never frozen.
+ * - `document`, `documentId`: as at `dms:RenderRecord`.
+ * - `unpackState`: `waiting` while the archive it lies in is not finished; `stale` while parts of
+ *   earlier content are still to be cleared (`dms:retry`).
+ * - `unpackOutcome`: `partial` while parts are being added; `ok`, `empty` and `skipped` (reason in
+ *   `unpackNote`; `frozen` for a frozen archive) close it; `failed` keeps an archive without parts
+ *   open until the third try. An interrupted attempt stays `partial` for a clerk.
+ * - `unpackParts`, `unpackBytes`: parts of this archive and their unpacked size, counted by the
+ *   module.
+ * - `unpackTreeParts`, `unpackTreeBytes`: only at the record of an outermost archive, the same for
+ *   the whole tree of archives inside it, which the module limits.
+ * - `unpackTries`: finished attempts; `unpackTotal`: entries the archive lists, if reported.
+ */
+@ns("dms") @noFreeze
+export class UnpackRecord {
+  document?: Ref<Document, "unpackRecord", "0..1">;
+  @indexed documentId!: string;
+  @indexed unpackState?: Enum<"waiting" | "stale">;
+  @indexed unpackOutcome?: Enum<"partial" | "ok" | "empty" | "skipped" | "failed">;
+  unpackParts!: Int;
+  unpackBytes!: Int;
+  unpackTreeParts?: Int;
+  unpackTreeBytes?: Int;
+  unpackTries!: Int;
+  unpackTriedAt?: DateTime;
+  unpackTool?: string;
+  unpackToolVersion?: string;
+  unpackTotal?: Int;
+  unpackNote?: string;
+}
+
+/**
+ * Record of the last attempt to produce `md` for a document, attached to it by versions before
+ * 0.5.0-alpha.2. Only read and detached now: no filter reads it and no code writes it; a frozen
+ * document keeps it for good. Its successor is `dms:RenderRecord`.
  * - `mdStage`: the tool family of the last attempt (`docling`, `ocr`, `convert`, `text`); the
  *   filters follow it, not the free tool name `mdTool`.
  * - `mdOutcome`: `ok` closes the gap; `poor` and `empty` close it, except that a PDF then climbs
@@ -68,9 +146,8 @@ export class Rendition {
 }
 
 /**
- * Record of unpacking an archive, attached to it. Written by the operations that store what an
- * unpacker takes out, in the unpacker's identity. To have an archive unpacked again, a clerk
- * deletes its parts, removes this record and ends `unpackState`.
+ * Record of unpacking an archive, attached to it by versions before 0.5.0-alpha.2. Only read and
+ * detached now; its successor is `dms:UnpackRecord`.
  * - `unpackOutcome`: `partial` while parts are being added; `ok`, `empty` and `skipped` (reason in
  *   `unpackNote`) close it; `failed` keeps an archive without parts open until the third try. An
  *   interrupted attempt stays `partial` for a clerk.

@@ -1,0 +1,331 @@
+use serde_json::{Value, json};
+
+use super::fake::{Fake, ID};
+use crate::records::{reset_render_record, reset_unpack_values};
+use crate::{error, retry, status_of, sweep_records};
+
+const RR: &str = "dms:RenderRecord";
+const UR: &str = "dms:UnpackRecord";
+const RREC: &str = "rrec-1";
+const UREC: &str = "urec-1";
+const CLERK: &str = "create@dms:Binder";
+
+/// A document in room `r-a` as the carrier sees it.
+fn doc(media: &str, texts: &[&str], refs: Value) -> Value {
+    json!({ "id": ID, "rooms": ["r-a"], "types": [{ "type": "dms:Document" }],
+            "parts": [{ "type": "dms:Document", "attributes": { "title": "x" } }], "texts": texts,
+            "content": { "sha256": "abc", "mediaType": media }, "references": refs })
+}
+
+fn record(type_: &str, id: &str, document: &str, attrs: Value) -> Value {
+    let mut a = attrs;
+    a["documentId"] = json!(document);
+    json!({ "id": id, "_version": 3, "types": [{ "type": type_ }], "parts": [{ "type": type_, "attributes": a }], "references": { "document": [document] } })
+}
+
+/// The carrier with the document and these records; the module room is `r-dms`.
+fn carrier(view: Value, records: Vec<Value>) -> Fake {
+    let mut f = Fake::new(view);
+    for r in records {
+        f.views.insert(r["id"].as_str().unwrap().into(), r.clone());
+        f.query_items.push(r);
+    }
+    f.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody", "dms-work": "r-work" });
+    f
+}
+
+/// A clerk in `room` who reads the document.
+fn clerk(room: &str) -> Fake {
+    let mut f = Fake::new(json!({ "id": ID }));
+    f.may_on = vec![(room.into(), CLERK.into())];
+    f.room_ids = ["r-a", "r-dms"].map(String::from).to_vec();
+    f.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody", "dms-work": "r-work" });
+    f
+}
+
+/// A part of `container` without parts of its own.
+fn part(id: &str, container: &str, frozen: bool) -> Value {
+    json!({ "id": id, "types": [{ "type": "dms:Document" }], "frozen": frozen, "references": { "container": [container], "parts": [] } })
+}
+
+fn run(caller: &Fake, system: &Fake, what: &str) -> Result<Value, String> {
+    retry(caller, system, &json!({ "id": ID, "what": what }))
+}
+
+/// Rendering again: the record is reset first (the text hook then finds it reset), the texts are
+/// ended, the images deleted; frozen images are kept and counted.
+#[test]
+fn retry_render_resets_the_record_and_clears_the_attempt() {
+    let mut view = doc("application/pdf", &["dms:md", "dms:mdplain"], json!({ "images": ["i1", "i2"] }));
+    view["types"].as_array_mut().unwrap().push(json!({ "type": "dms:Rendition" }));
+    let rec = record(
+        RR,
+        RREC,
+        ID,
+        json!({ "mediaType": "application/pdf", "hasMd": true, "mdOutcome": "ok", "mdTries": 2 }),
+    );
+    let system = carrier(view, vec![rec])
+        .with("i1", json!({ "id": "i1", "types": [{ "type": "dms:Image" }] }))
+        .with("i2", json!({ "id": "i2", "types": [{ "type": "dms:Image" }], "frozen": true }));
+    let caller = clerk("r-a");
+    assert_eq!(run(&caller, &system, "render").unwrap(), json!({ "id": ID, "kept": 1 }));
+    assert_eq!(
+        system.ops(),
+        vec![
+            reset_render_record(RREC, "application/pdf"),
+            json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null }),
+            json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": null }),
+            json!({ "op": "delete", "id": "i1" }),
+            json!({ "op": "detach", "id": ID, "type": "dms:Rendition" }),
+        ]
+    );
+    assert!(caller.ops().is_empty(), "the clerk writes nothing in its own identity");
+    // a frozen document keeps what earlier versions attached
+    let mut view = doc("application/pdf", &[], json!({}));
+    view["types"].as_array_mut().unwrap().push(json!({ "type": "dms:Rendition" }));
+    view["frozen"] = json!(true);
+    let system = carrier(view, vec![record(RR, RREC, ID, json!({ "mediaType": "application/pdf" }))]);
+    run(&caller, &system, "render").unwrap();
+    assert_eq!(system.ops(), vec![reset_render_record(RREC, "application/pdf")]);
+}
+
+#[test]
+fn retry_render_creates_a_missing_record_or_refuses() {
+    let caller = clerk("r-a");
+    let system = carrier(doc("Application/PDF", &[], json!({})), vec![]);
+    run(&caller, &system, "render").unwrap();
+    assert_eq!(
+        system.ops(),
+        vec![
+            json!({ "op": "create", "ref": "rr", "room": "dms-work", "types": { RR: { "documentId": ID, "mediaType": "application/pdf", "hasMd": false, "mdTries": 0 } } }),
+            json!({ "op": "link", "reference": "dms:RenderRecord.document", "from": "rr", "to": ID }),
+        ]
+    );
+    for media in ["application/x-unknown", "message/rfc822"] {
+        let system = carrier(doc(media, &["dms:md"], json!({})), vec![]);
+        let e = run(&caller, &system, "render").unwrap_err();
+        assert!(e.contains("\"dms.not_renderable\""), "{media}: {e}");
+        assert!(system.ops().is_empty());
+    }
+    assert_eq!(status_of("dms.not_renderable"), 409);
+}
+
+/// Unpacking again, many parts: a batch within the budget, the record says `stale` and the answer
+/// `more`; the table of contents stays until the parts are cleared.
+#[test]
+fn retry_unpack_clears_the_parts_batch_by_batch() {
+    let ids: Vec<String> = (1..=60).map(|i| format!("p{i}")).collect();
+    let mut system = carrier(
+        doc("application/zip", &["dms:md"], json!({ "parts": ids })),
+        vec![record(UR, UREC, ID, json!({ "unpackOutcome": "ok", "unpackTries": 1 }))],
+    );
+    for p in &ids {
+        system = system.with(p, part(p, ID, false));
+    }
+    let out = run(&clerk("r-a"), &system, "unpack").unwrap();
+    assert_eq!(out, json!({ "id": ID, "kept": 0, "more": true }));
+    let ops = system.ops();
+    assert_eq!(
+        ops[0],
+        json!({ "op": "update", "id": UREC, "types": { UR: { "unpackState": "stale" } } })
+    );
+    assert_eq!(ops.iter().filter(|o| o["op"] == "delete").count(), 50);
+    assert!(ops.iter().all(|o| o["op"] != "text"), "md stays while parts remain");
+}
+
+/// The last batch: the texts end, the record is reset (back in the work list), what earlier
+/// versions attached goes.
+#[test]
+fn retry_unpack_resets_the_record_once_the_parts_are_gone() {
+    let mut view = doc("application/zip", &["dms:md", "dms:mdplain"], json!({ "parts": ["p1"] }));
+    view["types"].as_array_mut().unwrap().push(json!({ "type": "dms:UnpackAttempt" }));
+    view["parts"][0]["attributes"]["unpackState"] = json!("started");
+    let system = carrier(
+        view,
+        vec![record(UR, UREC, ID, json!({ "unpackOutcome": "ok", "unpackState": "stale" }))],
+    )
+    .with("p1", part("p1", ID, false));
+    assert_eq!(run(&clerk("r-a"), &system, "unpack").unwrap(), json!({ "id": ID, "kept": 0 }));
+    assert_eq!(
+        system.ops(),
+        vec![
+            json!({ "op": "update", "id": UREC, "types": { UR: reset_unpack_values(None) } }),
+            json!({ "op": "delete", "id": "p1" }),
+            json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null }),
+            json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": null }),
+            json!({ "op": "detach", "id": ID, "type": "dms:UnpackAttempt" }),
+            json!({ "op": "update", "id": ID, "types": { "dms:Document": { "unpackState": null } } }),
+        ]
+    );
+}
+
+/// Frozen parts are kept: a new unpacking would meet their paths, so the record is closed with
+/// `skipped` and the table of contents stays.
+#[test]
+fn retry_unpack_with_frozen_parts_closes_the_record() {
+    let system = carrier(
+        doc("application/zip", &["dms:md"], json!({ "parts": ["p1", "p2"] })),
+        vec![record(UR, UREC, ID, json!({ "unpackOutcome": "ok" }))],
+    )
+    .with("p1", part("p1", ID, false))
+    .with("p2", part("p2", ID, true));
+    assert_eq!(run(&clerk("r-a"), &system, "unpack").unwrap(), json!({ "id": ID, "kept": 1 }));
+    let ops = system.ops();
+    assert_eq!(
+        ops[0],
+        json!({ "op": "update", "id": UREC, "types": { UR: { "unpackState": null, "unpackOutcome": "skipped", "unpackNote": "frozen parts kept: 1" } } })
+    );
+    assert!(ops.contains(&json!({ "op": "delete", "id": "p1" })));
+    assert!(!ops.contains(&json!({ "op": "delete", "id": "p2" })));
+    assert!(ops.iter().all(|o| o["op"] != "text"));
+}
+
+#[test]
+fn retry_unpack_creates_a_missing_record_and_refuses_documents_that_are_no_archives() {
+    let caller = clerk("r-a");
+    let system = carrier(doc("application/zip", &[], json!({})), vec![]);
+    run(&caller, &system, "unpack").unwrap();
+    assert_eq!(
+        system.ops(),
+        vec![
+            json!({ "op": "create", "ref": "ur", "room": "dms-work", "types": { UR: { "documentId": ID, "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 } } }),
+            json!({ "op": "link", "reference": "dms:UnpackRecord.document", "from": "ur", "to": ID }),
+        ]
+    );
+    let system = carrier(doc("application/pdf", &["dms:md"], json!({})), vec![]);
+    let e = run(&caller, &system, "unpack").unwrap_err();
+    assert!(e.contains("\"dms.not_an_archive\""), "{e}");
+    assert!(system.ops().is_empty());
+}
+
+/// Content replaced by a document that is no archive left parts behind (`stale`): once they are
+/// cleared the record goes; the document's own texts (its rendering) stay.
+#[test]
+fn retry_unpack_on_a_former_archive_deletes_its_record_and_keeps_the_texts() {
+    let system = carrier(
+        doc("application/pdf", &["dms:md", "dms:mdplain"], json!({ "parts": ["p1"] })),
+        vec![record(UR, UREC, ID, json!({ "unpackState": "stale" }))],
+    )
+    .with("p1", part("p1", ID, false));
+    assert_eq!(run(&clerk("r-a"), &system, "unpack").unwrap(), json!({ "id": ID, "kept": 0 }));
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "delete", "id": "p1" }), json!({ "op": "delete", "id": UREC })]
+    );
+}
+
+/// Renderers, unpackers and clerks of other rooms do not start work again; nothing is written.
+#[test]
+fn retry_is_for_clerks_of_the_document() {
+    let system = carrier(
+        doc("application/pdf", &["dms:md"], json!({})),
+        vec![record(RR, RREC, ID, json!({ "mediaType": "application/pdf", "hasMd": true }))],
+    );
+    let mut renderer = Fake::new(json!({ "id": ID }));
+    renderer.may_on = vec![(ID.into(), "derive".into()), (RREC.into(), "write".into())];
+    for caller in [renderer, clerk("r-other")] {
+        let e = run(&caller, &system, "render").unwrap_err();
+        assert!(e.contains("\"rights.denied\""), "{e}");
+    }
+    assert!(system.ops().is_empty());
+}
+
+/// A sweeper with a gone document per record of each kind, and one with its document.
+fn sweep_carrier() -> Fake {
+    let gone = |t: &str, id: &str, doc: &str| json!({ "id": id, "types": [{ "type": t }], "parts": [{ "type": t, "attributes": { "documentId": doc } }], "references": {} });
+    let mut f = carrier(
+        doc("application/pdf", &[], json!({})),
+        vec![
+            gone(RR, "rr-1", "gone-1"),
+            record(RR, "rr-2", ID, json!({})),
+            gone(UR, "ur-1", "gone-2"),
+        ],
+    );
+    f.rooms = json!({ "dms": "r-dms" });
+    f
+}
+
+/// One kind per call: first the rendering records, then (`next: "unpack:"`) the unpacking
+/// records; the end has no `next`.
+#[test]
+fn sweep_records_deletes_records_without_a_document_kind_by_kind() {
+    let caller = clerk("r-dms");
+    let system = sweep_carrier();
+    let out = sweep_records(&caller, &system, &json!({})).unwrap();
+    assert_eq!(out, json!({ "deleted": 1, "next": "unpack:" }));
+    assert_eq!(system.queries.borrow()[0], json!({ "where": "document.empty()", "limit": 50 }));
+    let out = sweep_records(&caller, &system, &json!({ "after": "unpack:" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 1 }));
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "delete", "id": "rr-1" }), json!({ "op": "delete", "id": "ur-1" })]
+    );
+}
+
+/// A kernel that does not take the query for an empty end: every record is looked at, and only
+/// those whose document the carrier cannot find are deleted.
+#[test]
+fn sweep_records_falls_back_to_all_records_and_checks_the_document() {
+    let caller = clerk("r-dms");
+    for id in ["path.bad_filter", "query.path_not_allowed", "filter.bad"] {
+        let mut system = sweep_carrier();
+        system.refuse_where = Some(("document.empty()".into(), error(id, "not this filter", json!({}))));
+        let out = sweep_records(&caller, &system, &json!({})).unwrap();
+        assert_eq!(out, json!({ "deleted": 1, "next": "unpack:" }), "{id}");
+        assert_eq!(
+            system.ops(),
+            vec![json!({ "op": "delete", "id": "rr-1" })],
+            "rr-2 keeps its document"
+        );
+        assert_eq!(system.queries.borrow()[1]["where"], "documentId.exists()");
+    }
+    // another error of the kernel is passed on
+    let mut system = sweep_carrier();
+    system.refuse_where = Some(("document.empty()".into(), error("store.unavailable", "down", json!({}))));
+    assert!(
+        sweep_records(&caller, &system, &json!({}))
+            .unwrap_err()
+            .contains("store.unavailable")
+    );
+}
+
+#[test]
+fn sweep_records_pages_with_a_cursor() {
+    let caller = clerk("r-dms");
+    let mut system = sweep_carrier();
+    system.query_items = (0..51)
+        .map(|i| {
+            json!({ "id": format!("rr-{i:03}"), "types": [{ "type": RR }],
+                    "parts": [{ "type": RR, "attributes": { "documentId": format!("gone-{i}") } }], "references": {} })
+        })
+        .collect();
+    let out = sweep_records(&caller, &system, &json!({})).unwrap();
+    assert_eq!(out, json!({ "deleted": 50, "next": "render:rr-049" }));
+    let out = sweep_records(&caller, &system, &json!({ "after": "render:rr-049" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 1, "next": "unpack:" }));
+    assert_eq!(system.queries.borrow()[1]["after"], "rr-049");
+    for bad in ["rr-049", "images:x"] {
+        let e = sweep_records(&caller, &system, &json!({ "after": bad })).unwrap_err();
+        assert!(e.contains("\"param\":\"after\""), "{bad}: {e}");
+    }
+}
+
+/// A record a drone holds the lock on: the kernel refuses the delete; the module adds a hint.
+#[test]
+fn sweep_records_explains_a_held_lock() {
+    let caller = clerk("r-dms");
+    let mut system = sweep_carrier();
+    system.fail_orders = Some(error("lock.held", "locked", json!({ "id": "rr-1" })));
+    let e = sweep_records(&caller, &system, &json!({})).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "lock.held");
+    assert!(v["params"]["hint"].as_str().unwrap().contains("try again"), "{e}");
+}
+
+#[test]
+fn sweep_records_is_for_clerks_of_the_module_room() {
+    let system = sweep_carrier();
+    let e = sweep_records(&clerk("r-a"), &system, &json!({})).unwrap_err();
+    assert!(e.contains("\"rights.denied\""), "{e}");
+    assert!(system.ops().is_empty() && system.queries.borrow().is_empty());
+}

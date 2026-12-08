@@ -1,57 +1,78 @@
 use serde_json::{Value, json};
 
-use super::fake::{Fake, ID};
+use super::fake::{Fake, ID, atomically};
 use crate::render;
 use crate::render::has_data_uri;
 
 const NOW: &str = "2026-11-28T21:30:00Z";
+const REC: &str = "rec-1";
+const RR: &str = "dms:RenderRecord";
+const HASH: &str = "sha256:abc";
 
-/// The document as the carrier sees it.
+/// The document as the carrier sees it; `rendition` is the state of its record.
 fn doc(media: &str, texts: &[&str], rendition: Option<(&str, i64)>, images: &[&str]) -> Value {
-    let mut types = vec![json!({ "type": "dms:Document" })];
-    let mut parts = vec![json!({ "type": "dms:Document", "attributes": { "title": "x" } })];
-    if let Some((stage, tries)) = rendition {
-        types.push(json!({ "type": "dms:Rendition" }));
-        parts.push(json!({ "type": "dms:Rendition", "attributes": { "mdStage": stage, "mdTries": tries, "mdNote": "old" } }));
-    }
-    json!({
-        "id": ID, "rooms": ["room-d"], "types": types, "parts": parts, "texts": texts,
+    let mut v = json!({
+        "id": ID, "rooms": ["room-d"], "types": [{ "type": "dms:Document" }],
+        "parts": [{ "type": "dms:Document", "attributes": { "title": "x" } }], "texts": texts,
         "content": { "sha256": "abc", "mediaType": media },
         "references": if images.is_empty() { json!({}) } else { json!({ "images": images }) },
-    })
+    });
+    if let Some((stage, tries)) = rendition {
+        v["_record"] = json!({ "mdStage": stage, "mdTries": tries, "mdNote": "old" });
+    }
+    v
 }
 
+/// The rendering record of a document view from [`doc`], version 7.
+fn record_of(view: &Value) -> Value {
+    let media = crate::normalize_media_type(view["content"]["mediaType"].as_str().unwrap_or(""));
+    let mut attrs = json!({ "documentId": ID, "mediaType": media, "hasMd": crate::view::has_text(view, "dms:md"), "mdTries": 0 });
+    if let Some(r) = view.get("_record").and_then(Value::as_object) {
+        for (k, v) in r {
+            attrs[k] = v.clone();
+        }
+    }
+    json!({ "id": REC, "_version": 7, "types": [{ "type": RR }], "parts": [{ "type": RR, "attributes": attrs }], "references": { "document": [ID] } })
+}
+
+/// The renderer (reads the document, writes the record, has `derive`) and the carrier (reads the
+/// document and finds its record).
 fn hosts(view: Value) -> (Fake, Fake) {
-    (Fake::new(json!({ "id": ID })), Fake::new(view))
+    let mut caller = Fake::new(json!({ "id": ID }));
+    caller.may_on = vec![(REC.into(), "write".into()), (ID.into(), "derive".into())];
+    let record = record_of(&view);
+    let mut system = Fake::new(view).with(REC, record.clone());
+    system.query_items.push(record);
+    (caller, system)
 }
 
 fn ok_params() -> Value {
     json!({
-        "id": ID, "stage": "docling", "outcome": "ok", "tool": "docling", "toolVersion": "2.5", "pages": 3, "tables": 1,
-        "md": "# A\n\n![](images/img-001.png/img-001.png)", "mdplain": "# A",
+        "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "ok", "tool": "docling", "toolVersion": "2.5", "pages": 3, "tables": 1,
+        "md": "# A\n\n![](images/img-001.png/img-001.png)",
         "images": [ { "ticket": "tk_i", "mediaType": "IMAGE/PNG", "name": "img-001.png", "page": 1, "caption": "Logo" } ],
     })
 }
 
-/// The record in the renderer's identity; images and texts as the carrier: linking an image to its
-/// document as a part needs the right to write the document, which a renderer does not have.
+/// Params of a call without texts.
+fn bare(stage: &str, outcome: &str) -> Value {
+    json!({ "id": ID, "contentHash": HASH, "stage": stage, "outcome": outcome, "tool": "t" })
+}
+
+/// The first write is one update of the record in the renderer's identity, bound to its version;
+/// images and `md` follow as the carrier: linking an image to its document as a part needs the
+/// right to write the document, which a renderer does not have. `mdplain` is left to the text hook.
 #[test]
 fn ok_writes_the_record_as_the_renderer_and_images_and_texts_as_the_carrier() {
     let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
     let out = render(&caller, &system, &ok_params(), NOW).unwrap();
     assert_eq!(out, json!({ "id": ID, "tries": 1 }));
     assert_eq!(
-        caller.ops(),
-        vec![json!({ "op": "attach", "id": ID, "type": "dms:Rendition", "values": {
-                "mdStage": "docling", "mdOutcome": "ok", "mdTries": 1, "mdTriedAt": NOW, "mdTool": "docling",
-                "mdToolVersion": "2.5", "mdPages": 3, "mdTables": 1 } })]
-    );
-    assert!(
-        caller
-            .ops()
-            .iter()
-            .all(|o| o["op"] != "create" && o["op"] != "link" && o["op"] != "content"),
-        "the renderer creates no image"
+        *caller.orders.borrow(),
+        vec![json!({ "ops": [{ "op": "update", "id": REC, "types": { RR: {
+                "mdStage": "docling", "mdOutcome": "ok", "mdTries": 1, "mdTriedAt": NOW, "mdTool": "docling", "hasMd": true,
+                "mdToolVersion": "2.5", "mdNote": null, "imagesPending": null, "mdPages": 3, "mdChars": null, "mdTables": 1 } } }],
+            "expectVersions": { REC: 7 } })]
     );
     assert_eq!(
         system.ops(),
@@ -60,25 +81,27 @@ fn ok_writes_the_record_as_the_renderer_and_images_and_texts_as_the_carrier() {
             json!({ "op": "content", "id": "img0", "mediaType": "image/png", "filename": "img-001.png", "ticket": "tk_i" }),
             json!({ "op": "link", "reference": "dms:Image.document", "from": "img0", "to": ID }),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](images/img-001.png/img-001.png)" }),
-            json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": "# A" }),
         ]
     );
 }
 
+/// Tries count per family at the record (same family +1, a new family 1, the first 1); optional
+/// values of an earlier attempt are cleared.
 #[test]
 fn tries_count_per_family_and_old_optional_values_are_cleared() {
     let (caller, system) = hosts(doc("application/pdf", &[], Some(("docling", 2)), &[]));
-    let p = json!({ "id": ID, "stage": "docling", "outcome": "failed", "tool": "docling" });
-    assert_eq!(render(&caller, &system, &p, NOW).unwrap()["tries"], 3);
+    assert_eq!(render(&caller, &system, &bare("docling", "failed"), NOW).unwrap()["tries"], 3);
     let op = &caller.ops()[0];
     assert_eq!(op["op"], "update");
-    assert_eq!(op["types"]["dms:Rendition"]["mdTries"], 3);
-    assert!(op["types"]["dms:Rendition"]["mdNote"].is_null() && op["types"]["dms:Rendition"].get("mdNote").is_some());
+    assert_eq!(op["types"][RR]["mdTries"], 3);
+    assert!(op["types"][RR]["mdNote"].is_null() && op["types"][RR].get("mdNote").is_some());
+    assert_eq!(op["types"][RR]["hasMd"], false);
     assert!(system.ops().is_empty(), "no texts without ok");
 
     let (caller, system) = hosts(doc("application/pdf", &[], Some(("docling", 1)), &[]));
-    let p = json!({ "id": ID, "stage": "ocr", "outcome": "poor", "tool": "ocrmypdf" });
-    assert_eq!(render(&caller, &system, &p, NOW).unwrap()["tries"], 1);
+    assert_eq!(render(&caller, &system, &bare("ocr", "poor"), NOW).unwrap()["tries"], 1);
+    let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
+    assert_eq!(render(&caller, &system, &bare("text", "empty"), NOW).unwrap()["tries"], 1);
 }
 
 #[test]
@@ -86,57 +109,67 @@ fn checks_refuse_before_anything_is_written() {
     let cases: Vec<(Value, Value, &str)> = vec![
         (
             doc("application/pdf", &[], None, &[]),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "ok", "tool": "t", "md": " " }),
+            "dms.render_ok_without_texts",
+        ),
+        (
+            doc("application/pdf", &[], None, &[]),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "ok", "tool": "t" }),
+            "dms.render_ok_without_texts",
+        ),
+        (
+            doc("application/pdf", &[], None, &[]),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "ok", "tool": "t", "md": "a", "mdplain": "a" }),
+            "\"param\":\"mdplain\"",
+        ),
+        (
+            doc("application/pdf", &[], None, &[]),
             json!({ "id": ID, "stage": "docling", "outcome": "ok", "tool": "t", "md": "a" }),
-            "dms.render_ok_without_texts",
+            "\"param\":\"contentHash\"",
         ),
         (
             doc("application/pdf", &[], None, &[]),
-            json!({ "id": ID, "stage": "docling", "outcome": "ok", "tool": "t", "md": "a", "mdplain": " " }),
-            "dms.render_ok_without_texts",
+            json!({ "id": ID, "contentHash": "sha256:other", "stage": "docling", "outcome": "ok", "tool": "t", "md": "a" }),
+            "dms.content_changed",
         ),
         (
             doc("application/pdf", &[], None, &[]),
-            json!({ "id": ID, "stage": "docling", "outcome": "empty", "tool": "t", "md": "a" }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "empty", "tool": "t", "md": "a" }),
             "dms.render_payload_without_ok",
         ),
         (
             doc("application/pdf", &[], None, &[]),
-            json!({ "id": ID, "stage": "ocr", "outcome": "failed", "tool": "t", "images": [ { "ticket": "u", "mediaType": "image/png", "name": "a.png" } ] }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "failed", "tool": "t", "images": [ { "ticket": "u", "mediaType": "image/png", "name": "a.png" } ] }),
             "dms.render_payload_without_ok",
         ),
         (
             doc("application/pdf", &[], None, &[]),
-            json!({ "id": ID, "stage": "docling", "outcome": "ok", "tool": "t", "md": "![](data:image/png;base64,AAAA)", "mdplain": "x" }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "ok", "tool": "t", "md": "![](data:image/png;base64,AAAA)" }),
             "dms.md_inline_image",
         ),
         (
-            doc("application/pdf", &["dms:md"], None, &[]),
-            json!({ "id": ID, "stage": "docling", "outcome": "ok", "tool": "t", "md": "a", "mdplain": "a" }),
-            "dms.md_present",
-        ),
-        (
             doc("message/rfc822", &[], None, &[]),
-            json!({ "id": ID, "stage": "text", "outcome": "ok", "tool": "t", "md": "a", "mdplain": "a" }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "text", "outcome": "ok", "tool": "t", "md": "a" }),
             "dms.render_mail",
         ),
         (
             doc("application/pdf", &[], None, &[]),
-            json!({ "id": ID, "stage": "vision", "outcome": "ok", "tool": "t" }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "vision", "outcome": "ok", "tool": "t" }),
             "\"param\":\"stage\"",
         ),
         (
             doc("application/pdf", &[], None, &[]),
-            json!({ "id": ID, "stage": "ocr", "outcome": "great", "tool": "t" }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "great", "tool": "t" }),
             "\"param\":\"outcome\"",
         ),
         (
             doc("application/pdf", &[], None, &[]),
-            json!({ "id": ID, "stage": "ocr", "outcome": "failed", "tool": "t", "pages": -1 }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "failed", "tool": "t", "pages": -1 }),
             "\"param\":\"pages\"",
         ),
         (
             doc("application/pdf", &[], None, &[]),
-            json!({ "id": ID, "stage": "ocr", "outcome": "failed" }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "failed" }),
             "\"param\":\"tool\"",
         ),
     ];
@@ -244,12 +277,12 @@ fn ok_replaces_the_images_of_an_earlier_md() {
     assert_eq!(deleted, (0..500).map(|i| format!("i{i}")).collect::<Vec<_>>());
     assert_eq!(ops[500]["op"], "create", "the new images after the deletions");
     assert_eq!(ops[503]["textType"], "dms:md");
-    assert_eq!(ops.len(), 505);
+    assert_eq!(ops.len(), 504, "no mdplain: the text hook cuts it");
     drop(orders);
 
     let (caller, mut system) = hosts(doc("application/pdf", &[], None, &["i1"]));
     system.images = vec!["i1".into()];
-    let p = json!({ "id": ID, "stage": "docling", "outcome": "poor", "tool": "docling" });
+    let p = json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "poor", "tool": "docling" });
     render(&caller, &system, &p, NOW).unwrap();
     assert!(system.ops().is_empty(), "poor keeps the images");
 }
@@ -277,17 +310,17 @@ fn a_failing_renderer_order_leaves_the_earlier_images() {
     assert!(system.ops().is_empty());
 }
 
-/// The renderer's order is bound to the version of the document read before: two renderers
-/// without a lock cannot both write.
+/// The renderer's order is bound to the version of the record read before: two renderers without
+/// a lock cannot both write, and new content (which writes the record) stops an old run.
 #[test]
 fn the_renderers_order_expects_the_version_read() {
-    let mut view = doc("application/pdf", &[], None, &[]);
-    view["_version"] = json!(7);
-    let (caller, system) = hosts(view);
+    let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
     render(&caller, &system, &ok_params(), NOW).unwrap();
     let orders = caller.orders.borrow();
-    assert_eq!(orders[0]["expectVersions"], json!({ ID: 7 }));
-    assert_eq!(orders[0]["ops"][0]["op"], "attach");
+    assert_eq!(orders.len(), 1, "the record is written once");
+    assert_eq!(orders[0]["expectVersions"], json!({ REC: 7 }));
+    assert_eq!(orders[0]["ops"][0]["op"], "update");
+    assert_eq!(orders[0]["ops"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -299,8 +332,8 @@ fn ok_on_an_attached_record_updates_it() {
     assert_eq!(render(&caller, &system, &p, NOW).unwrap()["tries"], 2);
     let op = &caller.ops()[0];
     assert_eq!(op["op"], "update");
-    assert_eq!(op["types"]["dms:Rendition"]["mdOutcome"], "ok");
-    assert_eq!(system.ops().len(), 2, "both texts");
+    assert_eq!(op["types"][RR]["mdOutcome"], "ok");
+    assert_eq!(system.ops().len(), 1, "md only");
 }
 
 #[test]
@@ -315,27 +348,27 @@ fn documents_without_content_and_wrong_types_are_refused() {
         .collect();
     for (p, expected) in [
         (
-            json!({ "id": ID, "stage": "ocr", "outcome": "failed", "tool": "t", "md": 123 }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "failed", "tool": "t", "md": 123 }),
             "\"param\":\"md\"",
         ),
         (
-            json!({ "id": ID, "stage": "ocr", "outcome": "failed", "tool": "t", "toolVersion": 2.5 }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "failed", "tool": "t", "toolVersion": 2.5 }),
             "\"param\":\"toolVersion\"",
         ),
         (
-            json!({ "id": ID, "stage": "ocr", "outcome": "failed", "tool": "t", "note": 1 }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "failed", "tool": "t", "note": 1 }),
             "\"param\":\"note\"",
         ),
         (
-            json!({ "id": ID, "stage": "ocr", "outcome": "ok", "tool": "t", "md": "a", "mdplain": "a", "images": too_many }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "ok", "tool": "t", "md": "a", "images": too_many }),
             "\"param\":\"images\"",
         ),
         (
-            json!({ "id": ID, "stage": "ocr", "outcome": "ok", "tool": "t", "md": "a", "mdplain": "a", "images": ["x"] }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "ok", "tool": "t", "md": "a", "images": ["x"] }),
             "\"param\":\"images\"",
         ),
         (
-            json!({ "id": ID, "stage": "ocr", "outcome": "ok", "tool": "t", "md": "a", "mdplain": "a", "images": [ { "ticket": "u", "mediaType": "png", "name": "a.png" } ] }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "ok", "tool": "t", "md": "a", "images": [ { "ticket": "u", "mediaType": "png", "name": "a.png" } ] }),
             "\"param\":\"mediaType\"",
         ),
     ] {
@@ -353,15 +386,14 @@ fn poor_at_the_last_stage_stores_its_texts() {
         let (caller, system) = hosts(doc(media, &[], Some(("x", 1)), &["i1"]));
         let mut system = system;
         system.images = vec!["i1".into()];
-        let p = json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "md": "Konto 1", "mdplain": "Konto 1" });
+        let p = json!({ "id": ID, "contentHash": HASH, "stage": stage, "outcome": "poor", "tool": "t", "md": "Konto 1" });
         render(&caller, &system, &p, NOW).unwrap();
-        assert_eq!(caller.ops()[0]["types"]["dms:Rendition"]["mdOutcome"], "poor", "{media}");
+        assert_eq!(caller.ops()[0]["types"][RR]["mdOutcome"], "poor", "{media}");
         assert_eq!(
             system.ops(),
             vec![
                 json!({ "op": "delete", "id": "i1" }),
                 json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "Konto 1" }),
-                json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": "Konto 1" }),
             ],
             "{media}: images of an earlier md replaced, texts stored"
         );
@@ -374,7 +406,7 @@ fn poor_at_the_last_stage_stores_its_texts() {
 fn poor_with_texts_on_an_intermediate_stage_is_refused() {
     for stage in ["text", "ocr"] {
         let (caller, system) = hosts(doc("Application/PDF", &[], None, &[]));
-        let p = json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "md": "a", "mdplain": "a" });
+        let p = json!({ "id": ID, "contentHash": HASH, "stage": stage, "outcome": "poor", "tool": "t", "md": "a" });
         let e = render(&caller, &system, &p, NOW).unwrap_err();
         assert!(e.contains("dms.poor_not_final"), "{stage}: {e}");
         assert_eq!(crate::status_of("dms.poor_not_final"), 422);
@@ -385,15 +417,15 @@ fn poor_with_texts_on_an_intermediate_stage_is_refused() {
         let image = json!([ { "ticket": "u", "mediaType": "image/png", "name": "a.png" } ]);
         for (p, expected) in [
             (
-                json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "md": "a", "mdplain": "a", "images": image }),
+                json!({ "id": ID, "contentHash": HASH, "stage": stage, "outcome": "poor", "tool": "t", "md": "a", "images": image }),
                 "dms.poor_not_final",
             ),
             (
-                json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "images": image }),
+                json!({ "id": ID, "contentHash": HASH, "stage": stage, "outcome": "poor", "tool": "t", "images": image }),
                 "dms.render_ok_without_texts",
             ),
             (
-                json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t", "md": "![](data:image/png;base64,AAAA)", "mdplain": "a" }),
+                json!({ "id": ID, "contentHash": HASH, "stage": stage, "outcome": "poor", "tool": "t", "md": "![](data:image/png;base64,AAAA)" }),
                 "dms.md_inline_image",
             ),
         ] {
@@ -407,13 +439,13 @@ fn poor_with_texts_on_an_intermediate_stage_is_refused() {
         }
 
         let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
-        let p = json!({ "id": ID, "stage": stage, "outcome": "poor", "tool": "t" });
+        let p = json!({ "id": ID, "contentHash": HASH, "stage": stage, "outcome": "poor", "tool": "t" });
         render(&caller, &system, &p, NOW).unwrap();
         assert!(system.ops().is_empty(), "{stage}: poor without texts stores none");
     }
     // texts with poor are checked like those of ok
     let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
-    let p = json!({ "id": ID, "stage": "docling", "outcome": "poor", "tool": "t", "md": "a" });
+    let p = json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "poor", "tool": "t", "md": " " });
     assert!(
         render(&caller, &system, &p, NOW)
             .unwrap_err()
@@ -434,7 +466,7 @@ fn poor_at_the_last_stage_stores_its_images() {
     let ops = caller.ops();
     assert_eq!(ops.len(), 1);
     assert_eq!(ops[0]["op"], "update");
-    assert_eq!(ops[0]["types"]["dms:Rendition"]["mdOutcome"], "poor");
+    assert_eq!(ops[0]["types"][RR]["mdOutcome"], "poor");
     assert_eq!(
         system.ops(),
         vec![
@@ -443,7 +475,6 @@ fn poor_at_the_last_stage_stores_its_images() {
             json!({ "op": "content", "id": "img0", "mediaType": "image/png", "filename": "img-001.png", "ticket": "tk_i" }),
             json!({ "op": "link", "reference": "dms:Image.document", "from": "img0", "to": ID }),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](images/img-001.png/img-001.png)" }),
-            json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": "# A" }),
         ]
     );
 }
@@ -453,7 +484,7 @@ fn poor_at_the_last_stage_stores_its_images() {
 #[test]
 fn a_stage_that_does_not_handle_the_media_type_is_refused() {
     assert_eq!(crate::status_of("dms.stage_mismatch"), 422);
-    let texts = json!({ "md": "a", "mdplain": "a" });
+    let texts = json!({ "md": "a" });
     for (media, stage) in [
         ("image/png", "text"),
         ("image/png", "docling"),
@@ -465,7 +496,7 @@ fn a_stage_that_does_not_handle_the_media_type_is_refused() {
         ("application/zip", "text"),
     ] {
         for outcome in ["ok", "poor", "failed", "empty", "skipped"] {
-            let mut p = json!({ "id": ID, "stage": stage, "outcome": outcome, "tool": "t" });
+            let mut p = json!({ "id": ID, "contentHash": HASH, "stage": stage, "outcome": outcome, "tool": "t" });
             if outcome == "ok" || outcome == "poor" {
                 p.as_object_mut().unwrap().extend(texts.as_object().unwrap().clone());
             }
@@ -480,7 +511,7 @@ fn a_stage_that_does_not_handle_the_media_type_is_refused() {
     }
     // a mail is refused as a mail, with or without parameters
     let (caller, system) = hosts(doc("Message/RFC822; charset=utf-8", &[], None, &[]));
-    let p = json!({ "id": ID, "stage": "ocr", "outcome": "failed", "tool": "t" });
+    let p = json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "failed", "tool": "t" });
     assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("\"dms.render_mail\""));
     for (media, stage) in [
         ("IMAGE/PNG", "ocr"),
@@ -491,7 +522,7 @@ fn a_stage_that_does_not_handle_the_media_type_is_refused() {
         ("application/pdf", "text"),
     ] {
         let (caller, system) = hosts(doc(media, &[], None, &[]));
-        let p = json!({ "id": ID, "stage": stage, "outcome": "failed", "tool": "t" });
+        let p = json!({ "id": ID, "contentHash": HASH, "stage": stage, "outcome": "failed", "tool": "t" });
         render(&caller, &system, &p, NOW).unwrap_or_else(|e| panic!("{media} {stage}: {e}"));
     }
 }
@@ -508,4 +539,117 @@ fn render_refuses_upload() {
         "{e}"
     );
     assert!(caller.ops().is_empty() && system.ops().is_empty());
+}
+
+/// A record saying `hasMd = false` at a document with `md`: `render` answers with success and
+/// `done: "md_present"`, and the call keeps the correction of the record; no text, no image.
+#[test]
+fn render_heals_md_present_with_success() {
+    let (caller, system) = hosts(doc("application/pdf", &["dms:md"], None, &[]));
+    // the record says hasMd = false although the document has md
+    let mut rec = record_of(&doc("application/pdf", &[], None, &[]));
+    rec["parts"][0]["attributes"]["hasMd"] = json!(false);
+    let mut system = system.with(REC, rec.clone());
+    system.query_items = vec![rec];
+    let out = atomically(&[&caller, &system], || render(&caller, &system, &ok_params(), NOW)).unwrap();
+    assert_eq!(out, json!({ "id": ID, "done": "md_present" }));
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "update", "id": REC, "types": { RR: { "hasMd": true } } })]
+    );
+    assert!(caller.ops().is_empty());
+    // a record in step: the error stands, nothing written
+    let (caller, system) = hosts(doc("application/pdf", &["dms:md"], None, &[]));
+    let e = atomically(&[&caller, &system], || render(&caller, &system, &ok_params(), NOW)).unwrap_err();
+    assert!(e.contains("\"dms.md_present\"") && e.contains("dms:retry"), "{e}");
+    assert!(system.ops().is_empty() && caller.ops().is_empty());
+}
+
+/// A record whose document is gone: success with `done: "document_gone"`, the record deleted.
+#[test]
+fn render_on_a_gone_document_deletes_the_record_with_success() {
+    let (caller, mut system) = hosts(doc("application/pdf", &[], None, &[]));
+    system.views.remove(ID);
+    let out = atomically(&[&caller, &system], || render(&caller, &system, &ok_params(), NOW)).unwrap();
+    assert_eq!(out, json!({ "id": ID, "done": "document_gone" }));
+    assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": REC })]);
+    assert!(caller.ops().is_empty());
+}
+
+/// A document without a record (no tool family handles its media type): `dms.not_renderable`.
+#[test]
+fn a_document_without_a_record_is_not_renderable() {
+    let (caller, mut system) = hosts(doc("application/zip", &[], None, &[]));
+    system.query_items.clear();
+    let e = render(&caller, &system, &bare("text", "failed"), NOW).unwrap_err();
+    assert!(e.contains("\"dms.not_renderable\"") && e.contains("\"status\":409"), "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+}
+
+/// A frozen document gets `md` and its record, but no images: none created, no
+/// ticket used, no earlier image deleted; the record says `imagesPending` and the note says why,
+/// and the answer counts the images given, also when there are none.
+#[test]
+fn a_frozen_document_gets_md_without_images() {
+    let mut view = doc("application/pdf", &[], None, &["i1"]);
+    view["frozen"] = json!(true);
+    let (caller, mut system) = hosts(view.clone());
+    system.images = vec!["i1".into()];
+    let out = render(&caller, &system, &ok_params(), NOW).unwrap();
+    assert_eq!(out, json!({ "id": ID, "tries": 1, "imagesOmitted": 1 }));
+    let rec = &caller.ops()[0]["types"][RR];
+    assert_eq!(
+        (rec["imagesPending"].clone(), rec["mdNote"].clone()),
+        (json!(true), json!("images omitted: frozen"))
+    );
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](images/img-001.png/img-001.png)" })]
+    );
+    // without images in the call: the same mark, imagesOmitted 0; the renderer's note comes first
+    let (caller, system) = hosts(view);
+    let mut p = ok_params();
+    p["images"] = json!([]);
+    p["note"] = json!("2 columns");
+    assert_eq!(render(&caller, &system, &p, NOW).unwrap()["imagesOmitted"], 0);
+    let rec = &caller.ops()[0]["types"][RR];
+    assert_eq!(
+        (rec["imagesPending"].clone(), rec["mdNote"].clone()),
+        (json!(true), json!("2 columns; images omitted: frozen"))
+    );
+    // a document that is not frozen: no mark
+    let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
+    let out = render(&caller, &system, &ok_params(), NOW).unwrap();
+    assert!(out.get("imagesOmitted").is_none());
+    assert!(caller.ops()[0]["types"][RR]["imagesPending"].is_null());
+}
+
+/// When writing the texts fails (another holds a lock on the document) or
+/// the record's version changed, the whole call goes back: no text, no image, and the record as
+/// before (no try counted).
+#[test]
+fn a_failing_write_takes_back_the_whole_call() {
+    let (caller, mut system) = hosts(doc("application/pdf", &[], None, &[]));
+    system.fail_orders = Some(crate::error("lock.held", "the object is locked", json!({ "id": ID })));
+    let e = atomically(&[&caller, &system], || render(&caller, &system, &ok_params(), NOW)).unwrap_err();
+    assert!(e.contains("lock.held"), "{e}");
+    assert!(caller.ops().is_empty(), "the record's update is taken back");
+    let (mut caller, system) = hosts(doc("application/pdf", &[], None, &[]));
+    caller.fail_orders = Some(crate::error("version.changed", "changed", json!({ "id": REC })));
+    let e = atomically(&[&caller, &system], || render(&caller, &system, &ok_params(), NOW)).unwrap_err();
+    assert!(e.contains("version.changed"), "{e}");
+    assert!(system.ops().is_empty(), "no text and no image after a stale record");
+}
+
+/// Without `derive` on the document the renderer is denied before anything is
+/// written; without write on the record as well.
+#[test]
+fn render_needs_derive_and_the_record() {
+    for drop in ["derive", "write"] {
+        let (mut caller, system) = hosts(doc("application/pdf", &[], None, &[]));
+        caller.may_on.retain(|(_, a)| a != drop);
+        let e = render(&caller, &system, &ok_params(), NOW).unwrap_err();
+        assert!(e.contains("rights.denied"), "{drop}: {e}");
+        assert!(caller.ops().is_empty() && system.ops().is_empty());
+    }
 }

@@ -26,7 +26,7 @@ fn carrier(view: Value) -> Fake {
         .with("r-work", room("r-work", json!({})))
         .with("r-nobody", room("r-nobody", json!({})))
         .with("img", json!({ "id": "img", "types": [{ "type": "dms:Image" }] }));
-    f.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody", "dms/work": "r-work" });
+    f.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody", "dms-work": "r-work" });
     f
 }
 
@@ -37,7 +37,7 @@ fn caller(may: &[(&str, &str)]) -> Fake {
     f.room_ids = ["r-a", "r-b", "r-c", "r-src", "r-work", "r-nobody", "r-dms", "r-x"]
         .map(String::from)
         .to_vec();
-    f.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody", "dms/work": "r-work" });
+    f.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody", "dms-work": "r-work" });
     f
 }
 
@@ -312,7 +312,8 @@ fn retry_on_a_gone_document_needs_the_right_of_sweeping() {
     assert!(e.contains("rights.denied"), "{e}");
     assert!(s.ops().is_empty());
     // the start deletes the records of both kinds, answered with done
-    let rec = |id: &str, t: &str| json!({ "id": id, "parts": [{ "type": t, "attributes": { "documentId": ID } }] });
+    let rec =
+        |id: &str, t: &str| json!({ "id": id, "types": [{ "type": t }], "parts": [{ "type": t, "attributes": { "documentId": ID } }] });
     s.query_items = vec![rec("rr", "dms:RenderRecord"), rec("ur", "dms:UnpackRecord")];
     let (_, answer) = start_retry(&clerk, &s, &json!({ "id": ID, "what": "render" })).unwrap();
     assert_eq!(answer, Some(json!({ "id": ID, "done": "document_gone" })));

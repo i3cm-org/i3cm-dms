@@ -1,6 +1,9 @@
-//! The named filters of `module.ts` evaluated against sample documents: every media type the tool
-//! families handle (and two they do not), fresh and after every recorded attempt. A small evaluator
-//! reads the subset of the filter language the work lists use.
+//! The named filters of `module.ts` evaluated against sample records: every media type the tool
+//! families handle (and two they do not), fresh and after every recorded attempt. The filters read
+//! the records (`dms:RenderRecord`, `dms:UnpackRecord`), not the documents: a record exists only
+//! for a document with content, and it knows nothing of the document being frozen. A small
+//! evaluator reads the subset of the filter language the work lists use; a path it does not know
+//! (such as `_frozen` or `_content`) fails the test.
 
 use std::collections::BTreeSet;
 
@@ -19,15 +22,13 @@ const STAGES: [&str; 4] = ["docling", "ocr", "convert", "text"];
 const OUTCOMES: [&str; 5] = ["ok", "poor", "empty", "skipped", "failed"];
 const PDF: &str = "application/pdf";
 
-/// A document as the filters see it.
+/// A record as the filters see it: of a document with content.
 struct Doc<'a> {
-    content: bool,
     md: bool,
     media: &'a str,
     rendition: Option<(&'a str, &'a str, i64)>,
     unpack: Option<(&'a str, i64, i64)>,
     state: Option<&'a str>,
-    frozen: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -40,13 +41,11 @@ enum Val {
 impl Doc<'_> {
     fn get(&self, path: &str) -> Option<Val> {
         match path {
-            "_content" => self.content.then(|| Val::Str("content".into())),
-            "_frozen" => Some(Val::Bool(self.frozen)),
-            "_texts.md" => self.md.then(|| Val::Str("md".into())),
-            "_content.mediaType" => self.content.then(|| Val::Str(self.media.into())),
+            "hasMd" => Some(Val::Bool(self.md)),
+            "mediaType" => Some(Val::Str(self.media.into())),
             "mdStage" => self.rendition.map(|r| Val::Str(r.0.into())),
             "mdOutcome" => self.rendition.map(|r| Val::Str(r.1.into())),
-            "mdTries" => self.rendition.map(|r| Val::Num(r.2)),
+            "mdTries" => Some(Val::Num(self.rendition.map_or(0, |r| r.2))),
             "unpackOutcome" => self.unpack.map(|u| Val::Str(u.0.into())),
             "unpackTries" => self.unpack.map(|u| Val::Num(u.1)),
             "unpackParts" => self.unpack.map(|u| Val::Num(u.2)),
@@ -202,8 +201,9 @@ fn named(names: &[&'static str]) -> Vec<(&'static str, String)> {
     names
         .iter()
         .map(|name| {
-            let head = format!("  {name}: {{ type: \"dms:Document\", where: `");
-            let from = src.find(&head).unwrap_or_else(|| panic!("filter {name}")) + head.len();
+            let head = format!("  {name}: {{ type: \"");
+            let at = src.find(&head).unwrap_or_else(|| panic!("filter {name}"));
+            let from = at + src[at..].find("where: `").unwrap() + "where: `".len();
             let len = src[from..].find('`').unwrap();
             (*name, src[from..from + len].to_string())
         })
@@ -226,7 +226,7 @@ fn matches(filter: &str, doc: &Doc) -> bool {
 /// judged poor or empty climbs from the text layer to OCR and from OCR to docling.
 fn expected(doc: &Doc) -> BTreeSet<&'static str> {
     let mut out = BTreeSet::new();
-    if !doc.content || doc.md {
+    if doc.md {
         return out;
     }
     let pdf = doc.media == PDF;
@@ -281,26 +281,25 @@ fn work_lists_take_the_documents_of_the_ladder() {
         }
     }
     let mut checked = 0;
+    for (name, f) in &filters {
+        let head = format!("  {name}: {{ type: \"dms:RenderRecord\", where: `");
+        assert!(
+            crate::tests::module_src().contains(&head),
+            "{name} is a filter on rendering records: {f}"
+        );
+    }
     for m in &media {
-        for (content, md) in [(true, false), (true, true), (false, false)] {
+        for md in [false, true] {
             for r in &states {
                 let doc = Doc {
-                    content,
                     md,
                     media: m,
                     rendition: *r,
                     unpack: None,
                     state: None,
-                    frozen: false,
                 };
                 let got: BTreeSet<&str> = filters.iter().filter(|(_, f)| matches(f, &doc)).map(|(n, _)| *n).collect();
-                assert_eq!(got, expected(&doc), "{m} content={content} md={md} {r:?}");
-                // a frozen document is in no list: its rendering cannot be recorded yet
-                let frozen = Doc { frozen: true, ..doc };
-                assert!(
-                    !filters.iter().any(|(_, f)| matches(f, &frozen)),
-                    "frozen {m} content={content} md={md} {r:?}"
-                );
+                assert_eq!(got, expected(&doc), "{m} md={md} {r:?}");
                 // a list hands a document only to a family that handles its media type, so `render`
                 // accepts the family's report; poor hands it on exactly where the stage is not the last
                 for name in &got {
@@ -314,7 +313,6 @@ fn work_lists_take_the_documents_of_the_ladder() {
                     assert!(handles(family, Some(m)), "{name} takes {m}");
                 }
                 if let Some((stage, "poor", _)) = r
-                    && content
                     && !md
                     && handles(stage, Some(m))
                 {
@@ -324,25 +322,17 @@ fn work_lists_take_the_documents_of_the_ladder() {
             }
         }
     }
-    assert!(checked > 1500, "{checked}");
+    assert!(checked > 1000, "{checked}");
 }
 
-/// The unpackers' work list: archives of the handled media types with content, not unpacked yet
-/// or failed fewer than three times, without `unpackState`; never other documents.
+/// The unpackers' work list, on the unpacking records (only archives have one): not unpacked yet or
+/// failed fewer than three times, without `unpackState` (`waiting`, `stale`). The filter names no
+/// media type and nothing of the document.
 #[test]
 fn needs_unpack_takes_archives_until_they_are_closed() {
-    use crate::unpack::{ARCHIVES, is_archive};
     let (_, f) = named(&["needsUnpack"]).pop().unwrap();
-    for quoted in f.split('\'').skip(1).step_by(2).filter(|q| q.contains('/')) {
-        assert!(ARCHIVES.contains(&quoted), "needsUnpack names {quoted}");
-    }
-    let mut media: Vec<&str> = ARCHIVES.to_vec();
-    media.extend([
-        "application/pdf",
-        "application/x-7z-compressed",
-        "application/vnd.rar",
-        "application/ms-tnef",
-    ]);
+    assert!(crate::tests::module_src().contains("  needsUnpack: { type: \"dms:UnpackRecord\", where: `"));
+    assert!(!f.contains('/') && !f.contains("_content"), "{f}");
     let mut states = vec![None];
     for outcome in ["partial", "ok", "empty", "skipped", "failed"] {
         for tries in 0..=3 {
@@ -352,35 +342,26 @@ fn needs_unpack_takes_archives_until_they_are_closed() {
         }
     }
     let mut taken = 0;
-    for m in &media {
-        for content in [true, false] {
-            for state in [None, Some("waiting"), Some("started")] {
-                for u in &states {
-                    let doc = Doc {
-                        content,
-                        md: false,
-                        media: m,
-                        rendition: None,
-                        unpack: *u,
-                        state,
-                        frozen: false,
-                    };
-                    // an archive with parts or inside one still being unpacked is never offered:
-                    // a lock takes all parts
-                    let want = content
-                        && is_archive(Some(m))
-                        && state.is_none()
-                        && match u {
-                            None => true,
-                            Some(("failed", t, _)) => *t < 3,
-                            Some(_) => false,
-                        };
-                    assert_eq!(matches(&f, &doc), want, "{m} content={content} {state:?} {u:?}");
-                    assert!(!matches(&f, &Doc { frozen: true, ..doc }), "frozen {m}");
-                    taken += usize::from(want);
-                }
-            }
+    for state in [None, Some("waiting"), Some("stale")] {
+        for u in &states {
+            let doc = Doc {
+                md: false,
+                media: "application/zip",
+                rendition: None,
+                unpack: *u,
+                state,
+            };
+            // a record with parts being added (`partial`), waiting for its archive or with
+            // leftover parts is never offered
+            let want = state.is_none()
+                && match u {
+                    None => true,
+                    Some(("failed", t, _)) => *t < 3,
+                    Some(_) => false,
+                };
+            assert_eq!(matches(&f, &doc), want, "{state:?} {u:?}");
+            taken += usize::from(want);
         }
     }
-    assert_eq!(taken, ARCHIVES.len() * (1 + 3 * 3));
+    assert_eq!(taken, 1 + 3 * 3);
 }

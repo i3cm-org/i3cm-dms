@@ -60,25 +60,27 @@ export const sources = aspect("sources", {
   },
 });
 
+/** A rendering record: the attempt, and its document as a sub-node. */
+const renderRecordNode = {
+  attributes: {
+    mediaType: "mediaType", stage: "mdStage", outcome: "mdOutcome", tool: "mdTool",
+    toolVersion: "mdToolVersion", tries: "mdTries", triedAt: "mdTriedAt", pages: "mdPages",
+    chars: "mdChars", tables: "mdTables", note: "mdNote", imagesPending: "imagesPending", documentId: "documentId",
+  },
+  subNodes: { document: { path: "document" } },
+};
+
 /**
- * Rendering records by outcome, then tool family: what the renderers did and how well. The
- * document's files are reached through the other views.
+ * Rendering records by outcome, then tool family: what the renderers did and how well (for
+ * clerks, who read the records). The document is a sub-node of its record.
  */
 export const rendering = aspect("rendering", {
-  entry: { type: "dms:Rendition", groupBy: ["mdOutcome", "mdStage"] },
-  nodes: {
-    "dms:Rendition": {
-      attributes: {
-        title: "title", file: "_content.filename", mediaType: "_content.mediaType", tool: "mdTool",
-        toolVersion: "mdToolVersion", tries: "mdTries", triedAt: "mdTriedAt", pages: "mdPages",
-        chars: "mdChars", tables: "mdTables", note: "mdNote",
-      },
-    },
-  },
+  entry: { type: "dms:RenderRecord", groupBy: ["mdOutcome", "mdStage"] },
+  nodes: { "dms:RenderRecord": renderRecordNode, "dms:Document": documentNode, "dms:Image": imageNode },
 });
 
-/** Work list: documents still without `md` that some renderer can handle. */
+/** Work list: rendering records of documents still without `md` that some renderer can handle. */
 export const untextured = aspect("untextured", {
-  entry: { type: "dms:Document", where: "@needsMd" },
-  nodes: { "dms:Document": documentNode, "dms:Image": imageNode },
+  entry: { type: "dms:RenderRecord", where: "@needsMd" },
+  nodes: { "dms:RenderRecord": renderRecordNode, "dms:Document": documentNode, "dms:Image": imageNode },
 });

@@ -6,7 +6,8 @@
 //!
 //! 1. **read** as the carrier ([`read_record_state`]): records, document, copies; writes nothing;
 //! 2. **guard** in the caller's identity ([`guard`]): read right on the document (unless it is
-//!    gone) and write right on the record; nothing is written for a caller who fails it;
+//!    gone), write right on the record and the right `derive` on the document (writing its
+//!    derived texts, also when it is frozen); nothing is written for a caller who fails it;
 //! 3. **decide** per operation ([`render_start`], [`unpack_start`], [`retry_start`]) and, when the
 //!    work turns out to be done, **heal** as the carrier ([`heal`]) and answer with success and a
 //!    marker `done`. An error would take back the whole order, the correction too (no savepoints).
@@ -15,12 +16,20 @@
 //! |---|---|---|
 //! | the document is gone | deletes its records of both kinds | `{"id", "done": "document_gone"}` |
 //! | `md` is there, the record said `hasMd = false` | corrects the copies | `{"id", "done": "md_present"}` |
-//! | the archive is frozen | closes the record with `skipped` | `{"id", "done": "frozen_archive"}` |
+//! | the archive is frozen | closes an open record with `skipped`, note `frozen`, one try | `{"id", "done": "frozen_archive"}` |
+//!
+//! [`reset_render_values`] and [`reset_unpack_values`] put a record back to "not tried yet"; the
+//! hooks and `retry` share them, so that every way of starting again clears the same fields.
 
 use serde_json::{Map, Value, json};
 
+use crate::render::FAMILIES;
+use crate::unpack::is_archive;
 use crate::view::{attribute, has_text, is_frozen, media_type};
-use crate::{Host, RENDER_RECORD, TEXT_MD, UNPACK_RECORD, error, is_not_found, normalize_media_type};
+use crate::{
+    Host, LINK_RENDER_RECORD, LINK_UNPACK_RECORD, RENDER_RECORD, TEXT_MD, UNPACK_RECORD, WORK_ROOM, error, is_not_found,
+    normalize_media_type, quote,
+};
 
 pub const DONE_DOCUMENT_GONE: &str = "document_gone";
 pub const DONE_MD_PRESENT: &str = "md_present";
@@ -49,11 +58,16 @@ pub fn find_records(system: &dyn Host, type_: &str, id: &str) -> Result<Vec<(Str
         .collect()
 }
 
-/// The ids of the records of `type_` for document `id`, ordered by id.
+/// The ids of the records of `type_` for document `id`, ordered by id (a query with the filter
+/// expression `documentId = '<id>'`, first page; there are never more than a few).
 pub fn find_record_ids(system: &dyn Host, type_: &str, id: &str) -> Result<Vec<String>, String> {
-    let found = system.query(type_, &json!({ "equals": { "documentId": id } }))?;
+    let found = system.query(
+        type_,
+        &json!({ "where": format!("documentId = {}", quote(id)), "limit": RECORDS_PER_DOCUMENT }),
+    )?;
     let mut ids: Vec<String> = found
-        .as_array()
+        .get("items")
+        .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|v| v.get("id").and_then(Value::as_str).map(String::from))
@@ -61,6 +75,105 @@ pub fn find_record_ids(system: &dyn Host, type_: &str, id: &str) -> Result<Vec<S
     ids.sort();
     ids.dedup();
     Ok(ids)
+}
+
+/// Records of one kind read per document; more than one is a leftover that is deleted.
+const RECORDS_PER_DOCUMENT: u32 = 20;
+
+/// Whether a tool family handles the media type: the document gets a rendering record.
+pub fn renderable(media: Option<&str>) -> bool {
+    let Some(m) = media.map(normalize_media_type) else {
+        return false;
+    };
+    FAMILIES.iter().any(|(_, types)| types.iter().any(|t| t.eq_ignore_ascii_case(&m)))
+}
+
+/// The values of a rendering record that was not tried yet: every field of an attempt empty,
+/// `mdTries = 0`, `hasMd = false`, `mediaType` as given.
+pub fn reset_render_values(media: &str) -> Map<String, Value> {
+    let mut v = Map::new();
+    for f in [
+        "mdStage",
+        "mdOutcome",
+        "mdTriedAt",
+        "mdTool",
+        "mdToolVersion",
+        "mdPages",
+        "mdChars",
+        "mdTables",
+        "mdNote",
+        "imagesPending",
+    ] {
+        v.insert(f.into(), Value::Null);
+    }
+    v.insert("mdTries".into(), json!(0));
+    v.insert("hasMd".into(), json!(false));
+    v.insert("mediaType".into(), json!(media));
+    v
+}
+
+/// The update that resets the rendering record `record` ([`reset_render_values`]).
+pub fn reset_render_record(record: &str, media: &str) -> Value {
+    json!({ "op": "update", "id": record, "types": { RENDER_RECORD: reset_render_values(media) } })
+}
+
+/// The values of an unpacking record that was not tried yet, with `unpackState` as given (`None`,
+/// `waiting`, `stale`).
+pub fn reset_unpack_values(state: Option<&str>) -> Map<String, Value> {
+    let mut v = Map::new();
+    for f in [
+        "unpackOutcome",
+        "unpackTreeParts",
+        "unpackTreeBytes",
+        "unpackTriedAt",
+        "unpackTool",
+        "unpackToolVersion",
+        "unpackTotal",
+        "unpackNote",
+    ] {
+        v.insert(f.into(), Value::Null);
+    }
+    v.insert("unpackState".into(), state.map_or(Value::Null, |s| json!(s)));
+    v.insert("unpackParts".into(), json!(0));
+    v.insert("unpackBytes".into(), json!(0));
+    v.insert("unpackTries".into(), json!(0));
+    v
+}
+
+/// The operations that create a rendering record for document `id` in the work room, linked to
+/// it; `local` names it in the order.
+pub fn new_render_record(local: &str, id: &str, media: &str, has_md: bool) -> Vec<Value> {
+    let mut values = Map::new();
+    values.insert("documentId".into(), json!(id));
+    values.insert("mediaType".into(), json!(media));
+    values.insert("hasMd".into(), json!(has_md));
+    values.insert("mdTries".into(), json!(0));
+    vec![
+        json!({ "op": "create", "ref": local, "room": WORK_ROOM, "types": { RENDER_RECORD: values } }),
+        json!({ "op": "link", "reference": LINK_RENDER_RECORD, "from": local, "to": id }),
+    ]
+}
+
+/// The operations that create an unpacking record for archive `id` in the work room, linked to
+/// it, with `unpackState` as given.
+pub fn new_unpack_record(local: &str, id: &str, state: Option<&str>) -> Vec<Value> {
+    let mut values = Map::new();
+    values.insert("documentId".into(), json!(id));
+    if let Some(s) = state {
+        values.insert("unpackState".into(), json!(s));
+    }
+    values.insert("unpackParts".into(), json!(0));
+    values.insert("unpackBytes".into(), json!(0));
+    values.insert("unpackTries".into(), json!(0));
+    vec![
+        json!({ "op": "create", "ref": local, "room": WORK_ROOM, "types": { UNPACK_RECORD: values } }),
+        json!({ "op": "link", "reference": LINK_UNPACK_RECORD, "from": local, "to": id }),
+    ]
+}
+
+/// Whether the document is an archive the unpackers take: it gets an unpacking record.
+pub fn unpackable(media: Option<&str>) -> bool {
+    is_archive(media)
 }
 
 /// What the carrier read about a document and its record of one kind; written nothing.
@@ -154,8 +267,9 @@ pub fn read_record_state(system: &dyn Host, type_: &'static str, id: &str) -> Re
     })
 }
 
-/// Step 2: the caller reads the document (unless it is gone) and may write every record found.
-/// A gone document without a record leaves nothing to do for anyone: `object.not_found`.
+/// Step 2: the caller reads the document (unless it is gone), may write every record found and
+/// has the right `derive` on the document. A gone document without a record leaves nothing to do
+/// for anyone: `object.not_found`.
 pub fn guard(caller: &dyn Host, state: &RecordState) -> Result<(), String> {
     if state.gone() && state.records.is_empty() {
         return Err(error(
@@ -175,6 +289,13 @@ pub fn guard(caller: &dyn Host, state: &RecordState) -> Result<(), String> {
                 json!({ "id": state.id, "record": r, "hint": "use the account of a drone with the profile for this work" }),
             ));
         }
+    }
+    if !state.gone() && !caller.may(&state.id, "derive")? {
+        return Err(error(
+            "rights.denied",
+            "the work needs the right derive on the document",
+            json!({ "id": state.id, "hint": "use the account of a drone with the profile dms:renderer or dms:unpacker" }),
+        ));
     }
     Ok(())
 }
@@ -224,7 +345,8 @@ pub fn render_start(state: &RecordState, replaces_md: bool) -> Result<Decision, 
 }
 
 /// `addParts` and `finishUnpack`: a gone document and, as long as frozen archives are not
-/// unpacked into loose parts, a frozen archive are done.
+/// unpacked into loose parts, a frozen archive are done. The frozen archive is checked right after
+/// the guard, before the chain of archives and the parts: an empty list of parts closes it.
 pub fn unpack_start(state: &RecordState) -> Result<Decision, String> {
     if state.gone() {
         return Ok(Decision::Done(Healing::DocumentGone));
@@ -270,11 +392,15 @@ pub fn heal(system: &dyn Host, state: &RecordState, healing: Healing) -> Result<
         }
         Healing::FrozenArchive => {
             let mut ops = extra_record_ops(state);
-            let closed = state.attribute("unpackOutcome").and_then(Value::as_str) == Some("skipped")
-                && state.attribute("unpackState").is_none()
-                && state.attribute("unpackNote").and_then(Value::as_str) == Some(NOTE_FROZEN);
+            // closed: ok, empty or skipped stay as they are; an open record (not tried, partial,
+            // failed) is closed with one try counted
+            let closed = matches!(
+                state.attribute("unpackOutcome").and_then(Value::as_str),
+                Some("ok" | "empty" | "skipped")
+            );
             if let (Some((record, _)), false) = (state.record(), closed) {
-                let values = json!({ "unpackOutcome": "skipped", "unpackState": null, "unpackNote": NOTE_FROZEN });
+                let tries = state.attribute("unpackTries").and_then(Value::as_i64).unwrap_or(0) + 1;
+                let values = json!({ "unpackOutcome": "skipped", "unpackState": null, "unpackNote": NOTE_FROZEN, "unpackTries": tries });
                 ops.push(json!({ "op": "update", "id": record, "types": { state.type_: values } }));
             }
             order(system, ops)?;
@@ -333,6 +459,37 @@ pub fn start_render(caller: &dyn Host, system: &dyn Host, id: &str, replaces_md:
     guard(caller, &state)?;
     let decision = render_start(&state, replaces_md)?;
     finish(system, state, decision)
+}
+
+/// The start of `render` bound to the content the renderer worked on (`contentHash`,
+/// `sha256:<hex>`): read, guard, then a gone document is healed, other content refuses the call
+/// with `dms.content_changed` (nothing written, nothing to heal), and only then the decision.
+pub fn start_render_on(caller: &dyn Host, system: &dyn Host, id: &str, replaces_md: bool, content_hash: &str) -> Result<Start, String> {
+    let state = read_record_state(system, RENDER_RECORD, id)?;
+    guard(caller, &state)?;
+    if let Some(d) = state.document.as_ref().filter(|d| d.get("content").is_some_and(Value::is_object)) {
+        check_content(d, id, content_hash)?;
+    }
+    let decision = render_start(&state, replaces_md)?;
+    finish(system, state, decision)
+}
+
+/// The content of the document must still be the one named (`sha256:<hex>`, as `get` reports
+/// `content.sha256`); else `dms.content_changed`.
+pub fn check_content(document: &Value, id: &str, want: &str) -> Result<(), String> {
+    let have = document
+        .get("content")
+        .and_then(|c| c.get("sha256"))
+        .and_then(Value::as_str)
+        .map(|h| format!("{}{h}", crate::HASH_PREFIX));
+    if have.as_deref() != Some(want) {
+        return Err(error(
+            "dms.content_changed",
+            "the document has other content than the one worked on",
+            json!({ "id": id, "contentHash": have, "hint": "release the lock; the new content comes back in the work list" }),
+        ));
+    }
+    Ok(())
 }
 
 /// The start of `addParts` and `finishUnpack` in its order: read, guard, decide, heal.

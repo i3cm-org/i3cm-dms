@@ -42,6 +42,10 @@ pub struct Fake {
     /// the object's own explicit types and lets the parts follow without a rights check; the
     /// carrier holds the rights on the part types anyway, and the check keeps that so.
     pub moves: Option<Vec<String>>,
+    /// Texts by `(id, text type)` for `text`.
+    pub texts: HashMap<(String, String), String>,
+    /// A query of these types fails with this error (a kernel that refuses a filter).
+    pub refuse_where: Option<(String, String)>,
 }
 
 /// Ids the kernel lists per end in an object view.
@@ -134,30 +138,47 @@ impl Host for Fake {
         };
         Ok(json!(ids.iter().skip(offset as usize).take(limit as usize).collect::<Vec<_>>()))
     }
-    /// Pages `query_items` by `after` (an id) and `limit`, like the kernel; with `equals`, the items
-    /// of that type whose attributes match, as an array without paging.
+    /// Pages `query_items` by `after` (an id) and `limit`, like the kernel. For the record types the
+    /// filter expression is evaluated ([`matches_where`]) on the items of that type; for other types
+    /// every item that is not a record is an answer (the tests give the hits).
     fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
         self.queries.borrow_mut().push(filter.clone());
-        if let Some(eq) = filter.get("equals").and_then(Value::as_object) {
-            let hits: Vec<Value> = self
+        let filtered: Vec<Value>;
+        let items: &[Value] = if [crate::RENDER_RECORD, crate::UNPACK_RECORD].contains(&type_) {
+            let w = filter.get("where").and_then(Value::as_str).unwrap_or("");
+            if let Some((t, e)) = &self.refuse_where
+                && w.contains(t.as_str())
+            {
+                return Err(e.clone());
+            }
+            filtered = self
                 .query_items
                 .iter()
-                .filter(|v| eq.iter().all(|(k, want)| crate::view::attribute(v, type_, k) == Some(want)))
+                .filter(|v| crate::view::has_type(v, type_) && matches_where(v, type_, w))
                 .cloned()
                 .collect();
-            return Ok(json!(hits));
-        }
-        let limit = filter.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
-        let start = match filter.get("after").and_then(Value::as_str) {
-            Some(a) => self
+            &filtered
+        } else {
+            // the records are found by their own type only
+            filtered = self
                 .query_items
                 .iter()
-                .position(|v| v["id"] == a)
-                .map_or(self.query_items.len(), |p| p + 1),
+                .filter(|v| {
+                    ![crate::RENDER_RECORD, crate::UNPACK_RECORD]
+                        .iter()
+                        .any(|t| crate::view::has_type(v, t))
+                })
+                .cloned()
+                .collect();
+            &filtered
+        };
+        let limit = filter.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+        let start = match filter.get("after").and_then(Value::as_str) {
+            Some(a) => items.iter().position(|v| v["id"] == a).map_or(items.len(), |p| p + 1),
             None => 0,
         };
-        let page: Vec<Value> = self.query_items.iter().skip(start).take(limit).cloned().collect();
-        let next = if start + page.len() < self.query_items.len() {
+        let page: Vec<Value> = items.iter().skip(start).take(limit).cloned().collect();
+        let next = if start + page.len() < items.len() {
             page.last().map(|v| v["id"].clone())
         } else {
             None
@@ -170,6 +191,12 @@ impl Host for Fake {
             return Ok(false);
         }
         Ok(self.may.iter().any(|a| a == art) || self.may_on.iter().any(|(i, a)| i == id && a == art))
+    }
+    fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
+        self.texts
+            .get(&(id.to_string(), text_type.to_string()))
+            .cloned()
+            .ok_or_else(|| error("object.not_found", "no such text", json!({ "id": id, "textType": text_type })))
     }
     fn rooms(&self) -> Result<Value, String> {
         Ok(if self.rooms.is_null() { json!({}) } else { self.rooms.clone() })
@@ -212,4 +239,45 @@ impl Host for Fake {
         }
         Ok(if self.created.is_null() { json!({}) } else { self.created.clone() })
     }
+}
+
+/// A small part of the filter language, enough for the module's queries on records: terms joined
+/// by ` and `, each `name = 'text'`, `name = true|false`, `name in ('a', 'b')`, `name.empty()` or
+/// `name.exists()`; a name is an attribute of `type_` or a reference end of the item. Any other
+/// term fails the test. A null attribute counts as empty.
+pub fn matches_where(item: &Value, type_: &str, filter: &str) -> bool {
+    filter.split(" and ").map(str::trim).filter(|t| !t.is_empty()).all(|term| {
+        let value = |name: &str| -> Option<Value> {
+            crate::view::attribute(item, type_, name)
+                .filter(|v| !v.is_null())
+                .cloned()
+                .or_else(|| {
+                    let ends = crate::view::listed(item, name);
+                    (!ends.is_empty()).then(|| json!(ends))
+                })
+        };
+        if let Some(name) = term.strip_suffix(".empty()") {
+            return value(name).is_none();
+        }
+        if let Some(name) = term.strip_suffix(".exists()") {
+            return value(name).is_some();
+        }
+        if let Some((name, list)) = term.split_once(" in (") {
+            let list = list.strip_suffix(')').unwrap_or_else(|| panic!("term {term}"));
+            let v = value(name.trim());
+            return list
+                .split(", ")
+                .any(|x| v.as_ref().and_then(Value::as_str) == Some(x.trim_matches('\'')));
+        }
+        if let Some((name, lit)) = term.split_once(" = ") {
+            let v = value(name.trim());
+            return match lit.trim() {
+                "true" => v == Some(json!(true)),
+                "false" => v == Some(json!(false)),
+                l if l.starts_with('\'') => v.as_ref().and_then(Value::as_str) == Some(l.trim_matches('\'')),
+                _ => panic!("term {term}"),
+            };
+        }
+        panic!("the test host does not know the term {term}")
+    })
 }

@@ -1,0 +1,220 @@
+use serde_json::{Value, json};
+
+use super::fake::{Fake, ID};
+use crate::mdplain::{NOTE_TOO_LARGE, Plain, cut};
+use crate::records::reset_render_values;
+use crate::{error, on_gone, on_text};
+
+const RR: &str = "dms:RenderRecord";
+const UR: &str = "dms:UnpackRecord";
+const RREC: &str = "rrec-1";
+const MD: &str = "# Invoice\n\n![Logo](images/logo.png/logo.png)\n\nTotal: 10";
+
+fn doc(media: &str, texts: &[(&str, &str)]) -> Value {
+    json!({ "id": ID, "rooms": ["r-a"], "types": [{ "type": "dms:Document" }],
+            "parts": [{ "type": "dms:Document", "attributes": { "title": "x" } }],
+            "texts": texts.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+            "content": { "sha256": "abc", "mediaType": media }, "references": {} })
+}
+
+fn record(type_: &str, id: &str, attrs: Value) -> Value {
+    let mut a = attrs;
+    a["documentId"] = json!(ID);
+    json!({ "id": id, "_version": 3, "types": [{ "type": type_ }], "parts": [{ "type": type_, "attributes": a }], "references": { "document": [ID] } })
+}
+
+/// The carrier with the document, its texts and these records.
+fn carrier(media: &str, texts: &[(&str, &str)], records: Vec<Value>) -> Fake {
+    let mut f = Fake::new(doc(media, texts));
+    for (t, content) in texts {
+        f.texts.insert((ID.into(), (*t).into()), (*content).into());
+    }
+    for r in records {
+        f.views.insert(r["id"].as_str().unwrap().into(), r.clone());
+        f.query_items.push(r);
+    }
+    f
+}
+
+fn plain(md: &str) -> String {
+    let Plain::Text(t) = cut(md) else { panic!("text expected") };
+    t
+}
+
+fn hook() -> Value {
+    json!({ "id": ID, "type": "dms:Document", "on": "text", "textType": "dms:md", "phase": "after", "op": "onText" })
+}
+
+/// `md` written, on whatever way: the module cuts `mdplain` and the record says `hasMd`.
+#[test]
+fn written_md_gets_its_mdplain_and_the_record_says_so() {
+    let f = carrier(
+        "application/pdf",
+        &[("dms:md", MD)],
+        vec![record(RR, RREC, json!({ "mediaType": "application/pdf", "hasMd": false }))],
+    );
+    assert_eq!(on_text(&f, &hook()).unwrap(), json!({ "changed": true, "md": true }));
+    assert_eq!(
+        f.ops(),
+        vec![
+            json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": plain(MD) }),
+            json!({ "op": "update", "id": RREC, "types": { RR: { "hasMd": true } } }),
+        ]
+    );
+}
+
+/// What is in step is not written again: that ends the hook chain.
+#[test]
+fn nothing_is_written_when_everything_is_in_step() {
+    let f = carrier(
+        "application/pdf",
+        &[("dms:md", MD), ("dms:mdplain", &plain(MD))],
+        vec![record(RR, RREC, json!({ "mediaType": "application/pdf", "hasMd": true }))],
+    );
+    assert_eq!(on_text(&f, &hook()).unwrap(), json!({ "changed": false }));
+    assert!(f.orders.borrow().is_empty());
+    // md ended, mdplain gone, the record reset already
+    let mut attrs = Value::Object(reset_render_values("application/pdf"));
+    attrs.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+    let f = carrier("application/pdf", &[], vec![record(RR, RREC, attrs)]);
+    assert_eq!(on_text(&f, &hook()).unwrap(), json!({ "changed": false }));
+    assert!(f.orders.borrow().is_empty());
+}
+
+/// `md` ended by anyone (a clerk, a view, the kernel's text operation): `mdplain` ends and the
+/// record is reset, so the document is back in its work list.
+#[test]
+fn ended_md_ends_mdplain_and_resets_the_record() {
+    let f = carrier(
+        "application/pdf",
+        &[("dms:mdplain", "old")],
+        vec![record(
+            RR,
+            RREC,
+            json!({ "mediaType": "application/pdf", "hasMd": true, "mdOutcome": "ok", "mdTries": 1 }),
+        )],
+    );
+    assert_eq!(on_text(&f, &hook()).unwrap(), json!({ "changed": true, "md": false }));
+    assert_eq!(
+        f.ops(),
+        vec![
+            json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": null }),
+            json!({ "op": "update", "id": RREC, "types": { RR: reset_render_values("application/pdf") } }),
+        ]
+    );
+}
+
+/// A document without a record whose media type a tool family handles gets one; a mail or a
+/// type no family handles gets only its `mdplain`.
+#[test]
+fn a_document_without_a_record_gets_one_when_it_is_renderable() {
+    let f = carrier("application/pdf", &[("dms:md", MD)], vec![]);
+    on_text(&f, &hook()).unwrap();
+    let ops = f.ops();
+    assert_eq!(
+        ops[1],
+        json!({ "op": "create", "ref": "rr", "room": "dms-work", "types": { RR: { "documentId": ID, "mediaType": "application/pdf", "hasMd": true, "mdTries": 0 } } })
+    );
+    assert_eq!(
+        ops[2],
+        json!({ "op": "link", "reference": "dms:RenderRecord.document", "from": "rr", "to": ID })
+    );
+    for media in ["message/rfc822", "application/x-unknown"] {
+        let f = carrier(media, &[("dms:md", MD)], vec![]);
+        on_text(&f, &hook()).unwrap();
+        assert_eq!(f.ops().len(), 1, "{media}");
+        assert_eq!(f.ops()[0]["textType"], "dms:mdplain");
+    }
+}
+
+/// `md` too large to cut: `mdplain` is ended and the record carries the note.
+#[test]
+fn md_too_large_is_noted_at_the_record() {
+    let big = "x".repeat(crate::mdplain::MAX_MD_BYTES + 1);
+    let f = carrier(
+        "application/pdf",
+        &[("dms:md", &big), ("dms:mdplain", "old")],
+        vec![record(RR, RREC, json!({ "mediaType": "application/pdf", "hasMd": true }))],
+    );
+    on_text(&f, &hook()).unwrap();
+    assert_eq!(
+        f.ops(),
+        vec![
+            json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": null }),
+            json!({ "op": "update", "id": RREC, "types": { RR: { "mdNote": NOTE_TOO_LARGE } } }),
+        ]
+    );
+}
+
+/// A record a drone holds the lock on: the whole write fails; the module adds a hint.
+#[test]
+fn a_held_lock_is_explained() {
+    let mut f = carrier(
+        "application/pdf",
+        &[("dms:md", MD)],
+        vec![record(RR, RREC, json!({ "mediaType": "application/pdf", "hasMd": false }))],
+    );
+    f.fail_orders = Some(error("lock.held", "locked", json!({ "id": RREC })));
+    let e = on_text(&f, &hook()).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "lock.held");
+    assert!(v["hint"].as_str().unwrap().contains("rendered"), "{e}");
+    // other errors stay as they are
+    f.fail_orders = Some(error("rights.denied", "no", json!({})));
+    let e = on_text(&f, &hook()).unwrap_err();
+    assert!(!e.contains("rendered"), "{e}");
+}
+
+#[test]
+fn text_hook_on_a_gone_document_or_without_id() {
+    let mut f = carrier("application/pdf", &[], vec![]);
+    f.views.remove(ID);
+    assert_eq!(on_text(&f, &hook()).unwrap()["changed"], false);
+    assert!(on_text(&f, &json!({})).unwrap_err().contains("dms.bad_params"));
+    assert!(on_gone(&f, &json!({ "deleted": true })).unwrap_err().contains("dms.bad_params"));
+}
+
+/// Leaving the filter `stored` by deletion: the records of both kinds go.
+#[test]
+fn a_deleted_document_takes_its_records_along() {
+    let f = carrier(
+        "application/zip",
+        &[],
+        vec![
+            record(RR, RREC, json!({})),
+            record(UR, "urec-1", json!({})),
+            record(UR, "urec-2", json!({})),
+        ],
+    );
+    let out = on_gone(&f, &json!({ "id": ID, "filter": "stored", "deleted": true })).unwrap();
+    assert_eq!(out, json!({ "deleted": 3 }));
+    assert_eq!(
+        f.ops(),
+        vec![
+            json!({ "op": "delete", "id": RREC }),
+            json!({ "op": "delete", "id": "urec-1" }),
+            json!({ "op": "delete", "id": "urec-2" }),
+        ]
+    );
+}
+
+/// Leaving the filter otherwise (the content was removed, the document moved out of sight): the
+/// records stay.
+#[test]
+fn leaving_without_deletion_keeps_the_records() {
+    let f = carrier("application/pdf", &[], vec![record(RR, RREC, json!({}))]);
+    for p in [json!({ "id": ID }), json!({ "id": ID, "deleted": false })] {
+        assert_eq!(on_gone(&f, &p).unwrap(), json!({ "deleted": 0 }));
+    }
+    assert!(f.orders.borrow().is_empty() && f.queries.borrow().is_empty());
+}
+
+#[test]
+fn a_held_lock_on_a_record_of_a_deleted_document_is_explained() {
+    let mut f = carrier("application/pdf", &[], vec![record(RR, RREC, json!({}))]);
+    f.fail_orders = Some(error("lock.held", "locked", json!({ "id": RREC })));
+    let e = on_gone(&f, &json!({ "id": ID, "deleted": true })).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "lock.held");
+    assert!(v["hint"].as_str().unwrap().contains("lock"), "{e}");
+}

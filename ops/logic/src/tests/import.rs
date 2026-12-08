@@ -296,7 +296,7 @@ fn import_refuses_the_reserved_rooms() {
     for (rooms, room) in [
         (json!({ "dms": "room-dms", "dms-nobody": "room-nobody" }), "room-nobody"),
         (
-            json!({ "dms": "room-dms", "dms-nobody": "room-nobody", "dms/work": "room-work" }),
+            json!({ "dms": "room-dms", "dms-nobody": "room-nobody", "dms-work": "room-work" }),
             "room-work",
         ),
     ] {

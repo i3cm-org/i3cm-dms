@@ -1,40 +1,46 @@
-//! `render {id, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?, mdplain?,
-//! images?: [{ticket, mediaType, name, page?, caption?}]} -> {id, tries}`
+//! `render {id, contentHash, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?,
+//! images?: [{ticket, mediaType, name, page?, caption?}]} -> {id, tries, imagesOmitted?}`
 //!
-//! Stores the result of a renderer. Renderers have no write right on documents; this operation is
-//! the only way to their texts. Checked before anything is written:
+//! Stores the result of a renderer. `id` is the document; its rendering record
+//! (`dms:RenderRecord`, found by `documentId`) is the renderer's work item and lock. Renderers
+//! have no write right on documents; this operation is the only way to their texts. Checked before
+//! anything is written:
 //!
-//! * `ok` needs `md` and `mdplain`, both not empty; an empty result is reported as `empty`;
-//! * `poor` may carry them (and images) too, with the same check, but only at the last stage of the
-//!   document's media type: a PDF's text layer and OCR are followed by the next stage, which needs
-//!   the document without `md` (`dms.poor_not_final`); without texts `poor` hands it on;
+//! * `contentHash` (`sha256:<hex>` of the content the renderer worked on) is required; other
+//!   content of the document refuses the call (`dms.content_changed`);
+//! * `ok` needs `md`, not empty; an empty result is reported as `empty`; `mdplain` is cut by the
+//!   module and refused as a parameter (`dms.bad_params`);
+//! * `poor` may carry `md` (and images) too, but only at the last stage of the document's media
+//!   type: a PDF's text layer and OCR are followed by the next stage, which needs the document
+//!   without `md` (`dms.poor_not_final`); without texts `poor` hands it on;
 //! * any other outcome carries no texts and no images;
-//! * neither text embeds a `data:` URI; image names are unique in the call, compared without regard
-//!   to case;
-//! * a mail, a document without content and a document with `md` are refused;
+//! * `md` embeds no `data:` URI; image names are unique in the call, compared without regard to
+//!   case;
+//! * the caller reads the document, may write its record and has `derive` on the document;
+//! * a document without a record (no tool family handles its media type) is refused
+//!   (`dms.not_renderable`); a document that is gone, or that has `md` while its record said
+//!   otherwise, is answered with success and `done` after the record is corrected
+//!   ([`records`](crate::records)); `md` present at a record in step is `dms.md_present`;
 //! * the stage must be a tool family that handles the document's media type, for every outcome
-//!   (`dms.stage_mismatch`): docling for PDF and the Office Open XML formats, OCR for images and
-//!   PDF, convert for OpenDocument, the older Office formats and RTF, text for PDF (its text
-//!   layer), plain text, HTML, CSV, Markdown and the text parts of mails; other media types are
-//!   handled by none.
+//!   (`dms.stage_mismatch`).
 //!
-//! Then, in the renderer's identity, the rendering record (tries counted per tool family), bound to
-//! the version of the document read before (two renderers without a lock cannot both write); then,
-//! as the carrier `system`, with texts: deleting the images the document still has, the new images
-//! (created in the document's first room, the kernel lists them in all its rooms; content from the
-//! renderer's pickup tickets; linked to the document, which needs the right to write the document
-//! that renderers do not have), and `md` and `mdplain`. The images of a document belong to its
-//! `md`: they are replaced with it (here) and deleted with new content (`onContent`). The
-//! renderer's lock on the document belongs to the order and covers all of it; a failing step
-//! cancels the whole call. The former image parameter `upload` is refused (`dms.bad_params`).
+//! Then the first write of the order: one update of the record in the renderer's identity, with
+//! the attempt (tries counted per tool family), `hasMd` as it will be and the copies corrected,
+//! bound to the record's version read at the start (`version.changed` if someone wrote it since).
+//! After that, as the carrier `system`, with texts: deleting the images the document still has,
+//! the new images (created in the document's first room, the kernel lists them in all its rooms;
+//! linked to the document, which renderers may not write), and `md`; the text hook cuts `mdplain`
+//! from it. A frozen document gets `md` (a derived text) but no images: the module creates none,
+//! leaves the tickets unused, sets `imagesPending` at the record, adds `images omitted: frozen`
+//! to `mdNote` and answers `imagesOmitted` (the number of images given, also 0).
+//! The former image parameter `upload` is refused (`dms.bad_params`).
 
 use serde_json::{Map, Value, json};
 
-use crate::view::{all_ends, attribute, has_text, has_type, is_mail, media_type, rooms_of};
-use crate::{
-    END_IMAGES, Host, IMAGE, LINK_IMAGE, RENDITION, TEXT_MD, TEXT_MDPLAIN, bad_param, error, media_type_param, opt_str, opt_text, required,
-    ticket,
-};
+use crate::mdplain::{MAX_MD_BYTES, NOTE_TOO_LARGE};
+use crate::records::{Start, start_render_on};
+use crate::view::{all_ends, is_frozen, is_mail, media_type, rooms_of};
+use crate::{END_IMAGES, Host, IMAGE, LINK_IMAGE, TEXT_MD, bad_param, error, media_type_param, opt_str, opt_text, required, ticket};
 
 const STAGES: [&str; 4] = ["docling", "ocr", "convert", "text"];
 const OUTCOMES: [&str; 5] = ["ok", "poor", "empty", "skipped", "failed"];
@@ -53,6 +59,18 @@ struct NewImage<'a> {
 
 pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
     let id = required(params, "id", "give the id of the document")?;
+    if params.get("mdplain").is_some_and(|v| !v.is_null()) {
+        return Err(bad_param(
+            "mdplain",
+            "mdplain is cut by the module",
+            "send md only; the module cuts mdplain from it",
+        ));
+    }
+    let content_hash = required(
+        params,
+        "contentHash",
+        "give the hash of the content you rendered as sha256:<hex> (content.sha256 of the document)",
+    )?;
     let stage = required(params, "stage", "give the tool family: docling, ocr, convert or text")?;
     if !STAGES.contains(&stage) {
         return Err(bad_param("stage", "unknown tool family", "use docling, ocr, convert or text"));
@@ -67,30 +85,29 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         .map(|(p, a)| count(params, p).map(|v| (a, v)))
         .collect::<Result<Vec<_>, _>>()?;
     let md = opt_text(params, "md")?;
-    let mdplain = opt_text(params, "mdplain")?;
     let tool_version = opt_str(params, "toolVersion")?;
     let note = opt_str(params, "note")?;
     let images = images(params)?;
 
-    // `ok` always stores its texts; `poor` may, at the last stage of the document's media type
-    let carries = md.is_some() || mdplain.is_some() || !images.is_empty();
+    // `ok` always stores its text; `poor` may, at the last stage of the document's media type
+    let carries = md.is_some() || !images.is_empty();
     let stores = outcome == "ok" || (outcome == "poor" && carries);
     if stores {
-        if md.is_none_or(|t| t.trim().is_empty()) || mdplain.is_none_or(|t| t.trim().is_empty()) {
+        if md.is_none_or(|t| t.trim().is_empty()) {
             return Err(error(
                 "dms.render_ok_without_texts",
-                &format!("the outcome {outcome} with texts needs md and mdplain"),
-                json!({ "outcome": outcome, "hint": "send both texts, or report an empty result as empty" }),
+                &format!("the outcome {outcome} with texts needs md"),
+                json!({ "outcome": outcome, "hint": "send md, or report an empty result as empty" }),
             ));
         }
     } else if carries {
         return Err(error(
             "dms.render_payload_without_ok",
             "only the outcomes ok and poor carry texts and images",
-            json!({ "outcome": outcome, "hint": "send texts and images only with ok, or with poor at the last stage" }),
+            json!({ "outcome": outcome, "hint": "send md and images only with ok, or with poor at the last stage" }),
         ));
     }
-    if md.is_some_and(has_data_uri) || mdplain.is_some_and(has_data_uri) {
+    if md.is_some_and(has_data_uri) {
         return Err(error(
             "dms.md_inline_image",
             "the Markdown embeds an image as a data: URI",
@@ -107,11 +124,13 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         }
     }
 
-    // the caller must be able to read the document; the state is read as the carrier, which also
-    // sees the rendering record
-    caller.get(id)?;
-    let view = system.get(id)?;
-    if is_mail(&view) {
+    // the record: read as the carrier, the caller guarded, a settled matter healed
+    let state = match start_render_on(caller, system, id, false, content_hash)? {
+        Start::Answer(a) => return Ok(a),
+        Start::Proceed(state) => state,
+    };
+    let view = state.document.as_ref().expect("a document that is not gone");
+    if is_mail(view) {
         return Err(error(
             "dms.render_mail",
             "mails are not rendered",
@@ -125,19 +144,12 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             json!({ "id": id, "hint": "render documents with content only" }),
         ));
     }
-    let media = media_type(&view);
+    let media = media_type(view);
     if !handles(stage, media) {
         return Err(error(
             "dms.stage_mismatch",
             "the tool family does not handle the document's media type",
             json!({ "id": id, "stage": stage, "mediaType": media, "hint": "report with the tool family that handles the media type; the work lists name it" }),
-        ));
-    }
-    if has_text(&view, TEXT_MD) {
-        return Err(error(
-            "dms.md_present",
-            "the document has md already",
-            json!({ "id": id, "hint": "to render it again, end md and mdplain and remove its rendering record (dms:Rendition), or give it new content" }),
         ));
     }
     if outcome == "poor" && stores && !is_last_stage(media, stage) {
@@ -147,79 +159,99 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             json!({ "id": id, "stage": stage, "hint": "report poor without texts and images; the next stage takes the document" }),
         ));
     }
-    // images of an earlier md: replaced by those of the new one
-    let stale = if stores { all_ends(system, id, &view, END_IMAGES)? } else { vec![] };
+    let frozen = is_frozen(view);
+    // images of an earlier md: replaced by those of the new one (a frozen document keeps its own)
+    let stale = if stores && !frozen {
+        all_ends(system, id, view, END_IMAGES)?
+    } else {
+        vec![]
+    };
     if stale.len() > MAX_IMAGES {
         return Err(error(
             "dms.too_many_images",
             "the document has too many images of an earlier md to replace in one call",
-            json!({ "id": id, "count": stale.len(), "hint": "delete the document's images first (dms:clerk), then render again" }),
+            json!({ "id": id, "count": stale.len(), "hint": "a clerk starts the rendering again with dms:retry (what render), then render again" }),
         ));
     }
     // parts follow their whole: created in its first room, the kernel lists them in all of them
-    let room = rooms_of(&view).into_iter().next().ok_or_else(|| {
-        error(
-            "dms.order_result",
-            "the kernel reported no room for the document",
-            json!({ "id": id }),
-        )
-    })?;
+    let room = if stores && !frozen && !images.is_empty() {
+        Some(rooms_of(view).into_iter().next().ok_or_else(|| {
+            error(
+                "dms.order_result",
+                "the kernel reported no room for the document",
+                json!({ "id": id }),
+            )
+        })?)
+    } else {
+        None
+    };
 
-    // the record in the renderer's identity
-    let attached = has_type(&view, RENDITION);
-    let tries = match attribute(&view, RENDITION, "mdStage").and_then(Value::as_str) {
-        Some(s) if attached && s == stage => attribute(&view, RENDITION, "mdTries").and_then(Value::as_i64).unwrap_or(0) + 1,
+    // first write: the record in the renderer's identity, bound to the version read
+    let tries = match state.attribute("mdStage").and_then(Value::as_str) {
+        Some(s) if s == stage => state.attribute("mdTries").and_then(Value::as_i64).unwrap_or(0) + 1,
         _ => 1,
     };
+    let omitted = frozen && stores;
+    let mut notes: Vec<&str> = note.into_iter().collect();
+    if omitted {
+        notes.push(NOTE_IMAGES_OMITTED);
+    }
+    if stores && md.is_some_and(|m| m.len() > MAX_MD_BYTES) {
+        notes.push(NOTE_TOO_LARGE);
+    }
     let mut values = Map::new();
     values.insert("mdStage".into(), json!(stage));
     values.insert("mdOutcome".into(), json!(outcome));
     values.insert("mdTries".into(), json!(tries));
     values.insert("mdTriedAt".into(), json!(now));
     values.insert("mdTool".into(), json!(tool));
+    values.insert("hasMd".into(), json!(stores));
     // optional values of an earlier attempt do not survive the new one
     values.insert("mdToolVersion".into(), tool_version.map_or(Value::Null, |v| json!(v)));
-    values.insert("mdNote".into(), note.map_or(Value::Null, |v| json!(v)));
+    values.insert(
+        "mdNote".into(),
+        if notes.is_empty() { Value::Null } else { json!(notes.join("; ")) },
+    );
+    values.insert("imagesPending".into(), if omitted { json!(true) } else { Value::Null });
     for (a, v) in figures {
         values.insert(a.into(), v.map_or(Value::Null, |n| json!(n)));
     }
-    let ops = vec![if attached {
-        json!({ "op": "update", "id": id, "types": { RENDITION: values } })
-    } else {
-        values.retain(|_, v| !v.is_null());
-        json!({ "op": "attach", "id": id, "type": RENDITION, "values": values })
-    }];
-    let order = match view.get("_version").filter(|v| !v.is_null()) {
-        Some(v) => json!({ "ops": ops, "expectVersions": { id: v } }),
-        None => Value::Array(ops),
-    };
-    caller.order(&order)?;
+    let first = state.first_update(values).expect("a record to proceed with");
+    caller.order(&first)?;
 
-    // as the carrier: the images of the earlier md, the new images, then the texts
+    // as the carrier: the images of the earlier md, the new images, then md
     let mut ops: Vec<Value> = stale.iter().map(|i| json!({ "op": "delete", "id": i })).collect();
-    for (i, img) in images.iter().enumerate() {
-        let r = format!("img{i}");
-        let mut attrs = Map::new();
-        attrs.insert("name".into(), json!(img.name));
-        if let Some(p) = img.page {
-            attrs.insert("page".into(), json!(p));
+    if let Some(room) = &room {
+        for (i, img) in images.iter().enumerate() {
+            let r = format!("img{i}");
+            let mut attrs = Map::new();
+            attrs.insert("name".into(), json!(img.name));
+            if let Some(p) = img.page {
+                attrs.insert("page".into(), json!(p));
+            }
+            if let Some(c) = img.caption {
+                attrs.insert("caption".into(), json!(c));
+            }
+            ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { IMAGE: attrs } }));
+            ops.push(json!({ "op": "content", "id": r, "mediaType": img.media_type, "filename": img.name, "ticket": img.ticket }));
+            ops.push(json!({ "op": "link", "reference": LINK_IMAGE, "from": r, "to": id }));
         }
-        if let Some(c) = img.caption {
-            attrs.insert("caption".into(), json!(c));
-        }
-        ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { IMAGE: attrs } }));
-        ops.push(json!({ "op": "content", "id": r, "mediaType": img.media_type, "filename": img.name, "ticket": img.ticket }));
-        ops.push(json!({ "op": "link", "reference": LINK_IMAGE, "from": r, "to": id }));
     }
-    if let (Some(md), Some(mdplain)) = (md, mdplain) {
+    if let (true, Some(md)) = (stores, md) {
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
-        ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MDPLAIN, "content": mdplain }));
     }
     if !ops.is_empty() {
         system.order(&Value::Array(ops))?;
     }
-    Ok(json!({ "id": id, "tries": tries }))
+    let mut out = json!({ "id": id, "tries": tries });
+    if omitted {
+        out["imagesOmitted"] = json!(images.len());
+    }
+    Ok(out)
 }
+
+/// `mdNote` addition when a frozen document got `md` without its images.
+pub const NOTE_IMAGES_OMITTED: &str = "images omitted: frozen";
 
 /// The media types each tool family handles, as in the named filters of `module.ts`.
 pub const FAMILIES: [(&str, &[&str]); 4] = [

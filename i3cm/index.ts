@@ -1,1 +1,1 @@
-export { Document, Rendition, UnpackAttempt, Image, ScanSource, Binder } from "./types/documents";
+export { Document, Rendition, UnpackAttempt, RenderRecord, UnpackRecord, Image, ScanSource, Binder } from "./types/documents";

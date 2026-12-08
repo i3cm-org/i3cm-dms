@@ -22,6 +22,42 @@ pub fn view(hash: Option<&str>, media: &str, texts: &[&str], images: &[&str], re
     })
 }
 
+const RR: &str = "dms:RenderRecord";
+const UR: &str = "dms:UnpackRecord";
+const RREC: &str = "rrec-1";
+const UREC: &str = "urec-1";
+const TOP: &str = "00000000-0000-0000-0000-0000000000aa";
+
+/// A record of `type_` for document `document`.
+fn record(type_: &str, id: &str, document: &str, attrs: Value) -> Value {
+    let mut a = attrs;
+    a["documentId"] = json!(document);
+    json!({ "id": id, "_version": 3, "types": [ { "type": type_ } ], "parts": [ { "type": type_, "attributes": a } ], "references": { "document": [document] } })
+}
+
+/// The carrier with these records (found by `documentId`).
+fn with_records(mut f: Fake, records: Vec<Value>) -> Fake {
+    for r in records {
+        f.views.insert(r["id"].as_str().unwrap().into(), r.clone());
+        f.query_items.push(r);
+    }
+    f
+}
+
+/// The rendering record of `ID`, in step with a PDF without `md`.
+fn rrec() -> Value {
+    record(
+        RR,
+        RREC,
+        ID,
+        json!({ "mediaType": "application/pdf", "hasMd": false, "mdTries": 0 }),
+    )
+}
+
+fn reset_rr(media: &str) -> Value {
+    json!({ "op": "update", "id": RREC, "types": { RR: crate::records::reset_render_values(media) } })
+}
+
 fn run(f: &Fake) -> Value {
     on_content(
         f,
@@ -31,40 +67,83 @@ fn run(f: &Fake) -> Value {
 }
 
 #[test]
-fn first_content_sets_the_hash_only() {
-    let f = Fake::new(view(None, "application/pdf", &[], &[], false));
+fn first_content_sets_the_hash_and_creates_the_record() {
+    let f = Fake::new(view(None, "Application/PDF; v=1", &[], &[], false));
     let out = run(&f);
     assert_eq!(out["changed"], true);
     assert_eq!(out["replaced"], false);
+    assert_eq!(out["records"], json!(["render"]));
     assert_eq!(
         f.ops(),
-        vec![json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentHash": "sha256:bbbb" } } })]
+        vec![
+            json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentHash": "sha256:bbbb" } } }),
+            json!({ "op": "create", "ref": "rr", "room": "dms-work", "types": { RR: { "documentId": ID, "mediaType": "application/pdf", "hasMd": false, "mdTries": 0 } } }),
+            json!({ "op": "link", "reference": "dms:RenderRecord.document", "from": "rr", "to": ID }),
+        ]
     );
 }
 
 #[test]
 fn same_content_writes_nothing() {
-    let f = Fake::new(view(
-        Some("sha256:bbbb"),
-        "application/pdf",
-        &["dms:md", "dms:mdplain"],
-        &["i1"],
-        true,
-    ));
+    let f = with_records(
+        Fake::new(view(
+            Some("sha256:bbbb"),
+            "application/pdf",
+            &["dms:md", "dms:mdplain"],
+            &["i1"],
+            true,
+        )),
+        vec![rrec()],
+    );
     let out = run(&f);
     assert_eq!(out["changed"], false);
     assert!(f.orders.borrow().is_empty(), "the hook chain must end");
 }
 
+/// The records come first, before any early exit: a document of a type a tool family handles
+/// has exactly one rendering record, an archive one unpacking record; a second one goes.
 #[test]
-fn replaced_content_discards_texts_images_and_rendition() {
-    let f = Fake::new(view(
-        Some("sha256:aaaa"),
-        "application/pdf",
-        &["dms:md", "dms:mdplain"],
-        &["i1", "i2"],
-        true,
-    ));
+fn a_missing_record_is_created_and_a_second_one_deleted_whatever_the_hash() {
+    let f = Fake::new(view(Some("sha256:bbbb"), "application/pdf", &["dms:md"], &[], false));
+    let out = run(&f);
+    assert_eq!(out["records"], json!(["render"]));
+    let ops = f.ops();
+    assert_eq!(ops.len(), 2);
+    assert_eq!(ops[0]["types"][RR]["hasMd"], true, "md is there");
+
+    let second = record(RR, "rrec-2", ID, json!({ "mediaType": "application/pdf", "hasMd": false }));
+    let f = with_records(
+        Fake::new(view(Some("mailv2:x"), "application/pdf", &[], &[], false)),
+        vec![rrec(), second],
+    );
+    run(&f);
+    assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": "rrec-2" })]);
+
+    // a mail gets no record; a type no family handles neither
+    for media in ["message/rfc822", "application/x-unknown"] {
+        let f = Fake::new(view(None, media, &[], &[], false));
+        run(&f);
+        assert!(f.ops().iter().all(|o| o["op"] != "create"), "{media}");
+    }
+}
+
+#[test]
+fn replaced_content_discards_texts_images_and_rendition_and_resets_the_record() {
+    let f = with_records(
+        Fake::new(view(
+            Some("sha256:aaaa"),
+            "application/pdf",
+            &["dms:md", "dms:mdplain"],
+            &["i1", "i2"],
+            true,
+        )),
+        vec![record(
+            RR,
+            RREC,
+            ID,
+            json!({ "mediaType": "application/pdf", "hasMd": true, "mdOutcome": "ok", "mdTries": 1 }),
+        )],
+    );
     let out = run(&f);
     assert_eq!(out["replaced"], true);
     assert_eq!(out["imagesDeleted"], 2);
@@ -77,6 +156,7 @@ fn replaced_content_discards_texts_images_and_rendition() {
             json!({ "op": "delete", "id": "i1" }),
             json!({ "op": "delete", "id": "i2" }),
             json!({ "op": "detach", "id": ID, "type": "dms:Rendition" }),
+            reset_rr("application/pdf"),
         ]
     );
     assert_eq!(f.orders.borrow().len(), 1, "one order call");
@@ -84,14 +164,36 @@ fn replaced_content_discards_texts_images_and_rendition() {
 
 #[test]
 fn replaced_content_ends_only_present_texts_and_keeps_mail_texts() {
-    let f = Fake::new(view(Some("sha256:aaaa"), "text/plain", &["dms:txt", "dms:mdplain"], &[], false));
+    let f = with_records(
+        Fake::new(view(Some("sha256:aaaa"), "text/plain", &["dms:txt", "dms:mdplain"], &[], false)),
+        vec![record(RR, RREC, ID, json!({ "mediaType": "text/plain", "hasMd": false }))],
+    );
     run(&f);
     let ops = f.ops();
-    assert_eq!(ops.len(), 2);
+    assert_eq!(ops.len(), 3);
     assert_eq!(
         ops[1],
         json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": null })
     );
+    assert_eq!(ops[2], reset_rr("text/plain"));
+}
+
+/// New content of another kind: the record of the kind the document no longer has goes, the one
+/// it now has is created.
+#[test]
+fn replaced_content_of_another_kind_swaps_the_records() {
+    let f = with_records(
+        Fake::new(view(Some("sha256:aaaa"), "application/zip", &[], &[], false)),
+        vec![rrec()],
+    );
+    let out = run(&f);
+    assert_eq!(out["records"], json!(["unpack"]));
+    let ops = f.ops();
+    assert!(ops.contains(&json!({ "op": "delete", "id": RREC })));
+    assert!(ops.contains(
+        &json!({ "op": "create", "ref": "ur", "room": "dms-work", "types": { UR: { "documentId": ID, "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 } } })
+    ));
+    assert!(ops.contains(&json!({ "op": "link", "reference": "dms:UnpackRecord.document", "from": "ur", "to": ID })));
 }
 
 #[test]
@@ -105,7 +207,10 @@ fn mails_are_left_alone() {
 
 #[test]
 fn hash_of_another_method_is_kept() {
-    let f = Fake::new(view(Some("mailv2:cccc"), "application/pdf", &["dms:md"], &["i1"], true));
+    let f = with_records(
+        Fake::new(view(Some("mailv2:cccc"), "application/pdf", &["dms:md"], &["i1"], true)),
+        vec![record(RR, RREC, ID, json!({ "mediaType": "application/pdf", "hasMd": true }))],
+    );
     assert_eq!(run(&f)["reason"], "hash of another method");
     assert!(f.orders.borrow().is_empty());
 }
@@ -123,7 +228,7 @@ fn without_content_nothing_happens() {
 fn many_images_are_read_page_by_page() {
     let mut v = view(Some("sha256:aaaa"), "application/pdf", &[], &["i0"], false);
     v["referencesTruncated"] = json!(["images"]);
-    let mut f = Fake::new(v);
+    let mut f = with_records(Fake::new(v), vec![rrec()]);
     f.images = (0..1203).map(|i| format!("i{i}")).collect();
     let out = run(&f);
     assert_eq!(out["imagesDeleted"], 1203);
@@ -142,15 +247,15 @@ fn missing_id_is_an_error() {
 fn replaced_content_ends_the_link_to_the_original() {
     let mut v = view(Some("sha256:aaaa"), "application/pdf", &[], &[], false);
     v["references"]["duplicateOf"] = json!(["orig"]);
-    let f = Fake::new(v);
+    let f = with_records(Fake::new(v), vec![rrec()]);
     run(&f);
-    assert_eq!(f.ops().last().unwrap(), &json!({ "op": "unlink", "id": ID, "end": "duplicateOf" }));
+    assert!(f.ops().contains(&json!({ "op": "unlink", "id": ID, "end": "duplicateOf" })));
 }
 
-/// New content of an archive: its parts (with theirs, by the kernel) and its unpacking record go,
-/// so that the new archive is unpacked again.
+/// New content of an archive: its parts (with theirs, by the kernel) go and its unpacking record
+/// is reset, so that the new archive is unpacked again; what earlier versions attached goes too.
 #[test]
-fn replaced_archive_discards_its_parts_and_unpacking_record() {
+fn replaced_archive_discards_its_parts_and_resets_its_record() {
     let mut v = view(Some("sha256:aaaa"), "application/zip", &["dms:md", "dms:mdplain"], &[], false);
     v["types"]
         .as_array_mut()
@@ -159,7 +264,15 @@ fn replaced_archive_discards_its_parts_and_unpacking_record() {
     v["references"]["parts"] = json!(["p1", "p2"]);
     v["parts"][0]["attributes"]["unpackState"] = json!("started");
     v["referencesTruncated"] = json!(["parts"]);
-    let mut f = Fake::new(v);
+    let mut f = with_records(
+        Fake::new(v),
+        vec![record(
+            UR,
+            UREC,
+            ID,
+            json!({ "unpackOutcome": "ok", "unpackParts": 3, "unpackTries": 1 }),
+        )],
+    );
     f.ends_by.insert("parts".into(), (1..=3).map(|i| format!("p{i}")).collect());
     for i in 1..=3 {
         f = f.with(&format!("p{i}"), part_view(&format!("p{i}"), ID));
@@ -172,19 +285,52 @@ fn replaced_archive_discards_its_parts_and_unpacking_record() {
         assert!(ops.contains(&json!({ "op": "delete", "id": p })), "{p}");
     }
     assert!(ops.contains(&json!({ "op": "detach", "id": ID, "type": "dms:UnpackAttempt" })));
+    assert!(ops.contains(&json!({ "op": "update", "id": ID, "types": { "dms:Document": { "unpackState": null } } })));
+    assert_eq!(
+        ops.last().unwrap(),
+        &json!({ "op": "update", "id": UREC, "types": { UR: crate::records::reset_unpack_values(None) } })
+    );
     assert_eq!(f.orders.borrow().len(), 1, "one order");
-    assert_eq!(ops[0]["types"]["dms:Document"]["unpackState"], Value::Null, "unpacked again");
-    assert!(ops[0]["types"]["dms:Document"].get("unpackState").is_some());
 }
 
-/// A waiting archive inside another keeps waiting when its content is replaced.
+/// An archive inside another that is not finished waits: first content and new content alike.
 #[test]
-fn replaced_content_of_a_waiting_archive_keeps_it_waiting() {
-    let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
-    v["parts"][0]["attributes"]["unpackState"] = json!("waiting");
+fn an_archive_inside_an_unfinished_archive_waits() {
+    for (outer, waits) in [(None, true), (Some("partial"), true), (Some("ok"), false), (Some("failed"), false)] {
+        let mut attrs = json!({});
+        if let Some(o) = outer {
+            attrs["unpackOutcome"] = json!(o);
+        }
+        let mut v = view(None, "application/zip", &[], &[], false);
+        v["references"]["container"] = json!([TOP]);
+        let f = with_records(Fake::new(v), vec![record(UR, "urec-top", TOP, attrs.clone())]);
+        run(&f);
+        let created = f.ops().into_iter().find(|o| o["op"] == "create").unwrap();
+        assert_eq!(created["types"][UR].get("unpackState").is_some(), waits, "{outer:?}");
+
+        let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
+        v["references"]["container"] = json!([TOP]);
+        let f = with_records(
+            Fake::new(v),
+            vec![
+                record(UR, "urec-top", TOP, attrs),
+                record(UR, UREC, ID, json!({ "unpackState": "waiting" })),
+            ],
+        );
+        run(&f);
+        let reset = f.ops().into_iter().find(|o| o["id"] == UREC).unwrap();
+        assert_eq!(
+            reset["types"][UR]["unpackState"],
+            if waits { json!("waiting") } else { Value::Null },
+            "{outer:?}"
+        );
+    }
+    // in a container without a record (not an archive the module unpacks): no waiting
+    let mut v = view(None, "application/zip", &[], &[], false);
+    v["references"]["container"] = json!([TOP]);
     let f = Fake::new(v);
     run(&f);
-    assert!(f.ops()[0]["types"]["dms:Document"].get("unpackState").is_none());
+    assert!(f.ops().iter().all(|o| !o.to_string().contains("waiting")));
 }
 
 /// Parts the carrier may not delete (another module's type, a lock, an online office) refuse the
@@ -252,28 +398,26 @@ fn replaced_archive_deletes_its_parts_within_the_budget() {
     assert!(f.ops().is_empty());
 }
 
-/// Parts left over keep a replaced archive off the unpackers' list: `unpackState` stays (or
-/// becomes) `started` while `partsMore` is set or frozen parts are kept; without leftovers
-/// `started` is ended.
+/// Parts left over keep a replaced archive off the unpackers' list: its record gets
+/// `unpackState = stale` while `partsMore` is set or frozen parts are kept, even inside an
+/// unfinished archive; without leftovers the record is reset to not tried.
 #[test]
-fn leftover_parts_keep_the_archive_started() {
-    // more parts than one order deletes, archive was started
+fn leftover_parts_make_the_record_stale() {
+    // more parts than one order deletes, the record is there
     let ids: Vec<String> = (1..=60).map(|i| format!("p{i}")).collect();
     let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
     v["references"]["parts"] = json!(ids);
-    v["parts"][0]["attributes"]["unpackState"] = json!("started");
-    let mut f = Fake::new(v);
+    let mut f = with_records(Fake::new(v), vec![record(UR, UREC, ID, json!({ "unpackOutcome": "ok" }))]);
     for p in &ids {
         f = f.with(p, part_view(p, ID));
     }
     let out = run(&f);
     assert_eq!(out["partsMore"], true);
-    assert!(
-        f.ops()[0]["types"]["dms:Document"].get("unpackState").is_none(),
-        "started stays: {}",
-        f.ops()[0]
+    assert_eq!(
+        f.ops().last().unwrap(),
+        &json!({ "op": "update", "id": UREC, "types": { UR: crate::records::reset_unpack_values(Some("stale")) } })
     );
-    // a frozen part is kept; the archive had no state: it becomes started
+    // a frozen part is kept; without a record one is created with stale
     let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
     v["references"]["parts"] = json!(["p1", "p2"]);
     let mut frozen = part_view("p2", ID);
@@ -281,15 +425,23 @@ fn leftover_parts_keep_the_archive_started() {
     let f = Fake::new(v).with("p1", part_view("p1", ID)).with("p2", frozen);
     let out = run(&f);
     assert_eq!((out["partsKept"].clone(), out["partsMore"].clone()), (json!(1), json!(false)));
-    assert_eq!(f.ops()[0]["types"]["dms:Document"]["unpackState"], "started");
+    let created = f.ops().into_iter().find(|o| o["op"] == "create").unwrap();
+    assert_eq!(created["types"][UR]["unpackState"], "stale");
     assert!(f.ops().contains(&json!({ "op": "delete", "id": "p1" })));
-    // a waiting archive keeps waiting, leftovers or not
+    // inside an unfinished archive, leftovers still make it stale
     let mut v = view(Some("sha256:aaaa"), "application/zip", &[], &[], false);
     v["references"]["parts"] = json!(["p2"]);
-    v["parts"][0]["attributes"]["unpackState"] = json!("waiting");
+    v["references"]["container"] = json!([TOP]);
     let mut frozen = part_view("p2", ID);
     frozen["frozen"] = json!(true);
-    let f = Fake::new(v).with("p2", frozen);
+    let f = with_records(
+        Fake::new(v).with("p2", frozen),
+        vec![
+            record(UR, "urec-top", TOP, json!({ "unpackOutcome": "partial" })),
+            record(UR, UREC, ID, json!({ "unpackState": "waiting" })),
+        ],
+    );
     run(&f);
-    assert!(f.ops()[0]["types"]["dms:Document"].get("unpackState").is_none());
+    let reset = f.ops().into_iter().find(|o| o["id"] == UREC).unwrap();
+    assert_eq!(reset["types"][UR]["unpackState"], "stale");
 }

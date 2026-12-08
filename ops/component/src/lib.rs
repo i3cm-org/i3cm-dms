@@ -38,6 +38,10 @@ impl dms_logic::Host for Kernel<'_> {
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
         self.0.may(id, art)
     }
+
+    fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
+        self.0.text(id, text_type)
+    }
 }
 
 /// The current time as RFC 3339 (WASI wall clock).
@@ -62,10 +66,6 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::render(&caller, &Kernel(&system), &params, &now())
             }
-            "setMdplain" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::set_mdplain(&caller, &Kernel(&system), &params)
-            }
             "addParts" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::add_parts(&caller, &Kernel(&system), &params, &now())
@@ -78,6 +78,14 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::file::file(&caller, &Kernel(&system), &params)
             }
+            "retry" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::retry(&caller, &Kernel(&system), &params)
+            }
+            "sweepRecords" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::sweep_records(&caller, &Kernel(&system), &params)
+            }
             "createScanSource" => {
                 let rooms = conn.impersonate(CARRIER_ROOMS)?;
                 dms_logic::create_scan_source(&caller, &Kernel(&rooms), &params)
@@ -86,6 +94,14 @@ impl Guest for Dms {
                 // the hook runs in the writer's identity; the carrier sees and discards everything
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::on_content(&Kernel(&system), &params)
+            }
+            "onText" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::on_text(&Kernel(&system), &params)
+            }
+            "onGone" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::on_gone(&Kernel(&system), &params)
             }
             // in the identity of the order that links: its own right on the document counts
             "checkSourceLink" => dms_logic::check_source_link(&caller, &params),

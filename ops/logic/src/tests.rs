@@ -2,14 +2,25 @@ mod checks;
 mod content;
 mod fake;
 mod filters;
+mod hooks;
 mod import;
 mod mdplain;
 mod parts;
-mod plain;
 mod records;
 mod render;
+mod retry;
 mod source;
 mod unpack;
+
+/// `i3cm/module.ts` as text.
+pub fn module_src() -> String {
+    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i3cm/module.ts")).unwrap()
+}
+
+/// `i3cm/module.ts` with every run of white space made one space.
+pub fn module_flat() -> String {
+    module_src().split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
 /// The declarations in `module.ts` that the component relies on: the carriers it impersonates, the
 /// operations allowed to do so, and the hook. Read as text, as the catalog tool does.
@@ -20,12 +31,23 @@ fn module_declares_carriers_operations_and_hook() {
     let (ns, name) = crate::CARRIER_SYSTEM.split_once(':').unwrap();
     assert!(flat.contains(r#"name: "dms", requires"#) && ns == "dms");
     assert!(flat.contains(&format!(r#"{{ name: "{name}", profiles: ["keeper"] }}"#)), "carrier");
-    for op in ["import", "render", "setMdplain", "addParts", "finishUnpack", "onContent", "file"] {
+    for op in ["import", "render", "addParts", "finishUnpack", "file", "retry", "sweepRecords"] {
         assert!(
             flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}"] }}"#)),
             "operation {op}"
         );
     }
+    // hook handlers run only as hooks
+    for op in ["onContent", "onText", "onGone"] {
+        assert!(
+            flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}"], hookOnly: true }}"#)),
+            "hook operation {op}"
+        );
+    }
+    assert!(
+        !flat.contains("setMdplain") && !flat.contains("needsMdplain"),
+        "mdplain is cut by the module"
+    );
     let rooms = crate::CARRIER_ROOMS.split_once(':').unwrap().1;
     assert!(
         flat.contains(&format!(r#"{{ name: "{rooms}", profiles: ["roomMaker"] }}"#)),
@@ -40,6 +62,15 @@ fn module_declares_carriers_operations_and_hook() {
         "hook"
     );
     assert!(
+        flat.contains(r#"{ type: "dms:Document", on: "text", textType: "dms:md", phase: "after", op: "onText" }"#),
+        "text hook on md"
+    );
+    assert!(
+        flat.contains(r#"{ filter: "@stored", on: "leave", op: "onGone" }"#)
+            && flat.contains(r#"stored: { type: "dms:Document", where: "_content.exists()" }"#),
+        "filter hook on deleted documents"
+    );
+    assert!(
         flat.contains(r#"{ type: "dms:Document", on: "link", end: "source", phase: "before", op: "checkSourceLink" }"#)
             && flat.contains(r#"{ name: "checkSourceLink" }"#),
         "hook on linking a source"
@@ -51,11 +82,15 @@ fn module_declares_carriers_operations_and_hook() {
         "clerk has no place or remove"
     );
     assert!(clerk.contains(r#"{ sign: "+", art: ["read"], types: ["base:Room"], room: "root" }"#));
+    // clerks read the records and start work again through `retry`; they write no record
+    assert!(clerk.contains(r#"{ sign: "+", art: ["read"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" }"#));
+    assert!(!clerk.contains("dms:Rendition") && !clerk.contains("dms:UnpackAttempt"));
     assert!(clerk.contains(r#"art: ["write", "create", "delete"], types: ["dms:Document", "dms:Image", "dms:Binder"]"#));
     // the unpacker records attempts and creates nothing; the carrier creates and deletes parts only
     let unpacker = &flat[flat.find(r#"name: "unpacker""#).unwrap()..flat.find(r#"name: "importer""#).unwrap()];
     assert_eq!(unpacker.matches("dms:Document").count(), 1, "the unpacker names documents once");
-    assert!(unpacker.contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document"], room: "root" }"#));
+    assert!(unpacker.contains(r#"{ sign: "+", art: ["read", "derive"], types: ["dms:Document"], room: "root" }"#));
+    assert!(unpacker.contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:UnpackRecord"], room: "dms-work" }"#));
     assert_eq!(unpacker.matches(r#"sign: "+""#).count(), 2, "two rights");
     // the carrier deletes documents without a condition; the code deletes only parts of the archive
     assert!(flat.contains(r#"{ sign: "+", art: ["delete"], types: ["dms:Document"], room: "root" }"#));
@@ -77,6 +112,18 @@ fn module_declares_carriers_operations_and_hook() {
         "renderer creates no images"
     );
     assert!(!renderer.contains(r#""create"], types: ["dms:Image""#));
+    // renderers have the derived texts written, also on frozen documents, and write their records
+    assert!(renderer.contains(r#"{ sign: "+", art: ["read", "derive"], types: ["dms:Document"], room: "root" }"#));
+    assert!(renderer.contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:RenderRecord"], room: "dms-work" }"#));
+    assert!(!renderer.contains("dms:Rendition"));
+    // the carrier writes derived texts of frozen documents and keeps the records
+    assert!(keeper.contains(r#"{ sign: "+", art: ["derive"], types: ["dms:Document"], room: "root" }"#));
+    assert!(keeper.contains(
+        r#"{ sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" }"#
+    ));
+    // readers read no records
+    let reader = &flat[flat.find(r#"name: "reader""#).unwrap()..flat.find(r#"name: "clerk""#).unwrap()];
+    assert!(!reader.contains("Record") && !reader.contains("dms:Rendition") && !reader.contains("dms:UnpackAttempt"));
 }
 
 /// Kernel 0.12 refuses profiles with conditions: no right in `profiles` has `when` or a sign other
@@ -99,12 +146,15 @@ fn profiles_have_no_conditions() {
     assert_eq!(code.matches("sign:").count(), code.matches(r#"sign: "+""#).count());
     let reader = &code[code.find(r#"name: "sourceReader""#).unwrap()..code.find(r#"name: "renderer""#).unwrap()];
     assert_eq!(reader.matches("sign:").count(), 1, "one right");
-    assert!(reader.contains(
-        r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:UnpackAttempt", "dms:Image", "dms:ScanSource"], room: "dms-nobody" }"#
-    ));
-    assert!(flat.contains(r#"export const rooms: string[] = ["dms", "dms-nobody"];"#));
-    assert!(flat.contains(&format!(r#"rooms: string[] = ["dms", "{}"]"#, crate::PLACEHOLDER_ROOM)));
-    assert!(flat.contains(r#"version: "0.5.0-alpha.1""#));
+    assert!(reader.contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:ScanSource"], room: "dms-nobody" }"#));
+    assert!(flat.contains(&format!(
+        r#"export const rooms: string[] = ["dms", "{}", "{}"];"#,
+        crate::WORK_ROOM,
+        crate::PLACEHOLDER_ROOM
+    )));
+    assert!(flat.contains(r#"version: "0.5.0-alpha.2""#));
+    let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
+    assert!(cargo.contains(r#"version = "0.5.0-alpha.2""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer, then OCR after `poor` or `empty`, then docling
@@ -118,7 +168,7 @@ fn pdf_ladder_runs_text_layer_then_ocr_then_docling() {
         let rest = &flat[from..];
         rest[..rest.find(" },").unwrap()].to_string()
     };
-    let pdf = "_content.mediaType = 'application/pdf'";
+    let pdf = "mediaType = 'application/pdf'";
     let layer = filter("needsMdTextLayer");
     assert!(
         layer.contains(&format!("{pdf} and (mdStage.empty() or (mdStage = 'text'")),
@@ -249,7 +299,8 @@ fn documents_are_created_in_two_places_only() {
         ("render.rs", include_str!("render.rs")),
         ("content.rs", include_str!("content.rs")),
         ("source.rs", include_str!("source.rs")),
-        ("plain.rs", include_str!("plain.rs")),
+        ("text.rs", include_str!("text.rs")),
+        ("gone.rs", include_str!("gone.rs")),
         ("lib.rs", include_str!("lib.rs")),
         ("time.rs", include_str!("time.rs")),
         ("view.rs", include_str!("view.rs")),
@@ -277,7 +328,8 @@ fn no_code_reads_a_single_room() {
         ("render.rs", include_str!("render.rs")),
         ("content.rs", include_str!("content.rs")),
         ("source.rs", include_str!("source.rs")),
-        ("plain.rs", include_str!("plain.rs")),
+        ("text.rs", include_str!("text.rs")),
+        ("gone.rs", include_str!("gone.rs")),
         ("lib.rs", include_str!("lib.rs")),
         ("time.rs", include_str!("time.rs")),
         ("view.rs", include_str!("view.rs")),
@@ -298,23 +350,40 @@ fn no_code_reads_a_single_room() {
     assert!(crate::view::rooms_of(&serde_json::json!({ "room": "old" })).is_empty());
 }
 
-/// Frozen documents stay out of every work list until the module can record their rendering:
-/// each work filter names `_frozen = false`.
+/// Frozen documents are in the work lists again: the filters read the records, which never freeze,
+/// so no filter names `_frozen` (at a record it would always hold and only read like an exclusion),
+/// and no record carries a copy `frozen` of its document.
 #[test]
-fn work_lists_leave_out_frozen_documents() {
-    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i3cm/module.ts")).unwrap();
-    let flat: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
-    let filters = &flat[flat.find("export const filters").unwrap()..];
-    let names: Vec<&str> = filters
-        .split(": { type: \"dms:Document\"")
-        .filter_map(|chunk| chunk.rsplit(' ').next())
-        .filter(|n| n.starts_with("needs"))
-        .collect();
-    assert_eq!(names.len(), 9, "{names:?}");
-    for name in names {
-        let from = filters.find(&format!("{name}: {{")).unwrap();
-        let rest = &filters[from..];
-        let f = &rest[..rest.find(" },").unwrap()];
-        assert!(f.contains("_frozen = false"), "{name} takes frozen documents");
+fn work_lists_leave_out_no_frozen_document() {
+    let src = module_src();
+    let filters = &src[src.find("export const filters").unwrap()..];
+    assert!(!filters.contains("_frozen"), "a filter names _frozen");
+    let types = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i3cm/types/documents.ts")).unwrap();
+    for record in ["RenderRecord", "UnpackRecord"] {
+        let from = types
+            .find(&format!("export class {record} {{"))
+            .unwrap_or_else(|| panic!("{record}"));
+        let body = &types[from..from + types[from..].find("\n}").unwrap()];
+        assert!(!body.contains("frozen"), "{record} has a field frozen");
+        let deco = &types[types[..from].rfind("@ns(").unwrap()..from];
+        assert!(deco.contains("@noFreeze"), "{record} never freezes");
     }
+    assert!(types.contains("@derivedTexts(\"md\", \"mdplain\")"));
+    // the work lists are on the records
+    let flat = module_flat();
+    for name in [
+        "needsMdDocling",
+        "needsMdTextLayer",
+        "needsMdOcr",
+        "needsMdConvert",
+        "needsMdText",
+        "needsMdOcrFirst",
+        "needsMd",
+    ] {
+        assert!(
+            flat.contains(&format!(r#"{name}: {{ type: "dms:RenderRecord", where: `hasMd = false"#)),
+            "{name}"
+        );
+    }
+    assert!(flat.contains(r#"needsUnpack: { type: "dms:UnpackRecord", where: `"#));
 }

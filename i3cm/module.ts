@@ -1,19 +1,21 @@
 import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
 
 /** Requires kernel 0.12. */
-export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-alpha.1" };
+export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-alpha.2" };
 /**
- * `dms`: the module room. `dms-nobody`: an empty placeholder room, the fixed room of `sourceReader`,
- * so that an assignment of that profile without a room reads nothing. No code of the module puts
- * anything there, and `file` and `import` refuse it.
+ * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
+ * lie there (a second room under the root room until the kernel knows room paths such as
+ * `dms/work`). `dms-nobody`: an empty placeholder room, the fixed room of `sourceReader`, so that
+ * an assignment of that profile without a room reads nothing. No code of the module puts
+ * documents into the work room or the placeholder room, and `file` and `import` refuse both.
  */
-export const rooms: string[] = ["dms", "dms-nobody"];
+export const rooms: string[] = ["dms", "dms-work", "dms-nobody"];
 export const profiles: ProfileDef[] = [
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:UnpackAttempt", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
   /**
-   * Files documents; may remove a rendition record to have a document rendered again, and the parts,
-   * record and `unpackState` of an archive to have it unpacked again. Places documents in rooms and
+   * Files documents; reads the records of rendering and unpacking and starts the work again
+   * through the operation `retry` (no write right on records). Places documents in rooms and
    * moves them through the operation `file` (no `place` or `remove` of its own); reads rooms, so
    * that the module can ask whether the account is a clerk in a room.
    */
@@ -22,30 +24,33 @@ export const profiles: ProfileDef[] = [
     rights: [
     { sign: "+", art: ["write", "create", "delete"], types: ["dms:Document", "dms:Image", "dms:Binder"], room: "root" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
-    { sign: "+", art: ["write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" } ] },
   /**
-   * Reads the documents (with their rendering records and images) of one scan source and the source
-   * itself. Assigned by an administrator at the room of the scan source (`room` in the assignment);
+   * Reads the documents (with their images) of one scan source and the source itself. Assigned by an administrator at the room of the scan source (`room` in the assignment);
    * an assignment without a room acts at the empty placeholder room `dms-nobody` and reads nothing.
    */
   { name: "sourceReader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Rendition", "dms:UnpackAttempt", "dms:Image", "dms:ScanSource"], room: "dms-nobody" } ] },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:ScanSource"], room: "dms-nobody" } ] },
   /**
    * For renderers that produce `md` from the content: read documents and images everywhere (also
-   * attachments in other modules' rooms), record attempts. Cannot change a document's attributes,
-   * content or texts and creates no images; results are stored through the module's operation.
+   * attachments in other modules' rooms) and the rendering records, their work items, which they
+   * lock and write. `derive` lets them have the derived texts `md` and `mdplain` written, also on
+   * frozen documents; they cannot change a document's attributes, content or other texts and
+   * create no images. Results are stored through the module's operation `render`.
    */
   { name: "renderer", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" },
-    { sign: "+", art: ["create", "write"], types: ["dms:Rendition"], room: "root" } ] },
+    { sign: "+", art: ["read", "derive"], types: ["dms:Document"], room: "root" },
+    { sign: "+", art: ["read"], types: ["dms:Image"], room: "root" },
+    { sign: "+", art: ["read", "write"], types: ["dms:RenderRecord"], room: "dms-work" } ] },
   /**
    * For unpackers that take the files out of archives: read documents everywhere (also attachments
-   * in other modules' rooms), record attempts. Cannot create or change documents; the parts are
+   * in other modules' rooms) and the unpacking records, their work items, which they lock and
+   * write; `derive` for the table of contents. Cannot create or change documents; the parts are
    * stored through the module's operations.
    */
   { name: "unpacker", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document"], room: "root" },
-    { sign: "+", art: ["read", "create", "write"], types: ["dms:UnpackAttempt"], room: "root" } ] },
+    { sign: "+", art: ["read", "derive"], types: ["dms:Document"], room: "root" },
+    { sign: "+", art: ["read", "write"], types: ["dms:UnpackRecord"], room: "dms-work" } ] },
   /** For scan importers: may create documents in the module room and the rooms of scan sources, reads nothing. */
   { name: "importer", rights: [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" } ] },
@@ -58,23 +63,26 @@ export const profiles: ProfileDef[] = [
   /**
    * Only for the module's carrier `system`: acts inside the module's operations and hooks, which
    * check what callers may do: duplicate search, `lastImportAt`, links to sources and originals,
-   * `contentHash`, the texts and images of renderers, deleting the images of an earlier `md` when a
-   * document is rendered again, and discarding derived results when the content is replaced;
-   * creates the parts of archives and deletes them with new content of their archive (the code
-   * deletes only documents bound to the archive by `container`); places and moves documents for
-   * `file`, which checks the caller first.
+   * `contentHash`, the texts and images of renderers (`derive` for the texts of frozen documents),
+   * deleting the images of an earlier `md` when a document is rendered again, and discarding
+   * derived results when the content is replaced; creates the parts of archives and deletes them
+   * with new content of their archive or with `retry` (the code deletes only documents bound to
+   * the archive by `container`); keeps the records of rendering and unpacking; places and moves
+   * documents for `file`, which checks the caller first. The attached records of earlier versions
+   * are only read and detached.
    */
   { name: "keeper",
     selfService: "held only by the module's carrier, which writes only inside the module's operations and hooks",
     rights: [
     { sign: "+", art: ["read", "write"], types: ["dms:Document", "dms:ScanSource"], room: "root" },
+    { sign: "+", art: ["derive"], types: ["dms:Document"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:Image"], room: "root" },
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "root" },
     { sign: "+", art: ["delete"], types: ["dms:Document"], room: "root" },
     /** a move checks every explicit type of the object, so also the attached records */
     { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Rendition", "dms:UnpackAttempt"], room: "root" },
-    { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition"], room: "root" },
-    { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:UnpackAttempt"], room: "root" },
+    { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" },
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
     /** the rooms of scan sources (`get` on a source shows its end `room`) and every room a document lies in (`file`) */
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" } ] },
   /** Only for the module's carrier `rooms`: gives each scan source its own room under the module room. */
@@ -94,19 +102,18 @@ export const carriers: CarrierDef[] = [
  * - `import {ticket, mediaType, filename?, source?, room?, title?, documentDate?, sender?, concerns?}`
  *   stores a file as a document in a scan source (its room), a room or the module room; refuses a file already
  *   imported from the same source (`dms.duplicate`), otherwise links duplicates to the original; `ticket`
- *   is a pickup ticket; the module's reserved rooms are refused as `room` (`dms.reserved_room`);
- * - `render {id, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?, mdplain?,
- *   images?: [{ticket, mediaType, name, page?, caption?}]}` stores a renderer's result: rendering
- *   record, images (created by the carrier), `md` and `mdplain`; with the
- *   outcome `ok`, or `poor` with texts at the last stage of the media type, images left from an
- *   earlier `md` are deleted first;
- * - `setMdplain {id, mdplain}` stores `mdplain` for a document that has `md` but none (filter
- *   `needsMdplain`), for renderers and clerks;
+ *   is a pickup ticket; the module's reserved rooms and the rooms of scan sources are refused as `room`
+ *   (`dms.reserved_room`);
+ * - `render {id, contentHash, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?,
+ *   images?: [{ticket, mediaType, name, page?, caption?}]}` stores a renderer's result: the rendering
+ *   record (first, bound to its version), images (created by the carrier; none on a frozen
+ *   document, which gets `imagesPending`) and `md`; `contentHash` names the content rendered;
+ *   `mdplain` is cut by the module; a settled matter answers with success and `done`;
  * - `addParts {id, parts: [{ticket, mediaType, path, size, filename?}], contentHash?, tool?, toolVersion?}` stores
- *   up to 50 files of an archive as its parts (filter `needsUnpack`, profile `unpacker`); a path the
- *   archive has a part for already refuses the call (`dms.duplicate_part`); the archive gets
- *   `unpackState` `started` and leaves the list, archives inside wait (`waiting`);
- * - `finishUnpack {id, outcome, contentHash?, tool?, toolVersion?, total?, note?, md?, mdplain?}` closes the
+ *   up to 50 files of an archive as its parts (record from the filter `needsUnpack`, profile
+ *   `unpacker`); the record gets `partial`, archives inside wait (`waiting`); a frozen archive
+ *   closes its record and answers `done: "frozen_archive"`;
+ * - `finishUnpack {id, outcome, contentHash?, tool?, toolVersion?, total?, note?, md?}` closes the
  *   attempt: `ok`, `empty` (not with parts), `skipped` or `failed`, with the table of contents as
  *   `md`, and releases the archives inside;
  * - `createScanSource {name, parent?, location?, description?, readers?}` creates a scan source
@@ -114,22 +121,33 @@ export const carriers: CarrierDef[] = [
  *   `dms.bad_parent`);
  * - `file {id, room, from?}` places a document in a room, or moves it from `from`, for a clerk in
  *   both rooms (a document that is not frozen also needs the write right on it); the carrier moves;
- * - `onContent` is the content hook.
+ * - `retry {id, what}` starts rendering (`render`) or unpacking (`unpack`) of a document again, for a
+ *   clerk in a room of the document; `sweepRecords {after?}` deletes records whose document is gone,
+ *   for a clerk in the module room;
+ * - `onContent`, `onText` and `onGone` are hooks: new content, a written or ended `md`, a deleted
+ *   document.
  */
 export const operations: OperationDef[] = [
   { name: "import", impersonates: ["system"] },
   { name: "render", impersonates: ["system"] },
-  { name: "setMdplain", impersonates: ["system"] },
   { name: "addParts", impersonates: ["system"] },
   { name: "finishUnpack", impersonates: ["system"] },
   { name: "createScanSource", impersonates: ["rooms"] },
   { name: "file", impersonates: ["system"] },
-  { name: "onContent", impersonates: ["system"] },
+  { name: "retry", impersonates: ["system"] },
+  { name: "sweepRecords", impersonates: ["system"] },
+  { name: "onContent", impersonates: ["system"], hookOnly: true },
+  { name: "onText", impersonates: ["system"], hookOnly: true },
+  { name: "onGone", impersonates: ["system"], hookOnly: true },
   { name: "checkSourceLink" },
 ];
 export const hooks: HookDef[] = [
-  /** New content of a document (also of subtypes): new `contentHash`, derived results discarded. */
+  /** New content of a document (also of subtypes): records, new `contentHash`, derived results discarded. */
   { type: "dms:Document", on: "content", phase: "after", op: "onContent" },
+  /** `md` written or ended, on every way: `mdplain` cut from it, the rendering record in step. */
+  { type: "dms:Document", on: "text", textType: "dms:md", phase: "after", op: "onText" },
+  /** A document with content deleted (also parts deleted with their whole): its records go. */
+  { filter: "@stored", on: "leave", op: "onGone" },
   /**
    * Linking a document to a scan source needs the right to write the document (the carrier when
    * importing, clerks when filing).
@@ -138,70 +156,69 @@ export const hooks: HookDef[] = [
 ];
 
 /**
- * Work lists of the renderers, one per tool family; a renderer locks documents by them. Each holds
- * documents with content but without `md` whose media type the family handles and that were not
- * tried yet, or whose family failed fewer than three times. A PDF climbs a ladder: its text layer
- * first (family `text`), OCR after the text layer was judged `poor` or `empty`, docling after OCR
- * was judged `poor` or `empty`. Media types are compared as stored, without parameters. Mails carry
- * `md` from their import and never match. Frozen documents are left out (`_frozen = false`): the
- * module cannot record their rendering yet.
+ * Work lists of the renderers, one per tool family, on the rendering records (`dms:RenderRecord`):
+ * a renderer locks records by them and reads the document through `document` or `documentId`.
+ * Each holds records of documents without `md` (`hasMd = false`) whose media type the family
+ * handles and that were not tried yet, or whose family failed fewer than three times. A PDF climbs
+ * a ladder: its text layer first (family `text`), OCR after the text layer was judged `poor` or
+ * `empty`, docling after OCR was judged `poor` or `empty`. Media types are copies of the
+ * document's, lower case without parameters. Mails have no record. Frozen documents are in the
+ * lists like any other: their derived texts are written with `derive`.
  */
 export const filters: Record<string, FilterDef> = {
   /** DOCX, PPTX, XLSX; PDFs after OCR judged them `poor` or `empty`. */
-  needsMdDocling: { type: "dms:Document", where: `_content.exists() and _frozen = false and _texts.md.empty()
-    and ((_content.mediaType in ('application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') and mdStage.empty())
-      or (_content.mediaType = 'application/pdf' and mdStage = 'ocr' and mdOutcome in ('poor', 'empty'))
-      or (_content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') and mdStage = 'docling' and mdOutcome = 'failed' and mdTries < 3))` },
+  needsMdDocling: { type: "dms:RenderRecord", where: `hasMd = false
+    and ((mediaType in ('application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') and mdStage.empty())
+      or (mediaType = 'application/pdf' and mdStage = 'ocr' and mdOutcome in ('poor', 'empty'))
+      or (mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') and mdStage = 'docling' and mdOutcome = 'failed' and mdTries < 3))` },
   /** The text layer of PDFs not tried yet; recorded as family `text`. */
-  needsMdTextLayer: { type: "dms:Document", where: `_content.exists() and _frozen = false and _texts.md.empty()
-    and _content.mediaType = 'application/pdf'
+  needsMdTextLayer: { type: "dms:RenderRecord", where: `hasMd = false
+    and mediaType = 'application/pdf'
     and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3))` },
   /** Images (TIFF, JPEG, PNG, WebP, BMP, GIF), and PDFs after their text layer was judged `poor` or `empty`. */
-  needsMdOcr: { type: "dms:Document", where: `_content.exists() and _frozen = false and _texts.md.empty()
-    and ((_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage.empty())
-      or (_content.mediaType = 'application/pdf' and mdStage = 'text' and mdOutcome in ('poor', 'empty'))
-      or (_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage = 'ocr' and mdOutcome = 'failed' and mdTries < 3))` },
+  needsMdOcr: { type: "dms:RenderRecord", where: `hasMd = false
+    and ((mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage.empty())
+      or (mediaType = 'application/pdf' and mdStage = 'text' and mdOutcome in ('poor', 'empty'))
+      or (mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage = 'ocr' and mdOutcome = 'failed' and mdTries < 3))` },
   /** ODT, ODS, ODP, DOC, XLS, PPT, RTF. */
-  needsMdConvert: { type: "dms:Document", where: `_content.exists() and _frozen = false and _texts.md.empty()
-    and _content.mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf')
+  needsMdConvert: { type: "dms:RenderRecord", where: `hasMd = false
+    and mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf')
     and (mdStage.empty() or (mdStage = 'convert' and mdOutcome = 'failed' and mdTries < 3))` },
   /** Plain text, HTML, CSV, Markdown, and text parts of mails: delivery reports, headers, calendar entries, AMP. */
-  needsMdText: { type: "dms:Document", where: `_content.exists() and _frozen = false and _texts.md.empty()
-    and _content.mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')
+  needsMdText: { type: "dms:RenderRecord", where: `hasMd = false
+    and mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')
     and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3))` },
   /**
    * Like needsMdOcr, but also PDFs not tried yet: for an OCR renderer where no text layer renderer
    * runs. It overlaps needsMdTextLayer on fresh PDFs; a renderer takes them by lock, so none is done
    * twice.
    */
-  needsMdOcrFirst: { type: "dms:Document", where: `_content.exists() and _frozen = false and _texts.md.empty()
-    and ((_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage.empty())
-      or (_content.mediaType = 'application/pdf' and mdStage = 'text' and mdOutcome in ('poor', 'empty'))
-      or (_content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage = 'ocr' and mdOutcome = 'failed' and mdTries < 3))` },
+  needsMdOcrFirst: { type: "dms:RenderRecord", where: `hasMd = false
+    and ((mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage.empty())
+      or (mediaType = 'application/pdf' and mdStage = 'text' and mdOutcome in ('poor', 'empty'))
+      or (mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf') and mdStage = 'ocr' and mdOutcome = 'failed' and mdTries < 3))` },
   /**
    * The documents of the first five lists in one condition (their union would exceed the kernel's
    * limit of terms): overview and figures, not meant for locking.
    */
-  needsMd: { type: "dms:Document", where: `_content.exists() and _frozen = false and _texts.md.empty()
-    and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')
+  needsMd: { type: "dms:RenderRecord", where: `hasMd = false
+    and mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')
     and (mdStage.empty()
-      or (_content.mediaType = 'application/pdf' and mdStage in ('text', 'ocr') and mdOutcome in ('poor', 'empty'))
+      or (mediaType = 'application/pdf' and mdStage in ('text', 'ocr') and mdOutcome in ('poor', 'empty'))
       or (mdOutcome = 'failed' and mdTries < 3
-        and ((mdStage = 'docling' and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))
-          or (mdStage = 'ocr' and _content.mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf'))
-          or (mdStage = 'convert' and _content.mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf'))
-          or (mdStage = 'text' and _content.mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html', 'application/pdf')))))` },
-  /** Documents with md but without mdplain (the searched text); stored with setMdplain. */
-  needsMdplain: { type: "dms:Document", where: "_frozen = false and _texts.md.exists() and _texts.mdplain.empty()" },
+        and ((mdStage = 'docling' and mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))
+          or (mdStage = 'ocr' and mediaType in ('image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/pdf'))
+          or (mdStage = 'convert' and mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf'))
+          or (mdStage = 'text' and mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html', 'application/pdf')))))` },
   /**
-   * Work list of the unpackers: archives (ZIP, tar, gzip) not unpacked yet, or failed fewer than
-   * three times before they had parts. An archive with parts (`unpackState` `started`) leaves the
-   * list for good: a lock takes an object with all its parts, and a lock on more objects than an
-   * account may hold would fail for the whole list. An archive inside another waits (`waiting`)
-   * until that one is finished.
+   * Work list of the unpackers, on the unpacking records (`dms:UnpackRecord`; only archives have
+   * one: ZIP, tar, gzip): not unpacked yet, or failed fewer than three times. While parts are added
+   * the record is `partial` and out of the list; an archive inside another waits (`waiting`) until
+   * that one is finished; leftover parts of earlier content keep it out (`stale`) until a clerk
+   * clears them with `retry`.
    */
-  needsUnpack: { type: "dms:Document", where: `_content.exists() and _frozen = false
-    and _content.mediaType in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar')
-    and unpackState.empty()
+  needsUnpack: { type: "dms:UnpackRecord", where: `unpackState.empty()
     and (unpackOutcome.empty() or (unpackOutcome = 'failed' and unpackTries < 3))` },
+  /** Every document with content; only to learn when one is deleted (hook `onGone`). */
+  stored: { type: "dms:Document", where: "_content.exists()" },
 };
