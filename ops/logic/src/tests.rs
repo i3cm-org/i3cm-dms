@@ -146,6 +146,10 @@ fn binders_hold_their_documents_in_items() {
     let binder = &types[types.find("export class Binder {").unwrap()..];
     let binder = &binder[..binder.find('}').unwrap()];
     assert!(binder.contains(r#"items!: Ref<Document, "binders">[];"#), "{binder}");
+    // a frozen binder would fix `items` and keep every document in it from being deleted
+    let from = types.find("export class Binder {").unwrap();
+    let deco = &types[types[..from].rfind("@ns(").unwrap()..from];
+    assert_eq!(deco.trim(), r#"@ns("dms") @noFreeze"#, "a binder never freezes");
     // the document keeps `concerns` as its own datum
     assert!(types.contains(r#"concerns!: Ref<AnyObject, "documents">[];"#));
 

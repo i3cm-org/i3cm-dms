@@ -221,9 +221,11 @@ export class ScanSource {
  * datum of the binder: filing a document into a binder needs the right to write the binder and to
  * read the document, also when the document is frozen, and gives the binder a new version, not
  * the document. Every document shows its binders at the opposite end `binders`. Files copied into
- * a binder's folder become documents in it.
+ * a binder's folder become documents in it; the drop links them at `items`, so it needs the right
+ * to write the binder as well. A binder is never frozen: a frozen binder would fix `items` and keep
+ * every document in it from being deleted.
  */
-@ns("dms")
+@ns("dms") @noFreeze
 export class Binder {
   @indexed name!: string;
   description?: string;
