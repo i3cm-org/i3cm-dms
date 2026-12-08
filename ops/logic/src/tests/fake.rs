@@ -233,7 +233,11 @@ impl Host for Fake {
         };
         let limit = filter.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
         let start = match filter.get("after").and_then(Value::as_str) {
-            Some(a) => items.iter().position(|v| v["id"] == a).map_or(items.len(), |p| p + 1),
+            // ordered by id: after an id that has left the answers, the next greater one
+            Some(a) => items.iter().position(|v| v["id"] == a).map_or_else(
+                || items.iter().position(|v| v["id"].as_str() > Some(a)).unwrap_or(items.len()),
+                |p| p + 1,
+            ),
             None => 0,
         };
         let page: Vec<Value> = items.iter().skip(start).take(limit).cloned().collect();
