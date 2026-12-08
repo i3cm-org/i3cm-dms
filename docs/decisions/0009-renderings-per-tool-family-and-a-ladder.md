@@ -26,3 +26,13 @@ Each family has its own list, and the record shows what was tried. A PDF with a 
 The rendering record is an object of its own (`dms:RenderRecord`) and the work lists select it (see
 [0017](0017-records-are-objects-of-their-own.md)); families, outcomes, tries and the ladder are
 unchanged. Frozen documents are on the ladder like any other.
+
+## Update for 0.5.0-alpha.3
+
+Images join the ladder after OCR: OCR stays their last stage (`poor` with `md` is kept), and an
+image in which OCR found no text (`empty`) goes on to docling through `needsMdDocling`. The family
+docling therefore handles images (TIFF, JPEG, PNG, WebP, BMP, GIF); `render` takes
+`stage: "docling"` for them. A fresh image still goes to OCR first. docling after a successful
+first text (see [0016](0016-docling-after-the-first-text.md)) is not a stage of the ladder: it
+has its own lists and its own count of tries (`doclingOutcome`, `doclingTries`), so the record's
+`mdStage`, `mdOutcome` and `mdTries` keep telling what the ladder did until docling succeeds.

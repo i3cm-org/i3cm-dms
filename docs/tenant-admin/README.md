@@ -1,6 +1,6 @@
 # Setting up documents in a tenant
 
-> Describes module 0.5.0-alpha.2 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.3 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md). This version is an
 > intermediate step: the readers of scan sources are assigned by hand (see below).
 

@@ -1,6 +1,6 @@
 # Writing a renderer or an unpacker
 
-> Describes module 0.5.0-alpha.2 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.3 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The module does not read file contents itself. External agents do that work; they are not part
@@ -44,7 +44,8 @@ operations; a record written by hand is reset by the next `retry` or new content
 
 1. **Pick a list.** One list per tool family: `needsMdTextLayer`, `needsMdOcr`, `needsMdDocling`,
    `needsMdConvert`, `needsMdText`. An OCR renderer that runs without a text layer renderer uses
-   `needsMdOcrFirst`.
+   `needsMdOcrFirst`. A docling renderer also takes the two lists of
+   [docling after an earlier stage](#docling-after-an-earlier-stage).
 2. **Lock a few records** by the filter, for example
    `POST /v1/locks {"filter": "@dms:needsMdOcr", "limit": 5}`. Frozen documents are in the lists
    like any other: do not skip them. The answer names the locked **records**, and each record
@@ -85,8 +86,50 @@ operations; a record written by hand is reset by the next `retry` or new content
 **The ladder for PDFs.** A PDF goes to the text layer first. If the text layer is judged `poor` or
 `empty`, it goes to OCR. If OCR judges it `poor` or `empty`, it goes to docling. Report `poor`
 without `md` on a stage another stage follows; the next stage needs the document without `md`.
-With 0.5, docling also runs after a successful text layer or OCR and replaces `md` (see
-[../planned.md](../planned.md#texts)).
+
+**Images.** An image (TIFF, JPEG, PNG, WebP, BMP, GIF) goes to OCR first; OCR is its last stage on
+the ladder, so `poor` with `md` is stored as the image's first text. The family docling handles
+images too: it takes an image through `needsMdDocling` only after OCR found no text (`empty`), and
+otherwise through docling after an earlier stage (below), after OCR judged it `ok` or `poor`. A
+fresh image is in the OCR lists only. Do not send the image itself as an entry of `images`.
+
+## docling after an earlier stage
+
+The text layer or OCR gives a document its first text quickly. docling then renders PDFs and
+images once more and replaces `md` when it succeeds. Two lists hold this work, both on
+`dms:RenderRecord` and both with records whose document already has `md`:
+
+| List | Holds |
+|---|---|
+| `needsMdDoclingAfter` | **current work:** PDFs and images with `md` from their text layer or OCR judged `ok`, and images with `md` from OCR judged `poor` |
+| `needsMdDoclingBacklog` | **backlog:** records marked `doclingBacklog` (documents that already had `md` when the tenant was upgraded), whatever their stage |
+
+Both hold a record until docling has tried it (`doclingOutcome`), or until docling failed three
+times (`doclingTries`). No record is in both lists.
+
+**The rule for a docling renderer:** lock from `needsMdDoclingBacklog` only while
+`needsMdDoclingAfter` is empty. Check the current list before each lock of backlog records, so new
+documents always come first and the backlog runs in every idle time. The module does not limit an
+amount per time; limit the load through the number of documents you render at once. The lists also
+include frozen documents (`derive`); send no images for them, as above.
+
+**The call** is `render` with `stage: "docling"`, as on the ladder, with `contentHash`:
+
+- `ok` with `md` (and images): replaces `md`, `mdplain` follows, the images of the earlier stage
+  are deleted and yours created (not at a frozen document). The record says `mdStage = docling`,
+  `mdOutcome = ok`, `doclingOutcome = ok`.
+- `skipped`, `poor`, `empty`, `failed`: `md` stays, and so do `mdStage` and `mdOutcome`. The record
+  keeps only `doclingOutcome` and `doclingTries`. These outcomes carry no `md` and no images, also
+  `poor`: such a call gets `dms.render_payload_without_ok` and stores nothing. `failed` brings the
+  record back until the third try.
+- The answer's `tries` counts the tries of docling after an earlier stage (`doclingTries`).
+- A record no longer in either list (another renderer was faster, the third failure, a stage
+  docling does not follow) gives the error `dms.md_present` (409), and nothing is written. Release
+  the lock and take the next record. Only a record that said `hasMd = false` while the document
+  had `md` answers `done: "md_present"`.
+
+Starting again empties the docling fields and the backlog mark (`retry`, new content, `md`
+ended): the document then runs like a new one.
 
 **Conflicts.** The order of `render` is bound to the version of the record read at its start. While
 another agent holds the record's lock, a call gets `lock.held`. A second renderer without a lock

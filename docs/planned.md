@@ -1,7 +1,7 @@
 # Planned: the module on kernel 0.12
 
 > **Status: in progress.** Except the rows marked done below, nothing on this page is built yet.
-> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-alpha.2 for kernel 0.12, which the
+> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-alpha.3 for kernel 0.12, which the
 > other pages describe. Version 0.5.0 will run on kernel 0.12 only, and a tenant moves to it in one
 > step. Details may change until 0.5.0 is tagged. Open questions are marked and collected at the end.
 
@@ -14,10 +14,10 @@ small steps, each a pre-release `0.5.0-alpha.N` on a branch, reviewed before the
 | runs on kernel 0.12 (0.5.0-alpha.1) | profiles without conditions, room `dms-nobody`, `sourceReader` assigned by hand at a source's room, pickup tickets, images created by the carrier, `file`, scan-source rooms directly below `dms`, module interface 0.8.0 | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | records as objects (0.5.0-alpha.2) | rendering and unpacking records as objects of their own in the work room `dms-work`; work lists on records; `retry`, `sweepRecords`; hooks `onText` and `onGone`; `mdplain` cut by the module; `contentHash` in `render`; `derive` and derived texts on frozen documents (without images and unpacking yet) | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | readers and filing rule for scan sources | readers of a scan source as assignments the module makes at its room; documents follow their source's room; `import` per source, `deleteScanSource` | planned; needs the kernel's filing rules and assignments from module code |
-| docling after the first text | docling on every PDF and scan, replacing `md` on success; existing documents at a limited rate | planned |
+| docling after the first text (0.5.0-alpha.3) | docling once more on PDFs and images after their text layer or OCR, replacing `md` on success; images reach docling also after OCR found no text; current work before the backlog | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md); the backlog fills with the upgrade |
 | frozen documents, references | binders hold their documents (`items`); the hook `checkSourceLink` goes | planned |
 | images and parts of frozen documents | objects of their own next to the frozen document, in all its rooms; `alignRooms` | planned |
-| upgrade of existing tenants | one hook that moves records, rights and rooms of a tenant | planned |
+| upgrade of existing tenants | one hook that moves records, rights and rooms of a tenant, and marks existing documents with `md` for the docling backlog | planned |
 | pages, icons, colours | a setup page per level, icons and colours of the types | planned |
 
 ## Rights act at rooms
@@ -58,10 +58,16 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
 
 ## Texts
 
-- **Rendering ladder.** The text layer or OCR gives a document a first text quickly, so it can be
-  found at once. docling then runs on every PDF and scan as well; when it succeeds, its `md`
-  replaces the first one, tables included. Documents already in a tenant go through docling too,
-  at a limited rate.
+- Built in 0.5.0-alpha.3: docling after an earlier stage. The text layer or OCR gives a PDF or an
+  image a first text quickly; docling then renders it once more and replaces `md` when it
+  succeeds (lists `needsMdDoclingAfter` and `needsMdDoclingBacklog`, see
+  [developer/renderers-and-unpackers.md](developer/renderers-and-unpackers.md#docling-after-an-earlier-stage)).
+  Still to come: **the backlog.** The upgrade hook marks the records of documents that already
+  have `md` (`doclingBacklog`): records moved from earlier versions after their text layer or OCR
+  judged `ok` (images also `poor`), and PDFs and images with `md` but without a record (their
+  stage is unknown). Documents already in a tenant then go through docling whenever no new
+  document waits; the module sets no rate, the renderer's parallelism limits the load. Until the
+  upgrade hook, the backlog list stays empty.
 
 - Built in 0.5.0-alpha.2: the module cuts `mdplain` from `md` itself, `setMdplain` is removed, and
   frozen documents get `md` and `mdplain` through `derive`.

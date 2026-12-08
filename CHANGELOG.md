@@ -3,6 +3,44 @@
 All notable changes to the `dms` module. Versions follow semantic versioning; pre-releases
 (`-alpha.N`) are steps towards the next version and are not tagged.
 
+## 0.5.0-alpha.3 (unreleased)
+
+Requires kernel 0.12 (built and checked against kernel commit
+`d0e1f6e1a032326c355c2c20806d331bcb7b3d8b`) and the module interface `i3cm:module@0.8.0`. docling
+renders PDFs and images once more after their text layer or OCR and replaces `md` when it
+succeeds. Still an intermediate step, not meant for production tenants.
+
+### Breaking
+
+- **The family docling handles images** (TIFF, JPEG, PNG, WebP, BMP, GIF). `render` takes
+  `stage: "docling"` for them instead of answering `dms.stage_mismatch`. A fresh image still goes
+  to OCR first.
+- **`needsMdDocling` and `needsMd` hold images whose OCR found no text** (`mdOutcome = empty`), and
+  images after a failed docling try (fewer than three).
+- **`render` with `stage: "docling"` at a document with `md`** is taken while the record is in
+  `needsMdDoclingAfter` or `needsMdDoclingBacklog` (before: always `dms.md_present`). Only `ok`
+  carries texts and images there; another outcome with `md` or images is
+  `dms.render_payload_without_ok`, also `poor`. The answer's `tries` is then the count of docling
+  tries after an earlier stage.
+
+### Added
+
+- **docling after an earlier stage.** Named filters `needsMdDoclingAfter` (current work: PDFs and
+  images with `md` from their text layer or OCR judged `ok`, images with `md` from OCR judged
+  `poor`) and `needsMdDoclingBacklog` (records marked `doclingBacklog`). A docling renderer takes
+  from the backlog only while the current list is empty. `ok` replaces `md` and the images and sets
+  `mdStage = docling`, `mdOutcome = ok`; any other outcome leaves `md`, `mdStage` and `mdOutcome`.
+- Fields of `dms:RenderRecord`: `doclingOutcome`, `doclingTries`, `doclingBacklog`. Nothing marks a
+  record for the backlog yet; the upgrade hook will.
+- The views `rendering` and `untextured` show the three fields.
+
+### Changed
+
+- `retry` (`what: "render"`), new content and an ended `md` also empty `doclingOutcome`,
+  `doclingTries` and `doclingBacklog`.
+- `dms.md_present` from a docling call carries a hint to release the lock (another renderer was
+  faster, or docling is not due).
+
 ## 0.5.0-alpha.2 (unreleased)
 
 Requires kernel 0.12 (built and checked against kernel commit

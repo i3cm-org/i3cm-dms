@@ -32,10 +32,10 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.5.0-alpha.2`
+**Version and kernel.** This branch holds module version `0.5.0-alpha.3`
 (unreleased), which **requires kernel 0.12** and the module interface
 `i3cm:module@0.8.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
-0.4.3 does not load on kernel 0.12. `0.5.0-alpha.2` is an intermediate step
+0.4.3 does not load on kernel 0.12. `0.5.0-alpha.3` is an intermediate step
 towards 0.5.0: what is still missing is listed in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).
 
@@ -175,7 +175,12 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
   `caption` when the tool reports them) and `md`. `contentHash` (`sha256:<hex>`
   of the content rendered) is required; other content gives
   `dms.content_changed`. `mdplain` is no parameter: the module cuts it from
-  `md` and refuses it.
+  `md` and refuses it. **docling after an earlier stage:** at a document that
+  has `md` from its text layer or OCR, `render` with `stage: "docling"` is
+  taken while the record is in `needsMdDoclingAfter` or
+  `needsMdDoclingBacklog`; `ok` replaces `md`, any other outcome leaves it and
+  counts the try (`doclingOutcome`, `doclingTries`). Otherwise such a call gets
+  `dms.md_present`.
 - **`addParts`** and **`finishUnpack`** store the files of an archive as its
   parts and close the attempt; `finishUnpack` also takes no `mdplain`.
 - **Settled matters answer with success** and a marker `done` instead of an
@@ -236,11 +241,35 @@ filter `needsMdplain` is gone with `setMdplain`; `stored` (every document with
 content) serves the hook `onGone`. Details and the PDF ladder:
 [docs/developer/types.md](docs/developer/types.md#named-filters).
 
+An image goes to OCR first; docling handles images too, but takes one through
+`needsMdDocling` only after OCR found no text in it (`empty`).
+
+**docling after an earlier stage.** The text layer or OCR gives a document its
+first, searchable text quickly; docling then renders PDFs and images once more
+and replaces `md` when it succeeds (tables and structure). Two lists on
+`dms:RenderRecord` hold this work:
+
+- `needsMdDoclingAfter`, **current work:** PDFs and images whose `md` came from
+  their text layer or OCR judged `ok`, and images whose OCR was judged `poor`
+  (an image keeps a poor OCR text as `md` until docling replaces it); not yet
+  tried by docling, or failed fewer than three times.
+- `needsMdDoclingBacklog`, **backlog:** records marked `doclingBacklog`
+  (documents that already had `md` when the tenant was upgraded), whatever
+  their stage, on the same terms.
+
+No record is in both. **The rule for a docling renderer: take from
+`needsMdDoclingBacklog` only while `needsMdDoclingAfter` is empty,** so new
+documents always come first and the backlog runs in every idle time. The
+module does not limit an amount per time; the renderer limits the load through
+its own parallelism. Details:
+[docs/developer/renderers-and-unpackers.md](docs/developer/renderers-and-unpackers.md#docling-after-an-earlier-stage).
+
 ## Views
 
 `filing`, `senders`, `inbox`, `binders`, `sources` show documents; `rendering`
 (by outcome and tool family) and `untextured` (still without `md`) show
-rendering records, each with its document.
+rendering records, each with its document. The records show docling after an
+earlier stage too (`doclingOutcome`, `doclingTries`, `doclingBacklog`).
 
 ## Frozen documents
 

@@ -7,7 +7,7 @@ module is built and how a document travels from import to search. The why is in
 lock, named filter, view) are explained in the
 [kernel's documentation](https://github.com/i3cm-org/i3cm-base/tree/main/docs).
 
-> Describes module 0.5.0-alpha.2 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.3 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [planned.md](planned.md).
 
 ```mermaid
@@ -64,6 +64,9 @@ system are functions of the kernel. The module uses them and does not rebuild th
    `render`: the record, the text `md` (Markdown, images only as links) and the images as parts of
    the document (not yet for a frozen document, whose record then says `imagesPending`). The hook
    `onText` cuts `mdplain` (the same without images) from `md`, on every way `md` is written.
+   A PDF or an image whose `md` came from its text layer or OCR then appears in a second list:
+   docling renders it once more and replaces `md` when it succeeds; documents of the backlog wait
+   until no new document does.
 4. **Unpacked.** An unpacker locks an archive's record and stores the files through `addParts` as
    documents that are parts of the archive. They take the same way from step 1 on; an archive
    inside waits until the outer one is finished.

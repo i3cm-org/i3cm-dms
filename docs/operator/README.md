@@ -1,6 +1,6 @@
 # Running the module
 
-> Describes module 0.5.0-alpha.2 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.3 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md); the changes are in
 > [../../CHANGELOG.md](../../CHANGELOG.md).
 
@@ -13,15 +13,15 @@ render and unpack documents.
 | Module | Kernel | Module interface |
 |---|---|---|
 | 0.4.3 | 0.11.3 | `i3cm:module@0.6.6` |
-| 0.5.0-alpha.2 (unreleased, this branch) | 0.12 (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.8.0` |
+| 0.5.0-alpha.3 (unreleased, this branch) | 0.12 (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.8.0` |
 | 0.5.0 (in progress, see [../planned.md](../planned.md)) | 0.12 | `i3cm:module@0.8.0` |
 
-A module version runs only on the kernel it names. Version 0.5.0-alpha.2 needs kernel 0.12; it
+A module version runs only on the kernel it names. Version 0.5.0-alpha.3 needs kernel 0.12; it
 loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
 rights, which kernel 0.12 refuses (`module.conditions_unsupported`). Upgrade the kernel and the module together. A tenant moves from
 0.4.3 to 0.5.0 in one step, through the module's upgrade hook (planned: the tenant is locked during the upgrade, and its duration is not measured yet).
 
-**0.5.0-alpha.2 is an intermediate step, not for production tenants.** It has no upgrade hook yet:
+**0.5.0-alpha.3 is an intermediate step, not for production tenants.** It has no upgrade hook yet:
 the readers of scan sources that 0.4.3 knew through `readers` get no assignments, and the
 rendering and unpacking records of 0.4.3 stay attached to their documents and are only read;
 existing documents get their new records (`dms:RenderRecord`, `dms:UnpackRecord`) only with new
@@ -94,6 +94,32 @@ to it in a background sync; until then the tenant answers `503 tenant.syncing`.
   empty it with `retry` first.
 - **Locks.** Deleting a document fails with `lock.held` while a renderer or unpacker holds the lock
   on its record; locks expire.
+- **docling after an earlier stage.** The text layer or OCR gives a PDF or an image its first text
+  quickly; a docling renderer then renders it once more and replaces `md` when it succeeds. Run
+  one docling renderer (or more) for this work as well as for the ladder; without it, documents
+  keep the text of the earlier stage, which is searchable.
+
+## How the backlog runs
+
+docling after an earlier stage has two work lists. `needsMdDoclingAfter` holds the current work:
+documents rendered since this version, whose `md` came from their text layer or OCR.
+`needsMdDoclingBacklog` holds the backlog: documents that already had `md` before, marked
+`doclingBacklog` at their record when the tenant is upgraded (the upgrade hook comes later in 0.5,
+see [../planned.md](../planned.md); until then the backlog stays empty).
+
+- **New documents come first.** A docling renderer takes from the backlog only while the current
+  list is empty. The backlog therefore runs in every idle time and pauses whenever new documents
+  arrive; nothing has to be scheduled.
+- **No rate limit in the module.** The module does not limit how many documents per hour go
+  through docling. The load is limited by the renderer: run it with as many documents at once as
+  the machine can carry. A large mail archive may take days; search works all the time on the
+  earlier text.
+- **Each document once.** docling leaves a document's `md` alone unless it succeeds. A document
+  leaves both lists after docling tried it (`ok`, `poor`, `empty`, `skipped`) or failed three
+  times; the view `rendering` shows `doclingOutcome` and `doclingTries`.
+- **One document now.** A clerk's `retry` (`what: "render"`) resets a document, the backlog mark
+  included: it runs through the ladder again like a new document and then reaches docling through
+  the current list.
 
 ## Watching it
 
@@ -103,6 +129,9 @@ The views change later in 0.5.0 (see [../planned.md](../planned.md)):
   document. `untextured` shows the records of documents that are still waiting for `md`.
 - A document that failed three times with one tool family leaves its list. It stays visible in
   `rendering` with outcome `failed`.
+- The records in `rendering` also show docling after an earlier stage: `doclingOutcome`,
+  `doclingTries` and the backlog mark `doclingBacklog`. To see how much is left, count the records
+  of `@dms:needsMdDoclingAfter` and `@dms:needsMdDoclingBacklog`.
 
 ## Building from source
 

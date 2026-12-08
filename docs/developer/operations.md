@@ -1,6 +1,6 @@
 # Operations, hooks and errors
 
-> Describes module 0.5.0-alpha.2 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.3 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 ## Operations
@@ -123,7 +123,9 @@ document (`done: "document_gone"`); other content (`dms.content_changed`); no
 rendering record (`dms.not_renderable`, 409: no tool family handles the media
 type, or the document has no record yet: a clerk gives it one with `retry`);
 `md` present (`done: "md_present"` when the record said otherwise, else
-`dms.md_present`, 409); a mail (`dms.render_mail`); no content
+`dms.md_present`, 409, except for docling after an earlier stage, below);
+texts or images with another outcome than `ok` in docling after an earlier
+stage (`dms.render_payload_without_ok`); a mail (`dms.render_mail`); no content
 (`done: "no_content"`, the record is deleted; formerly `dms.no_content`);
 `stage` (`dms.stage_mismatch`); `poor` with `md` on a stage another follows
 (`dms.poor_not_final`); more than 500 images of an earlier `md` to replace
@@ -151,11 +153,12 @@ search, and the record still says `poor`. Other outcomes carry no `md` and no
 images (`dms.render_payload_without_ok`).
 
 `stage` must name a tool family that handles the document's media type, for
-every outcome: `docling` for PDF and the Office Open XML formats, `ocr` for
-images and PDF, `convert` for OpenDocument, the older Office formats and RTF,
-`text` for PDF (its text layer), plain text, HTML, CSV, Markdown and the text
-parts of mails, exactly as in the work lists; media type parameters and case do
-not matter. Any other combination is refused with `dms.stage_mismatch`.
+every outcome: `docling` for PDF, the Office Open XML formats and images
+(which reach docling only after OCR), `ocr` for images and PDF, `convert` for
+OpenDocument, the older Office formats and RTF, `text` for PDF (its text
+layer), plain text, HTML, CSV, Markdown and the text parts of mails, exactly as
+in the work lists; media type parameters and case do not matter. Any other
+combination is refused with `dms.stage_mismatch`.
 
 `images` is a list of up to 500 `{ticket, mediaType, name, page?, caption?}`:
 the images that `md` links, each with the page it stems from (`page`, a whole
@@ -165,6 +168,27 @@ control characters and none of ``/ \ ( ) [ ] < > " ' ` * : ? | # %``. Names
 must be unique within one call, compared without regard to case. `md` links to
 an image as `images/<name>/<name>`. Do not send the original of a document
 that is itself an image as an entry of `images`: the content is there already.
+
+**docling after an earlier stage.** A call with `stage: "docling"` at a
+document that has `md` is taken exactly while its record is in
+`needsMdDoclingAfter` or `needsMdDoclingBacklog`: `md` from the text layer or
+OCR judged `ok` (PDFs and images), from OCR judged `poor` (images), or a
+record marked `doclingBacklog`; not tried by docling yet, or `failed` fewer
+than three times. Otherwise, also when another renderer was faster, the call
+gets `dms.md_present` (409) and nothing is written. The try is counted in
+`doclingTries` (empty counts as 0), and the answer's `tries` is that count.
+
+- `ok` needs `md` and works like a new rendering: the images of the earlier
+  `md` are deleted, the new ones created, `md` replaced (and `mdplain` cut from
+  it); the record says `mdStage = docling`, `mdOutcome = ok`, `mdTries`
+  counted as for any family, `doclingOutcome = ok`, with tool and figures of
+  this call.
+- `skipped`, `poor`, `empty` and `failed` leave `md`, the images, `mdStage`,
+  `mdOutcome` and the other fields of the earlier stage as they are; the
+  record's update writes only `doclingOutcome` and `doclingTries`. Such a call
+  carries no `md` and no images, also with `poor`
+  (`dms.render_payload_without_ok`).
+- At a frozen document `ok` replaces `md` without images, as below.
 
 **Frozen documents** are rendered like any other: their `md` is a derived text,
 written with `derive`. Images cannot become parts of a frozen document in this
@@ -377,9 +401,10 @@ records are deleted; that needs the right of `sweepRecords` (a clerk in the
 module room). Everything as the module's carrier, in one order:
 
 - `render`: the rendering record is reset (every field of the attempt empty,
-  `mdTries = 0`, `hasMd = false`, `mediaType` from the document), `md` and
-  `mdplain` are ended, the images are deleted. Frozen images are kept and
-  counted in `kept`. A missing record is created (also for a document stored
+  `mdTries = 0`, `hasMd = false`, `mediaType` from the document; also
+  `doclingOutcome`, `doclingTries` and the backlog mark `doclingBacklog`, so
+  the document runs like a new one), `md` and `mdplain` are ended, the images
+  are deleted. Frozen images are kept and counted in `kept`. A missing record is created (also for a document stored
   before records were objects, which has none); a document whose media type
   no tool family handles (and a mail) is `dms.not_renderable` (409). A
   document without content loses its rendering record and is answered
@@ -446,8 +471,9 @@ It writes only what changes:
    left alone; for those the owning module also keeps the parts of an archive.
 3. **Replaced content.** The hook sets the new hash, ends `md` and `mdplain`,
    deletes the images, ends the link `duplicateOf`, and resets the records
-   with the new media type (or deletes a record of a kind the new media type no
-   longer has), so that the document falls into its work list again. A
+   (the docling fields and the backlog mark included) with the new media type
+   (or deletes a record of a kind the new media type no longer has), so that
+   the document falls into its work list again. A
    renderer or unpacker that holds the lock on a record makes the whole order
    fail with `lock.held` (the module adds a hint): the new content is refused
    until the lock is released. A renderer that works without a lock fails
@@ -482,8 +508,9 @@ written through a view), as the module's carrier:
   The rendering record says `hasMd = true`. `md` larger than 4 MiB is not cut:
   `mdplain` is ended and the record's `mdNote` says
   `mdplain omitted: md too large`.
-- `md` ended: `mdplain` is ended and the rendering record is reset, so that the
-  document is back in its work list, whoever ended `md`.
+- `md` ended: `mdplain` is ended and the rendering record is reset (the docling
+  fields and the backlog mark included, as by `retry`), so that the document
+  is back in its work list, whoever ended `md`.
 - A document without a record whose media type a tool family handles gets
   one.
 
@@ -519,7 +546,7 @@ next step) and `status` (the HTTP status).
 |---|---|---|
 | `dms.bad_params` | 400 | a parameter is missing or malformed; `params.param` names it; also the former parameter `upload` (now `ticket`) |
 | `dms.render_ok_without_texts` | 400 | `render`: outcome `ok`, or `poor` with images, without `md` |
-| `dms.render_payload_without_ok` | 400 | `render`: texts or images with another outcome than `ok` or `poor` |
+| `dms.render_payload_without_ok` | 400 | `render`: texts or images with another outcome than `ok` or `poor`; in docling after an earlier stage, with another outcome than `ok` |
 | `dms.md_inline_image` | 400 | `render`, `finishUnpack`: `md` embeds an image as a `data:` URI |
 | `dms.no_hash` | 400 | `import`: the core reported no hash for the content |
 | `dms.order_result` | 400 | the core did not report a created object, the document's room, or the version of the outermost archive's record |
@@ -536,7 +563,7 @@ next step) and `status` (the HTTP status).
 | `dms.container_in_progress` | 409 | `addParts`: an archive between this one and the outermost is not finished |
 | `dms.archive_waiting` | 409 | `addParts`, `finishUnpack`: the archive waits for the archive it is a part of (abandoned: a clerk calls `retry` with `what: "unpack"` on it) |
 | `dms.content_changed` | 409 | `render`, `addParts`, `finishUnpack`: the document has other content than `contentHash` names |
-| `dms.md_present` | 409 | `render`: the document has `md` already and its record says so; to render it again a clerk calls `retry` with `what: "render"` |
+| `dms.md_present` | 409 | `render`: the document has `md` already and its record says so, and the call is not docling after an earlier stage at a record in `needsMdDoclingAfter` or `needsMdDoclingBacklog` (for docling: another renderer was faster, or docling is not due; release the lock); to render it again a clerk calls `retry` with `what: "render"` |
 | `dms.not_renderable` | 409 | `render`: the document has no rendering record (no tool family handles its media type, or the document has no record yet: use `retry`); `retry` with `what: "render"`: no tool family handles the document's media type, or it is a mail |
 | `dms.reserved_room` | 409 | `file`: `room` or `from` is `dms-nobody`, the work room `dms-work` or the room of a scan source; `import`: `room` is one of these |
 | `dms.part_follows_whole` | 409 | `file`: the document is a part of an archive; file the archive |

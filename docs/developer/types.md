@@ -1,6 +1,6 @@
 # Types, named filters and views
 
-> Describes module 0.5.0-alpha.2 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.3 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documents.ts`, profiles, filters, operations and hooks in `i3cm/module.ts`, views in `i3cm/aspects/documents.ts`, texts in `i3cm/i18n/`, the UI template in `i3cm/ui/dms.html`.
@@ -41,6 +41,14 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `mdTriedAt` the time. `mdTool`, `mdToolVersion`, `mdPages`, `mdChars`,
   `mdTables` and `mdNote` describe the tool and its result. `imagesPending`
   says that `md` was stored for a frozen document without its images.
+  `doclingOutcome` and `doclingTries` record docling after an earlier stage
+  (see [Named filters](#named-filters)): the outcome of its last try and the
+  tries, counted by the module, empty before the first. `ok` replaced `md`
+  (`mdStage` is then `docling`); any other outcome left `md`, `mdStage` and
+  `mdOutcome` as the earlier stage did. `doclingBacklog` marks a record of the
+  backlog (a document that already had `md` when the tenant was upgraded); it
+  is `true` or empty. Every way of starting again (`retry`, new content, `md`
+  ended) empties these three fields with the rest of the attempt.
 - `dms:UnpackRecord`: the unpacking record of an archive, in the work room.
   `documentId` and `document` as above. `unpackState` is `waiting` while the
   archive lies in another that is not finished, and `stale` while parts of
@@ -101,11 +109,13 @@ the lists like any other.
 |---|---|---|
 | `needsMdTextLayer` | `dms:RenderRecord` | PDFs not tried yet: their text layer, recorded as family `text` |
 | `needsMdOcr` | `dms:RenderRecord` | images (TIFF, JPEG, PNG, WebP, BMP, GIF), and PDFs whose text layer was judged `poor` or `empty` |
-| `needsMdDocling` | `dms:RenderRecord` | DOCX, PPTX, XLSX, and PDFs that OCR judged `poor` or `empty` |
+| `needsMdDocling` | `dms:RenderRecord` | DOCX, PPTX, XLSX, PDFs that OCR judged `poor` or `empty`, and images in which OCR found no text (`empty`) |
 | `needsMdConvert` | `dms:RenderRecord` | OpenDocument (ODT, ODS, ODP), legacy Office (DOC, XLS, PPT), RTF |
 | `needsMdText` | `dms:RenderRecord` | plain text, HTML, CSV, Markdown, and text parts of mails (`message/delivery-status`, `text/rfc822-headers`, `text/calendar`, `application/ics`, `text/x-amp-html`) |
 | `needsMdOcrFirst` | `dms:RenderRecord` | `needsMdOcr` plus PDFs not tried yet: for an OCR renderer where no text layer renderer runs |
 | `needsMd` | `dms:RenderRecord` | the records of the first five lists, in one condition; for overview and figures, not for locking |
+| `needsMdDoclingAfter` | `dms:RenderRecord` | docling after an earlier stage, current work: PDFs and images with `md` from their text layer or OCR judged `ok`, and images with `md` from OCR judged `poor`; not tried by docling yet or `failed` fewer than three times; no record of the backlog |
+| `needsMdDoclingBacklog` | `dms:RenderRecord` | docling after an earlier stage, backlog: PDFs and images with `md` whose record is marked `doclingBacklog`, whatever their stage; not tried by docling yet or `failed` fewer than three times |
 | `needsUnpack` | `dms:UnpackRecord` | archives (ZIP, tar, gzip: `application/zip`, `application/x-zip-compressed`, `application/x-tar`, `application/gzip`, `application/x-gzip`, `application/x-gtar`, `application/x-compressed-tar`) without `unpackState`, not unpacked yet or `failed` fewer than three times; for unpackers |
 | `stored` | `dms:Document` | every document with content; only for the hook `onGone` |
 
@@ -122,7 +132,22 @@ again, a clerk calls `retry`. Media types are compared as the record copies
 them, in lower case without parameters. Mails get their `md` from the mail
 module and have no record.
 
-**Planned for 0.5.** The ladder stays as the quick first text. On kernel 0.12, docling will also run after the text layer or OCR on every PDF and scan, and its `md` replaces the first one when it succeeds (see [../planned.md](../planned.md#texts)).
+Images (TIFF, JPEG, PNG, WebP, BMP, GIF) go to OCR first, which is their last
+stage: `poor` with `md` is stored. The family docling handles images too, but
+`needsMdDocling` takes an image only after OCR found no text (`empty`), or
+after docling failed fewer than three times.
+
+**docling after an earlier stage.** The ladder gives a document its first,
+searchable text quickly. docling then renders PDFs and images once more:
+`needsMdDoclingAfter` holds records whose document has `md` from its text layer
+or OCR judged `ok`, and images with `md` from OCR judged `poor`;
+`needsMdDoclingBacklog` holds the records marked `doclingBacklog`. Both hold a
+record until docling has tried it, or until docling failed three times
+(`doclingOutcome`, `doclingTries`); no record is in both. `render` with
+`stage: "docling"` and `ok` replaces `md`; any other outcome leaves it. A
+docling renderer takes from the backlog only while `needsMdDoclingAfter` is
+empty (see
+[renderers-and-unpackers.md](renderers-and-unpackers.md#docling-after-an-earlier-stage)).
 
 An unpacker locks unpacking records. `needsUnpack` never offers a record that
 is `partial` (parts are being added, or an attempt was interrupted), `waiting`
@@ -140,7 +165,7 @@ content.
 | `inbox` | documents without a document date, still to be filed; parts of archives are left out |
 | `binders` | binders by first letter with their documents; a file copied into a binder's folder becomes a document concerning it |
 | `sources` | scan sources by first letter with location, last import and their imported documents |
-| `rendering` | rendering records by outcome, then tool family, with tool, tries, figures and `imagesPending`; each with its document |
+| `rendering` | rendering records by outcome, then tool family, with tool, tries, figures, `imagesPending` and docling after an earlier stage (`doclingOutcome`, `doclingTries`, `doclingBacklog`); each with its document |
 | `untextured` | rendering records of documents still without `md` that some renderer can handle (filter `needsMd`), each with its document |
 
 A document appears in every view (in `rendering` and `untextured` below its
