@@ -268,8 +268,8 @@ its own parallelism. Details:
 
 `filing`, `senders`, `inbox`, `binders`, `sources` show documents; `rendering`
 (by outcome and tool family) and `untextured` (still without `md`) show
-rendering records, each with its document. The records show docling after an
-earlier stage too (`doclingOutcome`, `doclingTries`, `doclingBacklog`).
+rendering records, each with its document; `rendering` also shows docling
+after an earlier stage (`doclingOutcome`, `doclingTries`, `doclingBacklog`).
 
 ## Frozen documents
 

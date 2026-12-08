@@ -88,10 +88,12 @@ operations; a record written by hand is reset by the next `retry` or new content
 without `md` on a stage another stage follows; the next stage needs the document without `md`.
 
 **Images.** An image (TIFF, JPEG, PNG, WebP, BMP, GIF) goes to OCR first; OCR is its last stage on
-the ladder, so `poor` with `md` is stored as the image's first text. The family docling handles
+the ladder, so `poor` with `md` is stored as the image's first text. **Report OCR `poor` on an image
+always with its `md`;** without any text report `empty`. A `poor` without `md` stores nothing, and
+the image is then in no list until a clerk calls `retry`. The family docling handles
 images too: it takes an image through `needsMdDocling` only after OCR found no text (`empty`), and
 otherwise through docling after an earlier stage (below), after OCR judged it `ok` or `poor`. A
-fresh image is in the OCR lists only. Do not send the image itself as an entry of `images`.
+fresh image is in the OCR lists only. Only the lists keep this order; `render` does not check it. Do not send the image itself as an entry of `images`.
 
 ## docling after an earlier stage
 

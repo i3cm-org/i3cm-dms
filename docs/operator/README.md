@@ -114,6 +114,9 @@ see [../planned.md](../planned.md); until then the backlog stays empty).
   through docling. The load is limited by the renderer: run it with as many documents at once as
   the machine can carry. A large mail archive may take days; search works all the time on the
   earlier text.
+- **Frozen documents.** A frozen document gets the new `md` of docling (a derived text), but no
+  images yet: its image links stay unresolved until the module stores images of frozen documents
+  as objects of their own, and the record says `imagesPending`.
 - **Each document once.** docling leaves a document's `md` alone unless it succeeds. A document
   leaves both lists after docling tried it (`ok`, `poor`, `empty`, `skipped`) or failed three
   times; the view `rendering` shows `doclingOutcome` and `doclingTries`.

@@ -32,7 +32,10 @@ succeeds. Still an intermediate step, not meant for production tenants.
   `mdStage = docling`, `mdOutcome = ok`; any other outcome leaves `md`, `mdStage` and `mdOutcome`.
 - Fields of `dms:RenderRecord`: `doclingOutcome`, `doclingTries`, `doclingBacklog`. Nothing marks a
   record for the backlog yet; the upgrade hook will.
-- The views `rendering` and `untextured` show the three fields.
+- The view `rendering` shows the three fields (`untextured` lists records without `md`, where
+  they are empty, and does not show them).
+- `render` keeps a frozen image of an earlier `md` instead of deleting it, and counts it in
+  `imagesKept` (as `retry` does).
 
 ### Changed
 
