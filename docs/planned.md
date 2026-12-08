@@ -1,7 +1,7 @@
 # Planned: the module on kernel 0.12
 
 > **Status: in progress.** Except the rows marked done below, nothing on this page is built yet.
-> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-alpha.5 for kernel 0.12, which the
+> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-alpha.6 for kernel 0.12, which the
 > other pages describe. Version 0.5.0 will run on kernel 0.12 only, and a tenant moves to it in one
 > step. Details may change until 0.5.0 is tagged. Open questions are marked and collected at the end.
 
@@ -14,10 +14,11 @@ small steps, each a pre-release `0.5.0-alpha.N` on a branch, reviewed before the
 | runs on kernel 0.12 (0.5.0-alpha.1) | profiles without conditions, room `dms-nobody`, `sourceReader` assigned by hand at a source's room, pickup tickets, images created by the carrier, `file`, scan-source rooms directly below `dms`, module interface 0.8.0 | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | records as objects (0.5.0-alpha.2) | rendering and unpacking records as objects of their own in the work room `dms-work`; work lists on records; `retry`, `sweepRecords`; hooks `onText` and `onGone`; `mdplain` cut by the module; `contentHash` in `render`; `derive` and derived texts on frozen documents (without images and unpacking yet) | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | readers and filing rule for scan sources | readers of a scan source as assignments the module makes at its room; documents follow their source's room; `import` per source, `deleteScanSource` | planned; needs the kernel's filing rules and assignments from module code |
-| docling after the first text (0.5.0-alpha.3) | docling once more on PDFs and images after their text layer or OCR, replacing `md` on success; images reach docling also after OCR found no text; current work before the backlog | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md); the backlog fills with the upgrade |
-| frozen documents, references (0.5.0-alpha.4) | binders hold their documents (`items`); the hook `checkSourceLink` goes | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md); existing links to binders move with the upgrade |
+| docling after the first text (0.5.0-alpha.3) | docling once more on PDFs and images after their text layer or OCR, replacing `md` on success; images reach docling also after OCR found no text; current work before the backlog | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
+| frozen documents, references (0.5.0-alpha.4) | binders hold their documents (`items`); the hook `checkSourceLink` goes | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | images and parts of frozen documents (0.5.0-alpha.5) | loose images and parts next to the frozen document (`of`, `containerOf`, mark `looseOf`), in all its rooms; `alignRooms`; `file` aligns them; `onGone` and `sweepRecords` delete them; `retry` catches up what 0.5.0-alpha.2 to alpha.4 left | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
-| upgrade of existing tenants | one hook that moves records, rights and rooms of a tenant, and marks existing documents with `md` for the docling backlog | planned |
+| upgrade of the stock (0.5.0-alpha.6) | the hook `onUpgrade`: records of earlier versions as objects, missing records, the docling backlog, `mdplain`, binders over `items`; repeatable, frozen stock counted | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md); runs in one order (small tenants) |
+| upgrade of readers and rooms | the hook also gives the readers of scan sources their assignments and moves documents into their source's room; runs in sections on large tenants, with a measured duration | planned; needs the kernel's filing rules, assignments from module code and lifecycle hooks in sections |
 | pages, icons, colours | a setup page per level, icons and colours of the types | planned |
 
 ## Rights act at rooms
@@ -51,8 +52,9 @@ scan-source rooms directly below `dms` (`dms.bad_parent`), and `file` (see
 
 Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). Still to come:
 
-- **Upgrade.** The records attached by earlier versions (`dms:Rendition`, `dms:UnpackAttempt`)
-  are moved to the new records by the upgrade hook; until then they are only read.
+- Built in 0.5.0-alpha.6: the upgrade hook moves the records attached by earlier versions
+  (`dms:Rendition`, `dms:UnpackAttempt`) to the new records. At documents frozen before the
+  upgrade the old records stay attached for good; they are only read.
 - **One record per document.** The kernel cannot make `documentId` unique yet; a second record
   is deleted when an operation or hook meets it.
 
@@ -62,12 +64,11 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
   image a first text quickly; docling then renders it once more and replaces `md` when it
   succeeds (lists `needsMdDoclingAfter` and `needsMdDoclingBacklog`, see
   [developer/renderers-and-unpackers.md](developer/renderers-and-unpackers.md#docling-after-an-earlier-stage)).
-  Still to come: **the backlog.** The upgrade hook marks the records of documents that already
-  have `md` (`doclingBacklog`): records moved from earlier versions after their text layer or OCR
-  judged `ok` (images also `poor`), and PDFs and images with `md` but without a record (their
-  stage is unknown). Documents already in a tenant then go through docling whenever no new
-  document waits; the module sets no rate, the renderer's parallelism limits the load. Until the
-  upgrade hook, the backlog list stays empty.
+  Built in 0.5.0-alpha.6: **the backlog.** The upgrade hook marks the records of documents that
+  already have `md` (`doclingBacklog`): records moved from earlier versions after their text layer
+  or OCR judged `ok` (images also `poor`), and PDFs and images with `md` but without a record
+  (their stage is unknown). Documents already in a tenant then go through docling whenever no new
+  document waits; the module sets no rate, the renderer's parallelism limits the load.
 
 - Built in 0.5.0-alpha.2: the module cuts `mdplain` from `md` itself, `setMdplain` is removed, and
   frozen documents get `md` and `mdplain` through `derive`.
@@ -86,15 +87,13 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
 
 - Built in 0.5.0-alpha.4: binders hold their documents themselves (`items`), so a frozen document
   can still be put into a binder, and the hook `checkSourceLink` is gone (see
-  [../README.md](../README.md#frozen-documents)). Still to come: the upgrade hook moves existing
-  `concerns` links to binders to `items`. Until then a document that 0.4.3 filed into a binder
-  through its `concerns` is not among the binder's `items`: the view `binders` (count, folder and
-  tab `documents`) does not show it; the link is still found at the binder's end `documents`
-  (`GET /v1/objects/<binder id>/ends/documents`).
+  [../README.md](../README.md#frozen-documents)). Built in 0.5.0-alpha.6: the upgrade hook moves
+  existing `concerns` links to binders to `items`.
 - A binder frozen under 0.4.3 stays frozen: `@noFreeze` keeps binders from being frozen from now
   on, but does not thaw one. Such a binder refuses `link` at `items` with `object.frozen`, and the
-  upgrade cannot move its `concerns` links into `items`; its documents stay reachable through the
-  binder's end `documents` only.
+  upgrade leaves its `concerns` links in place (and counts them): the view `binders` does not show
+  its documents; they stay reachable through the binder's end `documents` only
+  (`GET /v1/objects/<binder id>/ends/documents`).
 - Built in 0.5.0-alpha.5: images and parts that arise after freezing (page images, files of an
   archive) are loose objects of their own with an ordinary reference to the frozen document and
   the mark `looseOf` (see
@@ -106,6 +105,11 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
   what `onGone` adds to the delete of an archive with many loose parts.
 
 ## Limits and behaviour to expect
+
+- The upgrade hook runs in one order, all or nothing, as the kernel runs lifecycle hooks; on a
+  large tenant it may exceed the order's time limit. It is cut into sections of 50 documents and
+  will run them in separate orders once the kernel offers that. *To be measured:* its duration
+  per 1,000 documents.
 
 - The cost per deleted document of a large archive is not measured yet.
 - Operations that change many objects work in batches of at most 50.

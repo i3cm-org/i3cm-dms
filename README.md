@@ -32,10 +32,10 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.5.0-alpha.5`
+**Version and kernel.** This branch holds module version `0.5.0-alpha.6`
 (unreleased), which **requires kernel 0.12** and the module interface
 `i3cm:module@0.8.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
-0.4.3 does not load on kernel 0.12. `0.5.0-alpha.5` is an intermediate step
+0.4.3 does not load on kernel 0.12. `0.5.0-alpha.6` is an intermediate step
 towards 0.5.0: what is still missing is listed in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).
 
@@ -69,7 +69,8 @@ The reference documentation is in [docs/](docs/README.md):
   unpacking, the agents' work items), `dms:ScanSource` (a scanner or watched folder with its own
   room), `dms:Binder` (a file folder holding its documents in `items`).
 - **Operations:** `import`, `render`, `addParts`, `finishUnpack`, `createScanSource`, `file`,
-  `alignRooms`, `retry`, `sweepRecords`; hooks `onContent`, `onText`, `onGone`.
+  `alignRooms`, `retry`, `sweepRecords`; hooks `onContent`, `onText`, `onGone`, and the
+  lifecycle hook `onUpgrade` (see [Upgrading from 0.4](#upgrading-from-04)).
 - **Profiles:** `reader`, `clerk`, `sourceReader`, `renderer`, `unpacker`, `importer`,
   `sourceAdmin`.
 
@@ -90,8 +91,8 @@ The reference documentation is in [docs/](docs/README.md):
   `dms:Binder.items`, which needs the right to write the binder and to read the
   document, also a frozen one; the binder gets a new version, the document does
   not. Each document shows its binders at the end `binders`. Earlier versions
-  filed through the document's `concerns`; the upgrade hook (still to come)
-  moves those links to `items`.
+  filed through the document's `concerns`; the upgrade hook moves those links
+  to `items` (see [Upgrading from 0.4](#upgrading-from-04)).
 - `concerns`, `source` and `duplicateOf` are data of the document: linking
   needs the right to write the document, and the kernel checks it. The module
   adds no hook.
@@ -236,7 +237,8 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
   a renderer or unpacker holds the lock on a record), `onText` (`md` written or
   ended: `mdplain` cut from it, the record in step), `onGone` (a deleted
   document: its records go, and its loose images and parts, at most 50;
-  `sweepRecords` clears the rest of a large archive). Deleting a document fails with `lock.held` while
+  `sweepRecords` clears the rest of a large archive), `onUpgrade` (the stock
+  of earlier versions, see [Upgrading from 0.4](#upgrading-from-04)). Deleting a document fails with `lock.held` while
   a renderer or unpacker holds the lock on its record. Empty a large archive
   with `retry` (`what: "unpack"`) before deleting it: deleting thousands of
   parts in one order may exceed its time limit.
@@ -256,7 +258,9 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
   `alignRooms` with `next`, not `file` again (with `from`, the document is no
   longer there). The caller needs the right to write each loose object, unless the
   caller is a clerk in a room the document lies in already; otherwise at most
-  500 are checked one by one (`dms.too_many_loose` above). `file` without
+  500 are checked one by one (`dms.too_many_loose` above). Only the module's
+  own loose objects count: objects others link to the document never block
+  `file`. `file` without
   `from` into a room the document lies in moves nothing and aligns all the
   same.
 - **`alignRooms {id, at?} | {ids: [id, …], at?} -> {placed, removed, more?: true, next?, skipped?}`**
@@ -425,7 +429,7 @@ Errors are JSON objects with `error_id`, `description`, `params`, `hint` and
 | `dms.not_a_document` | 409 | `file`, `alignRooms`: only documents are filed or aligned |
 | `dms.not_a_part` | 409 | new content of an archive: a document to delete is not a part of it; nothing is written, so the new content is refused. A clerk unlinks `container` at the named document, or deletes it, then writes the content again |
 | `dms.bad_binding` | 409 | `render`, `retry`, deleting parts (`alignRooms` and `file` pass such an object over): an image is bound by both `document` and `of`, or a document by both `container` and `containerOf`; a clerk unlinks one |
-| `dms.too_many_loose` | 409 | `file`: more than 500 loose images and parts to check one by one for a caller who is a clerk in none of the document's rooms; file as such a clerk |
+| `dms.too_many_loose` | 409 | `file`: more than 500 of the module's own loose images and parts to check one by one for a caller who is a clerk in none of the document's rooms; file as such a clerk |
 
 `dms.bad_params` also answers `upload` (now `ticket`) and `mdplain` in `render`
 and `finishUnpack`. `dms.content_changed` now also answers `render`. Removed:
@@ -437,6 +441,55 @@ longer answers `dms.no_content`. Passed through from the kernel:
 `ticket.invalid`, `placement.owned`, `object.last_room`, `object.frozen`,
 `version.changed`, `lock.held`. The full list
 is in [docs/developer/operations.md](docs/developer/operations.md#errors).
+
+## Upgrading from 0.4
+
+A tenant with the stock of an earlier version is brought over by the
+lifecycle hook `onUpgrade`. It runs once per tenant when the new version
+comes in (and at an activation without a recorded version), as the module's
+carrier, in one order: all or nothing. Until it has run, the module's
+operations in the tenant answer `module.upgrade_pending`. Stop renderers and
+unpackers first: a lock on a document or record the hook writes makes it fail,
+and the kernel tries again at the next start.
+
+1. **Rendering records.** Each `dms:Rendition` attached to a document becomes
+   a `dms:RenderRecord` in the work room with the same fields; the old one is
+   detached.
+2. **Unpacking records.** Each `dms:UnpackAttempt` and each `unpackState`
+   becomes a `dms:UnpackRecord` (`waiting` stays; `started` without an
+   attempt becomes `stale`, cleared by a clerk's `retry`); the old ones are
+   detached and ended.
+3. **Missing records.** Documents without `md` whose media type a tool
+   family handles, and archives, get a record if they have none, frozen ones
+   too. PDFs and images with `md` but no record get one with
+   `mdNote = "stage unknown"`.
+4. **`mdplain`** is cut again from every `md` and written where it differs.
+5. **Binders.** Documents filed into a binder through `concerns` are linked
+   at the binder's `items`, and the link `concerns` is ended.
+
+**docling.** Records of PDFs and images whose `md` came from their text
+layer or OCR (judged `ok`, or `poor` for an image), and those of step 3 with
+`md`, are marked `doclingBacklog`: docling renders them once more from
+`needsMdDoclingBacklog`, after all current work. No record of the stock is
+excluded from docling.
+
+**Repeatable.** Every step checks the target state before it writes; a
+second run writes nothing, and every later version runs the hook again.
+
+**Frozen stock.** The kernel refuses to change a frozen document, so the
+hook leaves the old record, `unpackState` and the link `concerns` of a frozen
+document in place for good (no work list reads them); the new record is
+created all the same, and the document is put into its binders' `items`. **A
+binder frozen under 0.4.3 stays frozen and is not transferred:** its
+documents stay at `concerns`, reachable at the binder's end `documents`, and
+the view `binders` does not show them. The hook counts what it leaves
+(`frozenSkipped`).
+
+**Size.** The hook runs in one order, so this version suits small tenants;
+it is cut into sections of 50 documents and will run them in separate orders
+once the kernel offers that. The readers of scan sources and the documents in
+source rooms are not brought over yet ([docs/planned.md](docs/planned.md)).
+Sequence and checks: [docs/operator/README.md](docs/operator/README.md#upgrading-from-04).
 
 ## Build and test
 

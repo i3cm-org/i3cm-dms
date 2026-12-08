@@ -1,6 +1,6 @@
 # Running the module
 
-> Describes module 0.5.0-alpha.5 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.6 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md); the changes are in
 > [../../CHANGELOG.md](../../CHANGELOG.md).
 
@@ -13,19 +13,20 @@ render and unpack documents.
 | Module | Kernel | Module interface |
 |---|---|---|
 | 0.4.3 | 0.11.3 | `i3cm:module@0.6.6` |
-| 0.5.0-alpha.5 (unreleased, this branch) | 0.12 (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.8.0` |
+| 0.5.0-alpha.6 (unreleased, this branch) | 0.12 (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.8.0` |
 | 0.5.0 (in progress, see [../planned.md](../planned.md)) | 0.12 | `i3cm:module@0.8.0` |
 
-A module version runs only on the kernel it names. Version 0.5.0-alpha.5 needs kernel 0.12; it
+A module version runs only on the kernel it names. Version 0.5.0-alpha.6 needs kernel 0.12; it
 loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
 rights, which kernel 0.12 refuses (`module.conditions_unsupported`). Upgrade the kernel and the module together. A tenant moves from
-0.4.3 to 0.5.0 in one step, through the module's upgrade hook (planned: the tenant is locked during the upgrade, and its duration is not measured yet).
+0.4.3 to 0.5.0 in one step, through the module's upgrade hook `onUpgrade` (see
+[Upgrading from 0.4](#upgrading-from-04); its duration on large tenants is not measured yet).
 
-**0.5.0-alpha.5 is an intermediate step, not for production tenants.** It has no upgrade hook yet:
-the readers of scan sources that 0.4.3 knew through `readers` get no assignments, and the
-rendering and unpacking records of 0.4.3 stay attached to their documents and are only read;
-existing documents get their new records (`dms:RenderRecord`, `dms:UnpackRecord`) only with new
-content, a new `md`, or a clerk's `retry`. What readers lose compared with 0.4.3, and how to
+**0.5.0-alpha.6 is an intermediate step, not for production tenants.** Its upgrade hook brings
+the records, `mdplain` and the binders of the stock over (see
+[Upgrading from 0.4](#upgrading-from-04)), but not yet the readers of scan sources: those that
+0.4.3 knew through `readers` get no assignments, and documents of a source stay where they lie.
+The hook runs in one order, so it suits small tenants only. What readers lose compared with 0.4.3, and how to
 assign `sourceReader` by hand at the room of each scan source, is in
 [../tenant-admin/README.md](../tenant-admin/README.md#scan-sources). Frozen documents are
 rendered (`md` through `derive`) and unpacked; their images and files are loose objects in the
@@ -33,10 +34,72 @@ rooms of the document. A tenant that ran 0.5.0-alpha.2 to alpha.4 has frozen doc
 without images (`imagesPending` at the record) and frozen archives left unpacked (note `frozen`):
 a clerk catches them up with `retry`. Modules that move frozen documents of `dms` (mail with its
 attachments) must call `dms:alignRooms` afterwards.
-Documents filed into binders by 0.4.3 (through `concerns`) do not show in the view `binders`, which
-lists a binder's `items`; the upgrade hook will move these links.
+Documents filed into binders by 0.4.3 (through `concerns`) show in the view `binders` once the
+upgrade hook has moved their links to `items`; those of a binder frozen under 0.4.3 do not.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
+
+## Upgrading from 0.4
+
+A tenant that ran an earlier version of `dms` gets its stock brought over by the module's upgrade
+hook `onUpgrade`. The kernel runs it once per tenant when the new version comes in (after the
+next start of the server, in the background sync), as the module's carrier `system`. It also runs
+when the module is activated in a tenant that has no recorded version yet; in a new tenant it
+finds nothing to do.
+
+**Sequence.**
+
+1. Stop the renderers and unpackers, or let their locks expire. A lock on a document or record
+   the hook writes makes the hook fail (`lock.held`); the kernel then leaves the module's sync of
+   that tenant undone and tries again at the next start.
+2. Install the new version and start the server. Until the hook has run in a tenant, the module's
+   operations there answer `module.upgrade_pending` (409); the rest of the tenant stays open.
+3. The hook runs its steps in one order, all or nothing:
+   1. the rendering records attached by earlier versions (`dms:Rendition`) become
+      `dms:RenderRecord` objects in the work room, and the old ones are detached;
+   2. the unpacking records (`dms:UnpackAttempt`) and `unpackState` become `dms:UnpackRecord`
+      objects (`waiting` stays, `started` without an attempt becomes `stale`);
+   3. documents without a record get one: those without `md` whose media type a tool family
+      handles, archives, and PDFs and images with `md` (`mdNote = "stage unknown"`);
+   4. `mdplain` is cut again from every `md` and written where it differs;
+   5. documents filed into a binder through `concerns` are linked at the binder's `items`, and
+      the link `concerns` is ended.
+4. Start the renderers and unpackers again (with the changes in
+   [Coming from 0.4.3](#coming-from-043)). Archives marked `stale` wait for a clerk's `retry`.
+
+**Repeatable.** Each step looks at the target state before it writes; running the hook again
+writes nothing. Every later version of the module runs it again on its way in and so catches up
+whatever is still missing.
+
+**Frozen stock.** A document frozen before the upgrade keeps its old record, its `unpackState`
+and its links `concerns` for good: they cannot be removed from a frozen document. It gets its new
+record all the same, and no work list reads the old one. It is put into its binders' `items` and
+keeps the old link. **A binder frozen under 0.4.3 stays frozen**: nothing can be linked at its
+`items`, so the hook leaves its documents at `concerns`. The view `binders` does not show them;
+they are reachable at the binder's end `documents` (`GET /v1/objects/<binder id>/ends/documents`).
+The hook counts all of this (`frozenSkipped`).
+
+**Stock and docling.** The hook marks the records of PDFs and images that already have `md` from
+their text layer or OCR (judged `ok`, or `poor` for an image), and those of PDFs and images with
+`md` but no earlier record, with `doclingBacklog = true`. They are the backlog
+(`@dms:needsMdDoclingBacklog`): a docling renderer takes them only while no current work is
+waiting (see [How the backlog runs](#how-the-backlog-runs)). Records that failed three times come
+over unchanged and stay out of the lists; a clerk starts them again with `retry`.
+
+**Size and duration.** The kernel runs the hook in one order. Every document costs a few reads and
+one write per step, all within the order's time limit, so this version suits small tenants. The
+hook is cut into sections of 50 documents and is ready to run them in separate orders once the
+kernel offers that; a measurement on a large tenant follows with it.
+
+**Checking the result.** The kernel records the run (audit action `lifecycle`) but not the hook's
+answer. Afterwards:
+
+- `GET /v1/types/dms:Rendition/objects` and `GET /v1/types/dms:UnpackAttempt/objects` list the
+  documents that still carry an old record: only frozen documents should be left;
+- `GET /v1/types/dms:RenderRecord/objects?where=@dms:needsMdDoclingBacklog` lists the backlog,
+  `GET /v1/types/dms:UnpackRecord/objects?where=@dms:needsUnpack` the archives to unpack;
+- the view `binders` lists the documents of each binder; a binder that shows fewer than its end
+  `documents` holds was frozen.
 
 ## Coming from 0.4.3
 
@@ -110,8 +173,8 @@ to it in a background sync; until then the tenant answers `503 tenant.syncing`.
 docling after an earlier stage has two work lists. `needsMdDoclingAfter` holds the current work:
 documents rendered since this version, whose `md` came from their text layer or OCR.
 `needsMdDoclingBacklog` holds the backlog: documents that already had `md` before, marked
-`doclingBacklog` at their record when the tenant is upgraded (the upgrade hook comes later in 0.5,
-see [../planned.md](../planned.md); until then the backlog stays empty).
+`doclingBacklog` at their record when the tenant is upgraded (see
+[Upgrading from 0.4](#upgrading-from-04)).
 
 - **New documents come first.** A docling renderer takes from the backlog only while the current
   list is empty. The backlog therefore runs in every idle time and pauses whenever new documents

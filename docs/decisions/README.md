@@ -26,3 +26,4 @@ New records start from [the template](0000-template.md).
 | [0015](0015-images-and-parts-of-frozen-documents.md) | Images and parts of frozen documents are objects of their own | accepted |
 | [0016](0016-docling-after-the-first-text.md) | docling runs after the first text and replaces it | accepted |
 | [0017](0017-records-are-objects-of-their-own.md) | Records of rendering and unpacking are objects of their own | accepted |
+| [0018](0018-the-stock-moves-in-one-repeatable-hook.md) | The stock of earlier versions moves in one repeatable hook that leaves frozen objects alone | proposed |

@@ -52,5 +52,6 @@ to the operations. The copies on the record can drift when a document is redacte
 redaction. A clerk assigned at a room other than the root room does not reach the records in
 `dms-work`. Deleting a document fails with `lock.held` while an agent holds its record's lock.
 Until the kernel can make `documentId` unique, a second record is possible and is deleted when an
-operation or hook meets it. Records of earlier versions stay attached and are only read until the
-upgrade hook moves them.
+operation or hook meets it. Records of earlier versions are moved by the upgrade hook (see
+[0018](0018-the-stock-moves-in-one-repeatable-hook.md)); at documents frozen before the upgrade
+they stay attached and are only read.

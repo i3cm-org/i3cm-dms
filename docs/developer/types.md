@@ -1,6 +1,6 @@
 # Types, named filters and views
 
-> Describes module 0.5.0-alpha.5 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.6 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documents.ts`, profiles, filters, operations and hooks in `i3cm/module.ts`, views in `i3cm/aspects/documents.ts`, texts in `i3cm/i18n/`, the UI template in `i3cm/ui/dms.html`.
@@ -105,8 +105,9 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   Binders are `@noFreeze`: a frozen binder would fix `items` and keep every
   document in it from being deleted.
   A binder that a document names in `concerns` is not one of its binders;
-  earlier versions filed that way, and the upgrade hook (still to come, see
-  [../planned.md](../planned.md)) moves such links to `items`.
+  earlier versions filed that way, and the upgrade hook `onUpgrade` (see
+  [operations.md](operations.md#hook-onupgrade)) moves such links to `items`,
+  except at a binder frozen under 0.4.3.
 
 ## Records
 

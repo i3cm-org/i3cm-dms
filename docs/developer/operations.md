@@ -1,6 +1,6 @@
 # Operations, hooks and errors
 
-> Describes module 0.5.0-alpha.5 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.6 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 ## Operations
@@ -63,8 +63,9 @@ whole and a mark:
 may stand side by side at one whole. An image carries `document` or `of`, a
 part at most one of `container` and `containerOf`; an object bound in both
 forms is refused with `dms.bad_binding` by `render`, `retry` and the deletion
-of parts (only when it is one of the module's own loose objects, see below);
-`alignRooms` and `file` pass it over and name it in `skipped`.
+of parts; at the ends `looseImages` and `looseParts` only when it is one of the
+module's own loose objects (see below). `alignRooms` and `file` pass it over
+and name it in `skipped`.
 
 - **`looseOf`** is the id of the whole, set by the module when it creates the
   object. It stays when the whole is gone and the reference ends; only by it
@@ -80,7 +81,10 @@ of parts (only when it is one of the module's own loose objects, see below);
   ends `looseImages` and `looseParts` is never moved or deleted as loose:
   `alignRooms` and `file` pass it over and name it in `skipped`; `render`,
   `retry`, `onGone` and `sweepRecords` leave it alone, however it is bound
-  (`dms.bad_binding` is raised only for the module's own loose objects).
+  (at the ends `looseImages` and `looseParts`, `dms.bad_binding` is raised
+  only for the module's own loose objects; an ordinary image or part bound
+  both ways, at `images` or `parts`, is still refused). Only the module's own
+  loose objects count towards the limit of `file` (below).
   Images and documents created under another account, also those created
   before 0.5.0-alpha.5 and linked or marked by hand, never count as loose.
 - **Rooms.** A plain reference passes no rights and no placements. The module
@@ -445,7 +449,10 @@ in this order, before anything is written:
    them there, and nothing more is asked. **Otherwise** `write` is asked per
    loose object, for at most 500 of them (`dms.too_many_loose`, 409, above;
    only a caller who is a clerk in none of the document's rooms meets this
-   limit); a missing right is `rights.denied`. Nothing is moved before all of
+   limit); a missing right is `rights.denied`. Only the module's own loose
+   objects count: objects that others link to the document by `of` or
+   `containerOf` never block `file`. A document with none of its own answers
+   without `placed`, `removed` and `skipped`. Nothing is moved before all of
    it holds. Objects passed over (see [`alignRooms`](#alignrooms)) need no
    right: they do not move.
 
@@ -703,6 +710,73 @@ left out; deleting a
 loose part runs the hook for it in turn. The deletions count against the time
 limit of the deleting order. Records and loose objects left by ways without
 hooks, or beyond the 50, are cleared by `sweepRecords`.
+
+### Hook `onUpgrade`
+
+The lifecycle hook (`on: "activate"` and `on: "upgrade"`): runs as the
+module's carrier `system` when a tenant gets the module or a new version of
+it, inside that order, all or nothing. Until it has run, the module's
+operations in the tenant answer `module.upgrade_pending` (409). It brings the
+stock of versions before 0.5 over to the records as objects of their own, in
+this order:
+
+1. **Rendering records.** Each document with an attached `dms:Rendition` gets
+   a `dms:RenderRecord` with the fields of the old record (`mdStage`,
+   `mdOutcome`, `mdTries`, `mdTriedAt`, `mdTool`, `mdToolVersion`, `mdPages`,
+   `mdChars`, `mdTables`, `mdNote`), `documentId`, `mediaType` and `hasMd`
+   from the document; `dms:Rendition` is detached in the same order. A record
+   that docling would take after its text layer or OCR (`md` judged `ok`, or
+   an image with `md` from OCR judged `poor`) is marked `doclingBacklog =
+   true` (see [renderers-and-unpackers.md](renderers-and-unpackers.md)). A
+   mail, or a media type no tool family handles, gets no record; its old
+   record is only detached.
+2. **Unpacking records.** Each document with an attached `dms:UnpackAttempt`
+   or with `unpackState` gets a `dms:UnpackRecord` with the fields of the old
+   attempt. `unpackState = waiting` stays `waiting`; `started` with an
+   attached attempt gives no state; `started` without one (parts left over
+   from earlier content) gives `stale`, which a clerk clears with `retry`.
+   `dms:UnpackAttempt` is detached and `unpackState` ended.
+3. **Missing records.** Each document with content and without `md` whose
+   media type a tool family handles, and each archive, gets its record if it
+   has none, as with new content. A PDF or image with `md` but without a
+   record gets one with `hasMd = true`, `mdNote = "stage unknown"` and
+   `doclingBacklog = true`. Other documents with `md` get none; `retry`
+   creates one when needed.
+4. **`mdplain`.** Each document with `md` gets `mdplain` cut again; it is
+   written where it differs or is missing.
+5. **Binders.** Each link `concerns` from a document to a `dms:Binder`
+   becomes a link at `dms:Binder.items`; the link `concerns` is then ended.
+
+**Repeatable.** Every step checks the target state first: a document with a
+record of its own is passed over, a document already in `items` is not linked
+again, `mdplain` in step is not written. A second run writes nothing.
+
+**Frozen objects stay as they are.** At a frozen document the old record,
+`unpackState` and the link `concerns` cannot be removed (the kernel refuses
+with `object.frozen`, which would take back the whole order), so the hook
+asks for `frozen` first and leaves them: the new record is created all the
+same (it is an object of its own), and no work list reads the old one. A
+frozen document is put into the binder's `items` and keeps its `concerns`. A
+binder frozen under 0.4.3 stays frozen (`@noFreeze` only prevents new
+freezing): nothing can be linked at its `items`, so its documents stay at
+`concerns` and are reachable at the binder's end `documents`.
+
+**Sections.** The work is cut into sections of at most 50 objects (and 8 MiB
+of `md` read in step 4); the kernel runs a lifecycle hook in one order, so the
+hook runs the sections one after the other in that order.
+
+**Answer.** `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
+frozenSkipped, doclingBacklog, sections}` with counters per step, as
+`{"renderRecords": {"created", "existing", "withoutRecord", "detached",
+"frozen", "doclingBacklog"}, "unpackRecords": {"created", "existing",
+"withoutRecord", "detached", "stateEnded", "frozen", "waiting", "stale"},
+"missingRecords": {"render", "unpack", "stageUnknown"}, "mdplain": {"checked",
+"written"}, "binders": {"linked", "present", "unlinked", "frozenDocuments",
+"frozenBinders", "frozenBinderLinks"}}`. `frozenSkipped` sums what stays at
+frozen objects, `doclingBacklog` the records marked for the backlog in this
+run. The kernel records that the hook ran (audit action `lifecycle`) but does
+not pass its answer on; to check the result, see
+[../operator/README.md](../operator/README.md#upgrading-from-04).
 
 ### Links without an operation
 
