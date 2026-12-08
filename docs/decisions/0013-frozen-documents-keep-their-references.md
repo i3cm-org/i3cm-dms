@@ -20,3 +20,9 @@ With kernel 0.12 a frozen object keeps every reference attribute it carries itse
 ## Consequences
 
 Modules that want to relate objects to frozen documents later need an attribute on their own side. Existing links to binders move to `items` in the upgrade.
+
+## Update for 0.5.0-alpha.2
+
+The records of rendering and unpacking are objects of their own and never frozen (see
+[0017](0017-records-are-objects-of-their-own.md)), so a frozen document still has its rendering
+recorded. The points of this record are not built yet.

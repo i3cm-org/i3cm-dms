@@ -1,85 +1,130 @@
 # Writing a renderer or an unpacker
 
-> Describes module 0.5.0-alpha.1 (unreleased, requires kernel 0.12) as built on this branch. What
-> is still to come for kernel 0.12 is in [../planned.md](../planned.md); there, for example, the work lists
-> select records instead of documents.
+> Describes module 0.5.0-alpha.2 (unreleased, requires kernel 0.12) as built on this branch. What
+> is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The module does not read file contents itself. External agents do that work; they are not part
 of this repository, and any agent with the right profile can take the role: **renderers** turn
 content into Markdown (`md`), **unpackers** take the files out of archives. They work from lists
 the module publishes as named filters and store their results through the module's operations.
 This page shows the loop; the exact parameters and errors are in [operations.md](operations.md),
-the filters in [types.md](types.md#named-filters).
+the filters and records in [types.md](types.md#records).
+
+## The work item is a record
+
+Each document a renderer can handle has a **rendering record** (`dms:RenderRecord`), each archive
+an **unpacking record** (`dms:UnpackRecord`): objects of their own in the work room `dms-work`,
+created by the module with the content. The work lists select records, and an agent locks
+records, not documents. A record names its document in `documentId` (and at the end `document`);
+the operations take the id of the **document**.
 
 ## Rights
 
 | Agent | Profile | What it can do |
 |---|---|---|
-| renderer | `dms:renderer` | read documents and images in every room, record rendering attempts; results only through `render`, which also creates the images as the module's carrier |
-| unpacker | `dms:unpacker` | read documents in every room, record unpacking attempts; parts only through `addParts` and `finishUnpack` |
+| renderer | `dms:renderer` | read documents and images in every room; read and write rendering records; `derive` on documents |
+| unpacker | `dms:unpacker` | read documents in every room; read and write unpacking records; `derive` on documents |
 
-Neither profile can change a document's attributes, content or texts directly.
+`derive` is the kernel's right to write the derived texts of a document (`md` and `mdplain`), also
+when the document is frozen. Neither profile can change a document's attributes, content or other
+texts, create documents or images, or delete anything.
+
+**What an agent may and should do.** Store results only through `render`, `addParts` and
+`finishUnpack`: they check the result, count the tries, create images and parts as the module's
+carrier and keep the record in step. With `derive` an agent could also write `md` directly through
+the kernel; the module then cuts `mdplain` and marks the record, but nothing checks the text and
+no try is counted, so do not. Lock records, not documents. Write a record only through the
+operations; a record written by hand is reset by the next `retry` or new content.
 
 ## Renderer loop
 
 1. **Pick a list.** One list per tool family: `needsMdTextLayer`, `needsMdOcr`, `needsMdDocling`,
    `needsMdConvert`, `needsMdText`. An OCR renderer that runs without a text layer renderer uses
    `needsMdOcrFirst`.
-2. **Lock a few documents** by the filter (the lists leave frozen documents out; if a document
-   read with `frozen: true` comes your way anyway, skip it and release the lock: `render` would
-   fail with `object.frozen`), for example
-   `POST /v1/locks {"filter": "@dms:needsMdOcr", "limit": 5}`. A lock takes a document with all its
-   parts.
-3. **Read the content** (`GET /v1/objects/{id}/content`) and render it.
+2. **Lock a few records** by the filter, for example
+   `POST /v1/locks {"filter": "@dms:needsMdOcr", "limit": 5}`. Frozen documents are in the lists
+   like any other: do not skip them.
+3. **Read the document** named in the record's `documentId` (`GET /v1/objects/{id}`) and keep
+   `content.sha256` of the object view: you send it back as `contentHash` (`sha256:<hex>`). Read
+   the content (`GET /v1/objects/{id}/content`) and render it.
 4. **Upload images** (`POST /v1/upload-tokens`, then each image to the upload URL; see
-   [Files and tickets](operations.md#files-and-tickets)) and keep their pickup tickets (`tk_…`). Name each image as `md` links it:
-   `images/<name>/<name>`. Never embed images as `data:` URIs.
+   [Files and tickets](operations.md#files-and-tickets)) and keep their pickup tickets (`tk_…`).
+   Name each image as `md` links it: `images/<name>/<name>`; give `page` and `caption` when the
+   tool reports them. Never embed images as `data:` URIs, and do not send the original of a
+   document that is itself an image as an entry of `images`. **For a frozen document send no
+   images** (the object view says `frozen: true`): the module cannot store them yet, leaves the
+   tickets unused, sets `imagesPending` at the record and answers `imagesOmitted`.
 5. **Store the result** with `POST /v1/modules/dms/ops/render`, the lock in the header `I3cm-Lock`:
-   `stage` (the tool family), `outcome` (`ok`, `poor`, `empty`, `skipped`, `failed`), tool name and
-   version, figures, and with `ok` the texts `md` and `mdplain` and the images, each with its
-   `ticket` (`upload` is refused). If the call fails, the tickets stay valid; send them again.
-   `mdplain` is still required with `md` in this version (and taken by `finishUnpack`).
-6. **Release the lock.** `render` does not release it. Release it yourself
+   the document's `id`, `contentHash`, `stage` (the tool family), `outcome` (`ok`, `poor`, `empty`,
+   `skipped`, `failed`), tool name and version, figures, and with `ok` the text `md` and the
+   images, each with its `ticket`. Do not send `mdplain`: the module cuts it from `md` and refuses
+   the parameter. If the call fails, the tickets stay valid; send them again.
+6. **Read the answer.** `{id, tries}` stored the result. `{id, done: …}` stored nothing because
+   the matter was settled (`document_gone`: the document was deleted and its record with it;
+   `md_present`: the document has `md` already, the record was corrected); take the next record.
+7. **Release the lock.** `render` does not release it. Release it yourself
    (`POST /v1/locks/{id}/release` or `DELETE /v1/locks/{id}`), or send `I3cm-Lock-Release: true`
    with the call. An unreleased lock expires after the kernel's lock time. A failed attempt stays in
    the list until the same family failed three times.
 
 **The ladder for PDFs.** A PDF goes to the text layer first. If the text layer is judged `poor` or
 `empty`, it goes to OCR. If OCR judges it `poor` or `empty`, it goes to docling. Report `poor`
-without texts on a stage another stage follows; the next stage needs the document without `md`. With 0.5, docling also runs after a successful text layer or OCR and replaces `md` (see [../planned.md](../planned.md#texts)).
+without `md` on a stage another stage follows; the next stage needs the document without `md`.
+With 0.5, docling also runs after a successful text layer or OCR and replaces `md` (see
+[../planned.md](../planned.md#texts)).
 
-**Conflicts.** The order of `render` is bound to the version of the document read at its start.
-While another agent holds the lock, a call gets `lock.held`. A second renderer without a lock gets
-`version.changed` if the first wrote in between, and `dms.md_present` if it reads the document
-after the first has written. In every case nothing is written.
+**Conflicts.** The order of `render` is bound to the version of the record read at its start.
+While another agent holds the record's lock, a call gets `lock.held`. A second renderer without a
+lock gets `version.changed` if the first wrote in between, and `dms.md_present` if it reads the
+document after the first has written. `dms.md_present` is an error only while the record agrees
+that `md` is there; when `md` came another way and the record did not know it yet, the answer is
+`done: "md_present"` with success. Other content than `contentHash` names gives
+`dms.content_changed`: release the lock, the new content comes back in the list. While someone
+else holds a lock on the **document** itself (a clerk editing it), the module's writes fail with
+`lock.held`; release the record's lock and try again later. In every error case nothing is
+written.
 
 ## Unpacker loop
 
-1. **Lock archives** from `needsUnpack` (ZIP, tar, gzip); frozen archives are left out
-   (`addParts` and `finishUnpack` would fail with `object.frozen`). A lock takes an archive with all its
-   parts. Refresh it (`POST /v1/locks/{id}/refresh`) during a long run of `addParts`.
-2. **Take the files out** and upload each one; keep its pickup ticket.
-3. **Store them in groups** of up to 50 with `addParts` (path, media type, size, `ticket`),
-   with `contentHash` of the archive as read. It is optional, but without it a changed archive is
-   not detected. Paths already stored are refused with `dms.duplicate_part` and listed: leave them
-   out and send the rest again. If the archive waits for an outer archive
-   (`dms.archive_waiting`, `dms.outermost_in_progress`, `dms.container_in_progress`), release the
-   lock without a report: the archive comes back to the list when the outer one is finished.
-4. **Close the attempt** with `finishUnpack`: `ok`, `empty`, `skipped` (with a reason such as
+1. **Lock records** from `needsUnpack` (ZIP, tar, gzip). Refresh the lock
+   (`POST /v1/locks/{id}/refresh`) during a long run of `addParts`.
+2. **Read the archive** named in `documentId`; keep `content.sha256` and whether it is `frozen`.
+3. **A frozen archive** is not unpacked in this version: close it at once with `addParts` and an
+   empty `parts` list, or with `finishUnpack`. The answer is `done: "frozen_archive"`, the record
+   is closed (`skipped`, note `frozen`) and leaves the list. Upload nothing for it.
+4. **Take the files out** and upload each one; keep its pickup ticket.
+5. **Store them in groups** of up to 50 with `addParts` (path, media type, size, `ticket`), with
+   `contentHash` of the archive as read. It is optional, but without it a changed archive is not
+   detected. Paths already stored are refused with `dms.duplicate_part` and listed: leave them out
+   and send the rest again. If the archive waits for an outer archive (`dms.archive_waiting`,
+   `dms.outermost_in_progress`, `dms.container_in_progress`), release the lock without a report:
+   the archive comes back to the list when the outer one is finished.
+6. **Close the attempt** with `finishUnpack`: `ok`, `empty`, `skipped` (with a reason such as
    `archive.encrypted` or `archive.limit`) or `failed`. With `ok` or `skipped` it may carry a table
-   of contents as `md`. Release the lock as for renderers.
-5. Parts are documents like any other and appear in the renderers' lists. An archive inside an
-   archive waits (`unpackState` `waiting`) until the outer one is closed, then joins the list.
+   of contents as `md` (no `mdplain`). Release the lock as for renderers.
+7. Parts are documents like any other and appear in the renderers' lists. An archive inside an
+   archive gets its own record with `waiting` until the outer one is closed, then joins the list.
 
-**Limits.** The tree of an outermost archive holds at most 10,000 parts and 4 GiB. Beyond that,
-close the archive with `skipped` and the note `archive.limit`. The sizes are the unpacker's word,
-so give the profile to trusted agents only.
+**`dms.unpack_stale`.** `addParts` and `finishUnpack` refuse a record marked `stale`: parts of the
+archive's earlier content are still to be cleared. Release the lock without a report; a clerk
+clears the archive with `retry`, and it comes back to the list.
+
+**Counts and limits.** The record of the archive counts its own parts (`unpackParts`,
+`unpackBytes`). The counts of the whole tree (`unpackTreeParts`, `unpackTreeBytes`) stand only at
+the record of the **outermost** archive; an archive inside adds to them there. The tree of an
+outermost archive holds at most 10,000 parts and 4 GiB. Beyond that, close the archive with
+`skipped` and the note `archive.limit`. The sizes are the unpacker's word, so give the profile to
+trusted agents only.
 
 ## What the module does after you
 
-- New content of a document ends its `md` and `mdplain`, deletes its images and its rendering
-  record, and for an archive deletes up to 50 of its parts per order: the document comes back into
-  its list. If parts are left over (or frozen parts kept), the archive stays `started` and off the
-  unpackers' list until a clerk has deleted them and ended `unpackState`.
-- A document that has `md` is refused by `render` (`dms.md_present`). To render it again, a clerk
-  ends `md` and `mdplain` and removes the rendering record.
+- When `md` is written (by you, or any other way), the module cuts `mdplain` and sets `hasMd` at
+  the record; when `md` is ended, the record is reset and the document comes back into its list.
+- New content of a document ends its `md` and `mdplain`, deletes its images and resets its record:
+  the document comes back into its list. For an archive the module deletes up to 50 of its parts
+  per order; if parts are left over (or frozen parts kept), the record is marked `stale` and stays
+  off the list until a clerk has cleared it with `retry`.
+- Deleting a document deletes its records. It fails with `lock.held` while you hold the lock on
+  one of them, also when the document goes as a part of its archive or as an attachment of its
+  mail: release locks you do not need.
+- To render or unpack a document again, a clerk calls `retry`.

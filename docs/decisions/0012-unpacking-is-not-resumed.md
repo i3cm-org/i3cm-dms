@@ -20,3 +20,11 @@ A lock on a document takes all its parts with it, and a lock on too many objects
 ## Consequences
 
 A failed run needs a person to restart it. With kernel 0.12 locks act on records, `started` goes away and a state `stale` marks archives whose old parts are still being removed (see [../planned.md](../planned.md)).
+
+## Update for 0.5.0-alpha.2
+
+Point 1 is superseded by [0017](0017-records-are-objects-of-their-own.md): the state lives on the
+unpacking record (`waiting`, and `stale` for leftover parts of earlier content); `started` goes
+away, because an archive with parts has a `partial` record, which the list leaves out. Point 2
+holds: an interrupted attempt is not resumed; a clerk starts it again with `retry`, which deletes
+the parts in batches. Agents lock records now, so a lock no longer takes the archive's parts.

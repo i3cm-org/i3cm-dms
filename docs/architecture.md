@@ -7,7 +7,7 @@ module is built and how a document travels from import to search. The why is in
 lock, named filter, view) are explained in the
 [kernel's documentation](https://github.com/i3cm-org/i3cm-base/tree/main/docs).
 
-> Describes module 0.5.0-alpha.1 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.2 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [planned.md](planned.md).
 
 ```mermaid
@@ -31,7 +31,7 @@ flowchart LR
   View --> Core
   Ops --> Core
   Decl --> Core
-  R -- "lists (named filters)" --> Core
+  R -- "lists of records (named filters)" --> Core
   R -- "render" --> Ops
   U -- "addParts, finishUnpack" --> Ops
 ```
@@ -52,20 +52,28 @@ system are functions of the kernel. The module uses them and does not rebuild th
 ## A document's way
 
 1. **In.** A file arrives through `import` (scan sources, uploads passed as pickup tickets), as a mail attachment from the
-   mail module, or as a file dropped into a folder of a view. A hook keeps `contentHash` in step with
-   the content. `import` uses it to find duplicates.
-2. **Into a list.** A document with content but without `md` appears in the work list of the tool
-   family that handles its media type. Archives appear in the unpackers' list.
-3. **Rendered.** A renderer locks it, renders it and stores the result through `render`: a
-   rendering record, the texts `md` (Markdown, images only as links) and `mdplain` (the same without
-   images), and the images as parts of the document.
-4. **Unpacked.** An unpacker stores the files of an archive through `addParts` as documents that are
-   parts of the archive. They take the same way from step 2 on.
+   mail module, or as a file dropped into a folder of a view. The hook `onContent` keeps
+   `contentHash` in step with the content (`import` uses it to find duplicates) and creates the
+   document's **record**: a rendering record (`dms:RenderRecord`) when a tool family handles the
+   media type, an unpacking record (`dms:UnpackRecord`) for an archive. Records are objects of
+   their own in the work room `dms-work`; they are never frozen.
+2. **Into a list.** A record whose document has no `md` appears in the work list of the tool
+   family that handles the media type; an archive's record appears in the unpackers' list. Frozen
+   documents are in the lists too.
+3. **Rendered.** A renderer locks the record, renders the document and stores the result through
+   `render`: the record, the text `md` (Markdown, images only as links) and the images as parts of
+   the document (not yet for a frozen document, whose record then says `imagesPending`). The hook
+   `onText` cuts `mdplain` (the same without images) from `md`, on every way `md` is written.
+4. **Unpacked.** An unpacker locks an archive's record and stores the files through `addParts` as
+   documents that are parts of the archive. They take the same way from step 1 on; an archive
+   inside waits until the outer one is finished.
 5. **Found.** The kernel's full-text search reads `mdplain` only. Views show documents by date, by
    sender, in binders and by scan source. In the file system each document is a folder with its
    content, `text.md`, `text.plain.md` and its images.
 6. **Changed.** New content of a document discards what was derived from the old content: texts,
-   images, rendering record, and for an archive its parts. The document goes back into its list.
+   images, and for an archive its parts; the record is reset and the document goes back into its
+   list. A clerk does the same by hand with `retry`. When a document is deleted, the hook `onGone`
+   deletes its records; `sweepRecords` clears records left by ways that run no hooks.
 
 ## Identities
 
@@ -74,8 +82,9 @@ not do itself are done as one of the module's carriers. A carrier is an account 
 for the module. The module has two carriers:
 
 - `system` (profile `keeper`): duplicate search, links to sources and originals, `contentHash`, the
-  texts and images of renderers, the parts of archives, discarding derived results on new content,
-  and placing and moving documents for `file`.
+  texts and images of renderers (with `derive`, also on frozen documents), the parts of archives,
+  the records of rendering and unpacking, discarding derived results on new content and with
+  `retry`, and placing and moving documents for `file`.
 - `rooms` (profile `roomMaker`): the rooms of scan sources.
 
 Carriers act only inside the module's operations and hooks. Their profiles are not meant for people
@@ -85,8 +94,11 @@ or agents.
 
 Each call of an operation is one order of the kernel: either everything is written, or nothing.
 Orders that depend on a version read before (a renderer's result, the next group of parts) are
-bound to that version. A concurrent change makes them fail with `version.changed` instead of
-overwriting. Agents lock what they work on, and pass the lock with each call.
+bound to the version of the record read before. A concurrent change makes them fail with
+`version.changed` instead of overwriting. Agents lock the records they work on, and pass the lock
+with each call. The kernel has no savepoints: an error takes back the whole call, so an operation
+that finds its work settled corrects the record and answers with success and a marker `done`
+instead of an error.
 
 ## Errors
 

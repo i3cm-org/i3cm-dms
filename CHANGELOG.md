@@ -3,6 +3,70 @@
 All notable changes to the `dms` module. Versions follow semantic versioning; pre-releases
 (`-alpha.N`) are steps towards the next version and are not tagged.
 
+## 0.5.0-alpha.2 (unreleased)
+
+Requires kernel 0.12 (built and checked against kernel commit
+`d0e1f6e1a032326c355c2c20806d331bcb7b3d8b`) and the module interface `i3cm:module@0.8.0`. The
+records of rendering and unpacking become objects of their own. Still an intermediate step, not
+meant for production tenants; existing records are not moved yet (no upgrade hook).
+
+### Breaking
+
+- **Work lists deliver records instead of documents.** The named filters of renderers
+  (`needsMdTextLayer`, `needsMdOcr`, `needsMdOcrFirst`, `needsMdDocling`, `needsMdConvert`,
+  `needsMdText`, `needsMd`) select `dms:RenderRecord`, `needsUnpack` selects `dms:UnpackRecord`.
+  Agents lock records and read the document through `documentId`; `render`, `addParts` and
+  `finishUnpack` still take the document's id.
+- **`render` requires `contentHash`** (`sha256:<hex>` of the content rendered); other content gives
+  `dms.content_changed` (409).
+- **`mdplain` is refused** as a parameter of `render` and `finishUnpack` (`dms.bad_params`): the
+  module cuts it from `md` on every way `md` is written. `ok` needs `md` only.
+- **`derive`.** `render`, `addParts` and `finishUnpack` require the right `derive` on the document
+  and the write right on its record. The profiles `renderer` and `unpacker` hold both; other
+  callers get `rights.denied`.
+- **Settled matters answer with success and `done`** instead of an error: `document_gone` (the
+  document was deleted; its records are deleted), `md_present` (`render`: `md` was there while the
+  record said otherwise; the record is corrected), `frozen_archive` (`addParts`, `finishUnpack`).
+  `dms.md_present` remains for a record that already says `hasMd`.
+- **Frozen documents are in the work lists again.** `render` stores `md` for them without images:
+  it answers `imagesOmitted` (the number of images given, unused) and sets `imagesPending` at the
+  record. A frozen archive is not unpacked: `addParts` (an empty list suffices) and `finishUnpack`
+  close its record with `skipped`, note `frozen`.
+- **Leftover parts are `stale`.** An archive whose parts of earlier content are not all deleted has
+  its record marked `stale` (formerly `unpackState` `started` at the document); `addParts` and
+  `finishUnpack` refuse it with `dms.unpack_stale` (409) until a clerk clears it with `retry`.
+- **Profiles.** `clerk` reads the records and no longer writes them (it uses `retry`); `reader` and
+  `sourceReader` no longer read records; `renderer` and `unpacker` read and write only their
+  records in the work room and hold `derive` on documents.
+- **Removed:** the operation `setMdplain`, the filter `needsMdplain`, the errors
+  `dms.mdplain_present` and `dms.no_md`; `addParts` no longer sets `unpackState` at the archive.
+
+### Added
+
+- Types `dms:RenderRecord` and `dms:UnpackRecord`: one record per document and kind, objects of
+  their own in the new work room `dms-work`, found by `documentId`, never frozen (`@noFreeze`).
+- Room `dms-work` (a second room below the root room; the kernel has no room paths yet). `file` and
+  `import` refuse it (`dms.reserved_room`).
+- `@derivedTexts("md", "mdplain")` on `dms:Document`.
+- Operation `retry {id, what}`: starts rendering or unpacking of a document again, for a clerk in a
+  room of the document; deletes parts in batches of 50 (`more: true`).
+- Operation `sweepRecords {after?}`: deletes records whose document is gone, for a clerk in the
+  module room, one page of 50 per call.
+- Hooks `onText` (cuts `mdplain` from `md`, keeps the record in step) and `onGone` (deletes the
+  records of a deleted document, through the new named filter `stored`). `onContent` creates and
+  resets records.
+- Errors `dms.not_renderable` (409) and `dms.unpack_stale` (409).
+- `lock.held` from the hooks and `sweepRecords` carries a hint of the module.
+
+### Changed
+
+- The views `rendering` and `untextured` show rendering records, each with its document.
+- New content resets the records instead of detaching them; records attached by earlier versions
+  (`dms:Rendition`, `dms:UnpackAttempt`) are only read, and detached by new content and `retry`.
+- The counts of an archive tree stand only at the record of the outermost archive.
+- A part is linked to its archive before its content is attached, so that an archive among the
+  parts gets its record with `waiting` at once.
+
 ## 0.5.0-alpha.1 (unreleased)
 
 Requires kernel 0.12 (built and checked against kernel commit

@@ -32,15 +32,17 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.5.0-alpha.1`
+**Version and kernel.** This branch holds module version `0.5.0-alpha.2`
 (unreleased), which **requires kernel 0.12** and the module interface
 `i3cm:module@0.8.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
-0.4.3 does not load on kernel 0.12. `0.5.0-alpha.1` is an intermediate step
+0.4.3 does not load on kernel 0.12. `0.5.0-alpha.2` is an intermediate step
 towards 0.5.0: what is still missing is listed in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).
 
-The module requires `base`, is mandatory (every tenant has it) and owns two
-rooms: the module room `dms`, and `dms-nobody`, an empty placeholder room (see
+The module requires `base`, is mandatory (every tenant has it) and owns three
+rooms: the module room `dms`; the work room `dms-work`, which holds only the
+records of rendering and unpacking (a second room below the root room, as the
+kernel has no room paths yet); and `dms-nobody`, an empty placeholder room (see
 [Profiles](#profiles)). Each scan source has its own room directly below `dms`.
 Rights act at rooms: the readers of a scan source read what lies in the
 source's room, through an assignment of `dms:sourceReader` at that room, which
@@ -63,26 +65,46 @@ The reference documentation is in [docs/](docs/README.md):
 ## At a glance
 
 - **Types:** `dms:Document` (content, media type, texts `txt`, `html`, `md`, `mdplain`), `dms:Image`
-  (images of `md`), `dms:Rendition` and `dms:UnpackAttempt` (records of rendering and unpacking),
-  `dms:ScanSource` (a scanner or watched folder with its own room), `dms:Binder` (a file folder).
-- **Operations:** `import`, `render`, `setMdplain`, `addParts`, `finishUnpack`, `createScanSource`,
-  `file`; hooks `onContent` and `checkSourceLink`.
+  (images of `md`), `dms:RenderRecord` and `dms:UnpackRecord` (records of rendering and
+  unpacking, the agents' work items), `dms:ScanSource` (a scanner or watched folder with its own
+  room), `dms:Binder` (a file folder).
+- **Operations:** `import`, `render`, `addParts`, `finishUnpack`, `createScanSource`, `file`,
+  `retry`, `sweepRecords`; hooks `onContent`, `onText`, `onGone` and `checkSourceLink`.
 - **Profiles:** `reader`, `clerk`, `sourceReader`, `renderer`, `unpacker`, `importer`,
   `sourceAdmin`.
+
+## Types
+
+- `dms:Document` holds the content and four texts. `md` (the best Markdown of
+  the content) and `mdplain` (cut from `md` by the module, the only searched
+  text) are **derived texts** (`@derivedTexts`): writable with the right
+  `derive`, also when the document is frozen.
+- `dms:RenderRecord` (one per document a tool family handles) and
+  `dms:UnpackRecord` (one per archive) are objects of their own in the work
+  room `dms-work`, found by `documentId`, never frozen. The module creates and
+  keeps them; renderers and unpackers lock them.
+- `dms:Rendition` and `dms:UnpackAttempt`, the records attached to documents by
+  earlier versions, are read only.
+
+Details: [docs/developer/types.md](docs/developer/types.md).
 
 ## Profiles
 
 No profile carries a condition (kernel 0.12 refuses them). A right holds in the
 room an assignment names and in the rooms below it; without a room in the
-assignment, it holds in the profile's own fixed room. The full table is in
+assignment, it holds in the profile's own fixed room. The records lie in
+`dms-work` directly below the root room: a `clerk` assigned at a room other
+than the root room (also at `dms`) does not reach them and cannot use
+`retry`. The full table is in
 [docs/tenant-admin/](docs/tenant-admin/README.md#profiles).
 
 | Profile | In short |
 |---|---|
-| `reader` | reads documents, records, images, scan sources and binders |
-| `clerk` | `reader`, plus writing, creating and deleting documents, images and binders; files documents into rooms through `file` (no `place` or `remove` of its own); reads rooms |
-| `sourceReader` | reads the documents, records and images of one scan source and the source itself, when assigned at the source's room |
-| `renderer`, `unpacker` | read documents everywhere and record their attempts; results only through `render`, `addParts`, `finishUnpack` |
+| `reader` | reads documents, images, scan sources and binders |
+| `clerk` | `reader`, plus writing, creating and deleting documents, images and binders; files documents into rooms through `file` (no `place` or `remove` of its own); reads rooms; reads the records in `dms-work` and starts work again through `retry`; clears orphaned records with `sweepRecords` |
+| `sourceReader` | reads the documents and images of one scan source and the source itself, when assigned at the source's room |
+| `renderer` | reads documents and images everywhere, reads and writes rendering records, `derive` on documents; results only through `render` |
+| `unpacker` | reads documents everywhere, reads and writes unpacking records, `derive` on documents; parts only through `addParts` and `finishUnpack` |
 | `importer` | creates documents in the module room and the rooms of scan sources; reads nothing |
 | `sourceAdmin` | manages scan sources and names their readers |
 
@@ -114,7 +136,7 @@ curl -X POST "$I3CM/v1/assignments" -H "Authorization: Bearer $TOKEN" \
   every account with an assignment of `sourceReader` without a room. `file`
   cannot take it out again: delete it, or move it with an account that holds
   `place` and `remove` for each explicit type of the object (`dms:Document`, and
-  `dms:Rendition` or `dms:UnpackAttempt` when a record is attached); in practice
+  and `dms:Rendition` or `dms:UnpackAttempt` when an old record is attached); in practice
   the tenant administrator holds them. The call is
   `POST /v1/objects/<id>/move` with `Content-Type: application/json` and
   `{"room": "<room id>", "from": "<dms-nobody id>"}`.
@@ -138,15 +160,36 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
 [docs/developer/operations.md](docs/developer/operations.md).
 
 - **`import`** stores a file as a document in a scan source (its room), a room,
-  or the module room. The reserved rooms `dms-nobody` and (later) the work room,
+  or the module room. The reserved rooms `dms-nobody` and the work room `dms-work`,
   and the rooms of scan sources, are refused as `room` (use `source`).
-- **`render`** stores a renderer's result. The images are created by the
-  module's carrier; renderers no longer create images, but whoever may call
-  `render` thereby has images created. `mdplain` is still required with `md`
-  in this version.
-- **Frozen documents** are left out of the work lists in this version:
-  `render`, `addParts`, `finishUnpack` and `setMdplain` would fail on them
-  with `object.frozen`.
+- **`render`** stores a renderer's result for a document: the record first (in
+  the renderer's identity, bound to its version), then, as the module's carrier,
+  the images (`images[]` with `ticket`, `mediaType`, `name`, and `page` and
+  `caption` when the tool reports them) and `md`. `contentHash` (`sha256:<hex>`
+  of the content rendered) is required; other content gives
+  `dms.content_changed`. `mdplain` is no parameter: the module cuts it from
+  `md` and refuses it.
+- **`addParts`** and **`finishUnpack`** store the files of an archive as its
+  parts and close the attempt; `finishUnpack` also takes no `mdplain`.
+- **Settled matters answer with success** and a marker `done` instead of an
+  error: `document_gone` (the document was deleted; its records are deleted),
+  `md_present` (`render`: `md` is there, the record is corrected),
+  `frozen_archive` (`addParts`, `finishUnpack`: the frozen archive's record is
+  closed). Such an answer stored nothing of the call.
+- **`retry {id, what}`** (`what`: `render` or `unpack`), for a clerk in a room
+  of the document: resets the record so the document is back in its work list,
+  ends `md` and `mdplain`, deletes the images, or the parts of an archive (50
+  per call; `more: true` means call again; frozen images and parts are kept
+  and counted in `kept`).
+- **`sweepRecords {after?}`**, for a clerk in the module room: deletes records
+  whose document is gone, one page of 50 per call, continued with `next`.
+- **Hooks:** `onContent` (new content: records created, `contentHash` set,
+  derived results of replaced content discarded), `onText` (`md` written or
+  ended: `mdplain` cut from it, the record in step), `onGone` (a deleted
+  document: its records go). Deleting a document fails with `lock.held` while
+  a renderer or unpacker holds the lock on its record. Empty a large archive
+  with `retry` (`what: "unpack"`) before deleting it: deleting thousands of
+  parts in one order may exceed its time limit.
 - **`file {id, room, from?}`** places a document in one more room, or moves it
   from `from` to `room`. The caller must read the document and be a clerk in
   `room` (and in `from`); for a document that is not frozen, the caller must
@@ -163,30 +206,75 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
 - **`createScanSource`** creates a scan source with its own room directly below
   `dms`; `parent` is taken only when it is the module room.
 - **New content of an archive** deletes at most 50 of its parts per order, the
-  innermost first; frozen parts are kept. If parts are left over, the archive
-  keeps `unpackState` `started` and stays off the unpackers' list: a clerk finds
-  the leftovers by `archiveId = <archive id>`, deletes them and ends
-  `unpackState`. Frozen leftovers cannot be deleted in this version.
+  innermost first; frozen parts are kept. If parts are left over, the
+  archive's unpacking record is marked `stale` and stays off the unpackers'
+  list until a clerk clears it with `retry` (`what: "unpack"`).
 - **Deleting a scan source** (`sourceAdmin`) deletes only the source. End the
   assignments of `sourceReader` at its room first; the room stays and a tenant
   administrator removes it once it is empty.
 
+## Named filters
+
+The work lists select **records**, not documents: `needsMdTextLayer`,
+`needsMdOcr`, `needsMdOcrFirst`, `needsMdDocling`, `needsMdConvert`,
+`needsMdText` and the overview `needsMd` on `dms:RenderRecord`, `needsUnpack`
+on `dms:UnpackRecord`. Agents lock records by them and read the document
+through `documentId`. Frozen documents are in the lists like any other. The
+filter `needsMdplain` is gone with `setMdplain`; `stored` (every document with
+content) serves the hook `onGone`. Details and the PDF ladder:
+[docs/developer/types.md](docs/developer/types.md#named-filters).
+
+## Views
+
+`filing`, `senders`, `inbox`, `binders`, `sources` show documents; `rendering`
+(by outcome and tool family) and `untextured` (still without `md`) show
+rendering records, each with its document.
+
+## Frozen documents
+
+This version handles frozen documents in an interim way:
+
+- They are rendered like any other: `md` and `mdplain` are derived texts,
+  written with `derive`. Images cannot become parts of a frozen document yet:
+  `render` stores `md` without them, sets `imagesPending` at the record and
+  answers `imagesOmitted`; renderers should send no images for them.
+- Frozen archives are not unpacked yet: `addParts` (also with an empty list)
+  and `finishUnpack` close their record with `skipped`, note `frozen`, and
+  answer `done: "frozen_archive"`.
+- `retry` works on frozen documents too; frozen images and parts are kept.
+- Records are never frozen (`@noFreeze`), so a frozen document's record still
+  changes.
+
+## Redaction
+
+Redacting the content or `md` of a document runs no hooks of the module. When
+the content is redacted, name `contentHash` in the redaction as well, as it is
+derived from the content. Then call `dms:retry` for the document, so that its
+record, its texts and its images follow the redacted state.
+
 ## Errors
 
 Errors are JSON objects with `error_id`, `description`, `params`, `hint` and
-`status`. New in this version:
+`status`. New in 0.5:
 
 | Error id | Status | Meaning |
 |---|---|---|
 | `dms.bad_parent` | 422 | `createScanSource`: `parent` is not the module room |
-| `dms.reserved_room` | 409 | `file`, `import`: the room is `dms-nobody`, the work room, or the room of a scan source |
+| `dms.reserved_room` | 409 | `file`, `import`: the room is `dms-nobody`, the work room `dms-work`, or the room of a scan source |
+| `dms.not_renderable` | 409 | `render`: the document has no rendering record; `retry`: no tool family handles the document's media type |
+| `dms.unpack_stale` | 409 | `addParts`, `finishUnpack`: leftover parts of earlier content are still to be cleared (`retry`) |
 | `dms.part_follows_whole` | 409 | `file`: a part lies where its whole lies |
 | `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
 | `dms.not_a_document` | 409 | `file`: only documents are filed |
 | `dms.not_a_part` | 409 | new content of an archive: a document to delete is not a part of it; nothing is written, so the new content is refused. A clerk unlinks `container` at the named document, or deletes it, then writes the content again |
 
-`dms.bad_params` also answers `upload` (now `ticket`). Passed through from the
-kernel: `ticket.invalid`, `placement.owned`, `object.last_room`. The full list
+`dms.bad_params` also answers `upload` (now `ticket`) and `mdplain` in `render`
+and `finishUnpack`. `dms.content_changed` now also answers `render`. Removed:
+`dms.mdplain_present` and `dms.no_md` (with `setMdplain`). Settled matters are
+no errors but markers `done` in success answers (`document_gone`,
+`md_present`, `frozen_archive`). Passed through from the kernel:
+`ticket.invalid`, `placement.owned`, `object.last_room`, `object.frozen`,
+`version.changed`, `lock.held`. The full list
 is in [docs/developer/operations.md](docs/developer/operations.md#errors).
 
 ## Build and test

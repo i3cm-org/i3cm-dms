@@ -1,6 +1,6 @@
 # Running the module
 
-> Describes module 0.5.0-alpha.1 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.2 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md); the changes are in
 > [../../CHANGELOG.md](../../CHANGELOG.md).
 
@@ -13,20 +13,22 @@ render and unpack documents.
 | Module | Kernel | Module interface |
 |---|---|---|
 | 0.4.3 | 0.11.3 | `i3cm:module@0.6.6` |
-| 0.5.0-alpha.1 (unreleased, this branch) | 0.12 (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.8.0` |
+| 0.5.0-alpha.2 (unreleased, this branch) | 0.12 (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.8.0` |
 | 0.5.0 (in progress, see [../planned.md](../planned.md)) | 0.12 | `i3cm:module@0.8.0` |
 
-A module version runs only on the kernel it names. Version 0.5.0-alpha.1 needs kernel 0.12; it
+A module version runs only on the kernel it names. Version 0.5.0-alpha.2 needs kernel 0.12; it
 loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
 rights, which kernel 0.12 refuses (`module.conditions_unsupported`). Upgrade the kernel and the module together. A tenant moves from
 0.4.3 to 0.5.0 in one step, through the module's upgrade hook (planned: the tenant is locked during the upgrade, and its duration is not measured yet).
 
-**0.5.0-alpha.1 is an intermediate step, not for production tenants.** It has no upgrade hook yet:
+**0.5.0-alpha.2 is an intermediate step, not for production tenants.** It has no upgrade hook yet:
 the readers of scan sources that 0.4.3 knew through `readers` get no assignments, and the
-rendering and unpacking records stay attached to their documents. What readers lose compared with
-0.4.3, and how to assign `sourceReader` by hand at the room of each scan source, is in
-[../tenant-admin/README.md](../tenant-admin/README.md#scan-sources). A frozen document cannot be
-rendered in this version (`object.frozen`).
+rendering and unpacking records of 0.4.3 stay attached to their documents and are only read;
+existing documents get their new records (`dms:RenderRecord`, `dms:UnpackRecord`) only with new
+content, a new `md`, or a clerk's `retry`. What readers lose compared with 0.4.3, and how to
+assign `sourceReader` by hand at the room of each scan source, is in
+[../tenant-admin/README.md](../tenant-admin/README.md#scan-sources). Frozen documents are
+rendered (`md` through `derive`), but get no images yet, and frozen archives are not unpacked.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
@@ -49,8 +51,9 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
    (`GET /v1/rooms/<id>/children`) before assigning.
 4. **Workers.** Renderers and unpackers send `ticket` instead of `upload` (in `images[]` and
    `parts[]`), from the kernel's upload route (`POST /v1/upload-tokens`, then the upload URL; see
-   [../developer/operations.md](../developer/operations.md#files-and-tickets)). `render` and
-   `finishUnpack` still take `mdplain` in this version, and `render` still requires it with `md`.
+   [../developer/operations.md](../developer/operations.md#files-and-tickets)). They lock records
+   instead of documents, `render` requires `contentHash`, and `render` and `finishUnpack` refuse
+   `mdplain` (see [../developer/renderers-and-unpackers.md](../developer/renderers-and-unpackers.md)).
 5. **Scripts that moved documents.** `place`, `move` and `remove` in orders, and
    `POST /v1/objects/{id}/move`, give a clerk `rights.denied` now. Call the operation `dms:file`
    instead.
@@ -77,23 +80,27 @@ to it in a background sync; until then the tenant answers `503 tenant.syncing`.
 ## What the module needs
 
 - **No configuration of its own.** It reads no settings and opens no connections.
-- **Its rooms.** The module room `dms` and the empty placeholder room `dms-nobody` are created by
-  the kernel for the module in every tenant. If `dms` is missing, operations fail with `dms.no_module_room`. Nothing belongs in
+- **Its rooms.** The module room `dms`, the work room `dms-work` and the empty placeholder room
+  `dms-nobody` are created by the kernel for the module in every tenant. If `dms` is missing, operations fail with `dms.no_module_room`. Nothing belongs in
   `dms-nobody` (see [../tenant-admin/README.md](../tenant-admin/README.md#scan-sources)).
 - **Agents for the content.** Without renderers documents are stored and found by title, date and
   sender, but not by their text. Without unpackers archives stay closed. Give each agent an account
   with the profile `dms:renderer` or `dms:unpacker` (see
   [../developer/renderers-and-unpackers.md](../developer/renderers-and-unpackers.md)).
 - **Time for large archives.** New content of an archive deletes at most 50 of its parts in the
-  same order, the innermost first. Parts left over stay; a clerk deletes them, and until then a new
-  unpacking of the archive stops at their paths (`dms.duplicate_part`).
+  same order, the innermost first. Parts left over mark the archive's record `stale`; a clerk
+  clears them with `retry` (50 per call), and until then the archive is not unpacked again.
+  Deleting an archive with thousands of parts in one order may exceed the order's time limit:
+  empty it with `retry` first.
+- **Locks.** Deleting a document fails with `lock.held` while a renderer or unpacker holds the lock
+  on its record; locks expire.
 
 ## Watching it
 
-As in 0.4.3 (the views change later in 0.5.0, see [../planned.md](../planned.md)):
+The views change later in 0.5.0 (see [../planned.md](../planned.md)):
 
-- The view `rendering` shows rendering records by outcome and tool family. `untextured` shows
-  documents that are still waiting for `md`.
+- The view `rendering` shows rendering records by outcome and tool family, each with its
+  document. `untextured` shows the records of documents that are still waiting for `md`.
 - A document that failed three times with one tool family leaves its list. It stays visible in
   `rendering` with outcome `failed`.
 

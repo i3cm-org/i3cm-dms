@@ -44,3 +44,8 @@ available yet. Built in 0.5.0-alpha.1:
 Still to come: the filing rule and the assignments from `readers` (point 1), the work room and the
 records as objects (points 2 and 5), `mdplain` cut by the module (point 6), and `deleteScanSource`
 (point 4).
+
+## Update for 0.5.0-alpha.2
+
+Built: points 2, 5 and 6 (see [0017](0017-records-are-objects-of-their-own.md)). The work room is
+named `dms-work` and lies below the root room, because the kernel has no room paths yet.

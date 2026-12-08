@@ -20,3 +20,11 @@ Texts, images, rendering records and archive parts are derived from a document's
 ## Consequences
 
 The document falls back into its work list without anyone acting. Replacing the content of an archive with thousands of parts happens in one order and may exceed its time limit. A part the carrier may not delete refuses the new content as a whole.
+
+## Update for 0.5.0-alpha.2
+
+Point 1 and 2 change with [0017](0017-records-are-objects-of-their-own.md): new content resets the
+records (or deletes a record of a kind the new media type no longer has) instead of detaching
+them, so that a renderer still working on the old content fails at the record's version. The
+parts of an archive are deleted at most 50 per order; leftovers mark the unpacking record `stale`.
+A clerk discards the same results by hand with `retry`.

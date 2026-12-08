@@ -1,7 +1,7 @@
 # Planned: the module on kernel 0.12
 
 > **Status: in progress.** Except the rows marked done below, nothing on this page is built yet.
-> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-alpha.1 for kernel 0.12, which the
+> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-alpha.2 for kernel 0.12, which the
 > other pages describe. Version 0.5.0 will run on kernel 0.12 only, and a tenant moves to it in one
 > step. Details may change until 0.5.0 is tagged. Open questions are marked and collected at the end.
 
@@ -12,7 +12,7 @@ small steps, each a pre-release `0.5.0-alpha.N` on a branch, reviewed before the
 |---|---|---|
 | logic without kernel dependency | `mdplain` cut by the module, rooms of an object as a list, deleting the parts of an archive in batches, reconciling records, checks for `file` and `retry` | done |
 | runs on kernel 0.12 (0.5.0-alpha.1) | profiles without conditions, room `dms-nobody`, `sourceReader` assigned by hand at a source's room, pickup tickets, images created by the carrier, `file`, scan-source rooms directly below `dms`, module interface 0.8.0 | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
-| records as objects | rendering and unpacking records become objects of their own in `dms/work`; `retry`, `sweepRecords`; derived texts on frozen documents | planned, next |
+| records as objects (0.5.0-alpha.2) | rendering and unpacking records as objects of their own in the work room `dms-work`; work lists on records; `retry`, `sweepRecords`; hooks `onText` and `onGone`; `mdplain` cut by the module; `contentHash` in `render`; `derive` and derived texts on frozen documents (without images and unpacking yet) | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | readers and filing rule for scan sources | readers of a scan source as assignments the module makes at its room; documents follow their source's room; `import` per source, `deleteScanSource` | planned; needs the kernel's filing rules and assignments from module code |
 | docling after the first text | docling on every PDF and scan, replacing `md` on success; existing documents at a limited rate | planned |
 | frozen documents, references | binders hold their documents (`items`); the hook `checkSourceLink` goes | planned |
@@ -29,8 +29,9 @@ Already built in 0.5.0-alpha.1: profiles without conditions, the placeholder roo
 scan-source rooms directly below `dms` (`dms.bad_parent`), and `file` (see
 [developer/operations.md](developer/operations.md#file)). Still to come:
 
-- **Rooms.** A new work room `dms/work` for the records of rendering and unpacking. `file` and
-  `import` then refuse it as well.
+- **Rooms.** The work room is `dms-work`, a second room of the module below the root room,
+  because the kernel has no room paths yet; with room paths it would become `dms/work` below
+  `dms`.
 - **Readers of a scan source.** Naming an account or group in `readers` creates an assignment of
   the profile `sourceReader` at the source's room. Removing it ends that assignment. With this
   step `sourceReader` loses its fixed room `dms-nobody`. Until then an administrator assigns
@@ -48,16 +49,12 @@ scan-source rooms directly below `dms` (`dms.bad_parent`), and `file` (see
 
 ## Records of rendering and unpacking
 
-The records `dms:Rendition` and `dms:UnpackAttempt`, today types attached to a document, become
-objects of their own (`RenderRecord`, `UnpackRecord`) in the work room. The reason is freezing: a
-frozen document keeps all its types unchanged, but its rendering may still be recorded.
+Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). Still to come:
 
-- The work lists of renderers and unpackers (named filters) select records instead of documents.
-- **`retry`** (new) puts a document back into its work list, and empties the parts of an archive in
-  batches when it is unpacked again.
-- **`sweepRecords`** (new) removes records whose document is gone.
-- Hooks keep records in step: on new content, when `md` is written or ended, and when a document is
-  deleted, also as a part of an archive or as an attachment deleted with its mail.
+- **Upgrade.** The records attached by earlier versions (`dms:Rendition`, `dms:UnpackAttempt`)
+  are moved to the new records by the upgrade hook; until then they are only read.
+- **One record per document.** The kernel cannot make `documentId` unique yet; a second record
+  is deleted when an operation or hook meets it.
 
 ## Texts
 
@@ -66,12 +63,8 @@ frozen document keeps all its types unchanged, but its rendering may still be re
   replaces the first one, tables included. Documents already in a tenant go through docling too,
   at a limited rate.
 
-- The module cuts `mdplain` from `md` itself when `md` is written. `render` and `finishUnpack` no
-  longer take `mdplain`, and `setMdplain` is removed.
-- On a frozen document, a renderer can still add `md` and `mdplain` as derived texts. The kernel's
-  right `derive` covers exactly this; the renderer and unpacker profiles hold it.
-- `md` larger than 4 MiB is not cut into `mdplain`; the text is ended and the record names the
-  reason.
+- Built in 0.5.0-alpha.2: the module cuts `mdplain` from `md` itself, `setMdplain` is removed, and
+  frozen documents get `md` and `mdplain` through `derive`.
 
 ## Search
 
@@ -99,11 +92,7 @@ frozen document keeps all its types unchanged, but its rendering may still be re
 
 ## Limits and behaviour to expect
 
-- Deleting a document can fail with `lock.held` while a renderer or unpacker holds its record's
-  lock; this also holds for an archive with that part and a mail with that attachment. Locks
-  expire.
-- Deleting an archive with very many parts in one order can exceed the order's time limit. Empty it
-  first in batches with `retry`. The cost per deleted document is not measured yet.
+- The cost per deleted document of a large archive is not measured yet.
 - Operations that change many objects work in batches of at most 50.
 - `import` with `source` checks the right to create documents in that source's room. An importer
   that holds it only at the source's room cannot pass `concerns`.
@@ -111,16 +100,13 @@ frozen document keeps all its types unchanged, but its rendering may still be re
 
 ## Other changes for agents and administrators
 
-- `render` requires `contentHash` of the document as read.
-- An archive whose parts could not all be deleted in one order (new content deletes at most 50 per
-  order already) is marked `stale` and emptied in batches through `retry`; the state `started`
-  goes away.
 - The views `rendering` and `untextured` are replaced by a setup page.
+- Images of frozen documents (`imagesPending`) and frozen archives are handled as objects of their
+  own next to the document (see above).
 - `sourceAdmin` no longer deletes scan sources directly; `deleteScanSource` does it.
 
 ## Removed
 
-- `setMdplain` and the filter `needsMdplain`: the module cuts `mdplain` itself.
 - The hook `checkSourceLink`: from kernel 0.12 on, the kernel itself checks who may set a
   document's `source`.
 

@@ -25,3 +25,4 @@ New records start from [the template](0000-template.md).
 | [0014](0014-derive-for-renderers-and-unpackers.md) | Renderers and unpackers get the right `derive`, not write rights | accepted |
 | [0015](0015-images-and-parts-of-frozen-documents.md) | Images and parts of frozen documents are objects of their own | accepted |
 | [0016](0016-docling-after-the-first-text.md) | docling runs after the first text and replaces it | accepted |
+| [0017](0017-records-are-objects-of-their-own.md) | Records of rendering and unpacking are objects of their own | accepted |

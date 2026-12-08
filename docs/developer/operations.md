@@ -1,6 +1,6 @@
 # Operations, hooks and errors
 
-> Describes module 0.5.0-alpha.1 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.2 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 ## Operations
@@ -13,7 +13,37 @@ of parameters; files are uploaded first and passed by their pickup ticket
 `i3cm:module@0.8.0`. Each call is one order: if any step fails, nothing is written.
 The caller's rights are checked first; what callers may not do themselves the
 operations do as the carriers `system` (profile `keeper`) and `rooms` (profile
-`roomMaker`).
+`roomMaker`). The kernel has no savepoints: an error anywhere takes back
+everything the call ordered, in every identity.
+
+### Records and `done`
+
+Each document whose media type a tool family handles has one rendering record
+(`dms:RenderRecord`), each archive one unpacking record (`dms:UnpackRecord`).
+Records are objects of their own in the work room `dms-work`, found by
+`documentId` (and linked to their document at the end `document`). They are
+the work items of renderers and unpackers: the work lists select records, and
+agents lock records, not documents (see [types.md](types.md#records)). `render`,
+`addParts` and `finishUnpack` take the id of the **document**, not of the
+record.
+
+These three operations read the document and its record as the module's
+carrier, then check the caller: it must read the document, may write its
+record and holds the right `derive` on the document (`rights.denied`
+otherwise; nothing is written). When the work turns out to be settled already,
+the operation corrects the record as the carrier and answers **with success**
+and a marker `done` instead of an error, because an error would take the
+correction back:
+
+| `done` | situation | what the module did |
+|---|---|---|
+| `document_gone` | the document was deleted | deleted its records of both kinds |
+| `md_present` | `render`: the document has `md`, but its record said `hasMd = false` (for example after `md` was written another way) | set `hasMd` and `mediaType` of the record from the document |
+| `frozen_archive` | `addParts`, `finishUnpack`: the archive is frozen | closed an open record with `skipped`, note `frozen`, one try counted |
+
+An answer with `done` stored nothing of the call: release the lock and take
+the next record. A second record of the same kind for a document (possible
+until the kernel can make `documentId` unique) is deleted on the way.
 
 ### Files and tickets
 
@@ -52,7 +82,7 @@ is refused. `source` must be an object id (a UUID): a malformed one gives
 `dms.bad_params`, one that names no scan source with its own room gives
 `dms.bad_source`. The module's reserved rooms are refused as `room`
 (`dms.reserved_room`, 409): the placeholder room `dms-nobody`, the work room
-once a later version brings it, and the room of a scan source (its documents
+`dms-work`, and the room of a scan source (its documents
 come with `source`; the module checks this for every caller, so the answer
 tells whether an id is the room of a scan source). `title` defaults to the file name, else to `Document <date>`;
 `documentDate` is `YYYY-MM-DD`; `concerns` lists up to 100 object ids, each of
@@ -73,152 +103,182 @@ reported only when the caller may read them.
 
 ### `render`
 
-`{id, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?,
-mdplain?, images?: [{ticket, mediaType, name, page?, caption?}]}` → `{id, tries}`
+`{id, contentHash, stage, outcome, tool, toolVersion?, pages?, chars?, tables?,
+note?, md?, images?: [{ticket, mediaType, name, page?, caption?}]}` →
+`{id, tries, imagesOmitted?}` or `{id, done}`
 
-Stores a renderer's result for document `id`; `stage` and `outcome` take the
-values of `mdStage` and `mdOutcome`. It writes the rendering record (in the
-caller's identity; `tries` continues the count when the last attempt was of the
-same family and starts at 1 otherwise; `toolVersion`, `note` and the figures of
-an earlier attempt are cleared) and, for `ok`, the images in the document's
-first room (the kernel lists them in all its rooms) and the texts `md` and
-`mdplain`. The images are created by the module's carrier: linking an image to
-its document as a part needs the right to write the document, which a renderer
-does not have. `poor` may carry them too, but only at
-the last stage of the document's media type: OCR and the text layer of a PDF
-are followed by the next stage, which needs the document without `md`, so
-there `poor` with texts is refused (`dms.poor_not_final`); a weak text found at
-the end of the ladder is kept for search, and the record still says `poor`. `pages`, `chars`, `tables` and the
-`page` of an image are whole numbers of at least 0; anything else is refused
-with `dms.bad_params`.
+Stores a renderer's result for document `id` (the document, not its record);
+`stage` and `outcome` take the values of `mdStage` and `mdOutcome`.
+`contentHash` is required: `sha256:` and the `content.sha256` of the object
+view, as read when the renderer took the document. If the document has other
+content by now, the call is refused with `dms.content_changed` (409): release
+the lock, the new content comes back in the work list. `mdplain` is no
+parameter any more: the module cuts it from `md` (hook `onText`), and a call
+that sends it is refused with `dms.bad_params`.
+
+Checked before anything is written, in this order: the parameters; the caller
+(reads the document, writes its record, `derive` on the document); a gone
+document (`done: "document_gone"`); other content (`dms.content_changed`); no
+rendering record (`dms.not_renderable`, 409: no tool family handles the media
+type); `md` present (`done: "md_present"` when the record said otherwise,
+else `dms.md_present`, 409); a mail (`dms.render_mail`); no content
+(`dms.no_content`); `stage` (`dms.stage_mismatch`); `poor` with `md` on a stage
+another follows (`dms.poor_not_final`); more than 500 images of an earlier `md`
+to replace (`dms.too_many_images`).
+
+Then the first write: one update of the rendering record in the caller's
+identity, bound to the version of the record read at the start (another
+writer since gives `version.changed`, nothing written). `tries` continues the
+count when the last attempt was of the same family and starts at 1 otherwise;
+`toolVersion`, `note` and the figures of an earlier attempt are cleared;
+`hasMd` says whether `md` is stored now. After that, as the module's carrier,
+and only when the call carries `md`: the images of an earlier `md` are
+deleted, the new images created in the document's first room (the kernel lists
+them in all its rooms) and linked to the document, and `md` is written. The
+hook `onText` then cuts `mdplain`. Results without `md` leave texts and
+images as they are. `pages`, `chars`, `tables` and the `page` of an image are
+whole numbers of at least 0; anything else is refused with `dms.bad_params`.
+
+`ok` needs `md` (not empty; report an empty result as `empty`). `poor` may
+carry `md` and images too, but only at the last stage of the document's media
+type: OCR and the text layer of a PDF are followed by the next stage, which
+needs the document without `md`, so there `poor` with `md` is refused
+(`dms.poor_not_final`); a weak text found at the end of the ladder is kept for
+search, and the record still says `poor`. Other outcomes carry no `md` and no
+images (`dms.render_payload_without_ok`).
 
 `stage` must name a tool family that handles the document's media type, for
 every outcome: `docling` for PDF and the Office Open XML formats, `ocr` for
 images and PDF, `convert` for OpenDocument, the older Office formats and RTF,
 `text` for PDF (its text layer), plain text, HTML, CSV, Markdown and the text
 parts of mails, exactly as in the work lists; media type parameters and case do
-not matter. Any other combination, and any media type no family handles, is
-refused with `dms.stage_mismatch` before anything is written.
+not matter. Any other combination is refused with `dms.stage_mismatch`.
 
-`images` is a list of up to 500 `{ticket, mediaType, name, page?, caption?}`.
-A name is a plain file name of at most 200 bytes: no leading dot, no
-surrounding spaces, no control characters and none of
-``/ \ ( ) [ ] < > " ' ` * : ? | # %``. Names must be unique within one call,
-compared without regard to case. `md` links to an image as
-`images/<name>/<name>`.
+`images` is a list of up to 500 `{ticket, mediaType, name, page?, caption?}`:
+the images that `md` links, each with the page it stems from (`page`, a whole
+number) and a caption (`caption`) if the tool reports them. A name is a plain
+file name of at most 200 bytes: no leading dot, no surrounding spaces, no
+control characters and none of ``/ \ ( ) [ ] < > " ' ` * : ? | # %``. Names
+must be unique within one call, compared without regard to case. `md` links to
+an image as `images/<name>/<name>`. Do not send the original of a document
+that is itself an image as an entry of `images`: the content is there already.
 
-The renderer's order is bound to the version of the document read at the start,
-so two renderers without a lock cannot both write: the second gets
-`version.changed`. Then, with texts, the module's carrier deletes the images the
-document still has from an earlier `md` (at most 500; more are refused with
-`dms.too_many_images`), creates the new images and writes the texts; results
-without texts leave the images. Whoever may call `render` on a document can
-thereby have images created for it. `mdplain` is still required with `md` in
-this version. A frozen document cannot be rendered in this version: the kernel
-refuses the record with `object.frozen`, and no try is counted. The work lists
-leave frozen documents out (`_frozen = false`); the same refusal holds for
-`addParts`, `finishUnpack` and `setMdplain`.
-A failing step cancels the whole call. A document that has `md` is refused
-(`dms.md_present`). To render a document again, end `md` and `mdplain` and
-remove its rendering record (detach `dms:Rendition`), or give it new content.
+**Frozen documents** are rendered like any other: their `md` is a derived text,
+written with `derive`. Images cannot become parts of a frozen document in this
+version: the module creates none, leaves the tickets unused (they expire),
+keeps the images the document has, sets `imagesPending = true` at the record,
+adds `images omitted: frozen` to its `mdNote` and answers `imagesOmitted` (the
+number of images the call gave, also 0). A later version stores them as
+objects of their own (see [../planned.md](../planned.md)).
 
-Also refused: `ok`, or `poor` with texts, without both texts (report an empty
-result as `empty`), texts or images with another outcome than `ok` or `poor`, `data:` URIs in the texts, mails,
-documents without content, documents the caller cannot read.
+Also refused: texts with `data:` URIs (`dms.md_inline_image`), two images of
+the same name (`dms.image_name_taken`), documents the caller cannot read. A
+failing step cancels the whole call. To render a document again, a clerk calls
+`retry` with `what: "render"` (or the document gets new content).
 
-A renderer's lock on the document covers the whole operation: pass it in the
-header `I3cm-Lock`.
-
-### `setMdplain`
-
-`{id, mdplain}` → `{id}`
-
-Stores `mdplain` for a document that has `md` but no `mdplain` (filter
-`needsMdplain`), for example when `md` was written through a view. The caller
-must be able to read the document and to record renderings for it (write the
-attached rendering record, or attach one) or to write the document: in
-practice a `renderer` or a `clerk`. Attaching is asked as
-`create@dms:Rendition`; a core that does not answer that question lets
-renderers store `mdplain` only where a rendering record is attached. Refused:
-an empty text, a `data:` URI, a document without `md` or with `mdplain`.
+The renderer locks the rendering record, not the document. While someone else
+holds a lock on the document itself, the carrier's writes fail with
+`lock.held` and the whole call is taken back; release the record's lock and
+try again later.
 
 ### `addParts`
 
 `{id, parts: [{ticket, mediaType, path, size, filename?}], contentHash?, tool?, toolVersion?}`
-→ `{parts: [{path, id}]}`
+→ `{parts: [{path, id}]}` or `{id, done}`
 
-Stores up to 50 files an unpacker took out of the archive `id` (filter
-`needsUnpack`, profile `unpacker`) as its parts. `path` is the file's path in
-the archive with `/` between segments: not empty, no leading `/`, no empty,
-`.` or `..` segment, no backslash, no control characters, at most 1024 bytes,
-unique in the call. `size` is the unpacked size in bytes. `filename` (a plain
-file name, as for images) defaults to the last segment of `path` with
-characters that are not allowed replaced by `_`; it is also the title.
+Stores up to 50 files an unpacker took out of the archive `id` (the archive,
+not its record; the record comes from the filter `needsUnpack`, profile
+`unpacker`) as its parts. `path` is the file's path in the archive with `/`
+between segments: not empty, no leading `/`, no empty, `.` or `..` segment, no
+backslash, no control characters, at most 1024 bytes, unique in the call.
+`size` is the unpacked size in bytes. `filename` (a plain file name, as for
+images) defaults to the last segment of `path` with characters that are not
+allowed replaced by `_`; it is also the title.
 
-Before anything is written: the archive must have content of a media type of
-`needsUnpack` (`dms.not_an_archive`) and no closed attempt (`ok`, `empty`,
-`skipped`: `dms.unpack_closed`); an archive inside another needs an unpacking
-record on the outermost archive, which holds the counts of the tree
-(`dms.outermost_not_unpacked`: unpack the outermost archive first) that is
-not `partial` (`dms.outermost_in_progress`, 409), and every archive between
-must be finished too (`dms.container_in_progress`, 409): release the lock
-without a report, the archive comes back when they are; an archive that is
-`waiting` inside another is refused (`dms.archive_waiting`, 409; if the
-outer archive is abandoned, a clerk finishes it or ends `unpackState`); with
-`contentHash` (`sha256:` and the `content.sha256` of the object view, read
-when the archive was taken) the archive must still have that content
-(`dms.content_changed`, 409). Unpackers send it with every call: content
-replaced between two calls deletes the parts and the record, and a call
-without the hash would take the new archive for a fresh one. A path the archive has a part for
-already refuses the call with `dms.duplicate_part` (409) and lists those parts
-in `params.existing` (`[{path, id}]`): leave them out and send the rest again;
-the whole tree of an outermost archive (its parts, the parts of archives among
-them, and so on) holds at most 10,000 parts and 4 GiB (`dms.too_many_parts`):
-close the archive with `skipped` and the note `archive.limit`. Then, in the
-caller's identity and bound to the version of the archive read before, the
-unpacking record (`partial`, counts added); as the module's carrier, the parts
+Checked in this order, before anything is written:
+
+1. the parameters;
+2. the caller reads the archive, may write its unpacking record and holds
+   `derive` on the archive (`rights.denied`); a gone archive answers
+   `done: "document_gone"`; an archive without an unpacking record is
+   `dms.not_an_archive`;
+3. a **frozen archive** answers `done: "frozen_archive"` and closes its record
+   (`skipped`, note `frozen`): frozen archives are not unpacked in this
+   version. An empty list of parts is enough to close it; only after this
+   check an empty list is `dms.bad_params`;
+4. content of a media type of `needsUnpack` (`dms.no_content`,
+   `dms.not_an_archive`); with `contentHash` (`sha256:` and the
+   `content.sha256` of the object view, read when the archive was taken) the
+   archive must still have that content (`dms.content_changed`, 409).
+   Unpackers send it with every call: content replaced between two calls
+   resets the record, and a call without the hash would take the new archive
+   for the old one;
+5. a record marked `stale` (parts of earlier content are still to be cleared)
+   is `dms.unpack_stale` (409): release the lock; a clerk clears the archive
+   with `retry`;
+6. a closed attempt (`ok`, `empty`, `skipped`) is `dms.unpack_closed` (409);
+7. an archive `waiting` inside another is `dms.archive_waiting` (409); an
+   archive inside another needs a record on the outermost archive
+   (`dms.outermost_not_unpacked`: unpack the outermost archive first) that is
+   not `partial` (`dms.outermost_in_progress`, 409), and every archive between
+   must be finished too (`dms.container_in_progress`, 409): release the lock
+   without a report, the archive comes back when they are;
+8. the whole tree of an outermost archive (its parts, the parts of archives
+   among them, and so on) holds at most 10,000 parts and 4 GiB
+   (`dms.too_many_parts`): close the archive with `skipped` and the note
+   `archive.limit`; a path the archive has a part for already refuses the call
+   with `dms.duplicate_part` (409) and lists those parts in `params.existing`
+   (`[{path, id}]`): leave them out and send the rest again.
+
+Then, in the caller's identity and bound to the version of the record read at
+the start, the unpacking record (`partial`, counts added; on an outermost
+archive also the counts of the tree). As the module's carrier: the parts
 (documents in the archive's first room, listed by the kernel in all its rooms,
-with `title`, `archivePath` and `archiveId`, their content from the caller's
-tickets, linked to the archive as `container`) and the counts of the tree on the outermost archive. Parts are
-documents like any other and go through the renderers' lists. The room, the
-type and the attributes of a part are the module's; other fields of the call
-are ignored.
+with `title`, `archivePath` and `archiveId`, linked to the archive as
+`container`, then their content from the caller's tickets) and, for an archive
+inside another, the counts of the tree on the outermost archive's record,
+bound to its version. A part that is an archive itself gets its own unpacking
+record with `waiting` from the hook `onContent`. Parts are documents like any
+other and go through the renderers' lists. The room, the type and the
+attributes of a part are the module's; other fields of the call are ignored.
 
-An unpacker can thereby place up to 10,000 documents (4 GiB) per outermost archive in
-every room in which it can read an archive that is not closed; that is what
-the profile is for. Give it to trusted unpackers only.
+The counts of the tree (`unpackTreeParts`, `unpackTreeBytes`) stand only at the
+record of the outermost archive; records of archives inside carry
+`unpackParts` and `unpackBytes` only. While another archive of the tree adds
+parts, the kernel may answer `version.changed` for the outermost record:
+repeat the call under the same lock. A `partial` record is off the work list,
+so an interrupted attempt does not come back by itself.
 
-For an archive inside another, this also writes the outermost archive, bound
-to the version read: while another archive of the tree adds parts, the core
-may answer `version.changed`; repeat the call under the same lock (after the
-first group the archive is `started` and does not come back to the list).
-Archives inside stay `waiting` while the outer archive is open; under an
-abandoned one they go when a clerk deletes its parts. The sizes are the unpacker's word: the limits
-hold for unpackers that report them truly, and the counts of the tree only
-grow (parts deleted later are not subtracted). To unpack an archive again, a
-clerk deletes its parts and its unpacking record and ends `unpackState`, or the archive gets new
-content (see `onContent`). The archive gets `unpackState` `started`; a part
-that is an archive itself gets `waiting`.
+An unpacker can thereby place up to 10,000 documents (4 GiB) per outermost
+archive in every room in which it can read an archive that is not closed;
+that is what the profile is for. Give it to trusted unpackers only. The sizes
+are the unpacker's word: the limits hold for unpackers that report them truly,
+and the counts of the tree only grow (parts deleted later are not subtracted).
+To unpack an archive again, a clerk calls `retry` with `what: "unpack"`, or the
+archive gets new content (see `onContent`).
 
 ### `finishUnpack`
 
-`{id, outcome, contentHash?, tool?, toolVersion?, total?, note?, md?, mdplain?}` →
-`{id, tries}`
+`{id, outcome, contentHash?, tool?, toolVersion?, total?, note?, md?}` →
+`{id, tries}` or `{id, done}`
 
 Closes an attempt: `ok` (every readable file is a part), `empty` (the archive
 holds no files), `skipped` (not unpacked, or not completely; the reason in
 `note`; parts already stored stay), `failed` (a broken archive; the filter
-offers an archive without parts again until the third try). `empty` is
-refused for an archive with parts (`dms.unpack_outcome`), a closed attempt
-as well (`dms.unpack_closed`), a `waiting` archive and other content than
-`contentHash` names as with `addParts`. Every outcome ends `waiting` on the archives
-inside, which then join the list. `md`, the table of contents, comes only
-with `ok` or `skipped`; `mdplain` defaults to it; an earlier table of contents
-is replaced; no `data:` URI. The record is written in the caller's identity,
-bound to the version read (`unpackTries` counts the call; `tool`,
-`toolVersion`, `note` and `total` of an earlier attempt are cleared), the texts as the
-carrier. An unpacker's lock on the archive covers both operations: pass it in
-the header `I3cm-Lock`.
+offers the record again until the third try). Checked as for `addParts`
+(points 2 to 7: a frozen archive answers `done: "frozen_archive"`, a second
+call changes nothing; a `stale` record is `dms.unpack_stale`); `empty` is
+refused for an archive with parts (`dms.unpack_outcome`). `md`, the table of
+contents, comes only with `ok` or `skipped` (`dms.unpack_payload`); an earlier
+table of contents is replaced; no `data:` URI. `mdplain` is refused as a
+parameter (`dms.bad_params`): the module cuts it from `md`.
+
+The record is written in the caller's identity, bound to the version read
+(`unpackTries` counts the call; `tool`, `toolVersion`, `note` and `total` of
+an earlier attempt are cleared), `md` as the carrier. Every outcome ends
+`waiting` at the records of the archives inside, which then join the list.
+The unpacker locks the unpacking record; refresh the lock
+(`POST /v1/locks/{id}/refresh`) during a long run of `addParts`.
 
 ### `createScanSource`
 
@@ -261,8 +321,8 @@ in this order, before anything is written:
 4. Refused: a part of an archive (`dms.part_follows_whole`: parts lie where
    their whole lies), an object with a type of another module
    (`dms.foreign_type`: its module moves it), and as `room` or `from` the
-   placeholder room `dms-nobody` or the room of a scan source
-   (`dms.reserved_room`: documents come into a source's room only through
+   placeholder room `dms-nobody`, the work room `dms-work` or the room of a
+   scan source (`dms.reserved_room`: documents come into a source's room only through
    `import` with `source`).
 
 The module reads the document's rooms as its carrier (a clerk need not read
@@ -293,39 +353,134 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 clerk `rights.denied`: no profile for people has `place` and `remove`. Filing
 goes only through `dms:file`; the UI has nothing for it yet.
 
+### `retry`
+
+`{id, what}` → `{id, kept, more?}` or `{id, done}`
+
+Starts rendering (`what: "render"`) or unpacking (`what: "unpack"`) of the
+document `id` again: it puts the document's record back to "not tried yet", so
+that the document is back in its work list, and clears what the earlier
+attempt stored. The caller reads the document and is a clerk in at least one of
+its rooms (asked as `create@dms:Binder`, as for `file`); renderers, unpackers
+and importers cannot call it (`rights.denied`). The same holds for frozen
+documents. A document that is gone answers `done: "document_gone"` after its
+records are deleted; that needs the right of `sweepRecords` (a clerk in the
+module room). Everything as the module's carrier, in one order:
+
+- `render`: the rendering record is reset (every field of the attempt empty,
+  `mdTries = 0`, `hasMd = false`, `mediaType` from the document), `md` and
+  `mdplain` are ended, the images are deleted. Frozen images are kept and
+  counted in `kept`. A missing record is created; a document whose media type
+  no tool family handles (and a mail) is `dms.not_renderable` (409).
+- `unpack`: the parts are deleted, at most 50 documents per call, the innermost
+  first; frozen parts are kept. While deletable parts remain, the record is
+  marked `stale` (the unpackers leave it alone) and the answer says
+  `more: true`: call again. Once none remains, `md` and `mdplain` of the
+  archive are ended and the record is reset; it is back in `needsUnpack`. With
+  frozen parts kept, a new unpacking would meet their paths: the record is
+  closed with `skipped` and the note `frozen parts kept: <n>`, and the table of
+  contents stays. A document that is no archive (any more: its content was
+  replaced) keeps its texts and loses its record once its leftover parts are
+  gone. A document that is no archive and has no unpacking record is
+  `dms.not_an_archive`.
+
+Records attached by versions before 0.5 (`dms:Rendition`, `dms:UnpackAttempt`)
+are detached from a document that is not frozen.
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  "$I3CM/v1/modules/dms/ops/retry" -d '{"id": "<archive id>", "what": "unpack"}'
+# answers {"id": "<archive id>", "kept": 0, "more": true} while parts remain; call again
+```
+
+### `sweepRecords`
+
+`{after?}` → `{deleted, next?}`
+
+Deletes records whose document is gone: ways that run no hooks (redacting,
+restoring, purging an object) can leave them. For a clerk in the module room
+(`rights.denied` otherwise). One page of at most 50 records per call, first the
+rendering records, then the unpacking records; `next` is the cursor for the
+next call (pass it unchanged as `after`; a value of another form is
+`dms.bad_params`), and it is absent at the end. A record is deleted only when
+its document cannot be found by the module's carrier. A record under an agent's
+lock fails the call with `lock.held` and a hint; try again later.
+
+The records are found by a query for an empty end `document`. A kernel that
+does not take that query (`path.bad_filter`, `query.path_not_allowed`,
+`filter.bad`) is served by going through all records page by page, which takes
+more calls.
+
 ### Hook `onContent`
 
 Runs after new content of a document (also of subtypes), on every way of
-writing content, and keeps `contentHash` in step with it. On first content it
-sets the hash. When the content was replaced, it also ends `md` and `mdplain`,
-deletes the images, detaches the rendering record and ends the link
-`duplicateOf`, so that the document falls into its renderer's filter again;
-of an archive it also deletes its parts, at most 50 documents per order and
-the innermost first (an archive inside goes only once it is empty), detaches the
-unpacking record and ends its `unpackState`, so that the new archive is
-unpacked again. Frozen parts are kept. Parts left over (`partsMore` or
-`partsKept` in the hook's answer) end the hook without an error; the archive
-then keeps, or gets, `unpackState` `started` and stays off the unpackers' list.
-A clerk finds the leftovers by the query `archiveId = <archive id>`, deletes
-them and ends `unpackState`; the archive is then unpacked again. Frozen
-leftovers cannot be deleted; such an archive stays off the list in this
-version. An archive `waiting` inside another keeps waiting. The carrier deletes
-only documents bound to the archive by `container`; any other target stops the
-hook with `dms.not_a_part`, nothing is written, and the new content is refused:
-a clerk unlinks `container` at the named document or deletes it, then writes
-the content again. All in the
-order that wrote the content. A part the carrier may
-not delete refuses the new content as a whole: a part under someone else's
-lock, opened in an online office, or carrying a type of another module
-(deleting needs the right for every type). Release it, or a clerk unlinks it
-from the archive, then write the content again. The hook deletes the parts of
-any document with new content; it deletes only documents whose `container` is
-the archive (or, below it, a part of it), so a module that grants writing
-documents without deleting them still cannot have unrelated documents deleted.
-Documents without content, content for which the core reports no hash, mails
-and hashes of other methods (another prefix than `sha256:`) are left alone;
-for those the owning module also keeps the parts of an archive.
-Needs a core that ends a text with `"content": null`.
+writing content, as the module's carrier, in the order that wrote the content.
+It writes only what changes:
+
+1. **Records first.** A document whose media type a tool family handles gets
+   its rendering record (`mediaType` in lower case without parameters, `hasMd`
+   as the document has `md`), an archive its unpacking record; an archive that
+   lies in another archive whose record is not finished (no attempt yet, or
+   `partial`) gets `unpackState = waiting`. Mails get none. A second record of
+   a kind is deleted.
+2. **`contentHash`.** On first content the hook sets it from the content's
+   SHA-256. Equal to the content's hash: nothing more (this also ends the hook
+   chain). Documents without content, content for which the kernel reports no
+   hash, mails and hashes of other methods (another prefix than `sha256:`) are
+   left alone; for those the owning module also keeps the parts of an archive.
+3. **Replaced content.** The hook sets the new hash, ends `md` and `mdplain`,
+   deletes the images, ends the link `duplicateOf`, and resets the records
+   with the new media type (or deletes a record of a kind the new media type no
+   longer has), so that the document falls into its work list again. A
+   renderer still working on the old content fails at the record's version.
+   Records attached by earlier versions are detached.
+4. **Parts of an archive** with replaced content are deleted, at most 50
+   documents per order and the innermost first (an archive inside goes only
+   once it is empty); frozen parts are kept. Parts left over (`partsMore` or
+   `partsKept` in the hook's answer) end the hook without an error; the
+   unpacking record is then marked `stale` (also for a document that is no
+   archive any more) and stays off the unpackers' list until a clerk clears it
+   with `retry` (`what: "unpack"`).
+
+The carrier deletes only documents bound to the archive by `container`; any
+other target stops the hook with `dms.not_a_part`, nothing is written, and the
+new content is refused: a clerk unlinks `container` at the named document or
+deletes it, then writes the content again. A part the carrier may not delete
+refuses the new content as a whole: a part under someone else's lock, opened
+in an online office, or carrying a type of another module (deleting needs the
+right for every type). Release it, or a clerk unlinks it from the archive, then
+write the content again. Needs a core that ends a text with
+`"content": null`.
+
+### Hook `onText`
+
+Runs after `dms:md` of a document was written or ended, on every way (the
+module's operations, the kernel's text operation, `PUT …/texts/dms:md`, a file
+written through a view), as the module's carrier:
+
+- `md` written: `mdplain` is cut from it and written when it differs (images,
+  HTML comments, raw HTML and control characters go; links keep their text).
+  The rendering record says `hasMd = true`. `md` larger than 4 MiB is not cut:
+  `mdplain` is ended and the record's `mdNote` says
+  `mdplain omitted: md too large`.
+- `md` ended: `mdplain` is ended and the rendering record is reset, so that the
+  document is back in its work list, whoever ended `md`.
+- A document without a record whose media type a tool family handles gets
+  one.
+
+It writes only what differs, which ends the hook chain. While a renderer holds
+the lock on the record, the write fails with `lock.held` and a hint, and the
+write of `md` is refused as a whole: try again when the lock is released.
+
+### Hook `onGone`
+
+A filter hook: runs when a document leaves the named filter `stored` (every
+document with content), and acts only when the document was deleted, also as a
+part deleted with its archive or an attachment deleted with its mail. As the
+module's carrier it deletes the document's records of both kinds. A record
+under an agent's lock makes the whole delete fail with `lock.held` and a hint:
+deleting a document fails while a renderer or unpacker works on it; locks
+expire. Records left by ways without hooks are cleared by `sweepRecords`.
 
 ### Hook `checkSourceLink`
 
@@ -344,26 +499,27 @@ next step) and `status` (the HTTP status).
 | Error id | Status | Meaning |
 |---|---|---|
 | `dms.bad_params` | 400 | a parameter is missing or malformed; `params.param` names it; also the former parameter `upload` (now `ticket`) |
-| `dms.render_ok_without_texts` | 400 | `render`: outcome `ok`, or `poor` with texts, without both `md` and `mdplain` |
+| `dms.render_ok_without_texts` | 400 | `render`: outcome `ok`, or `poor` with images, without `md` |
 | `dms.render_payload_without_ok` | 400 | `render`: texts or images with another outcome than `ok` or `poor` |
-| `dms.md_inline_image` | 400 | `render`, `setMdplain`, `finishUnpack`: a text embeds an image as a `data:` URI |
+| `dms.md_inline_image` | 400 | `render`, `finishUnpack`: `md` embeds an image as a `data:` URI |
 | `dms.no_hash` | 400 | `import`: the core reported no hash for the content |
-| `dms.order_result` | 400 | the core did not report a created object, the document's room, or the archive's version |
+| `dms.order_result` | 400 | the core did not report a created object, the document's room, or the version of the outermost archive's record |
 | `dms.unknown_operation` | 400 | the component has no operation of that name |
 | `dms.image_name_taken` | 400 | `render`: two images of the call have the same name (`params.name`) |
 | `dms.bad_source` | 404 | `import`: no scan source with its own room under this id |
 | `dms.no_module_room` | 404 | the module room `dms` is missing in this tenant |
-| `rights.denied` | 404 | `setMdplain`: the caller may neither record renderings for the document nor write it; hook `checkSourceLink`: linking a document to a scan source without the right to write the document; `file`: the caller is no clerk in `room` or `from`, or may not write a document that is not frozen |
+| `rights.denied` | 404 | `render`, `addParts`, `finishUnpack`: the caller may not write the document's record or lacks `derive` on the document; `retry`: the caller is no clerk in a room of the document (for a gone document: in the module room); `sweepRecords`: the caller is no clerk in the module room; hook `checkSourceLink`: linking a document to a scan source without the right to write the document; `file`: the caller is no clerk in `room` or `from`, or may not write a document that is not frozen |
 | `dms.duplicate` | 409 | `import`: the file was already imported from this scan source (`params.existing`, if readable) |
 | `dms.duplicate_part` | 409 | `addParts`: the archive has parts for some of the paths already (`params.existing`) |
-| `dms.unpack_closed` | 409 | `addParts`, `finishUnpack`: the archive's attempt is closed (`ok`, `empty`, `skipped`); to unpack it again a clerk deletes its parts and its record and ends `unpackState` |
+| `dms.unpack_closed` | 409 | `addParts`, `finishUnpack`: the archive's attempt is closed (`ok`, `empty`, `skipped`); to unpack it again a clerk calls `retry` with `what: "unpack"` |
+| `dms.unpack_stale` | 409 | `addParts`, `finishUnpack`: parts of the archive's earlier content are still to be cleared; release the lock, a clerk calls `retry` with `what: "unpack"` |
 | `dms.outermost_in_progress` | 409 | `addParts`: the outermost archive of the tree is still being unpacked |
 | `dms.container_in_progress` | 409 | `addParts`: an archive between this one and the outermost is not finished |
-| `dms.archive_waiting` | 409 | `addParts`, `finishUnpack`: the archive waits for the archive it is a part of (abandoned: a clerk finishes that one or ends `unpackState`) |
-| `dms.content_changed` | 409 | `addParts`, `finishUnpack`: the archive has other content than `contentHash` names |
-| `dms.md_present` | 409 | `render`: the document has `md` already |
-| `dms.mdplain_present` | 409 | `setMdplain`: the document has `mdplain` already |
-| `dms.reserved_room` | 409 | `file`: `room` or `from` is `dms-nobody` or the room of a scan source; `import`: `room` is `dms-nobody` or the room of a scan source |
+| `dms.archive_waiting` | 409 | `addParts`, `finishUnpack`: the archive waits for the archive it is a part of (abandoned: a clerk calls `retry` with `what: "unpack"` on it) |
+| `dms.content_changed` | 409 | `render`, `addParts`, `finishUnpack`: the document has other content than `contentHash` names |
+| `dms.md_present` | 409 | `render`: the document has `md` already and its record says so; to render it again a clerk calls `retry` with `what: "render"` |
+| `dms.not_renderable` | 409 | `render`: the document has no rendering record (no tool family handles its media type); `retry` with `what: "render"`: no tool family handles the document's media type, or it is a mail |
+| `dms.reserved_room` | 409 | `file`: `room` or `from` is `dms-nobody`, the work room `dms-work` or the room of a scan source; `import`: `room` is one of these |
 | `dms.part_follows_whole` | 409 | `file`: the document is a part of an archive; file the archive |
 | `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
 | `dms.not_a_document` | 409 | `file`: the object is not a document |
@@ -373,11 +529,10 @@ next step) and `status` (the HTTP status).
 | `dms.stage_mismatch` | 422 | `render`: the tool family `stage` does not handle the document's media type |
 | `dms.no_content` | 422 | `render`, `addParts`, `finishUnpack`: the document has no content |
 | `dms.too_many_images` | 422 | `render`: more than 500 images of an earlier `md` to replace |
-| `dms.no_md` | 422 | `setMdplain`: the document has no `md` |
 | `dms.concern_not_readable` | 422 | `import`: the caller cannot read an object named in `concerns` (`params.concern`) |
 | `dms.too_many_duplicates` | 422 | `import`: more than 10,000 documents have the same content; `addParts`: too many documents with the paths of the call to check |
-| `dms.not_an_archive` | 422 | `addParts`, `finishUnpack`: the document is not an archive of `needsUnpack` |
-| `dms.too_many_parts` | 422 | `addParts`: the tree of the outermost archive would exceed 10,000 parts or 4 GiB |
+| `dms.not_an_archive` | 422 | `addParts`, `finishUnpack`: the document has no unpacking record or is not an archive of `needsUnpack`; `retry` with `what: "unpack"`: the document is no archive and has no unpacking record |
+| `dms.too_many_parts` | 422 | `addParts`: the tree of the outermost archive would exceed 10,000 parts or 4 GiB; `finishUnpack`: more archives inside to release than it can page through |
 | `dms.outermost_not_unpacked` | 422 | `addParts`: an archive inside another whose outermost archive has no unpacking record |
 | `dms.container_chain` | 422 | `addParts`: the chain of archives is deeper than 16 or runs in a circle; hook `onContent`: the parts of an archive nest deeper than 32 or in a circle |
 | `dms.bad_parent` | 422 | `createScanSource`: `parent` is not the module room |
@@ -386,5 +541,11 @@ next step) and `status` (the HTTP status).
 
 Errors of the core (missing rights, a held lock, an object not found) are
 passed through with their own id and status, among them `ticket.invalid`
-(409), `placement.owned`, `object.last_room`, `room.unknown`, `lock.held` and
-`object.frozen`.
+(409), `placement.owned`, `object.last_room`, `room.unknown`, `lock.held`,
+`version.changed` and `object.frozen`. `lock.held` from the hooks `onText` and
+`onGone` and from `sweepRecords` carries a hint of the module.
+
+Settled matters are no errors: `render`, `addParts`, `finishUnpack` and
+`retry` answer them with success and `done` (`document_gone`, `md_present`,
+`frozen_archive`; see [Records and `done`](#records-and-done)). Removed in
+0.5.0-alpha.2: `dms.mdplain_present` and `dms.no_md` (with `setMdplain`).

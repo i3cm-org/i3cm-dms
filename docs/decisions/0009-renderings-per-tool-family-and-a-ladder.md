@@ -20,3 +20,9 @@ Different tools suit different files, and the same PDF may need more than one tr
 ## Consequences
 
 Each family has its own list, and the record shows what was tried. A PDF with a usable text layer ends at the text layer and is not passed to docling. With 0.5 the ladder stays as the quick first text, and docling runs afterwards on every PDF and scan and replaces `md` when it succeeds (see [0016](0016-docling-after-the-first-text.md)).
+
+## Update for 0.5.0-alpha.2
+
+The rendering record is an object of its own (`dms:RenderRecord`) and the work lists select it (see
+[0017](0017-records-are-objects-of-their-own.md)); families, outcomes, tries and the ladder are
+unchanged. Frozen documents are on the ladder like any other.

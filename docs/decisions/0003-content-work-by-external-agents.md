@@ -21,3 +21,9 @@ Turning PDFs, images, Office files and archives into text needs heavy tools (OCR
 ## Consequences
 
 New tools can be added without a module release. A document stays in its list until a family succeeds or failed three times. The profiles `renderer` and `unpacker` read documents in every room, so they belong to the tenant's own agents.
+
+## Update for 0.5.0-alpha.2
+
+Agents lock records, not documents: the lists select the rendering and unpacking records, which are
+objects of their own (see [0017](0017-records-are-objects-of-their-own.md)). `render` also takes
+`contentHash`, and the module cuts `mdplain` itself; agents send `md` only.

@@ -1,11 +1,11 @@
 # Setting up documents in a tenant
 
-> Describes module 0.5.0-alpha.1 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.2 (unreleased, requires kernel 0.12) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md). This version is an
 > intermediate step: the readers of scan sources are assigned by hand (see below).
 
-The module is mandatory: it is active in every tenant from its creation, with its rooms `dms` and
-`dms-nobody` under the root room. A tenant administrator decides who may do what by assigning the
+The module is mandatory: it is active in every tenant from its creation, with its rooms `dms`,
+`dms-work` and `dms-nobody` under the root room. A tenant administrator decides who may do what by assigning the
 module's profiles to accounts and groups, and sets up scan sources for scanners and watched folders.
 
 ## Assigning profiles
@@ -38,16 +38,32 @@ assignment names, and in the rooms below it.
 
 | Profile | Fixed room | Rights |
 |---|---|---|
-| `reader` | root | reads documents, rendering and unpacking records, images, scan sources and binders |
-| `clerk` | root | `reader`, plus: writes, creates and deletes documents, images and binders; writes and deletes rendering and unpacking records (to have a document rendered again; to have an archive unpacked again, also delete its parts and end its `unpackState`); reads rooms. Places and moves documents only through the operation `file`: it has no `place` or `remove` of its own |
-| `sourceReader` | `dms-nobody` (empty) | reads documents, rendering and unpacking records, images and scan sources. Meant to be assigned at the room of a scan source: it then reads the source and what lies in its room |
-| `renderer` | root | reads documents and images, creates and writes rendering records; cannot change a document's attributes, content or texts and creates no images (results go through `render`) |
-| `unpacker` | root | reads documents, creates and writes unpacking records; cannot create or change documents (parts go through `addParts`); it writes unpacking records, the counts of the limits included, so give it only to trusted unpackers |
+| `reader` | root | reads documents, images, scan sources and binders |
+| `clerk` | root; records in `dms-work` | `reader`, plus: writes, creates and deletes documents, images and binders; reads rooms; reads the rendering and unpacking records in `dms-work`. Has a document rendered or an archive unpacked again through the operation `retry`, and clears records of deleted documents through `sweepRecords`; it does not write records itself. Places and moves documents only through the operation `file`: it has no `place` or `remove` of its own |
+| `sourceReader` | `dms-nobody` (empty) | reads documents, images and scan sources. Meant to be assigned at the room of a scan source: it then reads the source and what lies in its room |
+| `renderer` | root; records in `dms-work` | reads documents and images; `derive` on documents (the derived texts `md` and `mdplain`, also of frozen documents); reads and writes rendering records, its work items. Cannot change a document's attributes, content or other texts and creates no images (results go through `render`) |
+| `unpacker` | root; records in `dms-work` | reads documents; `derive` on documents; reads and writes unpacking records. Cannot create or change documents (parts go through `addParts`); it writes unpacking records, the counts of the limits included, so give it only to trusted unpackers |
 | `importer` | `dms` | creates documents in the module room and so in the rooms of scan sources; reads nothing |
 | `sourceAdmin` | `dms` | reads, writes, creates and deletes scan sources and names their readers; reads accounts and groups |
 
 `keeper` and `roomMaker` belong to the module's own identities, the carriers `system` and `rooms`,
 which act only inside the module's operations and hooks. They are not meant for accounts.
+
+**Assignments at a room and the records.** An assignment that names a room lets all rights of the
+profile act there. The records lie in `dms-work`, directly below the root room: a `clerk`,
+`renderer` or `unpacker` assigned at another room (also at `dms`) does not reach them. Assign
+these profiles without a room, or at the root room.
+
+### Starting work again
+
+A clerk has a document rendered again with `POST /v1/modules/dms/ops/retry` and
+`{"id": "<document id>", "what": "render"}`, and an archive unpacked again with
+`"what": "unpack"` (repeat while the answer says `more: true`; at most 50 parts go per call). The
+clerk must be a clerk in a room of the document. Frozen images and parts are kept. After redacting
+a document's content or `md`, call `retry` as well: redacting runs no hooks of the module. Records
+of documents deleted without hooks are cleared with `sweepRecords` (`{}` first, then `{"after":
+"<next>"}` until the answer has no `next`), by a clerk in the module room. Details:
+[../developer/operations.md](../developer/operations.md#retry).
 
 ### Filing documents into rooms
 
@@ -111,7 +127,7 @@ module room, and its documents lie there.
   without a room. If something ends up there, `file` cannot take it out (it refuses
   `dms-nobody` as `from`): a clerk deletes it, or an account that holds `place` and `remove` for
   each explicit type of the object (`dms:Document`, and `dms:Rendition` or `dms:UnpackAttempt`
-  when a record is attached) moves it; in practice the tenant administrator holds them. The call
+  when a record of an earlier version is attached) moves it; in practice the tenant administrator holds them. The call
   is `POST /v1/objects/{id}/move` with `Content-Type: application/json` and
   `{"room": "<room id>", "from": "<dms-nobody id>"}`.
 - **Assign `sourceReader` only at rooms of scan sources.** At any other room it reads every
@@ -132,13 +148,15 @@ module room, and its documents lie there.
 
 ## Rooms
 
-The module owns two rooms:
+The module owns three rooms:
 
 - `dms`: documents imported without a room, and the rooms of scan sources, lie there. Rights
   limited to `dms` reach the rooms below it, not the rooms of other modules.
+- `dms-work`: the work room; only the records of rendering and unpacking lie there, created and
+  deleted by the module. Nothing else belongs there; `file` and `import` refuse it.
 - `dms-nobody`: an empty placeholder room, the fixed room of `sourceReader` (see the warnings
   above).
 
 Documents may lie in several rooms, also in the rooms of other modules: a mail attachment lies
-where its mail lies. `file` refuses `dms-nobody` and the rooms of scan sources as targets: a
+where its mail lies. `file` refuses `dms-nobody`, `dms-work` and the rooms of scan sources as targets: a
 document comes into a source's room only through `import` with `source`.
