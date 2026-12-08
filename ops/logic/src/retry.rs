@@ -11,20 +11,21 @@
 //! A renderer or unpacker holding the lock on a record makes `retry` fail with `lock.held` and
 //! the module's hint.
 //!
-//! `sweepRecords` deletes records whose document is gone (left by ways that run no hooks); the
-//! caller is a clerk in the module room.
+//! `sweepRecords` deletes records whose document is gone and loose images and parts whose whole
+//! is gone (left by ways that run no hooks); the caller is a clerk in the module room.
 
 use serde_json::{Value, json};
 
+use crate::loose::{LOOSE_OF, check_binding, loose_of};
 use crate::parts::{PARTS_PER_CALL, plan_delete_parts};
 use crate::records::{
     DONE_NO_CONTENT, done, find_records, heal_gone, new_render_record, new_unpack_record, record_media_type, renderable,
     reset_render_record, reset_unpack_values, unpackable,
 };
-use crate::view::{all_ends, attribute, has_text, has_type, is_frozen, is_mail, media_type, rooms_of};
+use crate::view::{all_ends, attribute, has_text, has_type, is_frozen, is_mail, listed, media_type, rooms_of};
 use crate::{
-    DOCUMENT, END_IMAGES, Host, RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK, UNPACK_RECORD, bad_param, error, error_id,
-    is_clerk_in, is_not_found, module_room, opt_str, required, with_hint,
+    DOCUMENT, END_CONTAINER_OF, END_IMAGES, END_LOOSE_IMAGES, END_OF, Host, IMAGE, RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK,
+    UNPACK_RECORD, bad_param, error, error_id, is_clerk_in, is_not_found, module_room, opt_str, required, with_hint,
 };
 
 /// What `retry` does.
@@ -113,8 +114,9 @@ fn denied(id: &str) -> String {
 ///
 /// * `render`: the rendering record is reset
 ///   ([`reset_render_values`](crate::records::reset_render_values), first, so that the text hook
-///   finds it reset), `md` and `mdplain` are ended, the images are deleted; frozen images are kept
-///   and counted in `kept` (checked before, never tried). A missing record is created when a tool
+///   finds it reset), `md` and `mdplain` are ended, the images are deleted, at a frozen document
+///   also its loose images; frozen images are kept and counted in `kept` (checked before, never
+///   tried). A missing record is created when a tool
 ///   family handles the media type, else `dms.not_renderable`. A document without content loses
 ///   its record and is answered `done: "no_content"`; its texts stay.
 /// * `unpack`: the parts are deleted within the budget of [`PARTS_PER_CALL`], leaves first, frozen
@@ -181,8 +183,12 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
         }
     }
     let mut kept = 0;
-    for image in all_ends(system, id, view, END_IMAGES)? {
-        if is_frozen(&system.get(&image)?) {
+    let mut images = all_ends(system, id, view, END_IMAGES)?;
+    images.extend(all_ends(system, id, view, END_LOOSE_IMAGES)?);
+    for image in images {
+        let iv = system.get(&image)?;
+        check_binding(&iv, &image)?;
+        if is_frozen(&iv) {
             kept += 1;
         } else {
             ops.push(json!({ "op": "delete", "id": image }));
@@ -265,57 +271,125 @@ fn locked(e: String) -> String {
 /// Records deleted at most per call of `sweepRecords`, and records looked at per page.
 pub const SWEEP_PER_CALL: usize = 50;
 
-/// `sweepRecords {after?} -> {deleted, next?}`: deletes records whose document is gone, as the
-/// carrier `system`, for a clerk in the module room ([`check_sweep`]). One page of at most
-/// [`SWEEP_PER_CALL`] records per call, first of `dms:RenderRecord`, then of `dms:UnpackRecord`;
-/// `next` is the cursor for the next call (`render:<id>`, `unpack:<id>`, or `unpack:` to start
-/// that kind), absent at the end. A record is deleted only when its document cannot be read by
-/// the carrier (`object.not_found`). The records are found by a query for an empty end
-/// `document`; a kernel that does not take that query is served by going through all records
-/// page by page.
+/// What `sweepRecords` goes through, in this order, with the name in its cursor.
+const SWEEP_KINDS: [(&str, &str); 4] = [
+    (RENDER_RECORD, "render"),
+    (UNPACK_RECORD, "unpack"),
+    (IMAGE, "image"),
+    (DOCUMENT, "part"),
+];
+
+/// `sweepRecords {after?} -> {deleted, kept?, next?}`: deletes, as the carrier `system`, for a
+/// clerk in the module room ([`check_sweep`]), records whose document is gone and loose objects
+/// whose whole is gone. One page of at most [`SWEEP_PER_CALL`] objects per call, first of
+/// `dms:RenderRecord`, then of `dms:UnpackRecord`, then loose images, then loose parts; `next` is
+/// the cursor for the next call (`render:<id>`, `unpack:<id>`, `image:<id>`, `part:<id>`, or the
+/// name with nothing after the colon to start that kind), absent at the end.
+///
+/// * A record is deleted only when its document cannot be read by the carrier
+///   (`object.not_found`). The records are found by a query for an empty end `document`; a kernel
+///   that does not take that query is served by going through all records page by page.
+/// * A loose object is deleted only by its own mark: `looseOf` set, its end at the whole (`of`,
+///   `containerOf`) empty, and the whole named by `looseOf` gone for the carrier. An image or
+///   document without `looseOf` is never touched, whatever it lacks. A frozen loose object whose
+///   whole is gone stays and is counted in `kept` (deleting it would fail the whole batch).
 pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let after = check_sweep(caller, params)?;
     let (kind, cursor) = match after.as_deref().map(|a| a.split_once(':')) {
         None => (0, None),
-        Some(Some(("render", c))) => (0, Some(c.to_string()).filter(|c| !c.is_empty())),
-        Some(Some(("unpack", c))) => (1, Some(c.to_string()).filter(|c| !c.is_empty())),
-        Some(_) => {
-            return Err(bad_param(
-                "after",
-                "not a cursor of this operation",
-                "pass next of the previous answer unchanged, or leave after out",
-            ));
-        }
+        Some(Some((name, c))) => match SWEEP_KINDS.iter().position(|(_, n)| *n == name) {
+            Some(k) => (k, Some(c.to_string()).filter(|c| !c.is_empty())),
+            None => return Err(bad_cursor()),
+        },
+        Some(None) => return Err(bad_cursor()),
     };
-    let (type_, name) = [(RENDER_RECORD, "render"), (UNPACK_RECORD, "unpack")][kind];
-    let page = sweep_page(system, type_, cursor.as_deref())?;
+    let (type_, name) = SWEEP_KINDS[kind];
     let mut ops = vec![];
-    for (record, document) in &page.records {
-        let gone = match document {
-            None => true,
-            Some(d) => match system.get(d) {
-                Ok(_) => false,
-                Err(e) if is_not_found(&e) => true,
-                Err(e) => return Err(e),
-            },
-        };
-        if gone {
-            ops.push(json!({ "op": "delete", "id": record }));
+    let mut kept = 0;
+    let next_page = if kind < 2 {
+        let page = sweep_page(system, type_, cursor.as_deref())?;
+        for (record, document) in &page.records {
+            let orphan = match document {
+                None => true,
+                Some(d) => gone(system, d)?,
+            };
+            if orphan {
+                ops.push(json!({ "op": "delete", "id": record }));
+            }
         }
-    }
+        page.next
+    } else {
+        let end = if type_ == IMAGE { END_OF } else { END_CONTAINER_OF };
+        let page = loose_page(system, type_, end, cursor.as_deref())?;
+        for (o, _) in &page.records {
+            let view = match system.get(o) {
+                Ok(v) => v,
+                Err(e) if is_not_found(&e) => continue,
+                Err(e) => return Err(e),
+            };
+            // only by the module's own mark, never by a missing binding alone
+            let Some(whole) = loose_of(&view) else { continue };
+            if !listed(&view, end).is_empty() || !gone(system, whole)? {
+                continue;
+            }
+            if is_frozen(&view) {
+                kept += 1;
+            } else {
+                ops.push(json!({ "op": "delete", "id": o }));
+            }
+        }
+        page.next
+    };
     if !ops.is_empty() {
         system.order(&Value::Array(ops.clone())).map_err(locked)?;
     }
-    let next = match (&page.next, kind) {
-        (Some(n), _) => Some(format!("{name}:{n}")),
-        (None, 0) => Some("unpack:".to_string()),
-        (None, _) => None,
+    let next = match next_page {
+        Some(n) => Some(format!("{name}:{n}")),
+        None => SWEEP_KINDS.get(kind + 1).map(|(_, n)| format!("{n}:")),
     };
     let mut out = json!({ "deleted": ops.len() });
+    if kept > 0 {
+        out["kept"] = json!(kept);
+    }
     if let Some(n) = next {
         out["next"] = json!(n);
     }
     Ok(out)
+}
+
+fn bad_cursor() -> String {
+    bad_param(
+        "after",
+        "not a cursor of this operation",
+        "pass next of the previous answer unchanged, or leave after out",
+    )
+}
+
+/// Whether the object is gone for the carrier.
+fn gone(system: &dyn Host, id: &str) -> Result<bool, String> {
+    match system.get(id) {
+        Ok(_) => Ok(false),
+        Err(e) if is_not_found(&e) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// One page of loose objects of `type_` without their whole: those with `looseOf` and an empty
+/// end `end`; if the kernel refuses the test of the end, every object with `looseOf` (the end is
+/// checked on each one).
+fn loose_page(system: &dyn Host, type_: &str, end: &str, after: Option<&str>) -> Result<SweepPage, String> {
+    match query_page(system, type_, &format!("{LOOSE_OF}.exists() and {end}.empty()"), after) {
+        Ok(p) => Ok(p),
+        Err(e) if refused_filter(&e) => query_page(system, type_, &format!("{LOOSE_OF}.exists()"), after),
+        Err(e) => Err(e),
+    }
+}
+
+fn refused_filter(e: &str) -> bool {
+    matches!(
+        error_id(e).as_deref(),
+        Some("path.bad_filter" | "query.path_not_allowed" | "filter.bad")
+    )
 }
 
 /// One page of records to look at: `(record, documentId)`, and the id to go on after.
@@ -329,14 +403,7 @@ pub struct SweepPage {
 pub fn sweep_page(system: &dyn Host, type_: &str, after: Option<&str>) -> Result<SweepPage, String> {
     match query_page(system, type_, "document.empty()", after) {
         Ok(p) => Ok(p),
-        Err(e)
-            if matches!(
-                error_id(&e).as_deref(),
-                Some("path.bad_filter" | "query.path_not_allowed" | "filter.bad")
-            ) =>
-        {
-            query_page(system, type_, "documentId.exists()", after)
-        }
+        Err(e) if refused_filter(&e) => query_page(system, type_, "documentId.exists()", after),
         Err(e) => Err(e),
     }
 }

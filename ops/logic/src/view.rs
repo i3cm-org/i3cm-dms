@@ -93,3 +93,12 @@ pub fn rooms_of(view: &Value) -> Vec<String> {
 pub fn is_frozen(view: &Value) -> bool {
     view.get("frozen").and_then(Value::as_bool).unwrap_or(false)
 }
+
+/// The archive a document lies in: its whole at `container` (a part), else at `containerOf` (a
+/// loose part of a frozen archive).
+pub fn container_of(view: &Value) -> Option<String> {
+    listed(view, crate::END_CONTAINER)
+        .into_iter()
+        .next()
+        .or_else(|| listed(view, crate::END_CONTAINER_OF).into_iter().next())
+}

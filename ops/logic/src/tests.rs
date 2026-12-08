@@ -4,6 +4,7 @@ mod fake;
 mod filters;
 mod hooks;
 mod import;
+mod loose;
 mod mdplain;
 mod parts;
 mod records;
@@ -31,7 +32,16 @@ fn module_declares_carriers_operations_and_hook() {
     let (ns, name) = crate::CARRIER_SYSTEM.split_once(':').unwrap();
     assert!(flat.contains(r#"name: "dms", requires"#) && ns == "dms");
     assert!(flat.contains(&format!(r#"{{ name: "{name}", profiles: ["keeper"] }}"#)), "carrier");
-    for op in ["import", "render", "addParts", "finishUnpack", "file", "retry", "sweepRecords"] {
+    for op in [
+        "import",
+        "render",
+        "addParts",
+        "finishUnpack",
+        "file",
+        "retry",
+        "sweepRecords",
+        "alignRooms",
+    ] {
         assert!(
             flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}"] }}"#)),
             "operation {op}"
@@ -207,9 +217,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.5.0-alpha.4""#));
+    assert!(flat.contains(r#"version: "0.5.0-alpha.5""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.5.0-alpha.4""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.5.0-alpha.5""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer, then OCR after `poor` or `empty`, then docling
@@ -364,6 +374,7 @@ fn documents_are_created_in_two_places_only() {
         ("records.rs", include_str!("records.rs")),
         ("file.rs", include_str!("file.rs")),
         ("retry.rs", include_str!("retry.rs")),
+        ("loose.rs", include_str!("loose.rs")),
     ];
     let creating: Vec<&str> = sources
         .iter()
@@ -393,6 +404,7 @@ fn no_code_reads_a_single_room() {
         ("records.rs", include_str!("records.rs")),
         ("file.rs", include_str!("file.rs")),
         ("retry.rs", include_str!("retry.rs")),
+        ("loose.rs", include_str!("loose.rs")),
         ("component", include_str!("../../component/src/lib.rs")),
     ];
     for (name, src) in sources {

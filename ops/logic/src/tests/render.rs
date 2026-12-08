@@ -610,42 +610,80 @@ fn a_document_without_a_record_is_not_renderable() {
     assert!(caller.ops().is_empty() && system.ops().is_empty());
 }
 
-/// A frozen document gets `md` and its record, but no images: none created, no
-/// ticket used, no earlier image deleted; the record says `imagesPending` and the note says why,
-/// and the answer counts the images given, also when there are none.
+/// A frozen document gets `md`, its record and its images in the loose form: each image created
+/// in the document's first room with `looseOf`, linked as `of` (not `document`) and placed in the
+/// other rooms; `md` links them as `loose-images/…`. The images it had as parts when it froze stay;
+/// the answer has no `imagesOmitted`, and the record's `imagesPending` is emptied.
 #[test]
-fn a_frozen_document_gets_md_without_images() {
+fn a_frozen_document_gets_loose_images() {
     let mut view = doc("application/pdf", &[], None, &["i1"]);
     view["frozen"] = json!(true);
-    let (caller, mut system) = hosts(view.clone());
+    view["rooms"] = json!(["room-d", "room-e"]);
+    view["_record"] = json!({ "imagesPending": true });
+    let (caller, mut system) = hosts(view);
     system.images = vec!["i1".into()];
     let out = render(&caller, &system, &ok_params(), NOW).unwrap();
-    assert_eq!(out, json!({ "id": ID, "tries": 1, "imagesOmitted": 1 }));
+    assert_eq!(out, json!({ "id": ID, "tries": 1 }));
     let rec = &caller.ops()[0]["types"][RR];
-    assert_eq!(
-        (rec["imagesPending"].clone(), rec["mdNote"].clone()),
-        (json!(true), json!("images omitted: frozen"))
-    );
+    assert_eq!((rec["imagesPending"].clone(), rec["mdNote"].clone()), (json!(null), json!(null)));
     assert_eq!(
         system.ops(),
-        vec![json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](images/img-001.png/img-001.png)" })]
+        vec![
+            json!({ "op": "create", "ref": "img0", "room": "room-d", "types": { "dms:Image": { "name": "img-001.png", "looseOf": ID, "page": 1, "caption": "Logo" } } }),
+            json!({ "op": "content", "id": "img0", "mediaType": "image/png", "filename": "img-001.png", "ticket": "tk_i" }),
+            json!({ "op": "link", "reference": "dms:Image.of", "from": "img0", "to": ID }),
+            json!({ "op": "place", "id": "img0", "room": "room-e" }),
+            json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](loose-images/img-001.png/img-001.png)" }),
+        ]
     );
-    // without images in the call: the same mark, imagesOmitted 0; the renderer's note comes first
+    // a document that is not frozen: parts as before, linked as document, no place, no relink
+    let mut view = doc("application/pdf", &[], None, &[]);
+    view["rooms"] = json!(["room-d", "room-e"]);
     let (caller, system) = hosts(view);
-    let mut p = ok_params();
-    p["images"] = json!([]);
-    p["note"] = json!("2 columns");
-    assert_eq!(render(&caller, &system, &p, NOW).unwrap()["imagesOmitted"], 0);
-    let rec = &caller.ops()[0]["types"][RR];
-    assert_eq!(
-        (rec["imagesPending"].clone(), rec["mdNote"].clone()),
-        (json!(true), json!("2 columns; images omitted: frozen"))
-    );
-    // a document that is not frozen: no mark
-    let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
-    let out = render(&caller, &system, &ok_params(), NOW).unwrap();
-    assert!(out.get("imagesOmitted").is_none());
+    render(&caller, &system, &ok_params(), NOW).unwrap();
+    let ops = system.ops();
+    assert_eq!(ops[2]["reference"], "dms:Image.document");
+    assert!(ops.iter().all(|o| o["op"] != "place"));
+    assert!(ops[0]["types"]["dms:Image"].get("looseOf").is_none());
+    assert_eq!(ops[3]["content"], "# A\n\n![](images/img-001.png/img-001.png)");
     assert!(caller.ops()[0]["types"][RR]["imagesPending"].is_null());
+}
+
+/// The loose images of an earlier `md` of a frozen document are replaced: deleted, a frozen one
+/// kept and counted; an image bound in both forms is refused before anything is written.
+#[test]
+fn a_frozen_document_replaces_its_loose_images() {
+    let mut view = doc("application/pdf", &[], None, &["part-img"]);
+    view["frozen"] = json!(true);
+    view["references"]["looseImages"] = json!(["l1", "l2"]);
+    let (caller, mut system) = hosts(view.clone());
+    system.images = vec!["part-img".into()];
+    system.views.insert(
+        "l1".into(),
+        json!({ "id": "l1", "types": [{ "type": "dms:Image" }], "references": { "of": [ID] } }),
+    );
+    system.views.insert(
+        "l2".into(),
+        json!({ "id": "l2", "frozen": true, "types": [{ "type": "dms:Image" }], "references": { "of": [ID] } }),
+    );
+    let out = render(&caller, &system, &ok_params(), NOW).unwrap();
+    assert_eq!(out, json!({ "id": ID, "tries": 1, "imagesKept": 1 }));
+    let ops = system.ops();
+    assert_eq!(ops[0], json!({ "op": "delete", "id": "l1" }));
+    assert!(!ops.iter().any(|o| o["id"] == "part-img" || o["id"] == "l2"), "{ops:?}");
+    // bound in both forms
+    let (caller, mut system) = hosts(view);
+    system.views.insert(
+        "l1".into(),
+        json!({ "id": "l1", "types": [{ "type": "dms:Image" }], "references": { "of": [ID], "document": [ID] } }),
+    );
+    system.views.insert(
+        "l2".into(),
+        json!({ "id": "l2", "types": [{ "type": "dms:Image" }], "references": { "of": [ID] } }),
+    );
+    let e = render(&caller, &system, &ok_params(), NOW).unwrap_err();
+    assert!(e.contains("\"dms.bad_binding\"") && e.contains("\"status\":409"), "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
 }
 
 /// When writing the texts fails (another holds a lock on the document) or
@@ -678,31 +716,23 @@ fn render_needs_derive_and_the_record() {
     }
 }
 
-/// At a frozen document every answer says `imagesOmitted`, also a call that stores nothing; such a
-/// call leaves `imagesPending` as it is, and its `mdNote` (set anew by every call) gets no note
-/// about images. Hardly reached in practice: a frozen document gets no new content, so its record
-/// rarely goes back to a stage after an attempt that stored `md`.
+/// A call that stores no `md` leaves `imagesPending` (of a record from before the loose form) as
+/// it is, at frozen and other documents; no answer names `imagesOmitted`.
 #[test]
-fn a_frozen_document_always_answers_images_omitted_and_keeps_the_mark_without_md() {
-    let mut view = doc("application/pdf", &[], Some(("text", 1)), &[]);
-    view["frozen"] = json!(true);
-    view["_record"]["imagesPending"] = json!(true);
-    for outcome in ["failed", "empty", "skipped", "poor"] {
-        let (caller, system) = hosts(view.clone());
-        let out = render(&caller, &system, &bare("text", outcome), NOW).unwrap();
-        assert_eq!(out["imagesOmitted"], 0, "{outcome}");
-        let rec = &caller.ops()[0]["types"][RR];
-        assert!(rec.get("imagesPending").is_none(), "{outcome}: the mark stays");
-        assert!(rec["mdNote"].is_null(), "{outcome}: no note about images");
-        assert!(system.ops().is_empty());
+fn a_call_without_md_keeps_the_mark_of_pending_images() {
+    for frozen in [true, false] {
+        let mut view = doc("application/pdf", &[], Some(("text", 1)), &[]);
+        view["frozen"] = json!(frozen);
+        view["_record"]["imagesPending"] = json!(true);
+        for outcome in ["failed", "empty", "skipped", "poor"] {
+            let (caller, system) = hosts(view.clone());
+            let out = render(&caller, &system, &bare("text", outcome), NOW).unwrap();
+            assert!(out.get("imagesOmitted").is_none(), "{outcome}");
+            let rec = &caller.ops()[0]["types"][RR];
+            assert!(rec.get("imagesPending").is_none(), "{outcome}: the mark stays");
+            assert!(system.ops().is_empty());
+        }
     }
-    // not frozen, nothing stored: no imagesOmitted, the mark untouched as well
-    let mut view = doc("application/pdf", &[], Some(("text", 1)), &[]);
-    view["_record"]["imagesPending"] = json!(true);
-    let (caller, system) = hosts(view);
-    let out = render(&caller, &system, &bare("text", "failed"), NOW).unwrap();
-    assert!(out.get("imagesOmitted").is_none());
-    assert!(caller.ops()[0]["types"][RR].get("imagesPending").is_none());
 }
 
 /// A document with `md` from an earlier stage; `record` holds the attributes of its record beyond
@@ -927,34 +957,39 @@ fn images_reach_docling_after_ocr() {
     );
 }
 
-/// docling after an earlier stage at a frozen document: `md` is replaced (a derived text), no
-/// image is created or deleted, the record says `imagesPending`.
+/// docling after an earlier stage at a frozen document: `md` is replaced (a derived text), the
+/// loose images of the earlier `md` are replaced by new loose images, the parts stay; the record's
+/// `imagesPending` is emptied.
 #[test]
 fn docling_after_an_earlier_stage_at_a_frozen_document() {
-    let mut view = with_md("application/pdf", json!({ "mdStage": "text", "mdOutcome": "ok" }), &["i-old"]);
+    let mut view = with_md(
+        "application/pdf",
+        json!({ "mdStage": "text", "mdOutcome": "ok", "imagesPending": true }),
+        &["i-old"],
+    );
     view["frozen"] = json!(true);
+    view["references"]["looseImages"] = json!(["l-old"]);
     let (caller, mut system) = hosts(view);
     system.images = vec!["i-old".into()];
+    system.views.insert(
+        "l-old".into(),
+        json!({ "id": "l-old", "types": [{ "type": "dms:Image" }], "references": { "of": [ID] } }),
+    );
     let out = render(&caller, &system, &ok_params(), NOW).unwrap();
-    assert_eq!(out, json!({ "id": ID, "tries": 1, "imagesOmitted": 1 }));
+    assert_eq!(out, json!({ "id": ID, "tries": 1 }));
     let rec = &caller.ops()[0]["types"][RR];
     assert_eq!(
         (rec["doclingOutcome"].clone(), rec["imagesPending"].clone()),
-        (json!("ok"), json!(true))
+        (json!("ok"), json!(null))
     );
+    let ops = system.ops();
+    assert_eq!(ops[0], json!({ "op": "delete", "id": "l-old" }));
+    assert_eq!(ops[3]["reference"], "dms:Image.of");
     assert_eq!(
-        system.ops(),
-        vec![json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](images/img-001.png/img-001.png)" })]
+        ops.last().unwrap(),
+        &json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](loose-images/img-001.png/img-001.png)" })
     );
-    // without images in the call: imagesPending all the same, imagesOmitted 0
-    let mut view = with_md("application/pdf", json!({ "mdStage": "text", "mdOutcome": "ok" }), &[]);
-    view["frozen"] = json!(true);
-    let (caller, system) = hosts(view);
-    let mut p = ok_params();
-    p["images"] = json!([]);
-    let out = render(&caller, &system, &p, NOW).unwrap();
-    assert_eq!(out, json!({ "id": ID, "tries": 1, "imagesOmitted": 0 }));
-    assert_eq!(caller.ops()[0]["types"][RR]["imagesPending"], true);
+    assert!(!ops.iter().any(|o| o["id"] == "i-old"));
 }
 
 /// Two renderers at docling after an earlier stage: the first update is bound to the version read,

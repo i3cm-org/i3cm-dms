@@ -246,7 +246,7 @@ fn sweep_carrier() -> Fake {
 }
 
 /// One kind per call: first the rendering records, then (`next: "unpack:"`) the unpacking
-/// records; the end has no `next`.
+/// records, then (`next: "image:"`) the loose objects.
 #[test]
 fn sweep_records_deletes_records_without_a_document_kind_by_kind() {
     let caller = clerk("r-dms");
@@ -255,7 +255,7 @@ fn sweep_records_deletes_records_without_a_document_kind_by_kind() {
     assert_eq!(out, json!({ "deleted": 1, "next": "unpack:" }));
     assert_eq!(system.queries.borrow()[0], json!({ "where": "document.empty()", "limit": 50 }));
     let out = sweep_records(&caller, &system, &json!({ "after": "unpack:" })).unwrap();
-    assert_eq!(out, json!({ "deleted": 1 }));
+    assert_eq!(out, json!({ "deleted": 1, "next": "image:" }));
     assert_eq!(
         system.ops(),
         vec![json!({ "op": "delete", "id": "rr-1" }), json!({ "op": "delete", "id": "ur-1" })]

@@ -46,6 +46,12 @@ pub struct Fake {
     pub texts: HashMap<(String, String), String>,
     /// A query of these types fails with this error (a kernel that refuses a filter).
     pub refuse_where: Option<(String, String)>,
+    /// When set, `place`, `move` and `remove` in orders change the rooms `get` reports for the
+    /// object, as the kernel does (`object.not_in_room` for a room it does not lie in,
+    /// `object.last_room` for its last one).
+    pub track_rooms: bool,
+    /// Rooms changed by orders, when `track_rooms` is set.
+    pub moved: RefCell<HashMap<String, Vec<String>>>,
 }
 
 /// Ids the kernel lists per end in an object view.
@@ -115,6 +121,9 @@ impl Host for Fake {
                 json!({ "id": id, "hint": "check the id" }),
             )
         })?;
+        if let Some(rooms) = self.moved.borrow().get(id) {
+            v["rooms"] = json!(rooms);
+        }
         let mut cut = vec![];
         if let Some(refs) = v.get_mut("references").and_then(Value::as_object_mut) {
             for (end, ids) in refs.iter_mut() {
@@ -155,6 +164,21 @@ impl Host for Fake {
         self.queries.borrow_mut().push(filter.clone());
         let filtered: Vec<Value>;
         let items: &[Value] = if [crate::RENDER_RECORD, crate::UNPACK_RECORD].contains(&type_) {
+            let w = filter.get("where").and_then(Value::as_str).unwrap_or("");
+            if let Some((t, e)) = &self.refuse_where
+                && w.contains(t.as_str())
+            {
+                return Err(e.clone());
+            }
+            filtered = self
+                .query_items
+                .iter()
+                .filter(|v| crate::view::has_type(v, type_) && matches_where(v, type_, w))
+                .cloned()
+                .collect();
+            &filtered
+        } else if filter.get("where").and_then(Value::as_str).is_some_and(|w| w.contains("looseOf")) {
+            // loose objects: by their own type and the filter expression
             let w = filter.get("where").and_then(Value::as_str).unwrap_or("");
             if let Some((t, e)) = &self.refuse_where
                 && w.contains(t.as_str())
@@ -216,6 +240,48 @@ impl Host for Fake {
         if let Some(e) = &self.fail_orders {
             self.poisoned.set(true);
             return Err(e.clone());
+        }
+        if self.track_rooms {
+            let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();
+            for op in &list {
+                let (Some(kind), Some(id), Some(room)) = (op["op"].as_str(), op["id"].as_str(), op["room"].as_str()) else {
+                    continue;
+                };
+                if !matches!(kind, "place" | "move" | "remove") || !self.views.contains_key(id) {
+                    continue;
+                }
+                let mut moved = self.moved.borrow_mut();
+                let rooms = moved
+                    .entry(id.to_string())
+                    .or_insert_with(|| crate::view::rooms_of(&self.views[id]));
+                let from = if kind == "move" {
+                    op["from"].as_str()
+                } else if kind == "remove" {
+                    Some(room)
+                } else {
+                    None
+                };
+                if let Some(f) = from
+                    && !rooms.iter().any(|r| r == f)
+                {
+                    self.poisoned.set(true);
+                    return Err(error(
+                        "object.not_in_room",
+                        "the object does not lie in the room",
+                        json!({ "id": id, "room": f }),
+                    ));
+                }
+                if kind != "remove" && !rooms.iter().any(|r| r == room) {
+                    rooms.push(room.to_string());
+                }
+                if let Some(f) = from {
+                    if rooms.len() == 1 {
+                        self.poisoned.set(true);
+                        return Err(error("object.last_room", "the last placement stays", json!({ "id": id })));
+                    }
+                    rooms.retain(|r| r != f);
+                }
+            }
         }
         if let Some(allowed) = &self.moves {
             let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();

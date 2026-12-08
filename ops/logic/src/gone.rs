@@ -2,11 +2,15 @@
 //! content). It acts only when the document was deleted (`"deleted": true`), also for parts the
 //! kernel deletes with their whole and for documents another module deletes: as the carrier
 //! `system`, it deletes the records of rendering and unpacking whose `documentId` is the deleted
-//! id. A record locked by a drone makes the whole delete fail with the kernel's `lock.held`; the
-//! module adds a hint. Records left by ways without hooks are cleared by `dms:sweepRecords`.
+//! id, and the loose images and parts of the deleted document (`looseOf` equal to its id), at most
+//! 50 per call, frozen ones left out. Deleting a loose part runs the hook again for it. A record
+//! locked by a drone makes the whole delete fail with the kernel's `lock.held`; the module adds a
+//! hint. Records and loose objects left by ways without hooks, or beyond the 50, are cleared by
+//! `dms:sweepRecords`.
 
 use serde_json::{Value, json};
 
+use crate::loose::{LOOSE_PER_GONE, loose_deletions};
 use crate::records::find_record_ids;
 use crate::{Host, RENDER_RECORD, UNPACK_RECORD, error, with_hint};
 
@@ -30,6 +34,7 @@ pub fn on_gone(system: &dyn Host, params: &Value) -> Result<Value, String> {
             ops.push(json!({ "op": "delete", "id": r }));
         }
     }
+    ops.extend(loose_deletions(system, id, LOOSE_PER_GONE)?);
     if !ops.is_empty() {
         system
             .order(&Value::Array(ops.clone()))

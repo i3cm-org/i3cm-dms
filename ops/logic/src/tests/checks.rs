@@ -55,7 +55,8 @@ fn file_needs_the_room_rights_and_writes_nothing() {
             id: ID.into(),
             room: "r-c".into(),
             from: None,
-            unchanged: false
+            unchanged: false,
+            loose: vec![]
         }
     );
     // without the right in the target room

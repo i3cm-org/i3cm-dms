@@ -299,49 +299,30 @@ fn records_copy_the_media_type_normalized() {
     assert_eq!(record_media_type(&json!({ "id": ID })), None);
 }
 
-/// A frozen archive (as long as frozen archives are not unpacked into loose parts): the record is
-/// closed with `skipped`, answered with success.
+/// A frozen archive is unpacked like any other (into loose parts): its record is neither closed
+/// nor healed, whatever state it is in.
 #[test]
-fn a_frozen_archive_closes_its_record_with_success() {
+fn a_frozen_archive_proceeds_like_any_other() {
     let caller = drone();
-    let mut doc = document("application/zip", &[]);
-    doc["frozen"] = json!(true);
-    let sys = system(Some(doc.clone()), vec![record(REC, UNPACK_RECORD, json!({ "unpackTries": 0 }))]);
-    let out = atomically(&[&caller, &sys], || start_unpack(&caller, &sys, ID).map(answer)).unwrap();
-    assert_eq!(out, json!({ "id": ID, "done": "frozen_archive" }));
-    assert_eq!(
-        sys.ops(),
-        vec![
-            json!({ "op": "update", "id": REC, "types": { UNPACK_RECORD: { "unpackOutcome": "skipped", "unpackState": null, "unpackNote": "frozen", "unpackTries": 1 } } })
-        ]
-    );
-    // closed already: nothing written, the same answer
-    let sys = system(
-        Some(doc),
-        vec![record(
-            REC,
-            UNPACK_RECORD,
-            json!({ "unpackOutcome": "skipped", "unpackNote": "frozen" }),
-        )],
-    );
-    let state = read_record_state(&sys, UNPACK_RECORD, ID).unwrap();
-    guard(&caller, &state).unwrap();
-    assert_eq!(unpack_start(&state).unwrap(), Decision::Done(Healing::FrozenArchive));
-    heal(&sys, &state, Healing::FrozenArchive).unwrap();
-    assert!(sys.ops().is_empty());
-    // a failed or partial record is still open: closed, one more try
-    for open in [
+    for rec in [
+        json!({ "unpackTries": 0 }),
         json!({ "unpackOutcome": "failed", "unpackTries": 2 }),
         json!({ "unpackOutcome": "partial", "unpackTries": 2 }),
     ] {
-        let mut d = document("application/zip", &[]);
-        d["frozen"] = json!(true);
-        let sys = system(Some(d), vec![record(REC, UNPACK_RECORD, open)]);
-        start_unpack(&caller, &sys, ID).unwrap();
-        assert_eq!(sys.ops()[0]["types"][UNPACK_RECORD]["unpackTries"], 3);
-        assert_eq!(sys.ops()[0]["types"][UNPACK_RECORD]["unpackOutcome"], "skipped");
+        let mut doc = document("application/zip", &[]);
+        doc["frozen"] = json!(true);
+        let sys = system(Some(doc), vec![record(REC, UNPACK_RECORD, rec)]);
+        let state = read_record_state(&sys, UNPACK_RECORD, ID).unwrap();
+        guard(&caller, &state).unwrap();
+        assert_eq!(unpack_start(&state).unwrap(), Decision::Proceed);
+        assert!(matches!(start_unpack(&caller, &sys, ID).unwrap(), Start::Proceed(_)));
+        assert!(sys.ops().is_empty());
     }
+}
 
+#[test]
+fn an_unpacking_start_needs_an_archive_record() {
+    let caller = drone();
     let e = start_unpack(&caller, &system(Some(document("application/pdf", &[])), vec![]), ID).unwrap_err();
     assert!(e.contains("dms.not_an_archive"));
     let sys = system(Some(document("application/zip", &[])), vec![record(REC, UNPACK_RECORD, json!({}))]);

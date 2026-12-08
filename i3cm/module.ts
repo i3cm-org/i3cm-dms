@@ -1,7 +1,7 @@
 import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
 
 /** Requires kernel 0.12. */
-export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-alpha.4" };
+export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-alpha.5" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
  * lie there (a second room under the root room until the kernel knows room paths such as
@@ -69,9 +69,11 @@ export const profiles: ProfileDef[] = [
    * deleting the images of an earlier `md` when a document is rendered again, and discarding
    * derived results when the content is replaced; creates the parts of archives and deletes them
    * with new content of their archive or with `retry` (the code deletes only documents bound to
-   * the archive by `container`); keeps the records of rendering and unpacking; places and moves
-   * documents for `file`, which checks the caller first. The attached records of earlier versions
-   * are only read and detached.
+   * the archive by `container` or `containerOf`); creates the loose images and parts of frozen
+   * documents, places them in the rooms of their whole and deletes them with it (only objects
+   * marked `looseOf` by the module); keeps the records of rendering and unpacking; places and
+   * moves documents for `file`, which checks the caller first. The attached records of earlier
+   * versions are only read and detached.
    */
   { name: "keeper",
     selfService: "held only by the module's carrier, which writes only inside the module's operations and hooks",
@@ -108,13 +110,14 @@ export const carriers: CarrierDef[] = [
  *   (`dms.reserved_room`);
  * - `render {id, contentHash, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?,
  *   images?: [{ticket, mediaType, name, page?, caption?}]}` stores a renderer's result: the rendering
- *   record (first, bound to its version), images (created by the carrier; none on a frozen
- *   document, which gets `imagesPending`) and `md`; `contentHash` names the content rendered;
- *   `mdplain` is cut by the module; a settled matter answers with success and `done`;
+ *   record (first, bound to its version), images (created by the carrier; loose images of a
+ *   frozen document, linked from its `md` as `loose-images/<name>/<name>`) and `md`;
+ *   `contentHash` names the content rendered; `mdplain` is cut by the module; a settled matter
+ *   answers with success and `done`;
  * - `addParts {id, parts: [{ticket, mediaType, path, size, filename?}], contentHash?, tool?, toolVersion?}` stores
  *   up to 50 files of an archive as its parts (record from the filter `needsUnpack`, profile
- *   `unpacker`); the record gets `partial`, archives inside wait (`waiting`); a frozen archive
- *   closes its record and answers `done: "frozen_archive"`;
+ *   `unpacker`); the record gets `partial`, archives inside wait (`waiting`); the files of a
+ *   frozen archive become loose parts;
  * - `finishUnpack {id, outcome, contentHash?, tool?, toolVersion?, total?, note?, md?}` closes the
  *   attempt: `ok`, `empty` (not with parts), `skipped` or `failed`, with the table of contents as
  *   `md`, and releases the archives inside;
@@ -122,12 +125,16 @@ export const carriers: CarrierDef[] = [
  *   with its own room directly under the module room `dms` (`parent` only that room, else
  *   `dms.bad_parent`);
  * - `file {id, room, from?}` places a document in a room, or moves it from `from`, for a clerk in
- *   both rooms (a document that is not frozen also needs the write right on it); the carrier moves;
+ *   both rooms (a document that is not frozen also needs the write right on it); the carrier moves
+ *   and aligns the document's loose images and parts with its rooms;
+ * - `alignRooms {id} | {ids}` puts the loose images and parts of documents into the rooms of their
+ *   whole, for any reader of the documents; a module that moves frozen documents of this module
+ *   calls it afterwards;
  * - `retry {id, what}` starts rendering (`render`) or unpacking (`unpack`) of a document again, for a
  *   clerk in a room of the document; `sweepRecords {after?}` deletes records whose document is gone,
- *   for a clerk in the module room;
+ *   and loose images and parts whose whole is gone, for a clerk in the module room;
  * - `onContent`, `onText` and `onGone` are hooks: new content, a written or ended `md`, a deleted
- *   document.
+ *   document (its records and its loose images and parts go).
  */
 export const operations: OperationDef[] = [
   { name: "import", impersonates: ["system"] },
@@ -138,6 +145,7 @@ export const operations: OperationDef[] = [
   { name: "file", impersonates: ["system"] },
   { name: "retry", impersonates: ["system"] },
   { name: "sweepRecords", impersonates: ["system"] },
+  { name: "alignRooms", impersonates: ["system"] },
   { name: "onContent", impersonates: ["system"], hookOnly: true },
   { name: "onText", impersonates: ["system"], hookOnly: true },
   { name: "onGone", impersonates: ["system"], hookOnly: true },
@@ -147,7 +155,7 @@ export const hooks: HookDef[] = [
   { type: "dms:Document", on: "content", phase: "after", op: "onContent" },
   /** `md` written or ended, on every way: `mdplain` cut from it, the rendering record in step. */
   { type: "dms:Document", on: "text", textType: "dms:md", phase: "after", op: "onText" },
-  /** A document with content deleted (also parts deleted with their whole): its records go. */
+  /** A document with content deleted (also parts deleted with their whole): its records and its loose images and parts go. */
   { filter: "@stored", on: "leave", op: "onGone" },
 ];
 

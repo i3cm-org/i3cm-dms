@@ -412,37 +412,119 @@ fn a_stale_record_takes_no_parts_and_no_end() {
     assert_eq!(status_of("dms.unpack_stale"), 409);
 }
 
-/// Frozen archives are not unpacked yet: the call closes an open record and answers with success
-/// and `done`; an empty list of parts suffices. A second call changes nothing.
+/// A frozen archive is unpacked into loose parts: each part is created in the archive's first
+/// room with `looseOf`, linked as `containerOf` (not `container`) before its content, and placed
+/// in the archive's other rooms; the answer has no `done`. The record is written as at any other
+/// archive.
 #[test]
-fn a_frozen_archive_is_closed_with_done() {
-    for (outcome, tries) in [(None, 0), (Some("partial"), 1), (Some("failed"), 2)] {
-        let mut rec = json!({ "unpackTries": tries, "unpackState": "waiting" });
-        if let Some(o) = outcome {
-            rec["unpackOutcome"] = json!(o);
-        }
-        let mut view = archive("application/zip", None, &[], Some(rec));
-        view["frozen"] = json!(true);
+fn a_frozen_archive_gets_loose_parts() {
+    let mut view = archive("application/zip", None, &[], None);
+    view["frozen"] = json!(true);
+    view["rooms"] = json!(["room-a", "room-b"]);
+    let (caller, system) = hosts(view);
+    let out = add_parts(&caller, &system, &params(vec![part("a/b.pdf", 10)]), NOW).unwrap();
+    assert_eq!(out, json!({ "parts": [ { "path": "a/b.pdf", "id": "part-0" } ] }));
+    assert_eq!(caller.ops()[0]["types"][UR]["unpackOutcome"], "partial");
+    assert_eq!(
+        system.ops(),
+        vec![
+            json!({ "op": "create", "ref": "p0", "room": "room-a", "types": { "dms:Document": { "title": "b.pdf", "archivePath": "a/b.pdf", "archiveId": ID, "looseOf": ID } } }),
+            json!({ "op": "link", "reference": "dms:Document.containerOf", "from": "p0", "to": ID }),
+            json!({ "op": "place", "id": "p0", "room": "room-b" }),
+            json!({ "op": "content", "id": "p0", "mediaType": "application/pdf", "filename": "b.pdf", "ticket": "tk_10" }),
+        ]
+    );
+    // not frozen, two rooms: parts as before, no place (the kernel lists them in all rooms)
+    let mut view = archive("application/zip", None, &[], None);
+    view["rooms"] = json!(["room-a", "room-b"]);
+    let (caller, system) = hosts(view);
+    add_parts(&caller, &system, &params(vec![part("c.pdf", 1)]), NOW).unwrap();
+    let ops = system.ops();
+    assert!(ops.iter().all(|o| o["op"] != "place"), "{ops:?}");
+    assert_eq!(ops[1]["reference"], "dms:Document.container");
+    assert!(ops[0]["types"]["dms:Document"].get("looseOf").is_none());
+}
+
+/// An empty list of parts is `dms.bad_params` at every archive, frozen or not; `finishUnpack` at a
+/// frozen archive closes the attempt like at any other and writes its table of contents.
+#[test]
+fn a_frozen_archive_is_finished_like_any_other() {
+    for frozen in [false, true] {
+        let mut view = archive(
+            "application/zip",
+            None,
+            &[],
+            Some(json!({ "unpackOutcome": "partial", "unpackParts": 1 })),
+        );
+        view["frozen"] = json!(frozen);
+        let (caller, system) = hosts(view.clone());
+        let e = add_parts(&caller, &system, &json!({ "id": ID, "parts": [] }), NOW).unwrap_err();
+        assert!(
+            e.contains("\"dms.bad_params\"") && e.contains("\"param\":\"parts\""),
+            "{frozen}: {e}"
+        );
+        assert!(caller.ops().is_empty() && system.ops().is_empty());
         let (caller, system) = hosts(view);
-        let out = add_parts(&caller, &system, &json!({ "id": ID, "parts": [] }), NOW).unwrap();
-        assert_eq!(out, json!({ "id": ID, "done": "frozen_archive" }));
-        assert!(caller.ops().is_empty());
+        let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok", "md": "x" }), NOW).unwrap();
+        assert_eq!(out, json!({ "id": ID, "tries": 1 }), "{frozen}");
+        assert_eq!(caller.ops()[0]["types"][UR]["unpackOutcome"], "ok");
         assert_eq!(
-            system.ops(),
-            vec![json!({ "op": "update", "id": REC, "types": { UR: {
-                "unpackOutcome": "skipped", "unpackState": null, "unpackNote": "frozen", "unpackTries": tries + 1 } } })]
+            system.ops()[0],
+            json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "x" })
         );
     }
-    let mut view = archive(
-        "application/zip",
-        None,
-        &[],
-        Some(json!({ "unpackOutcome": "skipped", "unpackNote": "frozen" })),
-    );
-    view["frozen"] = json!(true);
+}
+
+/// The chain of archives follows `containerOf` as well: a loose part that is an archive waits for
+/// its frozen archive and counts its tree there.
+#[test]
+fn the_chain_follows_loose_parts() {
+    let mut view = archive("application/x-tar", None, &[], None);
+    view["references"]["containerOf"] = json!([TOP]);
     let (caller, system) = hosts(view);
-    let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok", "md": "x" }), NOW).unwrap();
-    assert_eq!(out, json!({ "id": ID, "done": "frozen_archive" }));
+    let system = container(system, TOP, None, Some((TOP_REC, Some(9), json!({ "unpackOutcome": "partial" }))));
+    let e = add_parts(&caller, &system, &params(vec![part("a", 1)]), NOW).unwrap_err();
+    assert!(e.contains("\"dms.outermost_in_progress\""), "{e}");
+    // finished: the counts of the tree go to the outermost record
+    let mut view = archive("application/x-tar", None, &[], None);
+    view["references"]["containerOf"] = json!([TOP]);
+    let (caller, system) = hosts(view);
+    let system = container(
+        system,
+        TOP,
+        None,
+        Some((
+            TOP_REC,
+            Some(9),
+            json!({ "unpackOutcome": "ok", "unpackTreeParts": 5, "unpackTreeBytes": 50 }),
+        )),
+    );
+    add_parts(&caller, &system, &params(vec![part("a", 1)]), NOW).unwrap();
+    let ops = system.ops();
+    let top = ops.iter().find(|o| o["id"] == TOP_REC).expect("the outermost record");
+    assert_eq!(top["types"][UR]["unpackTreeParts"], 6);
+    // waiting for the frozen archive it is a loose part of
+    let mut view = archive("application/x-tar", None, &[], Some(json!({ "unpackState": "waiting" })));
+    view["references"]["containerOf"] = json!([TOP]);
+    let (caller, system) = hosts(view);
+    let system = container(system, TOP, None, Some((TOP_REC, Some(9), json!({ "unpackOutcome": "ok" }))));
+    let e = add_parts(&caller, &system, &params(vec![part("a", 1)]), NOW).unwrap_err();
+    assert!(e.contains("\"dms.archive_waiting\""), "{e}");
+}
+
+/// The duplicate search also knows the loose parts of a frozen archive.
+#[test]
+fn paths_of_loose_parts_refuse_the_call() {
+    let mut view = archive("application/zip", None, &[], Some(json!({ "unpackParts": 1 })));
+    view["frozen"] = json!(true);
+    view["references"]["looseParts"] = json!(["x1"]);
+    let (caller, mut system) = hosts(view);
+    system.query_items.push(
+        json!({ "id": "x1", "parts": [ { "type": "dms:Document", "attributes": { "archivePath": "a.pdf" } } ],
+                "references": { "containerOf": [ID] } }),
+    );
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert!(e.contains("\"dms.duplicate_part\""), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
 }
 

@@ -16,9 +16,7 @@
 //! 2. the caller reads the archive, may write its record and has `derive` on it; a gone archive
 //!    is answered with `done: "document_gone"` (its records deleted), an archive without a record
 //!    is `dms.not_an_archive`;
-//! 3. a frozen archive closes its record (`skipped`, note `frozen`, one try) and answers with
-//!    success and `done: "frozen_archive"`: frozen archives are not unpacked yet, and an empty
-//!    list of parts suffices to close it. Only then an empty list is `dms.bad_params`;
+//! 3. an empty list of parts is `dms.bad_params`, at every archive, frozen or not;
 //! 4. content of an archive media type ([`ARCHIVES`]); with `contentHash` the content must still
 //!    be that one (`dms.content_changed`); a record with `unpackState` `stale` (leftover parts of
 //!    earlier content wait to be cleared) refuses the call (`dms.unpack_stale`); a closed attempt
@@ -33,11 +31,14 @@
 //! Then the first write: one update of the record in the caller's identity (`partial`, the
 //! counts; on an outermost archive also the counts of the tree), bound to the record's version
 //! read at the start. As the carrier `system`: the parts (documents in the archive's first room,
-//! listed by the kernel in all its rooms, with `archivePath` and `archiveId`, linked to the
-//! archive as `container` before their content from the caller's tickets, so that the content hook
-//! gives an archive among them a record with `waiting`), and on an inner archive the counts of the
-//! tree at the outermost archive's record, bound to its version. Parts inherit the rights of their
-//! archive and go with it. `partial` keeps the record off the work list.
+//! with `archivePath` and `archiveId`, linked to the archive before their content from the
+//! caller's tickets, so that the content hook gives an archive among them a record with
+//! `waiting`), and on an inner archive the counts of the tree at the outermost archive's record,
+//! bound to its version. `partial` keeps the record off the work list. At an archive that is not
+//! frozen the parts are linked as `container`: the kernel lists them in all rooms of the archive,
+//! they inherit its rights and go with it. At a frozen archive they are created in the loose form
+//! ([`loose`](crate::loose)): linked as `containerOf`, marked with `looseOf`, and placed by the
+//! module in every room of the archive.
 //!
 //! `finishUnpack {id, outcome, contentHash?, tool?, toolVersion?, total?, note?, md?} -> {id, tries}`
 //!
@@ -47,22 +48,26 @@
 //!   third try);
 //! * `md` (the table of contents) only with `ok` or `skipped`; `mdplain` is cut by the module and
 //!   refused as a parameter; an earlier table of contents is replaced; no `data:` URI;
-//! * the same checks 2 to 4 as `addParts` (a frozen archive answers `done: "frozen_archive"` and
-//!   closes a record that is still open; a second call changes nothing); writes the record in the
-//!   caller's identity (bound to its version), `md` as the carrier, and ends `waiting` at the
-//!   records of the archives inside, which then go to the work list.
+//! * the same checks 2 and 4 as `addParts`, at frozen archives as at others; writes the record in
+//!   the caller's identity (bound to its version), `md` as the carrier (a derived text, also at a
+//!   frozen archive), and ends `waiting` at the records of the archives inside, which then go to
+//!   the work list.
+//!
+//! The chain of archives, the counts of the tree and the check of paths follow both bindings of a
+//! part, `container` and `containerOf`.
 //!
 //! The counts of the tree (`unpackTreeParts`, `unpackTreeBytes`) stand only at the record of the
 //! outermost archive; the records of archives inside carry `unpackParts` and `unpackBytes` only.
 
 use serde_json::{Map, Value, json};
 
+use crate::loose::{LOOSE_OF, part_form, place_in_rest};
 use crate::records::{RecordState, Start, check_content, find_records, start_unpack};
 use crate::render::{has_data_uri, is_plain_name};
-use crate::view::{attribute, listed, media_type, rooms_of};
+use crate::view::{attribute, container_of, is_frozen, listed, media_type, rooms_of};
 use crate::{
-    DOCUMENT, END_CONTAINER, END_PARTS, Host, LINK_CONTAINER, TEXT_MD, UNPACK_RECORD, bad_param, created, error, media_type_param, opt_str,
-    opt_text, quote, required, ticket,
+    DOCUMENT, END_CONTAINER, END_CONTAINER_OF, END_LOOSE_PARTS, END_PARTS, Host, TEXT_MD, UNPACK_RECORD, bad_param, created, error,
+    media_type_param, opt_str, opt_text, quote, required, ticket,
 };
 
 /// The media types the unpackers take, as in the named filter `needsUnpack` of `module.ts`.
@@ -124,8 +129,11 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     stale_check(&state)?;
     open_check(&state)?;
     waiting_check(&state, view)?;
-    // parts follow their whole: created in its first room, the kernel lists them in all of them
-    let room = rooms_of(view).into_iter().next().ok_or_else(|| {
+    // created in the archive's first room: parts are listed by the kernel in all of its rooms,
+    // loose parts are placed in the others by the module
+    let form = part_form(is_frozen(view));
+    let rooms = rooms_of(view);
+    let room = rooms.first().cloned().ok_or_else(|| {
         error(
             "dms.order_result",
             "the kernel reported no room for the archive",
@@ -228,14 +236,20 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     }
     caller.order(&state.first_update(values).expect("a record to proceed with"))?;
 
-    // the parts and the counts of the tree, as the carrier; `container` before the content, so
-    // that the content hook finds an archive among them inside this one and lets it wait
+    // the parts and the counts of the tree, as the carrier; the link before the content, so that
+    // the content hook finds an archive among them inside this one and lets it wait
     let mut ops = vec![];
     for (i, p) in parts.iter().enumerate() {
         let r = format!("p{i}");
-        let attrs = json!({ "title": p.filename, "archivePath": p.path, "archiveId": id });
+        let mut attrs = json!({ "title": p.filename, "archivePath": p.path, "archiveId": id });
+        if form.loose {
+            attrs[LOOSE_OF] = json!(id);
+        }
         ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { DOCUMENT: attrs } }));
-        ops.push(json!({ "op": "link", "reference": LINK_CONTAINER, "from": r, "to": id }));
+        ops.push(json!({ "op": "link", "reference": form.link, "from": r, "to": id }));
+        if form.loose {
+            ops.extend(place_in_rest(&r, &rooms));
+        }
         ops.push(json!({ "op": "content", "id": r, "mediaType": p.media_type, "filename": p.filename, "ticket": p.ticket }));
     }
     let order = match top_record.flatten() {
@@ -426,7 +440,7 @@ fn stale_check(state: &RecordState) -> Result<(), String> {
 /// An archive inside another waits until that one is finished; once unlinked from it, it waits
 /// no more.
 fn waiting_check(state: &RecordState, view: &Value) -> Result<(), String> {
-    if state.attribute("unpackState").and_then(Value::as_str) == Some("waiting") && !listed(view, END_CONTAINER).is_empty() {
+    if state.attribute("unpackState").and_then(Value::as_str) == Some("waiting") && container_of(view).is_some() {
         return Err(error(
             "dms.archive_waiting",
             "the archive waits until the archive it is a part of is finished",
@@ -525,7 +539,7 @@ type Chain = Vec<(String, Option<(String, Value)>)>;
 
 fn chain(system: &dyn Host, id: &str, view: &Value) -> Result<Chain, String> {
     let mut out: Chain = vec![];
-    let mut next = listed(view, END_CONTAINER).into_iter().next();
+    let mut next = container_of(view);
     while let Some(c) = next {
         if c == id || out.iter().any(|(i, _)| *i == c) || out.len() >= MAX_DEPTH {
             return Err(error(
@@ -535,7 +549,7 @@ fn chain(system: &dyn Host, id: &str, view: &Value) -> Result<Chain, String> {
             ));
         }
         let v = system.get(&c)?;
-        next = listed(&v, END_CONTAINER).into_iter().next();
+        next = container_of(&v);
         let record = find_records(system, UNPACK_RECORD, &c)?.into_iter().next();
         out.push((c, record));
     }
@@ -545,12 +559,12 @@ fn chain(system: &dyn Host, id: &str, view: &Value) -> Result<Chain, String> {
 /// Parts the archive has for paths of the call, as `(path, id)`. A query does not follow
 /// references, so the parts carry the archive's id in `archiveId`; the link `container` decides.
 fn existing(system: &dyn Host, id: &str, view: &Value, parts: &[NewPart]) -> Result<Vec<(String, String)>, String> {
-    // an archive whose view lists no parts (and is not cut short there) has none
+    // an archive whose view lists no parts and no loose parts (and is not cut short there) has none
     let truncated = view
         .get("referencesTruncated")
         .and_then(Value::as_array)
-        .is_some_and(|t| t.iter().any(|x| x.as_str() == Some(END_PARTS)));
-    if listed(view, END_PARTS).is_empty() && !truncated {
+        .is_some_and(|t| t.iter().any(|x| matches!(x.as_str(), Some(END_PARTS | END_LOOSE_PARTS))));
+    if listed(view, END_PARTS).is_empty() && listed(view, END_LOOSE_PARTS).is_empty() && !truncated {
         return Ok(vec![]);
     }
     let list = parts.iter().map(|p| quote(p.path)).collect::<Vec<_>>().join(", ");
@@ -564,7 +578,7 @@ fn existing(system: &dyn Host, id: &str, view: &Value, parts: &[NewPart]) -> Res
         }
         let page = system.query(DOCUMENT, &q)?;
         for item in page.get("items").and_then(Value::as_array).into_iter().flatten() {
-            if listed(item, END_CONTAINER).iter().any(|c| c == id)
+            if (listed(item, END_CONTAINER).iter().any(|c| c == id) || listed(item, END_CONTAINER_OF).iter().any(|c| c == id))
                 && let (Some(p), Some(i)) = (
                     attribute(item, DOCUMENT, "archivePath").and_then(Value::as_str),
                     item.get("id").and_then(Value::as_str),

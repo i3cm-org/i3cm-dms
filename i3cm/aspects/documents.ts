@@ -1,10 +1,13 @@
 import { aspect } from "@i3cm/lib";
 
-/** How a document is shown in every view of this module; `md` links to images as `images/<name>/<name>`. */
+/**
+ * How a document is shown in every view of this module; `md` links to images as
+ * `images/<name>/<name>`, and a frozen document to its loose images as `loose-images/<name>/<name>`.
+ */
 const documentNode = {
   attributes: { title: "title", date: "documentDate", sender: "sender", file: "_content.filename", concerns: "concerns.count()" },
   files: { "{_content.filename}": "_content", "text.md": "_texts.md", "text.plain.md": "_texts.mdplain" },
-  subNodes: { images: { path: "images", folder: true } },
+  subNodes: { images: { path: "images", folder: true }, "loose-images": { path: "looseImages", folder: true } },
   tabs: { concerns: { path: "concerns" }, binders: { path: "binders" } },
 };
 

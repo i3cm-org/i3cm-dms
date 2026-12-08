@@ -1,5 +1,5 @@
 //! `render {id, contentHash, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?,
-//! images?: [{ticket, mediaType, name, page?, caption?}]} -> {id, tries, imagesOmitted?, imagesKept?}`
+//! images?: [{ticket, mediaType, name, page?, caption?}]} -> {id, tries, imagesKept?}`
 //!
 //! Stores the result of a renderer. `id` is the document; its rendering record
 //! (`dms:RenderRecord`, found by `documentId`) is the renderer's work item and lock. Renderers
@@ -34,11 +34,15 @@
 //! from it. A frozen image of the earlier `md` is kept, not deleted, and counted in `imagesKept`.
 //! More than 500 images of an earlier `md` to delete (frozen ones not counted) are refused
 //! (`dms.too_many_images`, no try counted); the module creates at most 500 per call, so only
-//! images from elsewhere reach that limit, and a clerk clears them with `retry`. A frozen
-//! document gets `md` (a derived text) but no images: the module creates none, leaves the tickets
-//! unused, sets `imagesPending` at the record, adds `images omitted: frozen` to `mdNote`. At a
-//! frozen document the answer always carries `imagesOmitted` (the number of images given, also 0);
-//! a call that stores no `md` leaves `imagesPending` as it is.
+//! images from elsewhere reach that limit, and a clerk clears them with `retry`.
+//!
+//! **Frozen document.** It gets `md` (a derived text) and its images in the loose form
+//! ([`loose`](crate::loose)): each image an object of its own with `of` and `looseOf`, created in
+//! the document's first room and placed in all its other rooms; the image links of `md` are
+//! rewritten to `loose-images/<name>/<name>` ([`relink_images`]). The loose images of an earlier
+//! `md` are replaced (a frozen one is kept and counted in `imagesKept`); the images the document
+//! had as parts when it froze stay. A call that stores `md` empties `imagesPending`, the mark of
+//! records from before the loose form; a call that stores none leaves it.
 //! A document whose content was removed since its record was made answers `done: "no_content"`
 //! and loses its record.
 //! The former image parameter `upload` is refused (`dms.bad_params`).
@@ -62,11 +66,12 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::loose::{LOOSE_OF, check_binding, image_form, place_in_rest, relink_images};
 use crate::mdplain::{MAX_MD_BYTES, NOTE_TOO_LARGE};
 use crate::records::{DONE_NO_CONTENT, Start, done, start_render_on};
 use crate::view::{all_ends, is_frozen, is_mail, media_type, rooms_of};
 use crate::{
-    END_IMAGES, Host, IMAGE, LINK_IMAGE, TEXT_MD, bad_param, error, media_type_param, opt_str, opt_text, required, ticket, with_hint,
+    END_IMAGES, END_LOOSE_IMAGES, Host, IMAGE, TEXT_MD, bad_param, error, media_type_param, opt_str, opt_text, required, ticket, with_hint,
 };
 
 const STAGES: [&str; 4] = ["docling", "ocr", "convert", "text"];
@@ -199,9 +204,11 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         ));
     }
     let frozen = is_frozen(view);
-    // images of an earlier md: replaced by those of the new one (a frozen document keeps its own)
-    let stale = if stores && !frozen {
-        all_ends(system, id, view, END_IMAGES)?
+    let form = image_form(frozen);
+    // images of an earlier md: replaced by those of the new one; at a frozen document only its
+    // loose images (the parts it had when it froze are frozen with it)
+    let stale = if stores {
+        all_ends(system, id, view, if form.loose { END_LOOSE_IMAGES } else { END_IMAGES })?
     } else {
         vec![]
     };
@@ -209,7 +216,9 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     let mut kept = 0;
     let mut deletable = Vec::with_capacity(stale.len());
     for image in stale {
-        if is_frozen(&system.get(&image)?) {
+        let iv = system.get(&image)?;
+        check_binding(&iv, &image)?;
+        if is_frozen(&iv) {
             kept += 1;
         } else {
             deletable.push(image);
@@ -224,18 +233,16 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             json!({ "id": id, "count": stale.len(), "hint": "a clerk starts the rendering again with dms:retry (what render), then render again" }),
         ));
     }
-    // parts follow their whole: created in its first room, the kernel lists them in all of them
-    let room = if stores && !frozen && !images.is_empty() {
-        Some(rooms_of(view).into_iter().next().ok_or_else(|| {
-            error(
-                "dms.order_result",
-                "the kernel reported no room for the document",
-                json!({ "id": id }),
-            )
-        })?)
-    } else {
-        None
-    };
+    // created in the whole's first room: parts are listed by the kernel in all of its rooms,
+    // loose images are placed in the others by the module
+    let rooms = rooms_of(view);
+    if stores && !images.is_empty() && rooms.is_empty() {
+        return Err(error(
+            "dms.order_result",
+            "the kernel reported no room for the document",
+            json!({ "id": id }),
+        ));
+    }
 
     // docling after an earlier stage: its tries are counted apart from those of the earlier stage
     let docling_tries = state.attribute("doclingTries").and_then(Value::as_i64).unwrap_or(0) + 1;
@@ -248,11 +255,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         values.insert("doclingNote".into(), json!(docling_note(tool, tool_version, note)));
         let first = state.first_update(values).expect("a record to proceed with");
         caller.order(&first)?;
-        let mut out = json!({ "id": id, "tries": docling_tries });
-        if frozen {
-            out["imagesOmitted"] = json!(0);
-        }
-        return Ok(out);
+        return Ok(json!({ "id": id, "tries": docling_tries }));
     }
     // first write: the record in the renderer's identity, bound to the version read
     let tries = match state.attribute("mdStage").and_then(Value::as_str) {
@@ -262,13 +265,9 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     // `poor` without md at the last stage would leave the record in no list: booked as `empty`
     let poor_without_md = outcome == "poor" && !stores && !after && is_last_stage(media, stage);
     let outcome = if poor_without_md { "empty" } else { outcome };
-    let omitted = frozen && stores;
     let mut notes: Vec<&str> = note.into_iter().collect();
     if poor_without_md {
         notes.push(NOTE_POOR_WITHOUT_MD);
-    }
-    if omitted {
-        notes.push(NOTE_IMAGES_OMITTED);
     }
     if stores && md.is_some_and(|m| m.len() > MAX_MD_BYTES) {
         notes.push(NOTE_TOO_LARGE);
@@ -286,10 +285,10 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         "mdNote".into(),
         if notes.is_empty() { Value::Null } else { json!(notes.join("; ")) },
     );
-    // only a call that stores md says whether its images are pending; one that stores nothing
-    // leaves the mark as it is
+    // a call that stores md stores its images too: the mark of records from before the loose
+    // form goes; one that stores nothing leaves it as it is
     if stores {
-        values.insert("imagesPending".into(), if omitted { json!(true) } else { Value::Null });
+        values.insert("imagesPending".into(), Value::Null);
     }
     for (a, v) in figures {
         values.insert(a.into(), v.map_or(Value::Null, |n| json!(n)));
@@ -304,11 +303,15 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
 
     // as the carrier: the images of the earlier md, the new images, then md
     let mut ops: Vec<Value> = stale.iter().map(|i| json!({ "op": "delete", "id": i })).collect();
-    if let Some(room) = &room {
+    if stores && !images.is_empty() {
+        let room = &rooms[0];
         for (i, img) in images.iter().enumerate() {
             let r = format!("img{i}");
             let mut attrs = Map::new();
             attrs.insert("name".into(), json!(img.name));
+            if form.loose {
+                attrs.insert(LOOSE_OF.into(), json!(id));
+            }
             if let Some(p) = img.page {
                 attrs.insert("page".into(), json!(p));
             }
@@ -317,20 +320,24 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             }
             ops.push(json!({ "op": "create", "ref": r, "room": room, "types": { IMAGE: attrs } }));
             ops.push(json!({ "op": "content", "id": r, "mediaType": img.media_type, "filename": img.name, "ticket": img.ticket }));
-            ops.push(json!({ "op": "link", "reference": LINK_IMAGE, "from": r, "to": id }));
+            ops.push(json!({ "op": "link", "reference": form.link, "from": r, "to": id }));
+            if form.loose {
+                ops.extend(place_in_rest(&r, &rooms));
+            }
         }
     }
     if let (true, Some(md)) = (stores, md) {
+        let md = if form.loose {
+            relink_images(md, &images.iter().map(|i| i.name).collect::<Vec<_>>())
+        } else {
+            md.to_string()
+        };
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
     }
     if !ops.is_empty() {
         system.order(&Value::Array(ops))?;
     }
     let mut out = json!({ "id": id, "tries": if after { docling_tries } else { tries } });
-    // at a frozen document always, also 0: no image of the call is stored
-    if frozen {
-        out["imagesOmitted"] = json!(images.len());
-    }
     if kept > 0 {
         out["imagesKept"] = json!(kept);
     }
@@ -354,9 +361,6 @@ pub fn docling_note(tool: &str, tool_version: Option<&str>, note: Option<&str>) 
     }
     text
 }
-
-/// `mdNote` addition when a frozen document got `md` without its images.
-pub const NOTE_IMAGES_OMITTED: &str = "images omitted: frozen";
 
 /// The media types each tool family handles, as in the named filters of `module.ts`. docling takes
 /// images only after OCR: through the ladder after OCR found no text, or as docling after an

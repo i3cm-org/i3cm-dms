@@ -13,7 +13,8 @@
 //! * `file` places a document in a room, or moves it between rooms, for a clerk of both rooms;
 //!   the carrier `system` moves it.
 //! * `retry` starts rendering or unpacking of a document again; `sweepRecords` deletes records
-//!   whose document is gone.
+//!   whose document is gone, and loose images and parts whose whole is gone.
+//! * `alignRooms` puts the loose images and parts of documents into the rooms of their whole.
 //! * Hooks: `onContent` (new content: records, `contentHash`, derived results discarded), `onText`
 //!   (new or ended `md`: `mdplain` cut from it, record in step), `onGone` (a deleted document: its
 //!   records go).
@@ -22,12 +23,17 @@
 //! document and kind, found by `documentId` (`records`). They are the renderers' and unpackers'
 //! work items, also for frozen documents, whose derived texts `md` and `mdplain` the module writes
 //! with the right `derive`.
+//!
+//! Images and parts of a frozen document cannot become parts of it: they are created in the
+//! **loose form** ([`loose`]), as objects of their own with a plain reference to the whole and the
+//! mark `looseOf`, placed by the module in the rooms of the whole.
 
 pub mod content;
 pub mod docling;
 pub mod file;
 pub mod gone;
 pub mod import;
+pub mod loose;
 pub mod mdplain;
 pub mod parts;
 pub mod records;
@@ -44,6 +50,7 @@ use serde_json::{Value, json};
 pub use content::on_content;
 pub use gone::on_gone;
 pub use import::import;
+pub use loose::align_rooms;
 pub use render::render;
 pub use retry::{retry, sweep_records};
 pub use source::create_scan_source;
@@ -76,6 +83,10 @@ pub const LINK_READERS: &str = "dms:ScanSource.readers";
 pub const LINK_PARENT: &str = "base:Room.parent";
 pub const LINK_RENDER_RECORD: &str = "dms:RenderRecord.document";
 pub const LINK_UNPACK_RECORD: &str = "dms:UnpackRecord.document";
+/// A loose image at its frozen document.
+pub const LINK_IMAGE_OF: &str = "dms:Image.of";
+/// A loose part at its frozen archive.
+pub const LINK_CONTAINER_OF: &str = "dms:Document.containerOf";
 
 pub const END_IMAGES: &str = "images";
 pub const END_PARTS: &str = "parts";
@@ -85,8 +96,14 @@ pub const END_DUPLICATE: &str = "duplicateOf";
 pub const END_ROOM: &str = "room";
 /// End at a room that a scan source uses as its own room.
 pub const END_SCAN_SOURCE: &str = "scanSource";
-/// End of a loose part at its frozen whole (only with loose parts).
+/// End of a loose part at its frozen whole.
 pub const END_CONTAINER_OF: &str = "containerOf";
+/// End of a loose image at its frozen document.
+pub const END_OF: &str = "of";
+/// End of a frozen document at its loose images.
+pub const END_LOOSE_IMAGES: &str = "looseImages";
+/// End of a frozen archive at its loose parts.
+pub const END_LOOSE_PARTS: &str = "looseParts";
 /// End of a record at its document.
 pub const END_DOCUMENT: &str = "document";
 
@@ -237,6 +254,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.part_follows_whole"
         | "dms.foreign_type"
         | "dms.reserved_room"
+        | "dms.bad_binding"
+        | "dms.too_many_loose"
         | "dms.not_a_document" => 409,
         "dms.bad_source" | "dms.no_module_room" | "rights.denied" => 404,
         "dms.render_mail"

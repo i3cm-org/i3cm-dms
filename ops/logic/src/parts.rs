@@ -1,8 +1,9 @@
 //! Deleting the parts of an archive as the carrier, in batches.
 //!
-//! The carrier may delete any document, so the check is here: only documents whose `container` is
-//! the archive being worked on (or, below it, a part of it) are deleted, each read before. Records
-//! are never deleted here; they go with the hook on deleted documents.
+//! The carrier may delete any document, so the check is here: only documents whose `container` or
+//! `containerOf` (a loose part of a frozen archive) is the archive being worked on (or, below it,
+//! a part of it) are deleted, each read before. Records and the loose objects of deleted parts are
+//! never deleted here; they go with the hook on deleted documents.
 //!
 //! **Budget:** a batch deletes at most `limit` objects over the whole tree, counting each part with
 //! the images that go with it (from its view: the listed `images`, or all of them read page by page
@@ -18,8 +19,9 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
+use crate::loose::check_binding;
 use crate::view::{all_ends, is_frozen, listed};
-use crate::{END_CONTAINER, END_IMAGES, END_PARTS, Host, error};
+use crate::{END_CONTAINER, END_CONTAINER_OF, END_IMAGES, END_LOOSE_PARTS, END_PARTS, Host, error};
 
 /// At most this many objects are deleted per call.
 pub const PARTS_PER_CALL: usize = 50;
@@ -82,7 +84,8 @@ struct Walk<'a> {
 impl Walk<'_> {
     /// Deletes the parts of `whole` within the budget; true when none remains after this batch.
     fn empty(&mut self, whole: &str, view: &Value, depth: usize) -> Result<bool, String> {
-        let parts = all_ends(self.system, whole, view, END_PARTS)?;
+        let mut parts = all_ends(self.system, whole, view, END_PARTS)?;
+        parts.extend(all_ends(self.system, whole, view, END_LOOSE_PARTS)?);
         if !parts.is_empty() && depth >= MAX_DEPTH {
             return Err(chain(whole));
         }
@@ -92,13 +95,17 @@ impl Walk<'_> {
                 return Err(chain(&part));
             }
             let pv = self.system.get(&part)?;
-            if !listed(&pv, END_CONTAINER).iter().any(|c| c == whole) {
+            if ![END_CONTAINER, END_CONTAINER_OF]
+                .iter()
+                .any(|end| listed(&pv, end).iter().any(|c| c == whole))
+            {
                 return Err(error(
                     "dms.not_a_part",
                     "the object to delete is not a part of the archive",
-                    json!({ "id": part, "archive": whole, "hint": "only parts bound to the archive by container are deleted with it" }),
+                    json!({ "id": part, "archive": whole, "hint": "only parts bound to the archive by container or containerOf are deleted with it" }),
                 ));
             }
+            check_binding(&pv, &part)?;
             if is_frozen(&pv) {
                 self.out.kept += 1;
                 emptied = false;

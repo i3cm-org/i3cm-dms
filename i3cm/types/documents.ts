@@ -20,6 +20,12 @@ import { Carrier, Room } from "@i3cm/base";
  * in the rooms of its archive, is read and written with the rights on the archive, moves with it and
  * is deleted with it; `archiveId` repeats the archive's id for searching (queries do not follow
  * references). The `md` of an archive is its table of contents.
+ * A file taken out of a frozen archive cannot become a part of it; it is a loose part instead
+ * (`containerOf`, the archive's end `looseParts`): an object of its own that the module places in
+ * the rooms of the archive, read with the rights on documents in those rooms, not frozen with the
+ * archive. `looseOf` is the archive's id, set by the module when it creates the loose part and
+ * never to be changed: it tells the module which loose part to delete when the archive is gone.
+ * A document is bound to an archive by at most one of `container` and `containerOf`.
  */
 @ns("dms") @hasContent()
 @texts("txt:text/plain", "html:text/html", "md:text/markdown", "mdplain:text/markdown")
@@ -37,6 +43,10 @@ export class Document {
   @indexed archivePath?: string;
   /** Id of the archive (`container`), kept by the module so that the parts of an archive can be searched. */
   @indexed archiveId?: string;
+  /** Loose part of a frozen archive: the archive. */
+  containerOf?: Ref<Document, "looseParts", "0..n">;
+  /** Of a loose part: the id of its archive, set by the module; never changed. */
+  @indexed looseOf?: string;
   /**
    * Of an archive, written by versions before 0.5.0-alpha.2: `started` once it had parts, `waiting`
    * until the archive it is a part of was finished. Only read and ended now; the unpacking record
@@ -63,8 +73,9 @@ export class Document {
  *   (with `poor without md` in `mdNote`).
  * - `mdTries`: tries of the family in `mdStage`, counted by the module; 0 before the first.
  * - `mdPages`, `mdChars`, `mdTables`: figures of the result, if the renderer reports them.
- * - `imagesPending`: `md` was stored for a frozen document without its images (the module does
- *   not create images of frozen documents yet).
+ * - `imagesPending`: `md` was stored for a frozen document without its images, by a version
+ *   before the loose form; `dms:retry` renders it again with its images. Every call that stores
+ *   `md` now empties it.
  * - `doclingOutcome`, `doclingTries`: docling after an earlier stage, for PDFs and images whose
  *   `md` came from their text layer or OCR (named filter `needsMdDoclingAfter`): the outcome of
  *   its last try and the tries, counted by the module. `ok` replaced `md` (then `mdStage` is
@@ -111,7 +122,8 @@ export class RenderRecord {
  * - `unpackState`: `waiting` while the archive it lies in is not finished; `stale` while parts of
  *   earlier content are still to be cleared (`dms:retry`).
  * - `unpackOutcome`: `partial` while parts are being added; `ok`, `empty` and `skipped` (reason in
- *   `unpackNote`; `frozen` for a frozen archive) close it; `failed` keeps an archive without parts
+ *   `unpackNote`; `frozen` for a frozen archive that a version before the loose form did not
+ *   unpack, which `dms:retry` unpacks now) close it; `failed` keeps an archive without parts
  *   open until the third try. An interrupted attempt stays `partial` for a clerk.
  * - `unpackParts`, `unpackBytes`: parts of this archive and their unpacked size, counted by the
  *   module.
@@ -191,10 +203,21 @@ export class UnpackAttempt {
   unpackNote?: string;
 }
 
-/** An image taken from a document; part of it and deleted with it. `md` links to it by `name`. */
+/**
+ * An image taken from a document. Of a document that is not frozen, it is a part (`document`),
+ * deleted with it, and `md` links to it as `images/<name>/<name>`. Of a frozen document, it is a
+ * loose image (`of`, the document's end `looseImages`): an object of its own that the module
+ * places in the rooms of the document and deletes with it, and `md` links to it as
+ * `loose-images/<name>/<name>`. `looseOf` is the document's id, set by the module when it creates
+ * the loose image and never to be changed. An image carries `document` or `of`, not both.
+ */
 @ns("dms") @hasContent()
 export class Image {
-  @partOf document!: Ref<Document, "images">;
+  @partOf document?: Ref<Document, "images">;
+  /** Loose image of a frozen document: the document. */
+  of?: Ref<Document, "looseImages", "0..n">;
+  /** Of a loose image: the id of its document, set by the module; never changed. */
+  @indexed looseOf?: string;
   @indexed name!: string;
   page?: Int;
   caption?: string;

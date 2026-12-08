@@ -5,8 +5,8 @@
 //!    has exactly one rendering record (`dms:RenderRecord` in the work room: `documentId`,
 //!    `mediaType` normalized, `hasMd` as the document has `md`, `mdTries = 0`); an archive has
 //!    exactly one unpacking record (`dms:UnpackRecord`), with `unpackState = waiting` when it lies
-//!    in an archive whose own record is not finished (no attempt yet, or `partial`). Mails
-//!    (`message/rfc822`) get none. A second record of a kind is deleted.
+//!    in an archive (as a part or a loose part) whose own record is not finished (no attempt yet,
+//!    or `partial`). Mails (`message/rfc822`) get none. A second record of a kind is deleted.
 //! 2. No content hash, a mail, or a `contentHash` with another prefix than `sha256:`: nothing more
 //!    to do, the owning module keeps that hash. `contentHash` equal to the content's hash: nothing
 //!    more (this also ends the hook chain). No `contentHash` yet (first content): set it.
@@ -33,10 +33,10 @@ use crate::parts::{PARTS_PER_CALL, plan_delete_parts};
 use crate::records::{
     find_records, new_render_record, new_unpack_record, record_media_type, renderable, reset_render_values, reset_unpack_values, unpackable,
 };
-use crate::view::{all_ends, attribute, has_text, has_type, is_mail, listed};
+use crate::view::{all_ends, attribute, container_of, has_text, has_type, is_mail, listed};
 use crate::{
-    DOCUMENT, END_CONTAINER, END_DUPLICATE, END_IMAGES, END_PARTS, HASH_PREFIX, Host, RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN,
-    UNPACK, UNPACK_RECORD, error, with_hint,
+    DOCUMENT, END_DUPLICATE, END_IMAGES, END_PARTS, HASH_PREFIX, Host, RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK,
+    UNPACK_RECORD, error, with_hint,
 };
 
 pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -174,7 +174,7 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
 /// Whether a new archive waits for the archive it lies in: that one's record has no attempt yet
 /// or is `partial`.
 fn waits(host: &dyn Host, view: &Value) -> Result<bool, String> {
-    let Some(container) = listed(view, END_CONTAINER).into_iter().next() else {
+    let Some(container) = container_of(view) else {
         return Ok(false);
     };
     let outer = find_records(host, UNPACK_RECORD, &container)?;

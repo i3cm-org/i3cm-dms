@@ -82,6 +82,10 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::retry(&caller, &Kernel(&system), &params)
             }
+            "alignRooms" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::align_rooms(&caller, &Kernel(&system), &params)
+            }
             "sweepRecords" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::sweep_records(&caller, &Kernel(&system), &params)

@@ -11,9 +11,16 @@
 //!    every right of the target room;
 //! 4. refused: a part (it lies where its whole lies), a type of another module (moved by its own
 //!    module), the placeholder room `dms-nobody`, the work room (once the tenant has it) and the
-//!    room of a scan source as `room` or `from` (documents get there only through `source`).
+//!    room of a scan source as `room` or `from` (documents get there only through `source`);
+//! 5. a document with loose images or parts ([`loose`](crate::loose)): they come along, so the
+//!    caller needs the right to write each of them, unless the caller is a clerk in a room the
+//!    document lies in already ([`check_loose_rights`]; more than 500 to check one by one:
+//!    `dms.too_many_loose`).
 //!
-//! A document already in `room` (without `from`) needs no move: success without writing.
+//! A document already in `room` (without `from`) needs no move. After the move (or without one),
+//! the loose objects are aligned with the rooms of the document, at most 50 movements; the answer
+//! then names `placed` and `removed`, and `more` when some are left: `dms:alignRooms {id}` aligns
+//! the rest (a second `file` with the same `from` would fail, the document is no longer there).
 //! The rooms of the document are read as the carrier (a clerk may not read every room of a
 //! document), the questions are asked as the caller. Then the carrier `system` places the document
 //! (`place`) or moves it (`move` with `from`). Errors of the kernel pass through unchanged:
@@ -21,6 +28,7 @@
 
 use serde_json::{Value, json};
 
+use crate::loose::{ALIGN_PER_CALL, Alignment, check_loose_rights, loose_objects};
 use crate::view::{has_type, is_frozen, listed, rooms_of};
 use crate::{
     DOCUMENT, END_CONTAINER, END_CONTAINER_OF, END_SCAN_SOURCE, Host, ROOM, bad_param, error, is_clerk_in, opt_str, required,
@@ -33,8 +41,10 @@ pub struct Filing {
     pub id: String,
     pub room: String,
     pub from: Option<String>,
-    /// The document lies in `room` already and nothing is taken out: nothing to write.
+    /// The document lies in `room` already and nothing is taken out: nothing to move.
     pub unchanged: bool,
+    /// The loose images and parts of the document, to align after the move.
+    pub loose: Vec<String>,
 }
 
 pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Filing, String> {
@@ -109,17 +119,22 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
             return Err(reserved_room(if *r == room { "room" } else { "from" }, r));
         }
     }
+    // 5: the loose objects come along
+    let loose = loose_objects(system, id, &view)?;
+    check_loose_rights(caller, id, &current, &loose)?;
     let unchanged = from.is_none() && current.iter().any(|c| c == room);
     Ok(Filing {
         id: id.into(),
         room: room.into(),
         from: from.map(String::from),
         unchanged,
+        loose,
     })
 }
 
-/// `file {id, room, from?} -> {id, rooms: [id]}`: the checks above, then the move as the carrier
-/// `system`; `rooms` as the carrier reads them afterwards.
+/// `file {id, room, from?} -> {id, rooms: [id], placed?, removed?, more?: true}`: the checks above,
+/// then the move as the carrier `system`; `rooms` as the carrier reads them afterwards. A document
+/// with loose objects gets them aligned with these rooms (`placed`, `removed`, `more`).
 pub fn file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let f = check_file(caller, system, params)?;
     if !f.unchanged {
@@ -130,7 +145,16 @@ pub fn file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
         system.order(&json!([op]))?;
     }
     let rooms = rooms_of(&system.get(&f.id)?);
-    Ok(json!({ "id": f.id, "rooms": rooms }))
+    let mut out = json!({ "id": f.id, "rooms": rooms });
+    if !f.loose.is_empty() {
+        let mut alignment = Alignment::default();
+        alignment.add(system, &rooms, &f.loose, ALIGN_PER_CALL)?;
+        alignment.apply(system)?;
+        for (k, v) in alignment.answer().as_object().into_iter().flatten() {
+            out[k] = v.clone();
+        }
+    }
+    Ok(out)
 }
 
 /// The first type of the object outside this module, if any.

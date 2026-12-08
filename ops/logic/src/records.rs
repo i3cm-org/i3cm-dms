@@ -16,7 +16,6 @@
 //! |---|---|---|
 //! | the document is gone | deletes its records of both kinds | `{"id", "done": "document_gone"}` |
 //! | `md` is there, the record said `hasMd = false` | corrects the copies | `{"id", "done": "md_present"}` |
-//! | the archive is frozen | closes an open record with `skipped`, note `frozen`, one try | `{"id", "done": "frozen_archive"}` |
 //! | `render`, `retry`: the document has no content any more | deletes its rendering record | `{"id", "done": "no_content"}` |
 //!
 //! [`reset_render_values`] and [`reset_unpack_values`] put a record back to "not tried yet"; the
@@ -36,9 +35,11 @@ use crate::{
 pub const DONE_NO_CONTENT: &str = "no_content";
 pub const DONE_DOCUMENT_GONE: &str = "document_gone";
 pub const DONE_MD_PRESENT: &str = "md_present";
+/// Answered by versions before the loose form for a frozen archive; no operation answers it now.
 pub const DONE_FROZEN_ARCHIVE: &str = "frozen_archive";
 
-/// `unpackNote` of a record closed because its archive is frozen.
+/// `unpackNote` of a record that versions before the loose form closed because its archive was
+/// frozen; `retry` (`what: "unpack"`) unpacks such an archive into loose parts.
 pub const NOTE_FROZEN: &str = "frozen";
 
 /// The answer of an operation whose work is done: nothing stored, the matter settled.
@@ -322,7 +323,6 @@ pub fn guard(caller: &dyn Host, state: &RecordState) -> Result<(), String> {
 pub enum Healing {
     DocumentGone,
     MdPresent,
-    FrozenArchive,
 }
 
 /// Step 3: the decision of one operation.
@@ -370,9 +370,8 @@ pub fn render_start(state: &RecordState, docling: bool) -> Result<Decision, Stri
     Ok(Decision::Proceed)
 }
 
-/// `addParts` and `finishUnpack`: a gone document and, as long as frozen archives are not
-/// unpacked into loose parts, a frozen archive are done. The frozen archive is checked right after
-/// the guard, before the chain of archives and the parts: an empty list of parts closes it.
+/// `addParts` and `finishUnpack`: a gone document is done. A frozen archive is unpacked like any
+/// other, into loose parts.
 pub fn unpack_start(state: &RecordState) -> Result<Decision, String> {
     if state.gone() {
         return Ok(Decision::Done(Healing::DocumentGone));
@@ -383,10 +382,6 @@ pub fn unpack_start(state: &RecordState) -> Result<Decision, String> {
             "the document is not an archive that is unpacked",
             json!({ "id": state.id, "hint": "only documents in the unpackers' work list are unpacked" }),
         ));
-    }
-    // until frozen archives are unpacked into loose parts
-    if state.frozen() {
-        return Ok(Decision::Done(Healing::FrozenArchive));
     }
     Ok(Decision::Proceed)
 }
@@ -415,22 +410,6 @@ pub fn heal(system: &dyn Host, state: &RecordState, healing: Healing) -> Result<
             }
             order(system, ops)?;
             Ok(done(&state.id, DONE_MD_PRESENT))
-        }
-        Healing::FrozenArchive => {
-            let mut ops = extra_record_ops(state);
-            // closed: ok, empty or skipped stay as they are; an open record (not tried, partial,
-            // failed) is closed with one try counted
-            let closed = matches!(
-                state.attribute("unpackOutcome").and_then(Value::as_str),
-                Some("ok" | "empty" | "skipped")
-            );
-            if let (Some((record, _)), false) = (state.record(), closed) {
-                let tries = state.attribute("unpackTries").and_then(Value::as_i64).unwrap_or(0) + 1;
-                let values = json!({ "unpackOutcome": "skipped", "unpackState": null, "unpackNote": NOTE_FROZEN, "unpackTries": tries });
-                ops.push(json!({ "op": "update", "id": record, "types": { state.type_: values } }));
-            }
-            order(system, ops)?;
-            Ok(done(&state.id, DONE_FROZEN_ARCHIVE))
         }
     }
 }
