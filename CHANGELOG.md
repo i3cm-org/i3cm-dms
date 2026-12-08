@@ -18,8 +18,9 @@ step, not meant for production tenants.
   (`dms:Document` with `containerOf` instead of `container`, end `looseParts`). Both carry
   `looseOf`, the id of the whole, set by the module; do not change it. The module places each in
   every room of its whole. Only objects the module's carrier created with a matching `looseOf`
-  count as loose objects of a whole: anything else linked by `of` or `containerOf` is never moved
-  or deleted as loose. `Image.document` is optional now; an image carries `document` or `of`,
+  count as loose objects of a whole: anything else linked by `of` or `containerOf` (also objects
+  created under another account before this version) is never moved or deleted as loose, and is
+  no `dms.bad_binding` however it is bound. `Image.document` is optional now; an image carries `document` or `of`,
   a part at most one of `container` and `containerOf` (`dms.bad_binding` otherwise).
 - **Renderers send images for frozen documents** as for any other. `md` links them as
   `loose-images/<name>/<name>`: the module rewrites the image links of the renderer's `md` (only

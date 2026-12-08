@@ -63,7 +63,8 @@ whole and a mark:
 may stand side by side at one whole. An image carries `document` or `of`, a
 part at most one of `container` and `containerOf`; an object bound in both
 forms is refused with `dms.bad_binding` by `render`, `retry` and the deletion
-of parts; `alignRooms` and `file` pass it over and name it in `skipped`.
+of parts (only when it is one of the module's own loose objects, see below);
+`alignRooms` and `file` pass it over and name it in `skipped`.
 
 - **`looseOf`** is the id of the whole, set by the module when it creates the
   object. It stays when the whole is gone and the reference ends; only by it
@@ -78,7 +79,10 @@ of parts; `alignRooms` and `file` pass it over and name it in `skipped`.
   one can change) and whose `looseOf` names the whole. Anything else at the
   ends `looseImages` and `looseParts` is never moved or deleted as loose:
   `alignRooms` and `file` pass it over and name it in `skipped`; `render`,
-  `retry`, `onGone` and `sweepRecords` leave it alone.
+  `retry`, `onGone` and `sweepRecords` leave it alone, however it is bound
+  (`dms.bad_binding` is raised only for the module's own loose objects).
+  Images and documents created under another account, also those created
+  before 0.5.0-alpha.5 and linked or marked by hand, never count as loose.
 - **Rooms.** A plain reference passes no rights and no placements. The module
   creates a loose object in the first room of its whole and places it in all
   the others. It is read by whoever reads `dms:Image` or `dms:Document` in one
@@ -410,8 +414,8 @@ Places the document `id` in one more room (`room`), or, with `from`, moves it
 from `from` to `room`. `rooms` lists the document's rooms afterwards. Checked
 in this order, before anything is written:
 
-1. The caller reads the document (else `object.not_found`); it is a
-   `dms:Document` (`dms.not_a_document`).
+1. The caller and the module's carrier read the document (else
+   `object.not_found`); it is a `dms:Document` (`dms.not_a_document`).
 2. The caller is a clerk in `room` and, with `from`, in `from`. The module asks
    `create@dms:Binder` at the room: at a room the kernel answers only
    `create@<type>`, and of the module's profiles only `clerk` may create
@@ -494,9 +498,10 @@ loses its last room). `placed` and `removed` count the movements. A call with
 nothing out of step changes nothing.
 
 - **Who may call it:** whoever reads each document named; there is no other
-  check. A document the caller cannot read answers `object.not_found`, an
-  object that is not a `dms:Document` `dms.not_a_document`, and nothing
-  moves, also for the other ids. The call only mirrors where the whole lies;
+  check. A document the caller cannot read answers `object.not_found`, and so
+  does one the module's carrier cannot read; an object that is not a
+  `dms:Document` answers `dms.not_a_document`. Nothing moves then, also for
+  the other ids. The call only mirrors where the whole lies;
   whoever moved the whole decided that.
 - **Only loose objects of the document move** (see
   [Loose images and parts](#loose-images-and-parts)). An object at the ends

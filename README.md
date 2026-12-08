@@ -102,7 +102,8 @@ The reference documentation is in [docs/](docs/README.md):
   (the archive's end `looseParts`) instead of `container`. Both carry
   `looseOf`, the id of their whole, set by the module; do not change it. The
   module moves and deletes as loose objects only those its carrier created
-  with a matching `looseOf`. An
+  with a matching `looseOf`; objects created under another account, also
+  before 0.5.0-alpha.5, never count as loose. An
   image carries `document` or `of`, a part at most one of `container` and
   `containerOf`; an object bound in both forms is refused with
   `dms.bad_binding`.
@@ -261,7 +262,8 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
 - **`alignRooms {id, at?} | {ids: [id, …], at?} -> {placed, removed, more?: true, next?, skipped?}`**
   puts the loose images and parts of each document named into the rooms of
   that document and takes them out of the others. Reading each document is
-  enough; an id the caller cannot read is not found, an object that is not a
+  enough; an id the caller or the module's carrier cannot read is not found
+  (`object.not_found`), an object that is not a
   document is `dms.not_a_document`, and nothing moves. Only the module's own
   loose objects move; anything else at the ends, objects gone meanwhile and
   objects bound in both forms are passed over and named in `skipped`. At most
