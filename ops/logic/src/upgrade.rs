@@ -1,6 +1,13 @@
-//! Hook `onUpgrade`: brings the stock of a tenant from versions before 0.5 to the records as
-//! objects of their own. It runs as the module's first carrier (`system`) when the module is
-//! activated in a tenant or a new version comes in (lifecycle hooks `activate` and `upgrade`).
+//! Operation `upgradeStock {next?}`: brings the stock of a tenant from versions before 0.5 to the
+//! records as objects of their own, one budgeted call at a time, as the carrier `system`.
+//!
+//! Why an operation and not the kernel's upgrade hook: a lifecycle hook runs in the one order that
+//! brings the new version into the tenant, under the order's time limit. On a large tenant the
+//! work would exceed it, the kernel would take back the whole order with the recorded version, and
+//! the module would answer `module.upgrade_pending` in that tenant at every start again. Each call
+//! of this operation is an order of its own instead, within a budget, and goes on from `next`.
+//! Until the stock is through, old documents work as before: a document without a record is in no
+//! work list, and `retry` gives it one.
 //!
 //! The steps, in this order:
 //!
@@ -9,7 +16,8 @@
 //!    `documentId`, `mediaType` and `hasMd` from the document; the old record is detached in the
 //!    same order. A record that docling after an earlier stage would take as current work
 //!    ([`docling_after`]: `md` from the text layer or OCR judged `ok`, or an image with `md` from
-//!    OCR judged `poor`) is marked `doclingBacklog = true`: it belongs to the backlog.
+//!    OCR judged `poor`) is marked `doclingBacklog = true`: it belongs to the backlog. A mail, or a
+//!    media type no tool family handles, gets no record: the old one is only detached.
 //! 2. **Unpacking records** ([`Step::UnpackAttempts`], [`Step::UnpackStates`]): each document with
 //!    an attached `dms:UnpackAttempt` or with `unpackState` gets a `dms:UnpackRecord` with the
 //!    fields of the old attempt. `unpackState = waiting` stays `waiting`; `started` with an attached
@@ -26,9 +34,12 @@
 //!    becomes a link `Binder.items`; the link `concerns` is then ended, except at a frozen
 //!    document, where it cannot be ended and stays.
 //!
+//! Steps 1 and 2 find only unfinished work (objects carrying the old types, documents with
+//! `unpackState`); steps 3 and 4 go through every document, steps 5 through every binder.
+//!
 //! **Repeatable.** Every step checks the target state before it writes: a document with a record
 //! of its own is passed over, a link in `items` is not made twice, `mdplain` in step is not
-//! written. A second run writes nothing.
+//! written. Running it again from the start writes nothing.
 //!
 //! **Frozen objects are skipped and counted.** At a frozen document `detach`, `update` and
 //! `unlink` at its own ends fail with `object.frozen`, and a failing write takes back the whole
@@ -37,14 +48,10 @@
 //! frozen document for good, and no work list reads them. A binder frozen under an earlier version
 //! stays frozen: its links in `concerns` are left as they are and counted.
 //!
-//! **Sections.** The work is cut into sections ([`section`]) of at most
-//! [`DOCUMENTS_PER_SECTION`] objects and, in the step for `mdplain`, [`MD_BYTES_PER_SECTION`] of
-//! `md` read; a [`Cursor`] says where the next section goes on. The kernel runs a lifecycle hook
-//! in one order, all or nothing, so the hook runs every section in that order, one after the
-//! other. A binder is handled whole within one section.
-//!
-//! **Answer.** The counters of the steps ([`Report`]). The kernel records that the hook ran; it
-//! does not pass its answer on.
+//! **Budget.** A call handles at most [`DOCUMENTS_PER_SECTION`] objects (documents, binders, and
+//! documents of a binder) and stops before reading the next document once [`MD_BYTES_PER_SECTION`]
+//! of `md` and `mdplain` are read; a [`Cursor`] says where the next call goes on, also within the
+//! documents of one binder.
 
 use std::collections::HashSet;
 
@@ -54,10 +61,11 @@ use crate::content::waits;
 use crate::docling::{DOCLING_AFTER_TYPES, Queue, docling_after};
 use crate::mdplain::{Current, MAX_MD_BYTES, mdplain_ops};
 use crate::records::{find_record_ids, find_records, new_render_record, new_unpack_record, record_media_type, renderable, unpackable};
-use crate::view::{all_ends, attribute, has_text, has_type, is_frozen, is_mail};
+use crate::view::{all_ends, attribute, has_text, has_type, is_frozen, is_mail, strings};
 use crate::{
     BINDER, DOCUMENT, END_CONCERNS, END_DOCUMENTS, END_ITEMS, Host, LINK_BINDER_ITEMS, LINK_RENDER_RECORD, LINK_UNPACK_RECORD,
-    RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK, UNPACK_RECORD, WORK_ROOM, is_not_found,
+    RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK, UNPACK_RECORD, WORK_ROOM, bad_param, error, is_clerk_in, is_not_found,
+    module_room,
 };
 
 /// Objects handled per section.
@@ -153,12 +161,13 @@ impl Step {
     }
 }
 
-/// Where a section goes on: the step and the last object handled in it (objects come ordered by
-/// id).
+/// Where a call goes on: the step and the last object handled in it (objects come ordered by id),
+/// and in the step for binders the binder begun and the position in its end `documents`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
     pub step: Step,
     pub after: Option<String>,
+    pub within: Option<(String, usize)>,
 }
 
 impl Cursor {
@@ -168,19 +177,36 @@ impl Cursor {
     }
 
     pub fn start(step: Step) -> Cursor {
-        Cursor { step, after: None }
+        Cursor {
+            step,
+            after: None,
+            within: None,
+        }
     }
 
-    /// As a JSON object `{"step", "after"}`, to hand on between sections.
+    /// As a JSON object `{"step", "after", "binder"?, "at"?}`: `next` of the answer.
     pub fn to_state(&self) -> Value {
-        json!({ "step": self.step.name(), "after": self.after })
+        let mut v = json!({ "step": self.step.name(), "after": self.after });
+        if let Some((b, at)) = &self.within {
+            v["binder"] = json!(b);
+            v["at"] = json!(at);
+        }
+        v
     }
 
     /// From [`Cursor::to_state`]; `None` for anything else.
     pub fn from_state(state: &Value) -> Option<Cursor> {
         let step = Step::from_name(state.get("step")?.as_str()?)?;
-        let after = state.get("after").and_then(Value::as_str).map(String::from);
-        Some(Cursor { step, after })
+        let after = match state.get("after") {
+            None | Some(Value::Null) => None,
+            Some(a) => Some(a.as_str()?.to_string()),
+        };
+        let within = match (state.get("binder"), state.get("at")) {
+            (None | Some(Value::Null), None | Some(Value::Null)) => None,
+            (Some(b), Some(at)) if step == Step::Binders => Some((b.as_str()?.to_string(), usize::try_from(at.as_u64()?).ok()?)),
+            _ => return None,
+        };
+        Some(Cursor { step, after, within })
     }
 }
 
@@ -239,8 +265,6 @@ pub struct Report {
     pub binders_frozen: u64,
     /// The links `concerns` to frozen binders, left as they are.
     pub binders_frozen_links: u64,
-    /// Sections run.
-    pub sections: u64,
 }
 
 impl Report {
@@ -277,13 +301,12 @@ impl Report {
             },
             "frozenSkipped": self.frozen_skipped(),
             "doclingBacklog": self.docling_backlog(),
-            "sections": self.sections,
         })
     }
 }
 
-/// One run of the hook: the report, and the documents that got a record in it (so that a later
-/// step does not create a second one, whatever the kernel's queries see of the open order).
+/// One call: the report, and the documents that got a record in it (so that a later step does not
+/// create a second one, whatever the kernel's queries see of the open order).
 #[derive(Debug, Default)]
 pub struct Run {
     pub report: Report,
@@ -291,28 +314,44 @@ pub struct Run {
     unpacked: HashSet<String>,
 }
 
-/// `onUpgrade {on, module, from?, to?, version?}`: every step, section by section, in the open
-/// order. Answers the report with `on`, `from` and `to` (or `version`) as given.
-pub fn on_upgrade(system: &dyn Host, params: &Value) -> Result<Value, String> {
-    let mut run = Run::default();
-    let mut cursor = Some(Cursor::first());
-    while let Some(c) = cursor {
-        cursor = section(system, &mut run, c)?;
+/// `upgradeStock {next?} -> {renderRecords, unpackRecords, missingRecords, mdplain, binders,
+/// frozenSkipped, doclingBacklog, more?: true, next?}`: one budgeted section of the steps, from the
+/// start or from `next` of the previous answer, as the carrier `system`. For a clerk in the module
+/// room (or above): the work covers the whole tenant, as `sweepRecords`. The counters are those of
+/// this call. Call it again with `next` while the answer says `more`.
+pub fn upgrade_stock(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    let room = module_room(caller)?;
+    if !is_clerk_in(caller, &room)? {
+        return Err(error(
+            "rights.denied",
+            "bringing the stock over needs the profile dms:clerk in the module room",
+            json!({ "hint": "use an account with the profile dms:clerk in the module room or above" }),
+        ));
     }
+    let cursor = match params.get("next") {
+        None | Some(Value::Null) => Cursor::first(),
+        Some(v) => Cursor::from_state(v).ok_or_else(|| {
+            bad_param(
+                "next",
+                "not a position of this operation",
+                "pass next of the previous answer unchanged, or leave it out to start from the beginning",
+            )
+        })?,
+    };
+    let mut run = Run::default();
+    let next = section(system, &mut run, cursor)?;
     let mut out = run.report.to_json();
-    for k in ["on", "from", "to", "version"] {
-        if let Some(v) = params.get(k).filter(|v| !v.is_null()) {
-            out[k] = v.clone();
-        }
+    if let Some(c) = next {
+        out["more"] = json!(true);
+        out["next"] = c.to_state();
     }
     Ok(out)
 }
 
-/// One section from `cursor`: at most [`DOCUMENTS_PER_SECTION`] objects (and
-/// [`MD_BYTES_PER_SECTION`] of `md`), step after step. Returns where the next section goes on,
-/// `None` when every step is done.
+/// One section from `cursor`: at most [`DOCUMENTS_PER_SECTION`] objects, step after step, stopping
+/// before the next document once [`MD_BYTES_PER_SECTION`] of texts are read. Returns where the next
+/// section goes on, `None` when every step is done.
 pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Option<Cursor>, String> {
-    run.report.sections += 1;
     let mut cursor = cursor;
     let mut used = 0usize;
     let mut md_bytes = 0usize;
@@ -320,8 +359,21 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
         if used >= DOCUMENTS_PER_SECTION || md_bytes >= MD_BYTES_PER_SECTION {
             return Ok(Some(cursor));
         }
+        // a binder begun: its documents from the position reached
+        if let Some((b, at)) = cursor.within.take() {
+            let (n, rest) = binder(system, run, &b, at, DOCUMENTS_PER_SECTION - used)?;
+            used += n;
+            match rest {
+                Some(at) => cursor.within = Some((b, at)),
+                None => cursor.after = Some(b),
+            }
+            continue;
+        }
+        let binders = cursor.step == Step::Binders;
         let (type_, filter) = cursor.step.query();
-        let mut q = json!({ "limit": DOCUMENTS_PER_SECTION - used });
+        // binders one at a time: each is handled through `within`
+        let limit = if binders { 1 } else { DOCUMENTS_PER_SECTION - used };
+        let mut q = json!({ "limit": limit });
         if let Some(w) = filter {
             q["where"] = json!(w);
         }
@@ -337,13 +389,17 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
             .filter_map(|v| v.get("id").and_then(Value::as_str).map(String::from))
             .collect();
         let next = page.get("next").and_then(Value::as_str).map(String::from);
+        if binders && let Some(b) = ids.first() {
+            cursor.within = Some((b.clone(), 0));
+            continue;
+        }
         for id in &ids {
+            if used >= DOCUMENTS_PER_SECTION || (used > 0 && md_bytes >= MD_BYTES_PER_SECTION) {
+                return Ok(Some(cursor));
+            }
             md_bytes += handle(system, run, cursor.step, id)?;
             used += 1;
             cursor.after = Some(id.clone());
-            if md_bytes >= MD_BYTES_PER_SECTION && (next.is_some() || Some(id) != ids.last()) {
-                return Ok(Some(cursor));
-            }
         }
         match next {
             Some(n) if ids.is_empty() => cursor.after = Some(n),
@@ -356,7 +412,7 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
     }
 }
 
-/// One object of a step; returns the bytes of `md` read.
+/// One document of a step; returns the bytes of texts read.
 fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<usize, String> {
     let view = match system.get(id) {
         Ok(v) => v,
@@ -369,7 +425,7 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<usiz
         Step::UnpackStates => unpack_record(system, run, id, &view, false).map(|_| 0),
         Step::MissingRecords => missing_records(system, run, id, &view).map(|_| 0),
         Step::Mdplain => mdplain(system, run, id, &view),
-        Step::Binders => binder(system, run, id, &view).map(|_| 0),
+        Step::Binders => Ok(0),
     }
 }
 
@@ -553,7 +609,7 @@ fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> 
     order(system, ops)
 }
 
-/// Step 4 for one document; returns the bytes of `md` read.
+/// Step 4 for one document; returns the bytes of `md` and `mdplain` read.
 fn mdplain(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<usize, String> {
     if !has_text(view, TEXT_MD) {
         return Ok(0);
@@ -588,29 +644,46 @@ fn mdplain(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<u
         run.report.mdplain_written += 1;
         order(system, ops)?;
     }
-    Ok(md.len())
+    Ok(md.len() + plain.as_ref().map_or(0, String::len))
 }
 
-/// Step 5 for one binder: its documents linked by `concerns` (the binder's end `documents`).
-fn binder(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<(), String> {
-    let documents = all_ends(system, id, view, END_DOCUMENTS)?;
-    if documents.is_empty() {
-        return Ok(());
-    }
+/// Step 5 for one binder, from position `at` of its end `documents` (the documents that link it by
+/// `concerns`), at most `budget` documents. Returns the objects handled (at least 1, the binder) and
+/// the position to go on from, `None` when the binder is done. A document whose link `concerns` is
+/// ended leaves the end; the others (frozen ones, objects gone or of another type) stay before the
+/// position, so the next call starts after them.
+fn binder(system: &dyn Host, run: &mut Run, id: &str, at: usize, budget: usize) -> Result<(usize, Option<usize>), String> {
+    let view = match system.get(id) {
+        Ok(v) => v,
+        Err(e) if is_not_found(&e) => return Ok((1, None)),
+        Err(e) => return Err(e),
+    };
     let r = &mut run.report;
-    if is_frozen(view) {
-        r.binders_frozen += 1;
-        r.binders_frozen_links += documents.len() as u64;
-        return Ok(());
+    if is_frozen(&view) {
+        let documents = all_ends(system, id, &view, END_DOCUMENTS)?;
+        if !documents.is_empty() {
+            r.binders_frozen += 1;
+            r.binders_frozen_links += documents.len() as u64;
+        }
+        return Ok((1, None));
     }
-    let items: HashSet<String> = all_ends(system, id, view, END_ITEMS)?.into_iter().collect();
-    for d in &documents {
+    let page = strings(Some(&system.ends(id, END_DOCUMENTS, at as u32, budget as u32)?));
+    if page.is_empty() {
+        return Ok((1, None));
+    }
+    let items: HashSet<String> = all_ends(system, id, &view, END_ITEMS)?.into_iter().collect();
+    let mut kept = 0;
+    for d in &page {
         let dv = match system.get(d) {
             Ok(v) => v,
-            Err(e) if is_not_found(&e) => continue,
+            Err(e) if is_not_found(&e) => {
+                kept += 1;
+                continue;
+            }
             Err(e) => return Err(e),
         };
         if !has_type(&dv, DOCUMENT) {
+            kept += 1;
             continue;
         }
         let mut ops = vec![];
@@ -622,11 +695,13 @@ fn binder(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<()
         }
         if is_frozen(&dv) {
             r.binders_frozen_documents += 1;
+            kept += 1;
         } else {
             ops.push(json!({ "op": "unlink", "id": d, "end": END_CONCERNS, "target": id }));
             r.binders_unlinked += 1;
         }
         order(system, ops)?;
     }
-    Ok(())
+    let rest = (page.len() >= budget).then_some(at + kept);
+    Ok((page.len(), rest))
 }

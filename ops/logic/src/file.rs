@@ -19,7 +19,9 @@
 //!    lies in already (more than 500 loose objects to check one by one: `dms.too_many_loose`).
 //!    Only the module's own loose objects count ([`is_loose_of`](crate::loose::is_loose_of)):
 //!    objects that others link to the document by `of` or `containerOf` are passed over and never
-//!    block filing.
+//!    block filing. To count them, `file` first reads each object at the ends `looseImages` and
+//!    `looseParts` once (up to 501 of its own), before the plan reads at most 500 of them again;
+//!    the 500 reads of the plan bound the movements, not this count.
 //!
 //! A document already in `room` (without `from`) needs no move. The move of the document and the
 //! movements of its loose objects go in one order of the carrier `system`: either all happen or

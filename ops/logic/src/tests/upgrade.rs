@@ -6,7 +6,7 @@ use super::fake::Fake;
 use crate::mdplain::{Plain, cut};
 use crate::upgrade::{
     Cursor, DOCUMENTS_PER_SECTION, NOTE_STAGE_UNKNOWN, Run, Step, carried_render_values, carried_unpack_state, carried_unpack_values,
-    on_upgrade, section,
+    section, upgrade_stock,
 };
 
 const PDF: &str = "application/pdf";
@@ -17,6 +17,55 @@ const ZIP: &str = "application/zip";
 const MAIL: &str = "message/rfc822";
 const MD: &str = "# Invoice\n\n![Logo](images/logo.png/logo.png)\n\nTotal: 10";
 const TRIED: &str = "2026-01-02T03:04:05Z";
+
+/// A clerk in the module room `r-dms`.
+fn clerk() -> Fake {
+    Fake {
+        rooms: json!({ "dms": "r-dms" }),
+        room_ids: vec!["r-dms".into()],
+        may_on: vec![("r-dms".into(), "create@dms:Binder".into())],
+        ..Fake::default()
+    }
+}
+
+/// Adds the numbers of `part` to those of `total`, key by key.
+fn add(total: &mut Value, part: &Value) {
+    match (total, part) {
+        (Value::Object(t), Value::Object(p)) => {
+            for (k, v) in p {
+                if k == "more" || k == "next" {
+                    continue;
+                }
+                add(t.entry(k.clone()).or_insert(Value::Null), v);
+            }
+        }
+        (t, Value::Number(n)) => *t = json!(t.as_u64().unwrap_or(0) + n.as_u64().unwrap()),
+        (t, v) => *t = v.clone(),
+    }
+}
+
+/// Calls `upgradeStock` until the answer has no `more`, each call an order of its own (applied
+/// before the next). Returns the summed counters, the number of calls and of orders.
+fn upgrade_all(f: &mut Fake) -> (Value, usize, usize) {
+    let c = clerk();
+    let mut params = json!({});
+    let (mut total, mut calls, mut orders) = (json!({}), 0, 0);
+    loop {
+        let out = upgrade_stock(&c, f, &params).unwrap();
+        calls += 1;
+        orders += f.orders.borrow().len();
+        apply(f);
+        add(&mut total, &out);
+        match out.get("next") {
+            Some(n) => {
+                assert_eq!(out["more"], true);
+                params = json!({ "next": n });
+            }
+            None => return (total, calls, orders),
+        }
+        assert!(calls < 1000, "no end");
+    }
+}
 
 /// A document with content of `media` (none for `None`).
 fn doc(id: &str, media: Option<&str>) -> Value {
@@ -99,7 +148,20 @@ fn apply(f: &mut Fake) {
     for order in orders {
         let mut locals: HashMap<String, String> = HashMap::new();
         for op in order.get("ops").unwrap_or(&order).as_array().unwrap() {
-            match op["op"].as_str().unwrap() {
+            let kind = op["op"].as_str().unwrap();
+            // the kernel refuses these at a frozen object (object.frozen), and the whole order with them
+            let target = match kind {
+                "detach" | "update" | "unlink" => Some(resolve(&locals, &op["id"])),
+                "link" => Some(resolve(&locals, &op["from"])),
+                _ => None,
+            };
+            if let Some(t) = target {
+                assert!(
+                    f.views.get(&t).is_none_or(|v| v["frozen"] != true),
+                    "{kind} at the frozen {t}: {op}"
+                );
+            }
+            match kind {
                 "create" => {
                     n += 1;
                     let id = format!("new-{n:03}");
@@ -242,15 +304,10 @@ fn created_for(f: &Fake, id: &str) -> Vec<(String, Map<String, Value>)> {
 #[test]
 fn the_stock_comes_over_and_a_second_run_writes_nothing() {
     let mut f = stock();
-    let out = on_upgrade(
-        &f,
-        &json!({ "on": "upgrade", "module": "dms", "from": "0.5.0-alpha.5", "to": "0.5.0-alpha.6" }),
-    )
-    .unwrap();
+    let out = upgrade_stock(&clerk(), &f, &json!({})).unwrap();
     assert_eq!(
         out,
         json!({
-            "on": "upgrade", "from": "0.5.0-alpha.5", "to": "0.5.0-alpha.6",
             "renderRecords": { "created": 6, "existing": 0, "withoutRecord": 0, "detached": 5, "frozen": 1, "doclingBacklog": 4 },
             "unpackRecords": { "created": 4, "existing": 0, "withoutRecord": 0, "detached": 1, "stateEnded": 3, "frozen": 1, "waiting": 1, "stale": 1 },
             "missingRecords": { "render": 2, "unpack": 0, "stageUnknown": 1 },
@@ -258,7 +315,6 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "binders": { "linked": 2, "present": 0, "unlinked": 1, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "frozenSkipped": 4,
             "doclingBacklog": 5,
-            "sections": 1,
         })
     );
     // the old record comes over: created, linked and detached in one order
@@ -345,12 +401,11 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
 
     // the second run: nothing to write; what stays at frozen objects is counted again
     apply(&mut f);
-    let again = on_upgrade(&f, &json!({ "on": "upgrade" })).unwrap();
+    let again = upgrade_stock(&clerk(), &f, &json!({})).unwrap();
     assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
     assert_eq!(
         again,
         json!({
-            "on": "upgrade",
             "renderRecords": { "created": 0, "existing": 1, "withoutRecord": 0, "detached": 0, "frozen": 1, "doclingBacklog": 0 },
             "unpackRecords": { "created": 0, "existing": 1, "withoutRecord": 0, "detached": 0, "stateEnded": 0, "frozen": 1, "waiting": 0, "stale": 0 },
             "missingRecords": { "render": 0, "unpack": 0, "stageUnknown": 0 },
@@ -358,7 +413,6 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "binders": { "linked": 0, "present": 1, "unlinked": 0, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "frozenSkipped": 4,
             "doclingBacklog": 0,
-            "sections": 1,
         })
     );
 }
@@ -446,27 +500,44 @@ fn sections_take_at_most_50_objects_and_go_on() {
         next,
         Cursor {
             step: Step::RenderRecords,
-            after: Some("d050".into())
+            after: Some("d050".into()),
+            within: None
         }
     );
     assert_eq!(f.orders.borrow().len(), DOCUMENTS_PER_SECTION);
     assert_eq!(Cursor::from_state(&next.to_state()), Some(next.clone()));
     assert_eq!(next.to_state(), json!({ "step": "renderRecords", "after": "d050" }));
     assert_eq!(Cursor::from_state(&json!({ "step": "unknown" })), None);
-    // the whole hook: 120 records, then 120 documents in each of the two steps over documents
-    let f = tenant(
+    let within = Cursor {
+        step: Step::Binders,
+        after: Some("b1".into()),
+        within: Some(("b2".into(), 7)),
+    };
+    assert_eq!(
+        within.to_state(),
+        json!({ "step": "binders", "after": "b1", "binder": "b2", "at": 7 })
+    );
+    assert_eq!(Cursor::from_state(&within.to_state()), Some(within));
+    assert_eq!(Cursor::from_state(&json!({ "step": "mdplain", "binder": "b2", "at": 7 })), None);
+    // call after call to the end: 120 records, then 120 documents in each of the two steps over
+    // documents
+    let mut f = tenant(
         (1..=120)
             .map(|i| rendition(doc(&format!("d{i:03}"), Some(PDF)), "ocr", "failed", 3))
             .collect(),
         &[],
     );
-    let out = on_upgrade(&f, &json!({})).unwrap();
+    let (out, calls, orders) = upgrade_all(&mut f);
     assert_eq!(out["renderRecords"]["created"], 120);
-    assert_eq!(out["sections"], 8, "360 objects in sections of 50");
-    assert_eq!(f.orders.borrow().len(), 120);
+    assert_eq!(out["renderRecords"]["detached"], 120);
+    assert_eq!(calls, 8, "360 objects in calls of 50");
+    assert_eq!(orders, 120);
+    // from the start again: nothing to write
+    let (again, _, orders) = upgrade_all(&mut f);
+    assert_eq!((again["renderRecords"]["created"].clone(), orders), (json!(0), 0));
 }
 
-/// The step for `mdplain` ends a section after 8 MiB of `md` read.
+/// The step for `mdplain` reads no further document once 8 MiB of `md` and `mdplain` are read.
 #[test]
 fn a_section_reads_at_most_8_mib_of_md() {
     let big = "word ".repeat(3 * 1024 * 1024 / 5);
@@ -521,17 +592,15 @@ fn frozen_binders_and_frozen_documents_are_counted() {
     );
 }
 
-/// The hook is declared for activation and upgrade, runs only as a hook, as the first carrier; the
-/// carrier may write binders, to put documents into `items`.
+/// The stock is brought over by an operation for a clerk in the module room, not by a lifecycle
+/// hook; the carrier may write binders, to put documents into `items`.
 #[test]
-fn the_hook_is_declared() {
+fn the_operation_is_declared() {
     let flat = super::module_flat();
-    assert!(flat.contains(r#"{ name: "onUpgrade", hookOnly: true }"#));
-    assert!(flat.contains(r#"{ on: "activate", op: "onUpgrade" }"#));
-    assert!(flat.contains(r#"{ on: "upgrade", op: "onUpgrade" }"#));
+    assert!(flat.contains(r#"{ name: "upgradeStock", impersonates: ["system"] }"#));
     assert!(
-        flat.contains(r#"carriers: CarrierDef[] = [ { name: "system", profiles: ["keeper"] },"#),
-        "system is the first carrier"
+        !flat.contains(r#"on: "upgrade""#) && !flat.contains(r#"on: "activate""#),
+        "no lifecycle hook"
     );
     let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
     assert!(keeper.contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" }"#));
@@ -539,5 +608,133 @@ fn the_hook_is_declared() {
         keeper.contains(r#"{ sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" }"#)
     );
     let component = include_str!("../../../component/src/lib.rs");
-    assert!(component.contains(r#""onUpgrade" => dms_logic::on_upgrade(&caller, &params)"#));
+    assert!(component.contains("dms_logic::upgrade_stock(&caller, &Kernel(&system), &params)"));
+}
+
+/// Only a clerk in the module room calls it; `next` must be one of its positions.
+#[test]
+fn only_a_clerk_in_the_module_room_brings_the_stock_over() {
+    let f = stock();
+    let mut elsewhere = clerk();
+    elsewhere.may_on = vec![("r-x".into(), "create@dms:Binder".into())];
+    let e = upgrade_stock(&elsewhere, &f, &json!({})).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+    assert!(f.orders.borrow().is_empty());
+    for next in [
+        json!("renderRecords"),
+        json!({ "step": "U" }),
+        json!({ "step": "binders", "binder": "b1" }),
+    ] {
+        let e = upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap_err();
+        assert!(e.contains("dms.bad_params"), "{next}: {e}");
+    }
+    assert!(f.orders.borrow().is_empty());
+}
+
+/// The cases at the edges of the steps.
+#[test]
+fn edge_cases_of_the_steps() {
+    let ur = |id: &str, doc: &str, attrs: Value| {
+        let mut a = attrs;
+        a["documentId"] = json!(doc);
+        json!({ "id": id, "types": [{ "type": "dms:UnpackRecord" }], "parts": [{ "type": "dms:UnpackRecord", "attributes": a }], "references": {} })
+    };
+    let rr = |id: &str, doc: &str| {
+        json!({ "id": id, "types": [{ "type": "dms:RenderRecord" }],
+               "parts": [{ "type": "dms:RenderRecord", "attributes": { "documentId": doc, "mediaType": PDF, "hasMd": false, "mdTries": 0 } }],
+               "references": {} })
+    };
+    let mut inner = doc("e02", Some(ZIP));
+    inner["references"]["container"] = json!(["e01"]);
+    let mut f = tenant(
+        vec![
+            // an archive in an archive not unpacked yet: waits
+            doc("e01", Some(ZIP)),
+            ur("rec-e01", "e01", json!({ "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 })),
+            inner,
+            // a mail and an unknown type with an old record: only detached
+            rendition(doc("e03", Some(MAIL)), "text", "ok", 1),
+            rendition(doc("e04", Some("application/x-unknown")), "text", "ok", 1),
+            // a JPEG with md and no record
+            doc("e05", Some(JPEG)),
+            // an old record at a document that has a record already: only detached
+            rendition(doc("e06", Some(PDF)), "ocr", "ok", 1),
+            rr("rec-e06", "e06"),
+            // waiting with an attached attempt
+            unpack_state(
+                attached(
+                    doc("e07", Some(ZIP)),
+                    "dms:UnpackAttempt",
+                    json!({ "unpackOutcome": "partial", "unpackParts": 1, "unpackBytes": 1, "unpackTries": 1 }),
+                ),
+                "waiting",
+            ),
+            // a frozen document with only unpackState
+            frozen(unpack_state(doc("e08", Some(ZIP)), "started")),
+        ],
+        &["e05"],
+    );
+    let (out, _, _) = upgrade_all(&mut f);
+    assert_eq!(
+        out["renderRecords"],
+        json!({ "created": 0, "existing": 1, "withoutRecord": 2, "detached": 3, "frozen": 0, "doclingBacklog": 0 })
+    );
+    assert_eq!(
+        out["unpackRecords"],
+        json!({ "created": 2, "existing": 0, "withoutRecord": 0, "detached": 1, "stateEnded": 1, "frozen": 1, "waiting": 1, "stale": 1 })
+    );
+    assert_eq!(out["missingRecords"], json!({ "render": 0, "unpack": 1, "stageUnknown": 1 }));
+    let state_of = |doc: &str| {
+        f.views
+            .values()
+            .find(|v| v["parts"][0]["type"] == "dms:UnpackRecord" && v["parts"][0]["attributes"]["documentId"] == doc)
+            .map(|v| v["parts"][0]["attributes"].get("unpackState").cloned())
+    };
+    assert_eq!(state_of("e02"), Some(Some(json!("waiting"))), "the inner archive waits");
+    assert_eq!(state_of("e07"), Some(Some(json!("waiting"))));
+    assert_eq!(state_of("e08"), Some(Some(json!("stale"))));
+    assert_eq!(f.views["e08"]["parts"][0]["attributes"]["unpackState"], "started", "frozen: stays");
+    let e05: Vec<&Value> = f
+        .views
+        .values()
+        .filter(|v| v["parts"][0]["type"] == "dms:RenderRecord" && v["parts"][0]["attributes"]["documentId"] == "e05")
+        .collect();
+    assert_eq!(e05.len(), 1);
+    assert_eq!(e05[0]["parts"][0]["attributes"]["mdNote"], NOTE_STAGE_UNKNOWN);
+    assert_eq!(e05[0]["parts"][0]["attributes"]["doclingBacklog"], true);
+    for id in ["e03", "e04", "e06"] {
+        assert!(!f.views[id]["types"].to_string().contains("dms:Rendition"), "{id}");
+    }
+}
+
+/// A binder with more documents than a call handles, and more than the object view lists
+/// (`referencesTruncated`): the calls go on within the binder; a frozen document stays at the
+/// end and is passed over by the next call.
+#[test]
+fn a_large_binder_is_handled_over_several_calls() {
+    let ids: Vec<String> = (1..=150).map(|i| format!("d{i:03}")).collect();
+    let mut objects: Vec<Value> = ids
+        .iter()
+        .map(|i| {
+            let d = concerns(doc(i, None), "b1");
+            if i == "d005" { frozen(d) } else { d }
+        })
+        .collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let mut b1 = binder("b1", &refs, &refs[..120]);
+    // the view lists only the first of each end; the fake pages the stored lists
+    b1["referencesTruncated"] = json!(["documents", "items"]);
+    objects.push(b1);
+    let mut f = tenant(objects, &[]);
+    let (out, calls, _) = upgrade_all(&mut f);
+    assert_eq!(
+        out["binders"],
+        json!({ "linked": 30, "present": 120, "unlinked": 149, "frozenDocuments": 1, "frozenBinders": 0, "frozenBinderLinks": 0 })
+    );
+    assert!(calls > 3, "{calls}");
+    assert_eq!(f.views["b1"]["references"]["documents"], json!(["d005"]));
+    assert_eq!(f.views["b1"]["references"]["items"].as_array().unwrap().len(), 150);
+    // again: the frozen document is present, nothing written
+    let (again, _, orders) = upgrade_all(&mut f);
+    assert_eq!((again["binders"]["present"].clone(), orders), (json!(1), 0));
 }

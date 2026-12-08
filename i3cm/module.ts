@@ -74,7 +74,7 @@ export const profiles: ProfileDef[] = [
    * carrier created whose `looseOf` names the whole; anything else linked by `of` or
    * `containerOf` is never moved or deleted); keeps the records of rendering and unpacking; places and
    * moves documents for `file`, which checks the caller first. The attached records of earlier
-   * versions are only read and detached. In the hook `onUpgrade` it brings the stock of earlier
+   * versions are only read and detached. In the operation `upgradeStock` it brings the stock of earlier
    * versions over: records from the attached ones, and documents that earlier versions put into a
    * binder through `concerns` into the binder's `items` (read and write on binders).
    */
@@ -139,9 +139,11 @@ export const carriers: CarrierDef[] = [
  *   and loose images and parts whose whole is gone, for a clerk in the module room;
  * - `onContent`, `onText` and `onGone` are hooks: new content, a written or ended `md`, a deleted
  *   document (its records and its loose images and parts go);
- * - `onUpgrade` is the lifecycle hook: it brings the stock of versions before 0.5 over (records as
- *   objects of their own, the backlog of docling, `mdplain`, binders over `items`); repeatable, it
- *   writes nothing where the stock is in step, and leaves what is frozen as it is.
+ * - `upgradeStock {next?}` brings the stock of versions before 0.5 over (records as objects of their
+ *   own, the backlog of docling, `mdplain`, binders over `items`), for a clerk in the module room:
+ *   at most 50 documents per call, `more` and `next` to go on; repeatable, it writes nothing where
+ *   the stock is in step, and leaves what is frozen as it is. Not a lifecycle hook: the kernel runs
+ *   those in one order under its time limit, and a large tenant would never get through.
  */
 export const operations: OperationDef[] = [
   { name: "import", impersonates: ["system"] },
@@ -156,7 +158,7 @@ export const operations: OperationDef[] = [
   { name: "onContent", impersonates: ["system"], hookOnly: true },
   { name: "onText", impersonates: ["system"], hookOnly: true },
   { name: "onGone", impersonates: ["system"], hookOnly: true },
-  { name: "onUpgrade", hookOnly: true },
+  { name: "upgradeStock", impersonates: ["system"] },
 ];
 export const hooks: HookDef[] = [
   /** New content of a document (also of subtypes): records, new `contentHash`, derived results discarded. */
@@ -165,9 +167,6 @@ export const hooks: HookDef[] = [
   { type: "dms:Document", on: "text", textType: "dms:md", phase: "after", op: "onText" },
   /** A document with content deleted (also parts deleted with their whole): its records and its loose images and parts go. */
   { filter: "@stored", on: "leave", op: "onGone" },
-  /** Lifecycle: the stock of earlier versions, in a tenant that gets the module or a new version of it (as the carrier `system`). */
-  { on: "activate", op: "onUpgrade" },
-  { on: "upgrade", op: "onUpgrade" },
 ];
 
 /**

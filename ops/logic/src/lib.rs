@@ -17,8 +17,9 @@
 //! * `alignRooms` puts the loose images and parts of documents into the rooms of their whole.
 //! * Hooks: `onContent` (new content: records, `contentHash`, derived results discarded), `onText`
 //!   (new or ended `md`: `mdplain` cut from it, record in step), `onGone` (a deleted document: its
-//!   records go), `onUpgrade` (the stock of earlier versions brought to the records as objects of
-//!   their own, see [`upgrade`]).
+//!   records go).
+//! * `upgradeStock` brings the stock of earlier versions to the records as objects of their own,
+//!   one budgeted call at a time (see [`upgrade`]).
 //!
 //! The records of rendering and unpacking are objects of their own in the work room, one per
 //! document and kind, found by `documentId` (`records`). They are the renderers' and unpackers'
@@ -58,7 +59,7 @@ pub use retry::{retry, sweep_records};
 pub use source::create_scan_source;
 pub use text::on_text;
 pub use unpack::{add_parts, finish_unpack};
-pub use upgrade::on_upgrade;
+pub use upgrade::upgrade_stock;
 
 /// The module's carriers as the catalog names them (qualified with the module).
 pub const CARRIER_SYSTEM: &str = "dms:system";
