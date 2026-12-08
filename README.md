@@ -95,7 +95,8 @@ room an assignment names and in the rooms below it; without a room in the
 assignment, it holds in the profile's own fixed room. The records lie in
 `dms-work` directly below the root room: a `clerk` assigned at a room other
 than the root room (also at `dms`) does not read the records; `retry` still
-works for documents in its rooms, `sweepRecords` does not. The full table is in
+works for documents in its rooms, `sweepRecords` only when assigned at `dms`
+or above. The full table is in
 [docs/tenant-admin/](docs/tenant-admin/README.md#profiles).
 
 | Profile | In short |

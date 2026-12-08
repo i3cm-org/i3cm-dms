@@ -121,11 +121,13 @@ Checked before anything is written, in this order: the parameters; the caller
 (reads the document, writes its record, `derive` on the document); a gone
 document (`done: "document_gone"`); other content (`dms.content_changed`); no
 rendering record (`dms.not_renderable`, 409: no tool family handles the media
-type, or the document has no record yet: a clerk gives it one with `retry`); `md` present (`done: "md_present"` when the record said otherwise,
-else `dms.md_present`, 409); a mail (`dms.render_mail`); no content
-(`done: "no_content"`, the record is deleted; formerly `dms.no_content`); `stage` (`dms.stage_mismatch`); `poor` with `md` on a stage
-another follows (`dms.poor_not_final`); more than 500 images of an earlier `md`
-to replace (`dms.too_many_images`).
+type, or the document has no record yet: a clerk gives it one with `retry`);
+`md` present (`done: "md_present"` when the record said otherwise, else
+`dms.md_present`, 409); a mail (`dms.render_mail`); no content
+(`done: "no_content"`, the record is deleted; formerly `dms.no_content`);
+`stage` (`dms.stage_mismatch`); `poor` with `md` on a stage another follows
+(`dms.poor_not_final`); more than 500 images of an earlier `md` to replace
+(`dms.too_many_images`).
 
 Then the first write: one update of the rendering record in the caller's
 identity, bound to the version of the record read at the start (another
@@ -171,9 +173,12 @@ keeps the images the document has, sets `imagesPending = true` at the record,
 adds `images omitted: frozen` to its `mdNote`. The answer carries
 `imagesOmitted` (the number of images the call gave, also 0) at every frozen
 document, whatever the outcome. A call that stores no `md` (`failed`, `empty`,
-`skipped`, `poor` without `md`) leaves `imagesPending` and `mdNote` without
-that addition: the mark of an earlier attempt that stored `md` stays. A later version stores them as
-objects of their own (see [../planned.md](../planned.md)).
+`skipped`, `poor` without `md`) leaves `imagesPending` as it is, so the mark of
+an earlier attempt that stored `md` stays; its `mdNote` is set anew like on
+every call, without the note about images. This case is hardly reached in
+practice: a frozen document gets no new content, so its record rarely goes
+back to a stage after an attempt that stored `md`. A later version stores the
+images as objects of their own (see [../planned.md](../planned.md)).
 
 Also refused: texts with `data:` URIs (`dms.md_inline_image`), two images of
 the same name (`dms.image_name_taken`), documents the caller cannot read. A

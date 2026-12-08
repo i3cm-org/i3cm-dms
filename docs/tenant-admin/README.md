@@ -53,21 +53,21 @@ which act only inside the module's operations and hooks. They are not meant for 
 profile act there. The records lie in `dms-work`, directly below the root room: a `clerk`,
 `renderer` or `unpacker` assigned at another room (also at `dms`) does not reach them. Such a
 clerk does not read the records; `retry` still works for documents in its rooms, `sweepRecords`
-does not. Renderers and unpackers need the records: assign them without a room, or at the root
-room.
+only when assigned at `dms` or above. Renderers and unpackers need the records: assign them
+without a room, or at the root room.
 
 ### Starting work again
 
-A clerk has a document rendered again with `POST /v1/modules/dms/ops/retry` and
-`{"id": "<document id>", "what": "render"}`, and an archive unpacked again with
-`"what": "unpack"` (repeat while the answer says `more: true`; at most 50 parts go per call). The
-clerk must be a clerk in a room of the document. `retry` also gives a document without a record
-one: documents stored under 0.5.0-alpha.1 have none and stay out of the work lists until they get
-new content or `retry`. While a renderer or unpacker holds the lock on the record, `retry` fails
-with `lock.held`; try again when the lock is released. Frozen images and parts are kept. After redacting
-a document's content or `md`, call `retry` as well: redacting runs no hooks of the module. Records
-of documents deleted without hooks are cleared with `sweepRecords` (`{}` first, then `{"after":
-"<next>"}` until the answer has no `next`), by a clerk in the module room. Details:
+A clerk has a document rendered again with `POST /v1/modules/dms/ops/retry` and `{"id": "<document
+id>", "what": "render"}`, and an archive unpacked again with `"what": "unpack"` (repeat while the
+answer says `more: true`; at most 50 parts go per call). The clerk must be a clerk in a room of the
+document. `retry` also gives a document without a record one: documents stored under 0.5.0-alpha.1
+have none and stay out of the work lists until they get new content or `retry`. While a renderer or
+unpacker holds the lock on the record, `retry` fails with `lock.held`; try again when the lock is
+released. Frozen images and parts are kept. After redacting a document's content or `md`, call
+`retry` as well: redacting runs no hooks of the module. Records of documents deleted without hooks
+are cleared with `sweepRecords` (`{}` first, then `{"after": "<next>"}` until the answer has no
+`next`), by a clerk in the module room. Details:
 [../developer/operations.md](../developer/operations.md#retry).
 
 ### Filing documents into rooms

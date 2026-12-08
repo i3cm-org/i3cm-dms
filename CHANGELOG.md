@@ -30,8 +30,9 @@ meant for production tenants; existing records are not moved yet (no upgrade hoo
   `dms.md_present` remains for a record that already says `hasMd`.
 - **Frozen documents are in the work lists again.** `render` stores `md` for them without images:
   it answers `imagesOmitted` (the number of images given, unused; at every frozen document, also
-  0) and sets `imagesPending` at the record when it stores `md`. A frozen archive is not unpacked: `addParts` (an empty list suffices) and `finishUnpack`
-  close its record with `skipped`, note `frozen`.
+  0) and sets `imagesPending` at the record when it stores `md`. A frozen archive is not unpacked:
+  `addParts` (an empty list suffices) and `finishUnpack` close its record with `skipped`, note
+  `frozen`.
 - **Leftover parts are `stale`.** An archive whose parts of earlier content are not all deleted has
   its record marked `stale` (formerly `unpackState` `started` at the document); `addParts` and
   `finishUnpack` refuse it with `dms.unpack_stale` (409) until a clerk clears it with `retry`.

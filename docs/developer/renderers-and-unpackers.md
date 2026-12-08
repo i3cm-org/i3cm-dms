@@ -88,18 +88,17 @@ without `md` on a stage another stage follows; the next stage needs the document
 With 0.5, docling also runs after a successful text layer or OCR and replaces `md` (see
 [../planned.md](../planned.md#texts)).
 
-**Conflicts.** The order of `render` is bound to the version of the record read at its start.
-While another agent holds the record's lock, a call gets `lock.held`. A second renderer without a
-lock gets `version.changed` if the first wrote in between, and `dms.md_present` if it reads the
-document after the first has written. `dms.md_present` is an error only while the record agrees
-that `md` is there; when `md` came another way and the record did not know it yet, the answer is
-`done: "md_present"` with success. On `version.changed` someone wrote the record since you read
-it (new content, a `retry`, another renderer): release the lock and store nothing; if the
-document still needs work, its record comes back in the list. Other content than `contentHash` names gives
-`dms.content_changed`: release the lock, the new content comes back in the list. While someone
-else holds a lock on the **document** itself (a clerk editing it), the module's writes fail with
-`lock.held`; release the record's lock and try again later. In every error case nothing is
-written.
+**Conflicts.** The order of `render` is bound to the version of the record read at its start. While
+another agent holds the record's lock, a call gets `lock.held`. A second renderer without a lock
+gets `version.changed` if the first wrote in between, and `dms.md_present` if it reads the document
+after the first has written. `dms.md_present` is an error only while the record agrees that `md` is
+there; when `md` came another way and the record did not know it yet, the answer is `done:
+"md_present"` with success. On `version.changed` someone wrote the record since you read it (new
+content, a `retry`, another renderer): release the lock and store nothing; if the document still
+needs work, its record comes back in the list. Other content than `contentHash` names gives
+`dms.content_changed`: release the lock, the new content comes back in the list. While someone else
+holds a lock on the **document** itself (a clerk editing it), the module's writes fail with
+`lock.held`; release the record's lock and try again later. In every error case nothing is written.
 
 ## Unpacker loop
 
