@@ -66,6 +66,19 @@ frozen under 0.4.3 stay frozen, although binders are `@noFreeze` from now on.
    `failedIds`) and goes on, so the stock after it is brought over. A later run from the
    beginning tries it again.
 
+   **Addendum for 0.5.1: marks replace the list in `skip`.** In 0.5.0 every object passed over
+   stayed in `skip` until its step ended, and an object that failed in one step failed again in
+   each later step and in every run, each time at the cost of a failed call. Since 0.5.1 the call
+   that passes an object over writes a mark, `dms:UpgradeFailure` in the work room (`objectId`,
+   `step`, `cause`), and ends there. Every step passes marked objects over, in this run and in
+   later ones; `skip` carries only the objects of the one failed call before. A run with
+   `retryFailed` deletes the marks first and tries those objects again. A failure is named by the
+   holder of the failed write: a link at a binder's `items` names the binder, which is then
+   passed over as a whole. When writing the mark fails too, the call answers
+   `dms.upgrade_mark_failed`, and its `next` passes the object over without a mark. The marks are
+   reported in a step of its own at the end of the run (`report`), which only reads, at most
+   1000 marks per call.
+
 ## Alternatives considered
 
 - **A lifecycle hook** (`upgrade`, `activate`): runs in the one order that records the new version,

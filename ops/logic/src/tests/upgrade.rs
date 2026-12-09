@@ -67,6 +67,47 @@ fn upgrade_all(f: &mut Fake) -> (Value, usize, usize) {
     }
 }
 
+/// Calls `upgradeStock` from `params` until the answer has no `more`, as [`upgrade_all`]. Returns
+/// the last answer and the summed counters.
+fn run_to_end(f: &mut Fake, params: Value) -> (Value, Value) {
+    let c = clerk();
+    let mut params = params;
+    let mut total = json!({});
+    for _ in 0..1000 {
+        let out = upgrade_stock(&c, f, &params).unwrap();
+        apply(f);
+        add(&mut total, &out);
+        match out.get("next") {
+            Some(n) => params = json!({ "next": n }),
+            None => return (out, total),
+        }
+    }
+    panic!("no end")
+}
+
+/// The rendering records of the document `id` in the views.
+fn records_of(f: &Fake, id: &str) -> usize {
+    f.views
+        .values()
+        .filter(|v| v["types"][0]["type"] == "dms:RenderRecord" && v["parts"][0]["attributes"]["documentId"] == id)
+        .count()
+}
+
+/// The failure marks in the views, as `(objectId, step)`, sorted.
+fn marks(f: &Fake) -> Vec<(String, String)> {
+    let mut m: Vec<(String, String)> = f
+        .views
+        .values()
+        .filter(|v| v["types"][0]["type"] == "dms:UpgradeFailure")
+        .map(|v| {
+            let a = &v["parts"][0]["attributes"];
+            (a["objectId"].as_str().unwrap().into(), a["step"].as_str().unwrap().into())
+        })
+        .collect();
+    m.sort();
+    m
+}
+
 /// A document with content of `media` (none for `None`).
 fn doc(id: &str, media: Option<&str>) -> Value {
     let mut v = json!({ "id": id, "rooms": ["r-dms"], "types": [{ "type": "dms:Document" }],
@@ -326,7 +367,9 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "frozenSkipped": 4,
             "doclingBacklog": 5,
             "failed": 0,
-            "failures": { "marked": 0, "cleared": 0 },
+            "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
+            "more": true,
+            "next": { "step": "report", "after": null },
         })
     );
     // the old record comes over: created, linked and detached in one order
@@ -426,7 +469,9 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "frozenSkipped": 4,
             "doclingBacklog": 0,
             "failed": 0,
-            "failures": { "marked": 0, "cleared": 0 },
+            "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
+            "more": true,
+            "next": { "step": "report", "after": null },
         })
     );
 }
@@ -435,7 +480,8 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
 /// is written.
 #[test]
 fn every_step_is_repeatable_on_its_own() {
-    for step in Step::ALL {
+    // the report only reads
+    for step in Step::ALL.into_iter().filter(|s| *s != Step::Report) {
         let mut f = stock();
         let mut run = Run::default();
         let mut cursor = Some(Cursor::start(step));
@@ -518,6 +564,7 @@ fn sections_take_at_most_50_objects_and_go_on() {
             after: Some("d050".into()),
             within: None,
             skip: vec![],
+            tally: None,
         }
     );
     assert_eq!(f.orders.borrow().len(), DOCUMENTS_PER_SECTION);
@@ -529,6 +576,7 @@ fn sections_take_at_most_50_objects_and_go_on() {
         after: Some("b1".into()),
         within: Some(("b2".into(), 7)),
         skip: vec![],
+        tally: None,
     };
     assert_eq!(
         within.to_state(),
@@ -547,7 +595,7 @@ fn sections_take_at_most_50_objects_and_go_on() {
     let (out, calls, orders) = upgrade_all(&mut f);
     assert_eq!(out["renderRecords"]["created"], 120);
     assert_eq!(out["renderRecords"]["detached"], 120);
-    assert_eq!(calls, 8, "360 objects in calls of 50");
+    assert_eq!(calls, 9, "360 objects in calls of 50, and the report");
     assert_eq!(orders, 120);
     // from the start again: nothing to write
     let (again, _, orders) = upgrade_all(&mut f);
@@ -574,6 +622,7 @@ fn a_section_reads_at_most_8_mib_of_md() {
             after: Some("d003".into()),
             within: None,
             skip: vec![],
+            tally: None,
         }
     );
     assert_eq!(run.report.mdplain_written, 3);
@@ -601,7 +650,11 @@ fn frozen_binders_and_frozen_documents_are_counted() {
         &[],
     );
     let mut run = Run::default();
-    assert_eq!(section(&f, &mut run, Cursor::start(Step::Binders)).unwrap(), None);
+    // the report follows in a call of its own
+    assert_eq!(
+        section(&f, &mut run, Cursor::start(Step::Binders)).unwrap(),
+        Some(Cursor::start(Step::Report))
+    );
     let r = &run.report;
     assert_eq!(
         (r.binders_linked, r.binders_present, r.binders_unlinked, r.binders_frozen_documents),
@@ -801,47 +854,51 @@ fn a_failing_document_is_passed_over_and_marked() {
     let next = err["params"]["next"].clone();
     let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": next }))).unwrap();
     assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(1), json!(["d02"])));
-    assert_eq!(out["failures"], json!({ "marked": 1, "cleared": 0 }));
+    assert_eq!(out["failures"], json!({ "marked": 1, "cleared": 0, "unmarked": 0 }));
     assert_eq!(out["renderRecords"]["created"], 1);
     assert_eq!(out["next"], json!({ "step": "renderRecords", "after": "d02" }));
     let mark = json!({ "op": "create", "ref": "dms-uf-d02", "room": crate::WORK_ROOM,
         "types": { "dms:UpgradeFailure": { "objectId": "d02", "step": "renderRecords", "cause": "lock.held" } } });
     assert!(f.ops().contains(&mark));
     apply(&mut f);
-    // the rest of the run: the mark passes the document over in the later steps
+    // the rest of the run: the mark passes the document over in the later steps (counted in each,
+    // listed once); the report follows in a call of its own, which only reads
     let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": out["next"] }))).unwrap();
-    assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(1), json!(["d02"])));
+    assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(2), json!(["d02"])));
     assert_eq!(out["renderRecords"]["created"], 1);
-    assert!(out.get("next").is_none(), "{out}");
+    assert_eq!(out["next"], json!({ "step": "report", "after": null }));
     assert!(created_for(&f, "d02").is_empty());
     assert_eq!(created_for(&f, "d03").len(), 1);
     apply(&mut f);
+    let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": out["next"] }))).unwrap();
+    assert!(f.orders.borrow().is_empty(), "the report only reads");
+    assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(1), json!(["d02"])));
+    assert!(out.get("next").is_none(), "{out}");
     f.fail_at = None;
     // a run from the start passes the marked document over and reports it again
-    let again = upgrade_stock(&c, &f, &json!({})).unwrap();
+    let (again, total) = run_to_end(&mut f, json!({}));
     assert_eq!(
         (
-            again["renderRecords"]["created"].clone(),
+            total["renderRecords"]["created"].clone(),
             again["failed"].clone(),
             again["failedIds"].clone()
         ),
         (json!(0), json!(1), json!(["d02"]))
     );
-    apply(&mut f);
+    assert_eq!(records_of(&f, "d02"), 0);
     // with retryFailed the marks go first and the document comes over
-    let retried = upgrade_stock(&c, &f, &json!({ "retryFailed": true })).unwrap();
+    let (retried, total) = run_to_end(&mut f, json!({ "retryFailed": true }));
     assert_eq!(
         (
-            retried["renderRecords"]["created"].clone(),
+            total["renderRecords"]["created"].clone(),
             retried["failed"].clone(),
-            retried["failures"].clone()
+            total["failures"].clone()
         ),
-        (json!(1), json!(0), json!({ "marked": 0, "cleared": 1 }))
+        (json!(1), json!(0), json!({ "marked": 0, "cleared": 1, "unmarked": 0 }))
     );
     assert!(retried.get("failedIds").is_none());
-    assert_eq!(created_for(&f, "d02").len(), 1);
-    apply(&mut f);
-    assert!(!f.views.values().any(|v| v["types"][0]["type"] == "dms:UpgradeFailure"));
+    assert_eq!(records_of(&f, "d02"), 1);
+    assert!(marks(&f).is_empty());
     let e = upgrade_stock(&c, &f, &json!({ "retryFailed": "yes" })).unwrap_err();
     assert!(e.contains("\"param\":\"retryFailed\""), "{e}");
 }
@@ -885,8 +942,17 @@ fn a_failing_document_of_a_binder_is_passed_over() {
     apply(&mut f);
     let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": out["next"] }))).unwrap();
     assert_eq!(out["binders"]["linked"], 1);
-    assert!(out.get("next").is_none(), "the binder and the step are done: {out}");
+    assert_eq!(
+        out["next"],
+        json!({ "step": "report", "after": null }),
+        "the binder and the step are done"
+    );
+    apply(&mut f);
+    let out = upgrade_stock(&c, &f, &json!({ "next": out["next"] })).unwrap();
+    assert!(out.get("next").is_none());
     assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(1), json!(["d02"])));
+    assert_eq!(marks(&f), vec![("d02".to_string(), "binders".to_string())]);
+    assert_eq!(f.views["b1"]["references"]["documents"], json!(["d02"]));
 }
 
 /// `skip` comes back in `next` while its objects are not reached, and is checked as part of `next`.
@@ -896,16 +962,19 @@ fn skip_travels_in_next() {
         step: Step::Mdplain,
         after: Some("d01".into()),
         within: None,
+        tally: None,
         skip: vec![
             Skip {
                 step: Step::Binders,
                 id: "d07".into(),
                 cause: String::new(),
+                unmarked: false,
             },
             Skip {
                 step: Step::Mdplain,
                 id: "d08".into(),
                 cause: "lock.held".into(),
+                unmarked: false,
             },
         ],
     };
@@ -941,6 +1010,7 @@ fn skip_travels_in_next() {
         step: Step::RenderRecords,
         id: "d055".into(),
         cause: "lock.held".into(),
+        unmarked: false,
     };
     start.skip = vec![skip.clone()];
     let next = section(&f, &mut run, start).unwrap().unwrap();
@@ -976,13 +1046,13 @@ fn one_call_creates_several_records_under_their_own_names() {
 }
 
 /// Calls `upgradeStock` from `first` to the end as an operator would: each call is a kernel order
-/// of its own; a call that fails (`dms.upgrade_object_failed`) writes nothing, and the next call
-/// goes on from its `next`. Returns the last answer, the summed counters of the successful calls
-/// and the number of failed calls.
-fn upgrade_through_failures(f: &mut Fake, first: Value) -> (Value, Value, usize) {
+/// of its own; a call that fails (`dms.upgrade_object_failed`, `dms.upgrade_mark_failed`) writes
+/// nothing, and the next call goes on from its `next`. Returns the last answer, the summed counters
+/// of the successful calls and the errors of the failed calls.
+fn upgrade_through_failures(f: &mut Fake, first: Value) -> (Value, Value, Vec<Value>) {
     let c = clerk();
     let mut params = first;
-    let (mut total, mut failed_calls, mut calls) = (json!({}), 0, 0);
+    let (mut total, mut errors, mut calls) = (json!({}), vec![], 0);
     loop {
         calls += 1;
         assert!(calls < 2000, "no end");
@@ -990,23 +1060,35 @@ fn upgrade_through_failures(f: &mut Fake, first: Value) -> (Value, Value, usize)
         match out {
             Err(e) => {
                 let err: Value = serde_json::from_str(&e).unwrap();
-                assert_eq!(err["error_id"], "dms.upgrade_object_failed", "{e}");
+                assert!(
+                    ["dms.upgrade_object_failed", "dms.upgrade_mark_failed"].contains(&err["error_id"].as_str().unwrap()),
+                    "{e}"
+                );
+                assert_eq!(err["status"], 409);
                 assert!(f.orders.borrow().is_empty(), "the failed call writes nothing");
                 let next = &err["params"]["next"];
                 assert!(next["skip"].as_array().is_some_and(|s| s.len() <= 2), "{next}");
                 params = json!({ "next": next });
-                failed_calls += 1;
+                errors.push(err);
             }
             Ok(out) => {
                 apply(f);
                 add(&mut total, &out);
                 match out.get("next") {
                     Some(n) => params = json!({ "next": n }),
-                    None => return (out, total, failed_calls),
+                    None => return (out, total, errors),
                 }
             }
         }
     }
+}
+
+/// The error ids and object ids of failed calls.
+fn named(errors: &[Value]) -> Vec<(String, String)> {
+    errors
+        .iter()
+        .map(|e| (e["error_id"].as_str().unwrap().into(), e["params"]["id"].as_str().unwrap().into()))
+        .collect()
 }
 
 /// 120 objects fail, 20 in each step, in one run over 180 objects: the run ends, every failure is
@@ -1048,15 +1130,31 @@ fn a_run_with_120_failures_in_every_step_ends_and_a_retry_brings_them_over() {
         .iter()
         .flat_map(|p| ids(p).into_iter().take(20))
         .collect();
-    f.fail_on = failing.iter().map(|id| (id.clone(), LOCKED.to_string())).collect();
+    // a lock on the document; in the step for missing records, the record's creation fails (a lock
+    // does not stop linking the record to the document)
+    f.fail_on = failing
+        .iter()
+        .map(|id| {
+            let at = if id.starts_with('d') { format!("dms-rr-{id}") } else { id.clone() };
+            (at, LOCKED.to_string())
+        })
+        .collect();
 
-    let (last, total, failed_calls) = upgrade_through_failures(&mut f, json!({}));
-    assert_eq!(failed_calls, 120, "each failure costs one call");
+    let (last, total, errors) = upgrade_through_failures(&mut f, json!({}));
+    assert_eq!(errors.len(), 120, "each failure costs one call");
+    let mut failed_ids: Vec<String> = named(&errors)
+        .into_iter()
+        .map(|(e, id)| {
+            assert_eq!(e, "dms.upgrade_object_failed");
+            id
+        })
+        .collect();
+    failed_ids.sort();
+    assert_eq!(failed_ids, failing, "each failing object once, under its own id");
     assert_eq!(last["failed"], 120);
     assert_eq!(last["failedIds"].as_array().unwrap().len(), crate::upgrade::MAX_FAILED_IDS);
     assert_eq!(total["failures"]["marked"], 120);
-    let marks: Vec<&Value> = f.views.values().filter(|v| v["types"][0]["type"] == "dms:UpgradeFailure").collect();
-    assert_eq!(marks.len(), 120);
+    assert_eq!(marks(&f).len(), 120);
     // every other object came over
     let ok = |p: &str| ids(p).into_iter().skip(20).collect::<Vec<_>>();
     for p in ["a", "b", "c", "d", "e", "f"] {
@@ -1070,11 +1168,11 @@ fn a_run_with_120_failures_in_every_step_ends_and_a_retry_brings_them_over() {
 
     // the cause is gone: a run with retryFailed clears the marks and brings the rest over
     f.fail_on.clear();
-    let (last, total, failed_calls) = upgrade_through_failures(&mut f, json!({ "retryFailed": true }));
-    assert_eq!(failed_calls, 0);
+    let (last, total, errors) = upgrade_through_failures(&mut f, json!({ "retryFailed": true }));
+    assert!(errors.is_empty());
     assert_eq!(
         (last["failed"].clone(), total["failures"].clone()),
-        (json!(0), json!({ "marked": 0, "cleared": 120 }))
+        (json!(0), json!({ "marked": 0, "cleared": 120, "unmarked": 0 }))
     );
     assert!(last.get("failedIds").is_none());
     assert!(!f.views.values().any(|v| v["types"][0]["type"] == "dms:UpgradeFailure"));
@@ -1105,4 +1203,174 @@ fn in_step(f: &Fake, id: &str) -> bool {
             .as_array()
             .is_some_and(|a| a.iter().any(|x| x == id)),
     }
+}
+
+const REFUSED: &str = r#"{"error_id":"order.too_large","description":"refused","params":{},"status":409}"#;
+
+/// Writing the failure mark fails too: the call answers `dms.upgrade_mark_failed` with a `next`
+/// whose entry is `unmarked`; the call after it passes the object over without a mark, lists it in
+/// `unmarkedIds` and goes on, so the run ends.
+#[test]
+fn a_failing_mark_passes_the_object_over_without_one() {
+    let mut f = tenant(
+        (1..=3)
+            .map(|i| rendition(doc(&format!("d{i:02}"), Some(PDF)), "text", "ok", 1))
+            .collect(),
+        &[],
+    );
+    f.fail_at = Some(("d02".into(), LOCKED.into()));
+    f.fail_on = vec![("dms-uf-d02".into(), REFUSED.into())];
+    let (last, total, errors) = upgrade_through_failures(&mut f, json!({}));
+    assert_eq!(
+        named(&errors),
+        vec![
+            ("dms.upgrade_object_failed".to_string(), "d02".to_string()),
+            ("dms.upgrade_mark_failed".to_string(), "d02".to_string()),
+        ]
+    );
+    let e = &errors[1]["params"];
+    assert_eq!(
+        (e["step"].clone(), e["cause"]["error_id"].clone()),
+        (json!("renderRecords"), json!("order.too_large"))
+    );
+    assert_eq!(
+        e["next"],
+        json!({ "step": "renderRecords", "after": null,
+                "skip": [{ "step": "renderRecords", "id": "d02", "cause": "lock.held", "unmarked": true }] })
+    );
+    assert!(e["hint"].is_string());
+    assert_eq!(total["failures"], json!({ "marked": 0, "cleared": 0, "unmarked": 1 }));
+    assert_eq!(total["unmarkedIds"], json!(["d02"]));
+    assert_eq!(last["failed"], 0, "no mark names it");
+    assert!(marks(&f).is_empty());
+    assert_eq!((records_of(&f, "d01"), records_of(&f, "d03")), (1, 1));
+    assert!(
+        f.views["d02"]["types"].to_string().contains("dms:Rendition"),
+        "d02 keeps its old record"
+    );
+    // the entry travels as part of next
+    let c = Cursor::from_state(&e["next"]).unwrap();
+    assert!(c.skip[0].unmarked);
+    assert_eq!(c.to_state(), e["next"]);
+    assert_eq!(
+        Cursor::from_state(&json!({ "step": "mdplain", "skip": [{ "step": "mdplain", "id": "d1", "unmarked": "yes" }] })),
+        None
+    );
+}
+
+/// The same inside a binder: the document is passed over without a mark, the binder's other
+/// documents come over, and the run ends.
+#[test]
+fn a_failing_mark_inside_a_binder_passes_the_document_over_without_one() {
+    let mut f = tenant(
+        vec![
+            concerns(doc("d01", Some(PDF)), "b1"),
+            concerns(doc("d02", Some(PDF)), "b1"),
+            concerns(doc("d03", Some(PDF)), "b1"),
+            binder("b1", &["d01", "d02", "d03"], &[]),
+        ],
+        &[],
+    );
+    f.fail_at = Some(("d02".into(), LOCKED.into()));
+    f.fail_on = vec![("dms-uf-d02".into(), REFUSED.into())];
+    let (last, total, errors) = upgrade_through_failures(&mut f, json!({ "next": { "step": "binders", "after": null } }));
+    assert_eq!(
+        named(&errors),
+        vec![
+            ("dms.upgrade_object_failed".to_string(), "d02".to_string()),
+            ("dms.upgrade_mark_failed".to_string(), "d02".to_string()),
+        ]
+    );
+    assert_eq!(
+        errors[1]["params"]["next"]["skip"],
+        json!([{ "step": "binders", "id": "d02", "cause": "lock.held", "unmarked": true }])
+    );
+    assert_eq!(total["failures"]["unmarked"], 1);
+    assert_eq!(total["unmarkedIds"], json!(["d02"]));
+    assert_eq!(last["failed"], 0);
+    assert!(marks(&f).is_empty());
+    assert_eq!(f.views["b1"]["references"]["documents"], json!(["d02"]));
+    assert_eq!(f.views["b1"]["references"]["items"], json!(["d01", "d03"]));
+}
+
+/// A lock on a binder: the failed link at its `items` names the binder, not the document. The
+/// binder is marked and passed over as a whole; its documents stay at `concerns` unmarked.
+#[test]
+fn a_lock_on_a_binder_marks_the_binder() {
+    let mut f = tenant(
+        vec![
+            concerns(doc("d01", Some(PDF)), "b1"),
+            concerns(doc("d02", Some(PDF)), "b1"),
+            concerns(doc("d03", Some(PDF)), "b2"),
+            binder("b1", &["d01", "d02"], &[]),
+            binder("b2", &["d03"], &[]),
+        ],
+        &[],
+    );
+    f.fail_at = Some(("b1".into(), LOCKED.into()));
+    let (last, total, errors) = upgrade_through_failures(&mut f, json!({}));
+    assert_eq!(named(&errors), vec![("dms.upgrade_object_failed".to_string(), "b1".to_string())]);
+    assert_eq!(errors[0]["params"]["step"], "binders");
+    assert_eq!(marks(&f), vec![("b1".to_string(), "binders".to_string())]);
+    assert_eq!((last["failed"].clone(), last["failedIds"].clone()), (json!(1), json!(["b1"])));
+    assert_eq!(total["failures"]["marked"], 1);
+    assert_eq!(f.views["b1"]["references"]["documents"], json!(["d01", "d02"]));
+    assert_eq!(f.views["b1"]["references"]["items"], json!([]));
+    // the other binder comes over
+    assert_eq!(f.views["b2"]["references"]["items"], json!(["d03"]));
+    // a later run passes the marked binder over without a failed call
+    let (again, _, errors) = upgrade_through_failures(&mut f, json!({}));
+    assert!(errors.is_empty());
+    assert_eq!(again["failedIds"], json!(["b1"]));
+}
+
+/// The report reads the marks in calls of its own, at most 1000 per call, and adds them up in
+/// `next`; a call that handled objects ends before it.
+#[test]
+fn the_report_reads_the_marks_in_calls_of_their_own() {
+    let mut objects: Vec<Value> = (1..=1200)
+        .map(|i| {
+            json!({ "id": format!("m{i:04}"), "types": [{ "type": "dms:UpgradeFailure" }],
+                    "parts": [{ "type": "dms:UpgradeFailure", "attributes": { "objectId": format!("o{i:04}"), "step": "mdplain" } }],
+                    "references": {} })
+        })
+        .collect();
+    objects.push(rendition(doc("d01", Some(PDF)), "text", "ok", 1));
+    let mut f = tenant(objects, &[]);
+    let c = clerk();
+    // the call that handles the document ends before the report
+    let out = upgrade_stock(&c, &f, &json!({})).unwrap();
+    assert_eq!(out["renderRecords"]["created"], 1);
+    assert_eq!(out["next"], json!({ "step": "report", "after": null }));
+    apply(&mut f);
+    // the first report call: 1000 marks, counted in next
+    let out = upgrade_stock(&c, &f, &json!({ "next": out["next"] })).unwrap();
+    assert!(f.orders.borrow().is_empty());
+    assert_eq!(out["more"], true);
+    let next = out["next"].clone();
+    assert_eq!(
+        (next["step"].clone(), next["after"].clone(), next["failed"].clone()),
+        (json!("report"), json!("m1000"), json!(1000))
+    );
+    assert_eq!(next["failedIds"].as_array().unwrap().len(), crate::upgrade::MAX_FAILED_IDS);
+    assert_eq!(Cursor::from_state(&next).unwrap().to_state(), next);
+    // the last: all of them
+    let out = upgrade_stock(&c, &f, &json!({ "next": next })).unwrap();
+    assert!(out.get("next").is_none() && out.get("more").is_none());
+    assert_eq!(out["failed"], 1200);
+    let ids = out["failedIds"].as_array().unwrap();
+    assert_eq!((ids.len(), ids[0].clone(), ids[49].clone()), (50, json!("o0001"), json!("o0050")));
+    // a tally only in the report, and of the right form
+    for bad in [
+        json!({ "step": "mdplain", "after": null, "failed": 1, "failedIds": [] }),
+        json!({ "step": "report", "after": null, "failed": 1 }),
+        json!({ "step": "report", "after": null, "failed": "1", "failedIds": [] }),
+        json!({ "step": "report", "after": null, "failed": 1, "failedIds": [1] }),
+    ] {
+        assert_eq!(Cursor::from_state(&bad), None, "{bad}");
+    }
+    // a run over a stock with nothing to do reports in its only call
+    let mut empty = tenant(vec![], &[]);
+    let (last, total) = run_to_end(&mut empty, json!({}));
+    assert_eq!((last["failed"].clone(), total["failed"].clone()), (json!(0), json!(0)));
 }

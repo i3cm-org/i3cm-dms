@@ -81,6 +81,22 @@ pub fn find_record_ids(system: &dyn Host, type_: &str, id: &str) -> Result<Vec<S
     Ok(ids)
 }
 
+/// The objects of `type_` whose indexed `objectId` is `id` (the failure marks of `upgradeStock`),
+/// at most [`RECORDS_PER_DOCUMENT`].
+pub fn find_marks(system: &dyn Host, type_: &str, id: &str) -> Result<Vec<String>, String> {
+    let found = system.query(
+        type_,
+        &json!({ "where": format!("objectId = {}", quote(id)), "limit": RECORDS_PER_DOCUMENT }),
+    )?;
+    Ok(found
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.get("id").and_then(Value::as_str).map(String::from))
+        .collect())
+}
+
 /// Records of one kind read per document; more than one is a leftover that is deleted.
 const RECORDS_PER_DOCUMENT: u32 = 20;
 

@@ -61,8 +61,10 @@ pub struct Fake {
     /// When set, a query of a type that is no record type answers the items carrying the type
     /// (attached types included) that match the filter expression, if one is given.
     pub typed_queries: bool,
-    /// An order with an operation at this object (its `id`, `from` or `to`) fails with this error,
-    /// as a write the module cannot foresee (a lock someone holds on the object).
+    /// An order with an operation at this object fails with this error, as a write the module
+    /// cannot foresee (a lock someone holds on the object). An operation is at the object it
+    /// changes: its `id`, the holder `from` of a link, or the local name `ref` of a create. The
+    /// target `to` of a link is not: as in the kernel, a lock does not stop linking to an object.
     pub fail_at: Option<(String, String)>,
     /// More objects as `fail_at`, each with its error.
     pub fail_on: Vec<(String, String)>,
@@ -246,7 +248,7 @@ impl Host for Fake {
     fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
         self.queries.borrow_mut().push(filter.clone());
         let filtered: Vec<Value>;
-        let items: &[Value] = if [crate::RENDER_RECORD, crate::UNPACK_RECORD].contains(&type_) {
+        let items: &[Value] = if [crate::RENDER_RECORD, crate::UNPACK_RECORD, crate::UPGRADE_FAILURE].contains(&type_) {
             let w = filter.get("where").and_then(Value::as_str).unwrap_or("");
             if let Some((t, e)) = &self.refuse_where
                 && w.contains(t.as_str())
@@ -361,7 +363,7 @@ impl Host for Fake {
             let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();
             if list
                 .iter()
-                .any(|op| ["id", "from", "to"].iter().any(|k| op[*k].as_str() == Some(at.as_str())))
+                .any(|op| ["id", "from", "ref"].iter().any(|k| op[*k].as_str() == Some(at.as_str())))
             {
                 self.poisoned.set(true);
                 return Err(e.clone());

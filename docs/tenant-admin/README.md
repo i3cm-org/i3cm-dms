@@ -39,7 +39,7 @@ assignment names, and in the rooms below it.
 | Profile | Fixed room | Rights |
 |---|---|---|
 | `reader` | root | reads documents, images, scan sources and binders |
-| `clerk` | root; records in `dms-work` | `reader`, plus: writes, creates and deletes documents and binders; puts documents into binders (`items`), frozen ones too; writes and deletes images but creates none (the renderers' images are created by the module); reads rooms; reads the rendering and unpacking records in `dms-work`. Has a document rendered or an archive unpacked again through the operation `retry`, and clears records of deleted documents through `sweepRecords`; it does not write records itself. Places and moves documents only through the operation `file`: it has no `place` or `remove` of its own |
+| `clerk` | root; records in `dms-work` | `reader`, plus: writes, creates and deletes documents and binders; puts documents into binders (`items`), frozen ones too; writes and deletes images but creates none (the renderers' images are created by the module); reads rooms; reads the rendering and unpacking records and the failure marks of `upgradeStock` in `dms-work`. Has a document rendered or an archive unpacked again through the operation `retry`, and clears records of deleted documents through `sweepRecords`; it does not write records itself. Places and moves documents only through the operation `file`: it has no `place` or `remove` of its own |
 | `sourceReader` | `dms-nobody` (empty) | reads documents, images and scan sources. Meant to be assigned at the room of a scan source: it then reads the source and what lies in its room |
 | `renderer` | root; records in `dms-work` | reads documents and images; `derive` on documents (the derived texts `md` and `mdplain`, also of frozen documents); reads and writes rendering records, its work items. Cannot change a document's attributes, content or other texts and creates no images (results go through `render`) |
 | `unpacker` | root; records in `dms-work` | reads documents; `derive` on documents; reads and writes unpacking records. Cannot create or change documents (parts go through `addParts`); it writes unpacking records, the counts of the limits included, so give it only to trusted unpackers |
@@ -142,7 +142,8 @@ module room, and its documents lie there.
   when a record of an earlier version is attached) moves it; in practice the tenant administrator holds them. The call
   is `POST /v1/objects/{id}/move` with `Content-Type: application/json` and
   `{"room": "<room id>", "from": "<dms-nobody id>"}`.
-- **Never put anything but the records into `dms-work`.** The module keeps only its records there,
+- **Never put anything but the records into `dms-work`.** The module keeps only its records and
+  the failure marks of `upgradeStock` (`dms:UpgradeFailure`) there,
   and `file` and `import` refuse it. As with `dms-nobody` this is a rule of the module, not a lock
   of the kernel: a clerk at the root room could create a document there through the kernel's API.
   Whatever lies there is read by every account that reads the records there (clerks at the root
@@ -169,8 +170,10 @@ The module owns three rooms:
 
 - `dms`: documents imported without a room, and the rooms of scan sources, lie there. Rights
   limited to `dms` reach the rooms below it, not the rooms of other modules.
-- `dms-work`: the work room; only the records of rendering and unpacking lie there, created and
-  deleted by the module. Nothing else belongs there; `file` and `import` refuse it.
+- `dms-work`: the work room; only the records of rendering and unpacking and the failure marks of
+  `upgradeStock` (`dms:UpgradeFailure`, see
+  [../operator/README.md](../operator/README.md#upgrading-from-04)) lie there, created and deleted
+  by the module. Nothing else belongs there; `file` and `import` refuse it.
 - `dms-nobody`: an empty placeholder room, the fixed room of `sourceReader` (see the warnings
   above).
 

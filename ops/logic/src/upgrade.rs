@@ -70,9 +70,24 @@
 //! do later runs. `next` thus carries only the objects of the failed call before, and a run ends
 //! however many objects fail. Each object passed over counts towards the budget. An entry of
 //! `skip` names its step (a call may fail in a later step than the one it began in) and ends with
-//! that step. An object passed over keeps its old state. The last answer of a run lists every
-//! marked object. A run started with `retryFailed` first deletes the marks
-//! ([`Step::ClearFailures`]) and tries those objects again.
+//! that step. An object passed over keeps its old state. A run started with `retryFailed` first
+//! deletes the marks ([`Step::ClearFailures`]) and tries those objects again.
+//!
+//! **Whom a failure names.** The holder of the failed write: in the step for binders the link at
+//! the binder's `items` and the end of the document's `concerns` go in orders of their own, so a
+//! failed link names the binder (a lock on the document does not stop linking to it; the kernel
+//! locks the holder) and a failed unlink the document. A binder named so is passed over as a whole.
+//!
+//! **A failing mark.** When writing the mark fails too, the call answers
+//! `dms.upgrade_mark_failed` with a `next` from where it began whose entry is `unmarked`; the call
+//! after it passes the object over without a mark (`failures.unmarked`, `unmarkedIds`) and goes on.
+//! So no failure sends the caller back to the same `next` twice.
+//!
+//! **The report.** The last answer of a run lists every marked object. A last step
+//! ([`Step::Report`]) counts the marks; it only reads, in a call of its own after the call that
+//! handled the last objects (a slow report never takes that call's work back with it), at most
+//! [`MARKS_PER_REPORT_CALL`] marks per call, with the count carried in `next`. The kernel offers no
+//! count query.
 //!
 //! **Why marks and not a list in `next`.** Each further failure would have to travel in every
 //! `next` until the run ends, and an object marked in one step would fail again in each later
@@ -106,8 +121,8 @@ pub const MD_BYTES_PER_SECTION: usize = 8 * 1024 * 1024;
 /// Ids listed in `failedIds` of one answer; `failed` counts them all.
 pub const MAX_FAILED_IDS: usize = 50;
 
-/// Failure marks counted for the last answer of a run; beyond, the answer says `failedMore`.
-pub const MAX_FAILURES_COUNTED: usize = 5000;
+/// Failure marks read per call in the step that reports them ([`Step::Report`]).
+pub const MARKS_PER_REPORT_CALL: usize = 1000;
 
 /// Failure marks read per query.
 const FAILURES_PER_PAGE: usize = 500;
@@ -154,10 +169,11 @@ pub enum Step {
     MissingRecords,
     Mdplain,
     Binders,
+    Report,
 }
 
 impl Step {
-    pub const ALL: [Step; 7] = [
+    pub const ALL: [Step; 8] = [
         Step::ClearFailures,
         Step::RenderRecords,
         Step::UnpackAttempts,
@@ -165,6 +181,7 @@ impl Step {
         Step::MissingRecords,
         Step::Mdplain,
         Step::Binders,
+        Step::Report,
     ];
 
     pub fn name(self) -> &'static str {
@@ -176,6 +193,7 @@ impl Step {
             Step::MissingRecords => "missingRecords",
             Step::Mdplain => "mdplain",
             Step::Binders => "binders",
+            Step::Report => "report",
         }
     }
 
@@ -192,7 +210,7 @@ impl Step {
     /// The objects the step goes through: their type and a filter expression.
     fn query(self) -> (&'static str, Option<&'static str>) {
         match self {
-            Step::ClearFailures => (UPGRADE_FAILURE, None),
+            Step::ClearFailures | Step::Report => (UPGRADE_FAILURE, None),
             Step::RenderRecords => (RENDITION, None),
             Step::UnpackAttempts => (UNPACK, None),
             Step::UnpackStates => (DOCUMENT, Some("unpackState.exists()")),
@@ -204,22 +222,34 @@ impl Step {
 
 /// Where a call goes on: the step and the last object handled in it (objects come ordered by id),
 /// in the step for binders the binder begun and the position in its end `documents`, and the
-/// objects to pass over, each in its step, because writing them failed (`skip`).
+/// objects to pass over, each in its step, because writing them failed (`skip`); in the step that
+/// reports the marks, what the calls before counted (`tally`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
     pub step: Step,
     pub after: Option<String>,
     pub within: Option<(String, usize)>,
     pub skip: Vec<Skip>,
+    pub tally: Option<Tally>,
 }
 
 /// An object to pass over in a step because writing it failed in the call before, with the
-/// kernel's `error_id` of that failure (empty when unknown).
+/// kernel's `error_id` of that failure (empty when unknown). `unmarked`: writing its mark failed
+/// too, so it is passed over without one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skip {
     pub step: Step,
     pub id: String,
     pub cause: String,
+    pub unmarked: bool,
+}
+
+/// The failure marks counted so far in the step that reports them: their number, and the objects
+/// of the first [`MAX_FAILED_IDS`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Tally {
+    pub failed: u64,
+    pub ids: Vec<String>,
 }
 
 impl Cursor {
@@ -235,11 +265,12 @@ impl Cursor {
             after: None,
             within: None,
             skip: vec![],
+            tally: None,
         }
     }
 
-    /// As a JSON object `{"step", "after", "binder"?, "at"?, "skip"?: [{"step", "id", "cause"?}]}`:
-    /// `next` of the answer.
+    /// As a JSON object `{"step", "after", "binder"?, "at"?, "skip"?: [{"step", "id", "cause"?,
+    /// "unmarked"?}], "failed"?, "failedIds"?}`: `next` of the answer.
     pub fn to_state(&self) -> Value {
         let mut v = json!({ "step": self.step.name(), "after": self.after });
         if let Some((b, at)) = &self.within {
@@ -255,15 +286,22 @@ impl Cursor {
                     if !k.cause.is_empty() {
                         e["cause"] = json!(k.cause);
                     }
+                    if k.unmarked {
+                        e["unmarked"] = json!(true);
+                    }
                     e
                 })
                 .collect();
         }
+        if let Some(t) = &self.tally {
+            v["failed"] = json!(t.failed);
+            v["failedIds"] = json!(t.ids);
+        }
         v
     }
 
-    /// Takes `id` out of `skip` if it names it in the current step; returns the cause.
-    fn take_skip(&mut self, id: &str) -> Option<String> {
+    /// Takes `id` out of `skip` if it names it in the current step.
+    fn take_skip(&mut self, id: &str) -> Option<Skip> {
         take_skip(&mut self.skip, self.step, id)
     }
 
@@ -298,12 +336,30 @@ impl Cursor {
                             None | Some(Value::Null) => String::new(),
                             Some(c) => c.as_str()?.to_string(),
                         },
+                        unmarked: match x.get("unmarked") {
+                            None | Some(Value::Null) => false,
+                            Some(u) => u.as_bool()?,
+                        },
                     })
                 })
                 .collect::<Option<Vec<_>>>()?,
             _ => return None,
         };
-        Some(Cursor { step, after, within, skip })
+        let tally = match (state.get("failed"), state.get("failedIds")) {
+            (None, None) => None,
+            (Some(n), Some(Value::Array(ids))) if step == Step::Report && ids.len() <= MAX_FAILED_IDS => Some(Tally {
+                failed: n.as_u64()?,
+                ids: ids.iter().map(|i| i.as_str().map(String::from)).collect::<Option<Vec<_>>>()?,
+            }),
+            _ => return None,
+        };
+        Some(Cursor {
+            step,
+            after,
+            within,
+            skip,
+            tally,
+        })
     }
 }
 
@@ -369,7 +425,11 @@ pub struct Report {
     pub failures_marked: u64,
     /// Failure marks deleted in this call (a run with `retryFailed`).
     pub failures_cleared: u64,
+    /// Objects passed over without a mark in this call: writing the mark failed in the call before.
+    pub failures_unmarked: u64,
     /// The first [`MAX_FAILED_IDS`] of them.
+    pub unmarked_ids: Vec<String>,
+    /// The first [`MAX_FAILED_IDS`] objects counted in `failed`, each once.
     pub failed_ids: Vec<String>,
 }
 
@@ -380,10 +440,10 @@ impl Report {
         self.render_frozen + self.unpack_frozen + self.binders_frozen_documents + self.binders_frozen_links
     }
 
-    /// Counts an object passed over.
+    /// Counts an object passed over (in each step that passes it; listed once).
     pub fn fail(&mut self, id: &str) {
         self.failed += 1;
-        if self.failed_ids.len() < MAX_FAILED_IDS {
+        if self.failed_ids.len() < MAX_FAILED_IDS && !self.failed_ids.iter().any(|i| i == id) {
             self.failed_ids.push(id.to_string());
         }
     }
@@ -416,10 +476,13 @@ impl Report {
             "frozenSkipped": self.frozen_skipped(),
             "doclingBacklog": self.docling_backlog(),
             "failed": self.failed,
-            "failures": { "marked": self.failures_marked, "cleared": self.failures_cleared },
+            "failures": { "marked": self.failures_marked, "cleared": self.failures_cleared, "unmarked": self.failures_unmarked },
         });
         if !self.failed_ids.is_empty() {
             v["failedIds"] = json!(self.failed_ids);
+        }
+        if !self.unmarked_ids.is_empty() {
+            v["unmarkedIds"] = json!(self.unmarked_ids);
         }
         v
     }
@@ -436,10 +499,13 @@ pub struct Run {
     marked: HashSet<String>,
     /// Objects whose marks were deleted in this call (the kernel's queries may still see them).
     cleared: HashSet<String>,
+    /// The marks counted when the step that reports them ended in this call.
+    tally: Option<Tally>,
 }
 
 /// `upgradeStock {next?, retryFailed?} -> {renderRecords, unpackRecords, missingRecords, mdplain, binders,
-/// frozenSkipped, doclingBacklog, failed, failedIds?, more?: true, next?}`: one budgeted section of the steps, from the
+/// frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, more?: true, next?}`: one budgeted
+/// section of the steps (`retryFailed` counts only without `next`), from the
 /// start or from `next` of the previous answer, as the carrier `system`. For a clerk in the module
 /// room (or above): the work covers the whole tenant, as `sweepRecords`. The counters are those of
 /// this call. Call it again with `next` while the answer says `more`.
@@ -482,58 +548,62 @@ pub fn upgrade_stock(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             out["more"] = json!(true);
             out["next"] = c.to_state();
         }
-        // the last answer of a run: every object marked as failed, not only those of this call
+        // the last answer of a run: every object marked as failed, counted by the step that
+        // reports them, not only those of this call
         None => {
-            let (ids, more) = failures(system, &run)?;
-            out["failed"] = json!(ids.len());
-            if ids.is_empty() {
+            let t = run.tally.take().unwrap_or_default();
+            out["failed"] = json!(t.failed);
+            if t.ids.is_empty() {
                 if let Some(o) = out.as_object_mut() {
                     o.remove("failedIds");
                 }
             } else {
-                out["failedIds"] = json!(ids.iter().take(MAX_FAILED_IDS).collect::<Vec<_>>());
-            }
-            if more {
-                out["failedMore"] = json!(true);
+                out["failedIds"] = json!(t.ids);
             }
         }
     }
     Ok(out)
 }
 
-/// The objects the failure marks name (at most [`MAX_FAILURES_COUNTED`] marks read; `true` when
-/// there are more), with those marked in this call.
-fn failures(system: &dyn Host, run: &Run) -> Result<(Vec<String>, bool), String> {
-    let mut ids: Vec<String> = vec![];
-    let mut seen = HashSet::new();
-    let mut after: Option<String> = None;
+/// The step that reports the marks: reads at most [`MARKS_PER_REPORT_CALL`] of them in this call,
+/// adds them to what the calls before counted, and goes on in the next call while there are more.
+/// It only reads: the last section's work is written in a call of its own before it.
+fn report(system: &dyn Host, run: &mut Run, mut cursor: Cursor) -> Result<Option<Cursor>, String> {
+    let mut tally = cursor.tally.take().unwrap_or_default();
     let mut read = 0usize;
-    let more = loop {
+    loop {
         let mut q = json!({ "limit": FAILURES_PER_PAGE });
-        if let Some(a) = &after {
+        if let Some(a) = &cursor.after {
             q["after"] = json!(a);
         }
         let page = system.query(UPGRADE_FAILURE, &q)?;
         let items = page.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
         for v in &items {
-            if let Some(o) = attribute(v, UPGRADE_FAILURE, "objectId").and_then(Value::as_str)
-                && !run.cleared.contains(o)
-                && seen.insert(o.to_string())
-            {
-                ids.push(o.to_string());
+            if let Some(o) = attribute(v, UPGRADE_FAILURE, "objectId").and_then(Value::as_str) {
+                tally.failed += 1;
+                if tally.ids.len() < MAX_FAILED_IDS && !tally.ids.iter().any(|i| i == o) {
+                    tally.ids.push(o.to_string());
+                }
+            }
+            if let Some(id) = v.get("id").and_then(Value::as_str) {
+                cursor.after = Some(id.to_string());
             }
         }
         read += items.len();
         match page.get("next").and_then(Value::as_str) {
-            Some(n) if read < MAX_FAILURES_COUNTED => after = Some(n.to_string()),
-            Some(_) => break true,
-            None => break false,
+            None => {
+                run.tally = Some(tally);
+                return Ok(None);
+            }
+            Some(n) => {
+                cursor.after = Some(n.to_string());
+                if read >= MARKS_PER_REPORT_CALL {
+                    cursor.tally = Some(tally);
+                    return Ok(Some(cursor));
+                }
+            }
         }
-    };
-    let mut new: Vec<&String> = run.marked.iter().filter(|i| !seen.contains(*i)).collect();
-    new.sort();
-    ids.extend(new.into_iter().cloned());
-    Ok((ids, more))
+    }
 }
 
 /// The ids among `ids` that a failure mark names.
@@ -555,25 +625,61 @@ fn marked_among(system: &dyn Host, ids: &[String]) -> Result<HashSet<String>, St
         .collect())
 }
 
-/// Passes `id` over in `step` because writing it failed in the call before, with the kernel's
-/// `cause`: counted as failed and marked in the work room, unless a mark names it already. In the
-/// step that clears the marks nothing is marked.
-fn pass_failed(system: &dyn Host, run: &mut Run, step: Step, id: &str, cause: &str, marked: bool) -> Result<(), String> {
+/// Passes the object of `skip` over in `step` because writing it failed in the call before:
+/// counted as failed and marked in the work room, unless a mark names it already. In the step that
+/// clears the marks nothing is marked. When writing the mark fails, the error
+/// `dms.upgrade_mark_failed` sends the caller back to `start` with the entry `unmarked`. Returns
+/// whether a mark was written (the call then ends).
+fn pass_failed(system: &dyn Host, run: &mut Run, start: &Cursor, step: Step, skip: &Skip, marked: bool) -> Result<bool, String> {
+    let id = skip.id.as_str();
     run.report.fail(id);
+    if skip.unmarked {
+        run.report.failures_unmarked += 1;
+        if run.report.unmarked_ids.len() < MAX_FAILED_IDS {
+            run.report.unmarked_ids.push(id.to_string());
+        }
+        return Ok(false);
+    }
     if step == Step::ClearFailures || marked || run.marked.contains(id) {
-        return Ok(());
+        return Ok(false);
     }
     let local = format!("dms-uf-{id}");
     let mut values = Map::new();
     values.insert("objectId".into(), json!(id));
     values.insert("step".into(), json!(step.name()));
-    if !cause.is_empty() {
-        values.insert("cause".into(), json!(cause));
+    if !skip.cause.is_empty() {
+        values.insert("cause".into(), json!(skip.cause));
     }
-    system.order(&json!([{ "op": "create", "ref": local, "room": WORK_ROOM, "types": { UPGRADE_FAILURE: values } }]))?;
+    system
+        .order(&json!([{ "op": "create", "ref": local, "room": WORK_ROOM, "types": { UPGRADE_FAILURE: values } }]))
+        .map_err(|e| mark_failed(start, step, id, e))?;
     run.marked.insert(id.to_string());
     run.report.failures_marked += 1;
-    Ok(())
+    Ok(true)
+}
+
+/// The error of a call in which writing the mark of `id` failed: nothing of the call is written,
+/// and `next` starts from where the call began, with the entry of `id` in `skip` marked
+/// `unmarked`, so that the next call passes the object over without a mark.
+fn mark_failed(start: &Cursor, step: Step, id: &str, cause: String) -> String {
+    let mut retry = start.clone();
+    for k in retry.skip.iter_mut().filter(|k| k.step == step && k.id == id) {
+        k.unmarked = true;
+    }
+    let cause = serde_json::from_str::<Value>(&cause).unwrap_or(Value::String(cause));
+    error(
+        "dms.upgrade_mark_failed",
+        "writing the failure mark of an object failed; nothing of this call was written",
+        json!({ "id": id, "step": step.name(), "cause": cause, "next": retry.to_state(),
+                "hint": "call upgradeStock again with this next: it passes the object over without a mark and lists it in unmarkedIds" }),
+    )
+}
+
+/// What went wrong in a binder: a write at an object (the binder, or one of its documents), or an
+/// error that is the call's answer as it is.
+enum BinderFail {
+    At(String, String),
+    Done(String),
 }
 
 /// One section from `cursor`: at most [`DOCUMENTS_PER_SECTION`] objects, step after step, stopping
@@ -587,6 +693,9 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
     let mut used = 0usize;
     let mut md_bytes = 0usize;
     loop {
+        if cursor.step == Step::Report {
+            return report(system, run, cursor);
+        }
         if used >= DOCUMENTS_PER_SECTION || md_bytes >= MD_BYTES_PER_SECTION {
             return Ok(Some(cursor));
         }
@@ -594,10 +703,15 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
         if let Some((b, at)) = cursor.within.take() {
             let marked =
                 run.marked.contains(&b) || (!run.cleared.contains(&b) && !marked_among(system, std::slice::from_ref(&b))?.is_empty());
-            if let Some(cause) = cursor.take_skip(&b) {
-                pass_failed(system, run, Step::Binders, &b, &cause, marked)?;
+            if let Some(k) = cursor.take_skip(&b) {
+                // the binder is passed over as a whole
+                let ended = pass_failed(system, run, &start, Step::Binders, &k, marked)?;
+                used += 1;
                 cursor.after = Some(b);
-                return Ok(Some(cursor));
+                if ended {
+                    return Ok(Some(cursor));
+                }
+                continue;
             }
             if marked {
                 run.report.fail(&b);
@@ -605,8 +719,11 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
                 cursor.after = Some(b);
                 continue;
             }
-            let (n, rest, stopped) = binder(system, run, &mut cursor.skip, &b, at, DOCUMENTS_PER_SECTION - used)
-                .map_err(|(id, e)| failed(Step::Binders, &id, e))?;
+            let (n, rest, stopped) =
+                binder(system, run, &start, &mut cursor.skip, &b, at, DOCUMENTS_PER_SECTION - used).map_err(|f| match f {
+                    BinderFail::At(id, e) => failed(Step::Binders, &id, e),
+                    BinderFail::Done(e) => e,
+                })?;
             used += n;
             match rest {
                 Some(at) => cursor.within = Some((b, at)),
@@ -661,12 +778,13 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
                 return Ok(Some(cursor));
             }
             let is_marked = marked.contains(id) || run.marked.contains(id);
-            if let Some(cause) = cursor.take_skip(id) {
-                // the call ends with the object passed over: its mark and the work before it are
-                // written, and the next call goes on after it
-                pass_failed(system, run, cursor.step, id, &cause, is_marked)?;
-                cursor.after = Some(id.clone());
-                return Ok(Some(cursor));
+            if let Some(k) = cursor.take_skip(id) {
+                // a mark written ends the call: the mark and the work before it are written, and
+                // the next call goes on after the object
+                if pass_failed(system, run, &start, cursor.step, &k, is_marked)? {
+                    cursor.after = Some(id.clone());
+                    return Ok(Some(cursor));
+                }
             } else if is_marked {
                 run.report.fail(id);
             } else {
@@ -680,6 +798,8 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
             Some(_) => {}
             // the entries of `skip` for this step end with it
             None => match cursor.step.next() {
+                // the report reads in a call of its own, after a call that handled objects
+                Some(Step::Report) if used > 0 => return Ok(Some(cursor.advance(Step::Report))),
                 Some(s) => cursor = cursor.advance(s),
                 None => return Ok(None),
             },
@@ -687,10 +807,10 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
     }
 }
 
-/// Takes `id` out of `skip` if it names it in `step`; returns the cause.
-fn take_skip(skip: &mut Vec<Skip>, step: Step, id: &str) -> Option<String> {
+/// Takes `id` out of `skip` if it names it in `step`.
+fn take_skip(skip: &mut Vec<Skip>, step: Step, id: &str) -> Option<Skip> {
     let i = skip.iter().position(|k| k.step == step && k.id == id)?;
-    Some(skip.remove(i).cause)
+    Some(skip.remove(i))
 }
 
 /// The error of a call in which handling the object `id` failed: nothing of the call is written
@@ -704,6 +824,7 @@ fn object_failed(start: &Cursor, step: Step, id: &str, cause: String) -> String 
             step,
             id: id.to_string(),
             cause: cause.get("error_id").and_then(Value::as_str).unwrap_or("").to_string(),
+            unmarked: false,
         });
     }
     error(
@@ -732,7 +853,7 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<usiz
         Step::UnpackStates => unpack_record(system, run, id, &view, false).map(|_| 0),
         Step::MissingRecords => missing_records(system, run, id, &view).map(|_| 0),
         Step::Mdplain => mdplain(system, run, id, &view),
-        Step::Binders | Step::ClearFailures => Ok(0),
+        Step::Binders | Step::ClearFailures | Step::Report => Ok(0),
     }
 }
 
@@ -960,17 +1081,19 @@ fn mdplain(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<u
 /// because a document named in `skip` was passed over and marked. A document whose link `concerns` is
 /// ended leaves the end; the others (frozen ones, objects gone or of another type) stay before the
 /// position, so the next call starts after them; so do documents named in `skip`, which are passed
-/// over and counted as failed. An error names the object it stems from: the binder, or one of its
-/// documents.
+/// over and counted as failed. An error names the object it stems from by the holder of the failed
+/// write: the binder for a link at its `items` (a lock on a document does not stop linking to it),
+/// the document for its link `concerns`.
 fn binder(
     system: &dyn Host,
     run: &mut Run,
+    start: &Cursor,
     skip: &mut Vec<Skip>,
     id: &str,
     at: usize,
     budget: usize,
-) -> Result<(usize, Option<usize>, bool), (String, String)> {
-    let at_binder = |e: String| (id.to_string(), e);
+) -> Result<(usize, Option<usize>, bool), BinderFail> {
+    let at_binder = |e: String| BinderFail::At(id.to_string(), e);
     let view = match system.get(id) {
         Ok(v) => v,
         Err(e) if is_not_found(&e) => return Ok((1, None, false)),
@@ -996,14 +1119,17 @@ fn binder(
         .collect();
     let mut kept = 0;
     for (done, d) in page.iter().enumerate() {
-        let at_document = |e: String| (d.clone(), e);
+        let at_document = |e: String| BinderFail::At(d.clone(), e);
         let is_marked = marked.contains(d) || run.marked.contains(d);
-        if let Some(cause) = take_skip(skip, Step::Binders, d) {
-            // the call ends with the document passed over (see `section`); the next call goes on
-            // from the position after it
-            pass_failed(system, run, Step::Binders, d, &cause, is_marked).map_err(at_document)?;
+        if let Some(k) = take_skip(skip, Step::Binders, d) {
+            // a mark written ends the call (see `section`); the next call goes on from the
+            // position after the document
+            let ended = pass_failed(system, run, start, Step::Binders, &k, is_marked).map_err(BinderFail::Done)?;
             kept += 1;
-            return Ok((done + 1, Some(at + kept), true));
+            if ended {
+                return Ok((done + 1, Some(at + kept), true));
+            }
+            continue;
         }
         if is_marked {
             run.report.fail(d);
@@ -1022,22 +1148,26 @@ fn binder(
             kept += 1;
             continue;
         }
+        // each write in an order of its own, so that a failure names the holder of the link
         let r = &mut run.report;
-        let mut ops = vec![];
         if items.contains(d) {
             r.binders_present += 1;
         } else {
-            ops.push(json!({ "op": "link", "reference": LINK_BINDER_ITEMS, "from": id, "to": d }));
             r.binders_linked += 1;
+            order(
+                system,
+                vec![json!({ "op": "link", "reference": LINK_BINDER_ITEMS, "from": id, "to": d })],
+            )
+            .map_err(at_binder)?;
         }
+        let r = &mut run.report;
         if is_frozen(&dv) {
             r.binders_frozen_documents += 1;
             kept += 1;
         } else {
-            ops.push(json!({ "op": "unlink", "id": d, "end": END_CONCERNS, "target": id }));
             r.binders_unlinked += 1;
+            order(system, vec![json!({ "op": "unlink", "id": d, "end": END_CONCERNS, "target": id })]).map_err(at_document)?;
         }
-        order(system, ops).map_err(at_document)?;
     }
     let rest = (page.len() >= budget).then_some(at + kept);
     Ok((page.len(), rest, false))

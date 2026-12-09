@@ -645,7 +645,7 @@ more calls.
 ### `upgradeStock`
 
 `{next?, retryFailed?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
-frozenSkipped, doclingBacklog, failed, failedIds?, failedMore?, failures, more?, next?}`
+frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, more?, next?}`
 
 Brings the stock of versions before 0.5 over to the records as objects of
 their own, one budgeted part per call, as the module's carrier `system`. For a
@@ -694,6 +694,12 @@ The steps, in this order:
    written where it differs or is missing.
 5. **Binders.** Each link `concerns` from a document to a `dms:Binder`
    becomes a link at `dms:Binder.items`; the link `concerns` is then ended.
+6. **Report** (`report`). Counts the failure marks (below) for the last
+   answer. It only reads, in a call of its own: a call that handled objects
+   ends before it (`next` names the step `report`), so that a slow report
+   never takes the last section's work back with it. It reads at most 1000
+   marks per call and goes on with `more`, carrying the count in `next`. A run
+   with `retryFailed` begins with a step `clearFailures` before step 1.
 
 Steps 1 and 2 find their work by queries for the old types (`dms:Rendition`,
 `dms:UnpackAttempt`) and for documents with `unpackState`, so they get shorter as
@@ -738,13 +744,25 @@ answers `dms.upgrade_object_failed` (409) with `params.id` (the document or
 binder), `params.step`, `params.cause` (the kernel's error) and `params.next`.
 Nothing of that call was written. `params.next` starts from the same position
 as the failed call and names the object in `skip` (with the kernel's `error_id`
-as `cause`). Call again with it: the call handles the same objects again,
-passes the named one over and **marks it**: a `dms:UpgradeFailure` in the work
+as `cause`). The object is the holder of the failed write: a link at a
+binder's `items` names the binder (a lock on a document does not stop linking
+to it), ending a document's `concerns` names the document. Call again with it:
+the call handles the same objects again, passes the named one over and **marks
+it**: a `dms:UpgradeFailure` in the work
 room `dms-work` with `objectId`, `step` and `cause`, written in the same order
 as the rest of that call, and the call ends there (`more`, with a `next` after
 the object), so that the mark and the work before it are written even if a
-later object fails as well. `next` carries only the objects of the failed call
-before, not a list that grows over the run.
+later object fails as well. A binder named so is passed over as a whole: its
+documents stay at `concerns`, unmarked. `next` carries only the objects of the
+failed call before, not a list that grows over the run.
+
+**A failing mark.** When writing the mark fails as well, the call answers
+`dms.upgrade_mark_failed` (409) with the same params; nothing of that call was
+written either. Its `next` names the object in `skip` with `unmarked: true`.
+Call again with it: that call passes the object over without a mark, counts it
+in `failed` and in `failures.unmarked`, lists it in `unmarkedIds` (at most 50)
+and goes on. An object passed over without a mark is tried again in the later
+steps, so a run always advances.
 
 Every step looks for marks before it touches an object: a marked object is
 passed over in every later step of the run and in later runs, and counted in
@@ -758,14 +776,16 @@ document someone keeps locked) would otherwise cost one failed call in every
 run. Start a run with `{"retryFailed": true}` once the cause is gone: it first
 deletes the marks (step `clearFailures`, within the budget, `failures.cleared`)
 and then runs every step, trying those objects again; an object that fails
-again is marked again. `retryFailed` counts only without `next`; `next` carries
-the step. A value other than a boolean is `dms.bad_params`. Clerks read the
-marks (`GET /v1/types/dms:UpgradeFailure/objects`, e.g. `where=step = 'binders'`);
-a mark whose object was deleted meanwhile is deleted with the next
-`retryFailed` run.
+again is marked again. `retryFailed` counts only without `next`: together with
+`next` it is ignored, as `next` carries the step. A value other than a boolean
+is `dms.bad_params`. Clerks read the marks (`GET
+/v1/types/dms:UpgradeFailure/objects`, e.g. `where=step = 'binders'`). Deleting
+a document deletes its marks (hook `onGone`); a mark of a deleted binder, or of
+a document deleted on a way without hooks, stays until the next `retryFailed`
+run deletes it.
 
 **Answer.** `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
-frozenSkipped, doclingBacklog, failed, failedIds?, more?, next?}` with counters per step, as
+frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, more?, next?}` with counters per step, as
 `{"renderRecords": {"created", "existing", "withoutRecord", "detached",
 "frozen", "doclingBacklog"}, "unpackRecords": {"created", "existing",
 "withoutRecord", "detached", "stateEnded", "frozen", "waiting", "stale"},
@@ -773,14 +793,14 @@ frozenSkipped, doclingBacklog, failed, failedIds?, more?, next?}` with counters 
 "written"}, "binders": {"linked", "present", "unlinked", "frozenDocuments",
 "frozenBinders", "frozenBinderLinks"}}`. `frozenSkipped` sums what stays at
 frozen objects, `doclingBacklog` the records marked for the backlog in this
-call. `failures` is `{"marked", "cleared"}`: marks written and deleted in this
-call. The counters are those of the call; add them up over the calls, except
-`failed` and `failedIds`: in an answer with `more` they count the objects passed
-over in this call (an object marked counts again in each step that passes it);
-**in the last answer of a run** (without `more`) they are the whole list of
-marked objects: `failed` the number, `failedIds` the first 50, `failedMore:
-true` when more than 5000 marks were read; the full list is the marks
-themselves. To check
+call. `failures` is `{"marked", "cleared", "unmarked"}`: marks written and
+deleted in this call, and objects passed over without a mark. The counters are
+those of the call; add them up over the calls, except `failed` and
+`failedIds`: in an answer with `more` they count the objects passed over in
+this call (an object marked counts again in each step that passes it, and is
+listed once); **in the last answer of a run** (without `more`, from the step
+`report`) they cover every mark: `failed` the number of marks, `failedIds` the
+objects of the first 50; the full list is the marks themselves. To check
 the result, see
 [../operator/README.md](../operator/README.md#upgrading-from-04).
 
@@ -855,7 +875,8 @@ write of `md` is refused as a whole: try again when the lock is released.
 A filter hook: runs when a document leaves the named filter `stored` (every
 document with content), and acts only when the document was deleted, also as a
 part deleted with its archive or an attachment deleted with its mail. As the
-module's carrier it deletes the document's records of both kinds. A record
+module's carrier it deletes the document's records of both kinds and the
+failure marks `upgradeStock` left for it (`dms:UpgradeFailure`). A record
 under an agent's lock makes the whole delete fail with `lock.held` and a hint:
 deleting a document fails while a renderer or unpacker works on it; locks
 expire. It also deletes the loose images and parts of the deleted document
@@ -919,6 +940,7 @@ next step) and `status` (the HTTP status).
 | `dms.not_a_part` | 409 | hook `onContent`, `retry` with `what: "unpack"`: a document to delete is not bound to the archive by `container` or `containerOf`; nothing is written and the new content is refused. A clerk unlinks the reference at the named document (`params.id`) or deletes it, then writes the content again |
 | `dms.bad_binding` | 409 | `render`, `retry`, deleting parts (`alignRooms` and `file` pass such an object over, `skipped`): an image is bound by both `document` and `of`, or a document by both `container` and `containerOf` (`params.ends`); a clerk unlinks one |
 | `dms.upgrade_object_failed` | 409 | `upgradeStock`: writing one document or binder failed (`params.id`, `params.step`, `params.cause`); nothing of the call was written. Call again with `params.next`, which passes the object over and marks it (`dms:UpgradeFailure`) |
+| `dms.upgrade_mark_failed` | 409 | `upgradeStock`: writing the failure mark of an object failed (`params.id`, `params.step`, `params.cause`); nothing of the call was written. Call again with `params.next`, which passes the object over without a mark (`unmarkedIds`) |
 | `dms.too_many_loose` | 409 | `file`: more than 500 loose images and parts to check one by one, for a caller who is a clerk in none of the document's rooms (`params.count`); file it as a clerk of one of its rooms |
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
 | `dms.bad_stage` | 422 | `render`: the stage `ocr` of earlier versions; docling renders every PDF and image |

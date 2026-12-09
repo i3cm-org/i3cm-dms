@@ -51,13 +51,19 @@ order of its own instead.
 
 **Sequence.**
 
-1. Stop the renderers and unpackers, or let their locks expire. A lock on a document or record
-   a call writes makes that call fail with `dms.upgrade_object_failed`: nothing of the call is
-   written, and `params.next` of the error starts again from the same position; call again
-   with it. That call passes the object over, marks it in the work room
-   (`dms:UpgradeFailure`) and ends there; the mark passes it over in every later step and in later runs. A run
-   therefore always ends, however many objects fail; each failure costs one call. The last
-   answer (without `more`) lists all marked objects: `failed` and the first 50 in `failedIds`.
+1. Stop the renderers and unpackers, or let their locks expire, and keep people and other
+   modules from holding locks on documents and binders of `dms` while it runs (an office session
+   holds one, for example). Locks are not a reason to wait, though: a lock on a document, binder
+   or record a call writes makes that call fail with `dms.upgrade_object_failed`: nothing of the
+   call is written, and `params.next` of the error starts again from the same position; call
+   again with it. That call passes the object over, marks it in the work room
+   (`dms:UpgradeFailure`) and ends there; the mark passes it over in every later step and in
+   later runs. A lock on a binder marks the binder, which is then passed over as a whole. A run
+   therefore always ends, however many objects are locked; each costs one failed call. Should
+   writing the mark fail as well (`dms.upgrade_mark_failed`), call again with its `params.next`:
+   the object is passed over without a mark and listed in `unmarkedIds` of that answer. The
+   last answer of a run (without `more`) lists all marked objects: `failed` and the first 50 in
+   `failedIds`; it comes from a last call that only reads the marks.
 2. Install the new version and start the server. The module's operations are open at once.
 3. Call `upgradeStock` with `{}`, then with `{"next": <next of the answer>}` as long as the answer
    has `more: true`. Each call handles at most 50 objects and reads no further document after
@@ -89,9 +95,11 @@ later upgrade if in doubt.
 **Failed objects.** A run from the beginning passes marked objects over again. Once the cause is
 gone (the locks released), run `upgradeStock` with `{"retryFailed": true}` and then with `next`
 as before: it deletes the marks first and tries those objects again; one that fails again is
-marked again. The marks are readable by clerks:
+marked again. `retryFailed` counts only in the first call of a run: given together with `next`
+it is ignored. The marks are readable by clerks:
 `GET /v1/types/dms:UpgradeFailure/objects` (attributes `objectId`, `step`, `cause`; the time is
-the mark's creation time).
+the mark's creation time). Deleting a document deletes its marks; a mark of a deleted binder
+stays until the next run with `retryFailed`.
 
 **Frozen stock.** A document frozen before the upgrade keeps its old record, its `unpackState`
 and its links `concerns` for good: they cannot be removed from a frozen document. It gets its new

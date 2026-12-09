@@ -248,3 +248,17 @@ fn ended_md_empties_the_docling_fields() {
     }
     assert_eq!(reset["hasMd"], false);
 }
+
+/// A deleted document takes the failure marks `upgradeStock` left for it along.
+#[test]
+fn a_deleted_document_takes_its_failure_marks_along() {
+    let mark = |id: &str, of: &str| {
+        json!({ "id": id, "types": [{ "type": "dms:UpgradeFailure" }],
+                "parts": [{ "type": "dms:UpgradeFailure", "attributes": { "objectId": of, "step": "mdplain" } }],
+                "references": {} })
+    };
+    let f = carrier("application/pdf", &[], vec![mark("mark-1", ID), mark("mark-2", "other")]);
+    let out = on_gone(&f, &json!({ "id": ID, "deleted": true })).unwrap();
+    assert_eq!(out, json!({ "deleted": 1 }));
+    assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": "mark-1" })]);
+}

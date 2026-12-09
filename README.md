@@ -463,7 +463,9 @@ and `mdplain`, under the kernel's limit of 10 s for an order of module code
 (not measured against it yet). Stop renderers and unpackers first: a lock on
 a document or record the call writes makes it fail with
 `dms.upgrade_object_failed`; call again with `params.next` of the error,
-which passes that object over and counts it in `failed`.
+which passes that object over and marks it (`dms:UpgradeFailure` in `dms-work`).
+Marked objects are passed over in every later step and run; the last answer of a
+run lists them, and a run with `{"retryFailed": true}` tries them again.
 
 Until the stock is through, a document not reached yet works as under the
 earlier version, except that it is in no work list (no record yet; `retry`

@@ -18,20 +18,31 @@ of the stock over.
   cost another failed call each time, and `next` refused more than 50 entries, which could stop a
   run over a large stock. Now the call that passes a failed object over marks it with a
   `dms:UpgradeFailure` in the work room (`objectId`, `step`, `cause`) and ends there, so that the
-  mark is written even if a later object fails too. Every step passes a marked
-  object over, in this run and in later ones; `next` carries only the objects of the one failed
-  call before. A run always ends; each failure costs one call. The last answer of a run (without
-  `more`) lists every marked object: `failed` (the number), `failedIds` (the first 50, was 20),
-  `failedMore` beyond 5000 marks. Every answer has `failures: {marked, cleared}`.
+  mark is written even if a later object fails too. Every step passes a marked object over, in
+  this run and in later ones; `next` carries only the objects of the one failed call before. A
+  run always ends; each failure costs one call.
+- **A failure names the holder of the failed write.** A link at a binder's `items` that fails (a
+  lock on the binder) names and marks the binder, which is passed over as a whole; ending a
+  document's `concerns` names the document. In 0.5.0 a lock on a binder was charged to each of
+  its documents.
+- **The report is a step of its own.** The last answer of a run (without `more`) lists every
+  marked object: `failed` (the number of marks), `failedIds` (the first 50, was 20). It comes from
+  a last step `report` that only reads, in a call of its own after the call that handled the last
+  objects, at most 1000 marks per call, with the count carried in `next`. Every answer has
+  `failures: {marked, cleared, unmarked}`.
 - **`retryFailed`.** A run from the beginning passes marked objects over again. A run started with
   `{"retryFailed": true}` first deletes the marks (step `clearFailures`) and then tries those
-  objects again; an object that fails again is marked again.
+  objects again; an object that fails again is marked again. Together with `next` it is ignored.
 - Entries of `skip` carry the kernel's `error_id` as `cause`.
 
 ### Added
 
 - The type `dms:UpgradeFailure` in the work room: `keeper` reads, creates and deletes it, `clerk`
   reads it. The module update brings the new type in; nothing to do by hand.
+- The error `dms.upgrade_mark_failed` (409): writing the mark failed too. Its `next` passes the
+  object over without a mark (`unmarked` in `skip`); that call counts it in `failures.unmarked`
+  and lists it in `unmarkedIds`.
+- The hook `onGone` deletes the marks of a deleted document.
 
 ## 0.5.0
 

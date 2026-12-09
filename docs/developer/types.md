@@ -80,7 +80,8 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   because writing it failed, in the work room (`objectId`, `step`, `cause`, the
   kernel's `error_id`); written and deleted by the module's carrier, read by
   clerks. Every step of `upgradeStock` passes a marked object over until a run
-  with `retryFailed` deletes the marks (see
+  with `retryFailed` deletes the marks, or the document is deleted (hook
+  `onGone`) (see
   [operations.md](operations.md#upgradestock)).
 - `dms:Rendition` and `dms:UnpackAttempt`: the records of versions before
   0.5.0-alpha.2, attached to documents. **Read only**: no filter reads them, no
