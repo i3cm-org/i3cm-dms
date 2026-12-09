@@ -1,7 +1,7 @@
 import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
 
 /** Requires kernel 0.12. */
-export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.1" };
+export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.2" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
  * and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -260,6 +260,21 @@ export const filters: Record<string, FilterDef> = {
    */
   needsUnpack: { type: "dms:UnpackRecord", where: `unpackState.empty()
     and (unpackOutcome.empty() or (unpackOutcome = 'failed' and unpackTries < 3))` },
+  /**
+   * The steps of `upgradeStock`, each finding what is not brought over yet (an object brought over
+   * drops out): documents with an attached `dms:Rendition` (step 1), with an attached
+   * `dms:UnpackAttempt` (step 2) or with `unpackState` (step 2), a frozen one only while it has no
+   * record yet; documents with content and without the record they need (step 3; a document with
+   * `md` needs a rendering record only as a PDF or an image); documents with `md`, whose `mdplain`
+   * the step compares (step 4); binders still linked by `concerns` (step 5). A query may follow
+   * reference ends only through a named filter alone, so these are named filters.
+   */
+  upgradeRendition: { type: "dms:Document", where: "mdStage.exists() and not(_frozen = true and renderRecord.exists())" },
+  upgradeUnpackAttempt: { type: "dms:Document", where: "unpackOutcome.exists() and not(_frozen = true and unpackRecord.exists())" },
+  upgradeUnpackState: { type: "dms:Document", where: "unpackState.exists() and not(_frozen = true and unpackRecord.exists())" },
+  upgradeMissingRecord: { type: "dms:Document", where: "_content.exists() and ((renderRecord.empty() and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html') and (_texts.md.empty() or _content.mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif'))) or (unpackRecord.empty() and _content.mediaType in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar')))" },
+  upgradeMdplain: { type: "dms:Document", where: "_texts.md.exists()" },
+  upgradeBinder: { type: "dms:Binder", where: "documents.exists()" },
   /** Every document with content; only to learn when one is deleted (hook `onGone`). */
   stored: { type: "dms:Document", where: "_content.exists()" },
 };

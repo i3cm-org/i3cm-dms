@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use super::fake::{Fake, atomically};
 use crate::mdplain::{Plain, cut};
 use crate::upgrade::{
-    Cursor, DOCUMENTS_PER_SECTION, NOTE_STAGE_UNKNOWN, Run, Skip, Step, carried_render_values, carried_unpack_state, carried_unpack_values,
+    Cursor, DOCUMENTS_PER_SECTION, NOTE_STAGE_UNKNOWN, Run, Step, carried_render_values, carried_unpack_state, carried_unpack_values,
     section, upgrade_stock,
 };
 
@@ -65,47 +65,6 @@ fn upgrade_all(f: &mut Fake) -> (Value, usize, usize) {
         }
         assert!(calls < 1000, "no end");
     }
-}
-
-/// Calls `upgradeStock` from `params` until the answer has no `more`, as [`upgrade_all`]. Returns
-/// the last answer and the summed counters.
-fn run_to_end(f: &mut Fake, params: Value) -> (Value, Value) {
-    let c = clerk();
-    let mut params = params;
-    let mut total = json!({});
-    for _ in 0..1000 {
-        let out = upgrade_stock(&c, f, &params).unwrap();
-        apply(f);
-        add(&mut total, &out);
-        match out.get("next") {
-            Some(n) => params = json!({ "next": n }),
-            None => return (out, total),
-        }
-    }
-    panic!("no end")
-}
-
-/// The rendering records of the document `id` in the views.
-fn records_of(f: &Fake, id: &str) -> usize {
-    f.views
-        .values()
-        .filter(|v| v["types"][0]["type"] == "dms:RenderRecord" && v["parts"][0]["attributes"]["documentId"] == id)
-        .count()
-}
-
-/// The failure marks in the views, as `(objectId, step)`, sorted.
-fn marks(f: &Fake) -> Vec<(String, String)> {
-    let mut m: Vec<(String, String)> = f
-        .views
-        .values()
-        .filter(|v| v["types"][0]["type"] == "dms:UpgradeFailure")
-        .map(|v| {
-            let a = &v["parts"][0]["attributes"];
-            (a["objectId"].as_str().unwrap().into(), a["step"].as_str().unwrap().into())
-        })
-        .collect();
-    m.sort();
-    m
 }
 
 /// A document with content of `media` (none for `None`).
@@ -369,7 +328,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "failed": 0,
             "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
             "more": true,
-            "next": { "step": "report", "after": null },
+            "next": { "step": "report", "after": null, "pass": 1 },
         })
     );
     // the old record comes over: created, linked and detached in one order
@@ -454,24 +413,25 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
         ]
     );
 
-    // the second run: nothing to write; what stays at frozen objects is counted again
+    // the second run: nothing to write; the searches no longer find frozen documents with their new
+    // record, frozen binders and the documents of a binder kept at it are counted again
     apply(&mut f);
     let again = upgrade_stock(&clerk(), &f, &json!({})).unwrap();
     assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
     assert_eq!(
         again,
         json!({
-            "renderRecords": { "created": 0, "existing": 1, "withoutRecord": 0, "detached": 0, "frozen": 1, "doclingBacklog": 0 },
-            "unpackRecords": { "created": 0, "existing": 1, "withoutRecord": 0, "detached": 0, "stateEnded": 0, "frozen": 1, "waiting": 0, "stale": 0 },
+            "renderRecords": { "created": 0, "existing": 0, "withoutRecord": 0, "detached": 0, "frozen": 0, "doclingBacklog": 0 },
+            "unpackRecords": { "created": 0, "existing": 0, "withoutRecord": 0, "detached": 0, "stateEnded": 0, "frozen": 0, "waiting": 0, "stale": 0 },
             "missingRecords": { "render": 0, "unpack": 0, "stageUnknown": 0 },
             "mdplain": { "checked": 7, "written": 0 },
             "binders": { "linked": 0, "present": 1, "unlinked": 0, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
-            "frozenSkipped": 4,
+            "frozenSkipped": 2,
             "doclingBacklog": 0,
             "failed": 0,
             "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
             "more": true,
-            "next": { "step": "report", "after": null },
+            "next": { "step": "report", "after": null, "pass": 1 },
         })
     );
 }
@@ -560,27 +520,26 @@ fn sections_take_at_most_50_objects_and_go_on() {
     assert_eq!(
         next,
         Cursor {
-            step: Step::RenderRecords,
             after: Some("d050".into()),
-            within: None,
-            skip: vec![],
-            tally: None,
+            progress: true,
+            ..Cursor::first()
         }
     );
     assert_eq!(f.orders.borrow().len(), DOCUMENTS_PER_SECTION);
     assert_eq!(Cursor::from_state(&next.to_state()), Some(next.clone()));
-    assert_eq!(next.to_state(), json!({ "step": "renderRecords", "after": "d050" }));
+    assert_eq!(
+        next.to_state(),
+        json!({ "step": "renderRecords", "after": "d050", "pass": 1, "progress": true })
+    );
     assert_eq!(Cursor::from_state(&json!({ "step": "unknown" })), None);
     let within = Cursor {
-        step: Step::Binders,
         after: Some("b1".into()),
         within: Some(("b2".into(), 7)),
-        skip: vec![],
-        tally: None,
+        ..Cursor::start(Step::Binders)
     };
     assert_eq!(
         within.to_state(),
-        json!({ "step": "binders", "after": "b1", "binder": "b2", "at": 7 })
+        json!({ "step": "binders", "after": "b1", "binder": "b2", "at": 7, "pass": 1 })
     );
     assert_eq!(Cursor::from_state(&within.to_state()), Some(within));
     assert_eq!(Cursor::from_state(&json!({ "step": "mdplain", "binder": "b2", "at": 7 })), None);
@@ -595,7 +554,12 @@ fn sections_take_at_most_50_objects_and_go_on() {
     let (out, calls, orders) = upgrade_all(&mut f);
     assert_eq!(out["renderRecords"]["created"], 120);
     assert_eq!(out["renderRecords"]["detached"], 120);
-    assert_eq!(calls, 9, "360 objects in calls of 50, and the report");
+    // the step for missing records finds only the documents of the third call, whose records the
+    // search cannot see yet; the step for mdplain none (no md); then the report
+    assert_eq!(
+        calls, 4,
+        "120 records in calls of 50, the 20 of the third call again, and the report"
+    );
     assert_eq!(orders, 120);
     // from the start again: nothing to write
     let (again, _, orders) = upgrade_all(&mut f);
@@ -618,11 +582,9 @@ fn a_section_reads_at_most_8_mib_of_md() {
     assert_eq!(
         next,
         Cursor {
-            step: Step::Mdplain,
             after: Some("d003".into()),
-            within: None,
-            skip: vec![],
-            tally: None,
+            progress: true,
+            ..Cursor::start(Step::Mdplain)
         }
     );
     assert_eq!(run.report.mdplain_written, 3);
@@ -819,208 +781,6 @@ fn a_large_binder_is_handled_over_several_calls() {
 
 const LOCKED: &str = r#"{"error_id":"lock.held","description":"locked","params":{},"status":409}"#;
 
-/// A write that fails at one document takes back the whole call (the kernel has no savepoints):
-/// the answer names the document and gives a `next` from the same position with the document in
-/// `skip`. The call with that `next` writes the others, passes the document over and marks it in
-/// the work room; the mark passes it over in the later steps and in later runs, until a run with
-/// `retryFailed` clears it and tries again.
-#[test]
-fn a_failing_document_is_passed_over_and_marked() {
-    let mut f = tenant(
-        (1..=3)
-            .map(|i| rendition(doc(&format!("d{i:02}"), Some(PDF)), "text", "ok", 1))
-            .collect(),
-        &[],
-    );
-    f.fail_at = Some(("d02".into(), LOCKED.into()));
-    let c = clerk();
-    let e = atomically(&[&f], || upgrade_stock(&c, &f, &json!({}))).unwrap_err();
-    let err: Value = serde_json::from_str(&e).unwrap();
-    assert_eq!(err["error_id"], "dms.upgrade_object_failed");
-    assert_eq!(err["status"], 409);
-    assert_eq!(err["params"]["id"], "d02");
-    assert_eq!(err["params"]["step"], "renderRecords");
-    assert_eq!(err["params"]["cause"]["error_id"], "lock.held");
-    assert_eq!(
-        err["params"]["next"],
-        json!({ "step": "renderRecords", "after": null, "skip": [{ "step": "renderRecords", "id": "d02", "cause": "lock.held" }] })
-    );
-    assert!(err["params"]["hint"].is_string());
-    assert!(f.orders.borrow().is_empty(), "nothing of the failed call is written");
-
-    // the lock holds: the next call passes the document over in the first step, marks it, and the
-    // mark passes it over in the step for missing records
-    // the call ends with the document passed over: its mark and the work before it are written
-    let next = err["params"]["next"].clone();
-    let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": next }))).unwrap();
-    assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(1), json!(["d02"])));
-    assert_eq!(out["failures"], json!({ "marked": 1, "cleared": 0, "unmarked": 0 }));
-    assert_eq!(out["renderRecords"]["created"], 1);
-    assert_eq!(out["next"], json!({ "step": "renderRecords", "after": "d02" }));
-    let mark = json!({ "op": "create", "ref": "dms-uf-d02", "room": crate::WORK_ROOM,
-        "types": { "dms:UpgradeFailure": { "objectId": "d02", "step": "renderRecords", "cause": "lock.held" } } });
-    assert!(f.ops().contains(&mark));
-    apply(&mut f);
-    // the rest of the run: the mark passes the document over in the later steps (counted in each,
-    // listed once); the report follows in a call of its own, which only reads
-    let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": out["next"] }))).unwrap();
-    assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(2), json!(["d02"])));
-    assert_eq!(out["renderRecords"]["created"], 1);
-    assert_eq!(out["next"], json!({ "step": "report", "after": null }));
-    assert!(created_for(&f, "d02").is_empty());
-    assert_eq!(created_for(&f, "d03").len(), 1);
-    apply(&mut f);
-    let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": out["next"] }))).unwrap();
-    assert!(f.orders.borrow().is_empty(), "the report only reads");
-    assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(1), json!(["d02"])));
-    assert!(out.get("next").is_none(), "{out}");
-    f.fail_at = None;
-    // a run from the start passes the marked document over and reports it again
-    let (again, total) = run_to_end(&mut f, json!({}));
-    assert_eq!(
-        (
-            total["renderRecords"]["created"].clone(),
-            again["failed"].clone(),
-            again["failedIds"].clone()
-        ),
-        (json!(0), json!(1), json!(["d02"]))
-    );
-    assert_eq!(records_of(&f, "d02"), 0);
-    // with retryFailed the marks go first and the document comes over
-    let (retried, total) = run_to_end(&mut f, json!({ "retryFailed": true }));
-    assert_eq!(
-        (
-            total["renderRecords"]["created"].clone(),
-            retried["failed"].clone(),
-            total["failures"].clone()
-        ),
-        (json!(1), json!(0), json!({ "marked": 0, "cleared": 1, "unmarked": 0 }))
-    );
-    assert!(retried.get("failedIds").is_none());
-    assert_eq!(records_of(&f, "d02"), 1);
-    assert!(marks(&f).is_empty());
-    let e = upgrade_stock(&c, &f, &json!({ "retryFailed": "yes" })).unwrap_err();
-    assert!(e.contains("\"param\":\"retryFailed\""), "{e}");
-}
-
-/// A failing link of one document of a binder, in a call that began in an earlier step: the call is
-/// taken back and names the document with its step; `next` starts where the call began, and the
-/// entry of `skip` survives the step before the binders. The next call links the binder's other
-/// documents and passes the failing one over, so the binder ends.
-#[test]
-fn a_failing_document_of_a_binder_is_passed_over() {
-    let mut f = tenant(
-        vec![
-            concerns(doc("d01", Some(PDF)), "b1"),
-            concerns(doc("d02", Some(PDF)), "b1"),
-            concerns(doc("d03", Some(PDF)), "b1"),
-            binder("b1", &["d01", "d02", "d03"], &[]),
-        ],
-        &[],
-    );
-    f.fail_at = Some(("d02".into(), LOCKED.into()));
-    let c = clerk();
-    let start = json!({ "next": { "step": "mdplain", "after": null } });
-    let e = atomically(&[&f], || upgrade_stock(&c, &f, &start)).unwrap_err();
-    let err: Value = serde_json::from_str(&e).unwrap();
-    assert_eq!(
-        (err["params"]["id"].clone(), err["params"]["step"].clone()),
-        (json!("d02"), json!("binders"))
-    );
-    assert_eq!(
-        err["params"]["next"],
-        json!({ "step": "mdplain", "after": null, "skip": [{ "step": "binders", "id": "d02", "cause": "lock.held" }] })
-    );
-    assert!(f.orders.borrow().is_empty());
-    let next = err["params"]["next"].clone();
-    let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": next }))).unwrap();
-    assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(1), json!(["d02"])));
-    assert_eq!(out["binders"]["linked"], 1);
-    // d01 left the end `documents`, d02 stays: the next call goes on at position 1
-    assert_eq!(out["next"], json!({ "step": "binders", "after": null, "binder": "b1", "at": 1 }));
-    assert!(!f.ops().iter().any(|o| o["to"] == "d02" || o["id"] == "d02"));
-    apply(&mut f);
-    let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": out["next"] }))).unwrap();
-    assert_eq!(out["binders"]["linked"], 1);
-    assert_eq!(
-        out["next"],
-        json!({ "step": "report", "after": null }),
-        "the binder and the step are done"
-    );
-    apply(&mut f);
-    let out = upgrade_stock(&c, &f, &json!({ "next": out["next"] })).unwrap();
-    assert!(out.get("next").is_none());
-    assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(1), json!(["d02"])));
-    assert_eq!(marks(&f), vec![("d02".to_string(), "binders".to_string())]);
-    assert_eq!(f.views["b1"]["references"]["documents"], json!(["d02"]));
-}
-
-/// `skip` comes back in `next` while its objects are not reached, and is checked as part of `next`.
-#[test]
-fn skip_travels_in_next() {
-    let c = Cursor {
-        step: Step::Mdplain,
-        after: Some("d01".into()),
-        within: None,
-        tally: None,
-        skip: vec![
-            Skip {
-                step: Step::Binders,
-                id: "d07".into(),
-                cause: String::new(),
-                unmarked: false,
-            },
-            Skip {
-                step: Step::Mdplain,
-                id: "d08".into(),
-                cause: "lock.held".into(),
-                unmarked: false,
-            },
-        ],
-    };
-    assert_eq!(
-        c.to_state(),
-        json!({ "step": "mdplain", "after": "d01", "skip": [{ "step": "binders", "id": "d07" }, { "step": "mdplain", "id": "d08", "cause": "lock.held" }] })
-    );
-    assert_eq!(Cursor::from_state(&c.to_state()), Some(c));
-    for bad in [
-        json!([1]),
-        json!("d07"),
-        json!(["d07"]),
-        json!([{ "step": "nowhere", "id": "d07" }]),
-        json!([{ "step": "binders" }]),
-        json!([{ "step": "binders", "id": "d07", "cause": 5 }]),
-    ] {
-        assert_eq!(Cursor::from_state(&json!({ "step": "mdplain", "skip": bad })), None, "{bad}");
-    }
-    let many: Vec<Value> = (0..=DOCUMENTS_PER_SECTION)
-        .map(|i| json!({ "step": "mdplain", "id": format!("d{i}") }))
-        .collect();
-    assert_eq!(Cursor::from_state(&json!({ "step": "mdplain", "skip": many })), None);
-    // budget reached before the skipped object: it stays in next
-    let f = tenant(
-        (1..=60)
-            .map(|i| rendition(doc(&format!("d{i:03}"), Some(PDF)), "text", "ok", 1))
-            .collect(),
-        &[],
-    );
-    let mut run = Run::default();
-    let mut start = Cursor::first();
-    let skip = Skip {
-        step: Step::RenderRecords,
-        id: "d055".into(),
-        cause: "lock.held".into(),
-        unmarked: false,
-    };
-    start.skip = vec![skip.clone()];
-    let next = section(&f, &mut run, start).unwrap().unwrap();
-    assert_eq!(next.skip, vec![skip]);
-    let mut run = Run::default();
-    let last = section(&f, &mut run, next).unwrap().unwrap();
-    assert_eq!(run.report.failed_ids, vec!["d055".to_string()]);
-    assert!(last.skip.is_empty(), "skip ends with its step");
-}
-
 /// One call creates many records: all orders of a call share one namespace of local names, so
 /// each new record is named by its document.
 #[test]
@@ -1045,42 +805,44 @@ fn one_call_creates_several_records_under_their_own_names() {
     );
 }
 
-/// Calls `upgradeStock` from `first` to the end as an operator would: each call is a kernel order
-/// of its own; a call that fails (`dms.upgrade_object_failed`, `dms.upgrade_mark_failed`) writes
-/// nothing, and the next call goes on from its `next`. Returns the last answer, the summed counters
-/// of the successful calls and the errors of the failed calls.
-fn upgrade_through_failures(f: &mut Fake, first: Value) -> (Value, Value, Vec<Value>) {
-    let c = clerk();
-    let mut params = first;
-    let (mut total, mut errors, mut calls) = (json!({}), vec![], 0);
-    loop {
-        calls += 1;
-        assert!(calls < 2000, "no end");
-        let out = atomically(&[&*f], || upgrade_stock(&c, &*f, &params));
-        match out {
-            Err(e) => {
-                let err: Value = serde_json::from_str(&e).unwrap();
-                assert!(
-                    ["dms.upgrade_object_failed", "dms.upgrade_mark_failed"].contains(&err["error_id"].as_str().unwrap()),
-                    "{e}"
-                );
-                assert_eq!(err["status"], 409);
-                assert!(f.orders.borrow().is_empty(), "the failed call writes nothing");
-                let next = &err["params"]["next"];
-                assert!(next["skip"].as_array().is_some_and(|s| s.len() <= 2), "{next}");
-                params = json!({ "next": next });
-                errors.push(err);
-            }
-            Ok(out) => {
-                apply(f);
-                add(&mut total, &out);
-                match out.get("next") {
-                    Some(n) => params = json!({ "next": n }),
-                    None => return (out, total, errors),
-                }
-            }
-        }
-    }
+const REAL: &str = r#"{"error_id":"type.invalid","description":"refused","params":{},"status":422}"#;
+const REFUSED: &str = r#"{"error_id":"order.too_large","description":"refused","params":{},"status":409}"#;
+
+/// Three documents with an old rendering record each.
+fn three() -> Fake {
+    tenant(
+        (1..=3)
+            .map(|i| rendition(doc(&format!("d{i:02}"), Some(PDF)), "text", "ok", 1))
+            .collect(),
+        &[],
+    )
+}
+
+/// The failure marks in the views, as `(objectId, step, tries)`, sorted.
+fn marks(f: &Fake) -> Vec<(String, String, u64)> {
+    let mut m: Vec<(String, String, u64)> = f
+        .views
+        .values()
+        .filter(|v| v["types"][0]["type"] == "dms:UpgradeFailure")
+        .map(|v| {
+            let a = &v["parts"][0]["attributes"];
+            (
+                a["objectId"].as_str().unwrap().into(),
+                a["step"].as_str().unwrap().into(),
+                a["tries"].as_u64().unwrap_or(0),
+            )
+        })
+        .collect();
+    m.sort();
+    m
+}
+
+/// The rendering records of the document `id` in the views.
+fn records_of(f: &Fake, id: &str) -> usize {
+    f.views
+        .values()
+        .filter(|v| v["types"][0]["type"] == "dms:RenderRecord" && v["parts"][0]["attributes"]["documentId"] == id)
+        .count()
 }
 
 /// The error ids and object ids of failed calls.
@@ -1091,16 +853,215 @@ fn named(errors: &[Value]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// 120 objects fail, 20 in each step, in one run over 180 objects: the run ends, every failure is
-/// marked once and reported, every other object comes over. A second run with `retryFailed`, once
-/// the cause is gone, clears the marks and brings the 120 over too.
+/// The first failed call names the locked document and stops there: its `next` starts where the
+/// call began and names the document as the object to stop at, without a failure to mark. The next
+/// call brings the documents before it over, passes it over as open and ends.
 #[test]
-fn a_run_with_120_failures_in_every_step_ends_and_a_retry_brings_them_over() {
+fn a_locked_document_stops_the_call_and_stays_open() {
+    let mut f = three();
+    f.fail_at = Some(("d02".into(), LOCKED.into()));
+    let c = clerk();
+    let e = atomically(&[&f], || upgrade_stock(&c, &f, &json!({}))).unwrap_err();
+    let err: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(
+        (
+            err["error_id"].clone(),
+            err["status"].clone(),
+            err["params"]["id"].clone(),
+            err["params"]["step"].clone()
+        ),
+        (json!("dms.upgrade_object_failed"), json!(409), json!("d02"), json!("renderRecords"))
+    );
+    assert_eq!(err["params"]["cause"]["error_id"], "lock.held");
+    assert_eq!(
+        err["params"]["next"],
+        json!({ "step": "renderRecords", "after": null, "pass": 1, "until": { "step": "renderRecords", "id": "d02" } })
+    );
+    assert!(err["params"].get("tries").is_none());
+    assert!(f.orders.borrow().is_empty());
+    let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": err["params"]["next"] }))).unwrap();
+    assert_eq!(out["renderRecords"]["created"], 1, "d01 again, which the failed call took back");
+    assert_eq!(
+        out["next"],
+        json!({ "step": "renderRecords", "after": "d02", "pass": 1, "progress": true, "open": { "count": 1, "ids": ["d02"] } })
+    );
+    assert!(created_for(&f, "d02").is_empty());
+    assert!(
+        !f.ops()
+            .iter()
+            .any(|o| o["op"] == "create" && o["types"].get("dms:UpgradeFailure").is_some())
+    );
+}
+
+/// A lock held through two passes: the second pass moves nothing over, so the run ends, and the
+/// document is reported as open, without a mark.
+#[test]
+fn a_lock_held_through_two_passes_ends_the_run_with_the_document_open() {
+    let mut f = three();
+    f.fail_at = Some(("d02".into(), LOCKED.into()));
+    let d = drive(&mut f, json!({}), |_| {});
+    assert_eq!(d.passes, 2);
+    assert!(
+        named(&d.errors)
+            .iter()
+            .all(|(e, id)| e == "dms.upgrade_object_failed" && id == "d02"),
+        "{:?}",
+        d.errors
+    );
+    assert!(d.errors.iter().all(|e| e["params"]["next"].get("failure").is_none()));
+    assert_eq!((d.last["open"].clone(), d.last["openIds"].clone()), (json!(1), json!(["d02"])));
+    assert_eq!(d.last["failed"], 0);
+    assert!(marks(&f).is_empty());
+    assert_eq!((records_of(&f, "d01"), records_of(&f, "d03")), (1, 1));
+    assert!(f.views["d02"]["types"].to_string().contains("dms:Rendition"));
+    // a later run, the lock released, brings it over
+    f.fail_at = None;
+    let d = drive(&mut f, json!({}), |_| {});
+    assert!(d.errors.is_empty());
+    assert_eq!((d.last["open"].clone(), d.last["failed"].clone()), (json!(0), json!(0)));
+    assert!(!f.views["d02"]["types"].to_string().contains("dms:Rendition"));
+}
+
+/// A real failure (not a lock) is counted at the object's mark, by the call after the failed one,
+/// which writes only the mark; the object is tried again in the next pass. The third failure makes
+/// the mark final: the run ends and reports the object as failed, a later run passes it over
+/// without a failed call, and a run with `retryFailed` brings it over once the cause is gone.
+#[test]
+fn a_real_failure_three_times_marks_the_document_for_good() {
+    let mut f = three();
+    f.fail_at = Some(("d02".into(), REAL.into()));
+    let d = drive(&mut f, json!({}), |_| {});
+    assert_eq!(
+        named(&d.errors),
+        vec![("dms.upgrade_object_failed".to_string(), "d02".to_string()); 3]
+    );
+    let tries: Vec<Value> = d.errors.iter().map(|e| e["params"]["tries"].clone()).collect();
+    assert_eq!(tries, vec![json!(1), json!(2), json!(3)]);
+    assert_eq!(
+        d.errors[0]["params"]["next"]["failure"],
+        json!({ "step": "renderRecords", "id": "d02", "cause": "type.invalid", "tries": 1 })
+    );
+    assert_eq!(d.errors[2]["params"]["next"]["until"]["final"], true);
+    assert_eq!(marks(&f), vec![("d02".to_string(), "renderRecords".to_string(), 3)]);
+    assert_eq!(d.total["failures"]["marked"], 3, "one mark, written and updated twice");
+    assert_eq!(d.passes, 3);
+    assert_eq!((d.last["failed"].clone(), d.last["failedIds"].clone()), (json!(1), json!(["d02"])));
+    assert_eq!(d.last["open"], 0, "failed for good, not open");
+    // a later run passes it over at once
+    let again = drive(&mut f, json!({}), |_| {});
+    assert!(again.errors.is_empty());
+    assert_eq!(again.last["failedIds"], json!(["d02"]));
+    // the cause gone, a run with retryFailed clears the mark and brings it over
+    f.fail_at = None;
+    let retried = drive(&mut f, json!({ "retryFailed": true }), |_| {});
+    assert!(retried.errors.is_empty());
+    assert_eq!(retried.total["failures"]["cleared"], 1);
+    assert!(marks(&f).is_empty());
+    assert!(!f.views["d02"]["types"].to_string().contains("dms:Rendition"));
+    assert_eq!(retried.last["failed"], 0);
+}
+
+/// A real failure once: the next pass brings the document over, and its mark goes.
+#[test]
+fn a_mark_below_three_goes_when_the_document_comes_through() {
+    let mut f = three();
+    f.fail_at = Some(("d02".into(), REAL.into()));
+    let d = drive(&mut f, json!({}), |f| f.fail_at = None);
+    assert_eq!(d.errors.len(), 1);
+    assert_eq!(d.total["failures"], json!({ "marked": 1, "cleared": 1, "unmarked": 0 }));
+    assert!(marks(&f).is_empty());
+    assert_eq!(records_of(&f, "d02"), 1);
+    assert_eq!((d.last["failed"].clone(), d.last["open"].clone()), (json!(0), json!(0)));
+}
+
+/// Writing the mark of a real failure fails too: `dms.upgrade_mark_failed`, whose `next` goes on
+/// without it; the document is passed over unmarked and stays open, and the run still ends.
+#[test]
+fn a_failing_mark_goes_on_without_it() {
+    let mut f = three();
+    f.fail_at = Some(("d02".into(), REAL.into()));
+    f.fail_on = vec![("dms-uf-d02".into(), REFUSED.into())];
+    let d = drive(&mut f, json!({}), |_| {});
+    let ids: Vec<String> = named(&d.errors).into_iter().map(|(e, _)| e).collect();
+    assert_eq!(
+        ids[..2],
+        ["dms.upgrade_object_failed".to_string(), "dms.upgrade_mark_failed".to_string()]
+    );
+    assert_eq!(
+        d.errors[1]["params"]["next"]["until"],
+        json!({ "step": "renderRecords", "id": "d02", "unmarked": true })
+    );
+    assert!(d.errors[1]["params"]["next"].get("failure").is_none());
+    assert!(d.total["failures"]["unmarked"].as_u64().unwrap() >= 1);
+    assert_eq!(d.total["unmarkedIds"], json!(["d02"]));
+    assert!(marks(&f).is_empty());
+    assert_eq!((d.last["open"].clone(), d.last["openIds"].clone()), (json!(1), json!(["d02"])));
+    assert_eq!((records_of(&f, "d01"), records_of(&f, "d03")), (1, 1));
+}
+
+/// A lock on a binder: the failed link at its `items` names the binder, the holder, not its
+/// documents; the binder is passed over as a whole and stays open, the other binder comes over.
+#[test]
+fn a_lock_on_a_binder_names_the_binder() {
+    let mut f = tenant(
+        vec![
+            concerns(doc("d01", Some(PDF)), "b1"),
+            concerns(doc("d02", Some(PDF)), "b1"),
+            concerns(doc("d03", Some(PDF)), "b2"),
+            binder("b1", &["d01", "d02"], &[]),
+            binder("b2", &["d03"], &[]),
+        ],
+        &[],
+    );
+    f.fail_at = Some(("b1".into(), LOCKED.into()));
+    let d = drive(&mut f, json!({}), |_| {});
+    assert!(!d.errors.is_empty());
+    assert!(named(&d.errors).iter().all(|(_, id)| id == "b1"), "{:?}", d.errors);
+    assert!(d.errors.iter().all(|e| e["params"]["step"] == "binders"));
+    assert_eq!((d.last["open"].clone(), d.last["openIds"].clone()), (json!(1), json!(["b1"])));
+    assert!(marks(&f).is_empty());
+    assert_eq!(f.views["b1"]["references"]["documents"], json!(["d01", "d02"]));
+    assert_eq!(f.views["b1"]["references"]["items"], json!([]));
+    assert_eq!(f.views["b2"]["references"]["items"], json!(["d03"]));
+}
+
+/// A locked document of a binder: the failed end of its `concerns` names the document; the
+/// binder's other documents come over.
+#[test]
+fn a_locked_document_of_a_binder_names_the_document() {
+    let mut f = tenant(
+        vec![
+            concerns(doc("d01", Some(PDF)), "b1"),
+            concerns(doc("d02", Some(PDF)), "b1"),
+            concerns(doc("d03", Some(PDF)), "b1"),
+            binder("b1", &["d01", "d02", "d03"], &[]),
+        ],
+        &[],
+    );
+    f.fail_at = Some(("d02".into(), LOCKED.into()));
+    let d = drive(&mut f, json!({ "next": { "step": "binders", "after": null, "pass": 1 } }), |_| {});
+    assert!(named(&d.errors).iter().all(|(_, id)| id == "d02"), "{:?}", d.errors);
+    assert_eq!(d.errors[0]["params"]["next"]["until"], json!({ "step": "binders", "id": "d02" }));
+    assert_eq!(d.last["openIds"], json!(["d02"]));
+    assert_eq!(f.views["b1"]["references"]["documents"], json!(["d02"]));
+    assert_eq!(
+        f.views["b1"]["references"]["items"],
+        json!(["d01", "d03"]),
+        "d02 is linked in the failed calls only"
+    );
+    assert!(marks(&f).is_empty());
+}
+
+/// 120 objects locked, 20 in each step, in one run over 180 objects: it ends after the second pass,
+/// which moves nothing over; the 120 are reported open, nothing is marked, every other object came
+/// over. Released, a run brings the 120 over.
+#[test]
+fn a_run_with_120_locks_in_every_step_ends_and_reports_them_open() {
     let attempt = json!({ "unpackOutcome": "ok", "unpackParts": 1, "unpackBytes": 1, "unpackTries": 1 });
     let mut objects = vec![];
     let mut with_md: Vec<String> = vec![];
     let mut binder_docs: Vec<String> = vec![];
-    // per step 30 documents, the first 20 of them fail
+    // per step 30 documents, the first 20 of them locked
     let ids = |p: &str| (0..30).map(move |i| format!("{p}{i:02}")).collect::<Vec<_>>();
     for id in ids("a") {
         objects.push(rendition(doc(&id, Some(PDF)), "text", "ok", 1));
@@ -1126,13 +1087,13 @@ fn a_run_with_120_failures_in_every_step_ends_and_a_retry_brings_them_over() {
     objects.push(binder("x1", &refs, &[]));
     let md: Vec<&str> = with_md.iter().map(String::as_str).collect();
     let mut f = tenant(objects, &md);
-    let failing: Vec<String> = ["a", "b", "c", "d", "e", "f"]
+    let locked: Vec<String> = ["a", "b", "c", "d", "e", "f"]
         .iter()
         .flat_map(|p| ids(p).into_iter().take(20))
         .collect();
     // a lock on the document; in the step for missing records, the record's creation fails (a lock
     // does not stop linking the record to the document)
-    f.fail_on = failing
+    f.fail_on = locked
         .iter()
         .map(|id| {
             let at = if id.starts_with('d') { format!("dms-rr-{id}") } else { id.clone() };
@@ -1140,50 +1101,40 @@ fn a_run_with_120_failures_in_every_step_ends_and_a_retry_brings_them_over() {
         })
         .collect();
 
-    let (last, total, errors) = upgrade_through_failures(&mut f, json!({}));
-    assert_eq!(errors.len(), 120, "each failure costs one call");
-    let mut failed_ids: Vec<String> = named(&errors)
-        .into_iter()
-        .map(|(e, id)| {
-            assert_eq!(e, "dms.upgrade_object_failed");
-            id
-        })
-        .collect();
-    failed_ids.sort();
-    assert_eq!(failed_ids, failing, "each failing object once, under its own id");
-    assert_eq!(last["failed"], 120);
-    assert_eq!(last["failedIds"].as_array().unwrap().len(), crate::upgrade::MAX_FAILED_IDS);
-    assert_eq!(total["failures"]["marked"], 120);
-    assert_eq!(marks(&f).len(), 120);
-    // every other object came over
-    let ok = |p: &str| ids(p).into_iter().skip(20).collect::<Vec<_>>();
+    let d = drive(&mut f, json!({}), |_| {});
+    assert_eq!(d.passes, 2);
+    assert_eq!(d.errors.len(), 240, "each locked object costs one failed call per pass");
+    assert!(d.errors.iter().all(|e| e["params"]["next"].get("failure").is_none()));
+    let mut failing: Vec<String> = named(&d.errors).into_iter().map(|(_, id)| id).collect();
+    failing.sort();
+    failing.dedup();
+    assert_eq!(failing, locked, "each under its own id");
+    assert_eq!(d.last["open"], 120);
+    assert_eq!(d.last["openIds"].as_array().unwrap().len(), crate::upgrade::MAX_FAILED_IDS);
+    assert_eq!(d.last["failed"], 0);
+    assert!(marks(&f).is_empty());
     for p in ["a", "b", "c", "d", "e", "f"] {
-        for id in ok(p) {
+        for id in ids(p).into_iter().skip(20) {
             assert!(in_step(&f, &id), "{id} came over");
         }
     }
-    for id in &failing {
+    for id in &locked {
         assert!(!in_step(&f, id), "{id} stays as it was");
     }
 
-    // the cause is gone: a run with retryFailed clears the marks and brings the rest over
+    // released: a run brings the rest over
     f.fail_on.clear();
-    let (last, total, errors) = upgrade_through_failures(&mut f, json!({ "retryFailed": true }));
-    assert!(errors.is_empty());
-    assert_eq!(
-        (last["failed"].clone(), total["failures"].clone()),
-        (json!(0), json!({ "marked": 0, "cleared": 120, "unmarked": 0 }))
-    );
-    assert!(last.get("failedIds").is_none());
-    assert!(!f.views.values().any(|v| v["types"][0]["type"] == "dms:UpgradeFailure"));
+    let d = drive(&mut f, json!({}), |_| {});
+    assert!(d.errors.is_empty());
+    assert_eq!((d.last["open"].clone(), d.last["failed"].clone()), (json!(0), json!(0)));
     for p in ["a", "b", "c", "d", "e", "f"] {
         for id in ids(p) {
-            assert!(in_step(&f, &id), "{id} came over on the retry");
+            assert!(in_step(&f, &id), "{id} came over");
         }
     }
 }
 
-/// Whether the object of the test with 120 failures came over in its step (its id begins with the
+/// Whether the object of the test with 120 locks came over in its step (its id begins with the
 /// letter of the step).
 fn in_step(f: &Fake, id: &str) -> bool {
     let has = |t: &str| f.views[id]["types"].as_array().unwrap().iter().any(|x| x["type"] == t);
@@ -1205,174 +1156,136 @@ fn in_step(f: &Fake, id: &str) -> bool {
     }
 }
 
-const REFUSED: &str = r#"{"error_id":"order.too_large","description":"refused","params":{},"status":409}"#;
-
-/// Writing the failure mark fails too: the call answers `dms.upgrade_mark_failed` with a `next`
-/// whose entry is `unmarked`; the call after it passes the object over without a mark, lists it in
-/// `unmarkedIds` and goes on, so the run ends.
-#[test]
-fn a_failing_mark_passes_the_object_over_without_one() {
-    let mut f = tenant(
-        (1..=3)
-            .map(|i| rendition(doc(&format!("d{i:02}"), Some(PDF)), "text", "ok", 1))
-            .collect(),
-        &[],
-    );
-    f.fail_at = Some(("d02".into(), LOCKED.into()));
-    f.fail_on = vec![("dms-uf-d02".into(), REFUSED.into())];
-    let (last, total, errors) = upgrade_through_failures(&mut f, json!({}));
-    assert_eq!(
-        named(&errors),
-        vec![
-            ("dms.upgrade_object_failed".to_string(), "d02".to_string()),
-            ("dms.upgrade_mark_failed".to_string(), "d02".to_string()),
-        ]
-    );
-    let e = &errors[1]["params"];
-    assert_eq!(
-        (e["step"].clone(), e["cause"]["error_id"].clone()),
-        (json!("renderRecords"), json!("order.too_large"))
-    );
-    assert_eq!(
-        e["next"],
-        json!({ "step": "renderRecords", "after": null,
-                "skip": [{ "step": "renderRecords", "id": "d02", "cause": "lock.held", "unmarked": true }] })
-    );
-    assert!(e["hint"].is_string());
-    assert_eq!(total["failures"], json!({ "marked": 0, "cleared": 0, "unmarked": 1 }));
-    assert_eq!(total["unmarkedIds"], json!(["d02"]));
-    assert_eq!(last["failed"], 0, "no mark names it");
-    assert!(marks(&f).is_empty());
-    assert_eq!((records_of(&f, "d01"), records_of(&f, "d03")), (1, 1));
-    assert!(
-        f.views["d02"]["types"].to_string().contains("dms:Rendition"),
-        "d02 keeps its old record"
-    );
-    // the entry travels as part of next
-    let c = Cursor::from_state(&e["next"]).unwrap();
-    assert!(c.skip[0].unmarked);
-    assert_eq!(c.to_state(), e["next"]);
-    assert_eq!(
-        Cursor::from_state(&json!({ "step": "mdplain", "skip": [{ "step": "mdplain", "id": "d1", "unmarked": "yes" }] })),
-        None
-    );
-}
-
-/// The same inside a binder: the document is passed over without a mark, the binder's other
-/// documents come over, and the run ends.
-#[test]
-fn a_failing_mark_inside_a_binder_passes_the_document_over_without_one() {
-    let mut f = tenant(
-        vec![
-            concerns(doc("d01", Some(PDF)), "b1"),
-            concerns(doc("d02", Some(PDF)), "b1"),
-            concerns(doc("d03", Some(PDF)), "b1"),
-            binder("b1", &["d01", "d02", "d03"], &[]),
-        ],
-        &[],
-    );
-    f.fail_at = Some(("d02".into(), LOCKED.into()));
-    f.fail_on = vec![("dms-uf-d02".into(), REFUSED.into())];
-    let (last, total, errors) = upgrade_through_failures(&mut f, json!({ "next": { "step": "binders", "after": null } }));
-    assert_eq!(
-        named(&errors),
-        vec![
-            ("dms.upgrade_object_failed".to_string(), "d02".to_string()),
-            ("dms.upgrade_mark_failed".to_string(), "d02".to_string()),
-        ]
-    );
-    assert_eq!(
-        errors[1]["params"]["next"]["skip"],
-        json!([{ "step": "binders", "id": "d02", "cause": "lock.held", "unmarked": true }])
-    );
-    assert_eq!(total["failures"]["unmarked"], 1);
-    assert_eq!(total["unmarkedIds"], json!(["d02"]));
-    assert_eq!(last["failed"], 0);
-    assert!(marks(&f).is_empty());
-    assert_eq!(f.views["b1"]["references"]["documents"], json!(["d02"]));
-    assert_eq!(f.views["b1"]["references"]["items"], json!(["d01", "d03"]));
-}
-
-/// A lock on a binder: the failed link at its `items` names the binder, not the document. The
-/// binder is marked and passed over as a whole; its documents stay at `concerns` unmarked.
-#[test]
-fn a_lock_on_a_binder_marks_the_binder() {
-    let mut f = tenant(
-        vec![
-            concerns(doc("d01", Some(PDF)), "b1"),
-            concerns(doc("d02", Some(PDF)), "b1"),
-            concerns(doc("d03", Some(PDF)), "b2"),
-            binder("b1", &["d01", "d02"], &[]),
-            binder("b2", &["d03"], &[]),
-        ],
-        &[],
-    );
-    f.fail_at = Some(("b1".into(), LOCKED.into()));
-    let (last, total, errors) = upgrade_through_failures(&mut f, json!({}));
-    assert_eq!(named(&errors), vec![("dms.upgrade_object_failed".to_string(), "b1".to_string())]);
-    assert_eq!(errors[0]["params"]["step"], "binders");
-    assert_eq!(marks(&f), vec![("b1".to_string(), "binders".to_string())]);
-    assert_eq!((last["failed"].clone(), last["failedIds"].clone()), (json!(1), json!(["b1"])));
-    assert_eq!(total["failures"]["marked"], 1);
-    assert_eq!(f.views["b1"]["references"]["documents"], json!(["d01", "d02"]));
-    assert_eq!(f.views["b1"]["references"]["items"], json!([]));
-    // the other binder comes over
-    assert_eq!(f.views["b2"]["references"]["items"], json!(["d03"]));
-    // a later run passes the marked binder over without a failed call
-    let (again, _, errors) = upgrade_through_failures(&mut f, json!({}));
-    assert!(errors.is_empty());
-    assert_eq!(again["failedIds"], json!(["b1"]));
-}
-
-/// The report reads the marks in calls of its own, at most 1000 per call, and adds them up in
-/// `next`; a call that handled objects ends before it.
+/// The report reads the marks in calls of its own, at most 1000 per call, counts the final ones
+/// (three real failures) in `next`, and lists them; a call that handled objects ends before it.
 #[test]
 fn the_report_reads_the_marks_in_calls_of_their_own() {
-    let mut objects: Vec<Value> = (1..=1200)
-        .map(|i| {
-            json!({ "id": format!("m{i:04}"), "types": [{ "type": "dms:UpgradeFailure" }],
-                    "parts": [{ "type": "dms:UpgradeFailure", "attributes": { "objectId": format!("o{i:04}"), "step": "mdplain" } }],
-                    "references": {} })
-        })
-        .collect();
+    let mark = |i: usize, tries: Option<u64>| {
+        let mut a = json!({ "objectId": format!("o{i:04}"), "step": "mdplain" });
+        if let Some(t) = tries {
+            a["tries"] = json!(t);
+        }
+        json!({ "id": format!("m{i:04}"), "types": [{ "type": "dms:UpgradeFailure" }],
+                "parts": [{ "type": "dms:UpgradeFailure", "attributes": a }], "references": {} })
+    };
+    // 1200 final marks; marks below three and of 0.5.1 (no tries) do not count
+    let mut objects: Vec<Value> = (1..=1200).map(|i| mark(i, Some(3))).collect();
+    objects.extend((1201..=1210).map(|i| mark(i, Some(2))));
+    objects.extend((1211..=1220).map(|i| mark(i, None)));
     objects.push(rendition(doc("d01", Some(PDF)), "text", "ok", 1));
     let mut f = tenant(objects, &[]);
     let c = clerk();
-    // the call that handles the document ends before the report
     let out = upgrade_stock(&c, &f, &json!({})).unwrap();
     assert_eq!(out["renderRecords"]["created"], 1);
-    assert_eq!(out["next"], json!({ "step": "report", "after": null }));
+    assert_eq!(out["next"], json!({ "step": "report", "after": null, "pass": 1 }));
     apply(&mut f);
-    // the first report call: 1000 marks, counted in next
     let out = upgrade_stock(&c, &f, &json!({ "next": out["next"] })).unwrap();
     assert!(f.orders.borrow().is_empty());
-    assert_eq!(out["more"], true);
     let next = out["next"].clone();
     assert_eq!(
-        (next["step"].clone(), next["after"].clone(), next["failed"].clone()),
-        (json!("report"), json!("m1000"), json!(1000))
+        (next["after"].clone(), next["tally"]["count"].clone()),
+        (json!("m1000"), json!(1000))
     );
-    assert_eq!(next["failedIds"].as_array().unwrap().len(), crate::upgrade::MAX_FAILED_IDS);
+    assert_eq!(next["tally"]["ids"].as_array().unwrap().len(), crate::upgrade::MAX_FAILED_IDS);
     assert_eq!(Cursor::from_state(&next).unwrap().to_state(), next);
-    // the last: all of them
     let out = upgrade_stock(&c, &f, &json!({ "next": next })).unwrap();
     assert!(out.get("next").is_none() && out.get("more").is_none());
-    assert_eq!(out["failed"], 1200);
+    assert_eq!((out["failed"].clone(), out["open"].clone()), (json!(1200), json!(0)));
     let ids = out["failedIds"].as_array().unwrap();
     assert_eq!((ids.len(), ids[0].clone(), ids[49].clone()), (50, json!("o0001"), json!("o0050")));
-    // a tally only in the report, and of the right form
+    let mut empty = tenant(vec![], &[]);
+    let d = drive(&mut empty, json!({}), |_| {});
+    assert_eq!((d.last["failed"].clone(), d.last["open"].clone()), (json!(0), json!(0)));
+}
+
+/// `next` is checked strictly: the position of 0.5.1 (`skip`, no `pass`) and anything malformed is
+/// refused; the forms of this version come back unchanged.
+#[test]
+fn next_is_checked_strictly() {
     for bad in [
-        json!({ "step": "mdplain", "after": null, "failed": 1, "failedIds": [] }),
-        json!({ "step": "report", "after": null, "failed": 1 }),
-        json!({ "step": "report", "after": null, "failed": "1", "failedIds": [] }),
-        json!({ "step": "report", "after": null, "failed": 1, "failedIds": [1] }),
+        json!({ "step": "mdplain", "after": null }),
+        json!({ "step": "mdplain", "after": null, "skip": [{ "step": "mdplain", "id": "d1" }] }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "skip": [] }),
+        json!({ "step": "mdplain", "after": null, "pass": 0 }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "progress": "yes" }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "open": { "count": 1 } }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "until": { "step": "mdplain" } }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "until": { "step": "mdplain", "id": "d1", "x": 1 } }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "failure": { "step": "mdplain", "id": "d1", "tries": 1 } }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "until": { "step": "mdplain", "id": "d1" },
+                "failure": { "step": "mdplain", "id": "d1", "tries": 4 } }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "tally": { "count": 1, "ids": [] } }),
+        json!({ "step": "report", "after": null, "pass": 1, "tally": { "count": "1", "ids": [] } }),
     ] {
         assert_eq!(Cursor::from_state(&bad), None, "{bad}");
+        let e = upgrade_stock(&clerk(), &tenant(vec![], &[]), &json!({ "next": bad })).unwrap_err();
+        assert!(e.contains("dms.bad_params"), "{e}");
     }
-    // a run over a stock with nothing to do reports in its only call
-    let mut empty = tenant(vec![], &[]);
-    let (last, total) = run_to_end(&mut empty, json!({}));
-    assert_eq!((last["failed"].clone(), total["failed"].clone()), (json!(0), json!(0)));
+    for good in [
+        json!({ "step": "mdplain", "after": "d1", "pass": 2, "progress": true, "open": { "count": 3, "ids": ["d0"] } }),
+        json!({ "step": "binders", "after": null, "binder": "b1", "at": 2, "pass": 1,
+                "until": { "step": "binders", "id": "d7", "unmarked": true } }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "until": { "step": "mdplain", "id": "d1", "final": true },
+                "failure": { "step": "mdplain", "id": "d1", "cause": "type.invalid", "tries": 3 } }),
+        json!({ "step": "report", "after": "m1", "pass": 1, "tally": { "count": 1, "ids": ["o1"] } }),
+    ] {
+        assert_eq!(Cursor::from_state(&good).map(|c| c.to_state()), Some(good.clone()));
+    }
+}
+
+/// The named filters of the steps, as the catalog declares them; the test host evaluates the same
+/// conditions.
+#[test]
+fn the_steps_find_their_work_through_named_filters() {
+    let flat = super::module_flat();
+    let q = |l: &[&str]| l.iter().map(|m| format!("'{m}'")).collect::<Vec<_>>().join(", ");
+    let mut render: Vec<&str> = vec![];
+    for (_, types) in crate::render::FAMILIES {
+        for t in types {
+            if !render.contains(t) {
+                render.push(t);
+            }
+        }
+    }
+    let missing = format!(
+        "_content.exists() and ((renderRecord.empty() and _content.mediaType in ({}) and (_texts.md.empty() or _content.mediaType in ({}))) or (unpackRecord.empty() and _content.mediaType in ({})))",
+        q(&render),
+        q(&crate::docling::DOCLING_AFTER_TYPES),
+        q(&crate::unpack::ARCHIVES)
+    );
+    for (name, type_, filter) in [
+        (
+            "upgradeRendition",
+            "dms:Document",
+            "mdStage.exists() and not(_frozen = true and renderRecord.exists())".to_string(),
+        ),
+        (
+            "upgradeUnpackAttempt",
+            "dms:Document",
+            "unpackOutcome.exists() and not(_frozen = true and unpackRecord.exists())".to_string(),
+        ),
+        (
+            "upgradeUnpackState",
+            "dms:Document",
+            "unpackState.exists() and not(_frozen = true and unpackRecord.exists())".to_string(),
+        ),
+        ("upgradeMissingRecord", "dms:Document", missing),
+        ("upgradeMdplain", "dms:Document", "_texts.md.exists()".to_string()),
+        ("upgradeBinder", "dms:Binder", "documents.exists()".to_string()),
+    ] {
+        let def = format!(r#"{name}: {{ type: "{type_}", where: "{filter}" }}"#);
+        assert!(flat.contains(&def), "{def}");
+    }
+    for step in Step::ALL {
+        let (type_, filter) = step.query();
+        match step {
+            Step::ClearFailures | Step::Report => assert_eq!((type_, filter), ("dms:UpgradeFailure", None)),
+            _ => assert!(
+                filter.is_some_and(|w| w.starts_with("@dms:upgrade") && !w.contains(' ')),
+                "{step:?}"
+            ),
+        }
+    }
 }
 
 /// A run of `upgradeStock` from `first` to its end, as an operator calls it: each call an order of

@@ -134,6 +134,41 @@ const TARGET_TYPES: [(&str, &str); 4] = [
 pub const VIEW_ENDS: usize = 100;
 
 impl Fake {
+    /// The named filters `@dms:upgrade…` of the catalog for the object `v`, as their text states:
+    /// attached types, frozen, content and its media type, `md`, and the reverse ends
+    /// `renderRecord`, `unpackRecord` (a record linking the document by `document`) and `documents`.
+    pub fn upgrade_filter(&self, name: &str, v: &Value) -> bool {
+        use crate::records::{record_media_type, renderable, unpackable};
+        let id = v["id"].as_str().unwrap_or("");
+        let linked = |t: &str| {
+            self.views
+                .values()
+                .any(|r| crate::view::has_type(r, t) && r["references"]["document"].as_array().is_some_and(|a| a.iter().any(|x| x == id)))
+        };
+        let frozen = crate::view::is_frozen(v);
+        let media = record_media_type(v);
+        let content = v.get("content").is_some_and(Value::is_object);
+        match name {
+            "Rendition" => crate::view::has_type(v, crate::RENDITION) && !(frozen && linked(crate::RENDER_RECORD)),
+            "UnpackAttempt" => crate::view::has_type(v, crate::UNPACK) && !(frozen && linked(crate::UNPACK_RECORD)),
+            "UnpackState" => {
+                crate::view::attribute(v, crate::DOCUMENT, "unpackState").is_some_and(|x| !x.is_null())
+                    && !(frozen && linked(crate::UNPACK_RECORD))
+            }
+            "MissingRecord" => {
+                content
+                    && ((!linked(crate::RENDER_RECORD)
+                        && renderable(media.as_deref())
+                        && (!crate::view::has_text(v, crate::TEXT_MD)
+                            || media.as_deref().is_some_and(|m| crate::docling::DOCLING_AFTER_TYPES.contains(&m))))
+                        || (!linked(crate::UNPACK_RECORD) && unpackable(media.as_deref())))
+            }
+            "Mdplain" => crate::view::has_text(v, crate::TEXT_MD),
+            "Binder" => v["references"]["documents"].as_array().is_some_and(|a| !a.is_empty()),
+            other => panic!("the test host does not know the filter upgrade{other}"),
+        }
+    }
+
     /// A host that can read one object, the one with id `ID`.
     pub fn new(view: Value) -> Self {
         let mut f = Fake::default();
@@ -248,7 +283,20 @@ impl Host for Fake {
     fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
         self.queries.borrow_mut().push(filter.clone());
         let filtered: Vec<Value>;
-        let items: &[Value] = if [crate::RENDER_RECORD, crate::UNPACK_RECORD, crate::UPGRADE_FAILURE].contains(&type_) {
+        let named = filter
+            .get("where")
+            .and_then(Value::as_str)
+            .and_then(|w| w.strip_prefix("@dms:upgrade"));
+        let items: &[Value] = if let Some(name) = named {
+            // the named filters of `upgradeStock`, evaluated as the catalog states them
+            filtered = self
+                .query_items
+                .iter()
+                .filter(|v| crate::view::has_type(v, type_) && self.upgrade_filter(name, v))
+                .cloned()
+                .collect();
+            &filtered
+        } else if [crate::RENDER_RECORD, crate::UNPACK_RECORD, crate::UPGRADE_FAILURE].contains(&type_) {
             let w = filter.get("where").and_then(Value::as_str).unwrap_or("");
             if let Some((t, e)) = &self.refuse_where
                 && w.contains(t.as_str())

@@ -155,20 +155,24 @@ export class UnpackRecord {
 }
 
 /**
- * Mark of an object that the operation `upgradeStock` passed over because writing it failed (a
- * lock someone held, a refusal the module could not foresee). It lies in the work room, written by
- * the module's carrier; clerks read it. Each step of `upgradeStock` passes a marked object over,
- * also in later runs, until a run with `retryFailed` deletes the marks and tries the objects again.
+ * Mark of an object whose writing failed in the operation `upgradeStock` for a reason other than a
+ * lock or a version conflict (those are no failures: the object stays open and a later pass tries
+ * it again). It lies in the work room, written by the module's carrier; clerks read it.
  * - `objectId`: the id of the object (a document or a binder);
- * - `step`: the step in which writing it failed (`renderRecords`, `binders`, ...);
- * - `cause`: the kernel's `error_id` of the failure, if known.
- * When it was marked is the object's own creation time.
+ * - `step`: the step in which writing it failed last (`renderRecords`, `binders`, ...);
+ * - `cause`: the kernel's `error_id` of the last failure, if known;
+ * - `tries`: the real failures counted. Below 3 the object is tried again in the next pass, and the
+ *   mark goes when it comes through in that step; at 3 the mark is final: every step passes the
+ *   object over, also in later runs, until a run with `retryFailed` deletes the marks. A mark of
+ *   0.5.1, without `tries`, counts none.
+ * When it was marked first is the object's own creation time.
  */
 @ns("dms") @noFreeze
 export class UpgradeFailure {
   @indexed objectId!: string;
   step!: string;
   cause?: string;
+  tries?: Int;
 }
 
 /**
