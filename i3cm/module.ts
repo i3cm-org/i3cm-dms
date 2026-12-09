@@ -1,7 +1,7 @@
 import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
 
 /** Requires kernel 0.12. */
-export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-alpha.7" };
+export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-rc.1" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
  * lie there (a second room under the root room until the kernel knows room paths such as

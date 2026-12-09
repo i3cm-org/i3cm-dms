@@ -32,11 +32,11 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.5.0-alpha.7`
-(unreleased), which **requires kernel 0.12.4 or later** and the module interface
+**Version and kernel.** This branch holds module version `0.5.0-rc.1`
+(release candidate), which **requires kernel 0.12.4 or later** and the module interface
 `i3cm:module@0.11.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
-0.4.3 does not load on kernel 0.12. `0.5.0-alpha.7` is an intermediate step
-towards 0.5.0: what is still missing is listed in [docs/planned.md](docs/planned.md),
+0.4.3 does not load on kernel 0.12. `0.5.0-rc.1` is the candidate for 0.5.0;
+what follows in 0.5.1 is listed in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).
 
 The module requires `base`, is mandatory (every tenant has it) and owns three
@@ -460,9 +460,11 @@ once and the module's operations stay open. A clerk in the module room then
 calls `upgradeStock` without parameters, and again with `next` of each answer
 as long as the answer has `more: true`. Each call is one order of its own,
 handles at most 50 objects and reads no further document after 8 MiB of `md`
-and `mdplain`. Stop renderers and unpackers first: a lock on a document or
-record the call writes makes it fail with `lock.held`; call again with the
-same `next`.
+and `mdplain`, under the kernel's limit of 10 s for an order of module code
+(not measured against it yet). Stop renderers and unpackers first: a lock on
+a document or record the call writes makes it fail with
+`dms.upgrade_object_failed`; call again with `params.next` of the error,
+which passes that object over and counts it in `failed`.
 
 Until the stock is through, a document not reached yet works as under the
 earlier version, except that it is in no work list (no record yet; `retry`

@@ -1,7 +1,7 @@
 # Planned: the module on kernel 0.12
 
 > **Status: in progress.** Except the rows marked done below, nothing on this page is built yet.
-> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-alpha.7 for kernel 0.12.4, which the
+> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-rc.1, the candidate for 0.5.0, for kernel 0.12.4, which the
 > other pages describe. **Version 0.5.0 holds the steps marked done below;** the steps marked for
 > 0.5.1 follow in that version. Version 0.5.0 will run on kernel 0.12.4 or later only, and a tenant
 > moves to it in one step. Details may change until 0.5.0 is tagged. Open questions are marked and collected at the end.
@@ -69,8 +69,9 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
   layer, whose text (judged `ok` or `poor`) is only provisional (lists `needsMdDoclingAfter` and `needsMdDoclingBacklog`, see
   [developer/renderers-and-unpackers.md](developer/renderers-and-unpackers.md#docling-after-an-earlier-stage)).
   Built in 0.5.0-alpha.6: **the backlog.** `upgradeStock` marks the records of documents that
-  already have `md` (`doclingBacklog`): records moved from earlier versions after their text layer
-  or OCR judged `ok` (images also `poor`), and PDFs and images with `md` but without a record
+  already have `md` (`doclingBacklog`): records moved from earlier versions of a PDF with `md` from
+  its text layer (any outcome) or of a PDF or an image with `md` from OCR judged `ok` or `poor`,
+  and PDFs and images with `md` but without a record
   (their stage is unknown). Documents already in a tenant then go through docling whenever no new
   document waits; the module sets no rate, the renderer's parallelism limits the load.
 
@@ -111,7 +112,8 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
 ## Limits and behaviour to expect
 
 - `upgradeStock` runs one budgeted order per call (at most 50 objects, 8 MiB of `md` and
-  `mdplain`), each under the kernel's time limit for an order. *To be measured:* the duration of
+  `mdplain`), each under the kernel's limit of 10 s for an order of module code (`ORDER_TIMEOUT`);
+  the budget is not measured against it yet. *To be measured:* the duration of
   a call and of the whole run per 1,000 documents. *Planned, if the kernel offers it:* running
   the stock in budgeted orders on its own after an upgrade (for example a lifecycle hook that may
   hand on to later orders), so that no clerk has to call it.

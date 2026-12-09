@@ -1,6 +1,6 @@
 # Writing a renderer or an unpacker
 
-> Describes module 0.5.0-alpha.7 (unreleased, requires kernel 0.12.4) as built on this branch. What
+> Describes module 0.5.0-rc.1 (unreleased, requires kernel 0.12.4) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The module does not read file contents itself. External agents do that work; they are not part
@@ -93,7 +93,9 @@ operations; a record written by hand is reset by the next `retry` or new content
 **Every PDF and every image goes to docling.** docling renders them and does its own OCR; there
 is no OCR stage.
 
-- **PDFs.** A PDF goes to its text layer first (family `text`, `needsMdTextLayer`). The text layer
+- **PDFs.** A PDF goes to its text layer first (family `text`, `needsMdTextLayer`). **Run a
+  text-layer renderer:** a fresh PDF reaches docling only through its text layer, so without one
+  no PDF is ever rendered. The text layer
   gives only a provisional text, whatever its outcome: report `ok` or `poor` with the `md` you
   found, and the module stores it so that the document can be found at once. docling always comes
   afterwards: a PDF with a provisional `md` through `needsMdDoclingAfter` (below), a PDF whose

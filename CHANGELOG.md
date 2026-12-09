@@ -3,6 +3,30 @@
 All notable changes to the `dms` module. Versions follow semantic versioning; pre-releases
 (`-alpha.N`) are steps towards the next version and are not tagged.
 
+## 0.5.0-rc.1 (release candidate)
+
+Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.0-alpha.7.
+The candidate for 0.5.0: everything built in 0.5.0-alpha.1 to alpha.7. The readers and filing
+rule of scan sources, their upgrade, and the setup page with icons and colours follow in 0.5.1.
+
+### Changed
+
+- **`upgradeStock` passes a failing object over instead of stopping at it.** A write the module
+  cannot foresee (someone holds a lock on a document) still takes back the whole call, since the
+  kernel has no savepoints; the call now answers `dms.upgrade_object_failed` (409) with the object
+  (`params.id`, `params.step`, `params.cause`) and a `params.next` that starts from the same
+  position and names the object in `skip`. The call with that `next` passes the object over,
+  counts it in the new counter `failed` and lists it in `failedIds` (at most 20), and goes on past
+  it. Before, the next call met the same object again and the stock after it never came over.
+- The docs of `upgradeStock` name the kernel's limit for one call: 10 s for an order of module
+  code (`ORDER_TIMEOUT`, `module.timeout`); the budget is not measured against it yet.
+
+### Notes
+
+- **A text-layer renderer is required for PDFs** (since 0.5.0-alpha.7): a fresh PDF reaches
+  docling only through its text layer (`needsMdTextLayer`). Without such a renderer no PDF is
+  rendered.
+
 ## 0.5.0-alpha.7 (unreleased)
 
 Requires kernel 0.12.4 or later (built and checked against kernel commit
@@ -23,6 +47,9 @@ not meant for production tenants.
 ### Changed
 
 - **Images go to docling at once** (`needsMdDocling`); docling is their only and last stage.
+- **A text-layer renderer is required for PDFs:** a fresh PDF reaches docling only after its text
+  layer (`needsMdTextLayer`), so a deployment needs a renderer for the family `text` beside
+  docling.
 - **The text layer of a PDF gives a provisional text, whatever its outcome.** `poor` with `md` at
   the text layer is now stored like `ok` (before it was refused with `dms.poor_not_final`, which
   is gone). A PDF with a provisional `md` is in `needsMdDoclingAfter`; a PDF whose text layer left
