@@ -1664,6 +1664,7 @@ fn mdplain(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<u
 /// stems from by the holder of the failed write: the binder for a link at its `items` (a lock on a
 /// document does not stop linking to it), the document for its link `concerns`; `tries` is the
 /// count of real failures of that object's mark (`binder_tries` for the binder).
+#[allow(clippy::too_many_arguments)]
 fn binder(
     system: &dyn Host,
     run: &mut Run,
