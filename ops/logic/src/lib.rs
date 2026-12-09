@@ -76,6 +76,8 @@ pub const ROOM: &str = "base:Room";
 pub const BINDER: &str = "dms:Binder";
 pub const RENDER_RECORD: &str = "dms:RenderRecord";
 pub const UNPACK_RECORD: &str = "dms:UnpackRecord";
+/// The mark of an object that `upgradeStock` passed over because writing it failed.
+pub const UPGRADE_FAILURE: &str = "dms:UpgradeFailure";
 
 pub const LINK_CONCERNS: &str = "dms:Document.concerns";
 pub const LINK_SOURCE: &str = "dms:Document.source";

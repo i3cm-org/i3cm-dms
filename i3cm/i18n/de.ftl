@@ -185,3 +185,5 @@ dms-untextured--label-note = Hinweis
 dms-untextured--label-imagesPending = Bilder stehen aus
 dms-untextured--label-documentId = Dokument-Id
 dms-untextured--label-document = Dokument
+dms-UpgradeFailure-name = Fehlschlag der Übernahme
+dms-UpgradeFailure-description = Ein Objekt, das die Übernahme des Bestands übergangen hat

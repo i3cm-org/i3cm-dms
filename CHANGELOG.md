@@ -4,14 +4,39 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`) are steps towards the next version and are not tagged; release candidates (`-rc.N`) are
 tagged pre-releases.
 
+## 0.5.1
+
+Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.0. Planned
+for 0.6.0 (see [docs/planned.md](docs/planned.md)): the setup pages, icons and colours; readers of
+scan sources as assignments and the filing rule for scan sources; bringing the readers and rooms
+of the stock over.
+
+### Changed
+
+- **`upgradeStock` keeps its failures as marks, not in `next`.** In 0.5.0 an object whose write
+  failed was passed over through `skip` in `next`; an object that failed again in a later step
+  cost another failed call each time, and `next` refused more than 50 entries, which could stop a
+  run over a large stock. Now the call that passes a failed object over marks it with a
+  `dms:UpgradeFailure` in the work room (`objectId`, `step`, `cause`). Every step passes a marked
+  object over, in this run and in later ones; `next` carries only the objects of the one failed
+  call before. A run always ends; each failure costs one call. The last answer of a run (without
+  `more`) lists every marked object: `failed` (the number), `failedIds` (the first 50, was 20),
+  `failedMore` beyond 5000 marks. Every answer has `failures: {marked, cleared}`.
+- **`retryFailed`.** A run from the beginning passes marked objects over again. A run started with
+  `{"retryFailed": true}` first deletes the marks (step `clearFailures`) and then tries those
+  objects again; an object that fails again is marked again.
+- Entries of `skip` carry the kernel's `error_id` as `cause`.
+
+### Added
+
+- The type `dms:UpgradeFailure` in the work room: `keeper` reads, creates and deletes it, `clerk`
+  reads it. The module update brings the new type in; nothing to do by hand.
+
 ## 0.5.0
 
 First release for kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`. Same
 content as 0.5.0-rc.4; the entries below, from 0.5.0-alpha.1 on, are the changes since 0.4.3. A
-tenant moves from 0.4.3 in one step and brings its stock over with `upgradeStock`. Planned for
-0.5.1 (see [docs/planned.md](docs/planned.md)): the setup pages, icons and colours; readers of
-scan sources as assignments and the filing rule for scan sources; bringing the readers and rooms
-of the stock over.
+tenant moves from 0.4.3 in one step and brings its stock over with `upgradeStock`.
 
 ## 0.5.0-rc.4 (release candidate)
 

@@ -185,3 +185,5 @@ dms-untextured--label-note = Note
 dms-untextured--label-imagesPending = Images pending
 dms-untextured--label-documentId = Document id
 dms-untextured--label-document = Document
+dms-UpgradeFailure-name = Upgrade failure
+dms-UpgradeFailure-description = An object that bringing the stock over passed over

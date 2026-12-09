@@ -1,6 +1,6 @@
 # Types, named filters and views
 
-> Describes module 0.5.0 (requires kernel 0.12.4 or later). What
+> Describes module 0.5.1 (requires kernel 0.12.4 or later). What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documents.ts`, profiles, filters, operations and hooks in `i3cm/module.ts`, views in `i3cm/aspects/documents.ts`, texts in `i3cm/i18n/`, the UI template in `i3cm/ui/dms.html`.
@@ -76,6 +76,12 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   tree of archives inside it. `unpackTries` counts finished attempts;
   `unpackTriedAt`, `unpackTool`, `unpackToolVersion`, `unpackTotal` (entries the
   archive lists) describe the last one.
+- `dms:UpgradeFailure`: the mark of an object that `upgradeStock` passed over
+  because writing it failed, in the work room (`objectId`, `step`, `cause`, the
+  kernel's `error_id`); written and deleted by the module's carrier, read by
+  clerks. Every step of `upgradeStock` passes a marked object over until a run
+  with `retryFailed` deletes the marks (see
+  [operations.md](operations.md#upgradestock)).
 - `dms:Rendition` and `dms:UnpackAttempt`: the records of versions before
   0.5.0-alpha.2, attached to documents. **Read only**: no filter reads them, no
   code writes them; `retry` and new content detach them from documents that

@@ -1,11 +1,11 @@
 import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
 
 /** Requires kernel 0.12. */
-export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0" };
+export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.1" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
- * lie there (a second room under the root room until the kernel knows room paths such as
- * `dms/work`). `dms-nobody`: an empty placeholder room, the fixed room of `sourceReader`, so that
+ * and the failure marks of `upgradeStock` lie there (a second room under the root room until the
+ * kernel knows room paths such as `dms/work`). `dms-nobody`: an empty placeholder room, the fixed room of `sourceReader`, so that
  * an assignment of that profile without a room reads nothing. No code of the module puts
  * documents into the work room or the placeholder room, and `file` and `import` refuse both.
  */
@@ -26,7 +26,8 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["write", "create", "delete"], types: ["dms:Document", "dms:Binder"], room: "root" },
     { sign: "+", art: ["write", "delete"], types: ["dms:Image"], room: "root" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
-    { sign: "+", art: ["read"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" } ] },
+    { sign: "+", art: ["read"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
+    { sign: "+", art: ["read"], types: ["dms:UpgradeFailure"], room: "dms-work" } ] },
   /**
    * Reads the documents (with their images) of one scan source and the source itself. Assigned by an administrator at the room of the scan source (`room` in the assignment);
    * an assignment without a room acts at the empty placeholder room `dms-nobody` and reads nothing.
@@ -77,7 +78,8 @@ export const profiles: ProfileDef[] = [
    * (`createScanSource`, after the caller created the source). The attached records of earlier
    * versions are only read and detached. In the operation `upgradeStock` it brings the stock of earlier
    * versions over: records from the attached ones, and documents that earlier versions put into a
-   * binder through `concerns` into the binder's `items` (read and write on binders).
+   * binder through `concerns` into the binder's `items` (read and write on binders); marks the
+   * objects it passes over because writing them failed, and deletes those marks for `retryFailed`.
    */
   { name: "keeper",
     selfService: "held only by the module's carrier, which writes only inside the module's operations and hooks",
@@ -91,6 +93,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Rendition", "dms:UnpackAttempt"], room: "root" },
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
+    { sign: "+", art: ["read", "create", "delete"], types: ["dms:UpgradeFailure"], room: "dms-work" },
     { sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" },
     /** the rooms of scan sources (`get` on a source shows its end `room`) and every room a document lies in (`file`) */
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" } ] },
@@ -144,10 +147,12 @@ export const carriers: CarrierDef[] = [
  *   and loose images and parts whose whole is gone, for a clerk in the module room;
  * - `onContent`, `onText` and `onGone` are hooks: new content, a written or ended `md`, a deleted
  *   document (its records and its loose images and parts go);
- * - `upgradeStock {next?}` brings the stock of versions before 0.5 over (records as objects of their
- *   own, the backlog of docling, `mdplain`, binders over `items`), for a clerk in the module room:
- *   at most 50 documents per call, `more` and `next` to go on; repeatable, it writes nothing where
- *   the stock is in step, and leaves what is frozen as it is. Not a lifecycle hook: the kernel runs
+ * - `upgradeStock {next?, retryFailed?}` brings the stock of versions before 0.5 over (records as
+ *   objects of their own, the backlog of docling, `mdplain`, binders over `items`), for a clerk in
+ *   the module room: at most 50 documents per call, `more` and `next` to go on; repeatable, it
+ *   writes nothing where the stock is in step, and leaves what is frozen as it is. An object whose
+ *   write fails is marked (`dms:UpgradeFailure`) and passed over, in this run and later ones, until
+ *   a run with `retryFailed` clears the marks and tries again. Not a lifecycle hook: the kernel runs
  *   those in one order under its time limit, and a large tenant would never get through.
  */
 export const operations: OperationDef[] = [

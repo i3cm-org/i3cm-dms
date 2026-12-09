@@ -1,10 +1,10 @@
 # Planned: the module on kernel 0.12
 
 > **Status: in progress.** Except the rows marked done below, nothing on this page is built yet.
-> The released module is 0.5.0 for kernel 0.12.4 or later, which the
-> other pages describe (0.4.3 for kernel 0.11.3 is the tag `v0.4.3`). **Version 0.5.0 holds the steps marked done below;** the steps marked for
-> 0.5.1 follow in that version. Version 0.5.0 will run on kernel 0.12.4 or later only, and a tenant
-> moves to it in one step. Details may change until 0.5.0 is tagged. Open questions are marked and collected at the end.
+> The released module is 0.5.1 for kernel 0.12.4 or later, which the
+> other pages describe (0.4.3 for kernel 0.11.3 is the tag `v0.4.3`). **Version 0.5 holds the steps marked done below;** the steps marked for
+> 0.6.0 are planned for that version. Version 0.5 runs on kernel 0.12.4 or later only, and a tenant
+> moves to it in one step. Open questions are marked and collected at the end.
 
 Kernel 0.12 changes how rights, frozen objects and files work. The module follows these changes in
 small steps, each a pre-release `0.5.0-alpha.N` on a branch, reviewed before the next one starts.
@@ -14,14 +14,15 @@ small steps, each a pre-release `0.5.0-alpha.N` on a branch, reviewed before the
 | logic without kernel dependency | `mdplain` cut by the module, rooms of an object as a list, deleting the parts of an archive in batches, reconciling records, checks for `file` and `retry` | done |
 | runs on kernel 0.12 (0.5.0-alpha.1) | profiles without conditions, room `dms-nobody`, `sourceReader` assigned by hand at a source's room, pickup tickets, images created by the carrier, `file`, scan-source rooms directly below `dms`, module interface 0.8.0 | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | records as objects (0.5.0-alpha.2) | rendering and unpacking records as objects of their own in the work room `dms-work`; work lists on records; `retry`, `sweepRecords`; hooks `onText` and `onGone`; `mdplain` cut by the module; `contentHash` in `render`; `derive` and derived texts on frozen documents (without images and unpacking yet) | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
-| readers and filing rule for scan sources | readers of a scan source as assignments the module makes at its room; documents follow their source's room; `import` per source, `deleteScanSource` | planned for 0.5.1; needs the kernel's filing rules and assignments from module code |
+| readers and filing rule for scan sources | readers of a scan source as assignments the module makes at its room; documents follow their source's room; `import` per source, `deleteScanSource` | planned for 0.6.0; needs the kernel's filing rules and assignments from module code |
 | docling after the first text (0.5.0-alpha.3) | docling once more on PDFs and images after their text layer or OCR, replacing `md` on success; images reach docling also after OCR found no text; current work before the backlog | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | frozen documents, references (0.5.0-alpha.4) | binders hold their documents (`items`); the hook `checkSourceLink` goes | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | images and parts of frozen documents (0.5.0-alpha.5) | loose images and parts next to the frozen document (`of`, `containerOf`, mark `looseOf`), in all its rooms; `alignRooms`; `file` aligns them; `onGone` and `sweepRecords` delete them; `retry` catches up what 0.5.0-alpha.2 to alpha.4 left | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | upgrade of the stock (0.5.0-alpha.6) | the operation `upgradeStock`, called until done: records of earlier versions as objects, missing records, the docling backlog, `mdplain`, binders over `items`; repeatable, frozen stock counted | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md); one budgeted order per call, duration not measured yet |
 | every PDF and image to docling (0.5.0-alpha.7) | no OCR stage: images go to docling at once, a PDF's text layer gives a provisional text (`ok` or `poor`) that docling replaces; the OCR lists are gone, the stage `ocr` is refused, records of the former OCR go to docling; module interface 0.11.0 (kernel 0.12.4) | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
-| upgrade of readers and rooms | the readers of scan sources get their assignments and documents move into their source's room, in the same budgeted way, with a measured duration | planned for 0.5.1; needs the kernel's filing rules and assignments from module code |
-| pages, icons, colours | a setup page per level, icons and colours of the types | planned for 0.5.1 |
+| failures of the upgrade kept as marks (0.5.1) | `upgradeStock` marks an object whose write failed (`dms:UpgradeFailure` in the work room) and passes it over in every step and later run; a run always ends and reports the marked objects; `retryFailed` clears the marks and tries again | done, see [../CHANGELOG.md](../CHANGELOG.md) |
+| upgrade of readers and rooms | the readers of scan sources get their assignments and documents move into their source's room, in the same budgeted way, with a measured duration | planned for 0.6.0; needs the kernel's filing rules and assignments from module code |
+| pages, icons, colours | a setup page per level, icons and colours of the types | planned for 0.6.0 |
 
 ## Rights act at rooms
 

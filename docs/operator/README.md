@@ -1,6 +1,6 @@
 # Running the module
 
-> Describes module 0.5.0 (requires kernel 0.12.4 or later). What
+> Describes module 0.5.1 (requires kernel 0.12.4 or later). What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md); the changes are in
 > [../../CHANGELOG.md](../../CHANGELOG.md).
 
@@ -13,16 +13,17 @@ render and unpack documents.
 | Module | Kernel | Module interface |
 |---|---|---|
 | 0.4.3 | 0.11.3 | `i3cm:module@0.6.6` |
-| 0.5.0 | 0.12.4 or later (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.11.0` |
+| 0.5.0 | 0.12.4 or later | `i3cm:module@0.11.0` |
+| 0.5.1 | 0.12.4 or later (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.11.0` |
 
-A module version runs only on the kernel it names. Version 0.5.0 needs kernel 0.12.4 or
+A module version runs only on the kernel it names. Version 0.5.1 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
 rights, which kernel 0.12 refuses (`module.conditions_unsupported`). Upgrade the kernel and the module together. A tenant moves from
-0.4.3 to 0.5.0 in one step; its stock is then brought over by the operation `upgradeStock`,
+0.4.3 to 0.5.1 in one step; its stock is then brought over by the operation `upgradeStock`,
 called repeatedly (see [Upgrading from 0.4](#upgrading-from-04); its duration on large tenants
 is not measured yet).
 
-**Limits of 0.5.0.** Its `upgradeStock` brings
+**Limits of 0.5.** Its `upgradeStock` brings
 the records, `mdplain` and the binders of the stock over (see
 [Upgrading from 0.4](#upgrading-from-04)), but not yet the readers of scan sources: those that
 0.4.3 knew through `readers` get no assignments, and documents of a source stay where they lie.
@@ -52,9 +53,11 @@ order of its own instead.
 
 1. Stop the renderers and unpackers, or let their locks expire. A lock on a document or record
    a call writes makes that call fail with `dms.upgrade_object_failed`: nothing of the call is
-   written, and `params.next` of the error starts again from the same position and passes that
-   object over (counted in `failed`, listed in `failedIds`); call again with it. A later run
-   from the beginning tries the objects passed over once more.
+   written, and `params.next` of the error starts again from the same position; call again
+   with it. That call passes the object over and marks it in the work room
+   (`dms:UpgradeFailure`); the mark passes it over in every later step and in later runs. A run
+   therefore always ends, however many objects fail; each failure costs one call. The last
+   answer (without `more`) lists all marked objects: `failed` and the first 50 in `failedIds`.
 2. Install the new version and start the server. The module's operations are open at once.
 3. Call `upgradeStock` with `{}`, then with `{"next": <next of the answer>}` as long as the answer
    has `more: true`. Each call handles at most 50 objects and reads no further document after
@@ -82,6 +85,13 @@ reached yet.
 **Repeatable.** Each step looks at the target state before it writes; calling `upgradeStock`
 from the beginning over a stock already brought over writes nothing. Run it once more after a
 later upgrade if in doubt.
+
+**Failed objects.** A run from the beginning passes marked objects over again. Once the cause is
+gone (the locks released), run `upgradeStock` with `{"retryFailed": true}` and then with `next`
+as before: it deletes the marks first and tries those objects again; one that fails again is
+marked again. The marks are readable by clerks:
+`GET /v1/types/dms:UpgradeFailure/objects` (attributes `objectId`, `step`, `cause`; the time is
+the mark's creation time).
 
 **Frozen stock.** A document frozen before the upgrade keeps its old record, its `unpackState`
 and its links `concerns` for good: they cannot be removed from a frozen document. It gets its new
@@ -211,7 +221,7 @@ earlier version).
 
 ## Watching it
 
-The views change later in 0.5.0 (see [../planned.md](../planned.md)):
+The views change in 0.6.0 (see [../planned.md](../planned.md)):
 
 - The view `rendering` shows rendering records by outcome and tool family, each with its
   document. `untextured` shows the records of documents that are still waiting for `md`.

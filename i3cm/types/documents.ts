@@ -155,6 +155,23 @@ export class UnpackRecord {
 }
 
 /**
+ * Mark of an object that the operation `upgradeStock` passed over because writing it failed (a
+ * lock someone held, a refusal the module could not foresee). It lies in the work room, written by
+ * the module's carrier; clerks read it. Each step of `upgradeStock` passes a marked object over,
+ * also in later runs, until a run with `retryFailed` deletes the marks and tries the objects again.
+ * - `objectId`: the id of the object (a document or a binder);
+ * - `step`: the step in which writing it failed (`renderRecords`, `binders`, ...);
+ * - `cause`: the kernel's `error_id` of the failure, if known.
+ * When it was marked is the object's own creation time.
+ */
+@ns("dms") @noFreeze
+export class UpgradeFailure {
+  @indexed objectId!: string;
+  step!: string;
+  cause?: string;
+}
+
+/**
  * Record of the last attempt to produce `md` for a document, attached to it by versions before
  * 0.5.0-alpha.2. Only read and detached now: no filter reads it and no code writes it; a frozen
  * document keeps it for good. Its successor is `dms:RenderRecord`.

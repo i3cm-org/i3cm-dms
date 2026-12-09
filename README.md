@@ -32,14 +32,14 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.5.0`, which **requires kernel 0.12.4 or later** and the module interface
+**Version and kernel.** This branch holds module version `0.5.1`, which **requires kernel 0.12.4 or later** and the module interface
 `i3cm:module@0.11.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
-0.4.3 does not load on kernel 0.12. What follows in 0.5.1 is listed in [docs/planned.md](docs/planned.md),
+0.4.3 does not load on kernel 0.12. What is planned for 0.6.0 is listed in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).
 
 The module requires `base`, is mandatory (every tenant has it) and owns three
 rooms: the module room `dms`; the work room `dms-work`, which holds only the
-records of rendering and unpacking (a second room below the root room, as the
+records of rendering and unpacking and the failure marks of `upgradeStock` (a second room below the root room, as the
 kernel has no room paths yet); and `dms-nobody`, an empty placeholder room (see
 [Profiles](#profiles)). Each scan source has its own room directly below `dms`.
 Rights act at rooms: the readers of a scan source read what lies in the
@@ -64,7 +64,8 @@ The reference documentation is in [docs/](docs/README.md):
 
 - **Types:** `dms:Document` (content, media type, texts `txt`, `html`, `md`, `mdplain`), `dms:Image`
   (images of `md`), `dms:RenderRecord` and `dms:UnpackRecord` (records of rendering and
-  unpacking, the agents' work items), `dms:ScanSource` (a scanner or watched folder with its own
+  unpacking, the agents' work items), `dms:UpgradeFailure` (an object `upgradeStock` passed over),
+  `dms:ScanSource` (a scanner or watched folder with its own
   room), `dms:Binder` (a file folder holding its documents in `items`).
 - **Operations:** `import`, `render`, `addParts`, `finishUnpack`, `createScanSource`, `file`,
   `alignRooms`, `retry`, `sweepRecords`, `upgradeStock` (see
@@ -123,7 +124,7 @@ or above. The full table is in
 | Profile | In short |
 |---|---|
 | `reader` | reads documents, images, scan sources and binders |
-| `clerk` | `reader`, plus writing, creating and deleting documents and binders, writing and deleting images (it creates none); puts documents into binders (`items`), frozen ones too; files documents into rooms through `file` (no `place` or `remove` of its own); reads rooms; reads the records in `dms-work` and starts work again through `retry`; clears orphaned records with `sweepRecords` |
+| `clerk` | `reader`, plus writing, creating and deleting documents and binders, writing and deleting images (it creates none); puts documents into binders (`items`), frozen ones too; files documents into rooms through `file` (no `place` or `remove` of its own); reads rooms; reads the records and failure marks in `dms-work` and starts work again through `retry`; clears orphaned records with `sweepRecords` |
 | `sourceReader` | reads the documents and images of one scan source and the source itself, when assigned at the source's room |
 | `renderer` | reads documents and images everywhere, reads and writes rendering records, `derive` on documents; results only through `render` |
 | `unpacker` | reads documents everywhere, reads and writes unpacking records, `derive` on documents; parts only through `addParts` and `finishUnpack` |
