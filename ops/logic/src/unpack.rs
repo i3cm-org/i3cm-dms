@@ -240,7 +240,7 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     // the content hook finds an archive among them inside this one and lets it wait
     let mut ops = vec![];
     for (i, p) in parts.iter().enumerate() {
-        let r = format!("p{i}");
+        let r = part_ref(id, i);
         let mut attrs = json!({ "title": p.filename, "archivePath": p.path, "archiveId": id });
         if form.loose {
             attrs[LOOSE_OF] = json!(id);
@@ -263,9 +263,15 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     let out = parts
         .iter()
         .enumerate()
-        .map(|(i, p)| Ok(json!({ "path": p.path, "id": created(&result, &format!("p{i}"))? })))
+        .map(|(i, p)| Ok(json!({ "path": p.path, "id": created(&result, &part_ref(id, i))? })))
         .collect::<Result<Vec<_>, String>>()?;
     Ok(json!({ "parts": out }))
+}
+
+/// The local name of the `i`-th new part of archive `id`: unique in the call, whose orders and
+/// hooks share one namespace of local names.
+fn part_ref(id: &str, i: usize) -> String {
+    format!("dms-part-{id}-{i}")
 }
 
 pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {

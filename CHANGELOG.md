@@ -3,6 +3,39 @@
 All notable changes to the `dms` module. Versions follow semantic versioning; pre-releases
 (`-alpha.N`) are steps towards the next version and are not tagged.
 
+## 0.5.0-rc.3 (release candidate)
+
+Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.0-rc.2.
+
+### Fixed
+
+- **`order.duplicate_ref` when one call created more than one record.** All orders and hooks of
+  one kernel call share one namespace of local names, but the module named every new rendering
+  record `rr` and every unpacking record `ur`. An order that wrote the content of two documents,
+  `addParts` with two or more parts, and `upgradeStock` from its second new record on failed.
+  New records are now named by their document (`dms-rr-<id>`, `dms-ur-<id>`), and the other local
+  names of the module carry its prefix and, where a call creates several, the id of the object
+  they belong to (parts, images).
+- **`text.none` on `retry` with `what: "render"` and on new content of a document with `md`.**
+  The module ended `md` and then `mdplain`, but ending `md` runs the module's hook on `md` within
+  the same order, and the hook already ends `mdplain`. Now only `md` is ended when there is one,
+  and `mdplain` alone only when there is no `md` (`retry` of unpacking too).
+- **`file` refused a document that still carries an attached record type of 0.4**
+  (`dms:Rendition`, `dms:UnpackAttempt`) with `rights.denied`, although the clerk could change it:
+  the check asked for `write` on every explicit type of the object. It now asks for
+  `write@dms:Document`. Such documents can be filed before `upgradeStock` reached them.
+- **The full-text search found documents by words in `md`** (image links, markup).
+  `dms:Document` now carries `@noSearch("md")`: of `md` and `mdplain` only `mdplain` is in the
+  search. The texts of a mail (`txt`, `html`) stay in it.
+
+### Changed
+
+- The test host checks, within a call, that every local name is used once across all orders, that
+  an ended text exists (ending `md` ends `mdplain` with it, as the hook does), and answers `write`
+  for every explicit type of an object.
+- The docs of `file` state that a document already in `room` is no error with `from`: it only
+  leaves `from`.
+
 ## 0.5.0-rc.2 (release candidate)
 
 Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.0-rc.1.

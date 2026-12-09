@@ -149,9 +149,22 @@ pub fn reset_unpack_values(state: Option<&str>) -> Map<String, Value> {
     v
 }
 
+/// The local name of a new rendering record of document `id`. All orders and hooks of one call
+/// share one namespace of local names, so each names its document; a call creates at most one
+/// rendering record per document.
+pub fn render_ref(id: &str) -> String {
+    format!("dms-rr-{id}")
+}
+
+/// The local name of a new unpacking record of document `id` (see [`render_ref`]).
+pub fn unpack_ref(id: &str) -> String {
+    format!("dms-ur-{id}")
+}
+
 /// The operations that create a rendering record for document `id` in the work room, linked to
-/// it; `local` names it in the order.
-pub fn new_render_record(local: &str, id: &str, media: &str, has_md: bool) -> Vec<Value> {
+/// it, named [`render_ref`] in the order.
+pub fn new_render_record(id: &str, media: &str, has_md: bool) -> Vec<Value> {
+    let local = render_ref(id);
     let mut values = Map::new();
     values.insert("documentId".into(), json!(id));
     values.insert("mediaType".into(), json!(media));
@@ -164,8 +177,9 @@ pub fn new_render_record(local: &str, id: &str, media: &str, has_md: bool) -> Ve
 }
 
 /// The operations that create an unpacking record for archive `id` in the work room, linked to
-/// it, with `unpackState` as given.
-pub fn new_unpack_record(local: &str, id: &str, state: Option<&str>) -> Vec<Value> {
+/// it, with `unpackState` as given, named [`unpack_ref`] in the order.
+pub fn new_unpack_record(id: &str, state: Option<&str>) -> Vec<Value> {
+    let local = unpack_ref(id);
     let mut values = Map::new();
     values.insert("documentId".into(), json!(id));
     if let Some(s) = state {

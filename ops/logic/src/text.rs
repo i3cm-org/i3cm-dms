@@ -81,7 +81,7 @@ pub fn on_text(system: &dyn Host, params: &Value) -> Result<Value, String> {
             }
         }
         (None, md) if renderable(media.as_deref()) => {
-            ops.extend(new_render_record("rr", id, media.as_deref().unwrap_or(""), md.is_some()));
+            ops.extend(new_render_record(id, media.as_deref().unwrap_or(""), md.is_some()));
         }
         (None, _) => {}
     }

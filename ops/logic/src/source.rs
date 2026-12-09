@@ -49,10 +49,10 @@ pub fn create_scan_source(caller: &dyn Host, rooms: &dyn Host, system: &dyn Host
     let parent = module.as_str();
 
     let room_ops = json!([
-        { "op": "create", "ref": "r", "room": parent, "types": { ROOM: { "name": name } } },
-        { "op": "link", "reference": LINK_PARENT, "from": "r", "to": parent },
+        { "op": "create", "ref": "dms-source-room", "room": parent, "types": { ROOM: { "name": name } } },
+        { "op": "link", "reference": LINK_PARENT, "from": "dms-source-room", "to": parent },
     ]);
-    let room = created(&rooms.order(&room_ops)?, "r")?;
+    let room = created(&rooms.order(&room_ops)?, "dms-source-room")?;
 
     let mut attrs = Map::new();
     attrs.insert("name".into(), json!(name));
@@ -62,11 +62,11 @@ pub fn create_scan_source(caller: &dyn Host, rooms: &dyn Host, system: &dyn Host
     if let Some(d) = description {
         attrs.insert("description".into(), json!(d));
     }
-    let mut ops = vec![json!({ "op": "create", "ref": "s", "room": room, "types": { SCAN_SOURCE: attrs } })];
+    let mut ops = vec![json!({ "op": "create", "ref": "dms-source", "room": room, "types": { SCAN_SOURCE: attrs } })];
     for r in &readers {
-        ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "s", "to": r }));
+        ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "dms-source", "to": r }));
     }
-    let source = created(&caller.order(&Value::Array(ops))?, "s")?;
+    let source = created(&caller.order(&Value::Array(ops))?, "dms-source")?;
 
     system.order(&json!([{ "op": "link", "reference": LINK_SOURCE_ROOM, "from": source, "to": room }]))?;
     Ok(json!({ "id": source, "room": room }))

@@ -21,3 +21,11 @@ Full-text search, `grep` and agents reading files all need text. Markdown from r
 ## Consequences
 
 Search results and `grep` stay small and readable. A view shows the images as files next to the text. Whoever writes `md` must also provide `mdplain`; with kernel 0.12 the module will cut it itself (see [../planned.md](../planned.md)).
+
+## Addendum (0.5.0-rc.3)
+
+With kernel 0.12 the type says so itself: `dms:Document` carries `@noSearch("md")`, which keeps
+`md` out of the kernel's full-text search (independent of `@noGrep`). Before, `md` was only kept
+out of `grep`, and a search found documents by words in the image links of `md`. `txt` and `html`,
+the texts of a mail that the mail module writes, stay in the full-text search: a mail has no `md`
+of this module, so leaving them out would take mails out of the search.

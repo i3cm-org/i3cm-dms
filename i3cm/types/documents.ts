@@ -1,4 +1,4 @@
-import { ns, hasContent, texts, derivedTexts, noGrep, noFreeze, indexed, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
+import { ns, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, indexed, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 
 /**
@@ -10,7 +10,8 @@ import { Carrier, Room } from "@i3cm/base";
  *   embedded;
  * - `mdplain`: cut from `md` by the module whenever `md` is written, on every way: without images,
  *   image placeholders, HTML comments and raw HTML; links keep their text; control characters
- *   other than newline and tab go. Ended with `md`. Only this text is searched.
+ *   other than newline and tab go. Ended with `md`. Of `md` and `mdplain`, only this text is in
+ *   the full-text search (`md` is left out with `@noSearch`); the texts of a mail stay in it.
  * `md` and `mdplain` are derived texts: they stay writable with the right `derive` when the
  * document is frozen; `txt` and `html` are content and freeze with it.
  * A document can be attached to any object through `concerns`; every object then shows its
@@ -32,6 +33,7 @@ import { Carrier, Room } from "@i3cm/base";
 @texts("txt:text/plain", "html:text/html", "md:text/markdown", "mdplain:text/markdown")
 @derivedTexts("md", "mdplain")
 @noGrep("txt", "html", "md")
+@noSearch("md")
 export class Document {
   @indexed title!: string;
   @indexed documentDate?: LocalDate;

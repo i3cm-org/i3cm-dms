@@ -107,7 +107,10 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
         ));
     }
     // 3: the document itself
-    if !is_frozen(&view) && !caller.may(id, "write")? {
+    // write on the document's own type only: a document of an earlier version still carries an
+    // attached record type (rendition, unpacking attempt) until `upgradeStock` detaches it, and a
+    // plain `write` would ask for every explicit type of the object
+    if !is_frozen(&view) && !caller.may(id, &format!("write@{DOCUMENT}"))? {
         return Err(denied(id, "filing a document that is not frozen needs the right to write it", id));
     }
     // 4: what is never filed

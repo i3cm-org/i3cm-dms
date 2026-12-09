@@ -36,6 +36,10 @@ const DUPLICATE_PAGES: usize = 100;
 /// At most this many objects named in `concerns`.
 pub const MAX_CONCERNS: usize = 100;
 
+/// The local name of the new document; the orders and hooks of a call share one namespace of
+/// local names, and a call imports one document.
+const DOC_REF: &str = "dms-import";
+
 pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
     let ticket = ticket(
         params,
@@ -120,18 +124,18 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     if let Some(v) = sender {
         attrs.insert("sender".into(), json!(v));
     }
-    let mut content = json!({ "op": "content", "id": "d", "mediaType": media_type, "ticket": ticket });
+    let mut content = json!({ "op": "content", "id": DOC_REF, "mediaType": media_type, "ticket": ticket });
     if let Some(f) = filename {
         content["filename"] = json!(f);
     }
     let mut ops = vec![
-        json!({ "op": "create", "ref": "d", "room": room, "types": { DOCUMENT: attrs } }),
+        json!({ "op": "create", "ref": DOC_REF, "room": room, "types": { DOCUMENT: attrs } }),
         content,
     ];
     for c in &concerns {
-        ops.push(json!({ "op": "link", "reference": LINK_CONCERNS, "from": "d", "to": c }));
+        ops.push(json!({ "op": "link", "reference": LINK_CONCERNS, "from": DOC_REF, "to": c }));
     }
-    let doc = created(&caller.order(&Value::Array(ops))?, "d")?;
+    let doc = created(&caller.order(&Value::Array(ops))?, DOC_REF)?;
 
     // 3: serialize per source, link it, and the duplicate key, as the carrier
     if let Some(src) = source {

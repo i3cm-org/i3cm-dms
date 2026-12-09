@@ -22,10 +22,10 @@ use crate::records::{
     DONE_NO_CONTENT, done, find_records, heal_gone, new_render_record, new_unpack_record, record_media_type, renderable,
     reset_render_record, reset_unpack_values, unpackable,
 };
-use crate::view::{all_ends, attribute, has_text, has_type, is_frozen, is_mail, listed, media_type, rooms_of};
+use crate::view::{all_ends, attribute, has_type, is_frozen, is_mail, listed, media_type, rooms_of};
 use crate::{
-    DOCUMENT, END_CONTAINER_OF, END_IMAGES, END_LOOSE_IMAGES, END_OF, Host, IMAGE, RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK,
-    UNPACK_RECORD, bad_param, error, error_id, is_clerk_in, is_not_found, module_room, opt_str, required, with_hint,
+    DOCUMENT, END_CONTAINER_OF, END_IMAGES, END_LOOSE_IMAGES, END_OF, Host, IMAGE, RENDER_RECORD, RENDITION, UNPACK, UNPACK_RECORD,
+    bad_param, error, error_id, is_clerk_in, is_not_found, module_room, opt_str, required, with_hint,
 };
 
 /// What `retry` does.
@@ -164,7 +164,7 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
             ops.push(reset_render_record(r, &m));
         }
         None if renderable(media.as_deref()) => {
-            ops.extend(new_render_record("rr", id, media.as_deref().unwrap_or(""), false));
+            ops.extend(new_render_record(id, media.as_deref().unwrap_or(""), false));
         }
         None => {
             return Err(error(
@@ -177,11 +177,7 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
     for (r, _) in records.iter().skip(1) {
         ops.push(json!({ "op": "delete", "id": r }));
     }
-    for text in [TEXT_MD, TEXT_MDPLAIN] {
-        if has_text(view, text) {
-            ops.push(json!({ "op": "text", "id": id, "textType": text, "content": null }));
-        }
-    }
+    ops.extend(crate::mdplain::end_md_texts(id, view));
     let mut kept = 0;
     let parts = all_ends(system, id, view, END_IMAGES)?;
     let loose = all_ends(system, id, view, END_LOOSE_IMAGES)?;
@@ -231,17 +227,13 @@ fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
     } else if parts.kept > 0 {
         json!({ "unpackState": null, "unpackOutcome": "skipped", "unpackNote": format!("frozen parts kept: {}", parts.kept) })
     } else {
-        for text in [TEXT_MD, TEXT_MDPLAIN] {
-            if has_text(view, text) {
-                ops.push(json!({ "op": "text", "id": id, "textType": text, "content": null }));
-            }
-        }
+        ops.extend(crate::mdplain::end_md_texts(id, view));
         Value::Object(reset_unpack_values(None))
     };
     match records.first() {
         Some((r, _)) => ops.insert(0, json!({ "op": "update", "id": r, "types": { UNPACK_RECORD: values } })),
         None => {
-            let mut new = new_unpack_record("ur", id, None);
+            let mut new = new_unpack_record(id, None);
             if let (Some(create), Some(v)) = (new[0]["types"][UNPACK_RECORD].as_object_mut(), values.as_object()) {
                 for (k, x) in v.iter().filter(|(_, x)| !x.is_null()) {
                     create.insert(k.clone(), x.clone());

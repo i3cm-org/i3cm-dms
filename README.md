@@ -32,10 +32,10 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.5.0-rc.2`
+**Version and kernel.** This branch holds module version `0.5.0-rc.3`
 (release candidate), which **requires kernel 0.12.4 or later** and the module interface
 `i3cm:module@0.11.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
-0.4.3 does not load on kernel 0.12. `0.5.0-rc.2` is the candidate for 0.5.0;
+0.4.3 does not load on kernel 0.12. `0.5.0-rc.3` is the candidate for 0.5.0;
 what follows in 0.5.1 is listed in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).
 
@@ -77,8 +77,8 @@ The reference documentation is in [docs/](docs/README.md):
 ## Types
 
 - `dms:Document` holds the content and four texts. `md` (the best Markdown of
-  the content) and `mdplain` (cut from `md` by the module, the only searched
-  text) are **derived texts** (`@derivedTexts`): writable with the right
+  the content, left out of the full-text search) and `mdplain` (cut from `md` by
+  the module, searched in its place) are **derived texts** (`@derivedTexts`): writable with the right
   `derive`, also when the document is frozen.
 - `dms:RenderRecord` (one per document a tool family handles) and
   `dms:UnpackRecord` (one per archive) are objects of their own in the work

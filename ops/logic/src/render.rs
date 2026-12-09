@@ -317,7 +317,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     if stores && !images.is_empty() {
         let room = &rooms[0];
         for (i, img) in images.iter().enumerate() {
-            let r = format!("img{i}");
+            let r = format!("dms-img-{id}-{i}");
             let mut attrs = Map::new();
             attrs.insert("name".into(), json!(img.name));
             if form.loose {

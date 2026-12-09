@@ -13,7 +13,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{RENDER_RECORD, TEXT_MDPLAIN};
+use crate::{RENDER_RECORD, TEXT_MD, TEXT_MDPLAIN};
 
 /// Longest `md` that is cut, in bytes (4 MiB); the cut runs within the order's time limit.
 pub const MAX_MD_BYTES: usize = 4 * 1024 * 1024;
@@ -63,6 +63,20 @@ pub fn note_change(md: Option<&str>, note: Option<&str>) -> Option<Value> {
         (false, Some(n)) if n == NOTE_TOO_LARGE => Some(Value::Null),
         _ => None,
     }
+}
+
+/// The operations that end the texts `md` and `mdplain` of document `id` (as `view` shows them).
+/// Ending `md` runs the hook on `md` within the same order, and the hook ends `mdplain`; ending
+/// it again would fail (`text.none`). So `mdplain` is ended here only when there is no `md`.
+pub fn end_md_texts(id: &str, view: &Value) -> Vec<Value> {
+    let text = if crate::view::has_text(view, TEXT_MD) {
+        TEXT_MD
+    } else if crate::view::has_text(view, TEXT_MDPLAIN) {
+        TEXT_MDPLAIN
+    } else {
+        return vec![];
+    };
+    vec![json!({ "op": "text", "id": id, "textType": text, "content": null })]
 }
 
 /// The operations that bring `mdplain` of document `id` in step with its `md` (`None`: `md` was

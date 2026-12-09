@@ -432,9 +432,12 @@ in this order, before anything is written:
    may create documents but not binders therefore cannot use `file`. Both must
    be rooms (`dms.bad_params` otherwise); `from` must be a room of the
    document and differ from `room` (`dms.bad_params`). Otherwise
-   `rights.denied`.
+   `rights.denied`. A document that lies in `room` already is no error, with
+   or without `from` (see below: with `from` it only leaves `from`).
 3. For a document that is not frozen, the caller must also be able to write
-   it: placing an object in a room gives it every right that holds there, so a
+   it (`write@dms:Document`, the document type only: a document of 0.4 still
+   carries an attached `dms:Rendition` or `dms:UnpackAttempt` until
+   `upgradeStock` detaches it, and no profile of callers writes those): placing an object in a room gives it every right that holds there, so a
    mere reader could otherwise take a document into a room where they write and
    delete. For a frozen document the room rights are enough.
 4. Refused: a part of an archive (`dms.part_follows_whole`: parts lie where

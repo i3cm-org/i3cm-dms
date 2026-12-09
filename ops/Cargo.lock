@@ -22,7 +22,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "dms-logic"
-version = "0.5.0-rc.2"
+version = "0.5.0-rc.3"
 dependencies = [
  "i3cm-text",
  "serde_json",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "dms-ops"
-version = "0.5.0-rc.2"
+version = "0.5.0-rc.3"
 dependencies = [
  "dms-logic",
  "serde_json",

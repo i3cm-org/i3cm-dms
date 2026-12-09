@@ -75,7 +75,9 @@ use serde_json::{Map, Value, json};
 use crate::content::waits;
 use crate::docling::{DOCLING_AFTER_TYPES, Queue, docling_after};
 use crate::mdplain::{Current, MAX_MD_BYTES, mdplain_ops};
-use crate::records::{find_record_ids, find_records, new_render_record, new_unpack_record, record_media_type, renderable, unpackable};
+use crate::records::{
+    find_record_ids, find_records, new_render_record, new_unpack_record, record_media_type, render_ref, renderable, unpack_ref, unpackable,
+};
 use crate::view::{all_ends, attribute, has_text, has_type, is_frozen, is_mail, strings};
 use crate::{
     BINDER, DOCUMENT, END_CONCERNS, END_DOCUMENTS, END_ITEMS, Host, LINK_BINDER_ITEMS, LINK_RENDER_RECORD, LINK_UNPACK_RECORD,
@@ -532,8 +534,9 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<usiz
 }
 
 /// The operations that create a record of `type_` for document `id` in the work room with
-/// `values`, linked to it by `link`.
-fn create_record(local: &str, type_: &str, link: &str, id: &str, values: Map<String, Value>) -> Vec<Value> {
+/// `values`, linked to it by `link`; named by the document, as the other new records.
+fn create_record(type_: &str, link: &str, id: &str, values: Map<String, Value>) -> Vec<Value> {
+    let local = if type_ == RENDER_RECORD { render_ref(id) } else { unpack_ref(id) };
     vec![
         json!({ "op": "create", "ref": local, "room": WORK_ROOM, "types": { type_: values } }),
         json!({ "op": "link", "reference": link, "from": local, "to": id }),
@@ -583,7 +586,7 @@ fn render_record(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Re
         if values.get("doclingBacklog") == Some(&json!(true)) {
             r.render_backlog += 1;
         }
-        ops.extend(create_record("rr", RENDER_RECORD, LINK_RENDER_RECORD, id, values));
+        ops.extend(create_record(RENDER_RECORD, LINK_RENDER_RECORD, id, values));
         run.rendered.insert(id.to_string());
         r.render_created += 1;
     } else {
@@ -644,7 +647,6 @@ fn unpack_record(system: &dyn Host, run: &mut Run, id: &str, view: &Value, attem
         r.unpack_existing += 1;
     } else if unpackable(record_media_type(view).as_deref()) || state == Some("stale") {
         ops.extend(create_record(
-            "ur",
             UNPACK_RECORD,
             LINK_UNPACK_RECORD,
             id,
@@ -686,7 +688,7 @@ fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> 
     let mut ops = vec![];
     if renderable(Some(media.as_str())) && !run.rendered.contains(id) && find_record_ids(system, RENDER_RECORD, id)?.is_empty() {
         if !has_text(view, TEXT_MD) {
-            ops.extend(new_render_record("rr", id, &media, false));
+            ops.extend(new_render_record(id, &media, false));
             run.rendered.insert(id.to_string());
             run.report.missing_render += 1;
         } else if DOCLING_AFTER_TYPES.contains(&media.as_str()) {
@@ -697,14 +699,14 @@ fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> 
             values.insert("mdTries".into(), json!(0));
             values.insert("mdNote".into(), json!(NOTE_STAGE_UNKNOWN));
             values.insert("doclingBacklog".into(), json!(true));
-            ops.extend(create_record("rr", RENDER_RECORD, LINK_RENDER_RECORD, id, values));
+            ops.extend(create_record(RENDER_RECORD, LINK_RENDER_RECORD, id, values));
             run.rendered.insert(id.to_string());
             run.report.missing_stage_unknown += 1;
         }
     }
     if unpackable(Some(media.as_str())) && !run.unpacked.contains(id) && find_record_ids(system, UNPACK_RECORD, id)?.is_empty() {
         let state = if waits(system, view)? { Some("waiting") } else { None };
-        ops.extend(new_unpack_record("ur", id, state));
+        ops.extend(new_unpack_record(id, state));
         run.unpacked.insert(id.to_string());
         run.report.missing_unpack += 1;
     }

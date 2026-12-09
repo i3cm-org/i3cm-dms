@@ -35,8 +35,8 @@ use crate::records::{
 };
 use crate::view::{all_ends, attribute, container_of, has_text, has_type, is_mail, listed};
 use crate::{
-    DOCUMENT, END_DUPLICATE, END_IMAGES, END_PARTS, HASH_PREFIX, Host, RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK,
-    UNPACK_RECORD, error, with_hint,
+    DOCUMENT, END_DUPLICATE, END_IMAGES, END_PARTS, HASH_PREFIX, Host, RENDER_RECORD, RENDITION, TEXT_MD, UNPACK, UNPACK_RECORD, error,
+    with_hint,
 };
 
 pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -85,11 +85,7 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut images = vec![];
     let mut parts = crate::parts::Parts::default();
     if replaced {
-        for text in [TEXT_MD, TEXT_MDPLAIN] {
-            if has_text(&view, text) {
-                ops.push(json!({ "op": "text", "id": id, "textType": text, "content": null }));
-            }
-        }
+        ops.extend(crate::mdplain::end_md_texts(id, &view));
         images = all_ends(host, id, &view, END_IMAGES)?;
         for image in &images {
             ops.push(json!({ "op": "delete", "id": image }));
@@ -118,7 +114,7 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut created = vec![];
     match (renders.first(), wants_render) {
         (None, true) => {
-            ops.extend(new_render_record("rr", id, media.as_deref().unwrap_or(""), has_md));
+            ops.extend(new_render_record(id, media.as_deref().unwrap_or(""), has_md));
             created.push("render");
         }
         (Some((r, _)), true) if replaced => {
@@ -141,7 +137,7 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     };
     match (unpacks.first(), wants_unpack || (replaced && leftovers)) {
         (None, true) => {
-            ops.extend(new_unpack_record("ur", id, state));
+            ops.extend(new_unpack_record(id, state));
             created.push("unpack");
         }
         (Some((r, _)), true) if replaced => {
