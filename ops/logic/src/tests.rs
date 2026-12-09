@@ -405,7 +405,11 @@ fn no_code_reads_a_single_room() {
 #[test]
 fn work_lists_leave_out_no_frozen_document() {
     let src = module_src();
-    let filters = &src[src.find("export const filters").unwrap()..];
+    // the work lists; the filters of `upgradeStock` find the stock, not work
+    let filters: String = src[src.find("export const filters").unwrap()..]
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("upgrade"))
+        .collect();
     assert!(!filters.contains("_frozen"), "a filter names _frozen");
     let types = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i3cm/types/documents.ts")).unwrap();
     for record in ["RenderRecord", "UnpackRecord"] {

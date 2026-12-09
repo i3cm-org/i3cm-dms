@@ -875,7 +875,7 @@ fn a_locked_document_stops_the_call_and_stays_open() {
     assert_eq!(err["params"]["cause"]["error_id"], "lock.held");
     assert_eq!(
         err["params"]["next"],
-        json!({ "step": "renderRecords", "after": null, "pass": 1, "until": { "step": "renderRecords", "id": "d02" } })
+        json!({ "step": "renderRecords", "after": null, "pass": 1, "until": { "pass": 1, "step": "renderRecords", "id": "d02" } })
     );
     assert!(err["params"].get("tries").is_none());
     assert!(f.orders.borrow().is_empty());
@@ -989,7 +989,7 @@ fn a_failing_mark_goes_on_without_it() {
     );
     assert_eq!(
         d.errors[1]["params"]["next"]["until"],
-        json!({ "step": "renderRecords", "id": "d02", "unmarked": true })
+        json!({ "pass": 1, "step": "renderRecords", "id": "d02", "unmarked": true })
     );
     assert!(d.errors[1]["params"]["next"].get("failure").is_none());
     assert!(d.total["failures"]["unmarked"].as_u64().unwrap() >= 1);
@@ -1041,7 +1041,10 @@ fn a_locked_document_of_a_binder_names_the_document() {
     f.fail_at = Some(("d02".into(), LOCKED.into()));
     let d = drive(&mut f, json!({ "next": { "step": "binders", "after": null, "pass": 1 } }), |_| {});
     assert!(named(&d.errors).iter().all(|(_, id)| id == "d02"), "{:?}", d.errors);
-    assert_eq!(d.errors[0]["params"]["next"]["until"], json!({ "step": "binders", "id": "d02" }));
+    assert_eq!(
+        d.errors[0]["params"]["next"]["until"],
+        json!({ "pass": 1, "step": "binders", "id": "d02" })
+    );
     assert_eq!(d.last["openIds"], json!(["d02"]));
     assert_eq!(f.views["b1"]["references"]["documents"], json!(["d02"]));
     assert_eq!(
@@ -1210,7 +1213,9 @@ fn next_is_checked_strictly() {
         json!({ "step": "mdplain", "after": null, "pass": 1, "progress": "yes" }),
         json!({ "step": "mdplain", "after": null, "pass": 1, "open": { "count": 1 } }),
         json!({ "step": "mdplain", "after": null, "pass": 1, "until": { "step": "mdplain" } }),
-        json!({ "step": "mdplain", "after": null, "pass": 1, "until": { "step": "mdplain", "id": "d1", "x": 1 } }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "until": { "step": "mdplain", "id": "d1" } }),
+        json!({ "step": "mdplain", "after": null, "pass": 2, "until": { "pass": 1, "step": "mdplain", "id": "d1" } }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "until": { "pass": 1, "step": "mdplain", "id": "d1", "x": 1 } }),
         json!({ "step": "mdplain", "after": null, "pass": 1, "failure": { "step": "mdplain", "id": "d1", "tries": 1 } }),
         json!({ "step": "mdplain", "after": null, "pass": 1, "until": { "step": "mdplain", "id": "d1" },
                 "failure": { "step": "mdplain", "id": "d1", "tries": 4 } }),
@@ -1224,8 +1229,8 @@ fn next_is_checked_strictly() {
     for good in [
         json!({ "step": "mdplain", "after": "d1", "pass": 2, "progress": true, "open": { "count": 3, "ids": ["d0"] } }),
         json!({ "step": "binders", "after": null, "binder": "b1", "at": 2, "pass": 1,
-                "until": { "step": "binders", "id": "d7", "unmarked": true } }),
-        json!({ "step": "mdplain", "after": null, "pass": 1, "until": { "step": "mdplain", "id": "d1", "final": true },
+                "until": { "pass": 2, "step": "binders", "id": "d7", "unmarked": true } }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "until": { "pass": 1, "step": "mdplain", "id": "d1", "final": true },
                 "failure": { "step": "mdplain", "id": "d1", "cause": "type.invalid", "tries": 3 } }),
         json!({ "step": "report", "after": "m1", "pass": 1, "tally": { "count": 1, "ids": ["o1"] } }),
     ] {

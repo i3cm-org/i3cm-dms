@@ -256,6 +256,7 @@ pub struct Cursor {
 /// be marked; `is_final`: its mark is final now, so it counts as failed, not as open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Until {
+    pub pass: u32,
     pub step: Step,
     pub id: String,
     pub unmarked: bool,
@@ -353,7 +354,7 @@ impl Cursor {
             v["open"] = self.open.to_json();
         }
         if let Some(u) = &self.until {
-            v["until"] = json!({ "step": u.step.name(), "id": u.id });
+            v["until"] = json!({ "pass": u.pass, "step": u.step.name(), "id": u.id });
             if u.unmarked {
                 v["until"]["unmarked"] = json!(true);
             }
@@ -373,13 +374,15 @@ impl Cursor {
         v
     }
 
-    /// The start of step `next` in the same pass; the report keeps only the pass and what it left
-    /// open.
+    /// The start of step `next` in the same pass, still bound to stop at the object of a failed
+    /// call; the report keeps only the pass and what it left open.
     fn advance(&self, next: Step) -> Cursor {
+        let report = next == Step::Report;
         Cursor {
             pass: self.pass,
-            progress: self.progress && next != Step::Report,
+            progress: self.progress && !report,
             open: self.open.clone(),
+            until: self.until.clone().filter(|_| !report),
             ..Cursor::start(next)
         }
     }
@@ -413,7 +416,7 @@ impl Cursor {
             None => None,
             Some(u) => {
                 let u = u.as_object()?;
-                if u.keys().any(|k| !["step", "id", "unmarked", "final"].contains(&k.as_str())) {
+                if u.keys().any(|k| !["pass", "step", "id", "unmarked", "final"].contains(&k.as_str())) {
                     return None;
                 }
                 let flag = |k: &str| match u.get(k) {
@@ -421,6 +424,7 @@ impl Cursor {
                     Some(x) => x.as_bool(),
                 };
                 Some(Until {
+                    pass: u32::try_from(u.get("pass")?.as_u64()?).ok().filter(|p| *p >= pass)?,
                     step: Step::from_name(u.get("step")?.as_str()?)?,
                     id: u.get("id")?.as_str()?.to_string(),
                     unmarked: flag("unmarked")?,
@@ -840,7 +844,7 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
     }
     // where the call began: a failing object sends the caller back here, to stop at the object
     let start = cursor.clone();
-    let failed = |step: Step, id: &str, tries: u64, cause: String| object_failed(&start, step, id, tries, cause);
+    let failed = |pass: u32, step: Step, id: &str, tries: u64, cause: String| object_failed(&start, pass, step, id, tries, cause);
     let mut used = 0usize;
     let mut md_bytes = 0usize;
     loop {
@@ -867,7 +871,7 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
             let tries = mark.map_or(0, |m| m.tries);
             let moved = run.moved;
             let (n, rest, stopped) = binder(system, run, &mut cursor, &b, tries, at, DOCUMENTS_PER_SECTION - used)
-                .map_err(|f| failed(Step::Binders, &f.id, f.tries, f.cause))?;
+                .map_err(|f| failed(cursor.pass, Step::Binders, &f.id, f.tries, f.cause))?;
             used += n;
             if run.moved > moved {
                 cursor.progress = true;
@@ -939,7 +943,8 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
                 run.report.fail(id);
             } else {
                 let moved = run.moved;
-                md_bytes += handle(system, run, cursor.step, id).map_err(|e| failed(cursor.step, id, mark.map_or(0, |m| m.tries), e))?;
+                md_bytes += handle(system, run, cursor.step, id)
+                    .map_err(|e| failed(cursor.pass, cursor.step, id, mark.map_or(0, |m| m.tries), e))?;
                 if run.moved > moved {
                     cursor.progress = true;
                 }
@@ -961,6 +966,7 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
                 Some(Step::Report) if cursor.open.count > 0 && cursor.progress => {
                     cursor = Cursor {
                         pass: cursor.pass + 1,
+                        until: cursor.until.take(),
                         ..Cursor::first()
                     };
                 }
@@ -983,7 +989,8 @@ fn clear_mark(system: &dyn Host, run: &mut Run, mark: &str) -> Result<(), String
 /// Whether `id` in `step` is the object a failed call failed on: then it is passed over and
 /// counted as open in this pass, and the call ends after it.
 fn stop_at(cursor: &mut Cursor, run: &mut Run, step: Step, id: &str) -> bool {
-    let Some(u) = cursor.until.take_if(|u| u.step == step && u.id == id) else {
+    let pass = cursor.pass;
+    let Some(u) = cursor.until.take_if(|u| u.pass == pass && u.step == step && u.id == id) else {
         return false;
     };
     if u.unmarked {
@@ -1004,13 +1011,14 @@ fn stop_at(cursor: &mut Cursor, run: &mut Run, step: Step, id: &str) -> bool {
 /// `id`. A lock or a version conflict ([`PASSING`]) is no failure of the object; any other error is
 /// a real failure, and `next` carries it with the count so far (`tries` of its mark plus one), so
 /// that the next call marks it.
-fn object_failed(start: &Cursor, step: Step, id: &str, tries: u64, cause: String) -> String {
+fn object_failed(start: &Cursor, pass: u32, step: Step, id: &str, tries: u64, cause: String) -> String {
     let mut retry = start.clone();
     let cause = serde_json::from_str::<Value>(&cause).unwrap_or(Value::String(cause));
     let error_id = cause.get("error_id").and_then(Value::as_str).unwrap_or("").to_string();
     let passing = PASSING.contains(&error_id.as_str());
     let tries = (tries + 1).min(MAX_TRIES);
     retry.until = Some(Until {
+        pass,
         step,
         id: id.to_string(),
         unmarked: false,
