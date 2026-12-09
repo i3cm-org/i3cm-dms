@@ -1374,3 +1374,89 @@ fn the_report_reads_the_marks_in_calls_of_their_own() {
     let (last, total) = run_to_end(&mut empty, json!({}));
     assert_eq!((last["failed"].clone(), total["failed"].clone()), (json!(0), json!(0)));
 }
+
+/// A run of `upgradeStock` from `first` to its end, as an operator calls it: each call an order of
+/// its own; a failed call writes nothing, and the next call goes on from its `next`.
+struct Drive {
+    /// The last answer.
+    last: Value,
+    /// The counters of the successful calls, summed.
+    total: Value,
+    /// The errors of the failed calls.
+    errors: Vec<Value>,
+    /// The highest pass a `next` named.
+    passes: u64,
+}
+
+/// Runs `upgradeStock` from `first` to the end; `after_error` may change the tenant after each
+/// failed call (a lock released, for example).
+fn drive(f: &mut Fake, first: Value, mut after_error: impl FnMut(&mut Fake)) -> Drive {
+    let c = clerk();
+    let mut params = first;
+    let mut d = Drive {
+        last: Value::Null,
+        total: json!({}),
+        errors: vec![],
+        passes: 0,
+    };
+    for _ in 0..3000 {
+        match atomically(&[&*f], || upgrade_stock(&c, &*f, &params)) {
+            Err(e) => {
+                let err: Value = serde_json::from_str(&e).unwrap();
+                assert!(
+                    ["dms.upgrade_object_failed", "dms.upgrade_mark_failed"].contains(&err["error_id"].as_str().unwrap()),
+                    "{e}"
+                );
+                assert_eq!(err["status"], 409);
+                assert!(f.orders.borrow().is_empty(), "the failed call writes nothing");
+                params = json!({ "next": err["params"]["next"] });
+                d.errors.push(err);
+                after_error(f);
+            }
+            Ok(out) => {
+                apply(f);
+                add(&mut d.total, &out);
+                match out.get("next") {
+                    Some(n) => {
+                        d.passes = d.passes.max(n["pass"].as_u64().unwrap_or(0));
+                        params = json!({ "next": n });
+                    }
+                    None => {
+                        d.last = out;
+                        return d;
+                    }
+                }
+            }
+        }
+    }
+    panic!("no end")
+}
+
+/// A lock is no failure of the object: one failed call, the run goes on after the locked
+/// document, and a later pass brings it over once the lock is released. Nothing is marked.
+#[test]
+fn a_lock_is_passed_over_and_brought_over_in_the_next_pass() {
+    let mut f = tenant(
+        (1..=3)
+            .map(|i| rendition(doc(&format!("d{i:02}"), Some(PDF)), "text", "ok", 1))
+            .collect(),
+        &[],
+    );
+    f.fail_at = Some(("d02".into(), LOCKED.into()));
+    let d = drive(&mut f, json!({}), |f| f.fail_at = None);
+    assert_eq!(d.errors.len(), 1, "{:?}", d.errors);
+    let marks = f.views.values().filter(|v| v["types"][0]["type"] == "dms:UpgradeFailure").count();
+    assert_eq!(marks, 0, "a lock is not marked");
+    let records = |id: &str| {
+        f.views
+            .values()
+            .filter(|v| v["types"][0]["type"] == "dms:RenderRecord" && v["parts"][0]["attributes"]["documentId"] == id)
+            .count()
+    };
+    assert_eq!((records("d01"), records("d02"), records("d03")), (1, 1, 1));
+    assert!(
+        !f.views["d02"]["types"].to_string().contains("dms:Rendition"),
+        "the old record of d02 is detached"
+    );
+    assert_eq!(d.last["failed"], 0);
+}
