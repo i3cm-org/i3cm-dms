@@ -79,6 +79,18 @@ frozen under 0.4.3 stay frozen, although binders are `@noFreeze` from now on.
    reported in a step of its own at the end of the run (`report`), which only reads, at most
    1000 marks per call.
 
+   **Addendum for 0.5.2: work is found by a search; only real failures are marked.** A lock is no
+   failure of the object, and 0.5.1 marked every object a lock stopped. Since 0.5.2 each step
+   finds what is not brought over yet through a named filter of the catalog (an object brought
+   over drops out), and a run goes in passes until a pass brings nothing more over. A failed
+   call's `next` starts where the call began and names the object to stop at: the next call
+   redoes the work the abort took back, passes the object over as open and ends, the call after
+   it goes on after the object. A lock or a version conflict leaves the object open for the next
+   pass, unmarked. Any other error counts at the object's mark (`tries`, carried through the
+   aborted order in `next`); the third makes the mark final. The run ends because a new pass
+   needs progress in the one before (a write, or a mark below the final count), and the report
+   lists the final marks and what the last pass left open.
+
 ## Alternatives considered
 
 - **A lifecycle hook** (`upgrade`, `activate`): runs in the one order that records the new version,

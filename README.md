@@ -32,7 +32,7 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.5.1`, which **requires kernel 0.12.4 or later** and the module interface
+**Version and kernel.** This branch holds module version `0.5.2`, which **requires kernel 0.12.4 or later** and the module interface
 `i3cm:module@0.11.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
 0.4.3 does not load on kernel 0.12. What is planned for 0.6.0 is listed in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).
@@ -64,7 +64,7 @@ The reference documentation is in [docs/](docs/README.md):
 
 - **Types:** `dms:Document` (content, media type, texts `txt`, `html`, `md`, `mdplain`), `dms:Image`
   (images of `md`), `dms:RenderRecord` and `dms:UnpackRecord` (records of rendering and
-  unpacking, the agents' work items), `dms:UpgradeFailure` (an object `upgradeStock` passed over),
+  unpacking, the agents' work items), `dms:UpgradeFailure` (an object that failed in `upgradeStock`),
   `dms:ScanSource` (a scanner or watched folder with its own
   room), `dms:Binder` (a file folder holding its documents in `items`).
 - **Operations:** `import`, `render`, `addParts`, `finishUnpack`, `createScanSource`, `file`,
@@ -460,12 +460,14 @@ calls `upgradeStock` without parameters, and again with `next` of each answer
 as long as the answer has `more: true`. Each call is one order of its own,
 handles at most 50 objects and reads no further document after 8 MiB of `md`
 and `mdplain`, under the kernel's limit of 10 s for an order of module code
-(not measured against it yet). Stop renderers and unpackers first: a lock on
-a document or record the call writes makes it fail with
-`dms.upgrade_object_failed`; call again with `params.next` of the error,
-which passes that object over and marks it (`dms:UpgradeFailure` in `dms-work`).
-Marked objects are passed over in every later step and run; the last answer of a
-run lists them, and a run with `{"retryFailed": true}` tries them again.
+(not measured against it yet). Each step finds what is not brought over yet by
+a search, in passes until a pass brings nothing more over. Stop renderers and
+unpackers first: a lock on a document or record the call writes makes it fail
+with `dms.upgrade_object_failed`; call again with `params.next` of the error,
+which goes on after that object. A locked object stays open and the next pass
+tries it again; the last answer lists what stayed open. Only real failures are
+marked (`dms:UpgradeFailure` in `dms-work`, final after three); a run with
+`{"retryFailed": true}` tries those again.
 
 Until the stock is through, a document not reached yet works as under the
 earlier version, except that it is in no work list (no record yet; `retry`

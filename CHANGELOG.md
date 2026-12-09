@@ -4,6 +4,32 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`) are steps towards the next version and are not tagged; release candidates (`-rc.N`) are
 tagged pre-releases.
 
+## 0.5.2
+
+Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.1.
+
+### Changed
+
+- **`upgradeStock` finds its work by search.** Each step queries a named filter of the catalog
+  that finds what is not brought over yet (`dms:upgradeRendition`, `dms:upgradeUnpackAttempt`,
+  `dms:upgradeUnpackState`, `dms:upgradeMissingRecord`, `dms:upgradeMdplain`,
+  `dms:upgradeBinder`); an object brought over drops out. Frozen documents with their new record
+  are no longer found again, so a second run counts them no more (`frozen` 0).
+- **Passes instead of a list of objects to skip.** A failed call's `next` starts where the call
+  began and names the object to stop at (`until`): the next call redoes the work the abort took
+  back, passes the object over as open and ends. When a pass ends, another starts if it left
+  objects open and made progress; otherwise the run ends. The last answer lists what the last
+  pass left open (`open`, `openIds`).
+- **A lock is no failure.** `lock.held`, `lock.expired`, `version.changed`, `order.retry` and
+  `tenant.busy` leave the object open for the next pass; nothing is marked. In 0.5.1 every
+  locked object was marked and passed over until a run with `retryFailed`.
+- **Only real failures are marked.** Any other error is counted at the object's mark, which gets
+  the attribute `tries`; the count travels through the aborted order in `next` (`failure`), and
+  the next call writes only the mark. Below three the object is tried again in the next pass and
+  the mark goes when it comes through; the third failure makes the mark final. `failed` and
+  `failedIds` of the last answer name the final marks. A mark of 0.5.1 counts no tries.
+- `next` is checked strictly; a `next` of 0.5.1 is `dms.bad_params`.
+
 ## 0.5.1
 
 Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.0. Planned

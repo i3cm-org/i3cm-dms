@@ -1,6 +1,6 @@
 # Operations, hooks and errors
 
-> Describes module 0.5.1 (requires kernel 0.12.4 or later). What
+> Describes module 0.5.2 (requires kernel 0.12.4 or later). What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 ## Operations
@@ -645,7 +645,7 @@ more calls.
 ### `upgradeStock`
 
 `{next?, retryFailed?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
-frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, more?, next?}`
+frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, more?, next?}`
 
 Brings the stock of versions before 0.5 over to the records as objects of
 their own, one budgeted part per call, as the module's carrier `system`. For a
@@ -694,17 +694,36 @@ The steps, in this order:
    written where it differs or is missing.
 5. **Binders.** Each link `concerns` from a document to a `dms:Binder`
    becomes a link at `dms:Binder.items`; the link `concerns` is then ended.
-6. **Report** (`report`). Counts the failure marks (below) for the last
+6. **Report** (`report`). Counts the final failure marks (below) for the last
    answer. It only reads, in a call of its own: a call that handled objects
    ends before it (`next` names the step `report`), so that a slow report
    never takes the last section's work back with it. It reads at most 1000
    marks per call and goes on with `more`, carrying the count in `next`. A run
    with `retryFailed` begins with a step `clearFailures` before step 1.
 
-Steps 1 and 2 find their work by queries for the old types (`dms:Rendition`,
-`dms:UnpackAttempt`) and for documents with `unpackState`, so they get shorter as
-the stock comes over. Steps 3 and 4 go through every document and step 5 through
-every binder, since no query tells which of them still need work.
+**Work is found by a search.** Each step queries a named filter of the
+module's catalog that finds what is not brought over yet; an object brought
+over drops out of it:
+
+| Step | Named filter | Finds |
+|---|---|---|
+| 1 | `dms:upgradeRendition` | documents with an attached `dms:Rendition` (`mdStage.exists()`), a frozen one only while it has no rendering record (`renderRecord.exists()`) |
+| 2 | `dms:upgradeUnpackAttempt`, `dms:upgradeUnpackState` | documents with an attached `dms:UnpackAttempt` (`unpackOutcome.exists()`) or with `unpackState`, a frozen one only while it has no unpacking record |
+| 3 | `dms:upgradeMissingRecord` | documents with content without the rendering record their media type needs (with `md`: only PDFs and images), or archives without an unpacking record |
+| 4 | `dms:upgradeMdplain` | documents with `md` (`_texts.md.exists()`): whether `mdplain` differs is no filter, so this step compares |
+| 5 | `dms:upgradeBinder` | binders still linked by `concerns` (`documents.exists()`) |
+
+A query may follow reference ends only through a named filter alone, so
+these are named filters, not expressions of the operation. Frozen
+binders and documents left at a binder because they are frozen are still
+found and counted; nothing is written for them.
+
+**Passes.** A run goes through the steps in passes (`next.pass`, from 1).
+When a pass reaches the end of step 5, another pass starts from step 1 if the
+pass left objects open (below) and made progress: a step wrote something, or a
+real failure was counted below the final count. Otherwise the run ends with
+the report. The objects a pass leaves open are carried in `next.open` (a count
+and the first 50 ids) and reported in the last answer.
 
 **Repeatable.** Every step checks the target state first: a document with a
 record of its own is passed over, a document already in `items` is not linked
@@ -735,57 +754,68 @@ that exceeds the limit is taken back whole, nothing is half written, and the
 same `next` meets the same work again: there is no smaller budget to ask for
 yet.
 
-**A failing object.** The kernel has no savepoints: a write that fails aborts
+**A failing write.** The kernel has no savepoints: a write that fails aborts
 the whole order, also when the module catches the error, so a call cannot
-write the others and report one failure in the same order. What can be asked
-first is asked first (frozen documents and binders, above). When a write fails
-anyway, for example because someone holds a lock on a document, the call
+write the others and report one failure in the same order; and the module
+cannot ask for locks beforehand. What can be asked first is asked first
+(frozen documents and binders, above). When a write fails anyway, the call
 answers `dms.upgrade_object_failed` (409) with `params.id` (the document or
 binder), `params.step`, `params.cause` (the kernel's error) and `params.next`.
-Nothing of that call was written. `params.next` starts from the same position
-as the failed call and names the object in `skip` (with the kernel's `error_id`
-as `cause`). The object is the holder of the failed write: a link at a
-binder's `items` names the binder (a lock on a document does not stop linking
-to it), ending a document's `concerns` names the document. Call again with it:
-the call handles the same objects again, passes the named one over and **marks
-it**: a `dms:UpgradeFailure` in the work
-room `dms-work` with `objectId`, `step` and `cause`, written in the same order
-as the rest of that call, and the call ends there (`more`, with a `next` after
-the object), so that the mark and the work before it are written even if a
-later object fails as well. A binder named so is passed over as a whole: its
-documents stay at `concerns`, unmarked. `next` carries only the objects of the
-failed call before, not a list that grows over the run.
+Nothing of that call was written. `params.next` starts from where the failed
+call began and names the object to stop at (`until`, with its pass). Call
+again with it: the call handles again what lies before the object (the kernel
+took those writes back), passes the object over, counts it as open in this
+pass and ends; the call after it goes on after the object. The object is the
+holder of the failed write: a link at a binder's `items` names the binder,
+which is then passed over as a whole (a lock on a document does not stop
+linking to it), ending a document's `concerns` names the document.
 
-**A failing mark.** When writing the mark fails as well, the call answers
-`dms.upgrade_mark_failed` (409) with the same params; nothing of that call was
-written either. Its `next` names the object in `skip` with `unmarked: true`.
-Call again with it: that call passes the object over without a mark, counts it
-in `failed` and in `failures.unmarked`, lists it in `unmarkedIds` (at most 50)
-and goes on. An object passed over without a mark is tried again in the later
-steps, so a run always advances.
+**A lock is no failure.** `lock.held`, `lock.expired`, `version.changed`,
+`order.retry` and `tenant.busy` may succeed when tried again unchanged: the
+object stays open, nothing is marked, and the next pass tries it again. A lock
+held through a whole pass that brings nothing else over ends the run with the
+object listed as open (`open`, `openIds`); a later run takes it up.
 
-Every step looks for marks before it touches an object: a marked object is
-passed over in every later step of the run and in later runs, and counted in
-`failed`. Each object passed over counts towards the budget. An object passed
-over keeps its old state. So a run over a large stock always ends, however
-many objects fail; each failure costs one failed call.
+**Real failures are marked.** Any other error is a failure of the object. Its
+count travels in `params.next` (`failure`: the object, its step, the cause and
+the count so far; `params.tries` says it too), since the aborted order can
+write nothing. The next call writes only the mark, a `dms:UpgradeFailure` in
+the work room with `objectId`, `step`, `cause` and `tries` (created, or the
+object's mark updated), and ends. Below three the object is tried again in the
+next pass, and the mark goes when it comes through in the step the mark names.
+The third failure makes the mark final: every step passes the object over,
+counted in `failed`, in this run and in later ones. When writing the mark fails
+too, the call answers `dms.upgrade_mark_failed` (409) with the same params;
+its `next` goes on without the mark (`until.unmarked`): that call counts the
+object in `failures.unmarked`, lists it in `unmarkedIds` (at most 50), and the
+object stays open. A mark of 0.5.1 has no `tries` and counts none: its object
+is tried like any other.
 
-**Trying the failed objects again.** A run from the beginning does not try
-marked objects again by default: a failure that has a lasting cause (a
-document someone keeps locked) would otherwise cost one failed call in every
-run. Start a run with `{"retryFailed": true}` once the cause is gone: it first
-deletes the marks (step `clearFailures`, within the budget, `failures.cleared`)
-and then runs every step, trying those objects again; an object that fails
-again is marked again. `retryFailed` counts only without `next`: together with
-`next` it is ignored, as `next` carries the step. A value other than a boolean
-is `dms.bad_params`. Clerks read the marks (`GET
-/v1/types/dms:UpgradeFailure/objects`, e.g. `where=step = 'binders'`). Deleting
-a document deletes its marks (hook `onGone`); a mark of a deleted binder, or of
+**It ends.** Within a pass every successful call moves the position on, and a
+failed call is followed by one that stops at the failing object (or, if that
+one fails earlier, at an earlier one), so a pass ends. A new pass needs
+progress in the pass before; writes bring objects over, and a mark below three
+raises an object's count, so there are finitely many of either. Each failed
+call costs one call more; a lock costs one failed call per pass.
+
+**Trying the failed objects again.** Start a run with `{"retryFailed": true}`
+once the cause of the final marks is gone: it first deletes the marks (step
+`clearFailures`, within the budget, `failures.cleared`) and then runs every
+step, trying those objects again. `retryFailed` counts only without `next`:
+together with `next` it is ignored, as `next` carries the step. A value other
+than a boolean is `dms.bad_params`. Clerks read the marks (`GET
+/v1/types/dms:UpgradeFailure/objects`, e.g. `where=tries >= 3`). Deleting a
+document deletes its marks (hook `onGone`); a mark of a deleted binder, or of
 a document deleted on a way without hooks, stays until the next `retryFailed`
 run deletes it.
 
+**`next`.** `next` is checked strictly: anything that is not a position of this
+version is `dms.bad_params`, also a `next` of 0.5.1 (with `skip`, without
+`pass`). A run interrupted under 0.5.1 starts again from the beginning; it
+repeats no work.
+
 **Answer.** `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
-frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, more?, next?}` with counters per step, as
+frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, more?, next?}` with counters per step, as
 `{"renderRecords": {"created", "existing", "withoutRecord", "detached",
 "frozen", "doclingBacklog"}, "unpackRecords": {"created", "existing",
 "withoutRecord", "detached", "stateEnded", "frozen", "waiting", "stale"},
@@ -793,14 +823,15 @@ frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, more?
 "written"}, "binders": {"linked", "present", "unlinked", "frozenDocuments",
 "frozenBinders", "frozenBinderLinks"}}`. `frozenSkipped` sums what stays at
 frozen objects, `doclingBacklog` the records marked for the backlog in this
-call. `failures` is `{"marked", "cleared", "unmarked"}`: marks written and
-deleted in this call, and objects passed over without a mark. The counters are
-those of the call; add them up over the calls, except `failed` and
-`failedIds`: in an answer with `more` they count the objects passed over in
-this call (an object marked counts again in each step that passes it, and is
-listed once); **in the last answer of a run** (without `more`, from the step
-`report`) they cover every mark: `failed` the number of marks, `failedIds` the
-objects of the first 50; the full list is the marks themselves. To check
+call. `failures` is `{"marked", "cleared", "unmarked"}`: marks written
+(created or updated) and deleted in this call, and objects passed over without
+a mark. The counters are those of the call; add them up over the calls, except
+`failed` and `failedIds`: in an answer with `more` they count the objects
+passed over in this call because their mark is final (in each step that passes
+them, listed once); **in the last answer of a run** (without `more`, from the
+step `report`) `failed` is the number of final marks and `failedIds` their
+first 50 objects, and `open` and `openIds` (first 50) name the objects the
+last pass left open (locked, or failed fewer than three times, or unmarked). To check
 the result, see
 [../operator/README.md](../operator/README.md#upgrading-from-04).
 
@@ -939,8 +970,8 @@ next step) and `status` (the HTTP status).
 | `dms.not_a_document` | 409 | `file`, `alignRooms`: the object is not a document |
 | `dms.not_a_part` | 409 | hook `onContent`, `retry` with `what: "unpack"`: a document to delete is not bound to the archive by `container` or `containerOf`; nothing is written and the new content is refused. A clerk unlinks the reference at the named document (`params.id`) or deletes it, then writes the content again |
 | `dms.bad_binding` | 409 | `render`, `retry`, deleting parts (`alignRooms` and `file` pass such an object over, `skipped`): an image is bound by both `document` and `of`, or a document by both `container` and `containerOf` (`params.ends`); a clerk unlinks one |
-| `dms.upgrade_object_failed` | 409 | `upgradeStock`: writing one document or binder failed (`params.id`, `params.step`, `params.cause`); nothing of the call was written. Call again with `params.next`, which passes the object over and marks it (`dms:UpgradeFailure`) |
-| `dms.upgrade_mark_failed` | 409 | `upgradeStock`: writing the failure mark of an object failed (`params.id`, `params.step`, `params.cause`); nothing of the call was written. Call again with `params.next`, which passes the object over without a mark (`unmarkedIds`) |
+| `dms.upgrade_object_failed` | 409 | `upgradeStock`: writing one document or binder failed (`params.id`, `params.step`, `params.cause`, for a real failure `params.tries`); nothing of the call was written. Call again with `params.next`: it redoes the work before the object, passes the object over as open and goes on; a real failure is counted at the object's mark first (`dms:UpgradeFailure`), a lock is not |
+| `dms.upgrade_mark_failed` | 409 | `upgradeStock`: writing the failure mark of an object failed (`params.id`, `params.step`, `params.cause`); nothing of the call was written. Call again with `params.next`, which goes on without the mark (`unmarkedIds`); the object stays open |
 | `dms.too_many_loose` | 409 | `file`: more than 500 loose images and parts to check one by one, for a caller who is a clerk in none of the document's rooms (`params.count`); file it as a clerk of one of its rooms |
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
 | `dms.bad_stage` | 422 | `render`: the stage `ocr` of earlier versions; docling renders every PDF and image |

@@ -1,6 +1,6 @@
 # Running the module
 
-> Describes module 0.5.1 (requires kernel 0.12.4 or later). What
+> Describes module 0.5.2 (requires kernel 0.12.4 or later). What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md); the changes are in
 > [../../CHANGELOG.md](../../CHANGELOG.md).
 
@@ -14,12 +14,13 @@ render and unpack documents.
 |---|---|---|
 | 0.4.3 | 0.11.3 | `i3cm:module@0.6.6` |
 | 0.5.0 | 0.12.4 or later | `i3cm:module@0.11.0` |
-| 0.5.1 | 0.12.4 or later (checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.4`) | `i3cm:module@0.11.0` |
+| 0.5.1 | 0.12.4 or later | `i3cm:module@0.11.0` |
+| 0.5.2 | 0.12.4 or later (checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.4`) | `i3cm:module@0.11.0` |
 
-A module version runs only on the kernel it names. Version 0.5.1 needs kernel 0.12.4 or
+A module version runs only on the kernel it names. Version 0.5.2 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
 rights, which kernel 0.12 refuses (`module.conditions_unsupported`). Upgrade the kernel and the module together. A tenant moves from
-0.4.3 to 0.5.1 in one step; its stock is then brought over by the operation `upgradeStock`,
+0.4.3 to 0.5.2 in one step; its stock is then brought over by the operation `upgradeStock`,
 called repeatedly (see [Upgrading from 0.4](#upgrading-from-04); its duration on large tenants
 is not measured yet).
 
@@ -53,17 +54,17 @@ order of its own instead.
 
 1. Stop the renderers and unpackers, or let their locks expire, and keep people and other
    modules from holding locks on documents and binders of `dms` while it runs (an office session
-   holds one, for example). Locks are not a reason to wait, though: a lock on a document, binder
-   or record a call writes makes that call fail with `dms.upgrade_object_failed`: nothing of the
-   call is written, and `params.next` of the error starts again from the same position; call
-   again with it. That call passes the object over, marks it in the work room
-   (`dms:UpgradeFailure`) and ends there; the mark passes it over in every later step and in
-   later runs. A lock on a binder marks the binder, which is then passed over as a whole. A run
-   therefore always ends, however many objects are locked; each costs one failed call. Should
-   writing the mark fail as well (`dms.upgrade_mark_failed`), call again with its `params.next`:
-   the object is passed over without a mark and listed in `unmarkedIds` of that answer. The
-   last answer of a run (without `more`) lists all marked objects: `failed` and the first 50 in
-   `failedIds`; it comes from a last call that only reads the marks.
+   holds one, for example). A lock is no failure, though: a lock on a document, binder or record
+   a call writes makes that call fail with `dms.upgrade_object_failed`, nothing of the call is
+   written, and `params.next` of the error goes on after the object; call again with it. The
+   object stays open and the next pass tries it again; nothing is marked. A lock on a binder
+   leaves the binder open as a whole. The run goes in passes and ends when a pass brings nothing
+   more over; an object still locked then is listed in the last answer as open (`open`, the
+   first 50 in `openIds`), and a later run takes it up. Any other error is a real failure: the
+   next call counts it at the object's mark (`dms:UpgradeFailure` with `tries`); after three
+   the object is passed over for good and listed in `failed` and `failedIds`. Should writing the
+   mark fail (`dms.upgrade_mark_failed`), call again with its `params.next`: the object stays
+   open without a mark. A `next` of 0.5.1 is refused (`dms.bad_params`): start again with `{}`.
 2. Install the new version and start the server. The module's operations are open at once.
 3. Call `upgradeStock` with `{}`, then with `{"next": <next of the answer>}` as long as the answer
    has `more: true`. Each call handles at most 50 objects and reads no further document after
@@ -92,13 +93,13 @@ reached yet.
 from the beginning over a stock already brought over writes nothing. Run it once more after a
 later upgrade if in doubt.
 
-**Failed objects.** A run from the beginning passes marked objects over again. Once the cause is
-gone (the locks released), run `upgradeStock` with `{"retryFailed": true}` and then with `next`
-as before: it deletes the marks first and tries those objects again; one that fails again is
-marked again. `retryFailed` counts only in the first call of a run: given together with `next`
+**Open and failed objects.** Open objects need nothing but another run once their locks are
+released. Objects marked for good (three real failures) are passed over by every later run. Once
+the cause is gone, run `upgradeStock` with `{"retryFailed": true}` and then with `next` as before:
+it deletes the marks first and tries those objects again; one that fails again is counted again. `retryFailed` counts only in the first call of a run: given together with `next`
 it is ignored. The marks are readable by clerks:
-`GET /v1/types/dms:UpgradeFailure/objects` (attributes `objectId`, `step`, `cause`; the time is
-the mark's creation time). Deleting a document deletes its marks; a mark of a deleted binder
+`GET /v1/types/dms:UpgradeFailure/objects` (attributes `objectId`, `step`, `cause`, `tries`; the
+time is the mark's creation time; `where=tries >= 3` for the final ones). Deleting a document deletes its marks; a mark of a deleted binder
 stays until the next run with `retryFailed`.
 
 **Frozen stock.** A document frozen before the upgrade keeps its old record, its `unpackState`
