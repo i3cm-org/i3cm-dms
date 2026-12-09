@@ -65,9 +65,12 @@ fn module_declares_carriers_operations_and_hook() {
         "carrier rooms"
     );
     assert!(
-        flat.contains(&format!(r#"{{ name: "createScanSource", impersonates: ["{rooms}"] }}"#)),
+        flat.contains(&format!(r#"{{ name: "createScanSource", impersonates: ["{rooms}", "{name}"] }}"#)),
         "operation createScanSource"
     );
+    // the carrier rooms only makes rooms; the caller creates the source and system links it
+    let room_maker = &flat[flat.find(r#"name: "roomMaker""#).unwrap()..flat.find("export const carriers").unwrap()];
+    assert!(!room_maker.contains("dms:ScanSource"), "{room_maker}");
     assert!(
         flat.contains(r#"{ type: "dms:Document", on: "content", phase: "after", op: "onContent" }"#),
         "hook"
