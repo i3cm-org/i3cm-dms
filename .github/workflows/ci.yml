@@ -1,24 +1,42 @@
-# Checks every push on GitHub-hosted runners (public repository). Release (tags) is wired in once the signing key
-# and the signed list exist.
+# Checks every push on GitHub-hosted runners (public repository). On a tag v<x.y.z> the shared
+# template packs the module (unsigned) in the build; the release job then signs it on a
+# GitHub-hosted runner and publishes it.
 name: ci
 
 on:
   push:
     branches: ["**"]
+    tags: ["v[0-9]*"]
+  workflow_dispatch:                   # manual re-run of the checks
 
 permissions:
   contents: read
 
 jobs:
   ci:
-    # Before the first tag: pin to a commit SHA of i3cm-org/.github instead of @main.
-    uses: i3cm-org/.github/.github/workflows/push.yml@main
+    uses: i3cm-org/.github/.github/workflows/push.yml@b52aea1ae3a13e04781df6f322322d20a4ed99de
     with:
       kind: module
-      public: true
-      tag-runner: github
+      public: true                       # public repository: never the self-hosted runners
+      tag-runner: github                 # tag builds on GitHub-hosted runners
       rust-toolchain: stable
       typecat: true
-      # Kernel 0.12 has no tag yet: the declarative part is checked against this kernel commit.
-      kernel-ref: d0e1f6e1a032326c355c2c20806d331bcb7b3d8b
+      # The kernel the module is built against (release 0.12.4, WIT i3cm:module@0.11.0).
+      kernel-ref: c724210081d655490b0b381c47086f7e47af9273
 
+  release:
+    needs: ci
+    if: github.ref_type == 'tag' && github.event_name == 'push'
+    uses: i3cm-org/.github/.github/workflows/release.yml@b52aea1ae3a13e04781df6f322322d20a4ed99de
+    permissions:
+      contents: write
+      packages: write                  # requested by the image jobs of the shared release workflow
+    with:
+      kind: module
+      package-name: dms
+      package-sha256: ${{ needs.ci.outputs.package-sha256 }}
+      package-artifact: ${{ needs.ci.outputs.package-artifact }}
+      tuf-entry: false                   # until the signed list exists
+    secrets:
+      I3CM_SIGNING_KEY: ${{ secrets.I3CM_SIGNING_KEY }}
+      I3CM_REGISTRY_TOKEN: ${{ secrets.I3CM_REGISTRY_TOKEN }}

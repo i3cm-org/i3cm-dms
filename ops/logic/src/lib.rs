@@ -163,8 +163,10 @@ pub trait Host {
     }
     /// Whether this identity may do `art` (`read`, `write`, `write@ns:Type`, `create@ns:Type`,
     /// `remove`, `delete`) on the object now; `false` for objects it cannot see. At a room the
-    /// kernel answers only `create@ns:Type` (may an object of the type be created in it); a type
-    /// right such as `write@ns:Type` asked at a room is always `false`, as a room does not carry it.
+    /// kernel answers only `create@ns:Type` (may an object of the type be created in it, also when
+    /// the identity cannot read the room); a type right such as `write@ns:Type` asked at a room is
+    /// always `false`, as a room does not carry it. The module asks `create@…` only at rooms, so it
+    /// never passes the kernel's fallback room for that question on other objects.
     fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
         Ok(false)
     }
@@ -276,7 +278,7 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.not_a_document" => 409,
         "dms.bad_source" | "dms.no_module_room" | "rights.denied" => 404,
         "dms.render_mail"
-        | "dms.poor_not_final"
+        | "dms.bad_stage"
         | "dms.stage_mismatch"
         | "dms.too_many_images"
         | "dms.no_content"

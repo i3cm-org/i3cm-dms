@@ -40,7 +40,8 @@ impl dms_logic::Host for Kernel<'_> {
     }
 
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
-        self.0.may(id, art)
+        // no fallback room: the module asks `create@…` only at rooms
+        self.0.may(id, art, None)
     }
 
     fn text(&self, id: &str, text_type: &str) -> Result<String, String> {

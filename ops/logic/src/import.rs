@@ -87,9 +87,8 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             Some(r) => {
                 // the reserved rooms, and the room of a scan source: documents come into it only
                 // through `source`, else its readers would read what does not stem from it. The
-                // carrier reads the room for every caller: `may` at a room answers only for an
-                // identity that reads the room, which an importer does not. This tells a caller
-                // only whether an id is the room of a scan source.
+                // carrier reads the room for every caller, as an importer does not read it. This
+                // tells a caller only whether an id is the room of a scan source.
                 let source_room = system.get(r).is_ok_and(|v| !listed(&v, END_SCAN_SOURCE).is_empty());
                 if source_room || reserved_rooms(system)?.iter().any(|x| x == r) {
                     return Err(reserved_room("room", r));
