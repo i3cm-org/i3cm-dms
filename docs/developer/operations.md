@@ -398,7 +398,14 @@ The unpacker locks the unpacking record; refresh the lock
 
 Creates a scan source, in the caller's identity, with its own room named like
 it directly below the module room `dms`, and answers the id of that room as
-`room`. `parent` may be left out; given, it must be the id of the module room
+`room`. The steps, all in the one order of the call: the carrier `rooms`
+creates the room below `dms` and links its parent; the caller creates the
+source directly in that room, with its `readers`; the carrier `system` links
+the source to its room (`dms:ScanSource.room`). The link is a datum of the
+source and reads the room, so neither the caller (who need not read rooms)
+nor `rooms` (which has no right on scan sources) could set it. A caller
+without the right to create scan sources there gets `rights.denied`, and the
+room is taken back with everything else. `parent` may be left out; given, it must be the id of the module room
 (`dms.bad_parent`, 422 otherwise): rights act downwards, so the readers of a
 source above another would read the documents of the one below. `readers` is
 stored on the source but gives no right in this version: assign

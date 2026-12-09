@@ -7,7 +7,7 @@ module is built and how a document travels from import to search. The why is in
 lock, named filter, view) are explained in the
 [kernel's documentation](https://github.com/i3cm-org/i3cm-base/tree/main/docs).
 
-> Describes module 0.5.0-rc.1 (unreleased, requires kernel 0.12.4) as built on this branch. What
+> Describes module 0.5.0-rc.2 (unreleased, requires kernel 0.12.4) as built on this branch. What
 > is still to come for kernel 0.12 is in [planned.md](planned.md).
 
 ```mermaid
@@ -91,9 +91,10 @@ for the module. The module has two carriers:
   texts and images of renderers (with `derive`, also on frozen documents), the parts of archives,
   the loose images and parts of frozen documents (placed in the rooms of their whole, aligned by
   `file` and `alignRooms`, deleted with the whole), the records of rendering and unpacking,
-  discarding derived results on new content and with `retry`, and placing and moving documents for
-  `file`.
-- `rooms` (profile `roomMaker`): the rooms of scan sources.
+  discarding derived results on new content and with `retry`, placing and moving documents for
+  `file`, and the link from a new scan source to its room.
+- `rooms` (profile `roomMaker`): the rooms of scan sources; it has no right on scan sources, the
+  caller creates the source directly in the new room.
 
 Carriers act only inside the module's operations and hooks. Their profiles are not meant for people
 or agents.

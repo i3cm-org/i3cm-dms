@@ -3,6 +3,29 @@
 All notable changes to the `dms` module. Versions follow semantic versioning; pre-releases
 (`-alpha.N`) are steps towards the next version and are not tagged.
 
+## 0.5.0-rc.2 (release candidate)
+
+Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.0-rc.1.
+
+### Fixed
+
+- **`createScanSource` failed on kernel 0.12.4** with `rights.denied` (`art: create`,
+  `type: dms:ScanSource`): the carrier `rooms` linked the new source to its room, and that link is
+  a write of the source, for which the carrier had no right. The steps are now: the carrier `rooms`
+  creates the room below `dms` and links its parent; the caller creates the source directly in
+  that room, with its readers; the carrier `system` links the source to its room. The operation
+  now also acts as the carrier `system`.
+
+### Changed
+
+- The profile `roomMaker` lost its rights on scan sources (read, place, remove); it only creates
+  and reads rooms. No operation moves a scan source any more.
+- The test host checks the rights of every step of an order for the identity that orders it, with
+  objects created earlier in the same call counted as new, as the kernel does, when a test gives
+  the identity its rights. The other operations were reviewed for steps that the ordering identity
+  may not take (`import`, `file`, `addParts`, loose images in `render`, the records, `retry`,
+  `upgradeStock`): none was found.
+
 ## 0.5.0-rc.1 (release candidate)
 
 Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.0-alpha.7.

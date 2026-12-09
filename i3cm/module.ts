@@ -1,7 +1,7 @@
 import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
 
 /** Requires kernel 0.12. */
-export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-rc.1" };
+export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.0-rc.2" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
  * lie there (a second room under the root room until the kernel knows room paths such as
@@ -73,7 +73,8 @@ export const profiles: ProfileDef[] = [
    * documents, places them in the rooms of their whole and deletes them with it (only objects the
    * carrier created whose `looseOf` names the whole; anything else linked by `of` or
    * `containerOf` is never moved or deleted); keeps the records of rendering and unpacking; places and
-   * moves documents for `file`, which checks the caller first. The attached records of earlier
+   * moves documents for `file`, which checks the caller first; links a new scan source to its room
+   * (`createScanSource`, after the caller created the source). The attached records of earlier
    * versions are only read and detached. In the operation `upgradeStock` it brings the stock of earlier
    * versions over: records from the attached ones, and documents that earlier versions put into a
    * binder through `concerns` into the binder's `items` (read and write on binders).
@@ -93,11 +94,14 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" },
     /** the rooms of scan sources (`get` on a source shows its end `room`) and every room a document lies in (`file`) */
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" } ] },
-  /** Only for the module's carrier `rooms`: gives each scan source its own room under the module room. */
+  /**
+ * Only for the module's carrier `rooms`: gives each scan source its own room under the module room.
+ * The caller creates the source directly in that room, and the carrier `system` links the source to
+ * it, so this profile has no rights on scan sources.
+ */
   { name: "roomMaker", rights: [
     { sign: "+", art: ["create"], types: ["base:Room"], room: "dms" },
-    { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
-    { sign: "+", art: ["read", "remove", "place"], types: ["dms:ScanSource"], room: "dms" } ] },
+    { sign: "+", art: ["read"], types: ["base:Room"], room: "root" } ] },
 ];
 
 /** The module's own identities for its operations and hooks. */
@@ -127,7 +131,8 @@ export const carriers: CarrierDef[] = [
  *   `md`, and releases the archives inside;
  * - `createScanSource {name, parent?, location?, description?, readers?}` creates a scan source
  *   with its own room directly under the module room `dms` (`parent` only that room, else
- *   `dms.bad_parent`);
+ *   `dms.bad_parent`): the carrier `rooms` creates the room, the caller creates the source in it,
+ *   the carrier `system` links the source to its room;
  * - `file {id, room, from?}` places a document in a room, or moves it from `from`, for a clerk in
  *   both rooms (a document that is not frozen also needs the write right on it); the carrier moves
  *   and aligns the document's loose images and parts with its rooms;
@@ -150,7 +155,7 @@ export const operations: OperationDef[] = [
   { name: "render", impersonates: ["system"] },
   { name: "addParts", impersonates: ["system"] },
   { name: "finishUnpack", impersonates: ["system"] },
-  { name: "createScanSource", impersonates: ["rooms"] },
+  { name: "createScanSource", impersonates: ["rooms", "system"] },
   { name: "file", impersonates: ["system"] },
   { name: "retry", impersonates: ["system"] },
   { name: "sweepRecords", impersonates: ["system"] },

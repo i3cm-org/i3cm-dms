@@ -1,8 +1,11 @@
 //! `createScanSource {name, parent?, location?, description?, readers?: [id]} -> {id, room}`
 //!
-//! In the caller's identity: the scan source in the module room `dms` with its readers (the caller
-//! needs to be able to read them). As the carrier `rooms`: a room for the source under `dms`, the
-//! source moved into it and linked to it. The room of a source always lies directly under `dms`:
+//! Three steps, all in the one order of the call. As the carrier `rooms`: a room for the source
+//! under `dms`, linked to its parent. In the caller's identity: the scan source, created directly in
+//! that room, with its readers (the caller needs to be able to read them). As the carrier `system`:
+//! the link from the source to its room. The link is a datum of the source, so it needs the right to
+//! create or write scan sources, and it reads the room; the caller may not read rooms and `rooms`
+//! does not write scan sources, while `system` does both. The room of a source always lies directly under `dms`:
 //! `parent` is taken only when it is the module room (`dms.bad_parent` otherwise), since rights act
 //! downwards (the readers of a source above would read the documents of one below) and the carrier
 //! creates rooms only there.
@@ -20,7 +23,7 @@ use crate::{
 /// At most this many readers; more are a case for a group.
 pub const MAX_READERS: usize = 50;
 
-pub fn create_scan_source(caller: &dyn Host, rooms: &dyn Host, params: &Value) -> Result<Value, String> {
+pub fn create_scan_source(caller: &dyn Host, rooms: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let name = required(params, "name", "give a display name for the scan source")?;
     let parent_param = opt_str(params, "parent")?;
     let location = opt_str(params, "location")?;
@@ -45,6 +48,12 @@ pub fn create_scan_source(caller: &dyn Host, rooms: &dyn Host, params: &Value) -
     }
     let parent = module.as_str();
 
+    let room_ops = json!([
+        { "op": "create", "ref": "r", "room": parent, "types": { ROOM: { "name": name } } },
+        { "op": "link", "reference": LINK_PARENT, "from": "r", "to": parent },
+    ]);
+    let room = created(&rooms.order(&room_ops)?, "r")?;
+
     let mut attrs = Map::new();
     attrs.insert("name".into(), json!(name));
     if let Some(l) = location {
@@ -53,19 +62,13 @@ pub fn create_scan_source(caller: &dyn Host, rooms: &dyn Host, params: &Value) -
     if let Some(d) = description {
         attrs.insert("description".into(), json!(d));
     }
-    let mut ops = vec![json!({ "op": "create", "ref": "s", "room": parent, "types": { SCAN_SOURCE: attrs } })];
+    let mut ops = vec![json!({ "op": "create", "ref": "s", "room": room, "types": { SCAN_SOURCE: attrs } })];
     for r in &readers {
         ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "s", "to": r }));
     }
     let source = created(&caller.order(&Value::Array(ops))?, "s")?;
 
-    let room_ops = json!([
-        { "op": "create", "ref": "r", "room": parent, "types": { ROOM: { "name": name } } },
-        { "op": "link", "reference": LINK_PARENT, "from": "r", "to": parent },
-        { "op": "move", "id": source, "room": "r" },
-        { "op": "link", "reference": LINK_SOURCE_ROOM, "from": source, "to": "r" },
-    ]);
-    let room = created(&rooms.order(&room_ops)?, "r")?;
+    system.order(&json!([{ "op": "link", "reference": LINK_SOURCE_ROOM, "from": source, "to": room }]))?;
     Ok(json!({ "id": source, "room": room }))
 }
 

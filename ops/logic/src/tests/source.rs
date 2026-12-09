@@ -1,32 +1,35 @@
 use serde_json::json;
 
 use super::fake::Fake;
-use crate::create_scan_source;
+use crate::{Host, create_scan_source};
 
 #[test]
-fn source_in_the_callers_identity_and_room_as_the_carrier() {
+fn room_as_the_carrier_then_source_in_the_callers_identity_then_the_link() {
     let caller = Fake::default().creating(json!({ "s": "src-1" }));
     let mut rooms = Fake::default().creating(json!({ "r": "room-1" }));
     rooms.rooms = json!({ "dms": "room-dms" });
+    let system = Fake::default();
     let p = json!({ "name": "Scanner Office", "parent": "room-dms", "location": "/srv/scans/office", "readers": ["g1", "g1", "a2"] });
-    let out = create_scan_source(&caller, &rooms, &p).unwrap();
+    let out = create_scan_source(&caller, &rooms, &system, &p).unwrap();
     assert_eq!(out, json!({ "id": "src-1", "room": "room-1" }));
-    assert_eq!(
-        caller.ops(),
-        vec![
-            json!({ "op": "create", "ref": "s", "room": "room-dms", "types": { "dms:ScanSource": { "name": "Scanner Office", "location": "/srv/scans/office" } } }),
-            json!({ "op": "link", "reference": "dms:ScanSource.readers", "from": "s", "to": "g1" }),
-            json!({ "op": "link", "reference": "dms:ScanSource.readers", "from": "s", "to": "a2" }),
-        ]
-    );
     assert_eq!(
         rooms.ops(),
         vec![
             json!({ "op": "create", "ref": "r", "room": "room-dms", "types": { "base:Room": { "name": "Scanner Office" } } }),
             json!({ "op": "link", "reference": "base:Room.parent", "from": "r", "to": "room-dms" }),
-            json!({ "op": "move", "id": "src-1", "room": "r" }),
-            json!({ "op": "link", "reference": "dms:ScanSource.room", "from": "src-1", "to": "r" }),
         ]
+    );
+    assert_eq!(
+        caller.ops(),
+        vec![
+            json!({ "op": "create", "ref": "s", "room": "room-1", "types": { "dms:ScanSource": { "name": "Scanner Office", "location": "/srv/scans/office" } } }),
+            json!({ "op": "link", "reference": "dms:ScanSource.readers", "from": "s", "to": "g1" }),
+            json!({ "op": "link", "reference": "dms:ScanSource.readers", "from": "s", "to": "a2" }),
+        ]
+    );
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "link", "reference": "dms:ScanSource.room", "from": "src-1", "to": "room-1" })]
     );
 }
 
@@ -52,7 +55,7 @@ fn credentials_in_the_location_and_missing_parameters_are_refused() {
         ),
         (json!({ "name": "S", "parent": "r", "description": 5 }), "description"),
     ] {
-        let e = create_scan_source(&caller, &rooms, &p).unwrap_err();
+        let e = create_scan_source(&caller, &rooms, &Fake::default(), &p).unwrap_err();
         assert!(e.contains(&format!("\"param\":\"{param}\"")), "{e}");
     }
     assert!(caller.ops().is_empty() && rooms.ops().is_empty());
@@ -63,6 +66,7 @@ fn credentials_in_the_location_and_missing_parameters_are_refused() {
         create_scan_source(
             &caller,
             &rooms,
+            &Fake::default(),
             &json!({ "name": "S", "parent": "r", "location": "https://nas.example/scans" })
         )
         .is_ok()
@@ -74,8 +78,9 @@ fn the_parent_defaults_to_the_module_room() {
     let caller = Fake::default().creating(json!({ "s": "src-1" }));
     let mut rooms = Fake::default().creating(json!({ "r": "room-1" }));
     rooms.rooms = json!({ "dms": "room-dms" });
-    create_scan_source(&caller, &rooms, &json!({ "name": "S" })).unwrap();
-    assert_eq!(caller.ops()[0]["room"], "room-dms");
+    create_scan_source(&caller, &rooms, &Fake::default(), &json!({ "name": "S" })).unwrap();
+    assert_eq!(rooms.ops()[0]["room"], "room-dms");
+    assert_eq!(caller.ops()[0]["room"], "room-1");
     assert_eq!(
         rooms.ops()[1],
         json!({ "op": "link", "reference": "base:Room.parent", "from": "r", "to": "room-dms" })
@@ -89,7 +94,7 @@ fn a_parent_other_than_the_module_room_is_refused() {
     let caller = Fake::default().creating(json!({ "s": "src-1" }));
     let mut rooms = Fake::default().creating(json!({ "r": "room-1" }));
     rooms.rooms = json!({ "dms": "room-dms" });
-    let e = create_scan_source(&caller, &rooms, &json!({ "name": "S", "parent": "room-project" })).unwrap_err();
+    let e = create_scan_source(&caller, &rooms, &Fake::default(), &json!({ "name": "S", "parent": "room-project" })).unwrap_err();
     assert!(
         e.contains("\"dms.bad_parent\"") && e.contains("\"status\":422") && e.contains("hint"),
         "{e}"
@@ -114,6 +119,12 @@ fn source_admin() -> Vec<String> {
 fn room_maker() -> Vec<String> {
     ["create@base:Room", "read@base:Room"].map(String::from).to_vec()
 }
+/// The rights of the module's carrier `system` this operation needs.
+fn keeper() -> Vec<String> {
+    ["read@dms:ScanSource", "write@dms:ScanSource", "read@base:Room"]
+        .map(String::from)
+        .to_vec()
+}
 
 /// Everything the identities order in one call is one order: the kernel checks the link from a new
 /// source to its room as a write of the source (`create` suffices for an object of the call), and
@@ -131,8 +142,60 @@ fn every_step_is_allowed_for_the_identity_that_orders_it() {
     }
     .creating(json!({ "r": "room-1" }));
     rooms.rooms = json!({ "dms": "room-dms" });
-    let out = super::fake::atomically(&[&caller, &rooms], || {
-        create_scan_source(&caller, &rooms, &json!({ "name": "S", "readers": ["g1"] }))
+    let system = Fake {
+        rights: Some(keeper()),
+        ..Fake::default()
+    };
+    let out = super::fake::atomically(&[&caller, &rooms, &system], || {
+        create_scan_source(&caller, &rooms, &system, &json!({ "name": "S", "readers": ["g1"] }))
     });
     assert_eq!(out.unwrap(), json!({ "id": "src-1", "room": "room-1" }));
+    assert_eq!(rooms.ops().len() + caller.ops().len() + system.ops().len(), 5);
+}
+
+/// The former order of the steps fails at the kernel, and the test host refuses it the same way:
+/// the carrier that makes rooms moved the new source into its room and linked it, and the link is
+/// a write of the source.
+#[test]
+fn the_former_order_of_the_steps_is_refused() {
+    let caller = Fake {
+        rights: Some(source_admin()),
+        ..Fake::default()
+    }
+    .creating(json!({ "s": "src-1" }));
+    // the carrier's former rights: also read, place and remove on scan sources
+    let mut former = room_maker();
+    former.extend(["read@dms:ScanSource", "place@dms:ScanSource", "remove@dms:ScanSource"].map(String::from));
+    let rooms = Fake {
+        rights: Some(former),
+        ..Fake::default()
+    }
+    .creating(json!({ "r": "room-1" }));
+    let e = super::fake::atomically(&[&caller, &rooms], || {
+        caller.order(&json!([{ "op": "create", "ref": "s", "room": "room-dms", "types": { "dms:ScanSource": { "name": "S" } } }]))?;
+        rooms.order(&json!([
+            { "op": "create", "ref": "r", "room": "room-dms", "types": { "base:Room": { "name": "S" } } },
+            { "op": "link", "reference": "base:Room.parent", "from": "r", "to": "room-dms" },
+            { "op": "move", "id": "src-1", "room": "r" },
+            { "op": "link", "reference": "dms:ScanSource.room", "from": "src-1", "to": "r" },
+        ]))
+    })
+    .unwrap_err();
+    assert!(
+        e.contains("\"rights.denied\"")
+            && e.contains("\"art\":\"create\"")
+            && e.contains("\"type\":\"dms:ScanSource\"")
+            && e.contains("\"op_index\":3"),
+        "{e}"
+    );
+    // the caller may not read the room, so the link cannot be the caller's either
+    let caller = Fake {
+        rights: Some(source_admin()),
+        ..Fake::default()
+    };
+    let e = super::fake::atomically(&[&caller], || {
+        caller.order(&json!([{ "op": "link", "reference": "dms:ScanSource.room", "from": "src-1", "to": "room-1" }]))
+    })
+    .unwrap_err();
+    assert!(e.contains("\"art\":\"read\"") && e.contains("\"type\":\"base:Room\""), "{e}");
 }

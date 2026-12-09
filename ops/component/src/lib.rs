@@ -97,7 +97,8 @@ impl Guest for Dms {
             }
             "createScanSource" => {
                 let rooms = conn.impersonate(CARRIER_ROOMS)?;
-                dms_logic::create_scan_source(&caller, &Kernel(&rooms), &params)
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::create_scan_source(&caller, &Kernel(&rooms), &Kernel(&system), &params)
             }
             "onContent" => {
                 // the hook runs in the writer's identity; the carrier sees and discards everything
