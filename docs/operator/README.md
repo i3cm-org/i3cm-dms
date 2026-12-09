@@ -58,9 +58,12 @@ order of its own instead.
    a call writes makes that call fail with `dms.upgrade_object_failed`, nothing of the call is
    written, and `params.next` of the error goes on after the object; call again with it. The
    object stays open and the next pass tries it again; nothing is marked. A lock on a binder
-   leaves the binder open as a whole. The run goes in passes and ends when a pass brings nothing
-   more over; an object still locked then is listed in the last answer as open (`open`, the
-   first 50 in `openIds`), and a later run takes it up. Any other error is a real failure: the
+   leaves the binder open as a whole. The run goes in passes (a pass after the first retries only
+   the steps that left objects open) and ends at a pass that left objects open but made no
+   progress, or after ten passes; an object still locked then is listed in the last answer as
+   open (`open`, the first 50 in `openIds`), and a later run takes it up. Objects a step finds but
+   cannot bring over (a frozen mail with an old record, for example) are listed as
+   `unmigratable` (`unmigratableIds`); they need no action. Any other error is a real failure: the
    next call counts it at the object's mark (`dms:UpgradeFailure` with `tries`); after three
    the object is passed over for good and listed in `failed` and `failedIds`. Should writing the
    mark fail (`dms.upgrade_mark_failed`), call again with its `params.next`: the object stays

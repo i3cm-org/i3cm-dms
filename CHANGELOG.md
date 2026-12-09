@@ -23,12 +23,22 @@ Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, a
   that finds what is not brought over yet (`dms:upgradeRendition`, `dms:upgradeUnpackAttempt`,
   `dms:upgradeUnpackState`, `dms:upgradeMissingRecord`, `dms:upgradeMdplain`,
   `dms:upgradeBinder`); an object brought over drops out. Frozen documents with their new record
-  are no longer found again, so a second run counts them no more (`frozen` 0).
+  are no longer found again, so a second run counts them no more. A frozen document whose old
+  record or state gets no new one (a frozen mail, for example) is still found and counted in
+  `frozen` on every run; the last answer lists such objects as `unmigratable`
+  (`unmigratableIds`).
 - **Passes instead of a list of objects to skip.** A failed call's `next` starts where the call
   began and names the object to stop at (`until`): the next call redoes the work the abort took
   back, passes the object over as open and ends. When a pass ends, another starts if it left
-  objects open and made progress; otherwise the run ends. The last answer lists what the last
-  pass left open (`open`, `openIds`).
+  objects open and made progress, over the steps that left objects open only; the run ends at a
+  pass that left objects open but made no progress, or after ten passes. Progress is a write
+  that brings an object over or a real failure counted below three; rewriting `mdplain` is none.
+  The last answer lists what the last pass left open (`open`, an upper bound, and `openIds`) and
+  the number of passes (`passes`).
+- **A document whose old record is still attached gets no fresh record** in the step for
+  missing records (it was left open, for example by a lock); its own record, with the fields of
+  the old one, comes in a later pass. A mark that cannot be deleted in a run with `retryFailed`
+  is not marked in turn.
 - **A lock is no failure.** `lock.held`, `lock.expired`, `version.changed`, `order.retry` and
   `tenant.busy` leave the object open for the next pass; nothing is marked. In 0.5.1 every
   locked object was marked and passed over until a run with `retryFailed`.

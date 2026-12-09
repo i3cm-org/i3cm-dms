@@ -226,6 +226,14 @@ fn apply(f: &mut Fake) {
                 "text" => {
                     let id = op["id"].as_str().unwrap().to_string();
                     let t = op["textType"].as_str().unwrap().to_string();
+                    // a text that never reads back as written: the object's id begins with "unsettled"
+                    let op = &if id.starts_with("unsettled") && op["content"].is_string() {
+                        let mut o = op.clone();
+                        o["content"] = json!(format!("{} ", op["content"].as_str().unwrap()));
+                        o
+                    } else {
+                        op.clone()
+                    };
                     let v = f.views.get_mut(&id).unwrap();
                     let texts = v["texts"].as_array_mut().unwrap();
                     texts.retain(|x| x.as_str() != Some(t.as_str()));
@@ -583,7 +591,6 @@ fn a_section_reads_at_most_8_mib_of_md() {
         next,
         Cursor {
             after: Some("d003".into()),
-            progress: true,
             ..Cursor::start(Step::Mdplain)
         }
     );
@@ -1221,13 +1228,26 @@ fn next_is_checked_strictly() {
                 "failure": { "step": "mdplain", "id": "d1", "tries": 4 } }),
         json!({ "step": "mdplain", "after": null, "pass": 1, "tally": { "count": 1, "ids": [] } }),
         json!({ "step": "report", "after": null, "pass": 1, "tally": { "count": "1", "ids": [] } }),
+        // a pass after the first names its steps, and only such a pass
+        json!({ "step": "mdplain", "after": null, "pass": 2 }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "steps": ["mdplain"] }),
+        json!({ "step": "mdplain", "after": null, "pass": 2, "steps": [] }),
+        json!({ "step": "mdplain", "after": null, "pass": 2, "steps": ["binders"] }),
+        json!({ "step": "mdplain", "after": null, "pass": 2, "steps": ["mdplain", "mdplain"] }),
+        json!({ "step": "mdplain", "after": null, "pass": 2, "steps": ["mdplain", "report"] }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "openSteps": ["nothing"] }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "unmigratable": { "count": 1 } }),
     ] {
         assert_eq!(Cursor::from_state(&bad), None, "{bad}");
         let e = upgrade_stock(&clerk(), &tenant(vec![], &[]), &json!({ "next": bad })).unwrap_err();
         assert!(e.contains("dms.bad_params"), "{e}");
     }
     for good in [
-        json!({ "step": "mdplain", "after": "d1", "pass": 2, "progress": true, "open": { "count": 3, "ids": ["d0"] } }),
+        json!({ "step": "mdplain", "after": "d1", "pass": 2, "progress": true, "open": { "count": 3, "ids": ["d0"] },
+                "steps": ["renderRecords", "mdplain"], "openSteps": ["mdplain"] }),
+        json!({ "step": "unpackStates", "after": null, "pass": 1, "openSteps": ["renderRecords"],
+                "unmigratable": { "count": 2, "ids": ["d3", "d4"] } }),
+        json!({ "step": "report", "after": null, "pass": 3, "unmigratable": { "count": 1, "ids": ["d3"] } }),
         json!({ "step": "binders", "after": null, "binder": "b1", "at": 2, "pass": 1,
                 "until": { "pass": 2, "step": "binders", "id": "d7", "unmarked": true } }),
         json!({ "step": "mdplain", "after": null, "pass": 1, "until": { "pass": 1, "step": "mdplain", "id": "d1", "final": true },
@@ -1377,4 +1397,111 @@ fn a_lock_is_passed_over_and_brought_over_in_the_next_pass() {
         "the old record of d02 is detached"
     );
     assert_eq!(d.last["failed"], 0);
+}
+
+/// A real failure at a document that is deleted before the redo: the redo never reaches it, so the
+/// object to stop at is forgotten at the end of the pass instead of being carried into the next
+/// one (where `next` would be refused). A lock held on another document keeps a second pass going.
+#[test]
+fn an_object_to_stop_at_that_is_gone_is_forgotten_at_the_end_of_the_pass() {
+    let mut f = three();
+    f.fail_at = Some(("d01".into(), LOCKED.into()));
+    f.fail_on = vec![("d02".into(), REAL.into())];
+    // deleted right after the call that failed on it (the second failed call)
+    let mut failures = 0;
+    let d = drive(&mut f, json!({}), |f| {
+        failures += 1;
+        if failures == 2 {
+            f.views.remove("d02");
+            sync(f);
+        }
+    });
+    assert_eq!(
+        named(&d.errors)[..2],
+        [
+            ("dms.upgrade_object_failed".to_string(), "d01".to_string()),
+            ("dms.upgrade_object_failed".to_string(), "d02".to_string()),
+        ]
+    );
+    assert_eq!(d.passes, 2, "the lock at d01 gets a second pass");
+    assert_eq!((d.last["open"].clone(), d.last["openIds"].clone()), (json!(1), json!(["d01"])));
+    assert_eq!(records_of(&f, "d03"), 1);
+}
+
+/// Writing `mdplain` is no progress of a pass: a text that never reads back as written, with a
+/// lock held in the same step, still ends the run after one pass.
+#[test]
+fn an_mdplain_that_never_settles_does_not_keep_the_run_going() {
+    let mut f = tenant(vec![doc("e01", Some(DOCX)), doc("unsettled1", Some(DOCX))], &["e01", "unsettled1"]);
+    f.fail_at = Some(("e01".into(), LOCKED.into()));
+    let d = drive(&mut f, json!({}), |_| {});
+    assert_eq!(d.passes, 1);
+    assert_eq!((d.last["open"].clone(), d.last["openIds"].clone()), (json!(1), json!(["e01"])));
+    assert_eq!(d.last["passes"], 1);
+    // a second run writes it again: it never settles, and still ends
+    let again = drive(&mut f, json!({}), |_| {});
+    assert_eq!(again.last["passes"], 1);
+    assert!(again.total["mdplain"]["written"].as_u64().unwrap() >= 1);
+}
+
+/// At most ten passes: a pass that ends with objects open and progress at the tenth ends the run
+/// with the report of what is open; at the ninth another pass starts.
+#[test]
+fn a_run_ends_after_ten_passes() {
+    let mut f = tenant(vec![], &[]);
+    let at = |pass: u32| {
+        json!({ "step": "binders", "after": null, "pass": pass, "progress": true,
+                "open": { "count": 1, "ids": ["x1"] }, "steps": ["binders"], "openSteps": ["binders"] })
+    };
+    assert_eq!(crate::upgrade::MAX_PASSES, 10);
+    // at the ninth, a tenth pass runs (and finds nothing open)
+    let d = drive(&mut f, json!({ "next": at(9) }), |_| {});
+    assert_eq!((d.last["open"].clone(), d.last["passes"].clone()), (json!(0), json!(10)));
+    // at the tenth, the run ends with the object open
+    let d = drive(&mut f, json!({ "next": at(10) }), |_| {});
+    assert_eq!(
+        (d.last["open"].clone(), d.last["openIds"].clone(), d.last["passes"].clone()),
+        (json!(1), json!(["x1"]), json!(10))
+    );
+}
+
+/// A pass after the first runs only the steps that left objects open: a lock in the step for
+/// rendering records does not read every `md` again. What a step finds but cannot bring over (a
+/// frozen mail with an old record, which gets no new one) is neither open nor progress; the last
+/// answer reports it as `unmigratable`. A document whose old record stays attached because of a
+/// lock gets no fresh record from the step for missing records: its own comes in the next pass.
+#[test]
+fn later_passes_retry_only_the_open_steps_and_unmigratable_objects_are_reported() {
+    let mut f = tenant(
+        vec![
+            rendition(doc("d01", Some(PDF)), "text", "ok", 1),
+            rendition(doc("d02", Some(PDF)), "text", "ok", 1),
+            frozen(rendition(doc("m01", Some(MAIL)), "text", "ok", 1)),
+            doc("e01", Some(DOCX)),
+        ],
+        &["e01"],
+    );
+    f.fail_at = Some(("d01".into(), LOCKED.into()));
+    let d = drive(&mut f, json!({}), |_| {});
+    assert_eq!(d.passes, 2);
+    assert_eq!(d.total["mdplain"]["checked"], 1, "the second pass does not read md again");
+    assert_eq!(records_of(&f, "d01"), 0, "no fresh record while the old one is attached");
+    assert_eq!(records_of(&f, "d02"), 1);
+    assert_eq!((d.last["open"].clone(), d.last["openIds"].clone()), (json!(1), json!(["d01"])));
+    assert_eq!(
+        (d.last["unmigratable"].clone(), d.last["unmigratableIds"].clone()),
+        (json!(1), json!(["m01"]))
+    );
+    // released, the next run brings d01 over with the fields of its old record
+    f.fail_at = None;
+    let d = drive(&mut f, json!({}), |_| {});
+    assert_eq!(records_of(&f, "d01"), 1);
+    let record = f
+        .views
+        .values()
+        .find(|v| v["types"][0]["type"] == "dms:RenderRecord" && v["parts"][0]["attributes"]["documentId"] == "d01")
+        .unwrap();
+    assert_eq!(record["parts"][0]["attributes"]["mdStage"], "text", "the fields of its old record");
+    assert_eq!((d.last["open"].clone(), d.last["unmigratable"].clone()), (json!(0), json!(1)));
+    assert_eq!(d.last["passes"], 1);
 }

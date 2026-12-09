@@ -645,7 +645,8 @@ more calls.
 ### `upgradeStock`
 
 `{next?, retryFailed?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
-frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, more?, next?}`
+frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, unmigratable?,
+unmigratableIds?, passes?, more?, next?}`
 
 Brings the stock of versions before 0.5 over to the records as objects of
 their own, one budgeted part per call, as the module's carrier `system`. For a
@@ -719,11 +720,32 @@ binders and documents left at a binder because they are frozen are still
 found and counted; nothing is written for them.
 
 **Passes.** A run goes through the steps in passes (`next.pass`, from 1).
-When a pass reaches the end of step 5, another pass starts from step 1 if the
-pass left objects open (below) and made progress: a step wrote something, or a
-real failure was counted below the final count. Otherwise the run ends with
-the report. The objects a pass leaves open are carried in `next.open` (a count
-and the first 50 ids) and reported in the last answer.
+When a pass reaches the end of its last step, another pass starts if the pass
+left objects open (below) and made progress, and fewer than 10 passes ran.
+Progress is a write that brings an object over for good (steps 1, 2, 3 and the
+binders; rewriting `mdplain` does not count) or a real failure counted below
+the final count. Otherwise the run ends with the report: it ends at a pass that
+left objects open but made no progress, at a pass that left nothing open, or
+after the tenth pass. A pass after the first only retries open objects: it runs
+only the steps that left objects open in the pass before (`next.steps`; the
+steps of the current pass that left objects open are in `next.openSteps`), so
+`md` is not read again unless the step for `mdplain` left objects open. The
+objects a pass leaves open are carried in `next.open` (a count and the first
+50 ids) and reported in the last answer. `open` is an upper bound: an object
+left open in two steps of a pass counts twice once more than 50 objects are
+listed.
+
+**What cannot be brought over.** Some objects stay in a step's search although
+the step has nothing to write: a frozen document with an old record or state
+whose media type gets no new record (a frozen mail, for example), and a
+document whose new record exists but is not linked to it. They are neither
+open nor marked and are no progress. The first pass counts them in steps 1 to 3
+(`next.unmigratable`), and the last answer reports them as `unmigratable` (a
+count, an upper bound as `open`) and `unmigratableIds` (the first 50). Each run
+finds them again; the frozen ones are also counted in `frozen` of their step.
+A document whose old record or state is still attached (left open in step 1 or
+2, for example by a lock) gets no fresh record in step 3: its own record, with
+the fields of the old one, comes when step 1 or 2 brings it over.
 
 **Repeatable.** Every step checks the target state first: a document with a
 record of its own is passed over, a document already in `items` is not linked
@@ -793,15 +815,20 @@ is tried like any other.
 
 **It ends.** Within a pass every successful call moves the position on, and a
 failed call is followed by one that stops at the failing object (or, if that
-one fails earlier, at an earlier one), so a pass ends. A new pass needs
-progress in the pass before; writes bring objects over, and a mark below three
-raises an object's count, so there are finitely many of either. Each failed
-call costs one call more; a lock costs one failed call per pass.
+one fails earlier, at an earlier one), so a pass ends. An object to stop at
+that the redo never reaches (deleted meanwhile, or no longer found) is
+forgotten at the end of the pass. A new pass needs progress in the pass before;
+the writes that count bring objects over once each, and a mark below three
+raises an object's count, so there are finitely many of either; and a run has
+at most 10 passes. Each failed call costs one call more; a lock costs one
+failed call per pass.
 
 **Trying the failed objects again.** Start a run with `{"retryFailed": true}`
 once the cause of the final marks is gone: it first deletes the marks (step
 `clearFailures`, within the budget, `failures.cleared`) and then runs every
-step, trying those objects again. `retryFailed` counts only without `next`:
+step, trying those objects again. A mark that cannot be deleted is not marked
+in turn: the call fails with `dms.upgrade_object_failed` naming the mark, which
+stays and counts as open. `retryFailed` counts only without `next`:
 together with `next` it is ignored, as `next` carries the step. A value other
 than a boolean is `dms.bad_params`. Clerks read the marks (`GET
 /v1/types/dms:UpgradeFailure/objects`, e.g. `where=tries >= 3`). Deleting a
@@ -815,7 +842,8 @@ version is `dms.bad_params`, also a `next` of 0.5.1 (with `skip`, without
 repeats no work.
 
 **Answer.** `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
-frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, more?, next?}` with counters per step, as
+frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, unmigratable?,
+unmigratableIds?, passes?, more?, next?}` with counters per step, as
 `{"renderRecords": {"created", "existing", "withoutRecord", "detached",
 "frozen", "doclingBacklog"}, "unpackRecords": {"created", "existing",
 "withoutRecord", "detached", "stateEnded", "frozen", "waiting", "stale"},
@@ -831,7 +859,9 @@ passed over in this call because their mark is final (in each step that passes
 them, listed once); **in the last answer of a run** (without `more`, from the
 step `report`) `failed` is the number of final marks and `failedIds` their
 first 50 objects, and `open` and `openIds` (first 50) name the objects the
-last pass left open (locked, or failed fewer than three times, or unmarked). To check
+last pass left open (locked, or failed fewer than three times, or unmarked),
+`unmigratable` and `unmigratableIds` what cannot be brought over (above), and
+`passes` the number of passes. To check
 the result, see
 [../operator/README.md](../operator/README.md#upgrading-from-04).
 

@@ -461,11 +461,14 @@ as long as the answer has `more: true`. Each call is one order of its own,
 handles at most 50 objects and reads no further document after 8 MiB of `md`
 and `mdplain`, under the kernel's limit of 10 s for an order of module code
 (not measured against it yet). Each step finds what is not brought over yet by
-a search, in passes until a pass brings nothing more over. Stop renderers and
+a search, in passes; a pass after the first retries only the steps that left
+objects open, and the run ends at a pass that left objects open but made no
+progress, or after ten passes. Stop renderers and
 unpackers first: a lock on a document or record the call writes makes it fail
 with `dms.upgrade_object_failed`; call again with `params.next` of the error,
 which goes on after that object. A locked object stays open and the next pass
-tries it again; the last answer lists what stayed open. Only real failures are
+tries it again; the last answer lists what stayed open and what cannot be
+brought over (`unmigratable`). Only real failures are
 marked (`dms:UpgradeFailure` in `dms-work`, final after three); a run with
 `{"retryFailed": true}` tries those again.
 

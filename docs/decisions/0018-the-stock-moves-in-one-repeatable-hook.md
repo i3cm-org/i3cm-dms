@@ -88,8 +88,10 @@ frozen under 0.4.3 stay frozen, although binders are `@noFreeze` from now on.
    it goes on after the object. A lock or a version conflict leaves the object open for the next
    pass, unmarked. Any other error counts at the object's mark (`tries`, carried through the
    aborted order in `next`); the third makes the mark final. The run ends because a new pass
-   needs progress in the one before (a write, or a mark below the final count), and the report
-   lists the final marks and what the last pass left open.
+   needs progress in the one before (a write that brings an object over, or a mark below the
+   final count; rewriting `mdplain` does not count), and after ten passes at the latest; a pass
+   after the first runs only the steps that left objects open. The report lists the final marks,
+   what the last pass left open, and what a step finds but cannot bring over (`unmigratable`).
 
 ## Alternatives considered
 

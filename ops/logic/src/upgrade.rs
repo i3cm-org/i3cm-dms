@@ -55,11 +55,20 @@
 //! of `md` and `mdplain` are read; a [`Cursor`] says where the next call goes on, also within the
 //! documents of one binder.
 //!
-//! **Passes.** A run goes through the steps in passes. When a pass reaches the end of the last
-//! step, it starts another one from the first step, if it left objects open and moved something
-//! over (or counted a real failure below the final count); otherwise the run ends with the
-//! report. The objects a pass left open are carried in `next` (`open`: a count and the first
-//! [`MAX_FAILED_IDS`]) and reported at the end.
+//! **Passes.** A run goes through the steps in passes. When a pass reaches the end of its last
+//! step, another one starts if the pass left objects open and made progress (below), and fewer
+//! than [`MAX_PASSES`] passes ran; otherwise the run ends with the report. A pass after the first
+//! only retries open objects: it runs only the steps that left objects open in the pass before
+//! (`steps` and `openSteps` in `next`), so `mdplain` is not read again unless its step left
+//! objects open. The objects a pass left open are carried in `next` (`open`: a count and the first
+//! [`MAX_FAILED_IDS`]; an object left open in two steps counts twice beyond the listed ids, so the
+//! count is an upper bound) and reported at the end with the number of passes.
+//!
+//! **What cannot be brought over.** Some objects stay in a step's search although the step has
+//! nothing to write: a frozen document with an old record or state whose media type gets no new
+//! record, and a document whose new record exists but is not linked to it (found by
+//! `documentId`). They are neither open nor marked; the first pass counts them in steps 1 to 3,
+//! and the last answer reports them as `unmigratable` (a count and the first [`MAX_FAILED_IDS`]).
 //!
 //! **A failing write.** The kernel has no savepoints: a write that fails aborts the whole order at
 //! its end, also when the module catches the error, and the module cannot ask for locks
@@ -87,13 +96,17 @@
 //! object over, in this run and in later ones, until a run with `retryFailed` deletes the marks
 //! ([`Step::ClearFailures`]). When writing the mark fails too, the call answers
 //! `dms.upgrade_mark_failed`, and its `next` goes on without it (`unmarked`); the object stays
-//! open.
+//! open. A mark that cannot be deleted in a run with `retryFailed` is not marked in turn: it
+//! stays, and its id counts as open.
 //!
 //! **It ends.** Within a pass every successful call moves the position on, and a failed call is
 //! followed by one that stops before the failing object or an earlier one, so a pass ends. A new
-//! pass needs progress in the pass before: an order of a step that wrote, or a mark below the
-//! final count. Writes bring objects over (they drop out of the searches), and a mark below the
-//! final count raises the count of an object, so there are finitely many of either.
+//! pass needs progress in the pass before: an order of steps 1, 2, 3 or the binders that wrote
+//! (each such write happens once for an object: it brings it over), or a mark below the final
+//! count (which raises the count of an object). Writing `mdplain` is no progress: a text that does
+//! not read back as written would be written in every pass. An object a failed call was bound to
+//! stop at but that the redo never reached (deleted meanwhile, or no longer found) is forgotten at
+//! the end of the pass. And whatever happens, the run ends after [`MAX_PASSES`] passes.
 //!
 //! **The report.** The last answer of a run lists the objects marked for good and what the last
 //! pass left open. A last step ([`Step::Report`]) counts the final marks; it only reads, in a call
@@ -133,6 +146,10 @@ pub const MARKS_PER_REPORT_CALL: usize = 1000;
 
 /// Failure marks read per query.
 const FAILURES_PER_PAGE: usize = 500;
+
+/// The most passes of a run: at the end of this pass the run ends and reports what is still open,
+/// whatever the pass moved over.
+pub const MAX_PASSES: u32 = 10;
 
 /// `mdNote` of a rendering record created for a document that had `md` before it had a record.
 pub const NOTE_STAGE_UNKNOWN: &str = "stage unknown";
@@ -236,7 +253,10 @@ impl Step {
 /// (`pass`, from 1), whether it moved anything over so far (`progress`) and the objects it left
 /// open (`open`); after a failed call the object to stop at (`until`) and, for a real failure, the
 /// mark to write first (`failure`); in the step that reports the marks, what the calls before
-/// counted (`tally`).
+/// counted (`tally`). A pass after the first runs only the steps that left objects open in the pass
+/// before (`steps`; `None`: every step); `open_steps` are the steps that left objects open in this
+/// pass so far. `unmigratable`: objects the first pass found in steps 1 to 3 that the step cannot
+/// bring over (see [`Cursor::unmigratable`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
     pub step: Step,
@@ -248,6 +268,9 @@ pub struct Cursor {
     pub until: Option<Until>,
     pub failure: Option<Failure>,
     pub tally: Option<Tally>,
+    pub steps: Option<Vec<Step>>,
+    pub open_steps: Vec<Step>,
+    pub unmigratable: Tally,
 }
 
 /// The object a failed call failed on: the next call handles again what lies before it (the
@@ -283,7 +306,8 @@ pub struct Tally {
 }
 
 impl Tally {
-    /// Counts `id`, once as long as the list is not full.
+    /// Counts `id`: once as long as the list is not full, beyond it each time (an object counted
+    /// in two steps of a pass then counts twice), so `count` is an upper bound.
     pub fn add(&mut self, id: &str) {
         if self.ids.iter().any(|i| i == id) {
             return;
@@ -315,9 +339,39 @@ impl Tally {
 }
 
 /// The keys a position may have; anything else (such as `skip` of 0.5.1) is refused.
-const CURSOR_KEYS: [&str; 10] = [
-    "step", "after", "binder", "at", "pass", "progress", "open", "until", "failure", "tally",
+const CURSOR_KEYS: [&str; 13] = [
+    "step",
+    "after",
+    "binder",
+    "at",
+    "pass",
+    "progress",
+    "open",
+    "until",
+    "failure",
+    "tally",
+    "steps",
+    "openSteps",
+    "unmigratable",
 ];
+
+/// Step names as JSON.
+fn step_names(steps: &[Step]) -> Value {
+    json!(steps.iter().map(|s| s.name()).collect::<Vec<_>>())
+}
+
+/// Steps from their names, each once, without [`Step::Report`]; `None` for anything else.
+fn steps_of(v: &Value) -> Option<Vec<Step>> {
+    let mut out: Vec<Step> = vec![];
+    for n in v.as_array()? {
+        let s = Step::from_name(n.as_str()?)?;
+        if s == Step::Report || out.contains(&s) {
+            return None;
+        }
+        out.push(s);
+    }
+    Some(out)
+}
 
 impl Cursor {
     /// The start of a run: the first pass at the first step that brings the stock over. A run
@@ -337,6 +391,42 @@ impl Cursor {
             until: None,
             failure: None,
             tally: None,
+            steps: None,
+            open_steps: vec![],
+            unmigratable: Tally::default(),
+        }
+    }
+
+    /// Whether this pass runs `step` (the report always runs).
+    fn runs(&self, step: Step) -> bool {
+        step == Step::Report || self.steps.as_ref().is_none_or(|s| s.contains(&step))
+    }
+
+    /// The step after this one in this pass.
+    fn next_step(&self) -> Option<Step> {
+        let mut s = self.step.next();
+        while let Some(x) = s {
+            if self.runs(x) {
+                return Some(x);
+            }
+            s = x.next();
+        }
+        None
+    }
+
+    /// The start of the next pass: only the steps that left objects open in this one, in their
+    /// order; the object a failed call stops at is kept only when it lies in a later pass (a call
+    /// may cross into the next pass before it fails). An object this pass was bound to stop at but
+    /// never reached (deleted, or no longer found) is forgotten here.
+    fn next_pass(&self) -> Cursor {
+        let steps: Vec<Step> = Step::ALL.into_iter().filter(|s| self.open_steps.contains(s)).collect();
+        let pass = self.pass;
+        Cursor {
+            pass: pass + 1,
+            steps: Some(steps.clone()),
+            until: self.until.clone().filter(|u| u.pass > pass),
+            unmigratable: self.unmigratable.clone(),
+            ..Cursor::start(steps[0])
         }
     }
 
@@ -376,11 +466,20 @@ impl Cursor {
         if let Some(t) = &self.tally {
             v["tally"] = t.to_json();
         }
+        if let Some(st) = &self.steps {
+            v["steps"] = step_names(st);
+        }
+        if !self.open_steps.is_empty() {
+            v["openSteps"] = step_names(&self.open_steps);
+        }
+        if self.unmigratable.count > 0 {
+            v["unmigratable"] = self.unmigratable.to_json();
+        }
         v
     }
 
     /// The start of step `next` in the same pass, still bound to stop at the object of a failed
-    /// call; the report keeps only the pass and what it left open.
+    /// call; the report keeps only the pass, what it left open and what cannot be brought over.
     fn advance(&self, next: Step) -> Cursor {
         let report = next == Step::Report;
         Cursor {
@@ -388,6 +487,9 @@ impl Cursor {
             progress: self.progress && !report,
             open: self.open.clone(),
             until: self.until.clone().filter(|_| !report),
+            steps: self.steps.clone().filter(|_| !report),
+            open_steps: if report { vec![] } else { self.open_steps.clone() },
+            unmigratable: self.unmigratable.clone(),
             ..Cursor::start(next)
         }
     }
@@ -467,6 +569,23 @@ impl Cursor {
             Some(t) if step == Step::Report => Some(Tally::from_json(t)?),
             Some(_) => return None,
         };
+        // only a pass after the first names its steps, and its step is one of them
+        let steps = match o.get("steps") {
+            None => None,
+            Some(v) if pass >= 2 && step != Step::Report => Some(steps_of(v)?).filter(|s| !s.is_empty() && s.contains(&step)),
+            Some(_) => return None,
+        };
+        if pass >= 2 && step != Step::Report && steps.is_none() {
+            return None;
+        }
+        let open_steps = match o.get("openSteps") {
+            None => vec![],
+            Some(v) => steps_of(v)?,
+        };
+        let unmigratable = match o.get("unmigratable") {
+            None => Tally::default(),
+            Some(t) => Tally::from_json(t)?,
+        };
         Some(Cursor {
             step,
             after,
@@ -477,6 +596,9 @@ impl Cursor {
             until,
             failure,
             tally,
+            steps,
+            open_steps,
+            unmigratable,
         })
     }
 }
@@ -619,14 +741,23 @@ pub struct Run {
     moved: u64,
     /// Objects whose marks were deleted in this call (the kernel's queries may still see them).
     cleared: HashSet<String>,
-    /// When the step that reports the marks ended in this call: the final marks it counted, and
-    /// what the last pass left open.
-    tally: Option<(Tally, Tally)>,
+    /// When the step that reports the marks ended in this call: what the run ends with.
+    end: Option<End>,
+}
+
+/// What the last answer of a run reports: the final marks counted, what the last pass left open,
+/// what the first pass found but cannot bring over, and the number of passes.
+#[derive(Debug, Default)]
+struct End {
+    failed: Tally,
+    open: Tally,
+    unmigratable: Tally,
+    passes: u32,
 }
 
 /// `upgradeStock {next?, retryFailed?} -> {renderRecords, unpackRecords, missingRecords, mdplain,
 /// binders, frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?,
-/// openIds?, more?: true, next?}`: one budgeted section of the steps (`retryFailed` counts only
+/// openIds?, unmigratable?, unmigratableIds?, passes?, more?: true, next?}`: one budgeted section of the steps (`retryFailed` counts only
 /// without `next`), from the start or from `next` of the previous answer, as the carrier `system`.
 /// For a clerk in the module room (or above): the work covers the whole tenant, as
 /// `sweepRecords`. The counters are those of this call. Call it again with `next` while the answer
@@ -673,7 +804,12 @@ pub fn upgrade_stock(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         // the last answer of a run: every object marked as failed for good, counted by the step
         // that reports them, and what the last pass left open
         None => {
-            let (t, open) = run.tally.take().unwrap_or_default();
+            let End {
+                failed: t,
+                open,
+                unmigratable,
+                passes,
+            } = run.end.take().unwrap_or_default();
             out["failed"] = json!(t.count);
             if let Some(o) = out.as_object_mut() {
                 o.remove("failedIds");
@@ -685,6 +821,11 @@ pub fn upgrade_stock(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             if !open.ids.is_empty() {
                 out["openIds"] = json!(open.ids);
             }
+            out["unmigratable"] = json!(unmigratable.count);
+            if !unmigratable.ids.is_empty() {
+                out["unmigratableIds"] = json!(unmigratable.ids);
+            }
+            out["passes"] = json!(passes);
         }
     }
     Ok(out)
@@ -726,7 +867,12 @@ fn report(system: &dyn Host, run: &mut Run, mut cursor: Cursor) -> Result<Option
         read += items.len();
         match page.get("next").and_then(Value::as_str) {
             None => {
-                run.tally = Some((tally, cursor.open.clone()));
+                run.end = Some(End {
+                    failed: tally,
+                    open: cursor.open.clone(),
+                    unmigratable: cursor.unmigratable.clone(),
+                    passes: cursor.pass,
+                });
                 return Ok(None);
             }
             Some(n) => {
@@ -953,10 +1099,15 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
                 run.report.fail(id);
             } else {
                 let moved = run.moved;
-                md_bytes += handle(system, run, cursor.step, id)
+                let (bytes, stuck) = handle(system, run, cursor.step, id)
                     .map_err(|e| failed(cursor.pass, cursor.step, id, mark.map_or(0, |m| m.tries), e))?;
+                md_bytes += bytes;
                 if run.moved > moved {
                     cursor.progress = true;
+                }
+                // counted in the first pass only, which runs every step once
+                if stuck && cursor.pass == 1 {
+                    cursor.unmigratable.add(id);
                 }
                 // done in the step that failed before: the mark goes
                 if let Some(m) = mark.filter(|m| m.step == cursor.step.name()) {
@@ -969,16 +1120,15 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
         match next {
             Some(n) if ids.is_empty() => cursor.after = Some(n),
             Some(_) => {}
-            None => match cursor.step.next() {
-                // the end of a pass: another one when this one left objects open and moved
-                // something over (or counted a real failure below the final count); else the report,
-                // which reads in a call of its own after a call that handled objects
-                Some(Step::Report) if cursor.open.count > 0 && cursor.progress => {
-                    cursor = Cursor {
-                        pass: cursor.pass + 1,
-                        until: cursor.until.take(),
-                        ..Cursor::first()
-                    };
+            None => match cursor.next_step() {
+                // the end of a pass: another one, over the steps that left objects open, when this
+                // one left objects open and moved something over (or counted a real failure below
+                // the final count), up to [`MAX_PASSES`]; else the report, which reads in a call of
+                // its own after a call that handled objects
+                Some(Step::Report)
+                    if cursor.open.count > 0 && cursor.progress && !cursor.open_steps.is_empty() && cursor.pass < MAX_PASSES =>
+                {
+                    cursor = cursor.next_pass();
                 }
                 Some(Step::Report) if used > 0 => return Ok(Some(cursor.advance(Step::Report))),
                 Some(Step::Report) => cursor = cursor.advance(Step::Report),
@@ -1009,9 +1159,13 @@ fn stop_at(cursor: &mut Cursor, run: &mut Run, step: Step, id: &str) -> bool {
             run.report.unmarked_ids.push(id.to_string());
         }
     }
-    // a final mark counts the object as failed (the report reads it), not as open
+    // a final mark counts the object as failed (the report reads it), not as open; the step
+    // runs again in the next pass
     if !u.is_final {
         cursor.open.add(id);
+        if !cursor.open_steps.contains(&step) {
+            cursor.open_steps.push(step);
+        }
     }
     if u.marked {
         cursor.progress = true;
@@ -1028,7 +1182,8 @@ fn object_failed(start: &Cursor, pass: u32, step: Step, id: &str, tries: u64, ca
     let mut retry = start.clone();
     let cause = serde_json::from_str::<Value>(&cause).unwrap_or(Value::String(cause));
     let error_id = cause.get("error_id").and_then(Value::as_str).unwrap_or("").to_string();
-    let passing = PASSING.contains(&error_id.as_str());
+    // a mark that could not be deleted is not marked in turn: it stays, and stays open
+    let passing = PASSING.contains(&error_id.as_str()) || step == Step::ClearFailures;
     let tries = (tries + 1).min(MAX_TRIES);
     retry.until = Some(Until {
         pass,
@@ -1060,25 +1215,26 @@ fn object_failed(start: &Cursor, pass: u32, step: Step, id: &str, tries: u64, ca
     )
 }
 
-/// One document of a step; returns the bytes of texts read.
-fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<usize, String> {
+/// One document of a step; returns the bytes of texts read and whether the step found the object
+/// but cannot bring it over (it wrote nothing, and the object stays in the step's search).
+fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usize, bool), String> {
     if step == Step::ClearFailures {
         system.order(&json!([{ "op": "delete", "id": id }]))?;
         run.report.failures_cleared += 1;
-        return Ok(0);
+        return Ok((0, false));
     }
     let view = match system.get(id) {
         Ok(v) => v,
-        Err(e) if is_not_found(&e) => return Ok(0),
+        Err(e) if is_not_found(&e) => return Ok((0, false)),
         Err(e) => return Err(e),
     };
     match step {
-        Step::RenderRecords => render_record(system, run, id, &view).map(|_| 0),
-        Step::UnpackAttempts => unpack_record(system, run, id, &view, true).map(|_| 0),
-        Step::UnpackStates => unpack_record(system, run, id, &view, false).map(|_| 0),
-        Step::MissingRecords => missing_records(system, run, id, &view).map(|_| 0),
-        Step::Mdplain => mdplain(system, run, id, &view),
-        Step::Binders | Step::ClearFailures | Step::Report => Ok(0),
+        Step::RenderRecords => render_record(system, run, id, &view).map(|s| (0, s)),
+        Step::UnpackAttempts => unpack_record(system, run, id, &view, true).map(|s| (0, s)),
+        Step::UnpackStates => unpack_record(system, run, id, &view, false).map(|s| (0, s)),
+        Step::MissingRecords => missing_records(system, run, id, &view).map(|s| (0, s)),
+        Step::Mdplain => mdplain(system, run, id, &view).map(|b| (b, false)),
+        Step::Binders | Step::ClearFailures | Step::Report => Ok((0, false)),
     }
 }
 
@@ -1092,13 +1248,17 @@ fn create_record(type_: &str, link: &str, id: &str, values: Map<String, Value>) 
     ]
 }
 
-/// Writes the operations of a step, if any, and counts the order as moved over.
-fn order(system: &dyn Host, run: &mut Run, ops: Vec<Value>) -> Result<(), String> {
-    if !ops.is_empty() {
-        system.order(&Value::Array(ops))?;
-        run.moved += 1;
+/// Writes the operations of a step, if any, and counts the order as moved over. Returns whether
+/// it wrote nothing. Only steps whose writes take an object out of their search, for good, write
+/// through it: steps 1, 2, 3 and the binders (each a change that happens once); `mdplain` writes
+/// on its own, and is no progress of a pass.
+fn order(system: &dyn Host, run: &mut Run, ops: Vec<Value>) -> Result<bool, String> {
+    if ops.is_empty() {
+        return Ok(true);
     }
-    Ok(())
+    system.order(&Value::Array(ops))?;
+    run.moved += 1;
+    Ok(false)
 }
 
 /// The values of the rendering record for a document with an attached `dms:Rendition`: the fields
@@ -1122,10 +1282,11 @@ pub fn carried_render_values(view: &Value, id: &str, media: &str) -> Map<String,
     values
 }
 
-/// Step 1 for one document.
-fn render_record(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<(), String> {
+/// Step 1 for one document; returns whether it wrote nothing: a frozen document whose media type
+/// gets no record, or whose record exists but is not linked to it.
+fn render_record(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
     if !has_type(view, RENDITION) {
-        return Ok(());
+        return Ok(false);
     }
     let r = &mut run.report;
     let mut ops = vec![];
@@ -1184,12 +1345,13 @@ pub fn carried_unpack_values(view: &Value, id: &str, state: Option<&str>) -> Map
 }
 
 /// Step 2 for one document: from the query of old attempts (`attempts`) or of old states. A
-/// document with an old attempt is handled with its attempt, state included.
-fn unpack_record(system: &dyn Host, run: &mut Run, id: &str, view: &Value, attempts: bool) -> Result<(), String> {
+/// document with an old attempt is handled with its attempt, state included. Returns whether it
+/// wrote nothing (a frozen document that gets no record or has one not linked to it).
+fn unpack_record(system: &dyn Host, run: &mut Run, id: &str, view: &Value, attempts: bool) -> Result<bool, String> {
     let attempt = has_type(view, UNPACK);
     let old = attribute(view, DOCUMENT, "unpackState").and_then(Value::as_str);
     if (!attempts && attempt) || (!attempt && old.is_none()) {
-        return Ok(());
+        return Ok(false);
     }
     let state = carried_unpack_state(old, attempt);
     let r = &mut run.report;
@@ -1228,17 +1390,25 @@ fn unpack_record(system: &dyn Host, run: &mut Run, id: &str, view: &Value, attem
     order(system, run, ops)
 }
 
-/// Step 3 for one document.
-fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<(), String> {
+/// Step 3 for one document; returns whether it wrote nothing although it was found: a record
+/// exists that is not linked to the document. A document whose old record or state is still
+/// attached gets its record from step 1 or 2 (it was left open there), not a fresh one here.
+fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
     if is_mail(view) || !view.get("content").is_some_and(Value::is_object) {
-        return Ok(());
+        return Ok(false);
     }
     let Some(media) = record_media_type(view) else {
-        return Ok(());
+        return Ok(false);
     };
+    if run.rendered.contains(id) || run.unpacked.contains(id) {
+        return Ok(false);
+    }
     let mut ops = vec![];
-    if renderable(Some(media.as_str())) && !run.rendered.contains(id) && find_record_ids(system, RENDER_RECORD, id)?.is_empty() {
-        if !has_text(view, TEXT_MD) {
+    let mut earlier = false;
+    if renderable(Some(media.as_str())) && find_record_ids(system, RENDER_RECORD, id)?.is_empty() {
+        if has_type(view, RENDITION) {
+            earlier = true;
+        } else if !has_text(view, TEXT_MD) {
             ops.extend(new_render_record(id, &media, false));
             run.rendered.insert(id.to_string());
             run.report.missing_render += 1;
@@ -1255,13 +1425,17 @@ fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> 
             run.report.missing_stage_unknown += 1;
         }
     }
-    if unpackable(Some(media.as_str())) && !run.unpacked.contains(id) && find_record_ids(system, UNPACK_RECORD, id)?.is_empty() {
-        let state = if waits(system, view)? { Some("waiting") } else { None };
-        ops.extend(new_unpack_record(id, state));
-        run.unpacked.insert(id.to_string());
-        run.report.missing_unpack += 1;
+    if unpackable(Some(media.as_str())) && find_record_ids(system, UNPACK_RECORD, id)?.is_empty() {
+        if has_type(view, UNPACK) || attribute(view, DOCUMENT, "unpackState").is_some_and(|v| !v.is_null()) {
+            earlier = true;
+        } else {
+            let state = if waits(system, view)? { Some("waiting") } else { None };
+            ops.extend(new_unpack_record(id, state));
+            run.unpacked.insert(id.to_string());
+            run.report.missing_unpack += 1;
+        }
     }
-    order(system, run, ops)
+    Ok(order(system, run, ops)? && !earlier)
 }
 
 /// Step 4 for one document; returns the bytes of `md` and `mdplain` read.
@@ -1297,7 +1471,9 @@ fn mdplain(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<u
     run.report.mdplain_checked += 1;
     if !ops.is_empty() {
         run.report.mdplain_written += 1;
-        order(system, run, ops)?;
+        // no progress of the pass: a text that does not read back as written would be written
+        // in every pass
+        system.order(&Value::Array(ops))?;
     }
     Ok(md.len() + plain.as_ref().map_or(0, String::len))
 }
