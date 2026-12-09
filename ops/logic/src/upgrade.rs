@@ -253,12 +253,14 @@ pub struct Cursor {
 /// The object a failed call failed on: the next call handles again what lies before it (the
 /// kernel took back the failed call's writes), passes it over, counts it as open in this pass and
 /// ends there; the call after it goes on after the object. `unmarked`: its real failure could not
-/// be marked; `is_final`: its mark is final now, so it counts as failed, not as open.
+/// be marked; `marked`: its real failure was counted at its mark below the final count, which is
+/// progress of the pass; `is_final`: its mark is final now, so it counts as failed, not as open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Until {
     pub pass: u32,
     pub step: Step,
     pub id: String,
+    pub marked: bool,
     pub unmarked: bool,
     pub is_final: bool,
 }
@@ -355,6 +357,9 @@ impl Cursor {
         }
         if let Some(u) = &self.until {
             v["until"] = json!({ "pass": u.pass, "step": u.step.name(), "id": u.id });
+            if u.marked {
+                v["until"]["marked"] = json!(true);
+            }
             if u.unmarked {
                 v["until"]["unmarked"] = json!(true);
             }
@@ -416,7 +421,9 @@ impl Cursor {
             None => None,
             Some(u) => {
                 let u = u.as_object()?;
-                if u.keys().any(|k| !["pass", "step", "id", "unmarked", "final"].contains(&k.as_str())) {
+                if u.keys()
+                    .any(|k| !["pass", "step", "id", "marked", "unmarked", "final"].contains(&k.as_str()))
+                {
                     return None;
                 }
                 let flag = |k: &str| match u.get(k) {
@@ -427,6 +434,7 @@ impl Cursor {
                     pass: u32::try_from(u.get("pass")?.as_u64()?).ok().filter(|p| *p >= pass)?,
                     step: Step::from_name(u.get("step")?.as_str()?)?,
                     id: u.get("id")?.as_str()?.to_string(),
+                    marked: flag("marked")?,
                     unmarked: flag("unmarked")?,
                     is_final: flag("final")?,
                 })
@@ -800,9 +808,10 @@ fn write_mark(system: &dyn Host, run: &mut Run, cursor: &mut Cursor, f: &Failure
     };
     system.order(&json!([op])).map_err(|e| mark_failed(cursor, f, e))?;
     run.report.failures_marked += 1;
-    // a mark below the final count is progress: the object gets another pass
-    if f.tries < MAX_TRIES {
-        cursor.progress = true;
+    // a mark below the final count is progress of the pass that reaches the object: it gets
+    // another pass
+    if let Some(u) = cursor.until.as_mut() {
+        u.marked = f.tries < MAX_TRIES;
     }
     Ok(())
 }
@@ -814,6 +823,7 @@ fn mark_failed(cursor: &Cursor, f: &Failure, cause: String) -> String {
     retry.failure = None;
     if let Some(u) = retry.until.as_mut() {
         u.unmarked = true;
+        u.marked = false;
         u.is_final = false;
     }
     let cause = serde_json::from_str::<Value>(&cause).unwrap_or(Value::String(cause));
@@ -1003,6 +1013,9 @@ fn stop_at(cursor: &mut Cursor, run: &mut Run, step: Step, id: &str) -> bool {
     if !u.is_final {
         cursor.open.add(id);
     }
+    if u.marked {
+        cursor.progress = true;
+    }
     true
 }
 
@@ -1021,6 +1034,7 @@ fn object_failed(start: &Cursor, pass: u32, step: Step, id: &str, tries: u64, ca
         pass,
         step,
         id: id.to_string(),
+        marked: false,
         unmarked: false,
         is_final: !passing && tries >= MAX_TRIES,
     });
