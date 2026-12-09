@@ -1752,3 +1752,53 @@ fn an_mdplain_that_differs_only_in_white_space_is_not_written_again() {
     assert_eq!(d.total["mdplain"], json!({ "checked": 2, "written": 1 }));
     assert_eq!(mdplain_of(&f, "e02"), Some(cut));
 }
+
+/// A switched `next` keeps no step the run leaves out: not in the steps that left objects open,
+/// so no later pass runs it. With `skipMdplain`, objects left open in the step for `mdplain` give
+/// no pass of it; with `only: "mdplain"`, objects left open elsewhere give no pass of their step.
+/// A pass without steps goes to the report, with those objects open.
+#[test]
+fn a_switched_next_drops_the_steps_the_run_leaves_out() {
+    let mut f = mixed(1);
+    let next = json!({ "step": "binders", "after": null, "pass": 1, "progress": true,
+                       "open": { "count": 1, "ids": ["e09"] }, "openSteps": ["mdplain"] });
+    let d = drive(&mut f, json!({ "next": next, "skipMdplain": true }), |_| {});
+    assert_eq!(d.total["mdplain"]["checked"], 0);
+    assert_eq!(mdplain_of(&f, "e00"), None);
+    assert_eq!(d.total["binders"]["linked"], 1);
+    assert_eq!(
+        (d.last["open"].clone(), d.last["openIds"].clone(), d.last["passes"].clone()),
+        (json!(1), json!(["e09"]), json!(1))
+    );
+
+    let mut f = mixed(1);
+    let next = json!({ "step": "mdplain", "after": null, "pass": 1, "progress": true,
+                       "open": { "count": 1, "ids": ["r01"] }, "openSteps": ["renderRecords"] });
+    let d = drive(&mut f, json!({ "next": next, "only": "mdplain" }), |_| {});
+    assert_eq!(d.total["mdplain"]["written"], 1);
+    assert_eq!(records_of(&f, "r01"), 0);
+    assert_eq!(d.total["binders"]["linked"], 0);
+    assert_eq!((d.last["open"].clone(), d.last["passes"].clone()), (json!(1), json!(1)));
+
+    // a pass after the first left with none of its steps goes to the report
+    let mut f = mixed(1);
+    let next = json!({ "step": "mdplain", "after": null, "pass": 2, "steps": ["mdplain"],
+                       "open": { "count": 1, "ids": ["e09"] }, "openSteps": ["mdplain"] });
+    let d = drive(&mut f, json!({ "next": next, "skipMdplain": true }), |_| {});
+    assert_eq!(d.total["mdplain"]["checked"], 0);
+    assert_eq!(d.total["binders"]["linked"], 0);
+    assert_eq!(d.last["passes"], 2);
+}
+
+/// A switched `next` that leaves the step of a real failure still writes the failure's mark.
+#[test]
+fn a_switched_next_keeps_the_mark_to_write() {
+    let mut f = mixed(1);
+    let next = json!({ "step": "mdplain", "after": null, "pass": 1,
+                       "until": { "pass": 1, "step": "mdplain", "id": "e00" },
+                       "failure": { "step": "mdplain", "id": "e00", "cause": "type.invalid", "tries": 1 } });
+    let d = drive(&mut f, json!({ "next": next, "skipMdplain": true }), |_| {});
+    assert_eq!(marks(&f), vec![("e00".to_string(), "mdplain".to_string(), 1)]);
+    assert_eq!(d.total["mdplain"]["checked"], 0);
+    assert_eq!(d.total["binders"]["linked"], 1);
+}

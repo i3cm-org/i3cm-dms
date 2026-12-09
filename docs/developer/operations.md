@@ -726,7 +726,12 @@ run, in every pass (`next.skipMdplain`). `only: "mdplain"` runs that step alone
 `dms.bad_params`; both together are `dms.bad_params`. Both are carried in
 `next`; given together with `next` they are added to it, and where the run
 then leaves out the step `next` stands at, it goes on at the start of the next
-step it takes (a paused run switched to `skipMdplain` goes on at the binders).
+step it takes (a paused run switched to `skipMdplain` goes on at the binders;
+switched to `only: "mdplain"`, a `next` before that step starts it from the
+beginning and one after it goes to the report); the steps left out are dropped
+from the steps of the pass and from those that left objects open, so no later
+pass runs them, and a pass left without steps goes to the report. A mark still
+to write goes along.
 A `next` of 0.5.2 is taken.
 
 **Passes.** A run goes through the steps in passes (`next.pass`, from 1).

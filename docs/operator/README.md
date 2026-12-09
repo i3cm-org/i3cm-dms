@@ -78,8 +78,10 @@ order of its own instead.
    first: every step but `mdplain` runs. Later, in the background, run `{"only": "mdplain"}` to
    bring `mdplain` in step (at most 10 documents and 2 MiB of texts per call). Both options are
    carried in `next`. A paused run can be switched: call with its `next` and `skipMdplain: true`
-   (it goes on at the next step) or `only: "mdplain"` (it goes on from its position in that
-   step). A stored `mdplain` that differs from the cut only in line endings, a byte order mark or
+   (it goes on at the next step) or `only: "mdplain"`. With `only`, a `next` that stands in the
+   step for `mdplain` goes on from its position there; a `next` before that step starts it from
+   the beginning, and one after it goes to the report. To catch up all of `mdplain`, start
+   `{"only": "mdplain"}` without `next`. A stored `mdplain` that differs from the cut only in line endings, a byte order mark or
    white space at line ends and blank lines is not written again.
 2. Install the new version and start the server. The module's operations are open at once.
 3. Call `upgradeStock` with `{}`, then with `{"next": <next of the answer>}` as long as the answer

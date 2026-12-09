@@ -439,13 +439,20 @@ impl Cursor {
     /// Whether this pass runs `step` (the report always runs): not a step the run leaves out, and
     /// in a pass after the first one of its steps.
     fn runs(&self, step: Step) -> bool {
-        if step == Step::Report {
-            return true;
-        }
-        if self.only.is_some_and(|o| o != step && step != Step::ClearFailures) || (self.skip_mdplain && step == Step::Mdplain) {
-            return false;
-        }
-        self.steps.as_ref().is_none_or(|s| s.contains(&step))
+        step == Step::Report || (self.takes(step) && self.steps.as_ref().is_none_or(|s| s.contains(&step)))
+    }
+
+    /// Whether the run's options take `step` at all (`skipMdplain`, `only`).
+    fn takes(&self, step: Step) -> bool {
+        !(self.only.is_some_and(|o| o != step && step != Step::ClearFailures) || (self.skip_mdplain && step == Step::Mdplain))
+    }
+
+    /// The steps of the next pass: those that left objects open in this one and the run takes.
+    fn next_steps(&self) -> Vec<Step> {
+        Step::ALL
+            .into_iter()
+            .filter(|s| self.open_steps.contains(s) && self.takes(*s))
+            .collect()
     }
 
     /// The step after this one in this pass.
@@ -465,7 +472,7 @@ impl Cursor {
     /// may cross into the next pass before it fails). An object this pass was bound to stop at but
     /// never reached (deleted, or no longer found) is forgotten here.
     fn next_pass(&self) -> Cursor {
-        let steps: Vec<Step> = Step::ALL.into_iter().filter(|s| self.open_steps.contains(s)).collect();
+        let steps = self.next_steps();
         let pass = self.pass;
         Cursor {
             pass: pass + 1,
@@ -689,9 +696,24 @@ fn with_options(mut c: Cursor, skip_mdplain: bool, only: Option<Step>) -> Result
             "give one of them: skipMdplain to leave the step for mdplain out, only to run it alone",
         ));
     }
+    // the steps of this pass and those that left objects open, as far as the run takes them; a
+    // pass left without steps goes to the report
+    let takes = |s: &Step| c.takes(*s);
+    let open_steps: Vec<Step> = c.open_steps.iter().copied().filter(takes).collect();
+    let steps: Option<Vec<Step>> = c.steps.as_ref().map(|st| st.iter().copied().filter(takes).collect());
+    c.open_steps = open_steps;
+    let empty = steps.as_ref().is_some_and(Vec::is_empty);
+    c.steps = steps;
+    if empty {
+        c.steps = None;
+        return Ok(c.advance(Step::Report));
+    }
     if !c.runs(c.step) {
+        // the mark of a real failure still to write goes along while the object to stop at does
+        let failure = c.failure.take();
         let next = c.next_step().unwrap_or(Step::Report);
         c = c.advance(next);
+        c.failure = failure.filter(|f| c.until.as_ref().is_some_and(|u| u.id == f.id));
     }
     Ok(c)
 }
@@ -1266,7 +1288,7 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
                 // the final count), up to [`MAX_PASSES`]; else the report, which reads in a call of
                 // its own after a call that handled objects
                 Some(Step::Report)
-                    if cursor.open.count > 0 && cursor.progress && !cursor.open_steps.is_empty() && cursor.pass < MAX_PASSES =>
+                    if cursor.open.count > 0 && cursor.progress && !cursor.next_steps().is_empty() && cursor.pass < MAX_PASSES =>
                 {
                     cursor = cursor.next_pass();
                 }
