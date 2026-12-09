@@ -16,6 +16,10 @@ pub const CARRIER_ACCOUNT: &str = "acct-carrier";
 /// records the orders; every order answers with `created`. Errors come in the kernel's JSON form.
 #[derive(Default)]
 pub struct Fake {
+    /// A clock for time budgets: the time of the next reading in ms (`None`: no clock); each
+    /// reading advances it by `tick_ms`.
+    pub clock: Cell<Option<u64>>,
+    pub tick_ms: u64,
     pub views: HashMap<String, Value>,
     pub images: Vec<String>,
     /// Ids at other ends, by end name (any object).
@@ -391,6 +395,11 @@ impl Host for Fake {
             return Ok(listed("write") && (types.is_empty() || types.iter().any(|x| is_a(x))));
         }
         Ok(false)
+    }
+    fn millis(&self) -> Option<u64> {
+        let t = self.clock.get()?;
+        self.clock.set(Some(t + self.tick_ms));
+        Some(t)
     }
     fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
         self.texts

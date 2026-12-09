@@ -32,7 +32,7 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.5.2`, which **requires kernel 0.12.4 or later** and the module interface
+**Version and kernel.** This branch holds module version `0.5.3`, which **requires kernel 0.12.4 or later** and the module interface
 `i3cm:module@0.11.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
 0.4.3 does not load on kernel 0.12. What is planned for 0.6.0 is listed in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).

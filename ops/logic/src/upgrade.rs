@@ -51,9 +51,16 @@
 //! stays frozen: its links in `concerns` are left as they are and counted.
 //!
 //! **Budget.** A call handles at most [`DOCUMENTS_PER_SECTION`] objects (documents, binders, and
-//! documents of a binder) and stops before reading the next document once [`MD_BYTES_PER_SECTION`]
-//! of `md` and `mdplain` are read; a [`Cursor`] says where the next call goes on, also within the
-//! documents of one binder.
+//! documents of a binder), in the step for `mdplain` at most [`MDPLAIN_DOCUMENTS_PER_SECTION`]
+//! documents and [`MDPLAIN_BYTES_PER_SECTION`] of `md` and `mdplain` (it stops before reading the
+//! next document); and where the host has a clock, a call that has handled an object ends after
+//! [`SECTION_MILLIS`]. A [`Cursor`] says where the next call goes on, also within the documents of
+//! one binder. The object view names the texts of a document but gives neither their size nor a
+//! hash, so the step for `mdplain` reads `md` and the stored `mdplain` (each once) to compare.
+//!
+//! **Options.** `skipMdplain` leaves the step for `mdplain` out of the run, in every pass; `only:
+//! "mdplain"` runs that step alone (after `clearFailures` with `retryFailed`), ending with the
+//! usual report. Both are carried in `next`.
 //!
 //! **Passes.** A run goes through the steps in passes. When a pass reaches the end of its last
 //! step, another one starts if the pass left objects open and made progress (below), and fewer
@@ -120,7 +127,7 @@ use serde_json::{Map, Value, json};
 
 use crate::content::waits;
 use crate::docling::{DOCLING_AFTER_TYPES, Queue, docling_after};
-use crate::mdplain::{Current, MAX_MD_BYTES, mdplain_ops};
+use crate::mdplain::{Current, MAX_MD_BYTES, Plain, cut, mdplain_ops};
 use crate::records::{
     find_record_ids, find_records, new_render_record, new_unpack_record, record_media_type, render_ref, renderable, unpack_ref, unpackable,
 };
@@ -134,12 +141,22 @@ use crate::{
 /// Objects handled per section.
 pub const DOCUMENTS_PER_SECTION: usize = 50;
 
-/// `md` read per section in the step for `mdplain`, in bytes (8 MiB); a section handles at least
-/// one document.
+/// Texts read per section in the other steps, in bytes (8 MiB); a section handles at least one
+/// document.
 pub const MD_BYTES_PER_SECTION: usize = 8 * 1024 * 1024;
 
 /// Ids listed in `failedIds` of one answer; `failed` counts them all.
 pub const MAX_FAILED_IDS: usize = 50;
+
+/// Documents handled per section in the step for `mdplain`, which reads two texts per document.
+pub const MDPLAIN_DOCUMENTS_PER_SECTION: usize = 10;
+
+/// `md` and `mdplain` read per section in the step for `mdplain`, in bytes (2 MiB).
+pub const MDPLAIN_BYTES_PER_SECTION: usize = 2 * 1024 * 1024;
+
+/// Wall time of a section, in milliseconds, where the host has a clock: a section that has handled
+/// at least one object ends with `more` once this much time has passed.
+pub const SECTION_MILLIS: u64 = 4000;
 
 /// Failure marks read per call in the step that reports them ([`Step::Report`]).
 pub const MARKS_PER_REPORT_CALL: usize = 1000;
@@ -271,6 +288,10 @@ pub struct Cursor {
     pub steps: Option<Vec<Step>>,
     pub open_steps: Vec<Step>,
     pub unmigratable: Tally,
+    /// The run leaves out the step for `mdplain`, in every pass (`skipMdplain`).
+    pub skip_mdplain: bool,
+    /// The run is of this step alone (`only`; only [`Step::Mdplain`] so far).
+    pub only: Option<Step>,
 }
 
 /// The object a failed call failed on: the next call handles again what lies before it (the
@@ -339,7 +360,7 @@ impl Tally {
 }
 
 /// The keys a position may have; anything else (such as `skip` of 0.5.1) is refused.
-const CURSOR_KEYS: [&str; 13] = [
+const CURSOR_KEYS: [&str; 15] = [
     "step",
     "after",
     "binder",
@@ -353,6 +374,8 @@ const CURSOR_KEYS: [&str; 13] = [
     "steps",
     "openSteps",
     "unmigratable",
+    "skipMdplain",
+    "only",
 ];
 
 /// Step names as JSON.
@@ -394,12 +417,35 @@ impl Cursor {
             steps: None,
             open_steps: vec![],
             unmigratable: Tally::default(),
+            skip_mdplain: false,
+            only: None,
         }
     }
 
-    /// Whether this pass runs `step` (the report always runs).
+    /// The start of a run with its options: `retryFailed` (deleting the marks first), `skipMdplain`
+    /// and `only`.
+    pub fn begin(retry_failed: bool, skip_mdplain: bool, only: Option<Step>) -> Cursor {
+        let mut c = Cursor {
+            skip_mdplain,
+            only,
+            ..Cursor::start(Step::ClearFailures)
+        };
+        if !retry_failed {
+            c.step = c.next_step().unwrap_or(Step::Report);
+        }
+        c
+    }
+
+    /// Whether this pass runs `step` (the report always runs): not a step the run leaves out, and
+    /// in a pass after the first one of its steps.
     fn runs(&self, step: Step) -> bool {
-        step == Step::Report || self.steps.as_ref().is_none_or(|s| s.contains(&step))
+        if step == Step::Report {
+            return true;
+        }
+        if self.only.is_some_and(|o| o != step && step != Step::ClearFailures) || (self.skip_mdplain && step == Step::Mdplain) {
+            return false;
+        }
+        self.steps.as_ref().is_none_or(|s| s.contains(&step))
     }
 
     /// The step after this one in this pass.
@@ -426,6 +472,8 @@ impl Cursor {
             steps: Some(steps.clone()),
             until: self.until.clone().filter(|u| u.pass > pass),
             unmigratable: self.unmigratable.clone(),
+            skip_mdplain: self.skip_mdplain,
+            only: self.only,
             ..Cursor::start(steps[0])
         }
     }
@@ -475,6 +523,12 @@ impl Cursor {
         if self.unmigratable.count > 0 {
             v["unmigratable"] = self.unmigratable.to_json();
         }
+        if self.skip_mdplain {
+            v["skipMdplain"] = json!(true);
+        }
+        if let Some(o) = self.only {
+            v["only"] = json!(o.name());
+        }
         v
     }
 
@@ -490,6 +544,8 @@ impl Cursor {
             steps: self.steps.clone().filter(|_| !report),
             open_steps: if report { vec![] } else { self.open_steps.clone() },
             unmigratable: self.unmigratable.clone(),
+            skip_mdplain: self.skip_mdplain,
+            only: self.only,
             ..Cursor::start(next)
         }
     }
@@ -586,7 +642,19 @@ impl Cursor {
             None => Tally::default(),
             Some(t) => Tally::from_json(t)?,
         };
-        Some(Cursor {
+        let skip_mdplain = match o.get("skipMdplain") {
+            None => false,
+            Some(b) => b.as_bool()?,
+        };
+        let only = match o.get("only") {
+            None => None,
+            Some(v) => Some(only_step(v.as_str()?)?),
+        };
+        // the options are not both given, and the step is one the run takes
+        if skip_mdplain && only.is_some() {
+            return None;
+        }
+        let c = Cursor {
             step,
             after,
             within,
@@ -599,8 +667,38 @@ impl Cursor {
             steps,
             open_steps,
             unmigratable,
-        })
+            skip_mdplain,
+            only,
+        };
+        c.runs(c.step).then_some(c)
     }
+}
+
+/// `skipMdplain` or `only` given together with `next` (a run of an earlier version paused, for
+/// example): added to what `next` carries. Where the run does not take the step of `next`, it goes
+/// on at the start of the next step it takes.
+fn with_options(mut c: Cursor, skip_mdplain: bool, only: Option<Step>) -> Result<Cursor, String> {
+    c.skip_mdplain |= skip_mdplain;
+    if only.is_some() {
+        c.only = only;
+    }
+    if c.skip_mdplain && c.only.is_some() {
+        return Err(bad_param(
+            "skipMdplain",
+            "skipMdplain and only together",
+            "give one of them: skipMdplain to leave the step for mdplain out, only to run it alone",
+        ));
+    }
+    if !c.runs(c.step) {
+        let next = c.next_step().unwrap_or(Step::Report);
+        c = c.advance(next);
+    }
+    Ok(c)
+}
+
+/// The step of `only`: so far only `mdplain`.
+pub fn only_step(name: &str) -> Option<Step> {
+    (name == Step::Mdplain.name()).then_some(Step::Mdplain)
 }
 
 /// What the steps did and what they left.
@@ -755,10 +853,11 @@ struct End {
     passes: u32,
 }
 
-/// `upgradeStock {next?, retryFailed?} -> {renderRecords, unpackRecords, missingRecords, mdplain,
-/// binders, frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?,
-/// openIds?, unmigratable?, unmigratableIds?, passes?, more?: true, next?}`: one budgeted section of the steps (`retryFailed` counts only
-/// without `next`), from the start or from `next` of the previous answer, as the carrier `system`.
+/// `upgradeStock {next?, retryFailed?, skipMdplain?, only?} -> {renderRecords, unpackRecords,
+/// missingRecords, mdplain, binders, frozenSkipped, doclingBacklog, failed, failedIds?, failures,
+/// unmarkedIds?, open?, openIds?, unmigratable?, unmigratableIds?, passes?, more?: true, next?}`:
+/// one budgeted section of the steps (`retryFailed`, `skipMdplain` and `only` count only without
+/// `next`, which carries them), from the start or from `next` of the previous answer, as the carrier `system`.
 /// For a clerk in the module room (or above): the work covers the whole tenant, as
 /// `sweepRecords`. The counters are those of this call. Call it again with `next` while the answer
 /// says `more`.
@@ -782,16 +881,53 @@ pub fn upgrade_stock(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             ));
         }
     };
-    let cursor = match params.get("next") {
-        None | Some(Value::Null) if retry_failed => Cursor::start(Step::ClearFailures),
-        None | Some(Value::Null) => Cursor::first(),
-        Some(v) => Cursor::from_state(v).ok_or_else(|| {
+    let skip_mdplain = match params.get("skipMdplain") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(bad_param(
+                "skipMdplain",
+                "not a boolean",
+                "give true to leave out the step for mdplain, or leave it out",
+            ));
+        }
+    };
+    let only = match params.get("only") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(only_step(s).ok_or_else(|| {
             bad_param(
-                "next",
-                "not a position of this version",
-                "pass next of the previous answer unchanged, or leave it out to start from the beginning (a next of an earlier version is not taken)",
+                "only",
+                "not a step that runs alone",
+                "give \"mdplain\" to run the step for mdplain alone, or leave it out",
             )
-        })?,
+        })?),
+        Some(_) => {
+            return Err(bad_param(
+                "only",
+                "not a string",
+                "give \"mdplain\" to run the step for mdplain alone, or leave it out",
+            ));
+        }
+    };
+    if skip_mdplain && only.is_some() {
+        return Err(bad_param(
+            "skipMdplain",
+            "skipMdplain and only together",
+            "give one of them: skipMdplain to leave the step for mdplain out, only to run it alone",
+        ));
+    }
+    let cursor = match params.get("next") {
+        None | Some(Value::Null) => Cursor::begin(retry_failed, skip_mdplain, only),
+        Some(v) => {
+            let c = Cursor::from_state(v).ok_or_else(|| {
+                bad_param(
+                    "next",
+                    "not a position of this version",
+                    "pass next of the previous answer unchanged, or leave it out to start from the beginning",
+                )
+            })?;
+            with_options(c, skip_mdplain, only)?
+        }
     };
     let mut run = Run::default();
     let next = section(system, &mut run, cursor)?;
@@ -1003,11 +1139,15 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
     let failed = |pass: u32, step: Step, id: &str, tries: u64, cause: String| object_failed(&start, pass, step, id, tries, cause);
     let mut used = 0usize;
     let mut md_bytes = 0usize;
+    // the time budget, where the host has a clock; a section always handles one object
+    let began = system.millis();
+    let late = || began.is_some_and(|b| system.millis().is_some_and(|n| n.saturating_sub(b) >= SECTION_MILLIS));
     loop {
         if cursor.step == Step::Report {
             return report(system, run, cursor);
         }
-        if used >= DOCUMENTS_PER_SECTION || md_bytes >= MD_BYTES_PER_SECTION {
+        let (docs, bytes) = budget(cursor.step);
+        if used >= docs || md_bytes >= bytes || (used > 0 && late()) {
             return Ok(Some(cursor));
         }
         // a binder begun: its documents from the position reached
@@ -1026,7 +1166,7 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
             }
             let tries = mark.map_or(0, |m| m.tries);
             let moved = run.moved;
-            let (n, rest, stopped) = binder(system, run, &mut cursor, &b, tries, at, DOCUMENTS_PER_SECTION - used)
+            let (n, rest, stopped) = binder(system, run, &mut cursor, &b, tries, at, docs - used, &late)
                 .map_err(|f| failed(cursor.pass, Step::Binders, &f.id, f.tries, f.cause))?;
             used += n;
             if run.moved > moved {
@@ -1049,7 +1189,7 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
         let binders = cursor.step == Step::Binders;
         let (type_, filter) = cursor.step.query();
         // binders one at a time: each is handled through `within`
-        let limit = if binders { 1 } else { DOCUMENTS_PER_SECTION - used };
+        let limit = if binders { 1 } else { docs - used };
         let mut q = json!({ "limit": limit });
         if let Some(w) = filter {
             q["where"] = json!(w);
@@ -1086,7 +1226,7 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
                 .collect()
         };
         for id in &ids {
-            if used >= DOCUMENTS_PER_SECTION || (used > 0 && md_bytes >= MD_BYTES_PER_SECTION) {
+            if used >= docs || (used > 0 && (md_bytes >= bytes || late())) {
                 return Ok(Some(cursor));
             }
             let mark = marks.get(id);
@@ -1136,6 +1276,15 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
                 None => return Ok(None),
             },
         }
+    }
+}
+
+/// The objects and bytes of texts a section handles in `step`.
+fn budget(step: Step) -> (usize, usize) {
+    if step == Step::Mdplain {
+        (MDPLAIN_DOCUMENTS_PER_SECTION, MDPLAIN_BYTES_PER_SECTION)
+    } else {
+        (DOCUMENTS_PER_SECTION, MD_BYTES_PER_SECTION)
     }
 }
 
@@ -1438,6 +1587,27 @@ fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> 
     Ok(order(system, run, ops)? && !earlier)
 }
 
+/// Whether two `mdplain` texts are the same but for a byte order mark, line endings (`\r\n`, `\r`),
+/// white space at the end of lines, runs of blank lines and blank lines at the start and end.
+pub fn same_plain(a: &str, b: &str) -> bool {
+    fn norm(t: &str) -> Vec<String> {
+        let t = t.strip_prefix('\u{feff}').unwrap_or(t).replace("\r\n", "\n");
+        let mut out: Vec<String> = vec![];
+        for l in t.split(['\n', '\r']).map(str::trim_end) {
+            // no blank line at the start, none after another
+            if l.is_empty() && out.last().is_none_or(|p| p.is_empty()) {
+                continue;
+            }
+            out.push(l.to_string());
+        }
+        while out.last().is_some_and(|l| l.is_empty()) {
+            out.pop();
+        }
+        out
+    }
+    norm(a) == norm(b)
+}
+
 /// Step 4 for one document; returns the bytes of `md` and `mdplain` read.
 fn mdplain(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<usize, String> {
     if !has_text(view, TEXT_MD) {
@@ -1449,9 +1619,16 @@ fn mdplain(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<u
     } else {
         None
     };
-    let current = match &plain {
-        Some(t) => Current::Text(t),
-        None => Current::Absent,
+    // a stored text that differs from the new cut only in line endings, a byte order mark or
+    // white space at line ends and blank lines counts as in step: it is not written again
+    let fresh = match cut(&md) {
+        Plain::Text(t) => Some(t),
+        _ => None,
+    };
+    let current = match (&plain, &fresh) {
+        (Some(p), Some(f)) if same_plain(p, f) => Current::Text(f),
+        (Some(t), _) => Current::Text(t),
+        (None, _) => Current::Absent,
     };
     // the note of a record only matters for `md` too large to cut
     let record = if md.len() > MAX_MD_BYTES {
@@ -1495,6 +1672,7 @@ fn binder(
     binder_tries: u64,
     at: usize,
     budget: usize,
+    late: &dyn Fn() -> bool,
 ) -> Result<(usize, Option<usize>, bool), BinderFail> {
     let at_binder = |e: String| BinderFail {
         id: id.to_string(),
@@ -1526,6 +1704,11 @@ fn binder(
         .collect();
     let mut kept = 0;
     for (done, d) in page.iter().enumerate() {
+        // out of time: the next call goes on from here (the documents handled and gone have left
+        // the end, those kept lie before the position)
+        if done > 0 && late() {
+            return Ok((done, Some(at + kept), false));
+        }
         let mark = marks.get(d);
         let tries = mark.map_or(0, |m| m.tries);
         let at_document = |e: String| BinderFail {

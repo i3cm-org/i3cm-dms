@@ -172,6 +172,10 @@ pub trait Host {
     fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// A monotonic clock in milliseconds (any origin), for time budgets; `None` without one.
+    fn millis(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Name of the module room.

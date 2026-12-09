@@ -1,7 +1,7 @@
 # Planned: the module on kernel 0.12
 
 > **Status: in progress.** Except the rows marked done below, nothing on this page is built yet.
-> The released module is 0.5.2 for kernel 0.12.4 or later, which the
+> The released module is 0.5.3 for kernel 0.12.4 or later, which the
 > other pages describe (0.4.3 for kernel 0.11.3 is the tag `v0.4.3`). **Version 0.5 holds the steps marked done below;** the steps marked for
 > 0.6.0 are planned for that version. Version 0.5 runs on kernel 0.12.4 or later only, and a tenant
 > moves to it in one step. Open questions are marked and collected at the end.

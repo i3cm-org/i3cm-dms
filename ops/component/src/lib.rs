@@ -47,6 +47,13 @@ impl dms_logic::Host for Kernel<'_> {
     fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
         self.0.text(id, text_type)
     }
+
+    fn millis(&self) -> Option<u64> {
+        // WASI monotonic clock, counted from the first reading in this instance
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let start = *START.get_or_init(std::time::Instant::now);
+        u64::try_from(start.elapsed().as_millis()).ok()
+    }
 }
 
 /// The current time as RFC 3339 (WASI wall clock).

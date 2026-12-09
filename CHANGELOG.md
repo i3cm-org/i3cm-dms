@@ -4,6 +4,30 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`) are steps towards the next version and are not tagged; release candidates (`-rc.N`) are
 tagged pre-releases.
 
+## 0.5.3
+
+Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.2.
+
+### Added
+
+- **`upgradeStock {"skipMdplain": true}`** leaves the step for `mdplain` out of the run, in every
+  pass. On large stocks that step takes hours (it reads two texts per document and writes
+  `mdplain` where it differs, which updates the full-text index); `mdplain` from 0.4.3 stays
+  usable meanwhile.
+- **`upgradeStock {"only": "mdplain"}`** runs that step alone, to catch up later in the
+  background; it ends with the usual report.
+- Both options are carried in `next`, and may be given together with a `next` (also one of
+  0.5.2) to switch a paused run.
+
+### Changed
+
+- **Smaller calls in the step for `mdplain`:** at most 10 documents and 2 MiB of `md` and
+  `mdplain` per call (50 objects and 8 MiB elsewhere).
+- **A time budget:** a call that has handled an object ends with `more` after 4 s of wall time
+  (WASI monotonic clock), in every step.
+- **Fewer rewrites of `mdplain`:** a stored text that differs from the new cut only in a byte
+  order mark, line endings, white space at line ends or blank lines is not written again.
+
 ## 0.5.2
 
 Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.1.

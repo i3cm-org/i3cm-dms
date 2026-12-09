@@ -1,6 +1,6 @@
 # Running the module
 
-> Describes module 0.5.2 (requires kernel 0.12.4 or later). What
+> Describes module 0.5.3 (requires kernel 0.12.4 or later). What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md); the changes are in
 > [../../CHANGELOG.md](../../CHANGELOG.md).
 
@@ -15,12 +15,13 @@ render and unpack documents.
 | 0.4.3 | 0.11.3 | `i3cm:module@0.6.6` |
 | 0.5.0 | 0.12.4 or later | `i3cm:module@0.11.0` |
 | 0.5.1 | 0.12.4 or later | `i3cm:module@0.11.0` |
-| 0.5.2 | 0.12.4 or later (checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.4`) | `i3cm:module@0.11.0` |
+| 0.5.2 | 0.12.4 or later | `i3cm:module@0.11.0` |
+| 0.5.3 | 0.12.4 or later (checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.4`) | `i3cm:module@0.11.0` |
 
-A module version runs only on the kernel it names. Version 0.5.2 needs kernel 0.12.4 or
+A module version runs only on the kernel it names. Version 0.5.3 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
 rights, which kernel 0.12 refuses (`module.conditions_unsupported`). Upgrade the kernel and the module together. A tenant moves from
-0.4.3 to 0.5.2 in one step; its stock is then brought over by the operation `upgradeStock`,
+0.4.3 to 0.5.3 in one step; its stock is then brought over by the operation `upgradeStock`,
 called repeatedly (see [Upgrading from 0.4](#upgrading-from-04); its duration on large tenants
 is not measured yet).
 
@@ -68,10 +69,24 @@ order of its own instead.
    the object is passed over for good and listed in `failed` and `failedIds`. Should writing the
    mark fail (`dms.upgrade_mark_failed`), call again with its `params.next`: the object stays
    open without a mark. A `next` of 0.5.1 is refused (`dms.bad_params`): start again with `{}`.
+   A `next` of 0.5.2 is taken as it is.
+
+   **Large stocks: leave `mdplain` for later.** The step for `mdplain` reads two texts per
+   document and, where the stored `mdplain` differs from the new cut, writes it, which updates
+   the full-text index; on a stock of hundreds of thousands of documents it takes hours.
+   `mdplain` from 0.4.3 stays usable meanwhile. Run the upgrade with `{"skipMdplain": true}`
+   first: every step but `mdplain` runs. Later, in the background, run `{"only": "mdplain"}` to
+   bring `mdplain` in step (at most 10 documents and 2 MiB of texts per call). Both options are
+   carried in `next`. A paused run can be switched: call with its `next` and `skipMdplain: true`
+   (it goes on at the next step) or `only: "mdplain"` (it goes on from its position in that
+   step). A stored `mdplain` that differs from the cut only in line endings, a byte order mark or
+   white space at line ends and blank lines is not written again.
 2. Install the new version and start the server. The module's operations are open at once.
 3. Call `upgradeStock` with `{}`, then with `{"next": <next of the answer>}` as long as the answer
-   has `more: true`. Each call handles at most 50 objects and reads no further document after
-   8 MiB of `md` and `mdplain`. The steps, in this order:
+   has `more: true` (with `skipMdplain` or `only` as above for large stocks). Each call handles at
+   most 50 objects (10 in the step for `mdplain`, which reads no further document after 2 MiB of
+   `md` and `mdplain`) and ends after about 4 s of wall time once it has handled one. The steps,
+   in this order:
    1. the rendering records attached by earlier versions (`dms:Rendition`) become
       `dms:RenderRecord` objects in the work room, and the old ones are detached; a mail, or a
       document whose media type no tool family handles, gets no new record (`withoutRecord`);

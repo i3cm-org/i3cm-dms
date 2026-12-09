@@ -1506,3 +1506,229 @@ fn later_passes_retry_only_the_open_steps_and_unmigratable_objects_are_reported(
     assert_eq!((d.last["open"].clone(), d.last["unmigratable"].clone()), (json!(0), json!(1)));
     assert_eq!(d.last["passes"], 1);
 }
+
+/// The `mdplain` of a document as stored, if any.
+fn mdplain_of(f: &Fake, id: &str) -> Option<String> {
+    f.texts.get(&(id.to_string(), "dms:mdplain".to_string())).cloned()
+}
+
+/// A tenant with a document with an old rendering record (`r01`), documents with `md` (`e*`) and a
+/// binder holding a document through `concerns`.
+fn mixed(md_docs: usize) -> Fake {
+    let mut objects = vec![
+        rendition(doc("r01", Some(PDF)), "text", "ok", 1),
+        concerns(doc("c01", None), "x1"),
+        binder("x1", &["c01"], &[]),
+    ];
+    let ids: Vec<String> = (0..md_docs).map(|i| format!("e{i:02}")).collect();
+    for id in &ids {
+        objects.push(doc(id, Some(DOCX)));
+    }
+    let md: Vec<&str> = ids.iter().map(String::as_str).collect();
+    tenant(objects, &md)
+}
+
+/// `skipMdplain`: the run leaves the step for `mdplain` out, in every call, and ends; everything
+/// else comes over.
+#[test]
+fn skip_mdplain_leaves_mdplain_untouched() {
+    let mut f = mixed(3);
+    let c = clerk();
+    let mut params = json!({ "skipMdplain": true });
+    let mut total = json!({});
+    for _ in 0..50 {
+        let out = upgrade_stock(&c, &f, &params).unwrap();
+        apply(&mut f);
+        add(&mut total, &out);
+        match out.get("next") {
+            Some(n) => {
+                assert_eq!(n["skipMdplain"], true, "{n}");
+                assert_ne!(n["step"], "mdplain");
+                params = json!({ "next": n });
+            }
+            None => break,
+        }
+    }
+    assert_eq!(total["mdplain"], json!({ "checked": 0, "written": 0 }));
+    for i in 0..3 {
+        assert_eq!(mdplain_of(&f, &format!("e{i:02}")), None);
+    }
+    assert_eq!(records_of(&f, "r01"), 1);
+    assert_eq!(total["binders"]["linked"], 1);
+}
+
+/// `only: "mdplain"`: a run of that step alone; nothing else is touched, and it ends with the
+/// usual report.
+#[test]
+fn only_mdplain_touches_nothing_else() {
+    let mut f = mixed(3);
+    let d = drive(&mut f, json!({ "only": "mdplain" }), |_| {});
+    assert_eq!(d.total["mdplain"], json!({ "checked": 3, "written": 3 }));
+    for i in 0..3 {
+        assert_eq!(mdplain_of(&f, &format!("e{i:02}")), Some(plain(MD)));
+    }
+    assert_eq!(records_of(&f, "r01"), 0);
+    assert!(f.views["r01"]["types"].to_string().contains("dms:Rendition"));
+    assert_eq!(f.views["x1"]["references"]["items"], json!([]));
+    assert_eq!(d.total["renderRecords"]["created"], 0);
+    assert_eq!(d.total["binders"]["linked"], 0);
+    assert_eq!((d.last["open"].clone(), d.last["failed"].clone()), (json!(0), json!(0)));
+    // a lock in the step behaves as in the others: open, a second pass of the step alone
+    let mut f = mixed(3);
+    f.fail_at = Some(("e01".into(), LOCKED.into()));
+    let d = drive(&mut f, json!({ "only": "mdplain" }), |_| {});
+    assert_eq!((d.last["open"].clone(), d.last["openIds"].clone()), (json!(1), json!(["e01"])));
+    assert_eq!(records_of(&f, "r01"), 0);
+}
+
+/// The step for `mdplain` handles at most 10 documents per call: 25 documents take 3 calls.
+#[test]
+fn twenty_five_documents_in_the_step_for_mdplain_take_three_calls() {
+    assert_eq!(crate::upgrade::MDPLAIN_DOCUMENTS_PER_SECTION, 10);
+    let mut f = mixed(25);
+    let c = clerk();
+    let mut params = json!({ "only": "mdplain" });
+    let mut checked = vec![];
+    for _ in 0..20 {
+        let out = upgrade_stock(&c, &f, &params).unwrap();
+        apply(&mut f);
+        let n = out["mdplain"]["checked"].as_u64().unwrap();
+        if n > 0 {
+            checked.push(n);
+        }
+        match out.get("next") {
+            Some(n) => params = json!({ "next": n }),
+            None => break,
+        }
+    }
+    assert_eq!(checked, vec![10, 10, 5]);
+}
+
+/// With a clock, a call ends with `more` after 4 s once it has handled an object; the run still
+/// brings everything over.
+#[test]
+fn a_call_ends_after_its_time_budget() {
+    let objects: Vec<Value> = (0..30)
+        .map(|i| rendition(doc(&format!("d{i:02}"), Some(PDF)), "text", "ok", 1))
+        .collect();
+    let mut f = tenant(objects.clone(), &[]);
+    // each reading of the clock a second later
+    f.clock.set(Some(0));
+    f.tick_ms = 1000;
+    let c = clerk();
+    let out = upgrade_stock(&c, &f, &json!({})).unwrap();
+    let created = out["renderRecords"]["created"].as_u64().unwrap();
+    // read at the start, then before each document after the first: the fifth reading is at 4 s
+    assert_eq!(created, 4);
+    assert_eq!(out["more"], true);
+    f.orders.borrow_mut().clear();
+    let d = drive(&mut f, json!({}), |_| {});
+    assert_eq!(d.last["open"], 0);
+    for i in 0..30 {
+        assert_eq!(records_of(&f, &format!("d{i:02}")), 1);
+    }
+    // without a clock, one call takes all 30
+    let f = tenant(objects, &[]);
+    let out = upgrade_stock(&c, &f, &json!({})).unwrap();
+    assert_eq!(out["renderRecords"]["created"], 30);
+}
+
+/// The options come back in `next` and are checked strictly.
+#[test]
+fn the_options_are_carried_in_next_and_checked() {
+    for good in [
+        json!({ "step": "binders", "after": null, "pass": 1, "skipMdplain": true }),
+        json!({ "step": "mdplain", "after": "d1", "pass": 1, "only": "mdplain" }),
+        json!({ "step": "report", "after": null, "pass": 1, "only": "mdplain" }),
+        json!({ "step": "clearFailures", "after": null, "pass": 1, "only": "mdplain" }),
+    ] {
+        assert_eq!(Cursor::from_state(&good).map(|c| c.to_state()), Some(good.clone()));
+    }
+    for bad in [
+        json!({ "step": "mdplain", "after": null, "pass": 1, "skipMdplain": true }),
+        json!({ "step": "binders", "after": null, "pass": 1, "only": "mdplain" }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "only": "binders" }),
+        json!({ "step": "binders", "after": null, "pass": 1, "skipMdplain": "yes" }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "only": "mdplain", "skipMdplain": true }),
+    ] {
+        assert_eq!(Cursor::from_state(&bad), None, "{bad}");
+    }
+    let f = tenant(vec![], &[]);
+    for bad in [
+        json!({ "skipMdplain": "yes" }),
+        json!({ "skipMdplain": 1 }),
+        json!({ "only": "binders" }),
+        json!({ "only": 1 }),
+        json!({ "only": ["mdplain"] }),
+        json!({ "only": "mdplain", "skipMdplain": true }),
+    ] {
+        let e = upgrade_stock(&clerk(), &f, &bad).unwrap_err();
+        assert!(e.contains("dms.bad_params"), "{bad}: {e}");
+    }
+}
+
+/// The last `next` of a paused run of the earlier version is taken: alone, with `skipMdplain` (it
+/// goes on at the binders) and with `only: "mdplain"` (it goes on in the step from there).
+#[test]
+fn a_paused_next_of_the_earlier_version_is_taken() {
+    let paused = json!({"after":"2847dba3-f419-4f84-bfc5-eb13f2859390","pass":1,"progress":true,"step":"mdplain"});
+    assert!(Cursor::from_state(&paused).is_some());
+    let before = "1a000000-0000-4000-8000-000000000000";
+    let after = "3a000000-0000-4000-8000-000000000000";
+    let tenant_ = || {
+        tenant(
+            vec![
+                doc(before, Some(DOCX)),
+                doc(after, Some(DOCX)),
+                concerns(doc("c01", None), "x1"),
+                binder("x1", &["c01"], &[]),
+            ],
+            &[before, after],
+        )
+    };
+    // with skipMdplain: straight on to the binders, no mdplain read
+    let mut f = tenant_();
+    let d = drive(&mut f, json!({ "next": paused, "skipMdplain": true }), |_| {});
+    assert_eq!(d.total["mdplain"]["checked"], 0);
+    assert_eq!(d.total["binders"]["linked"], 1);
+    assert_eq!((mdplain_of(&f, before), mdplain_of(&f, after)), (None, None));
+    // with only: on from the paused position in the step, nothing else
+    let mut f = tenant_();
+    let d = drive(&mut f, json!({ "next": paused, "only": "mdplain" }), |_| {});
+    assert_eq!(d.total["mdplain"]["checked"], 1);
+    assert_eq!((mdplain_of(&f, before), mdplain_of(&f, after)), (None, Some(plain(MD))));
+    assert_eq!(d.total["binders"]["linked"], 0);
+    // alone: as before, the step and then the binders
+    let mut f = tenant_();
+    let d = drive(&mut f, json!({ "next": paused }), |_| {});
+    assert_eq!(
+        (d.total["mdplain"]["checked"].clone(), d.total["binders"]["linked"].clone()),
+        (json!(1), json!(1))
+    );
+}
+
+/// A stored `mdplain` that differs from the cut only in a byte order mark, line endings, white
+/// space at line ends or blank lines is not written again; one that differs in its words is.
+#[test]
+fn an_mdplain_that_differs_only_in_white_space_is_not_written_again() {
+    use crate::upgrade::same_plain;
+    assert!(same_plain("a\nb", "\u{feff}a  \r\nb\r\n\r\n"));
+    assert!(same_plain("a\n\nb", "a\r\r\n\n\nb\n"));
+    assert!(same_plain("\na\n", "a"));
+    assert!(!same_plain("a\nb", "a b"));
+    assert!(!same_plain("a\nb", "a\nc"));
+    assert!(!same_plain("  a", "a"), "leading white space counts (code, lists)");
+    let mut f = tenant(vec![doc("e01", Some(DOCX)), doc("e02", Some(DOCX))], &["e01", "e02"]);
+    let cut = plain(MD);
+    for (id, stored) in [
+        ("e01", format!("\u{feff}{}\r\n\r\n", cut.replace('\n', "  \r\n"))),
+        ("e02", format!("{cut} more")),
+    ] {
+        f.views.get_mut(id).unwrap()["texts"] = json!(["dms:md", "dms:mdplain"]);
+        f.texts.insert((id.into(), "dms:mdplain".into()), stored);
+    }
+    sync(&mut f);
+    let d = drive(&mut f, json!({ "only": "mdplain" }), |_| {});
+    assert_eq!(d.total["mdplain"], json!({ "checked": 2, "written": 1 }));
+    assert_eq!(mdplain_of(&f, "e02"), Some(cut));
+}

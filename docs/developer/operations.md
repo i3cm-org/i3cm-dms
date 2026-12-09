@@ -644,7 +644,7 @@ more calls.
 
 ### `upgradeStock`
 
-`{next?, retryFailed?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
+`{next?, retryFailed?, skipMdplain?, only?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
 frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, unmigratable?,
 unmigratableIds?, passes?, more?, next?}`
 
@@ -719,6 +719,16 @@ these are named filters, not expressions of the operation. Frozen
 binders and documents left at a binder because they are frozen are still
 found and counted; nothing is written for them.
 
+**Options.** `skipMdplain: true` leaves the step for `mdplain` out of the
+run, in every pass (`next.skipMdplain`). `only: "mdplain"` runs that step alone
+(after `clearFailures` with `retryFailed`) and ends with the usual report
+(`next.only`); no other value is taken yet. A boolean and a string, else
+`dms.bad_params`; both together are `dms.bad_params`. Both are carried in
+`next`; given together with `next` they are added to it, and where the run
+then leaves out the step `next` stands at, it goes on at the start of the next
+step it takes (a paused run switched to `skipMdplain` goes on at the binders).
+A `next` of 0.5.2 is taken.
+
 **Passes.** A run goes through the steps in passes (`next.pass`, from 1).
 When a pass reaches the end of its last step, another pass starts if the pass
 left objects open (below) and made progress, and fewer than 10 passes ran.
@@ -762,8 +772,15 @@ freezing): nothing can be linked at its `items`, so its documents stay at
 `concerns` and are reachable at the binder's end `documents`.
 
 **Budget.** A call handles at most 50 objects (documents, binders, and
-documents of one binder) and reads no further document once it has read 8 MiB
-of `md` and `mdplain`; it always handles at least one. A binder with more
+documents of one binder); in the step for `mdplain` at most 10 documents, and
+it reads no further document once it has read 2 MiB of `md` and `mdplain`. A
+call that has handled at least one object also ends after 4 s of wall time,
+read from the WASI monotonic clock. It always handles at least one. The object
+view names a document's texts but gives neither their size nor a hash, so the
+step reads `md` and the stored `mdplain` (each once) and compares: a stored
+text that differs from the new cut only in a byte order mark, line endings,
+white space at line ends or blank lines (runs, and at the start or end) is not
+written again. A binder with more
 documents than fit is handled over several calls: `next` then names the binder
 and the position in its end `documents`. The position counts only the
 documents that stay at that end (frozen ones, objects that are not

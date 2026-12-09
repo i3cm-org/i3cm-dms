@@ -7,7 +7,7 @@ module is built and how a document travels from import to search. The why is in
 lock, named filter, view) are explained in the
 [kernel's documentation](https://github.com/i3cm-org/i3cm-base/tree/main/docs).
 
-> Describes module 0.5.2 (requires kernel 0.12.4 or later). What
+> Describes module 0.5.3 (requires kernel 0.12.4 or later). What
 > is still to come for kernel 0.12 is in [planned.md](planned.md).
 
 ```mermaid
