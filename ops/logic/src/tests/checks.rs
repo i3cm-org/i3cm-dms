@@ -365,3 +365,22 @@ fn a_document_with_an_attached_record_of_an_earlier_version_is_filed() {
     let e = file(&reader, &s, json!({ "id": ID, "room": "r-c" })).unwrap_err();
     assert!(e.contains("rights.denied"), "{e}");
 }
+
+/// An object of a subtype of `dms:Document` (here a mail attachment, as the kernel shows it): the
+/// write check asks for `write@dms:Document`, which a right on documents gives for the subtype as
+/// well; the object is then refused only because another module moves it.
+#[test]
+fn filing_an_object_of_a_subtype_asks_write_on_the_document_type() {
+    let types = json!([{ "type": "mail:MailAttachment" }]);
+    let parts = json!([{ "type": "dms:Document", "attributes": {} }, { "type": "mail:MailAttachment", "attributes": {} }]);
+    let s = carrier(doc(json!({ "types": types, "parts": parts })));
+    let mut clerk = caller(&[("r-c", WRITE_DOCS), (ID, "write")]);
+    clerk.views.insert(ID.into(), json!({ "id": ID, "types": types }));
+    let e = file(&clerk, &s, json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    assert!(e.contains("\"dms.foreign_type\""), "{e}");
+    // without write on documents: refused at the write check
+    let mut reader = caller(&[("r-c", WRITE_DOCS)]);
+    reader.views.insert(ID.into(), json!({ "id": ID, "types": types }));
+    let e = file(&reader, &s, json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+}

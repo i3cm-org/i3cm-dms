@@ -151,11 +151,11 @@ fn replaced_content_discards_texts_images_and_rendition_and_resets_the_record() 
         f.ops(),
         vec![
             json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentHash": "sha256:bbbb" } } }),
+            reset_rr("application/pdf"),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null }),
             json!({ "op": "delete", "id": "i1" }),
             json!({ "op": "delete", "id": "i2" }),
             json!({ "op": "detach", "id": ID, "type": "dms:Rendition" }),
-            reset_rr("application/pdf"),
         ]
     );
     assert_eq!(f.orders.borrow().len(), 1, "one order call");
@@ -170,11 +170,11 @@ fn replaced_content_ends_only_present_texts_and_keeps_mail_texts() {
     run(&f);
     let ops = f.ops();
     assert_eq!(ops.len(), 3);
+    assert_eq!(ops[1], reset_rr("text/plain"));
     assert_eq!(
-        ops[1],
+        ops[2],
         json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": null })
     );
-    assert_eq!(ops[2], reset_rr("text/plain"));
 }
 
 /// New content of another kind: the record of the kind the document no longer has goes, the one
@@ -548,4 +548,19 @@ fn replaced_content_of_a_document_with_md_ends_only_md_in_the_call() {
         f.ops()
             .contains(&json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": null }))
     );
+}
+
+/// New content of a renderable document that has `md` but no rendering record (records were swept,
+/// or `md` came without one): ending `md` runs the hook on `md` within the order, which creates a
+/// missing record itself. The record is created before `md` is ended, so the hook finds it and
+/// the call does not create it twice.
+#[test]
+fn replaced_content_without_a_record_creates_it_before_md_is_ended() {
+    let f = Fake::new(view(Some("sha256:aaaa"), "application/pdf", &["dms:md", "dms:mdplain"], &[], false));
+    super::fake::atomically(&[&f], || run_on(&f, ID)).unwrap();
+    let ops = f.ops();
+    let create = ops.iter().position(|o| o["op"] == "create").expect("a new record");
+    let end = ops.iter().position(|o| o["op"] == "text").expect("md ended");
+    assert!(create < end, "{ops:?}");
+    assert_eq!(ops[create]["ref"], json!(format!("dms-rr-{ID}")));
 }

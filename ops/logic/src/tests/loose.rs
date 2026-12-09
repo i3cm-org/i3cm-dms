@@ -825,3 +825,33 @@ fn align_rooms_cursor_past_the_end_and_in_the_second_document() {
     let out = align_rooms(&reader, &system, &json!({ "ids": [ID, OTHER] })).unwrap();
     assert_eq!(out, json!({ "placed": 0, "removed": 0 }), "all in step");
 }
+
+/// A mail attachment as the kernel shows it: its type is a subtype of `dms:Document` declared by
+/// another module, `types` lists the attached subtype, and `parts` the part of `dms:Document`
+/// (the supertype's attributes) next to its own. It counts as a document; so does a view that
+/// lists both types.
+#[test]
+fn align_rooms_takes_an_object_of_a_subtype_of_document() {
+    for types in [
+        json!([{ "type": "mail:MailAttachment", "implied": false }]),
+        json!([{ "type": "dms:Document", "implied": false }, { "type": "mail:MailAttachment", "implied": false }]),
+    ] {
+        let mut system = carrier(&["r-b"], 0, &[]);
+        let v = system.views.get_mut(ID).unwrap();
+        v["types"] = types.clone();
+        v["parts"] = json!([
+            { "type": "dms:Document", "attributes": { "title": "invoice.pdf" } },
+            { "type": "mail:MailAttachment", "attributes": {} },
+        ]);
+        let reader = Fake::new(json!({ "id": ID }));
+        let out = align_rooms(&reader, &system, &json!({ "ids": [ID] }));
+        assert!(out.is_ok(), "{types}: {out:?}");
+    }
+    // an object without a part of dms:Document is still refused
+    let mut system = carrier(&["r-b"], 0, &[]);
+    let v = system.views.get_mut(ID).unwrap();
+    v["types"] = json!([{ "type": "dms:Image" }]);
+    v["parts"] = json!([{ "type": "dms:Image", "attributes": {} }]);
+    let e = align_rooms(&Fake::new(json!({ "id": ID })), &system, &json!({ "ids": [ID] })).unwrap_err();
+    assert_eq!(error_of(&e)["error_id"], "dms.not_a_document");
+}

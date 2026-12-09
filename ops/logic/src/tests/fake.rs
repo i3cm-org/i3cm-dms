@@ -85,6 +85,8 @@ thread_local! {
     /// The local names used in the open call, by every identity: the kernel keeps one namespace of
     /// them for all orders and hooks of a call.
     static REFS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    /// Objects deleted in the open call.
+    static DELETED: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
     /// Texts written (`true`) or ended (`false`) in the open call, by `(id, text type)`.
     static TEXTS: RefCell<HashMap<(String, String), bool>> = RefCell::new(HashMap::new());
 }
@@ -95,15 +97,23 @@ thread_local! {
 /// - a text that is ended exists (`text.none` otherwise): written before in the call, or listed
 ///   in the object's view (`texts`) or in `texts` of the host and not ended before in the call. Ending `dms:md`
 ///   runs the module's hook on `md` within the order, and the hook ends `dms:mdplain`: the test
-///   host ends `mdplain` with it.
+///   host ends `mdplain` with it. The hook also creates the rendering record of a renderable
+///   document that has none (no record among `query_items` or created in the call, none deleted
+///   in the call): the test host takes its local name `dms-rr-<id>`, so a later create of the same
+///   name in the call fails.
 ///
 /// [`atomically`] starts a call and closes it at its end.
 pub fn new_call() {
     CALL.with(|c| c.borrow_mut().clear());
     REFS.with(|c| c.borrow_mut().clear());
     TEXTS.with(|c| c.borrow_mut().clear());
+    DELETED.with(|c| c.borrow_mut().clear());
     OPEN.with(|o| o.set(true));
 }
+
+/// Subtypes of the module's types that other modules declare, as `(subtype, supertype)`: the
+/// kernel answers `write@ns:Type` also for an object of a subtype.
+const SUPERTYPES: [(&str, &str); 2] = [("mail:Mail", "dms:Document"), ("mail:MailAttachment", "dms:Document")];
 
 /// Ends whose target end is a datum too (`@partOf`): linking needs `write` on the target.
 const DATUM_TARGETS: [&str; 2] = ["dms:Document.container", "dms:Image.document"];
@@ -325,7 +335,8 @@ impl Host for Fake {
         }
         if let Some(t) = art.strip_prefix("write@") {
             // a view without types (the test does not care) carries any type
-            return Ok(listed("write") && (types.is_empty() || types.iter().any(|x| x == t)));
+            let is_a = |x: &str| x == t || SUPERTYPES.iter().any(|(sub, sup)| *sub == x && *sup == t);
+            return Ok(listed("write") && (types.is_empty() || types.iter().any(|x| is_a(x))));
         }
         Ok(false)
     }
@@ -446,6 +457,30 @@ impl Fake {
         (false, t)
     }
 
+    /// The record the module's hook on `md` creates when `md` of document `id` is ended: for a
+    /// renderable document without a rendering record, under the local name `dms-rr-<id>`.
+    fn hook_creates_record(&self, id: &str) {
+        let Some(view) = self.views.get(id) else { return };
+        let media = if crate::view::is_mail(view) {
+            None
+        } else {
+            crate::records::record_media_type(view)
+        };
+        if !crate::records::renderable(media.as_deref()) {
+            return;
+        }
+        let local = format!("dms-rr-{id}");
+        let deleted = |r: &str| DELETED.with(|d| d.borrow().contains(r));
+        let stored = self.query_items.iter().any(|v| {
+            crate::view::has_type(v, crate::RENDER_RECORD)
+                && crate::view::attribute(v, crate::RENDER_RECORD, "documentId").and_then(Value::as_str) == Some(id)
+                && !deleted(v["id"].as_str().unwrap_or(""))
+        });
+        if !stored {
+            REFS.with(|r| r.borrow_mut().insert(local));
+        }
+    }
+
     /// Registers the objects an order creates and, when `rights` is set, checks each operation.
     fn check_rights(&self, ops: &Value) -> Result<(), String> {
         let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();
@@ -498,6 +533,9 @@ impl Fake {
                     ));
                 }
                 let cascade = text == crate::TEXT_MD && exists(crate::TEXT_MDPLAIN);
+                if text == crate::TEXT_MD {
+                    self.hook_creates_record(&id);
+                }
                 TEXTS.with(|e| {
                     let mut e = e.borrow_mut();
                     e.insert((id.clone(), text.clone()), false);
@@ -505,6 +543,10 @@ impl Fake {
                         e.insert((id.clone(), crate::TEXT_MDPLAIN.to_string()), false);
                     }
                 });
+            }
+            if open && op["op"] == "delete" {
+                let id = resolve(op["id"].as_str().unwrap_or(""));
+                DELETED.with(|d| d.borrow_mut().insert(id));
             }
             match op["op"].as_str().unwrap_or("") {
                 "create" => {
