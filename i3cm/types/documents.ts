@@ -1,4 +1,4 @@
-import { ns, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, indexed, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
+import { ns, defaultView, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, indexed, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 
 /**
@@ -34,6 +34,7 @@ import { Carrier, Room } from "@i3cm/base";
 @derivedTexts("md", "mdplain")
 @noGrep("txt", "html", "md")
 @noSearch("md")
+@defaultView({ icon: "document.svg", views: ["dms:filing", "dms:senders", "dms:inbox"] })
 export class Document {
   @indexed title!: string;
   @indexed documentDate?: LocalDate;
@@ -256,7 +257,7 @@ export class Image {
  * documents; the right itself comes from an assignment of `dms:sourceReader` at the source's room.
  * `location` is shown only; it never holds credentials.
  */
-@ns("dms")
+@ns("dms") @defaultView({ icon: "scan-source.svg", views: ["dms:sources"] })
 export class ScanSource {
   @indexed name!: string;
   location?: string;
@@ -275,7 +276,7 @@ export class ScanSource {
  * to write the binder as well. A binder is never frozen: a frozen binder would fix `items` and keep
  * every document in it from being deleted.
  */
-@ns("dms") @noFreeze
+@ns("dms") @noFreeze @defaultView({ icon: "binder.svg", views: ["dms:binders"] })
 export class Binder {
   @indexed name!: string;
   description?: string;

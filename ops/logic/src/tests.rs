@@ -163,7 +163,7 @@ fn binders_hold_their_documents_in_items() {
     // a frozen binder would fix `items` and keep every document in it from being deleted
     let from = types.find("export class Binder {").unwrap();
     let deco = &types[types[..from].rfind("@ns(").unwrap()..from];
-    assert_eq!(deco.trim(), r#"@ns("dms") @noFreeze"#, "a binder never freezes");
+    assert!(deco.trim().starts_with(r#"@ns("dms") @noFreeze"#), "a binder never freezes: {deco}");
     // the document keeps `concerns` as its own datum
     assert!(types.contains(r#"concerns!: Ref<AnyObject, "documents">[];"#));
 
@@ -191,6 +191,85 @@ fn binders_hold_their_documents_in_items() {
     for lang in [include_str!("../../../i3cm/i18n/en.ftl"), include_str!("../../../i3cm/i18n/de.ftl")] {
         for aspect in ["filing", "senders", "inbox", "binders", "sources", "rendering", "untextured"] {
             assert!(lang.contains(&format!("dms-{aspect}--label-binders = ")), "{aspect}");
+        }
+    }
+}
+
+/// Documents, binders and scan sources have a default view, so that the default search (and the
+/// search field of the UI) finds them: an icon of `i3cm/ui/icons/`, the views that show them, and
+/// a description in English and German whose values stand outside any emphasis. Types without one
+/// stay out of the default search: images (parts of their document), the records, the upgrade
+/// marks, and the two attachable types.
+#[test]
+fn searchable_types_have_a_default_view() {
+    let types = flat_of(include_str!("../../../i3cm/types/documents.ts"));
+    let deco_of = |class: &str| {
+        let from = types.find(&format!("export class {class} {{")).unwrap();
+        let start = types[..from].rfind("*/").unwrap() + 2;
+        types[start..from].trim().to_string()
+    };
+    let wanted = [
+        (
+            "Document",
+            r#"@defaultView({ icon: "document.svg", views: ["dms:filing", "dms:senders", "dms:inbox"] })"#,
+        ),
+        ("Binder", r#"@defaultView({ icon: "binder.svg", views: ["dms:binders"] })"#),
+        ("ScanSource", r#"@defaultView({ icon: "scan-source.svg", views: ["dms:sources"] })"#),
+    ];
+    for (class, view) in wanted {
+        assert!(deco_of(class).contains(view), "{class}: {}", deco_of(class));
+    }
+    for class in [
+        "Image",
+        "RenderRecord",
+        "UnpackRecord",
+        "UpgradeFailure",
+        "Rendition",
+        "UnpackAttempt",
+    ] {
+        assert!(!deco_of(class).contains("@defaultView"), "{class}");
+    }
+    assert!(!types.contains("@iconWeight"));
+
+    // every view named shows the type as its entry
+    let aspects = flat_of(include_str!("../../../i3cm/aspects/documents.ts"));
+    for (aspect, entry) in [
+        ("filing", "Document"),
+        ("senders", "Document"),
+        ("inbox", "Document"),
+        ("binders", "Binder"),
+        ("sources", "ScanSource"),
+    ] {
+        let at = aspects.find(&format!(
+            r#"export const {aspect} = aspect("{aspect}", {{ entry: {{ type: "dms:{entry}""#
+        ));
+        assert!(at.is_some(), "{aspect}");
+    }
+
+    // the icons are plain SVG in the colour of the frame
+    for icon in [
+        include_str!("../../../i3cm/ui/icons/document.svg"),
+        include_str!("../../../i3cm/ui/icons/binder.svg"),
+        include_str!("../../../i3cm/ui/icons/scan-source.svg"),
+    ] {
+        assert!(icon.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""), "{icon}");
+        assert!(icon.contains("stroke=\"currentColor\""), "{icon}");
+        for banned in ["style", "<script", "<image", "<text", "<a ", "href", "<!"] {
+            assert!(!icon.contains(banned), "{banned} in {icon}");
+        }
+    }
+
+    // a description in both languages, names present, no emphasis around a value
+    for lang in [include_str!("../../../i3cm/i18n/en.ftl"), include_str!("../../../i3cm/i18n/de.ftl")] {
+        for class in ["Document", "Binder", "ScanSource"] {
+            assert!(lang.contains(&format!("dms-{class}-name = ")), "{class}");
+            let key = format!("dms-{class}--view-description = ");
+            let line = lang.lines().find(|l| l.starts_with(&key)).unwrap_or_else(|| panic!("{key}"));
+            assert!(line.contains("{ $"), "{line}");
+            assert!(!line.contains('*') && !line.contains('_') && !line.contains('`'), "{line}");
+        }
+        for class in ["Image", "RenderRecord", "UnpackRecord", "UpgradeFailure"] {
+            assert!(!lang.contains(&format!("dms-{class}--view-description")), "{class}");
         }
     }
 }

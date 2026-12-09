@@ -200,6 +200,24 @@ outer one is finished) or `stale` (leftover parts of earlier content). A clerk
 has such an archive unpacked again with `retry`, or the archive gets new
 content.
 
+## Default views
+
+The kernel's default search (`GET /v1/search`, the UI's search field) counts only types with a
+default view. `dms:Document`, `dms:Binder` and `dms:ScanSource` have one:
+
+| Type | Icon | Views offered | Description (en) |
+|---|---|---|---|
+| `dms:Document` | `document.svg` | `filing`, `senders`, `inbox` | sender and document date |
+| `dms:Binder` | `binder.svg` | `binders` | the binder's description |
+| `dms:ScanSource` | `scan-source.svg` | `sources` | the source's location |
+
+The icons lie in `i3cm/ui/icons/` (plain SVG in `currentColor`). The display name is the type's
+`-name` message; the description is `dms-<Type>--view-description` in `en.ftl` and `de.ftl`, with
+the attributes as plain values outside any emphasis, so an empty value leaves no stray mark-up.
+None of them has an `iconRule`, an `@iconWeight` or a view provider. `dms:Image` (a part of its
+document), the records, `dms:UpgradeFailure`, `dms:Rendition` and `dms:UnpackAttempt` have no
+default view: they are left out of the default search and found with `all=true` only.
+
 ## Views
 
 | View | Shows |

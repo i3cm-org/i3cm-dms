@@ -1,7 +1,9 @@
 dms-Document-name = { $title }
 dms-Document-description = Document
+dms-Document--view-description = Document · sender: { $sender } · date: { $documentDate }
 dms-Binder-name = { $name }
 dms-Binder-description = Binder
+dms-Binder--view-description = Binder · { $description }
 dms-filing--label-_name = Documents by date
 dms-filing--label-title = Title
 dms-filing--label-date = Document date
@@ -39,6 +41,7 @@ dms-Image-name = { $name }
 dms-Image-description = Image of a document
 dms-ScanSource-name = { $name }
 dms-ScanSource-description = Scan source
+dms-ScanSource--view-description = Scan source · { $location }
 dms-filing--label-images = Images
 dms-filing--label-loose-images = Loose images
 dms-filing--label-name = Name

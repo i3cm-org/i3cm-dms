@@ -8,6 +8,15 @@ tagged pre-releases.
 
 Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.1.
 
+### Added
+
+- **Default views.** Documents and binders now have a default view, so the default search (and
+  the UI's search field) finds them. Scan sources have one as well. Each brings an icon
+  (`i3cm/ui/icons/`), the views that show it (documents: `filing`, `senders`, `inbox`; binders:
+  `binders`; scan sources: `sources`) and a short description in English and German. Images,
+  the records, the upgrade marks and the attachable types have none and stay out of the default
+  search.
+
 ### Changed
 
 - **`upgradeStock` finds its work by search.** Each step queries a named filter of the catalog
