@@ -97,3 +97,42 @@ fn a_parent_other_than_the_module_room_is_refused() {
     assert!(caller.ops().is_empty() && rooms.ops().is_empty());
     assert_eq!(crate::status_of("dms.bad_parent"), 422);
 }
+
+/// The type rights of the module's profiles that `createScanSource` acts with, as the test host
+/// checks them (rooms do not matter here: all of it lies in or under the module room).
+fn source_admin() -> Vec<String> {
+    [
+        "read@dms:ScanSource",
+        "write@dms:ScanSource",
+        "create@dms:ScanSource",
+        "delete@dms:ScanSource",
+        "read@base:Carrier",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+fn room_maker() -> Vec<String> {
+    ["create@base:Room", "read@base:Room"].map(String::from).to_vec()
+}
+
+/// Everything the identities order in one call is one order: the kernel checks the link from a new
+/// source to its room as a write of the source (`create` suffices for an object of the call), and
+/// the carrier that makes rooms has no right on scan sources.
+#[test]
+fn every_step_is_allowed_for_the_identity_that_orders_it() {
+    let caller = Fake {
+        rights: Some(source_admin()),
+        ..Fake::default()
+    }
+    .creating(json!({ "s": "src-1" }));
+    let mut rooms = Fake {
+        rights: Some(room_maker()),
+        ..Fake::default()
+    }
+    .creating(json!({ "r": "room-1" }));
+    rooms.rooms = json!({ "dms": "room-dms" });
+    let out = super::fake::atomically(&[&caller, &rooms], || {
+        create_scan_source(&caller, &rooms, &json!({ "name": "S", "readers": ["g1"] }))
+    });
+    assert_eq!(out.unwrap(), json!({ "id": "src-1", "room": "room-1" }));
+}

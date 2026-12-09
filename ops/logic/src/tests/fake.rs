@@ -64,7 +64,38 @@ pub struct Fake {
     /// An order with an operation at this object (its `id`, `from` or `to`) fails with this error,
     /// as a write the module cannot foresee (a lock someone holds on the object).
     pub fail_at: Option<(String, String)>,
+    /// When set, this identity's type rights as `art@type` (in every room), and its orders are
+    /// checked as the kernel checks them, operation by operation: `create` needs `create` on each
+    /// type; `place` and `move` need `place` on each explicit type of the object, or `create` for an
+    /// object created earlier in the same call (by any identity), and `move` also `remove` for an
+    /// object from before the call; `link` needs `write` on the holder's type (`create` suffices for
+    /// an object of the call) and `read` on the target's type, or `write` (`create`) when the
+    /// target's end is a datum too (`@partOf`). Failures answer `rights.denied` with `art`, `type`
+    /// and `op_index` (counted in that order). Types unknown to the test host are not checked.
+    pub rights: Option<Vec<String>>,
 }
+
+thread_local! {
+    /// The objects created in the current call, with their types: one order of the call, whatever
+    /// identity ordered them.
+    static CALL: RefCell<HashMap<String, Vec<String>>> = RefCell::new(HashMap::new());
+}
+
+/// Starts a new call: forgets the objects created so far. [`atomically`] does this too.
+pub fn new_call() {
+    CALL.with(|c| c.borrow_mut().clear());
+}
+
+/// Ends whose target end is a datum too (`@partOf`): linking needs `write` on the target.
+const DATUM_TARGETS: [&str; 2] = ["dms:Document.container", "dms:Image.document"];
+
+/// Target types of references whose targets the test host may not know.
+const TARGET_TYPES: [(&str, &str); 4] = [
+    ("base:Room.parent", "base:Room"),
+    ("dms:ScanSource.room", "base:Room"),
+    ("dms:ScanSource.readers", "base:Carrier"),
+    ("dms:Document.source", "dms:ScanSource"),
+];
 
 /// Ids the kernel lists per end in an object view.
 pub const VIEW_ENDS: usize = 100;
@@ -98,6 +129,7 @@ impl Fake {
 /// the call, without savepoints. When the operation answers with an error, or an order of it failed
 /// (even if the code caught the error), all of it is discarded and the call fails.
 pub fn atomically<T>(hosts: &[&Fake], op: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    new_call();
     let marks: Vec<usize> = hosts.iter().map(|h| h.orders.borrow().len()).collect();
     for h in hosts {
         h.poisoned.set(false);
@@ -355,7 +387,101 @@ impl Host for Fake {
                 }
             }
         }
+        self.check_rights(ops)?;
         Ok(if self.created.is_null() { json!({}) } else { self.created.clone() })
+    }
+}
+
+impl Fake {
+    /// The types of an object: from the call when it was created in it, else from its view.
+    fn types_of(&self, id: &str) -> (bool, Vec<String>) {
+        if let Some(t) = CALL.with(|c| c.borrow().get(id).cloned()) {
+            return (true, t);
+        }
+        let t = self
+            .views
+            .get(id)
+            .and_then(|v| v.get("types").and_then(Value::as_array))
+            .map(|a| a.iter().filter_map(|t| t["type"].as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        (false, t)
+    }
+
+    /// Registers the objects an order creates and, when `rights` is set, checks each operation.
+    fn check_rights(&self, ops: &Value) -> Result<(), String> {
+        let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();
+        let answer = &self.created;
+        let resolve = |x: &str| -> String { answer.get(x).and_then(Value::as_str).unwrap_or(x).to_string() };
+        let has = |a: &str, t: &str| self.rights.as_ref().is_none_or(|r| r.iter().any(|x| *x == format!("{a}@{t}")));
+        let denied = |art: &str, t: &str, i: usize| {
+            self.poisoned.set(true);
+            Err(error(
+                "rights.denied",
+                "the identity lacks a right",
+                json!({ "art": art, "type": t, "op_index": i }),
+            ))
+        };
+        for (i, op) in list.iter().enumerate() {
+            match op["op"].as_str().unwrap_or("") {
+                "create" => {
+                    let types: Vec<String> = op["types"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+                    if let Some(t) = types.iter().find(|t| !has("create", t)) {
+                        return denied("create", t, i);
+                    }
+                    if let Some(local) = op["ref"].as_str() {
+                        CALL.with(|c| c.borrow_mut().insert(resolve(local), types));
+                    }
+                }
+                kind @ ("place" | "move") => {
+                    let (new, types) = self.types_of(&resolve(op["id"].as_str().unwrap_or("")));
+                    for t in &types {
+                        if !has("place", t) && !(new && has("create", t)) {
+                            return denied(if new { "create" } else { "place" }, t, i);
+                        }
+                        if kind == "move" && !new && !has("remove", t) {
+                            return denied("remove", t, i);
+                        }
+                    }
+                }
+                "link" => {
+                    let reference = op["reference"].as_str().unwrap_or("");
+                    let holder = reference.rsplit_once('.').map_or(reference, |(t, _)| t);
+                    let (new, _) = self.types_of(&resolve(op["from"].as_str().unwrap_or("")));
+                    if !has("write", holder) && !(new && has("create", holder)) {
+                        return denied(if new { "create" } else { "write" }, holder, i);
+                    }
+                    let (tnew, mut ttypes) = self.types_of(&resolve(op["to"].as_str().unwrap_or("")));
+                    if ttypes.is_empty()
+                        && let Some((_, t)) = TARGET_TYPES.iter().find(|(r, _)| *r == reference)
+                    {
+                        ttypes.push(t.to_string());
+                    }
+                    let datum = DATUM_TARGETS.contains(&reference);
+                    for t in &ttypes {
+                        let ok = if datum {
+                            has("write", t) || (tnew && has("create", t))
+                        } else {
+                            has("read", t)
+                        };
+                        if !ok {
+                            return denied(
+                                if !datum {
+                                    "read"
+                                } else if tnew {
+                                    "create"
+                                } else {
+                                    "write"
+                                },
+                                t,
+                                i,
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 
