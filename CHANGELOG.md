@@ -17,7 +17,8 @@ of the stock over.
   failed was passed over through `skip` in `next`; an object that failed again in a later step
   cost another failed call each time, and `next` refused more than 50 entries, which could stop a
   run over a large stock. Now the call that passes a failed object over marks it with a
-  `dms:UpgradeFailure` in the work room (`objectId`, `step`, `cause`). Every step passes a marked
+  `dms:UpgradeFailure` in the work room (`objectId`, `step`, `cause`) and ends there, so that the
+  mark is written even if a later object fails too. Every step passes a marked
   object over, in this run and in later ones; `next` carries only the objects of the one failed
   call before. A run always ends; each failure costs one call. The last answer of a run (without
   `more`) lists every marked object: `failed` (the number), `failedIds` (the first 50, was 20),

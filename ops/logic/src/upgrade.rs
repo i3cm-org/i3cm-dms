@@ -63,7 +63,9 @@
 //! and names the object with its step in `skip`. Nothing of the failed call was written. The call
 //! with that `next` handles the same objects again, passes the named object over and marks it: a
 //! `dms:UpgradeFailure` in the work room (`objectId`, `step`, the kernel's `error_id` as `cause`),
-//! written in the order of that call. Every step asks for the marks of its page of objects before
+//! written in the order of that call, which ends right after it (`more`, `next` after the
+//! object): the mark and the work before it are written even if a later object fails too, and
+//! `next` never collects the failures of one section. Every step asks for the marks of its page of objects before
 //! it touches one (one query per page), and passes a marked object over, counted in `failed`; so
 //! do later runs. `next` thus carries only the objects of the failed call before, and a run ends
 //! however many objects fail. Each object passed over counts towards the budget. An entry of
@@ -594,9 +596,8 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
                 run.marked.contains(&b) || (!run.cleared.contains(&b) && !marked_among(system, std::slice::from_ref(&b))?.is_empty());
             if let Some(cause) = cursor.take_skip(&b) {
                 pass_failed(system, run, Step::Binders, &b, &cause, marked)?;
-                used += 1;
                 cursor.after = Some(b);
-                continue;
+                return Ok(Some(cursor));
             }
             if marked {
                 run.report.fail(&b);
@@ -604,12 +605,15 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
                 cursor.after = Some(b);
                 continue;
             }
-            let (n, rest) = binder(system, run, &mut cursor.skip, &b, at, DOCUMENTS_PER_SECTION - used)
+            let (n, rest, stopped) = binder(system, run, &mut cursor.skip, &b, at, DOCUMENTS_PER_SECTION - used)
                 .map_err(|(id, e)| failed(Step::Binders, &id, e))?;
             used += n;
             match rest {
                 Some(at) => cursor.within = Some((b, at)),
                 None => cursor.after = Some(b),
+            }
+            if stopped {
+                return Ok(Some(cursor));
             }
             continue;
         }
@@ -658,7 +662,11 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
             }
             let is_marked = marked.contains(id) || run.marked.contains(id);
             if let Some(cause) = cursor.take_skip(id) {
+                // the call ends with the object passed over: its mark and the work before it are
+                // written, and the next call goes on after it
                 pass_failed(system, run, cursor.step, id, &cause, is_marked)?;
+                cursor.after = Some(id.clone());
+                return Ok(Some(cursor));
             } else if is_marked {
                 run.report.fail(id);
             } else {
@@ -947,8 +955,9 @@ fn mdplain(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<u
 }
 
 /// Step 5 for one binder, from position `at` of its end `documents` (the documents that link it by
-/// `concerns`), at most `budget` documents. Returns the objects handled (at least 1, the binder) and
-/// the position to go on from, `None` when the binder is done. A document whose link `concerns` is
+/// `concerns`), at most `budget` documents. Returns the objects handled (at least 1, the binder),
+/// the position to go on from (`None` when the binder is done), and whether the call ends here
+/// because a document named in `skip` was passed over and marked. A document whose link `concerns` is
 /// ended leaves the end; the others (frozen ones, objects gone or of another type) stay before the
 /// position, so the next call starts after them; so do documents named in `skip`, which are passed
 /// over and counted as failed. An error names the object it stems from: the binder, or one of its
@@ -960,11 +969,11 @@ fn binder(
     id: &str,
     at: usize,
     budget: usize,
-) -> Result<(usize, Option<usize>), (String, String)> {
+) -> Result<(usize, Option<usize>, bool), (String, String)> {
     let at_binder = |e: String| (id.to_string(), e);
     let view = match system.get(id) {
         Ok(v) => v,
-        Err(e) if is_not_found(&e) => return Ok((1, None)),
+        Err(e) if is_not_found(&e) => return Ok((1, None, false)),
         Err(e) => return Err(at_binder(e)),
     };
     if is_frozen(&view) {
@@ -973,11 +982,11 @@ fn binder(
             run.report.binders_frozen += 1;
             run.report.binders_frozen_links += documents.len() as u64;
         }
-        return Ok((1, None));
+        return Ok((1, None, false));
     }
     let page = strings(Some(&system.ends(id, END_DOCUMENTS, at as u32, budget as u32).map_err(at_binder)?));
     if page.is_empty() {
-        return Ok((1, None));
+        return Ok((1, None, false));
     }
     let items: HashSet<String> = all_ends(system, id, &view, END_ITEMS).map_err(at_binder)?.into_iter().collect();
     let marked: HashSet<String> = marked_among(system, &page)
@@ -986,13 +995,15 @@ fn binder(
         .filter(|i| !run.cleared.contains(i))
         .collect();
     let mut kept = 0;
-    for d in &page {
+    for (done, d) in page.iter().enumerate() {
         let at_document = |e: String| (d.clone(), e);
         let is_marked = marked.contains(d) || run.marked.contains(d);
         if let Some(cause) = take_skip(skip, Step::Binders, d) {
+            // the call ends with the document passed over (see `section`); the next call goes on
+            // from the position after it
             pass_failed(system, run, Step::Binders, d, &cause, is_marked).map_err(at_document)?;
             kept += 1;
-            continue;
+            return Ok((done + 1, Some(at + kept), true));
         }
         if is_marked {
             run.report.fail(d);
@@ -1029,5 +1040,5 @@ fn binder(
         order(system, ops).map_err(at_document)?;
     }
     let rest = (page.len() >= budget).then_some(at + kept);
-    Ok((page.len(), rest))
+    Ok((page.len(), rest, false))
 }

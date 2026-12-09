@@ -790,19 +790,24 @@ fn a_failing_document_is_passed_over_and_marked() {
 
     // the lock holds: the next call passes the document over in the first step, marks it, and the
     // mark passes it over in the step for missing records
+    // the call ends with the document passed over: its mark and the work before it are written
     let next = err["params"]["next"].clone();
     let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": next }))).unwrap();
     assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(1), json!(["d02"])));
     assert_eq!(out["failures"], json!({ "marked": 1, "cleared": 0 }));
-    assert_eq!(out["renderRecords"]["created"], 2);
-    assert!(created_for(&f, "d02").is_empty());
-    assert_eq!((created_for(&f, "d01").len(), created_for(&f, "d03").len()), (1, 1));
-    assert!(
-        f.ops()
-            .contains(&json!({ "op": "create", "ref": "dms-uf-d02", "room": crate::WORK_ROOM,
-        "types": { "dms:UpgradeFailure": { "objectId": "d02", "step": "renderRecords", "cause": "lock.held" } } }))
-    );
+    assert_eq!(out["renderRecords"]["created"], 1);
+    assert_eq!(out["next"], json!({ "step": "renderRecords", "after": "d02" }));
+    let mark = json!({ "op": "create", "ref": "dms-uf-d02", "room": crate::WORK_ROOM,
+        "types": { "dms:UpgradeFailure": { "objectId": "d02", "step": "renderRecords", "cause": "lock.held" } } });
+    assert!(f.ops().contains(&mark));
+    apply(&mut f);
+    // the rest of the run: the mark passes the document over in the later steps
+    let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": out["next"] }))).unwrap();
+    assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(1), json!(["d02"])));
+    assert_eq!(out["renderRecords"]["created"], 1);
     assert!(out.get("next").is_none(), "{out}");
+    assert!(created_for(&f, "d02").is_empty());
+    assert_eq!(created_for(&f, "d03").len(), 1);
     apply(&mut f);
     f.fail_at = None;
     // a run from the start passes the marked document over and reports it again
@@ -866,9 +871,15 @@ fn a_failing_document_of_a_binder_is_passed_over() {
     let next = err["params"]["next"].clone();
     let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": next }))).unwrap();
     assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(1), json!(["d02"])));
-    assert_eq!(out["binders"]["linked"], 2);
-    assert!(out.get("next").is_none(), "the binder and the step are done: {out}");
+    assert_eq!(out["binders"]["linked"], 1);
+    // d01 left the end `documents`, d02 stays: the next call goes on at position 1
+    assert_eq!(out["next"], json!({ "step": "binders", "after": null, "binder": "b1", "at": 1 }));
     assert!(!f.ops().iter().any(|o| o["to"] == "d02" || o["id"] == "d02"));
+    apply(&mut f);
+    let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": out["next"] }))).unwrap();
+    assert_eq!(out["binders"]["linked"], 1);
+    assert!(out.get("next").is_none(), "the binder and the step are done: {out}");
+    assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(1), json!(["d02"])));
 }
 
 /// `skip` comes back in `next` while its objects are not reached, and is checked as part of `next`.

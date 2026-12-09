@@ -741,8 +741,10 @@ as the failed call and names the object in `skip` (with the kernel's `error_id`
 as `cause`). Call again with it: the call handles the same objects again,
 passes the named one over and **marks it**: a `dms:UpgradeFailure` in the work
 room `dms-work` with `objectId`, `step` and `cause`, written in the same order
-as the rest of that call. Then it goes on past it. `next` carries only the
-objects of the failed call before, not a list that grows over the run.
+as the rest of that call, and the call ends there (`more`, with a `next` after
+the object), so that the mark and the work before it are written even if a
+later object fails as well. `next` carries only the objects of the failed call
+before, not a list that grows over the run.
 
 Every step looks for marks before it touches an object: a marked object is
 passed over in every later step of the run and in later runs, and counted in

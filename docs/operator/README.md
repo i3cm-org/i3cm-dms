@@ -54,8 +54,8 @@ order of its own instead.
 1. Stop the renderers and unpackers, or let their locks expire. A lock on a document or record
    a call writes makes that call fail with `dms.upgrade_object_failed`: nothing of the call is
    written, and `params.next` of the error starts again from the same position; call again
-   with it. That call passes the object over and marks it in the work room
-   (`dms:UpgradeFailure`); the mark passes it over in every later step and in later runs. A run
+   with it. That call passes the object over, marks it in the work room
+   (`dms:UpgradeFailure`) and ends there; the mark passes it over in every later step and in later runs. A run
    therefore always ends, however many objects fail; each failure costs one call. The last
    answer (without `more`) lists all marked objects: `failed` and the first 50 in `failedIds`.
 2. Install the new version and start the server. The module's operations are open at once.
