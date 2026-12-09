@@ -890,7 +890,8 @@ fn a_locked_document_stops_the_call_and_stays_open() {
     assert_eq!(out["renderRecords"]["created"], 1, "d01 again, which the failed call took back");
     assert_eq!(
         out["next"],
-        json!({ "step": "renderRecords", "after": "d02", "pass": 1, "progress": true, "open": { "count": 1, "ids": ["d02"] } })
+        json!({ "step": "renderRecords", "after": "d02", "pass": 1, "progress": true, "open": { "count": 1, "ids": ["d02"] },
+                "openSteps": ["renderRecords"] })
     );
     assert!(created_for(&f, "d02").is_empty());
     assert!(
