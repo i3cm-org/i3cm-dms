@@ -36,3 +36,26 @@ docling therefore handles images (TIFF, JPEG, PNG, WebP, BMP, GIF); `render` tak
 first text (see [0016](0016-docling-after-the-first-text.md)) is not a stage of the ladder: it
 has its own lists and its own count of tries (`doclingOutcome`, `doclingTries`), so the record's
 `mdStage`, `mdOutcome` and `mdTries` keep telling what the ladder did until docling succeeds.
+
+## Addendum for 0.5.0-alpha.7: a ladder without OCR
+
+The OCR stage is gone. docling renders every PDF and every image and does its own OCR, so a
+separate OCR stage only delayed the better text. Points 1 and 2 change as follows; the rest of
+this record stands.
+
+- **PDFs.** A PDF goes to its text layer first, then to docling, whatever the text layer's outcome.
+  The text layer gives only a provisional text: `ok` and `poor` with `md` store it, so the document
+  can be found at once, and docling replaces it as soon as it delivers `ok`. A PDF whose text
+  layer left no `md` goes to docling through `needsMdDocling`, one with a provisional `md` through
+  `needsMdDoclingAfter` (see [0016](0016-docling-after-the-first-text.md)). The text layer is no
+  last stage, but its `poor` text is kept, not discarded; the error `dms.poor_not_final` is gone.
+- **Images** go to docling at once; docling is their only and last stage.
+- **docling is the last stage** of every PDF and image. If docling does not deliver `ok`, a
+  provisional text stays; without one, `poor` with `md` is kept (a weak text beats none).
+- **Lists.** `needsMdOcr` and `needsMdOcrFirst` are gone; `needsMdDocling`, `needsMdDoclingAfter`
+  and `needsMd` take their documents. Office formats, conversion and plain text are unchanged.
+- **Records of earlier versions** with the family `ocr` stay readable. Without `md` they go to
+  docling whatever their outcome, with `md` judged `ok` or `poor` to docling after an earlier
+  stage; a clerk's `retry` resets them like any other.
+- **`render`** refuses the stage `ocr` with `dms.bad_stage`. This breaks OCR renderers: they get
+  no work any more and must be replaced by docling.

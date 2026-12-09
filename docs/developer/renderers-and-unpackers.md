@@ -1,6 +1,6 @@
 # Writing a renderer or an unpacker
 
-> Describes module 0.5.0-alpha.6 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.7 (unreleased, requires kernel 0.12.4) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The module does not read file contents itself. External agents do that work; they are not part
@@ -42,17 +42,17 @@ operations; a record written by hand is reset by the next `retry` or new content
 
 ## Renderer loop
 
-1. **Pick a list.** One list per tool family: `needsMdTextLayer`, `needsMdOcr`, `needsMdDocling`,
-   `needsMdConvert`, `needsMdText`. An OCR renderer that runs without a text layer renderer uses
-   `needsMdOcrFirst`. A docling renderer also takes the two lists of
+1. **Pick a list.** One list per tool family: `needsMdTextLayer`, `needsMdDocling`,
+   `needsMdConvert`, `needsMdText`. There is no OCR list: docling renders every PDF and image and
+   does its own OCR. A docling renderer also takes the two lists of
    [docling after an earlier stage](#docling-after-an-earlier-stage).
 2. **Lock a few records** by the filter, for example
-   `POST /v1/locks {"filter": "@dms:needsMdOcr", "limit": 5}`. Frozen documents are in the lists
+   `POST /v1/locks {"filter": "@dms:needsMdDocling", "limit": 5}`. Frozen documents are in the lists
    like any other: do not skip them. The answer names the locked **records**, and each record
    names its document:
 
    ```text
-   POST /v1/locks {"filter": "@dms:needsMdOcr", "limit": 5}
+   POST /v1/locks {"filter": "@dms:needsMdDocling", "limit": 5}
      → {"lock": "lk_…", "mode": …, "objects": ["<record id>", …], "expires": …}
    GET /v1/objects/<record id>
      → the attribute documentId of the part dms:RenderRecord: "<document id>"
@@ -77,8 +77,9 @@ operations; a record written by hand is reset by the next `retry` or new content
    the answer counts it in `imagesKept`.
 5. **Store the result** with `POST /v1/modules/dms/ops/render`, the lock in the header `I3cm-Lock`:
    the document's `id`, `contentHash`, `stage` (the tool family), `outcome` (`ok`, `poor`, `empty`,
-   `skipped`, `failed`), tool name and version, figures, and with `ok` the text `md` and the
-   images, each with its `ticket`. Do not send `mdplain`: the module cuts it from `md` and refuses
+   `skipped`, `failed`), tool name and version, figures, and with `ok` (or `poor`, below) the text
+   `md` and the images, each with its `ticket`. The stage `ocr` of earlier versions is refused with
+   `dms.bad_stage`. Do not send `mdplain`: the module cuts it from `md` and refuses
    the parameter. If the call fails, the tickets stay valid; send them again.
 6. **Read the answer.** `{id, tries}` stored the result. `{id, done: …}` stored nothing because
    the matter was settled (`document_gone`: the document was deleted and its record with it;
@@ -89,29 +90,40 @@ operations; a record written by hand is reset by the next `retry` or new content
    with the call. An unreleased lock expires after the kernel's lock time. A failed attempt stays in
    the list until the same family failed three times.
 
-**The ladder for PDFs.** A PDF goes to the text layer first. If the text layer is judged `poor` or
-`empty`, it goes to OCR. If OCR judges it `poor` or `empty`, it goes to docling. Report `poor`
-without `md` on a stage another stage follows; the next stage needs the document without `md`.
+**Every PDF and every image goes to docling.** docling renders them and does its own OCR; there
+is no OCR stage.
 
-**Images.** An image (TIFF, JPEG, PNG, WebP, BMP, GIF) goes to OCR first; OCR is its last stage on
-the ladder, so `poor` with `md` is stored as the image's first text. **Report OCR `poor` on an image
-always with its `md`;** without any text report `empty`. The module books a `poor` without `md` at
-the last stage of a media type as `empty` and adds `poor without md` to `mdNote`, so the image still
-goes on to docling. The family docling handles images too: it takes an image through
-`needsMdDocling` only after OCR found no text (`empty`), and otherwise through docling after an
-earlier stage (below), after OCR judged it `ok` or `poor`. A fresh image is in the OCR lists only.
-Only the lists keep this order; `render` does not check it. Do not send the image itself as an entry
-of `images`.
+- **PDFs.** A PDF goes to its text layer first (family `text`, `needsMdTextLayer`). The text layer
+  gives only a provisional text, whatever its outcome: report `ok` or `poor` with the `md` you
+  found, and the module stores it so that the document can be found at once. docling always comes
+  afterwards: a PDF with a provisional `md` through `needsMdDoclingAfter` (below), a PDF whose
+  text layer left no `md` (`poor` without `md`, `empty`, `skipped`, or the third failure) through
+  `needsMdDocling`. A failure below three tries brings the PDF back to the text layer.
+- **Images** (TIFF, JPEG, PNG, WebP, BMP, GIF) go to docling at once, through `needsMdDocling`.
+  docling is their only and last stage.
+- **docling is the last stage** of every PDF and image: `poor` with `md` is stored as the text (a
+  weak text beats none), and if a provisional text is there already, it stays unless docling
+  delivers `ok` (below). **Report `poor` at the last stage always with its `md`;** without any
+  text report `empty`. The module books a `poor` without `md` at the last stage of a media type as
+  `empty` and adds `poor without md` to `mdNote`; such a record is in no list.
+- **Records of earlier versions** that name the former stage `ocr` stay readable: without `md`
+  they are in `needsMdDocling` whatever their outcome (also after three failures), with `md`
+  (`ok` or `poor`) in `needsMdDoclingAfter`. A clerk's `retry` resets them, and the document then
+  runs like a new one.
+
+Only the lists keep this order; `render` does not check it. Do not send the image itself as an
+entry of `images`.
 
 ## docling after an earlier stage
 
-The text layer or OCR gives a document its first text quickly. docling then renders PDFs and
-images once more and replaces `md` when it succeeds. Two lists hold this work, both on
+The text layer gives a PDF its first, provisional text quickly. docling then renders the PDF once
+more and replaces `md` when it succeeds; the same holds for PDFs and images whose `md` came from
+OCR under an earlier version. Two lists hold this work, both on
 `dms:RenderRecord` and both with records whose document already has `md`:
 
 | List | Holds |
 |---|---|
-| `needsMdDoclingAfter` | **current work:** PDFs and images with `md` from their text layer or OCR judged `ok`, and images with `md` from OCR judged `poor` |
+| `needsMdDoclingAfter` | **current work:** PDFs with `md` from their text layer (judged `ok` or `poor`), and PDFs and images with `md` from OCR of an earlier version judged `ok` or `poor` |
 | `needsMdDoclingBacklog` | **backlog:** records marked `doclingBacklog` (documents that already had `md` when the tenant was upgraded), whatever their stage |
 
 Both hold a record until docling has tried it (`doclingOutcome`), or until docling failed three

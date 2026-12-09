@@ -7,7 +7,7 @@ module is built and how a document travels from import to search. The why is in
 lock, named filter, view) are explained in the
 [kernel's documentation](https://github.com/i3cm-org/i3cm-base/tree/main/docs).
 
-> Describes module 0.5.0-alpha.6 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.7 (unreleased, requires kernel 0.12.4) as built on this branch. What
 > is still to come for kernel 0.12 is in [planned.md](planned.md).
 
 ```mermaid
@@ -22,7 +22,7 @@ flowchart LR
     Ops["Component ops/<br/>operations and hooks"]
   end
   subgraph Work["External agents"]
-    R["Renderers<br/>text layer, OCR, docling,<br/>convert, text"]
+    R["Renderers<br/>text layer, docling,<br/>convert, text"]
     U["Unpackers<br/>ZIP, tar, gzip"]
   end
   Core[("i3cm kernel<br/>objects, versions, rights,<br/>full text, file system")]
@@ -65,8 +65,10 @@ system are functions of the kernel. The module uses them and does not rebuild th
    the document; a frozen document takes no new parts, so its images are loose images, objects of
    their own that the module places in the document's rooms. The hook
    `onText` cuts `mdplain` (the same without images) from `md`, on every way `md` is written.
-   A PDF or an image whose `md` came from its text layer or OCR then appears in a second list:
-   docling renders it once more and replaces `md` when it succeeds; documents of the backlog wait
+   Every PDF and every image goes to docling, which does its own OCR: an image at once, a PDF
+   after its text layer. A PDF whose text layer left a provisional `md` (or a document whose `md`
+   came from OCR of an earlier version) appears in a second list: docling renders it once more
+   and replaces `md` when it succeeds; documents of the backlog wait
    until no new document does.
 4. **Unpacked.** An unpacker locks an archive's record and stores the files through `addParts` as
    documents that are parts of the archive (loose parts of a frozen archive). They take the same way from step 1 on; an archive

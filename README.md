@@ -32,10 +32,10 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.5.0-alpha.6`
-(unreleased), which **requires kernel 0.12** and the module interface
-`i3cm:module@0.8.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
-0.4.3 does not load on kernel 0.12. `0.5.0-alpha.6` is an intermediate step
+**Version and kernel.** This branch holds module version `0.5.0-alpha.7`
+(unreleased), which **requires kernel 0.12.4 or later** and the module interface
+`i3cm:module@0.11.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
+0.4.3 does not load on kernel 0.12. `0.5.0-alpha.7` is an intermediate step
 towards 0.5.0: what is still missing is listed in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).
 
@@ -198,8 +198,10 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
   `caption` when the tool reports them) and `md`. `contentHash` (`sha256:<hex>`
   of the content rendered) is required; other content gives
   `dms.content_changed`. `mdplain` is no parameter: the module cuts it from
-  `md` and refuses it. **docling after an earlier stage:** at a document that
-  has `md` from its text layer or OCR, `render` with `stage: "docling"` is
+  `md` and refuses it. The stage `ocr` of earlier versions is refused with
+  `dms.bad_stage`. **docling after an earlier stage:** at a document that
+  has a provisional `md` from its text layer (or `md` from OCR of an earlier
+  version), `render` with `stage: "docling"` is
   taken while the record is in `needsMdDoclingAfter` or
   `needsMdDoclingBacklog`; `ok` replaces `md`, any other outcome leaves it and
   counts the try (`doclingOutcome`, `doclingTries`, `doclingNote`). Otherwise
@@ -299,26 +301,29 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
 ## Named filters
 
 The work lists select **records**, not documents: `needsMdTextLayer`,
-`needsMdOcr`, `needsMdOcrFirst`, `needsMdDocling`, `needsMdConvert`,
-`needsMdText` and the overview `needsMd` on `dms:RenderRecord`, `needsUnpack`
+`needsMdDocling`, `needsMdConvert`, `needsMdText` and the overview `needsMd`
+on `dms:RenderRecord`, `needsUnpack`
 on `dms:UnpackRecord`. Agents lock records by them and read the document
 through `documentId`. Frozen documents are in the lists like any other. The
 filter `needsMdplain` is gone with `setMdplain`; `stored` (every document with
 content) serves the hook `onGone`. Details and the PDF ladder:
 [docs/developer/types.md](docs/developer/types.md#named-filters).
 
-An image goes to OCR first; docling handles images too, but takes one through
-`needsMdDocling` only after OCR found no text in it (`empty`).
+**Every PDF and every image goes to docling,** which does its own OCR; there is
+no OCR list. An image goes to docling at once (`needsMdDocling`). A PDF goes to
+its text layer first, then to docling whatever the text layer's outcome:
+through `needsMdDocling` when the text layer left no `md`, else as below.
+Records of earlier versions that name the stage `ocr` go to docling too.
 
-**docling after an earlier stage.** The text layer or OCR gives a document its
-first, searchable text quickly; docling then renders PDFs and images once more
-and replaces `md` when it succeeds (tables and structure). Two lists on
-`dms:RenderRecord` hold this work:
+**docling after an earlier stage.** The text layer gives a PDF a first,
+provisional text quickly (judged `ok` or `poor`); docling then renders the PDF
+once more and replaces `md` when it succeeds (tables and structure). Two lists
+on `dms:RenderRecord` hold this work:
 
-- `needsMdDoclingAfter`, **current work:** PDFs and images whose `md` came from
-  their text layer or OCR judged `ok`, and images whose OCR was judged `poor`
-  (an image keeps a poor OCR text as `md` until docling replaces it); not yet
-  tried by docling, or failed fewer than three times.
+- `needsMdDoclingAfter`, **current work:** PDFs whose `md` came from their text
+  layer (judged `ok` or `poor`), and PDFs and images whose `md` came from OCR
+  of an earlier version judged `ok` or `poor`; not yet tried by docling, or
+  failed fewer than three times.
 - `needsMdDoclingBacklog`, **backlog:** records marked `doclingBacklog`
   (documents that already had `md` when the tenant was upgraded), whatever
   their stage, on the same terms.
@@ -487,8 +492,8 @@ Steps 1 and 2 find their work by queries for what is left; steps 3 to 5 go
 through every document and binder, so even a tenant brought over takes a
 number of calls proportional to its size.
 
-**docling.** Records of PDFs and images whose `md` came from their text
-layer or OCR (judged `ok`, or `poor` for an image), and those of step 3 with
+**docling.** Records of PDFs whose `md` came from their text layer, of PDFs and
+images whose `md` came from OCR (judged `ok` or `poor`), and those of step 3 with
 `md`, are marked `doclingBacklog`: docling renders them once more from
 `needsMdDoclingBacklog`, after all current work. No record of the stock is
 excluded from docling.

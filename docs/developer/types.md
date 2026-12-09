@@ -1,6 +1,6 @@
 # Types, named filters and views
 
-> Describes module 0.5.0-alpha.6 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.7 (unreleased, requires kernel 0.12.4) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documents.ts`, profiles, filters, operations and hooks in `i3cm/module.ts`, views in `i3cm/aspects/documents.ts`, texts in `i3cm/i18n/`, the UI template in `i3cm/ui/dms.html`.
@@ -44,9 +44,9 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   in the work room `dms-work` (see [Records](#records)). `documentId` and the
   end `document` name the document; `mediaType` (lower case, without
   parameters) and `hasMd` are copies of the document's, kept by the module.
-  `mdStage` is the tool family of the last attempt (`docling`, `ocr`,
-  `convert`, `text`), `mdOutcome` its result (`ok`, `poor`, `empty`, `skipped`,
-  `failed`), `mdTries` the tries of that family (0 before the first),
+  `mdStage` is the tool family of the last attempt (`docling`, `convert`,
+  `text`; `ocr` only in records of earlier versions), `mdOutcome` its result
+  (`ok`, `poor`, `empty`, `skipped`, `failed`), `mdTries` the tries of that family (0 before the first),
   `mdTriedAt` the time. `mdTool`, `mdToolVersion`, `mdPages`, `mdChars`,
   `mdTables` and `mdNote` describe the tool and its result. `imagesPending`
   says that `md` was stored for a frozen document without its images, by
@@ -139,13 +139,11 @@ the lists like any other.
 | Filter | Type | Records |
 |---|---|---|
 | `needsMdTextLayer` | `dms:RenderRecord` | PDFs not tried yet: their text layer, recorded as family `text` |
-| `needsMdOcr` | `dms:RenderRecord` | images (TIFF, JPEG, PNG, WebP, BMP, GIF), and PDFs whose text layer was judged `poor` or `empty` |
-| `needsMdDocling` | `dms:RenderRecord` | DOCX, PPTX, XLSX, PDFs that OCR judged `poor` or `empty`, and images in which OCR found no text (`empty`) |
+| `needsMdDocling` | `dms:RenderRecord` | DOCX, PPTX, XLSX and images (TIFF, JPEG, PNG, WebP, BMP, GIF) not tried yet; PDFs whose text layer left no `md` (any outcome but a failure below three tries); records of the former family `ocr` without `md` (any outcome); docling `failed` fewer than three times |
 | `needsMdConvert` | `dms:RenderRecord` | OpenDocument (ODT, ODS, ODP), legacy Office (DOC, XLS, PPT), RTF |
 | `needsMdText` | `dms:RenderRecord` | plain text, HTML, CSV, Markdown, and text parts of mails (`message/delivery-status`, `text/rfc822-headers`, `text/calendar`, `application/ics`, `text/x-amp-html`) |
-| `needsMdOcrFirst` | `dms:RenderRecord` | `needsMdOcr` plus PDFs not tried yet: for an OCR renderer where no text layer renderer runs |
-| `needsMd` | `dms:RenderRecord` | the records of the first five lists, in one condition; for overview and figures, not for locking |
-| `needsMdDoclingAfter` | `dms:RenderRecord` | docling after an earlier stage, current work: PDFs and images with `md` from their text layer or OCR judged `ok`, and images with `md` from OCR judged `poor`; not tried by docling yet or `failed` fewer than three times; no record of the backlog |
+| `needsMd` | `dms:RenderRecord` | the records of the first four lists, in one condition; for overview and figures, not for locking |
+| `needsMdDoclingAfter` | `dms:RenderRecord` | docling after an earlier stage, current work: PDFs with `md` from their text layer (judged `ok` or `poor`), and PDFs and images with `md` from OCR of an earlier version judged `ok` or `poor`; not tried by docling yet or `failed` fewer than three times; no record of the backlog |
 | `needsMdDoclingBacklog` | `dms:RenderRecord` | docling after an earlier stage, backlog: PDFs and images with `md` whose record is marked `doclingBacklog`, whatever their stage; not tried by docling yet or `failed` fewer than three times |
 | `needsUnpack` | `dms:UnpackRecord` | archives (ZIP, tar, gzip: `application/zip`, `application/x-zip-compressed`, `application/x-tar`, `application/gzip`, `application/x-gzip`, `application/x-gtar`, `application/x-compressed-tar`) without `unpackState`, not unpacked yet or `failed` fewer than three times; for unpackers |
 | `stored` | `dms:Document` | every document with content; only for the hook `onGone` |
@@ -153,26 +151,30 @@ the lists like any other.
 A record is in a family's list while its document has no `md`
 (`hasMd = false`), and either was not tried yet or the same family failed
 fewer than three times. All other outcomes take it off the lists, except that
-a PDF climbs a ladder: its text layer first, OCR after the text layer was
-judged `poor` or `empty`, docling after OCR was judged `poor` or `empty`. A
-scan has no text layer, so it reaches OCR at once; a PDF with a usable text
-layer ends there. A failure moves no document up the ladder: after three
-failed tries of a family it leaves the lists. A PDF that an OCR renderer took
-through `needsMdOcrFirst` skips the text layer. To have a document rendered
-again, a clerk calls `retry`. Media types are compared as the record copies
-them, in lower case without parameters. Mails get their `md` from the mail
-module and have no record.
+a PDF climbs a ladder: its text layer first, then docling, whatever the text
+layer's outcome. docling renders every PDF and image and does its own OCR;
+there is no OCR list. The text layer gives only a provisional text: `ok` and
+`poor` with `md` store it, and the PDF then waits in `needsMdDoclingAfter`; a
+PDF whose text layer left no `md` goes to `needsMdDocling`. A failure moves no
+document up the ladder: a failure of the text layer below three tries brings
+the PDF back to it, after the third it goes on to docling; after three failed
+tries of any other family a record leaves the lists. To have a document
+rendered again, a clerk calls `retry`. Media types are compared as the record
+copies them, in lower case without parameters. Mails get their `md` from the
+mail module and have no record.
 
-Images (TIFF, JPEG, PNG, WebP, BMP, GIF) go to OCR first, which is their last
-stage: `poor` with `md` is stored, `poor` without `md` is booked as `empty`
-(with `poor without md` in `mdNote`). The family docling handles images too, but
-`needsMdDocling` takes an image only after OCR found no text (`empty`), or
-after docling failed fewer than three times.
+Images (TIFF, JPEG, PNG, WebP, BMP, GIF) go to docling at once, which is their
+only stage: `poor` with `md` is stored, `poor` without `md` is booked as
+`empty` (with `poor without md` in `mdNote`) and leaves the lists, as at every
+last stage. Records of earlier versions that name the stage `ocr` go to
+docling: without `md` through `needsMdDocling`, whatever their outcome, with
+`md` judged `ok` or `poor` through `needsMdDoclingAfter`.
 
 **docling after an earlier stage.** The ladder gives a document its first,
-searchable text quickly. docling then renders PDFs and images once more:
-`needsMdDoclingAfter` holds records whose document has `md` from its text layer
-or OCR judged `ok`, and images with `md` from OCR judged `poor`;
+searchable text quickly. docling then renders PDFs once more, and PDFs and
+images whose `md` came from OCR of an earlier version: `needsMdDoclingAfter`
+holds PDFs with `md` from their text layer (judged `ok` or `poor`) and records
+of the former OCR with `md` judged `ok` or `poor`;
 `needsMdDoclingBacklog` holds the records marked `doclingBacklog`. Both hold a
 record until docling has tried it, or until docling failed three times
 (`doclingOutcome`, `doclingTries`); no record is in both. `render` with

@@ -99,7 +99,7 @@ fn tries_count_per_family_and_old_optional_values_are_cleared() {
     assert!(system.ops().is_empty(), "no texts without ok");
 
     let (caller, system) = hosts(doc("application/pdf", &[], Some(("docling", 1)), &[]));
-    assert_eq!(render(&caller, &system, &bare("ocr", "poor"), NOW).unwrap()["tries"], 1);
+    assert_eq!(render(&caller, &system, &bare("text", "poor"), NOW).unwrap()["tries"], 1);
     let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
     assert_eq!(render(&caller, &system, &bare("text", "empty"), NOW).unwrap()["tries"], 1);
 }
@@ -139,7 +139,7 @@ fn checks_refuse_before_anything_is_written() {
         ),
         (
             doc("application/pdf", &[], None, &[]),
-            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "failed", "tool": "t", "images": [ { "ticket": "u", "mediaType": "image/png", "name": "a.png" } ] }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "failed", "tool": "t", "images": [ { "ticket": "u", "mediaType": "image/png", "name": "a.png" } ] }),
             "dms.render_payload_without_ok",
         ),
         (
@@ -159,17 +159,17 @@ fn checks_refuse_before_anything_is_written() {
         ),
         (
             doc("application/pdf", &[], None, &[]),
-            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "great", "tool": "t" }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "great", "tool": "t" }),
             "\"param\":\"outcome\"",
         ),
         (
             doc("application/pdf", &[], None, &[]),
-            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "failed", "tool": "t", "pages": -1 }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "failed", "tool": "t", "pages": -1 }),
             "\"param\":\"pages\"",
         ),
         (
             doc("application/pdf", &[], None, &[]),
-            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "failed" }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "failed" }),
             "\"param\":\"tool\"",
         ),
     ];
@@ -325,9 +325,9 @@ fn the_renderers_order_expects_the_version_read() {
 
 #[test]
 fn ok_on_an_attached_record_updates_it() {
-    let (caller, system) = hosts(doc("application/pdf", &[], Some(("ocr", 1)), &[]));
+    let (caller, system) = hosts(doc("application/pdf", &[], Some(("text", 1)), &[]));
     let mut p = ok_params();
-    p["stage"] = json!("ocr");
+    p["stage"] = json!("text");
     p["images"] = json!([]);
     assert_eq!(render(&caller, &system, &p, NOW).unwrap()["tries"], 2);
     let op = &caller.ops()[0];
@@ -372,27 +372,27 @@ fn documents_without_content_and_wrong_types_are_refused() {
         .collect();
     for (p, expected) in [
         (
-            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "failed", "tool": "t", "md": 123 }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "failed", "tool": "t", "md": 123 }),
             "\"param\":\"md\"",
         ),
         (
-            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "failed", "tool": "t", "toolVersion": 2.5 }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "failed", "tool": "t", "toolVersion": 2.5 }),
             "\"param\":\"toolVersion\"",
         ),
         (
-            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "failed", "tool": "t", "note": 1 }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "failed", "tool": "t", "note": 1 }),
             "\"param\":\"note\"",
         ),
         (
-            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "ok", "tool": "t", "md": "a", "images": too_many }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "ok", "tool": "t", "md": "a", "images": too_many }),
             "\"param\":\"images\"",
         ),
         (
-            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "ok", "tool": "t", "md": "a", "images": ["x"] }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "ok", "tool": "t", "md": "a", "images": ["x"] }),
             "\"param\":\"images\"",
         ),
         (
-            json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "ok", "tool": "t", "md": "a", "images": [ { "ticket": "u", "mediaType": "png", "name": "a.png" } ] }),
+            json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "ok", "tool": "t", "md": "a", "images": [ { "ticket": "u", "mediaType": "png", "name": "a.png" } ] }),
             "\"param\":\"mediaType\"",
         ),
     ] {
@@ -403,10 +403,16 @@ fn documents_without_content_and_wrong_types_are_refused() {
     }
 }
 
-/// `poor` keeps its texts at the last stage of the media type: docling for a PDF, OCR for an image.
+/// `poor` keeps its texts at the last stage of the media type (docling for a PDF and an image) and
+/// as a provisional text at a PDF's text layer.
 #[test]
 fn poor_at_the_last_stage_stores_its_texts() {
-    for (media, stage) in [("application/pdf", "docling"), ("image/tiff", "ocr"), ("text/plain", "text")] {
+    for (media, stage) in [
+        ("application/pdf", "docling"),
+        ("image/tiff", "docling"),
+        ("text/plain", "text"),
+        ("application/pdf", "text"),
+    ] {
         let (caller, system) = hosts(doc(media, &[], Some(("x", 1)), &["i1"]));
         let mut system = system;
         system.images = vec!["i1".into()];
@@ -424,49 +430,52 @@ fn poor_at_the_last_stage_stores_its_texts() {
     }
 }
 
-/// On an intermediate stage (a PDF's text layer or OCR) `poor` with texts is refused, since `md`
-/// would end the ladder; without texts it hands the document on as before.
+/// The text layer of a PDF judged `poor` keeps its texts as a provisional `md`: the record waits
+/// for docling after an earlier stage. Texts with images, images alone, or texts with a `data:` URI
+/// are checked as for `ok`; without texts `poor` hands the document on to docling.
 #[test]
-fn poor_with_texts_on_an_intermediate_stage_is_refused() {
-    for stage in ["text", "ocr"] {
-        let (caller, system) = hosts(doc("Application/PDF", &[], None, &[]));
-        let p = json!({ "id": ID, "contentHash": HASH, "stage": stage, "outcome": "poor", "tool": "t", "md": "a" });
-        let e = render(&caller, &system, &p, NOW).unwrap_err();
-        assert!(e.contains("dms.poor_not_final"), "{stage}: {e}");
-        assert_eq!(crate::status_of("dms.poor_not_final"), 422);
-        assert!(caller.ops().is_empty() && system.ops().is_empty(), "{stage}: nothing written");
-
-        // texts with images, images alone, or texts with a data: URI are refused as well, each with
-        // its own error, before anything is written
-        let image = json!([ { "ticket": "u", "mediaType": "image/png", "name": "a.png" } ]);
-        for (p, expected) in [
-            (
-                json!({ "id": ID, "contentHash": HASH, "stage": stage, "outcome": "poor", "tool": "t", "md": "a", "images": image }),
-                "dms.poor_not_final",
-            ),
-            (
-                json!({ "id": ID, "contentHash": HASH, "stage": stage, "outcome": "poor", "tool": "t", "images": image }),
-                "dms.render_ok_without_texts",
-            ),
-            (
-                json!({ "id": ID, "contentHash": HASH, "stage": stage, "outcome": "poor", "tool": "t", "md": "![](data:image/png;base64,AAAA)" }),
-                "dms.md_inline_image",
-            ),
-        ] {
-            let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
-            let e = render(&caller, &system, &p, NOW).unwrap_err();
-            assert!(e.contains(&format!("\"{expected}\"")), "{stage}: {expected}: {e}");
-            assert!(
-                caller.ops().is_empty() && system.ops().is_empty(),
-                "{stage}: {expected}: nothing written"
-            );
-        }
-
-        let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
-        let p = json!({ "id": ID, "contentHash": HASH, "stage": stage, "outcome": "poor", "tool": "t" });
-        render(&caller, &system, &p, NOW).unwrap();
-        assert!(system.ops().is_empty(), "{stage}: poor without texts stores none");
+fn poor_with_texts_at_the_text_layer_is_a_provisional_text() {
+    let (caller, system) = hosts(doc("Application/PDF", &[], None, &[]));
+    let p = json!({ "id": ID, "contentHash": HASH, "stage": "text", "outcome": "poor", "tool": "t", "md": "a" });
+    render(&caller, &system, &p, NOW).unwrap();
+    let rec = &caller.ops()[0]["types"][RR];
+    assert_eq!(
+        (&rec["mdStage"], &rec["mdOutcome"], &rec["hasMd"]),
+        (&json!("text"), &json!("poor"), &json!(true))
+    );
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "a" })]
+    );
+    let mut written = record_of(&doc("application/pdf", &["dms:md"], None, &[]))["parts"][0]["attributes"].clone();
+    for (k, v) in rec.as_object().unwrap() {
+        written[k] = v.clone();
     }
+    assert!(super::filters::record_in("needsMdDoclingAfter", &written), "{written}");
+    assert!(!super::filters::record_in("needsMdDocling", &written), "{written}");
+
+    let image = json!([ { "ticket": "u", "mediaType": "image/png", "name": "a.png" } ]);
+    for (p, expected) in [
+        (
+            json!({ "id": ID, "contentHash": HASH, "stage": "text", "outcome": "poor", "tool": "t", "images": image }),
+            "dms.render_ok_without_texts",
+        ),
+        (
+            json!({ "id": ID, "contentHash": HASH, "stage": "text", "outcome": "poor", "tool": "t", "md": "![](data:image/png;base64,AAAA)" }),
+            "dms.md_inline_image",
+        ),
+    ] {
+        let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
+        let e = render(&caller, &system, &p, NOW).unwrap_err();
+        assert!(e.contains(&format!("\"{expected}\"")), "{expected}: {e}");
+        assert!(caller.ops().is_empty() && system.ops().is_empty(), "{expected}: nothing written");
+    }
+
+    // without texts poor stays poor (no last stage) and stores nothing
+    let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
+    render(&caller, &system, &bare("text", "poor"), NOW).unwrap();
+    assert_eq!(caller.ops()[0]["types"][RR]["mdOutcome"], "poor");
+    assert!(system.ops().is_empty(), "poor without texts stores none");
     // texts with poor are checked like those of ok
     let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
     let p = json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "poor", "tool": "t", "md": " " });
@@ -477,11 +486,31 @@ fn poor_with_texts_on_an_intermediate_stage_is_refused() {
     );
 }
 
+/// The former tool family `ocr` is refused with its own error before anything is written, for every
+/// outcome and media type; docling renders every PDF and image.
+#[test]
+fn the_stage_ocr_is_refused() {
+    assert_eq!(crate::status_of("dms.bad_stage"), 422);
+    for media in ["application/pdf", "image/jpeg", "text/plain"] {
+        for outcome in ["ok", "poor", "empty", "skipped", "failed"] {
+            let mut p = bare("ocr", outcome);
+            if outcome == "ok" {
+                p["md"] = json!("a");
+            }
+            let (caller, system) = hosts(doc(media, &[], Some(("ocr", 1)), &[]));
+            let e = render(&caller, &system, &p, NOW).unwrap_err();
+            assert!(e.contains("\"dms.bad_stage\"") && e.contains("\"hint\""), "{media} {outcome}: {e}");
+            assert!(caller.ops().is_empty() && system.ops().is_empty(), "{media} {outcome}");
+        }
+    }
+    assert!(!crate::render::handles("ocr", Some("image/png")), "no family ocr");
+}
+
 /// `poor` at the last stage stores its images like `ok`: created by the carrier in the document's
 /// room, with their content, linked to the document; the images of an earlier md are deleted first.
 #[test]
 fn poor_at_the_last_stage_stores_its_images() {
-    let (caller, system) = hosts(doc("application/pdf", &[], Some(("ocr", 1)), &["i1"]));
+    let (caller, system) = hosts(doc("application/pdf", &[], Some(("text", 1)), &["i1"]));
     let mut system = system;
     system.images = vec!["i1".into()];
     let mut p = ok_params();
@@ -513,7 +542,7 @@ fn a_stage_that_does_not_handle_the_media_type_is_refused() {
         ("image/png", "text"),
         ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "convert"),
         ("application/msword", "docling"),
-        ("text/plain", "ocr"),
+        ("text/plain", "docling"),
         ("message/delivery-status", "convert"),
         ("application/zip", "docling"),
         ("application/zip", "text"),
@@ -534,10 +563,10 @@ fn a_stage_that_does_not_handle_the_media_type_is_refused() {
     }
     // a mail is refused as a mail, with or without parameters
     let (caller, system) = hosts(doc("Message/RFC822; charset=utf-8", &[], None, &[]));
-    let p = json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "failed", "tool": "t" });
+    let p = json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "failed", "tool": "t" });
     assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("\"dms.render_mail\""));
     for (media, stage) in [
-        ("IMAGE/PNG", "ocr"),
+        ("IMAGE/PNG", "docling"),
         ("image/png", "docling"),
         ("text/plain; charset=utf-8", "text"),
         ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "docling"),
@@ -770,14 +799,16 @@ fn docling(outcome: &str) -> Value {
     p
 }
 
-/// docling after an earlier stage, `ok`: a PDF after its text layer or OCR, an image after OCR
-/// judged ok or poor, and a record of the backlog without a stage are taken; `md` and the images
+/// docling after an earlier stage, `ok`: a PDF after its text layer judged ok or poor, a PDF or an
+/// image after OCR of an earlier version judged ok or poor, and a record of the backlog without a
+/// stage are taken; the provisional `md` and the images
 /// of the earlier stage are replaced, the record says `mdStage = docling`, `mdOutcome = ok`,
 /// `doclingOutcome = ok` and counts the docling try.
 #[test]
 fn docling_after_an_earlier_stage_replaces_md_with_ok() {
     let cases = [
         ("application/pdf", json!({ "mdStage": "text", "mdOutcome": "ok", "mdTries": 1 })),
+        ("application/pdf", json!({ "mdStage": "text", "mdOutcome": "poor", "mdTries": 1 })),
         ("application/pdf", json!({ "mdStage": "ocr", "mdOutcome": "ok", "mdTries": 1 })),
         ("image/jpeg", json!({ "mdStage": "ocr", "mdOutcome": "ok", "mdTries": 1 })),
         ("image/jpeg", json!({ "mdStage": "ocr", "mdOutcome": "poor", "mdTries": 2 })),
@@ -826,28 +857,32 @@ fn docling_after_an_earlier_stage_replaces_md_with_ok() {
 /// docling after an earlier stage, any other outcome: `md`, `mdStage` and `mdOutcome` stay, the
 /// record keeps only the attempt (`doclingOutcome`, `doclingTries` counted from empty as 0), and
 /// nothing is written as the carrier. With texts or images such a call is refused, also `poor`.
+/// A provisional text of a PDF's text layer stays when docling does not deliver `ok`.
 #[test]
 fn docling_after_an_earlier_stage_keeps_md_without_ok() {
-    for outcome in ["skipped", "poor", "empty", "failed"] {
-        let (caller, system) = hosts(with_md(
-            "image/jpeg",
-            json!({ "mdStage": "ocr", "mdOutcome": "poor", "mdTries": 1 }),
-            &[],
-        ));
-        let out = render(&caller, &system, &docling(outcome), NOW).unwrap();
-        assert_eq!(out, json!({ "id": ID, "tries": 1 }), "{outcome}");
-        assert_eq!(
-            caller.ops(),
-            vec![json!({ "op": "update", "id": REC, "types": { RR: {
-                "doclingOutcome": outcome, "doclingTries": 1, "doclingNote": "docling" } } })],
-            "{outcome}: only the attempt"
-        );
-        assert!(system.ops().is_empty(), "{outcome}: md stays");
-        assert_eq!(
-            caller.orders.borrow()[0]["expectVersions"],
-            json!({ REC: 7 }),
-            "{outcome}: bound to the version read"
-        );
+    for (media, stage, earlier) in [
+        ("image/jpeg", "ocr", "poor"),
+        ("application/pdf", "text", "ok"),
+        ("application/pdf", "text", "poor"),
+    ] {
+        for outcome in ["skipped", "poor", "empty", "failed"] {
+            let (caller, system) = hosts(with_md(media, json!({ "mdStage": stage, "mdOutcome": earlier, "mdTries": 1 }), &[]));
+            let out = render(&caller, &system, &docling(outcome), NOW).unwrap();
+            let case = format!("{media} {stage} {earlier}, docling {outcome}");
+            assert_eq!(out, json!({ "id": ID, "tries": 1 }), "{case}");
+            assert_eq!(
+                caller.ops(),
+                vec![json!({ "op": "update", "id": REC, "types": { RR: {
+                    "doclingOutcome": outcome, "doclingTries": 1, "doclingNote": "docling" } } })],
+                "{case}: only the attempt"
+            );
+            assert!(system.ops().is_empty(), "{case}: md stays");
+            assert_eq!(
+                caller.orders.borrow()[0]["expectVersions"],
+                json!({ REC: 7 }),
+                "{case}: bound to the version read"
+            );
+        }
     }
     // the tries go on from the record
     let (caller, system) = hosts(with_md(
@@ -935,9 +970,9 @@ fn docling_where_it_is_not_due_is_md_present() {
         assert!(caller.ops().is_empty() && system.ops().is_empty(), "{media} {record}");
     }
     // another family at a record docling after an earlier stage offers: the error as well
-    let (caller, system) = hosts(with_md("application/pdf", json!({ "mdStage": "ocr", "mdOutcome": "ok" }), &[]));
+    let (caller, system) = hosts(with_md("application/pdf", json!({ "mdStage": "text", "mdOutcome": "poor" }), &[]));
     let mut p = ok_params();
-    p["stage"] = json!("ocr");
+    p["stage"] = json!("text");
     assert!(render(&caller, &system, &p, NOW).unwrap_err().contains("\"dms.md_present\""));
     // a record that said hasMd = false is healed with done, also for docling
     let (caller, system) = hosts(with_md("application/pdf", json!({ "mdStage": "ocr", "mdOutcome": "ok" }), &[]));
@@ -950,32 +985,31 @@ fn docling_where_it_is_not_due_is_md_present() {
     assert!(caller.ops().is_empty());
 }
 
-/// Images reach docling: a JPEG whose OCR found no text is taken by docling through the ladder
-/// and gets `md`; OCR judged poor stores the text at the image, which then waits for docling after
-/// an earlier stage.
+/// Images go to docling at once: a fresh JPEG, and one with a record of the former OCR without
+/// `md` (also after three failures), are taken by docling through the ladder and get `md`; a
+/// docling `poor` with `md` is the image's text (docling is its last stage).
 #[test]
-fn images_reach_docling_after_ocr() {
-    let (caller, system) = hosts(doc("image/jpeg", &[], Some(("ocr", 1)), &[]));
-    let out = render(&caller, &system, &ok_params(), NOW).unwrap();
-    assert_eq!(out["tries"], 1);
-    let rec = &caller.ops()[0]["types"][RR];
-    assert_eq!((rec["mdStage"].clone(), rec["hasMd"].clone()), (json!("docling"), json!(true)));
-    assert!(rec.get("doclingOutcome").is_none(), "through the ladder, not docling after");
-    assert!(system.ops().iter().any(|o| o["op"] == "text"));
+fn images_go_to_docling_at_once() {
+    for rendition in [None, Some(("ocr", 3)), Some(("ocr", 1))] {
+        let (caller, system) = hosts(doc("image/jpeg", &[], rendition, &[]));
+        let out = render(&caller, &system, &ok_params(), NOW).unwrap();
+        assert_eq!(out["tries"], 1, "{rendition:?}");
+        let rec = &caller.ops()[0]["types"][RR];
+        assert_eq!((rec["mdStage"].clone(), rec["hasMd"].clone()), (json!("docling"), json!(true)));
+        assert!(rec.get("doclingOutcome").is_none(), "through the ladder, not docling after");
+        assert!(system.ops().iter().any(|o| o["op"] == "text"));
+    }
 
     let (caller, system) = hosts(doc("image/jpeg", &[], None, &[]));
-    let p = json!({ "id": ID, "contentHash": HASH, "stage": "ocr", "outcome": "poor", "tool": "t", "md": "Konto 1" });
+    let p = json!({ "id": ID, "contentHash": HASH, "stage": "docling", "outcome": "poor", "tool": "t", "md": "Konto 1" });
     render(&caller, &system, &p, NOW).unwrap();
     let mut rec = caller.ops()[0]["types"][RR].as_object().unwrap().clone();
     assert_eq!(
         (rec["mdStage"].clone(), rec["mdOutcome"].clone(), rec["hasMd"].clone()),
-        (json!("ocr"), json!("poor"), json!(true))
+        (json!("docling"), json!("poor"), json!(true))
     );
     rec.insert("mediaType".into(), json!("image/jpeg"));
-    assert_eq!(
-        crate::docling::docling_after(|n| rec.get(n).filter(|v| !v.is_null())),
-        Some(crate::docling::Queue::Current)
-    );
+    assert_eq!(crate::docling::docling_after(|n| rec.get(n).filter(|v| !v.is_null())), None);
 }
 
 /// docling after an earlier stage at a frozen document: `md` is replaced (a derived text), the
@@ -1087,13 +1121,13 @@ fn frozen_earlier_images_do_not_count_against_the_limit() {
     assert_eq!(deleted, vec![json!({ "op": "delete", "id": "plain" })]);
 }
 
-/// `poor` without `md` at the last stage of the ladder (OCR of an image) is booked as `empty` with
-/// `poor without md` in `mdNote`: the image goes on to docling through the lists. At an earlier
-/// stage (OCR of a PDF) `poor` without texts stays `poor` and hands the document on.
+/// `poor` without `md` at the last stage of an image (docling) is booked as `empty` with `poor
+/// without md` in `mdNote`; no list takes the record. At a PDF's text layer `poor` without texts
+/// stays `poor` and hands the document on to docling.
 #[test]
 fn poor_without_md_at_the_last_stage_is_empty() {
     let (caller, system) = hosts(doc("image/jpeg", &[], None, &[]));
-    let mut p = bare("ocr", "poor");
+    let mut p = bare("docling", "poor");
     p["note"] = json!("blurred");
     let out = render(&caller, &system, &p, NOW).unwrap();
     assert_eq!(out, json!({ "id": ID, "tries": 1 }));
@@ -1105,30 +1139,31 @@ fn poor_without_md_at_the_last_stage_is_empty() {
             rec["hasMd"].clone(),
             rec["mdNote"].clone()
         ),
-        (json!("ocr"), json!("empty"), json!(false), json!("blurred; poor without md"))
+        (json!("docling"), json!("empty"), json!(false), json!("blurred; poor without md"))
     );
     assert!(system.ops().is_empty(), "nothing stored");
-    // the record as written, with its copy of the media type, is in the list for docling
     let mut record = rec.clone();
     record["mediaType"] = json!("image/jpeg");
-    assert!(super::filters::record_in("needsMdDocling", &record), "the image goes on to docling");
-    // an earlier stage: poor stays poor
+    assert!(!super::filters::record_in("needsMdDocling", &record), "closed");
+    assert!(!super::filters::record_in("needsMd", &record), "closed");
+    // the text layer of a PDF: poor stays poor, and the record goes on to docling
     let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
-    render(&caller, &system, &bare("ocr", "poor"), NOW).unwrap();
-    let rec = &caller.ops()[0]["types"][RR];
+    render(&caller, &system, &bare("text", "poor"), NOW).unwrap();
+    let rec = caller.ops()[0]["types"][RR].clone();
     assert_eq!((rec["mdOutcome"].clone(), rec["mdNote"].clone()), (json!("poor"), Value::Null));
+    let mut record = rec.clone();
+    record["mediaType"] = json!("application/pdf");
+    assert!(super::filters::record_in("needsMdDocling", &record), "the PDF goes on to docling");
 }
 
-/// `poor` without `md` at the other last stages, docling of a PDF and the only family of a type
+/// `poor` without `md` at the other last stages, docling of a PDF or an image and the only family of a type
 /// with one family (docling of a DOCX, conversion of an ODT), is booked as `empty` as well, with `poor without md` in
 /// `mdNote`; no work list takes such a record, it stays closed as it did with `poor`.
 #[test]
 fn poor_without_md_at_other_last_stages_is_empty_and_in_no_list() {
     const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-    const ALL: [&str; 9] = [
+    const ALL: [&str; 7] = [
         "needsMdTextLayer",
-        "needsMdOcr",
-        "needsMdOcrFirst",
         "needsMdDocling",
         "needsMdConvert",
         "needsMdText",
@@ -1138,6 +1173,7 @@ fn poor_without_md_at_other_last_stages_is_empty_and_in_no_list() {
     ];
     let cases = [
         ("application/pdf", "docling", Some(("ocr", 1))),
+        ("image/png", "docling", None),
         (DOCX, "docling", None),
         ("application/vnd.oasis.opendocument.text", "convert", None),
     ];

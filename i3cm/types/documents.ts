@@ -65,20 +65,22 @@ export class Document {
  *   repeats its id and stays when the document is gone.
  * - `mediaType`, `hasMd`: copies of the document's media type (lower case, without parameters)
  *   and of whether it has `md`, kept by the module for the filters.
- * - `mdStage`: the tool family of the last attempt (`docling`, `ocr`, `convert`, `text`), empty
- *   before the first; the filters follow it, not the free tool name `mdTool`.
- * - `mdOutcome`: `ok` closes the gap; `poor` and `empty` close it, except that a PDF then climbs
- *   from its text layer (`text`) to OCR and from OCR to docling; `skipped` closes it; `failed`
- *   keeps it open for the same family until the third try. At the last stage `poor` may come with
- *   `md`, which the module then stores for search; `poor` without `md` there is booked as `empty`
- *   (with `poor without md` in `mdNote`).
+ * - `mdStage`: the tool family of the last attempt (`docling`, `convert`, `text`; `ocr` only in
+ *   records of earlier versions, which then go to docling), empty before the first; the filters
+ *   follow it, not the free tool name `mdTool`.
+ * - `mdOutcome`: `ok` closes the gap; `poor` and `empty` close it, except that a PDF goes on from
+ *   its text layer (`text`) to docling whatever the outcome; `skipped` closes it; `failed` keeps it
+ *   open for the same family until the third try. `poor` may come with `md`, which the module then
+ *   stores: as the text at the last stage, as a provisional text at a PDF's text layer; `poor`
+ *   without `md` at the last stage is booked as `empty` (with `poor without md` in `mdNote`).
  * - `mdTries`: tries of the family in `mdStage`, counted by the module; 0 before the first.
  * - `mdPages`, `mdChars`, `mdTables`: figures of the result, if the renderer reports them.
  * - `imagesPending`: `md` was stored for a frozen document without its images, by a version
  *   before the loose form; `dms:retry` renders it again with its images. Every call that stores
  *   `md` now empties it.
- * - `doclingOutcome`, `doclingTries`: docling after an earlier stage, for PDFs and images whose
- *   `md` came from their text layer or OCR (named filter `needsMdDoclingAfter`): the outcome of
+ * - `doclingOutcome`, `doclingTries`: docling after an earlier stage, for PDFs whose `md` came
+ *   from their text layer and PDFs and images whose `md` came from OCR of an earlier version
+ *   (named filter `needsMdDoclingAfter`): the outcome of
  *   its last try and the tries, counted by the module. `ok` replaced `md` (then `mdStage` is
  *   `docling`); any other outcome left `md`, `mdStage` and `mdOutcome` as the earlier stage did;
  *   `failed` keeps the record in the list until the third try. Empty before the first try.

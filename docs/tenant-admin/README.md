@@ -1,6 +1,6 @@
 # Setting up documents in a tenant
 
-> Describes module 0.5.0-alpha.6 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.7 (unreleased, requires kernel 0.12.4) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md). This version is an
 > intermediate step: the readers of scan sources are assigned by hand (see below).
 
@@ -24,7 +24,7 @@ A typical tenant uses:
 | everyone who works with documents | `dms:clerk` |
 | people who only look documents up | `dms:reader` |
 | people who read the documents of one scanner or folder | `dms:sourceReader`, assigned at the room of that scan source |
-| a renderer agent (text layer, OCR, docling, conversion) | `dms:renderer` |
+| a renderer agent (text layer, docling, conversion, plain text) | `dms:renderer` |
 | an unpacker agent for archives | `dms:unpacker` |
 | a scan importer (an agent that watches a scanner or a folder) | `dms:importer` |
 | the person who manages scanners and folders | `dms:sourceAdmin` |

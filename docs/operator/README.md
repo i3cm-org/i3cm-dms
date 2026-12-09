@@ -1,6 +1,6 @@
 # Running the module
 
-> Describes module 0.5.0-alpha.6 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.7 (unreleased, requires kernel 0.12.4) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md); the changes are in
 > [../../CHANGELOG.md](../../CHANGELOG.md).
 
@@ -13,17 +13,17 @@ render and unpack documents.
 | Module | Kernel | Module interface |
 |---|---|---|
 | 0.4.3 | 0.11.3 | `i3cm:module@0.6.6` |
-| 0.5.0-alpha.6 (unreleased, this branch) | 0.12 (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.8.0` |
-| 0.5.0 (in progress, see [../planned.md](../planned.md)) | 0.12 | `i3cm:module@0.8.0` |
+| 0.5.0-alpha.7 (unreleased, this branch) | 0.12.4 or later (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.11.0` |
+| 0.5.0 (in progress, see [../planned.md](../planned.md)) | 0.12.4 or later | `i3cm:module@0.11.0` |
 
-A module version runs only on the kernel it names. Version 0.5.0-alpha.6 needs kernel 0.12; it
-loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
+A module version runs only on the kernel it names. Version 0.5.0-alpha.7 needs kernel 0.12.4 or
+later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
 rights, which kernel 0.12 refuses (`module.conditions_unsupported`). Upgrade the kernel and the module together. A tenant moves from
 0.4.3 to 0.5.0 in one step; its stock is then brought over by the operation `upgradeStock`,
 called repeatedly (see [Upgrading from 0.4](#upgrading-from-04); its duration on large tenants
 is not measured yet).
 
-**0.5.0-alpha.6 is an intermediate step, not for production tenants.** Its `upgradeStock` brings
+**0.5.0-alpha.7 is an intermediate step, not for production tenants.** Its `upgradeStock` brings
 the records, `mdplain` and the binders of the stock over (see
 [Upgrading from 0.4](#upgrading-from-04)), but not yet the readers of scan sources: those that
 0.4.3 knew through `readers` get no assignments, and documents of a source stay where they lie.
@@ -90,7 +90,7 @@ they are reachable at the binder's end `documents` (`GET /v1/objects/<binder id>
 Each answer counts all of this (`frozenSkipped`).
 
 **Stock and docling.** `upgradeStock` marks the records of PDFs and images that already have `md`
-from their text layer or OCR (judged `ok`, or `poor` for an image), and those of PDFs and images
+from their text layer or from OCR (judged `ok` or `poor`), and those of PDFs and images
 with `md` but no earlier record, with `doclingBacklog = true`. They are the backlog
 (`@dms:needsMdDoclingBacklog`): a docling renderer takes them only while no current work is
 waiting (see [How the backlog runs](#how-the-backlog-runs)). Records that failed three times come
@@ -175,15 +175,17 @@ to it in a background sync; until then the tenant answers `503 tenant.syncing`.
   empty it with `retry` first.
 - **Locks.** Deleting a document fails with `lock.held` while a renderer or unpacker holds the lock
   on its record; locks expire.
-- **docling after an earlier stage.** The text layer or OCR gives a PDF or an image its first text
-  quickly; a docling renderer then renders it once more and replaces `md` when it succeeds. Run
-  one docling renderer (or more) for this work as well as for the ladder; without it, documents
-  keep the text of the earlier stage, which is searchable.
+- **docling renders every PDF and image** and does its own OCR; there is no OCR stage, and a
+  renderer that reports the stage `ocr` is refused (`dms.bad_stage`). The text layer gives a PDF
+  a provisional text quickly; a docling renderer then renders it once more and replaces `md` when
+  it succeeds. Run one docling renderer (or more); without it, images and scans stay without
+  text, and other PDFs keep the provisional text of their text layer, which is searchable.
 
 ## How the backlog runs
 
 docling after an earlier stage has two work lists. `needsMdDoclingAfter` holds the current work:
-documents rendered since this version, whose `md` came from their text layer or OCR.
+documents rendered since this version, whose `md` came from their text layer (or from OCR of an
+earlier version).
 `needsMdDoclingBacklog` holds the backlog: documents that already had `md` before, marked
 `doclingBacklog` at their record when the tenant is upgraded (see
 [Upgrading from 0.4](#upgrading-from-04)).

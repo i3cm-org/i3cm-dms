@@ -3,6 +3,39 @@
 All notable changes to the `dms` module. Versions follow semantic versioning; pre-releases
 (`-alpha.N`) are steps towards the next version and are not tagged.
 
+## 0.5.0-alpha.7 (unreleased)
+
+Requires kernel 0.12.4 or later (built and checked against kernel commit
+`c724210081d655490b0b381c47086f7e47af9273`, release 0.12.4) and the module interface
+`i3cm:module@0.11.0`. Every PDF and every image now goes to docling. Still an intermediate step,
+not meant for production tenants.
+
+### Breaking
+
+- **No OCR stage.** docling renders every PDF and image and does its own OCR. The lists
+  `needsMdOcr` and `needsMdOcrFirst` are gone, and `render` refuses `stage: "ocr"` with the new
+  error `dms.bad_stage` (422): OCR renderers get no work any more; replace them by docling.
+- **Module interface 0.11.0.** The component is built against `i3cm:module@0.11.0` and needs kernel
+  0.12.4 or later. The module uses none of the new functions; `may` takes the kernel's new third
+  parameter (the fallback room), which the module leaves empty, as it asks `create@…` only at
+  rooms.
+
+### Changed
+
+- **Images go to docling at once** (`needsMdDocling`); docling is their only and last stage.
+- **The text layer of a PDF gives a provisional text, whatever its outcome.** `poor` with `md` at
+  the text layer is now stored like `ok` (before it was refused with `dms.poor_not_final`, which
+  is gone). A PDF with a provisional `md` is in `needsMdDoclingAfter`; a PDF whose text layer left
+  no `md` (any outcome but a failure below three tries) is in `needsMdDocling`. docling replaces
+  the provisional text when it delivers `ok`; any other outcome leaves it.
+- **Records of the former family `ocr`** stay readable. Without `md` they are in `needsMdDocling`,
+  whatever their outcome (also after three failures); with `md` judged `ok` or `poor` (PDFs and
+  images) in `needsMdDoclingAfter`. `retry` resets them like any other record.
+- `needsMd` follows the new lists. `needsMdDoclingBacklog` is unchanged; `upgradeStock` marks for
+  the backlog what docling after an earlier stage would take as current work, as before.
+- **Release.** A tag `v<x.y.z>` now packs the module in CI and publishes a signed package; the
+  shared workflows are pinned to a commit.
+
 ## 0.5.0-alpha.6 (unreleased)
 
 Requires kernel 0.12 (built and checked against kernel commit

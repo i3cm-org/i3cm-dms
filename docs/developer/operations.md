@@ -1,6 +1,6 @@
 # Operations, hooks and errors
 
-> Describes module 0.5.0-alpha.6 (unreleased, requires kernel 0.12) as built on this branch. What
+> Describes module 0.5.0-alpha.7 (unreleased, requires kernel 0.12.4) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 ## Operations
@@ -10,7 +10,7 @@ logic in `ops/logic` with unit tests, a thin component in `ops/component`.
 Operations are called with `POST /v1/modules/dms/ops/<name>` and a JSON object
 of parameters; files are uploaded first and passed by their pickup ticket
 (see [Files and tickets](#files-and-tickets)). The module interface is
-`i3cm:module@0.8.0`. Each call is one order: if any step fails, nothing is written.
+`i3cm:module@0.11.0` (kernel 0.12.4 or later). Each call is one order: if any step fails, nothing is written.
 The caller's rights are checked first; what callers may not do themselves the
 operations do as the carriers `system` (profile `keeper`) and `rooms` (profile
 `roomMaker`). The kernel has no savepoints: an error anywhere takes back
@@ -184,8 +184,8 @@ type, or the document has no record yet: a clerk gives it one with `retry`);
 texts or images with another outcome than `ok` in docling after an earlier
 stage (`dms.render_payload_without_ok`); a mail (`dms.render_mail`); no content
 (`done: "no_content"`, the record is deleted; formerly `dms.no_content`);
-`stage` (`dms.stage_mismatch`); `poor` with `md` on a stage another follows
-(`dms.poor_not_final`); more than 500 images of an earlier `md` to delete
+`stage` (`dms.stage_mismatch`); the stage `ocr` of earlier versions
+(`dms.bad_stage`); more than 500 images of an earlier `md` to delete
 (`dms.too_many_images`; frozen images, which are kept, do not count; no try is
 counted, so the record stays in its list: the module creates at most 500
 images per call, so this needs images from elsewhere, and a clerk clears them
@@ -206,33 +206,31 @@ images as they are. `pages`, `chars`, `tables` and the `page` of an image are
 whole numbers of at least 0; anything else is refused with `dms.bad_params`.
 
 `ok` needs `md` (not empty; report an empty result as `empty`). `poor` may
-carry `md` and images too, but only at the last stage of the document's media
-type: OCR and the text layer of a PDF are followed by the next stage, which
-needs the document without `md`, so there `poor` with `md` is refused
-(`dms.poor_not_final`); a weak text found at the end of the ladder is kept for
-search, and the record still says `poor`. There, `poor` without `md` is booked
-as `empty`, with `poor without md` added to `mdNote`. For an image after OCR
-this keeps the record in a work list: it goes on to docling. At the other last
-stages (docling of a PDF, the only family of other types) no list takes the
-record; it stays closed as it did with `poor`. The answer does not report the
-booking; the trace is in `mdNote`. Other outcomes carry no `md` and no images
-(`dms.render_payload_without_ok`).
+carry `md` and images too. At the last stage of the document's media type
+(docling of a PDF or an image, the only family of other types) a weak text is
+kept for search, and the record still says `poor`. At the text layer of a PDF,
+which docling always follows, `md` with `ok` or `poor` is a provisional text:
+it is stored, and the record waits for docling in `needsMdDoclingAfter`. At a
+last stage `poor` without `md` is booked as `empty`, with `poor without md`
+added to `mdNote`; no list takes the record, it stays closed as it did with
+`poor`. The answer does not report the booking; the trace is in `mdNote`. At
+the text layer of a PDF `poor` without `md` stays `poor` and hands the PDF on
+to docling through `needsMdDocling`. Other outcomes carry no `md` and no
+images (`dms.render_payload_without_ok`).
 
 `stage` must name a tool family that handles the document's media type, for
 every outcome: `docling` for PDF, the Office Open XML formats and images,
-`ocr` for images and PDF, `convert` for OpenDocument, the older Office formats
-and RTF, `text` for PDF (its text layer), plain text, HTML, CSV, Markdown and
-the text parts of mails, exactly as in the work lists; media type parameters
-and case do not matter. Any other combination is refused with
-`dms.stage_mismatch`. The order of the stages (an image to OCR first, docling
-after it) is kept by the work lists only: `render` does not check it, and
-accepts docling for an image without `md` that OCR has not tried.
-
-**Images and OCR.** OCR is the last stage of an image. An OCR result judged
-`poor` must carry its `md`: it is stored and the image then waits for docling
-after an earlier stage. Without any text, report `empty`, which sends the image
-to docling through `needsMdDocling`. A `poor` without `md` is booked as `empty`
-in the same way, with `poor without md` in `mdNote`.
+`convert` for OpenDocument, the older Office formats and RTF, `text` for PDF
+(its text layer), plain text, HTML, CSV, Markdown and the text parts of mails,
+exactly as in the work lists; media type parameters and case do not matter.
+Any other combination is refused with `dms.stage_mismatch`. The stage `ocr` of
+earlier versions is refused with `dms.bad_stage` (422), for every outcome:
+docling renders every PDF and image and does its own OCR. Records that name
+`ocr` stay readable; without `md` they are in `needsMdDocling`, with `md`
+judged `ok` or `poor` in `needsMdDoclingAfter`, and `retry` resets them like
+any other. The order of the stages (a PDF's text layer first, docling after
+it) is kept by the work lists only: `render` does not check it, and accepts
+docling for a PDF without `md` whose text layer has not run.
 
 `images` is a list of up to 500 `{ticket, mediaType, name, page?, caption?}`:
 the images that `md` links, each with the page it stems from (`page`, a whole
@@ -245,9 +243,9 @@ that is itself an image as an entry of `images`: the content is there already.
 
 **docling after an earlier stage.** A call with `stage: "docling"` at a
 document that has `md` is taken exactly while its record is in
-`needsMdDoclingAfter` or `needsMdDoclingBacklog`: `md` from the text layer or
-OCR judged `ok` (PDFs and images), from OCR judged `poor` (images), or a
-record marked `doclingBacklog`; not tried by docling yet, or `failed` fewer
+`needsMdDoclingAfter` or `needsMdDoclingBacklog`: `md` from the text layer of
+a PDF (judged `ok` or `poor`), from OCR of an earlier version judged `ok` or
+`poor` (PDFs and images), or a record marked `doclingBacklog`; not tried by docling yet, or `failed` fewer
 than three times. Otherwise, also when another renderer was faster, the call
 gets `dms.md_present` (409) and nothing is written. The try is counted in
 `doclingTries` (empty counts as 0), and the answer's `tries` is that count.
@@ -661,9 +659,9 @@ The steps, in this order:
    `mdOutcome`, `mdTries`, `mdTriedAt`, `mdTool`, `mdToolVersion`, `mdPages`,
    `mdChars`, `mdTables`, `mdNote`), `documentId`, `mediaType` and `hasMd`
    from the document; `dms:Rendition` is detached in the same order. A record
-   that docling would take after its text layer or OCR (`md` judged `ok`, or
-   an image with `md` from OCR judged `poor`) is marked `doclingBacklog =
-   true` (see [renderers-and-unpackers.md](renderers-and-unpackers.md)). A
+   that docling after an earlier stage would take as current work (a PDF with
+   `md` from its text layer, or a PDF or an image with `md` from OCR judged
+   `ok` or `poor`) is marked `doclingBacklog = true` (see [renderers-and-unpackers.md](renderers-and-unpackers.md)). A
    mail, or a media type no tool family handles, gets no record; its old
    record is only detached.
 2. **Unpacking records.** Each document with an attached `dms:UnpackAttempt`
@@ -864,7 +862,7 @@ next step) and `status` (the HTTP status).
 | `dms.bad_binding` | 409 | `render`, `retry`, deleting parts (`alignRooms` and `file` pass such an object over, `skipped`): an image is bound by both `document` and `of`, or a document by both `container` and `containerOf` (`params.ends`); a clerk unlinks one |
 | `dms.too_many_loose` | 409 | `file`: more than 500 loose images and parts to check one by one, for a caller who is a clerk in none of the document's rooms (`params.count`); file it as a clerk of one of its rooms |
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
-| `dms.poor_not_final` | 422 | `render`: `poor` with texts on a stage that another follows (text layer or OCR of a PDF) |
+| `dms.bad_stage` | 422 | `render`: the stage `ocr` of earlier versions; docling renders every PDF and image |
 | `dms.stage_mismatch` | 422 | `render`: the tool family `stage` does not handle the document's media type |
 | `dms.no_content` | 422 | `addParts`, `finishUnpack`: the document has no content (`render` answers `done: "no_content"`) |
 | `dms.too_many_images` | 422 | `render`: more than 500 images of an earlier `md` to replace |
@@ -889,4 +887,6 @@ Settled matters are no errors: `render`, `addParts`, `finishUnpack` and
 `retry` answer them with success and `done` (`document_gone`, `md_present`,
 `no_content`; see [Records and `done`](#records-and-done); `frozen_archive` only
 from 0.5.0-alpha.2 to alpha.4). Removed in 0.5.0-alpha.2: `dms.mdplain_present`
-and `dms.no_md` (with `setMdplain`).
+and `dms.no_md` (with `setMdplain`). Removed in 0.5.0-alpha.7:
+`dms.poor_not_final` (the text layer of a PDF now keeps `poor` with `md` as a
+provisional text).

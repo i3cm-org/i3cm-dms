@@ -446,6 +446,7 @@ fn the_backlog_takes_what_docling_after_would_take() {
     let cases = [
         (PDF, "ocr", "ok", true, true),
         (PDF, "text", "ok", true, true),
+        (PDF, "text", "poor", true, true),
         (JPEG, "ocr", "ok", true, true),
         (JPEG, "ocr", "poor", true, true),
         (PDF, "ocr", "poor", false, false),

@@ -89,6 +89,52 @@ fn retry_render_resets_the_record_and_clears_the_attempt() {
     assert_eq!(system.ops(), vec![reset_render_record(RREC, "application/pdf")]);
 }
 
+/// Records of the former tool family OCR stay readable; `retry` resets them like any other, and the
+/// document then runs through docling: an image at once, a PDF after its text layer.
+#[test]
+fn retry_sends_records_of_the_former_ocr_through_docling() {
+    for (media, texts, attrs, list) in [
+        (
+            "image/jpeg",
+            vec![],
+            json!({ "hasMd": false, "mdStage": "ocr", "mdOutcome": "failed", "mdTries": 3 }),
+            "needsMdDocling",
+        ),
+        (
+            "image/png",
+            vec!["dms:md"],
+            json!({ "hasMd": true, "mdStage": "ocr", "mdOutcome": "poor", "mdTries": 1, "doclingOutcome": "failed", "doclingTries": 3 }),
+            "needsMdDocling",
+        ),
+        (
+            "application/pdf",
+            vec!["dms:md"],
+            json!({ "hasMd": true, "mdStage": "ocr", "mdOutcome": "ok", "mdTries": 1, "doclingOutcome": "skipped", "doclingTries": 1 }),
+            "needsMdTextLayer",
+        ),
+    ] {
+        let mut a = attrs.clone();
+        a["mediaType"] = json!(media);
+        let system = carrier(doc(media, &texts, json!({})), vec![record(RR, RREC, ID, a.clone())]);
+        run(&clerk("r-a"), &system, "render").unwrap_or_else(|e| panic!("{media}: {e}"));
+        let reset = reset_render_record(RREC, media);
+        assert_eq!(system.ops()[0], reset, "{media}");
+        // the record as it is after the reset: in the list of its first stage, out of every other
+        let mut after = a.as_object().unwrap().clone();
+        for (k, v) in reset["types"][RR].as_object().unwrap() {
+            if v.is_null() {
+                after.remove(k);
+            } else {
+                after.insert(k.clone(), v.clone());
+            }
+        }
+        let after = Value::Object(after);
+        assert!(super::filters::record_in(list, &after), "{media}: {after}");
+        assert!(super::filters::record_in("needsMd", &after), "{media}: {after}");
+        assert!(!super::filters::record_in("needsMdDoclingAfter", &after), "{media}: {after}");
+    }
+}
+
 #[test]
 fn retry_render_creates_a_missing_record_or_refuses() {
     let caller = clerk("r-a");

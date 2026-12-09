@@ -50,3 +50,12 @@ Built as follows:
 
 Marking existing documents for the backlog belongs to the upgrade of the stock (`upgradeStock`,
 0.5.0-alpha.6); until then the backlog list stays empty.
+
+## Update for 0.5.0-alpha.7
+
+With the OCR stage gone (see the addendum of
+[0009](0009-renderings-per-tool-family-and-a-ladder.md)), the first text of a PDF comes from its
+text layer only, and it is provisional whatever its outcome. `needsMdDoclingAfter` therefore holds
+PDFs with `md` from their text layer judged `ok` or `poor`, and PDFs and images with `md` from OCR
+of an earlier version judged `ok` or `poor`. Images get no first text: they go to docling at once.
+The backlog list and the upgrade of the stock are unchanged.

@@ -10,9 +10,9 @@
 //!   content of the document refuses the call (`dms.content_changed`);
 //! * `ok` needs `md`, not empty; an empty result is reported as `empty`; `mdplain` is cut by the
 //!   module and refused as a parameter (`dms.bad_params`);
-//! * `poor` may carry `md` (and images) too, but only at the last stage of the document's media
-//!   type: a PDF's text layer and OCR are followed by the next stage, which needs the document
-//!   without `md` (`dms.poor_not_final`); without texts `poor` hands it on;
+//! * `poor` may carry `md` (and images) too: at the last stage of the document's media type it is
+//!   the document's text, at a PDF's text layer a provisional text that docling replaces later;
+//!   without texts `poor` hands a PDF's text layer on to docling;
 //! * any other outcome carries no texts and no images;
 //! * `md` embeds no `data:` URI; image names are unique in the call, compared without regard to
 //!   case;
@@ -23,7 +23,9 @@
 //!   ([`records`](crate::records)); `md` present at a record in step is `dms.md_present`,
 //!   except for docling after an earlier stage (below);
 //! * the stage must be a tool family that handles the document's media type, for every outcome
-//!   (`dms.stage_mismatch`).
+//!   (`dms.stage_mismatch`); the former family `ocr` is refused (`dms.bad_stage`): docling renders
+//!   every PDF and image and does its own OCR. Records of that family stay readable; a clerk's
+//!   `retry` resets them, and the document runs through docling.
 //!
 //! Then the first write of the order: one update of the record in the renderer's identity, with
 //! the attempt (tries counted per tool family), `hasMd` as it will be and the copies corrected,
@@ -48,8 +50,9 @@
 //! The former image parameter `upload` is refused (`dms.bad_params`).
 //!
 //! **docling after an earlier stage.** A call of the family docling at a document with `md` is
-//! taken exactly when [`docling_after`](crate::docling::docling_after) offers its record (a PDF or
-//! an image whose `md` came from its text layer or OCR, or a record of the backlog); else it is
+//! taken exactly when [`docling_after`](crate::docling::docling_after) offers its record (a PDF
+//! whose `md` came from its text layer, a PDF or an image whose `md` came from OCR of an earlier
+//! version, or a record of the backlog); else it is
 //! `dms.md_present`, also when another renderer was faster. Its tries are counted in
 //! `doclingTries`, its outcome in `doclingOutcome`. `ok` replaces `md` (and so `mdplain`) and the
 //! images as a new rendering does and sets `mdStage = docling`, `mdOutcome = ok`; any other outcome
@@ -58,11 +61,10 @@
 //! `doclingTries` and `doclingNote`, which keeps tool and note of the try (`<tool> <toolVersion>:
 //! <note>`) and which `ok` empties. The answer's `tries` is then `doclingTries`.
 //!
-//! **`poor` without `md` at the last stage** of the media type (OCR of an image, docling of a PDF,
-//! the only family of other types) is booked as `empty`, with `poor without md` in `mdNote`: an
-//! image after OCR goes on to docling through the lists; at the other last stages no list takes
-//! the record, it stays closed as it did with `poor`. At an earlier stage `poor` without texts
-//! hands the document on, and in docling after an earlier stage it stays `poor`.
+//! **`poor` without `md` at the last stage** of the media type (docling of a PDF or an image, the
+//! only family of other types) is booked as `empty`, with `poor without md` in `mdNote`: no list
+//! takes the record, it stays closed as it did with `poor`. At a PDF's text layer `poor` without
+//! texts hands the document on to docling, and in docling after an earlier stage it stays `poor`.
 
 use serde_json::{Map, Value, json};
 
@@ -74,7 +76,9 @@ use crate::{
     END_IMAGES, END_LOOSE_IMAGES, Host, IMAGE, TEXT_MD, bad_param, error, media_type_param, opt_str, opt_text, required, ticket, with_hint,
 };
 
-const STAGES: [&str; 4] = ["docling", "ocr", "convert", "text"];
+const STAGES: [&str; 3] = ["docling", "convert", "text"];
+/// The former tool family OCR: refused as a stage, still read in records.
+const STAGE_OCR: &str = "ocr";
 const OUTCOMES: [&str; 5] = ["ok", "poor", "empty", "skipped", "failed"];
 /// At most this many images per call.
 pub const MAX_IMAGES: usize = 500;
@@ -103,9 +107,16 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         "contentHash",
         "give the hash of the content you rendered as sha256:<hex> (content.sha256 of the document)",
     )?;
-    let stage = required(params, "stage", "give the tool family: docling, ocr, convert or text")?;
+    let stage = required(params, "stage", "give the tool family: docling, convert or text")?;
+    if stage == STAGE_OCR {
+        return Err(error(
+            "dms.bad_stage",
+            "the tool family ocr is no longer taken",
+            json!({ "stage": stage, "hint": "docling renders every PDF and image and does its own OCR: take documents from needsMdDocling or needsMdDoclingAfter and report with stage docling" }),
+        ));
+    }
     if !STAGES.contains(&stage) {
-        return Err(bad_param("stage", "unknown tool family", "use docling, ocr, convert or text"));
+        return Err(bad_param("stage", "unknown tool family", "use docling, convert or text"));
     }
     let outcome = required(params, "outcome", "give the outcome: ok, poor, empty, skipped or failed")?;
     if !OUTCOMES.contains(&outcome) {
@@ -121,7 +132,8 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     let note = opt_str(params, "note")?;
     let images = images(params)?;
 
-    // `ok` always stores its text; `poor` may, at the last stage of the document's media type
+    // `ok` always stores its text; `poor` may: as the document's text at the last stage, as a
+    // provisional text at a PDF's text layer
     let carries = md.is_some() || !images.is_empty();
     let stores = outcome == "ok" || (outcome == "poor" && carries);
     if stores {
@@ -136,7 +148,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         return Err(error(
             "dms.render_payload_without_ok",
             "only the outcomes ok and poor carry texts and images",
-            json!({ "outcome": outcome, "hint": "send md and images only with ok, or with poor at the last stage" }),
+            json!({ "outcome": outcome, "hint": "send md and images only with ok or poor" }),
         ));
     }
     if md.is_some_and(has_data_uri) {
@@ -194,13 +206,6 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             "dms.stage_mismatch",
             "the tool family does not handle the document's media type",
             json!({ "id": id, "stage": stage, "mediaType": media, "hint": "report with the tool family that handles the media type; the work lists name it" }),
-        ));
-    }
-    if outcome == "poor" && stores && !is_last_stage(media, stage) {
-        return Err(error(
-            "dms.poor_not_final",
-            "a poor result keeps its texts only at the last stage",
-            json!({ "id": id, "stage": stage, "hint": "report poor without texts and images; the next stage takes the document" }),
         ));
     }
     let frozen = is_frozen(view);
@@ -369,9 +374,9 @@ pub fn docling_note(tool: &str, tool_version: Option<&str>, note: Option<&str>) 
 }
 
 /// The media types each tool family handles, as in the named filters of `module.ts`. docling takes
-/// images only after OCR: through the ladder after OCR found no text, or as docling after an
-/// earlier stage ([`docling`](crate::docling)); a fresh image is in the OCR lists only.
-pub const FAMILIES: [(&str, &[&str]); 4] = [
+/// every PDF and image: a fresh image at once, a PDF after its text layer (through the ladder when
+/// the text layer left no `md`, else as docling after an earlier stage, [`docling`](crate::docling)).
+pub const FAMILIES: [(&str, &[&str]); 3] = [
     (
         "docling",
         &[
@@ -386,10 +391,6 @@ pub const FAMILIES: [(&str, &[&str]); 4] = [
             "image/bmp",
             "image/gif",
         ],
-    ),
-    (
-        "ocr",
-        &["image/tiff", "image/jpeg", "image/png", "image/webp", "image/bmp", "image/gif", PDF],
     ),
     (
         "convert",
@@ -437,13 +438,12 @@ pub fn handles(stage: &str, media_type: Option<&str>) -> bool {
 }
 
 /// Whether no stage follows `stage` for a document of this media type. Only a PDF climbs a ladder:
-/// its text layer (`text`) and OCR are followed by the next stage when judged poor (see the named
-/// filters in `module.ts`). For an image OCR is the last stage: `poor` keeps its `md` until docling
-/// after an earlier stage replaces it; only an image whose OCR found no text (`empty`) goes on to
-/// docling through the lists.
+/// docling always follows its text layer (`text`), whatever the text layer's outcome; the text
+/// layer's `md`, if any, is a provisional text (see the named filters in `module.ts`). For every
+/// other media type, images included, the one family that handles it is the last stage.
 pub fn is_last_stage(media_type: Option<&str>, stage: &str) -> bool {
     let pdf = media_type.is_some_and(|m| m.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(PDF));
-    !(pdf && (stage == "text" || stage == "ocr"))
+    !(pdf && stage == "text")
 }
 
 /// A non-negative whole number, if given.

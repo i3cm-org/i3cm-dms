@@ -15,8 +15,8 @@
 //!    `dms:Rendition` gets a `dms:RenderRecord` in the work room with the fields of the old record,
 //!    `documentId`, `mediaType` and `hasMd` from the document; the old record is detached in the
 //!    same order. A record that docling after an earlier stage would take as current work
-//!    ([`docling_after`]: `md` from the text layer or OCR judged `ok`, or an image with `md` from
-//!    OCR judged `poor`) is marked `doclingBacklog = true`: it belongs to the backlog. A mail, or a
+//!    ([`docling_after`]: a PDF with `md` from its text layer, or a PDF or an image with `md` from
+//!    OCR judged `ok` or `poor`) is marked `doclingBacklog = true`: it belongs to the backlog. A mail, or a
 //!    media type no tool family handles, gets no record: the old one is only detached.
 //! 2. **Unpacking records** ([`Step::UnpackAttempts`], [`Step::UnpackStates`]): each document with
 //!    an attached `dms:UnpackAttempt` or with `unpackState` gets a `dms:UnpackRecord` with the
