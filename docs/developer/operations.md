@@ -1,6 +1,6 @@
 # Operations, hooks and errors
 
-> Describes module 0.5.0-alpha.7 (unreleased, requires kernel 0.12.4) as built on this branch. What
+> Describes module 0.5.0-rc.1 (unreleased, requires kernel 0.12.4) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 ## Operations
@@ -631,7 +631,7 @@ more calls.
 ### `upgradeStock`
 
 `{next?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
-frozenSkipped, doclingBacklog, more?, next?}`
+frozenSkipped, doclingBacklog, failed, failedIds?, more?, next?}`
 
 Brings the stock of versions before 0.5 over to the records as objects of
 their own, one budgeted part per call, as the module's carrier `system`. For a
@@ -707,14 +707,31 @@ documents than fit is handled over several calls: `next` then names the binder
 and the position in its end `documents`. The position counts only the
 documents that stay at that end (frozen ones, objects that are not
 documents), since the others leave it when their `concerns` is ended. Each
-call is one order under the kernel's time limit for an order (10 s); the
-budget is meant to stay well within it, but it is not measured yet on large
-tenants. A call that exceeds the limit is taken back whole, nothing is half
-written, and the same `next` meets the same work again: there is no smaller
-budget to ask for yet.
+call is one order of module code, and the kernel gives such an order 10 s
+(its limit `ORDER_TIMEOUT`, error `module.timeout`). The budget of 50 objects
+and 8 MiB is meant to stay well within it, but it has not been measured
+against that limit yet, neither on a large tenant nor with large `md`. A call
+that exceeds the limit is taken back whole, nothing is half written, and the
+same `next` meets the same work again: there is no smaller budget to ask for
+yet.
+
+**A failing object.** The kernel has no savepoints: a write that fails aborts
+the whole order, also when the module catches the error, so a call cannot
+write the others and report one failure in the same order. What can be asked
+first is asked first (frozen documents and binders, above). When a write fails
+anyway, for example because someone holds a lock on a document, the call
+answers `dms.upgrade_object_failed` (409) with `params.id` (the document or
+binder), `params.step`, `params.cause` (the kernel's error) and `params.next`.
+Nothing of that call was written. `params.next` starts from the same position
+as the failed call and names the object in `skip`. Call again with it: the
+call handles the same objects again, passes the named one over, counts it in
+`failed` and lists it in `failedIds` (at most 20 ids per answer), and goes on
+past it. Each object passed over counts towards the budget; `skip` stays in
+`next` until its object is reached and ends with its step. An object passed
+over keeps its old state: a later run from the beginning tries it again.
 
 **Answer.** `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
-frozenSkipped, doclingBacklog, more?, next?}` with counters per step, as
+frozenSkipped, doclingBacklog, failed, failedIds?, more?, next?}` with counters per step, as
 `{"renderRecords": {"created", "existing", "withoutRecord", "detached",
 "frozen", "doclingBacklog"}, "unpackRecords": {"created", "existing",
 "withoutRecord", "detached", "stateEnded", "frozen", "waiting", "stale"},
@@ -722,7 +739,8 @@ frozenSkipped, doclingBacklog, more?, next?}` with counters per step, as
 "written"}, "binders": {"linked", "present", "unlinked", "frozenDocuments",
 "frozenBinders", "frozenBinderLinks"}}`. `frozenSkipped` sums what stays at
 frozen objects, `doclingBacklog` the records marked for the backlog in this
-call. The counters are those of the call; add them up over the calls. To check
+call, `failed` the objects passed over because writing them failed in an
+earlier call (`failedIds`: the first 20 of them). The counters are those of the call; add them up over the calls. To check
 the result, see
 [../operator/README.md](../operator/README.md#upgrading-from-04).
 
@@ -860,6 +878,7 @@ next step) and `status` (the HTTP status).
 | `dms.not_a_document` | 409 | `file`, `alignRooms`: the object is not a document |
 | `dms.not_a_part` | 409 | hook `onContent`, `retry` with `what: "unpack"`: a document to delete is not bound to the archive by `container` or `containerOf`; nothing is written and the new content is refused. A clerk unlinks the reference at the named document (`params.id`) or deletes it, then writes the content again |
 | `dms.bad_binding` | 409 | `render`, `retry`, deleting parts (`alignRooms` and `file` pass such an object over, `skipped`): an image is bound by both `document` and `of`, or a document by both `container` and `containerOf` (`params.ends`); a clerk unlinks one |
+| `dms.upgrade_object_failed` | 409 | `upgradeStock`: writing one document or binder failed (`params.id`, `params.step`, `params.cause`); nothing of the call was written. Call again with `params.next`, which passes the object over |
 | `dms.too_many_loose` | 409 | `file`: more than 500 loose images and parts to check one by one, for a caller who is a clerk in none of the document's rooms (`params.count`); file it as a clerk of one of its rooms |
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
 | `dms.bad_stage` | 422 | `render`: the stage `ocr` of earlier versions; docling renders every PDF and image |

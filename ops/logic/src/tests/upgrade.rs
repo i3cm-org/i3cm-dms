@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
-use super::fake::Fake;
+use super::fake::{Fake, atomically};
 use crate::mdplain::{Plain, cut};
 use crate::upgrade::{
     Cursor, DOCUMENTS_PER_SECTION, NOTE_STAGE_UNKNOWN, Run, Step, carried_render_values, carried_unpack_state, carried_unpack_values,
@@ -315,6 +315,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "binders": { "linked": 2, "present": 0, "unlinked": 1, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "frozenSkipped": 4,
             "doclingBacklog": 5,
+            "failed": 0,
         })
     );
     // the old record comes over: created, linked and detached in one order
@@ -413,6 +414,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "binders": { "linked": 0, "present": 1, "unlinked": 0, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "frozenSkipped": 4,
             "doclingBacklog": 0,
+            "failed": 0,
         })
     );
 }
@@ -502,7 +504,8 @@ fn sections_take_at_most_50_objects_and_go_on() {
         Cursor {
             step: Step::RenderRecords,
             after: Some("d050".into()),
-            within: None
+            within: None,
+            skip: vec![],
         }
     );
     assert_eq!(f.orders.borrow().len(), DOCUMENTS_PER_SECTION);
@@ -513,6 +516,7 @@ fn sections_take_at_most_50_objects_and_go_on() {
         step: Step::Binders,
         after: Some("b1".into()),
         within: Some(("b2".into(), 7)),
+        skip: vec![],
     };
     assert_eq!(
         within.to_state(),
@@ -556,7 +560,8 @@ fn a_section_reads_at_most_8_mib_of_md() {
         Cursor {
             step: Step::Mdplain,
             after: Some("d003".into()),
-            within: None
+            within: None,
+            skip: vec![],
         }
     );
     assert_eq!(run.report.mdplain_written, 3);
@@ -745,4 +750,149 @@ fn a_large_binder_is_handled_over_several_calls() {
     // again: the frozen document is present, nothing written
     let (again, _, orders) = upgrade_all(&mut f);
     assert_eq!((again["binders"]["present"].clone(), orders), (json!(1), 0));
+}
+
+const LOCKED: &str = r#"{"error_id":"lock.held","description":"locked","params":{},"status":409}"#;
+
+/// A write that fails at one document takes back the whole call (the kernel has no savepoints):
+/// the answer names the document and gives a `next` from the same position with the document in
+/// `skip`. The call with that `next` writes the others, passes the document over, counts it in
+/// `failed` and `failedIds`, and goes on past it; its answer carries no `skip` any more.
+#[test]
+fn a_failing_document_is_passed_over_in_the_next_call() {
+    let mut f = tenant(
+        (1..=3)
+            .map(|i| rendition(doc(&format!("d{i:02}"), Some(PDF)), "text", "ok", 1))
+            .collect(),
+        &[],
+    );
+    f.fail_at = Some(("d02".into(), LOCKED.into()));
+    let c = clerk();
+    let e = atomically(&[&f], || upgrade_stock(&c, &f, &json!({}))).unwrap_err();
+    let err: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(err["error_id"], "dms.upgrade_object_failed");
+    assert_eq!(err["status"], 409);
+    assert_eq!(err["params"]["id"], "d02");
+    assert_eq!(err["params"]["step"], "renderRecords");
+    assert_eq!(err["params"]["cause"]["error_id"], "lock.held");
+    assert_eq!(
+        err["params"]["next"],
+        json!({ "step": "renderRecords", "after": null, "skip": [{ "step": "renderRecords", "id": "d02" }] })
+    );
+    assert!(err["params"]["hint"].is_string());
+    assert!(f.orders.borrow().is_empty(), "nothing of the failed call is written");
+
+    // the lock holds: the next call passes the document over in the first step and meets it again
+    // in the step for missing records, which names it in skip as well
+    let next = err["params"]["next"].clone();
+    let e = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": next }))).unwrap_err();
+    let err: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(
+        (err["params"]["id"].clone(), err["params"]["step"].clone()),
+        (json!("d02"), json!("missingRecords"))
+    );
+    assert_eq!(
+        err["params"]["next"]["skip"],
+        json!([{ "step": "renderRecords", "id": "d02" }, { "step": "missingRecords", "id": "d02" }])
+    );
+    assert!(f.orders.borrow().is_empty());
+    let next = err["params"]["next"].clone();
+    let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": next }))).unwrap();
+    assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(2), json!(["d02", "d02"])));
+    assert_eq!(out["renderRecords"]["created"], 2);
+    assert!(created_for(&f, "d02").is_empty());
+    assert_eq!((created_for(&f, "d01").len(), created_for(&f, "d03").len()), (1, 1));
+    assert!(out.get("next").is_none(), "{out}");
+    // the document keeps its old record; a later run from the start tries it again
+    apply(&mut f);
+    f.fail_at = None;
+    let again = upgrade_stock(&c, &f, &json!({})).unwrap();
+    assert_eq!(
+        (again["renderRecords"]["created"].clone(), again["failed"].clone()),
+        (json!(1), json!(0))
+    );
+    assert!(again.get("failedIds").is_none());
+    assert_eq!(created_for(&f, "d02").len(), 1);
+}
+
+/// A failing link of one document of a binder, in a call that began in an earlier step: the call is
+/// taken back and names the document with its step; `next` starts where the call began, and the
+/// entry of `skip` survives the step before the binders. The next call links the binder's other
+/// documents and passes the failing one over, so the binder ends.
+#[test]
+fn a_failing_document_of_a_binder_is_passed_over() {
+    let mut f = tenant(
+        vec![
+            concerns(doc("d01", Some(PDF)), "b1"),
+            concerns(doc("d02", Some(PDF)), "b1"),
+            concerns(doc("d03", Some(PDF)), "b1"),
+            binder("b1", &["d01", "d02", "d03"], &[]),
+        ],
+        &[],
+    );
+    f.fail_at = Some(("d02".into(), LOCKED.into()));
+    let c = clerk();
+    let start = json!({ "next": { "step": "mdplain", "after": null } });
+    let e = atomically(&[&f], || upgrade_stock(&c, &f, &start)).unwrap_err();
+    let err: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(
+        (err["params"]["id"].clone(), err["params"]["step"].clone()),
+        (json!("d02"), json!("binders"))
+    );
+    assert_eq!(
+        err["params"]["next"],
+        json!({ "step": "mdplain", "after": null, "skip": [{ "step": "binders", "id": "d02" }] })
+    );
+    assert!(f.orders.borrow().is_empty());
+    let next = err["params"]["next"].clone();
+    let out = atomically(&[&f], || upgrade_stock(&c, &f, &json!({ "next": next }))).unwrap();
+    assert_eq!((out["failed"].clone(), out["failedIds"].clone()), (json!(1), json!(["d02"])));
+    assert_eq!(out["binders"]["linked"], 2);
+    assert!(out.get("next").is_none(), "the binder and the step are done: {out}");
+    assert!(!f.ops().iter().any(|o| o["to"] == "d02" || o["id"] == "d02"));
+}
+
+/// `skip` comes back in `next` while its objects are not reached, and is checked as part of `next`.
+#[test]
+fn skip_travels_in_next() {
+    let c = Cursor {
+        step: Step::Mdplain,
+        after: Some("d01".into()),
+        within: None,
+        skip: vec![(Step::Binders, "d07".into())],
+    };
+    assert_eq!(
+        c.to_state(),
+        json!({ "step": "mdplain", "after": "d01", "skip": [{ "step": "binders", "id": "d07" }] })
+    );
+    assert_eq!(Cursor::from_state(&c.to_state()), Some(c));
+    for bad in [
+        json!([1]),
+        json!("d07"),
+        json!(["d07"]),
+        json!([{ "step": "nowhere", "id": "d07" }]),
+        json!([{ "step": "binders" }]),
+    ] {
+        assert_eq!(Cursor::from_state(&json!({ "step": "mdplain", "skip": bad })), None, "{bad}");
+    }
+    let many: Vec<Value> = (0..=DOCUMENTS_PER_SECTION)
+        .map(|i| json!({ "step": "mdplain", "id": format!("d{i}") }))
+        .collect();
+    assert_eq!(Cursor::from_state(&json!({ "step": "mdplain", "skip": many })), None);
+    // budget reached before the skipped object: it stays in next
+    let f = tenant(
+        (1..=60)
+            .map(|i| rendition(doc(&format!("d{i:03}"), Some(PDF)), "text", "ok", 1))
+            .collect(),
+        &[],
+    );
+    let mut run = Run::default();
+    let mut start = Cursor::first();
+    start.skip = vec![(Step::RenderRecords, "d055".into())];
+    let next = section(&f, &mut run, start).unwrap().unwrap();
+    assert_eq!(next.skip, vec![(Step::RenderRecords, "d055".to_string())]);
+    let mut run = Run::default();
+    let last = section(&f, &mut run, next).unwrap().unwrap();
+    assert_eq!(run.report.failed_ids, vec!["d055".to_string()]);
+    assert!(last.skip.is_empty(), "skip ends with its step");
 }

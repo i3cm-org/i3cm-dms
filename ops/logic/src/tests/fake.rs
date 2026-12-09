@@ -61,6 +61,9 @@ pub struct Fake {
     /// When set, a query of a type that is no record type answers the items carrying the type
     /// (attached types included) that match the filter expression, if one is given.
     pub typed_queries: bool,
+    /// An order with an operation at this object (its `id`, `from` or `to`) fails with this error,
+    /// as a write the module cannot foresee (a lock someone holds on the object).
+    pub fail_at: Option<(String, String)>,
 }
 
 /// Ids the kernel lists per end in an object view.
@@ -269,6 +272,16 @@ impl Host for Fake {
         if let Some(e) = &self.fail_orders {
             self.poisoned.set(true);
             return Err(e.clone());
+        }
+        if let Some((at, e)) = &self.fail_at {
+            let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();
+            if list
+                .iter()
+                .any(|op| ["id", "from", "to"].iter().any(|k| op[*k].as_str() == Some(at.as_str())))
+            {
+                self.poisoned.set(true);
+                return Err(e.clone());
+            }
         }
         if self.track_rooms {
             let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();

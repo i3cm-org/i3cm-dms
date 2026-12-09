@@ -53,10 +53,18 @@ frozen under 0.4.3 stay frozen, although binders are `@noFreeze` from now on.
    Such documents get no rendering record from 0.5 on (no work list would take one); the old
    `dms:Rendition` is detached and counted in `withoutRecord`. Its fields are lost; they described
    work no renderer of this version does.
-7. **The stock fills the backlog of docling.** A record of a PDF or image whose `md` came from its
-   text layer or OCR judged `ok` (an image also `poor`), or that had `md` without a record, is
-   marked `doclingBacklog`. Nothing of the stock is excluded from docling; new documents come
+7. **The stock fills the backlog of docling.** A record of a PDF whose `md` came from its text
+   layer (any outcome), of a PDF or an image whose `md` came from OCR judged `ok` or `poor`, or of
+   a PDF or an image that had `md` without a record, is marked `doclingBacklog`. Nothing of the stock is excluded from docling; new documents come
    first.
+
+8. **A failing object is passed over in the next call** (0.5.0-rc.1). The kernel has no
+   savepoints: a failing write aborts the whole order even when the module catches the error. So
+   the module asks first what it can (frozen objects and binders); when a write fails anyway, the
+   call answers `dms.upgrade_object_failed` with a `next` from the same position that names the
+   object in `skip`. The call with that `next` passes the object over, counts it (`failed`,
+   `failedIds`) and goes on, so the stock after it is brought over. A later run from the
+   beginning tries it again.
 
 ## Alternatives considered
 
@@ -71,6 +79,11 @@ frozen under 0.4.3 stay frozen, although binders are `@noFreeze` from now on.
   order; asking first is the only way to go on.
 - **Mark the stock `skipped` for docling:** documents already in a tenant would never get the better
   text; the backlog with its lower priority serves them without delaying new ones.
+- **Catch a failing write and go on in the same call:** the kernel aborts the whole order at its
+  end anyway, so the call would report work that is never committed.
+- **Retry the failing object alone, in a call with a budget of 1:** it isolates the object no
+  better than passing it over (the objects before it wrote without error in the failed call),
+  and it costs an extra call each time.
 - **Detach the old records only:** frozen documents keep theirs anyway, and the information in
   them (tries, tool, outcome) would be lost for the others.
 
@@ -79,8 +92,8 @@ frozen under 0.4.3 stay frozen, although binders are `@noFreeze` from now on.
 Upgrading never blocks the module, and an interrupted or repeated run does no harm. Someone has to
 call `upgradeStock` until it is done; until then a document not reached yet is in no work list
 (a clerk's `retry` gives it a record at once), and documents filed through `concerns` show in the
-view `binders` only once their binder is reached. Each call runs under the kernel's time limit
-for an order; the budget is not measured on a large tenant yet, and a call that exceeds it meets
+view `binders` only once their binder is reached. Each call runs under the kernel's limit of 10 s
+for an order of module code (`ORDER_TIMEOUT`); the budget is not measured against it yet, and a call that exceeds it meets
 the same work again from the same `next`. Frozen documents keep the old records and links for
 good: queries for `dms:Rendition` and `dms:UnpackAttempt` keep finding them. Documents of a
 frozen binder do not show in the view `binders`. The readers of scan sources and the documents in

@@ -52,6 +52,21 @@
 //! documents of a binder) and stops before reading the next document once [`MD_BYTES_PER_SECTION`]
 //! of `md` and `mdplain` are read; a [`Cursor`] says where the next call goes on, also within the
 //! documents of one binder.
+//!
+//! **A failing object does not block the stock behind it.** The kernel has no savepoints: a write
+//! that fails aborts the whole order at its end, also when the module catches the error, so the
+//! module cannot write the other objects of the call and report the failing one in the same order.
+//! What can be asked first is asked first (frozen objects and binders, above). When a write fails
+//! anyway (a lock someone holds on a document, a refusal the module cannot foresee), the call
+//! answers the error `dms.upgrade_object_failed` with the failing object (`id`, `step`, the
+//! kernel's error in `cause`) and a `next` that starts from the same position as the failed call
+//! and names the object with its step in `skip`. Nothing of the failed call was written. The call with that
+//! `next` handles the same objects again and passes the named object over: it is counted in
+//! `failed` and listed in `failedIds` (at most [`MAX_FAILED_IDS`]), and the cursor goes on past
+//! it. Each object passed over counts towards the budget, so `skip` never holds more than
+//! [`DOCUMENTS_PER_SECTION`] entries; an entry names its step (a document is handled in several
+//! steps, and a call may fail in a later step than the one it began in) and ends with that step. An object passed over keeps
+//! its old state; a later run from the start (the operation is repeatable) tries it again.
 
 use std::collections::HashSet;
 
@@ -74,6 +89,9 @@ pub const DOCUMENTS_PER_SECTION: usize = 50;
 /// `md` read per section in the step for `mdplain`, in bytes (8 MiB); a section handles at least
 /// one document.
 pub const MD_BYTES_PER_SECTION: usize = 8 * 1024 * 1024;
+
+/// Ids listed in `failedIds` of one answer; `failed` counts them all.
+pub const MAX_FAILED_IDS: usize = 20;
 
 /// `mdNote` of a rendering record created for a document that had `md` before it had a record.
 pub const NOTE_STAGE_UNKNOWN: &str = "stage unknown";
@@ -162,12 +180,14 @@ impl Step {
 }
 
 /// Where a call goes on: the step and the last object handled in it (objects come ordered by id),
-/// and in the step for binders the binder begun and the position in its end `documents`.
+/// in the step for binders the binder begun and the position in its end `documents`, and the
+/// objects to pass over, each in its step, because writing them failed (`skip`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
     pub step: Step,
     pub after: Option<String>,
     pub within: Option<(String, usize)>,
+    pub skip: Vec<(Step, String)>,
 }
 
 impl Cursor {
@@ -181,17 +201,35 @@ impl Cursor {
             step,
             after: None,
             within: None,
+            skip: vec![],
         }
     }
 
-    /// As a JSON object `{"step", "after", "binder"?, "at"?}`: `next` of the answer.
+    /// As a JSON object `{"step", "after", "binder"?, "at"?, "skip"?: [{"step", "id"}]}`: `next` of
+    /// the answer.
     pub fn to_state(&self) -> Value {
         let mut v = json!({ "step": self.step.name(), "after": self.after });
         if let Some((b, at)) = &self.within {
             v["binder"] = json!(b);
             v["at"] = json!(at);
         }
+        if !self.skip.is_empty() {
+            v["skip"] = self.skip.iter().map(|(st, id)| json!({ "step": st.name(), "id": id })).collect();
+        }
         v
+    }
+
+    /// Passes `id` over if `skip` names it in the current step: counted as failed, taken out of
+    /// `skip`.
+    fn pass_over(&mut self, report: &mut Report, id: &str) -> bool {
+        pass_over(&mut self.skip, self.step, report, id)
+    }
+
+    /// The start of step `next`, keeping the entries of `skip` for later steps.
+    fn advance(&self, next: Step) -> Cursor {
+        let mut c = Cursor::start(next);
+        c.skip = self.skip.iter().filter(|(st, _)| *st != self.step).cloned().collect();
+        c
     }
 
     /// From [`Cursor::to_state`]; `None` for anything else.
@@ -206,7 +244,15 @@ impl Cursor {
             (Some(b), Some(at)) if step == Step::Binders => Some((b.as_str()?.to_string(), usize::try_from(at.as_u64()?).ok()?)),
             _ => return None,
         };
-        Some(Cursor { step, after, within })
+        let skip = match state.get("skip") {
+            None | Some(Value::Null) => vec![],
+            Some(Value::Array(list)) if list.len() <= DOCUMENTS_PER_SECTION => list
+                .iter()
+                .map(|x| Some((Step::from_name(x.get("step")?.as_str()?)?, x.get("id")?.as_str()?.to_string())))
+                .collect::<Option<Vec<_>>>()?,
+            _ => return None,
+        };
+        Some(Cursor { step, after, within, skip })
     }
 }
 
@@ -265,6 +311,10 @@ pub struct Report {
     pub binders_frozen: u64,
     /// The links `concerns` to frozen binders, left as they are.
     pub binders_frozen_links: u64,
+    /// Objects passed over because writing them failed in an earlier call (`skip`).
+    pub failed: u64,
+    /// The first [`MAX_FAILED_IDS`] of them.
+    pub failed_ids: Vec<String>,
 }
 
 impl Report {
@@ -274,13 +324,21 @@ impl Report {
         self.render_frozen + self.unpack_frozen + self.binders_frozen_documents + self.binders_frozen_links
     }
 
+    /// Counts an object passed over.
+    pub fn fail(&mut self, id: &str) {
+        self.failed += 1;
+        if self.failed_ids.len() < MAX_FAILED_IDS {
+            self.failed_ids.push(id.to_string());
+        }
+    }
+
     /// Rendering records marked for the backlog of docling in this run.
     pub fn docling_backlog(&self) -> u64 {
         self.render_backlog + self.missing_stage_unknown
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "renderRecords": {
                 "created": self.render_created, "existing": self.render_existing, "withoutRecord": self.render_without_record,
                 "detached": self.render_detached, "frozen": self.render_frozen, "doclingBacklog": self.render_backlog,
@@ -301,7 +359,12 @@ impl Report {
             },
             "frozenSkipped": self.frozen_skipped(),
             "doclingBacklog": self.docling_backlog(),
-        })
+            "failed": self.failed,
+        });
+        if !self.failed_ids.is_empty() {
+            v["failedIds"] = json!(self.failed_ids);
+        }
+        v
     }
 }
 
@@ -315,7 +378,7 @@ pub struct Run {
 }
 
 /// `upgradeStock {next?} -> {renderRecords, unpackRecords, missingRecords, mdplain, binders,
-/// frozenSkipped, doclingBacklog, more?: true, next?}`: one budgeted section of the steps, from the
+/// frozenSkipped, doclingBacklog, failed, failedIds?, more?: true, next?}`: one budgeted section of the steps, from the
 /// start or from `next` of the previous answer, as the carrier `system`. For a clerk in the module
 /// room (or above): the work covers the whole tenant, as `sweepRecords`. The counters are those of
 /// this call. Call it again with `next` while the answer says `more`.
@@ -352,6 +415,9 @@ pub fn upgrade_stock(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
 /// before the next document once [`MD_BYTES_PER_SECTION`] of texts are read. Returns where the next
 /// section goes on, `None` when every step is done.
 pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Option<Cursor>, String> {
+    // where the call began: a failing object sends the caller back here, with the object in `skip`
+    let start = cursor.clone();
+    let failed = |step: Step, id: &str, cause: String| object_failed(&start, step, id, cause);
     let mut cursor = cursor;
     let mut used = 0usize;
     let mut md_bytes = 0usize;
@@ -361,7 +427,13 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
         }
         // a binder begun: its documents from the position reached
         if let Some((b, at)) = cursor.within.take() {
-            let (n, rest) = binder(system, run, &b, at, DOCUMENTS_PER_SECTION - used)?;
+            if cursor.pass_over(&mut run.report, &b) {
+                used += 1;
+                cursor.after = Some(b);
+                continue;
+            }
+            let (n, rest) = binder(system, run, &mut cursor.skip, &b, at, DOCUMENTS_PER_SECTION - used)
+                .map_err(|(id, e)| failed(Step::Binders, &id, e))?;
             used += n;
             match rest {
                 Some(at) => cursor.within = Some((b, at)),
@@ -397,19 +469,49 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
             if used >= DOCUMENTS_PER_SECTION || (used > 0 && md_bytes >= MD_BYTES_PER_SECTION) {
                 return Ok(Some(cursor));
             }
-            md_bytes += handle(system, run, cursor.step, id)?;
+            if !cursor.pass_over(&mut run.report, id) {
+                md_bytes += handle(system, run, cursor.step, id).map_err(|e| failed(cursor.step, id, e))?;
+            }
             used += 1;
             cursor.after = Some(id.clone());
         }
         match next {
             Some(n) if ids.is_empty() => cursor.after = Some(n),
             Some(_) => {}
+            // the entries of `skip` for this step end with it
             None => match cursor.step.next() {
-                Some(s) => cursor = Cursor::start(s),
+                Some(s) => cursor = cursor.advance(s),
                 None => return Ok(None),
             },
         }
     }
+}
+
+/// Passes `id` over if `skip` names it in `step`: counted as failed, taken out of `skip`.
+fn pass_over(skip: &mut Vec<(Step, String)>, step: Step, report: &mut Report, id: &str) -> bool {
+    let Some(i) = skip.iter().position(|(st, s)| *st == step && s == id) else {
+        return false;
+    };
+    skip.remove(i);
+    report.fail(id);
+    true
+}
+
+/// The error of a call in which handling the object `id` failed: nothing of the call is written
+/// (the kernel aborts the whole order), and `next` starts from where the call began, with `id` in
+/// `skip`.
+fn object_failed(start: &Cursor, step: Step, id: &str, cause: String) -> String {
+    let mut retry = start.clone();
+    if !retry.skip.iter().any(|(st, s)| *st == step && s == id) {
+        retry.skip.push((step, id.to_string()));
+    }
+    let cause = serde_json::from_str::<Value>(&cause).unwrap_or(Value::String(cause));
+    error(
+        "dms.upgrade_object_failed",
+        "bringing one object over failed; nothing of this call was written",
+        json!({ "id": id, "step": step.name(), "cause": cause, "next": retry.to_state(),
+                "hint": "call upgradeStock again with this next: it passes the object over and counts it in failed and failedIds; a later run from the start tries it again" }),
+    )
 }
 
 /// One document of a step; returns the bytes of texts read.
@@ -651,36 +753,51 @@ fn mdplain(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<u
 /// `concerns`), at most `budget` documents. Returns the objects handled (at least 1, the binder) and
 /// the position to go on from, `None` when the binder is done. A document whose link `concerns` is
 /// ended leaves the end; the others (frozen ones, objects gone or of another type) stay before the
-/// position, so the next call starts after them.
-fn binder(system: &dyn Host, run: &mut Run, id: &str, at: usize, budget: usize) -> Result<(usize, Option<usize>), String> {
+/// position, so the next call starts after them; so do documents named in `skip`, which are passed
+/// over and counted as failed. An error names the object it stems from: the binder, or one of its
+/// documents.
+fn binder(
+    system: &dyn Host,
+    run: &mut Run,
+    skip: &mut Vec<(Step, String)>,
+    id: &str,
+    at: usize,
+    budget: usize,
+) -> Result<(usize, Option<usize>), (String, String)> {
+    let at_binder = |e: String| (id.to_string(), e);
     let view = match system.get(id) {
         Ok(v) => v,
         Err(e) if is_not_found(&e) => return Ok((1, None)),
-        Err(e) => return Err(e),
+        Err(e) => return Err(at_binder(e)),
     };
     let r = &mut run.report;
     if is_frozen(&view) {
-        let documents = all_ends(system, id, &view, END_DOCUMENTS)?;
+        let documents = all_ends(system, id, &view, END_DOCUMENTS).map_err(at_binder)?;
         if !documents.is_empty() {
             r.binders_frozen += 1;
             r.binders_frozen_links += documents.len() as u64;
         }
         return Ok((1, None));
     }
-    let page = strings(Some(&system.ends(id, END_DOCUMENTS, at as u32, budget as u32)?));
+    let page = strings(Some(&system.ends(id, END_DOCUMENTS, at as u32, budget as u32).map_err(at_binder)?));
     if page.is_empty() {
         return Ok((1, None));
     }
-    let items: HashSet<String> = all_ends(system, id, &view, END_ITEMS)?.into_iter().collect();
+    let items: HashSet<String> = all_ends(system, id, &view, END_ITEMS).map_err(at_binder)?.into_iter().collect();
     let mut kept = 0;
     for d in &page {
+        if pass_over(skip, Step::Binders, r, d) {
+            kept += 1;
+            continue;
+        }
+        let at_document = |e: String| (d.clone(), e);
         let dv = match system.get(d) {
             Ok(v) => v,
             Err(e) if is_not_found(&e) => {
                 kept += 1;
                 continue;
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(at_document(e)),
         };
         if !has_type(&dv, DOCUMENT) {
             kept += 1;
@@ -700,7 +817,7 @@ fn binder(system: &dyn Host, run: &mut Run, id: &str, at: usize, budget: usize) 
             ops.push(json!({ "op": "unlink", "id": d, "end": END_CONCERNS, "target": id }));
             r.binders_unlinked += 1;
         }
-        order(system, ops)?;
+        order(system, ops).map_err(at_document)?;
     }
     let rest = (page.len() >= budget).then_some(at + kept);
     Ok((page.len(), rest))

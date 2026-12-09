@@ -1,6 +1,6 @@
 # Running the module
 
-> Describes module 0.5.0-alpha.7 (unreleased, requires kernel 0.12.4) as built on this branch. What
+> Describes module 0.5.0-rc.1 (unreleased, requires kernel 0.12.4) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md); the changes are in
 > [../../CHANGELOG.md](../../CHANGELOG.md).
 
@@ -13,17 +13,17 @@ render and unpack documents.
 | Module | Kernel | Module interface |
 |---|---|---|
 | 0.4.3 | 0.11.3 | `i3cm:module@0.6.6` |
-| 0.5.0-alpha.7 (unreleased, this branch) | 0.12.4 or later (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.11.0` |
+| 0.5.0-rc.1 (release candidate, this branch) | 0.12.4 or later (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.11.0` |
 | 0.5.0 (in progress, see [../planned.md](../planned.md)) | 0.12.4 or later | `i3cm:module@0.11.0` |
 
-A module version runs only on the kernel it names. Version 0.5.0-alpha.7 needs kernel 0.12.4 or
+A module version runs only on the kernel it names. Version 0.5.0-rc.1 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
 rights, which kernel 0.12 refuses (`module.conditions_unsupported`). Upgrade the kernel and the module together. A tenant moves from
 0.4.3 to 0.5.0 in one step; its stock is then brought over by the operation `upgradeStock`,
 called repeatedly (see [Upgrading from 0.4](#upgrading-from-04); its duration on large tenants
 is not measured yet).
 
-**0.5.0-alpha.7 is an intermediate step, not for production tenants.** Its `upgradeStock` brings
+**0.5.0-rc.1 is a release candidate, not yet for production tenants.** Its `upgradeStock` brings
 the records, `mdplain` and the binders of the stock over (see
 [Upgrading from 0.4](#upgrading-from-04)), but not yet the readers of scan sources: those that
 0.4.3 knew through `readers` get no assignments, and documents of a source stay where they lie.
@@ -52,7 +52,10 @@ order of its own instead.
 **Sequence.**
 
 1. Stop the renderers and unpackers, or let their locks expire. A lock on a document or record
-   a call writes makes that call fail (`lock.held`); call again with the same `next`.
+   a call writes makes that call fail with `dms.upgrade_object_failed`: nothing of the call is
+   written, and `params.next` of the error starts again from the same position and passes that
+   object over (counted in `failed`, listed in `failedIds`); call again with it. A later run
+   from the beginning tries the objects passed over once more.
 2. Install the new version and start the server. The module's operations are open at once.
 3. Call `upgradeStock` with `{}`, then with `{"next": <next of the answer>}` as long as the answer
    has `more: true`. Each call handles at most 50 objects and reads no further document after
@@ -89,8 +92,8 @@ keeps the old link. **A binder frozen under 0.4.3 stays frozen**: nothing can be
 they are reachable at the binder's end `documents` (`GET /v1/objects/<binder id>/ends/documents`).
 Each answer counts all of this (`frozenSkipped`).
 
-**Stock and docling.** `upgradeStock` marks the records of PDFs and images that already have `md`
-from their text layer or from OCR (judged `ok` or `poor`), and those of PDFs and images
+**Stock and docling.** `upgradeStock` marks the records of PDFs that already have `md` from their
+text layer (any outcome), of PDFs and images with `md` from OCR judged `ok` or `poor`, and those of PDFs and images
 with `md` but no earlier record, with `doclingBacklog = true`. They are the backlog
 (`@dms:needsMdDoclingBacklog`): a docling renderer takes them only while no current work is
 waiting (see [How the backlog runs](#how-the-backlog-runs)). Records that failed three times come
