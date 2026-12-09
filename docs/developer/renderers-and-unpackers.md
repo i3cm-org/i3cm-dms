@@ -1,6 +1,6 @@
 # Writing a renderer or an unpacker
 
-> Describes module 0.5.0-rc.4 (unreleased, requires kernel 0.12.4) as built on this branch. What
+> Describes module 0.5.0 (requires kernel 0.12.4 or later). What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The module does not read file contents itself. External agents do that work; they are not part

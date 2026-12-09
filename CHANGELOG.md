@@ -1,7 +1,17 @@
 # Changelog
 
 All notable changes to the `dms` module. Versions follow semantic versioning; pre-releases
-(`-alpha.N`) are steps towards the next version and are not tagged.
+(`-alpha.N`) are steps towards the next version and are not tagged; release candidates (`-rc.N`) are
+tagged pre-releases.
+
+## 0.5.0
+
+First release for kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`. Same
+content as 0.5.0-rc.4; the entries below, from 0.5.0-alpha.1 on, are the changes since 0.4.3. A
+tenant moves from 0.4.3 in one step and brings its stock over with `upgradeStock`. Planned for
+0.5.1 (see [docs/planned.md](docs/planned.md)): the setup pages, icons and colours; readers of
+scan sources as assignments and the filing rule for scan sources; bringing the readers and rooms
+of the stock over.
 
 ## 0.5.0-rc.4 (release candidate)
 
