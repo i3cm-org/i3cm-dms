@@ -144,7 +144,14 @@ fn sync(f: &mut Fake) {
 /// Applies the orders to the views as the kernel would, then forgets them.
 fn apply(f: &mut Fake) {
     let orders: Vec<Value> = f.orders.borrow_mut().drain(..).collect();
-    let mut n = f.views.len();
+    // new ids never repeat, also after objects were deleted
+    let mut n = f
+        .views
+        .keys()
+        .filter_map(|k| k.strip_prefix("new-")?.parse::<usize>().ok())
+        .max()
+        .unwrap_or(0)
+        .max(f.views.len());
     for order in orders {
         let mut locals: HashMap<String, String> = HashMap::new();
         for op in order.get("ops").unwrap_or(&order).as_array().unwrap() {
