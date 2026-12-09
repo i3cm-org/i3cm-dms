@@ -855,7 +855,6 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
             let marks = marks_among(system, std::slice::from_ref(&b))?;
             let mark = marks.get(&b).filter(|_| !run.cleared.contains(&b));
             if stop_at(&mut cursor, run, Step::Binders, &b) {
-                used += 1;
                 cursor.after = Some(b);
                 return Ok(Some(cursor));
             }
