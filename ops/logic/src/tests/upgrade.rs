@@ -229,7 +229,7 @@ fn apply(f: &mut Fake) {
                     // a text that never reads back as written: the object's id begins with "unsettled"
                     let op = &if id.starts_with("unsettled") && op["content"].is_string() {
                         let mut o = op.clone();
-                        o["content"] = json!(format!("{} ", op["content"].as_str().unwrap()));
+                        o["content"] = json!(format!("{}~", op["content"].as_str().unwrap()));
                         o
                     } else {
                         op.clone()
@@ -318,11 +318,31 @@ fn created_for(f: &Fake, id: &str) -> Vec<(String, Map<String, Value>)> {
         .collect()
 }
 
+/// The calls of a run up to the step that reports, their orders kept (not applied, as within one
+/// call): the counters summed, with the last `more` and `next`.
+fn up_to_report(f: &Fake) -> Value {
+    let mut params = json!({});
+    let mut total = json!({});
+    loop {
+        let out = upgrade_stock(&clerk(), f, &params).unwrap();
+        add(&mut total, &out);
+        match out.get("next") {
+            Some(n) if n["step"] != "report" => params = json!({ "next": n }),
+            Some(n) => {
+                total["more"] = json!(true);
+                total["next"] = n.clone();
+                return total;
+            }
+            None => return total,
+        }
+    }
+}
+
 /// Every step on the stock, the counters, and a second run that writes nothing.
 #[test]
 fn the_stock_comes_over_and_a_second_run_writes_nothing() {
     let mut f = stock();
-    let out = upgrade_stock(&clerk(), &f, &json!({})).unwrap();
+    let out = up_to_report(&f);
     assert_eq!(
         out,
         json!({
@@ -424,7 +444,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
     // the second run: nothing to write; the searches no longer find frozen documents with their new
     // record, frozen binders and the documents of a binder kept at it are counted again
     apply(&mut f);
-    let again = upgrade_stock(&clerk(), &f, &json!({})).unwrap();
+    let again = up_to_report(&f);
     assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
     assert_eq!(
         again,
@@ -444,8 +464,8 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
     );
 }
 
-/// From each step on, twice (a section goes on into the steps after it): the second time nothing
-/// is written.
+/// From each step on to the end of the steps, twice (a section goes on into the steps after it):
+/// the second time nothing is written.
 #[test]
 fn every_step_is_repeatable_on_its_own() {
     // the report only reads
@@ -453,14 +473,14 @@ fn every_step_is_repeatable_on_its_own() {
         let mut f = stock();
         let mut run = Run::default();
         let mut cursor = Some(Cursor::start(step));
-        while let Some(c) = cursor.filter(|c| c.step == step) {
+        while let Some(c) = cursor.filter(|c| c.step != Step::Report) {
             cursor = section(&f, &mut run, c).unwrap();
         }
         assert!(!f.orders.borrow().is_empty(), "{step:?} writes the first time");
         apply(&mut f);
         let mut run = Run::default();
         let mut cursor = Some(Cursor::start(step));
-        while let Some(c) = cursor.filter(|c| c.step == step) {
+        while let Some(c) = cursor.filter(|c| c.step != Step::Report) {
             cursor = section(&f, &mut run, c).unwrap();
         }
         assert!(f.orders.borrow().is_empty(), "{step:?} writes again: {:?}", f.orders.borrow());
@@ -574,10 +594,10 @@ fn sections_take_at_most_50_objects_and_go_on() {
     assert_eq!((again["renderRecords"]["created"].clone(), orders), (json!(0), 0));
 }
 
-/// The step for `mdplain` reads no further document once 8 MiB of `md` and `mdplain` are read.
+/// The step for `mdplain` reads no further document once 2 MiB of `md` and `mdplain` are read.
 #[test]
-fn a_section_reads_at_most_8_mib_of_md() {
-    let big = "word ".repeat(3 * 1024 * 1024 / 5);
+fn a_section_reads_at_most_2_mib_of_md() {
+    let big = "word ".repeat(768 * 1024 / 5);
     let mut f = tenant((1..=4).map(|i| doc(&format!("d{i:03}"), Some(DOCX))).collect(), &[]);
     for i in 1..=4 {
         let id = format!("d{i:03}");
@@ -595,7 +615,7 @@ fn a_section_reads_at_most_8_mib_of_md() {
         }
     );
     assert_eq!(run.report.mdplain_written, 3);
-    // `mdplain` read counts too: with 3 MiB of it at each document, two documents fill the budget
+    // `mdplain` read counts too: with 768 KiB of it at each document, two documents fill the budget
     apply(&mut f);
     let mut run = Run::default();
     let next = section(&f, &mut run, Cursor::start(Step::Mdplain)).unwrap().unwrap();
