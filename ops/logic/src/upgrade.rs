@@ -801,7 +801,7 @@ fn binder(
             }
             Err(e) => return Err(at_document(e)),
         };
-        if !has_type(&dv, DOCUMENT) {
+        if !crate::view::is_document(&dv) {
             kept += 1;
             continue;
         }

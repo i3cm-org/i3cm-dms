@@ -3,6 +3,29 @@
 All notable changes to the `dms` module. Versions follow semantic versioning; pre-releases
 (`-alpha.N`) are steps towards the next version and are not tagged.
 
+## 0.5.0-rc.4 (release candidate)
+
+Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.0-rc.3.
+
+### Fixed
+
+- **New content of a document with `md` but no rendering record failed with
+  `order.duplicate_ref`.** Ending `md` runs the module's hook on `md` within the order, and the
+  hook creates a missing record of a renderable document itself; the content hook then created
+  the same record again. The content hook now creates or resets the rendering record before it
+  ends `md`, so the hook finds it (as `retry` already did).
+- **`alignRooms` and `file` refused objects of a subtype of `dms:Document`** (a mail attachment)
+  with `dms.not_a_document`. The kernel lists the attached subtype in `types`, not `dms:Document`;
+  the part of `dms:Document` is in `parts`. An object counts as a document when it carries
+  `dms:Document` or a part of it (also in `upgradeStock`'s binder step).
+
+### Changed
+
+- Filing needs the right to write the document as a `dms:Document`; rights on other types of the
+  object (a mail's own type, the attached types of earlier versions) are not asked.
+- The test host runs the record creation of the hook on `md` when `md` is ended in a call, and
+  answers `write@ns:Type` for an object of a known subtype.
+
 ## 0.5.0-rc.3 (release candidate)
 
 Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.0-rc.2.

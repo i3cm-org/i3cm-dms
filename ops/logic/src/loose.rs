@@ -412,7 +412,7 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
     for i in &ids {
         caller.get(i)?;
         let view = system.get(i)?;
-        if !has_type(&view, DOCUMENT) {
+        if !crate::view::is_document(&view) {
             return Err(error(
                 "dms.not_a_document",
                 "only documents have loose images and parts",

@@ -1,6 +1,6 @@
 # Types, named filters and views
 
-> Describes module 0.5.0-rc.3 (unreleased, requires kernel 0.12.4) as built on this branch. What
+> Describes module 0.5.0-rc.4 (unreleased, requires kernel 0.12.4) as built on this branch. What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documents.ts`, profiles, filters, operations and hooks in `i3cm/module.ts`, views in `i3cm/aspects/documents.ts`, texts in `i3cm/i18n/`, the UI template in `i3cm/ui/dms.html`.

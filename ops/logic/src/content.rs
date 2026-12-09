@@ -81,6 +81,26 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
         ops.push(json!({ "op": "update", "id": id, "types": { DOCUMENT: { "contentHash": new_hash } } }));
     }
 
+    // the rendering record, before `md` is ended: ending `md` runs the hook on `md` within this
+    // order, and the hook creates a missing record of a renderable document itself; created here
+    // first, the hook finds it
+    let has_md = has_text(&view, TEXT_MD) && !replaced;
+    let mut created = vec![];
+    match (renders.first(), wants_render) {
+        (None, true) => {
+            ops.extend(new_render_record(id, media.as_deref().unwrap_or(""), has_md));
+            created.push("render");
+        }
+        (Some((r, _)), true) if replaced => {
+            ops.push(json!({ "op": "update", "id": r, "types": { RENDER_RECORD: reset_render_values(media.as_deref().unwrap_or("")) } }));
+        }
+        (Some((r, _)), false) if replaced => ops.push(json!({ "op": "delete", "id": r })),
+        _ => {}
+    }
+    for (r, _) in renders.iter().skip(1) {
+        ops.push(json!({ "op": "delete", "id": r }));
+    }
+
     // the parts of a replaced archive, within the budget
     let mut images = vec![];
     let mut parts = crate::parts::Parts::default();
@@ -108,24 +128,6 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
     }
     let leftovers = parts.more || parts.kept > 0;
-
-    // the rendering record
-    let has_md = has_text(&view, TEXT_MD) && !replaced;
-    let mut created = vec![];
-    match (renders.first(), wants_render) {
-        (None, true) => {
-            ops.extend(new_render_record(id, media.as_deref().unwrap_or(""), has_md));
-            created.push("render");
-        }
-        (Some((r, _)), true) if replaced => {
-            ops.push(json!({ "op": "update", "id": r, "types": { RENDER_RECORD: reset_render_values(media.as_deref().unwrap_or("")) } }));
-        }
-        (Some((r, _)), false) if replaced => ops.push(json!({ "op": "delete", "id": r })),
-        _ => {}
-    }
-    for (r, _) in renders.iter().skip(1) {
-        ops.push(json!({ "op": "delete", "id": r }));
-    }
 
     // the unpacking record
     let state = if replaced && leftovers {

@@ -30,6 +30,18 @@ pub fn has_type(view: &Value, type_: &str) -> bool {
         .is_some_and(|t| t.iter().any(|x| x.get("type").and_then(Value::as_str) == Some(type_)))
 }
 
+/// Whether the object is a document: it carries `dms:Document`, or a subtype of it (a mail, a mail
+/// attachment). The kernel lists in `types` the types attached to the object; an object created
+/// as a subtype lists the subtype there, not `dms:Document`, but its part of `dms:Document` (the
+/// supertype's attributes) is in `parts`.
+pub fn is_document(view: &Value) -> bool {
+    has_type(view, crate::DOCUMENT)
+        || view
+            .get("parts")
+            .and_then(Value::as_array)
+            .is_some_and(|p| p.iter().any(|x| x.get("type").and_then(Value::as_str) == Some(crate::DOCUMENT)))
+}
+
 pub fn media_type(view: &Value) -> Option<&str> {
     view.get("content")?.get("mediaType")?.as_str()
 }

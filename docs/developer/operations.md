@@ -424,7 +424,9 @@ from `from` to `room`. `rooms` lists the document's rooms afterwards. Checked
 in this order, before anything is written:
 
 1. The caller and the module's carrier read the document (else
-   `object.not_found`); it is a `dms:Document` (`dms.not_a_document`).
+   `object.not_found`); it is a `dms:Document` or of a subtype of it
+   (`dms.not_a_document` otherwise; the kernel lists a subtype in `types` and the
+   part of `dms:Document` in `parts`).
 2. The caller is a clerk in `room` and, with `from`, in `from`. The module asks
    `create@dms:Binder` at the room: at a room the kernel answers only
    `create@<type>`, and of the module's profiles only `clerk` may create
@@ -435,9 +437,10 @@ in this order, before anything is written:
    `rights.denied`. A document that lies in `room` already is no error, with
    or without `from` (see below: with `from` it only leaves `from`).
 3. For a document that is not frozen, the caller must also be able to write
-   it (`write@dms:Document`, the document type only: a document of 0.4 still
-   carries an attached `dms:Rendition` or `dms:UnpackAttempt` until
-   `upgradeStock` detaches it, and no profile of callers writes those): placing an object in a room gives it every right that holds there, so a
+   it as a `dms:Document` (`write@dms:Document`); rights on other types of the
+   object are not asked (a mail's own type, or the `dms:Rendition` and
+   `dms:UnpackAttempt` a document of 0.4 carries until `upgradeStock`
+   detaches them): placing an object in a room gives it every right that holds there, so a
    mere reader could otherwise take a document into a room where they write and
    delete. For a frozen document the room rights are enough.
 4. Refused: a part of an archive (`dms.part_follows_whole`: parts lie where
@@ -515,7 +518,8 @@ nothing out of step changes nothing.
 - **Who may call it:** whoever reads each document named; there is no other
   check. A document the caller cannot read answers `object.not_found`, and so
   does one the module's carrier cannot read; an object that is not a
-  `dms:Document` answers `dms.not_a_document`. Nothing moves then, also for
+  `dms:Document` (or of a subtype of it, such as a mail attachment) answers
+  `dms.not_a_document`. Nothing moves then, also for
   the other ids. The call only mirrors where the whole lies;
   whoever moved the whole decided that.
 - **Only loose objects of the document move** (see

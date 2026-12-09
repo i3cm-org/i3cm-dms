@@ -1,7 +1,7 @@
 # Planned: the module on kernel 0.12
 
 > **Status: in progress.** Except the rows marked done below, nothing on this page is built yet.
-> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-rc.3, the candidate for 0.5.0, for kernel 0.12.4, which the
+> The released module is 0.4.3 for kernel 0.11.3 (described on `main`). This branch holds 0.5.0-rc.4, the candidate for 0.5.0, for kernel 0.12.4, which the
 > other pages describe. **Version 0.5.0 holds the steps marked done below;** the steps marked for
 > 0.5.1 follow in that version. Version 0.5.0 will run on kernel 0.12.4 or later only, and a tenant
 > moves to it in one step. Details may change until 0.5.0 is tagged. Open questions are marked and collected at the end.

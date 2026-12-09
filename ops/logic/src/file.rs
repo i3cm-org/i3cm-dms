@@ -73,7 +73,7 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
     // 1: the object
     caller.get(id)?;
     let view = system.get(id)?;
-    if !has_type(&view, DOCUMENT) {
+    if !crate::view::is_document(&view) {
         return Err(error(
             "dms.not_a_document",
             "only documents are filed",
