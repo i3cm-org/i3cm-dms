@@ -348,3 +348,20 @@ fn file_with_from_takes_a_document_out_of_from_when_it_lies_in_room_already() {
     run_file(&clerk, &s, &json!({ "id": ID, "room": "r-a", "from": "r-b" })).unwrap();
     assert_eq!(s.ops(), vec![json!({ "op": "move", "id": ID, "room": "r-a", "from": "r-b" })]);
 }
+
+/// A document of an earlier version still carries an attached rendition until `upgradeStock`
+/// detaches it; a clerk who may write documents files it, as the clerk may change it. The check
+/// asks for `write` on the document type only, not on every explicit type of the object.
+#[test]
+fn a_document_with_an_attached_record_of_an_earlier_version_is_filed() {
+    let types = json!([{ "type": "dms:Document" }, { "type": "dms:Rendition" }]);
+    let s = carrier(doc(json!({ "types": types })));
+    let mut clerk = caller(&[("r-c", WRITE_DOCS), (ID, "write@dms:Document")]);
+    clerk.views.insert(ID.into(), json!({ "id": ID, "types": types }));
+    assert!(file(&clerk, &s, json!({ "id": ID, "room": "r-c" })).is_ok());
+    // write on the document type is still needed
+    let mut reader = caller(&[("r-c", WRITE_DOCS)]);
+    reader.views.insert(ID.into(), json!({ "id": ID, "types": types }));
+    let e = file(&reader, &s, json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+}

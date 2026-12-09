@@ -79,11 +79,30 @@ thread_local! {
     /// The objects created in the current call, with their types: one order of the call, whatever
     /// identity ordered them.
     static CALL: RefCell<HashMap<String, Vec<String>>> = RefCell::new(HashMap::new());
+    /// Whether a call is open ([`new_call`] up to the end of [`atomically`]): only then are local
+    /// names and ended texts checked across the orders of the call.
+    static OPEN: Cell<bool> = const { Cell::new(false) };
+    /// The local names used in the open call, by every identity: the kernel keeps one namespace of
+    /// them for all orders and hooks of a call.
+    static REFS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    /// Texts written (`true`) or ended (`false`) in the open call, by `(id, text type)`.
+    static TEXTS: RefCell<HashMap<(String, String), bool>> = RefCell::new(HashMap::new());
 }
 
-/// Starts a new call: forgets the objects created so far. [`atomically`] does this too.
+/// Starts a new call: forgets the objects, local names and ended texts of the call before, and
+/// checks from now on, as the kernel does, that
+/// - a local name is used once in all orders of the call (`order.duplicate_ref` otherwise);
+/// - a text that is ended exists (`text.none` otherwise): written before in the call, or listed
+///   in the object's view (`texts`) or in `texts` of the host and not ended before in the call. Ending `dms:md`
+///   runs the module's hook on `md` within the order, and the hook ends `dms:mdplain`: the test
+///   host ends `mdplain` with it.
+///
+/// [`atomically`] starts a call and closes it at its end.
 pub fn new_call() {
     CALL.with(|c| c.borrow_mut().clear());
+    REFS.with(|c| c.borrow_mut().clear());
+    TEXTS.with(|c| c.borrow_mut().clear());
+    OPEN.with(|o| o.set(true));
 }
 
 /// Ends whose target end is a datum too (`@partOf`): linking needs `write` on the target.
@@ -135,6 +154,7 @@ pub fn atomically<T>(hosts: &[&Fake], op: impl FnOnce() -> Result<T, String>) ->
         h.poisoned.set(false);
     }
     let mut out = op();
+    OPEN.with(|o| o.set(false));
     if out.is_ok() && hosts.iter().any(|h| h.poisoned.get()) {
         out = Err(error("order.failed", "an order of the call failed", json!({})));
     }
@@ -288,7 +308,26 @@ impl Host for Fake {
         if is_room && !art.starts_with("create@") {
             return Ok(false);
         }
-        Ok(self.may.iter().any(|a| a == art) || self.may_on.iter().any(|(i, a)| i == id && a == art))
+        let listed = |art: &str| self.may.iter().any(|a| a == art) || self.may_on.iter().any(|(i, a)| i == id && a == art);
+        if listed(art) {
+            return Ok(true);
+        }
+        // as the kernel: `write` asks for each explicit type of the object, `write@ns:Type` for one
+        // type the object carries
+        let types: Vec<String> = self
+            .views
+            .get(id)
+            .and_then(|v| v.get("types").and_then(Value::as_array))
+            .map(|a| a.iter().filter_map(|t| t["type"].as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        if art == "write" {
+            return Ok(!types.is_empty() && types.iter().all(|t| listed(&format!("write@{t}"))));
+        }
+        if let Some(t) = art.strip_prefix("write@") {
+            // a view without types (the test does not care) carries any type
+            return Ok(listed("write") && (types.is_empty() || types.iter().any(|x| x == t)));
+        }
+        Ok(false)
     }
     fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
         self.texts
@@ -421,7 +460,52 @@ impl Fake {
                 json!({ "art": art, "type": t, "op_index": i }),
             ))
         };
+        let open = OPEN.with(Cell::get);
         for (i, op) in list.iter().enumerate() {
+            if open
+                && op["op"] == "create"
+                && let Some(local) = op["ref"].as_str()
+                && !REFS.with(|r| r.borrow_mut().insert(local.to_string()))
+            {
+                self.poisoned.set(true);
+                return Err(error(
+                    "order.duplicate_ref",
+                    "local reference used twice",
+                    json!({ "ref": local, "op_index": i }),
+                ));
+            }
+            if open && op["op"] == "text" && !op["content"].is_null() {
+                let key = (
+                    resolve(op["id"].as_str().unwrap_or("")),
+                    op["textType"].as_str().unwrap_or("").to_string(),
+                );
+                TEXTS.with(|e| e.borrow_mut().insert(key, true));
+            }
+            if open && op["op"] == "text" && op["content"].is_null() {
+                let id = resolve(op["id"].as_str().unwrap_or(""));
+                let text = op["textType"].as_str().unwrap_or("").to_string();
+                let exists = |t: &str| {
+                    let key = (id.clone(), t.to_string());
+                    let stored = self.views.get(&id).is_some_and(|v| crate::view::has_text(v, t)) || self.texts.contains_key(&key);
+                    TEXTS.with(|e| e.borrow().get(&key).copied()).unwrap_or(stored)
+                };
+                if !exists(&text) {
+                    self.poisoned.set(true);
+                    return Err(error(
+                        "text.none",
+                        "the object has no such text",
+                        json!({ "id": id, "textType": text, "op_index": i }),
+                    ));
+                }
+                let cascade = text == crate::TEXT_MD && exists(crate::TEXT_MDPLAIN);
+                TEXTS.with(|e| {
+                    let mut e = e.borrow_mut();
+                    e.insert((id.clone(), text.clone()), false);
+                    if cascade {
+                        e.insert((id.clone(), crate::TEXT_MDPLAIN.to_string()), false);
+                    }
+                });
+            }
             match op["op"].as_str().unwrap_or("") {
                 "create" => {
                     let types: Vec<String> = op["types"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();

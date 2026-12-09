@@ -77,8 +77,8 @@ fn first_content_sets_the_hash_and_creates_the_record() {
         f.ops(),
         vec![
             json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentHash": "sha256:bbbb" } } }),
-            json!({ "op": "create", "ref": "rr", "room": "dms-work", "types": { RR: { "documentId": ID, "mediaType": "application/pdf", "hasMd": false, "mdTries": 0 } } }),
-            json!({ "op": "link", "reference": "dms:RenderRecord.document", "from": "rr", "to": ID }),
+            json!({ "op": "create", "ref": "dms-rr-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { RR: { "documentId": ID, "mediaType": "application/pdf", "hasMd": false, "mdTries": 0 } } }),
+            json!({ "op": "link", "reference": "dms:RenderRecord.document", "from": "dms-rr-00000000-0000-0000-0000-000000000001", "to": ID }),
         ]
     );
 }
@@ -152,7 +152,6 @@ fn replaced_content_discards_texts_images_and_rendition_and_resets_the_record() 
         vec![
             json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentHash": "sha256:bbbb" } } }),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null }),
-            json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": null }),
             json!({ "op": "delete", "id": "i1" }),
             json!({ "op": "delete", "id": "i2" }),
             json!({ "op": "detach", "id": ID, "type": "dms:Rendition" }),
@@ -191,9 +190,11 @@ fn replaced_content_of_another_kind_swaps_the_records() {
     let ops = f.ops();
     assert!(ops.contains(&json!({ "op": "delete", "id": RREC })));
     assert!(ops.contains(
-        &json!({ "op": "create", "ref": "ur", "room": "dms-work", "types": { UR: { "documentId": ID, "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 } } })
+        &json!({ "op": "create", "ref": "dms-ur-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { UR: { "documentId": ID, "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 } } })
     ));
-    assert!(ops.contains(&json!({ "op": "link", "reference": "dms:UnpackRecord.document", "from": "ur", "to": ID })));
+    assert!(ops.contains(
+        &json!({ "op": "link", "reference": "dms:UnpackRecord.document", "from": "dms-ur-00000000-0000-0000-0000-000000000001", "to": ID })
+    ));
 }
 
 #[test]
@@ -496,4 +497,55 @@ fn replaced_content_empties_the_docling_fields() {
     for field in ["doclingOutcome", "doclingTries", "doclingBacklog", "doclingNote"] {
         assert!(reset["types"][RR].get(field).is_some_and(Value::is_null), "{field}: {reset}");
     }
+}
+
+fn run_on(f: &Fake, id: &str) -> Result<Value, String> {
+    on_content(
+        f,
+        &json!({ "phase": "after", "on": "content", "type": "dms:Document", "id": id, "op": "onContent" }),
+    )
+}
+
+/// All orders and hooks of one call share one namespace of local names: an order that writes the
+/// content of two documents runs this hook twice in the same call, and each new record has a name
+/// of its own.
+#[test]
+fn two_contents_in_one_call_create_their_records_under_their_own_names() {
+    let other = "00000000-0000-0000-0000-000000000002";
+    let mut second = view(None, "application/pdf", &[], &[], false);
+    second["id"] = json!(other);
+    let f = Fake::new(view(None, "application/pdf", &[], &[], false)).with(other, second);
+    super::fake::atomically(&[&f], || {
+        run_on(&f, ID)?;
+        run_on(&f, other)
+    })
+    .unwrap();
+    let refs: Vec<Value> = f.ops().iter().filter(|o| o["op"] == "create").map(|o| o["ref"].clone()).collect();
+    assert_eq!(refs, vec![json!(format!("dms-rr-{ID}")), json!(format!("dms-rr-{other}"))]);
+}
+
+/// Ending `md` runs the hook on `md` within the same order, which ends `mdplain`: the content hook
+/// ends only `md`, and the call goes through.
+#[test]
+fn replaced_content_of_a_document_with_md_ends_only_md_in_the_call() {
+    let f = with_records(
+        Fake::new(view(Some("sha256:aaaa"), "application/pdf", &["dms:md", "dms:mdplain"], &[], false)),
+        vec![rrec()],
+    );
+    super::fake::atomically(&[&f], || run_on(&f, ID)).unwrap();
+    let texts: Vec<Value> = f.ops().into_iter().filter(|o| o["op"] == "text").collect();
+    assert_eq!(
+        texts,
+        vec![json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null })]
+    );
+    // a document with mdplain only (a plain text) ends that
+    let f = with_records(
+        Fake::new(view(Some("sha256:aaaa"), "text/plain", &["dms:mdplain"], &[], false)),
+        vec![record(RR, RREC, ID, json!({ "mediaType": "text/plain", "hasMd": false }))],
+    );
+    super::fake::atomically(&[&f], || run_on(&f, ID)).unwrap();
+    assert!(
+        f.ops()
+            .contains(&json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": null }))
+    );
 }

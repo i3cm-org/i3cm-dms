@@ -113,11 +113,11 @@ fn a_document_without_a_record_gets_one_when_it_is_renderable() {
     let ops = f.ops();
     assert_eq!(
         ops[1],
-        json!({ "op": "create", "ref": "rr", "room": "dms-work", "types": { RR: { "documentId": ID, "mediaType": "application/pdf", "hasMd": true, "mdTries": 0 } } })
+        json!({ "op": "create", "ref": "dms-rr-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { RR: { "documentId": ID, "mediaType": "application/pdf", "hasMd": true, "mdTries": 0 } } })
     );
     assert_eq!(
         ops[2],
-        json!({ "op": "link", "reference": "dms:RenderRecord.document", "from": "rr", "to": ID })
+        json!({ "op": "link", "reference": "dms:RenderRecord.document", "from": "dms-rr-00000000-0000-0000-0000-000000000001", "to": ID })
     );
     for media in ["message/rfc822", "application/x-unknown"] {
         let f = carrier(media, &[("dms:md", MD)], vec![]);

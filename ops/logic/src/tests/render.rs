@@ -77,9 +77,9 @@ fn ok_writes_the_record_as_the_renderer_and_images_and_texts_as_the_carrier() {
     assert_eq!(
         system.ops(),
         vec![
-            json!({ "op": "create", "ref": "img0", "room": "room-d", "types": { "dms:Image": { "name": "img-001.png", "page": 1, "caption": "Logo" } } }),
-            json!({ "op": "content", "id": "img0", "mediaType": "image/png", "filename": "img-001.png", "ticket": "tk_i" }),
-            json!({ "op": "link", "reference": "dms:Image.document", "from": "img0", "to": ID }),
+            json!({ "op": "create", "ref": "dms-img-00000000-0000-0000-0000-000000000001-0", "room": "room-d", "types": { "dms:Image": { "name": "img-001.png", "page": 1, "caption": "Logo" } } }),
+            json!({ "op": "content", "id": "dms-img-00000000-0000-0000-0000-000000000001-0", "mediaType": "image/png", "filename": "img-001.png", "ticket": "tk_i" }),
+            json!({ "op": "link", "reference": "dms:Image.document", "from": "dms-img-00000000-0000-0000-0000-000000000001-0", "to": ID }),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](images/img-001.png/img-001.png)" }),
         ]
     );
@@ -524,9 +524,9 @@ fn poor_at_the_last_stage_stores_its_images() {
         system.ops(),
         vec![
             json!({ "op": "delete", "id": "i1" }),
-            json!({ "op": "create", "ref": "img0", "room": "room-d", "types": { "dms:Image": { "name": "img-001.png", "page": 1, "caption": "Logo" } } }),
-            json!({ "op": "content", "id": "img0", "mediaType": "image/png", "filename": "img-001.png", "ticket": "tk_i" }),
-            json!({ "op": "link", "reference": "dms:Image.document", "from": "img0", "to": ID }),
+            json!({ "op": "create", "ref": "dms-img-00000000-0000-0000-0000-000000000001-0", "room": "room-d", "types": { "dms:Image": { "name": "img-001.png", "page": 1, "caption": "Logo" } } }),
+            json!({ "op": "content", "id": "dms-img-00000000-0000-0000-0000-000000000001-0", "mediaType": "image/png", "filename": "img-001.png", "ticket": "tk_i" }),
+            json!({ "op": "link", "reference": "dms:Image.document", "from": "dms-img-00000000-0000-0000-0000-000000000001-0", "to": ID }),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](images/img-001.png/img-001.png)" }),
         ]
     );
@@ -658,10 +658,10 @@ fn a_frozen_document_gets_loose_images() {
     assert_eq!(
         system.ops(),
         vec![
-            json!({ "op": "create", "ref": "img0", "room": "room-d", "types": { "dms:Image": { "name": "img-001.png", "looseOf": ID, "page": 1, "caption": "Logo" } } }),
-            json!({ "op": "content", "id": "img0", "mediaType": "image/png", "filename": "img-001.png", "ticket": "tk_i" }),
-            json!({ "op": "link", "reference": "dms:Image.of", "from": "img0", "to": ID }),
-            json!({ "op": "place", "id": "img0", "room": "room-e" }),
+            json!({ "op": "create", "ref": "dms-img-00000000-0000-0000-0000-000000000001-0", "room": "room-d", "types": { "dms:Image": { "name": "img-001.png", "looseOf": ID, "page": 1, "caption": "Logo" } } }),
+            json!({ "op": "content", "id": "dms-img-00000000-0000-0000-0000-000000000001-0", "mediaType": "image/png", "filename": "img-001.png", "ticket": "tk_i" }),
+            json!({ "op": "link", "reference": "dms:Image.of", "from": "dms-img-00000000-0000-0000-0000-000000000001-0", "to": ID }),
+            json!({ "op": "place", "id": "dms-img-00000000-0000-0000-0000-000000000001-0", "room": "room-e" }),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": "# A\n\n![](loose-images/img-001.png/img-001.png)" }),
         ]
     );

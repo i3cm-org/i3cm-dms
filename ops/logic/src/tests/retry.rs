@@ -74,7 +74,6 @@ fn retry_render_resets_the_record_and_clears_the_attempt() {
         vec![
             reset_render_record(RREC, "application/pdf"),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null }),
-            json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": null }),
             json!({ "op": "delete", "id": "i1" }),
             json!({ "op": "detach", "id": ID, "type": "dms:Rendition" }),
         ]
@@ -143,8 +142,8 @@ fn retry_render_creates_a_missing_record_or_refuses() {
     assert_eq!(
         system.ops(),
         vec![
-            json!({ "op": "create", "ref": "rr", "room": "dms-work", "types": { RR: { "documentId": ID, "mediaType": "application/pdf", "hasMd": false, "mdTries": 0 } } }),
-            json!({ "op": "link", "reference": "dms:RenderRecord.document", "from": "rr", "to": ID }),
+            json!({ "op": "create", "ref": "dms-rr-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { RR: { "documentId": ID, "mediaType": "application/pdf", "hasMd": false, "mdTries": 0 } } }),
+            json!({ "op": "link", "reference": "dms:RenderRecord.document", "from": "dms-rr-00000000-0000-0000-0000-000000000001", "to": ID }),
         ]
     );
     for media in ["application/x-unknown", "message/rfc822"] {
@@ -198,7 +197,6 @@ fn retry_unpack_resets_the_record_once_the_parts_are_gone() {
             json!({ "op": "update", "id": UREC, "types": { UR: reset_unpack_values(None) } }),
             json!({ "op": "delete", "id": "p1" }),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null }),
-            json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": null }),
             json!({ "op": "detach", "id": ID, "type": "dms:UnpackAttempt" }),
             json!({ "op": "update", "id": ID, "types": { "dms:Document": { "unpackState": null } } }),
         ]
@@ -234,8 +232,8 @@ fn retry_unpack_creates_a_missing_record_and_refuses_documents_that_are_no_archi
     assert_eq!(
         system.ops(),
         vec![
-            json!({ "op": "create", "ref": "ur", "room": "dms-work", "types": { UR: { "documentId": ID, "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 } } }),
-            json!({ "op": "link", "reference": "dms:UnpackRecord.document", "from": "ur", "to": ID }),
+            json!({ "op": "create", "ref": "dms-ur-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { UR: { "documentId": ID, "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 } } }),
+            json!({ "op": "link", "reference": "dms:UnpackRecord.document", "from": "dms-ur-00000000-0000-0000-0000-000000000001", "to": ID }),
         ]
     );
     let system = carrier(doc("application/pdf", &["dms:md"], json!({})), vec![]);
@@ -426,4 +424,21 @@ fn retry_render_empties_the_backlog_mark() {
     for field in ["doclingOutcome", "doclingTries", "doclingBacklog", "doclingNote", "mdNote"] {
         assert!(reset.get(field).is_some_and(Value::is_null), "{field}: {reset}");
     }
+}
+
+/// Rendering again in one call: ending `md` runs the hook on `md`, which ends `mdplain`; the
+/// operation ends only `md`, so the call goes through.
+#[test]
+fn retry_render_goes_through_in_one_call_with_md_and_mdplain() {
+    let view = doc("application/pdf", &["dms:md", "dms:mdplain"], json!({}));
+    let rec = record(
+        RR,
+        RREC,
+        ID,
+        json!({ "mediaType": "application/pdf", "hasMd": true, "mdOutcome": "ok", "mdTries": 1 }),
+    );
+    let system = carrier(view, vec![rec]);
+    let caller = clerk("r-a");
+    super::fake::atomically(&[&caller, &system], || run(&caller, &system, "render")).unwrap();
+    assert!(!system.ops().iter().any(|o| o["textType"] == "dms:mdplain"));
 }

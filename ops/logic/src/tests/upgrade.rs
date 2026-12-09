@@ -323,10 +323,10 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
     assert_eq!(
         first,
         json!([
-            { "op": "create", "ref": "rr", "room": crate::WORK_ROOM, "types": { "dms:RenderRecord": {
+            { "op": "create", "ref": "dms-rr-d01", "room": crate::WORK_ROOM, "types": { "dms:RenderRecord": {
                 "mdStage": "ocr", "mdOutcome": "ok", "mdTries": 1, "mdTriedAt": TRIED, "mdTool": "tool",
                 "documentId": "d01", "mediaType": PDF, "hasMd": true, "doclingBacklog": true } } },
-            { "op": "link", "reference": "dms:RenderRecord.document", "from": "rr", "to": "d01" },
+            { "op": "link", "reference": "dms:RenderRecord.document", "from": "dms-rr-d01", "to": "d01" },
             { "op": "detach", "id": "d01", "type": "dms:Rendition" },
         ])
     );
@@ -895,4 +895,28 @@ fn skip_travels_in_next() {
     let last = section(&f, &mut run, next).unwrap().unwrap();
     assert_eq!(run.report.failed_ids, vec!["d055".to_string()]);
     assert!(last.skip.is_empty(), "skip ends with its step");
+}
+
+/// One call creates many records: all orders of a call share one namespace of local names, so
+/// each new record is named by its document.
+#[test]
+fn one_call_creates_several_records_under_their_own_names() {
+    let f = stock();
+    let c = clerk();
+    atomically(&[&f], || upgrade_stock(&c, &f, &json!({}))).unwrap();
+    let refs: Vec<String> = f
+        .ops()
+        .iter()
+        .filter(|o| o["op"] == "create")
+        .map(|o| o["ref"].as_str().unwrap().to_string())
+        .collect();
+    assert!(refs.len() > 1, "{refs:?}");
+    let mut unique = refs.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), refs.len(), "{refs:?}");
+    assert!(
+        refs.contains(&"dms-rr-d01".to_string()) && refs.contains(&"dms-ur-d07".to_string()),
+        "{refs:?}"
+    );
 }

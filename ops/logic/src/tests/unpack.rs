@@ -49,9 +49,9 @@ fn hosts(mut view: Value) -> (Fake, Fake) {
     let mut caller = Fake::new(json!({ "id": ID }));
     caller.may_on = vec![(REC.into(), "write".into()), (ID.into(), "derive".into())];
     let rec = record(REC, ID, Some(7), attrs);
-    let mut system = Fake::new(view)
-        .with(REC, rec.clone())
-        .creating(json!({ "p0": "part-0", "p1": "part-1" }));
+    let mut system = Fake::new(view).with(REC, rec.clone()).creating(
+        json!({ "dms-part-00000000-0000-0000-0000-000000000001-0": "part-0", "dms-part-00000000-0000-0000-0000-000000000001-1": "part-1" }),
+    );
     system.query_items.push(rec);
     (caller, system)
 }
@@ -111,12 +111,12 @@ fn parts_are_created_as_the_carrier_and_counted_in_the_callers_record() {
     assert_eq!(
         system.ops(),
         vec![
-            json!({ "op": "create", "ref": "p0", "room": "room-a", "types": { "dms:Document": { "title": "b.pdf", "archivePath": "a/b.pdf", "archiveId": ID } } }),
-            json!({ "op": "link", "reference": "dms:Document.container", "from": "p0", "to": ID }),
-            json!({ "op": "content", "id": "p0", "mediaType": "application/pdf", "filename": "b.pdf", "ticket": "tk_10" }),
-            json!({ "op": "create", "ref": "p1", "room": "room-a", "types": { "dms:Document": { "title": "c.pdf", "archivePath": "c.pdf", "archiveId": ID } } }),
-            json!({ "op": "link", "reference": "dms:Document.container", "from": "p1", "to": ID }),
-            json!({ "op": "content", "id": "p1", "mediaType": "application/pdf", "filename": "c.pdf", "ticket": "tk_5" }),
+            json!({ "op": "create", "ref": "dms-part-00000000-0000-0000-0000-000000000001-0", "room": "room-a", "types": { "dms:Document": { "title": "b.pdf", "archivePath": "a/b.pdf", "archiveId": ID } } }),
+            json!({ "op": "link", "reference": "dms:Document.container", "from": "dms-part-00000000-0000-0000-0000-000000000001-0", "to": ID }),
+            json!({ "op": "content", "id": "dms-part-00000000-0000-0000-0000-000000000001-0", "mediaType": "application/pdf", "filename": "b.pdf", "ticket": "tk_10" }),
+            json!({ "op": "create", "ref": "dms-part-00000000-0000-0000-0000-000000000001-1", "room": "room-a", "types": { "dms:Document": { "title": "c.pdf", "archivePath": "c.pdf", "archiveId": ID } } }),
+            json!({ "op": "link", "reference": "dms:Document.container", "from": "dms-part-00000000-0000-0000-0000-000000000001-1", "to": ID }),
+            json!({ "op": "content", "id": "dms-part-00000000-0000-0000-0000-000000000001-1", "mediaType": "application/pdf", "filename": "c.pdf", "ticket": "tk_5" }),
         ]
     );
     let queries = system.queries.borrow();
@@ -428,10 +428,10 @@ fn a_frozen_archive_gets_loose_parts() {
     assert_eq!(
         system.ops(),
         vec![
-            json!({ "op": "create", "ref": "p0", "room": "room-a", "types": { "dms:Document": { "title": "b.pdf", "archivePath": "a/b.pdf", "archiveId": ID, "looseOf": ID } } }),
-            json!({ "op": "link", "reference": "dms:Document.containerOf", "from": "p0", "to": ID }),
-            json!({ "op": "place", "id": "p0", "room": "room-b" }),
-            json!({ "op": "content", "id": "p0", "mediaType": "application/pdf", "filename": "b.pdf", "ticket": "tk_10" }),
+            json!({ "op": "create", "ref": "dms-part-00000000-0000-0000-0000-000000000001-0", "room": "room-a", "types": { "dms:Document": { "title": "b.pdf", "archivePath": "a/b.pdf", "archiveId": ID, "looseOf": ID } } }),
+            json!({ "op": "link", "reference": "dms:Document.containerOf", "from": "dms-part-00000000-0000-0000-0000-000000000001-0", "to": ID }),
+            json!({ "op": "place", "id": "dms-part-00000000-0000-0000-0000-000000000001-0", "room": "room-b" }),
+            json!({ "op": "content", "id": "dms-part-00000000-0000-0000-0000-000000000001-0", "mediaType": "application/pdf", "filename": "b.pdf", "ticket": "tk_10" }),
         ]
     );
     // not frozen, two rooms: parts as before, no place (the kernel lists them in all rooms)
@@ -670,7 +670,7 @@ fn foreign_fields_of_the_caller_are_ignored() {
     let ops = system.ops();
     assert_eq!(
         ops[0],
-        json!({ "op": "create", "ref": "p0", "room": "room-a", "types": { "dms:Document": { "title": "a.pdf", "archivePath": "a.pdf", "archiveId": ID } } })
+        json!({ "op": "create", "ref": "dms-part-00000000-0000-0000-0000-000000000001-0", "room": "room-a", "types": { "dms:Document": { "title": "a.pdf", "archivePath": "a.pdf", "archiveId": ID } } })
     );
     assert!(!ops.to_vec().iter().any(|o| o.to_string().contains("room-of-my-choice")
         || o.to_string().contains("another-archive")
@@ -888,4 +888,39 @@ fn add_parts_refuses_upload() {
         "{e}"
     );
     assert!(caller.ops().is_empty() && system.ops().is_empty());
+}
+
+/// Three parts in one call: the content of each runs the content hook in the same call, which
+/// creates a rendering record per part; every local name of the call is its own.
+#[test]
+fn three_parts_and_their_content_hooks_in_one_call() {
+    let (caller, mut system) = hosts(archive("application/zip", None, &[], None));
+    // the former local names too, so that a former build meets the hooks rather than a missing name
+    system.created = Value::Object(
+        (0..3)
+            .flat_map(|i| {
+                [
+                    (format!("dms-part-{ID}-{i}"), json!(format!("part-{i}"))),
+                    (format!("p{i}"), json!(format!("part-{i}"))),
+                ]
+            })
+            .collect(),
+    );
+    for i in 0..3 {
+        let mut v = super::content::view(None, "application/pdf", &[], &[], false);
+        v["id"] = json!(format!("part-{i}"));
+        system.views.insert(format!("part-{i}"), v);
+    }
+    let p = params(vec![part("a.pdf", 1), part("b.pdf", 2), part("c.pdf", 3)]);
+    let out = super::fake::atomically(&[&caller, &system], || {
+        let out = add_parts(&caller, &system, &p, NOW)?;
+        for i in 0..3 {
+            crate::on_content(&system, &json!({ "id": format!("part-{i}") }))?;
+        }
+        Ok(out)
+    })
+    .unwrap();
+    assert_eq!(out["parts"].as_array().unwrap().len(), 3);
+    let creates = system.ops().iter().filter(|o| o["op"] == "create").count();
+    assert_eq!(creates, 6, "three parts and their rendering records");
 }

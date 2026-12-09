@@ -34,7 +34,7 @@ fn other(id: &str, created: &str, source: Option<&str>, duplicate_of: Option<&st
 
 fn hosts(others: Vec<Value>) -> (Fake, Fake) {
     let caller = Fake::default()
-        .creating(json!({ "d": DOC }))
+        .creating(json!({ "dms-import": DOC }))
         .with("c1", json!({ "id": "c1" }))
         .with("c2", json!({ "id": "c2" }));
     let mut system = Fake::default().with(SRC, source_view()).with(DOC, doc_view(None));
@@ -56,10 +56,10 @@ fn the_callers_order_comes_before_any_write_of_the_carrier() {
     assert_eq!(
         caller.ops(),
         vec![
-            json!({ "op": "create", "ref": "d", "room": ROOM, "types": { "dms:Document": { "title": "scan.pdf" } } }),
-            json!({ "op": "content", "id": "d", "mediaType": "application/pdf", "ticket": "tk_1", "filename": "scan.pdf" }),
-            json!({ "op": "link", "reference": "dms:Document.concerns", "from": "d", "to": "c1" }),
-            json!({ "op": "link", "reference": "dms:Document.concerns", "from": "d", "to": "c2" }),
+            json!({ "op": "create", "ref": "dms-import", "room": ROOM, "types": { "dms:Document": { "title": "scan.pdf" } } }),
+            json!({ "op": "content", "id": "dms-import", "mediaType": "application/pdf", "ticket": "tk_1", "filename": "scan.pdf" }),
+            json!({ "op": "link", "reference": "dms:Document.concerns", "from": "dms-import", "to": "c1" }),
+            json!({ "op": "link", "reference": "dms:Document.concerns", "from": "dms-import", "to": "c2" }),
         ]
     );
     let orders = system.orders.borrow();
