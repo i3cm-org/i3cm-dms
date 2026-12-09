@@ -64,6 +64,8 @@ pub struct Fake {
     /// An order with an operation at this object (its `id`, `from` or `to`) fails with this error,
     /// as a write the module cannot foresee (a lock someone holds on the object).
     pub fail_at: Option<(String, String)>,
+    /// More objects as `fail_at`, each with its error.
+    pub fail_on: Vec<(String, String)>,
     /// When set, this identity's type rights as `art@type` (in every room), and its orders are
     /// checked as the kernel checks them, operation by operation: `create` needs `create` on each
     /// type; `place` and `move` need `place` on each explicit type of the object, or `create` for an
@@ -355,7 +357,7 @@ impl Host for Fake {
             self.poisoned.set(true);
             return Err(e.clone());
         }
-        if let Some((at, e)) = &self.fail_at {
+        for (at, e) in self.fail_at.iter().chain(self.fail_on.iter()) {
             let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();
             if list
                 .iter()

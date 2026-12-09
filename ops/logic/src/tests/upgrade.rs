@@ -232,6 +232,9 @@ fn apply(f: &mut Fake) {
                         }
                     }
                 }
+                "delete" => {
+                    f.views.remove(&resolve(&locals, &op["id"]));
+                }
                 other => panic!("the test does not apply {other}"),
             }
         }
@@ -919,4 +922,136 @@ fn one_call_creates_several_records_under_their_own_names() {
         refs.contains(&"dms-rr-d01".to_string()) && refs.contains(&"dms-ur-d07".to_string()),
         "{refs:?}"
     );
+}
+
+/// Calls `upgradeStock` from `first` to the end as an operator would: each call is a kernel order
+/// of its own; a call that fails (`dms.upgrade_object_failed`) writes nothing, and the next call
+/// goes on from its `next`. Returns the last answer, the summed counters of the successful calls
+/// and the number of failed calls.
+fn upgrade_through_failures(f: &mut Fake, first: Value) -> (Value, Value, usize) {
+    let c = clerk();
+    let mut params = first;
+    let (mut total, mut failed_calls, mut calls) = (json!({}), 0, 0);
+    loop {
+        calls += 1;
+        assert!(calls < 2000, "no end");
+        let out = atomically(&[&*f], || upgrade_stock(&c, &*f, &params));
+        match out {
+            Err(e) => {
+                let err: Value = serde_json::from_str(&e).unwrap();
+                assert_eq!(err["error_id"], "dms.upgrade_object_failed", "{e}");
+                assert!(f.orders.borrow().is_empty(), "the failed call writes nothing");
+                let next = &err["params"]["next"];
+                assert!(next["skip"].as_array().is_some_and(|s| s.len() <= 2), "{next}");
+                params = json!({ "next": next });
+                failed_calls += 1;
+            }
+            Ok(out) => {
+                apply(f);
+                add(&mut total, &out);
+                match out.get("next") {
+                    Some(n) => params = json!({ "next": n }),
+                    None => return (out, total, failed_calls),
+                }
+            }
+        }
+    }
+}
+
+/// 120 objects fail, 20 in each step, in one run over 180 objects: the run ends, every failure is
+/// marked once and reported, every other object comes over. A second run with `retryFailed`, once
+/// the cause is gone, clears the marks and brings the 120 over too.
+#[test]
+fn a_run_with_120_failures_in_every_step_ends_and_a_retry_brings_them_over() {
+    let attempt = json!({ "unpackOutcome": "ok", "unpackParts": 1, "unpackBytes": 1, "unpackTries": 1 });
+    let mut objects = vec![];
+    let mut with_md: Vec<String> = vec![];
+    let mut binder_docs: Vec<String> = vec![];
+    // per step 30 documents, the first 20 of them fail
+    let ids = |p: &str| (0..30).map(move |i| format!("{p}{i:02}")).collect::<Vec<_>>();
+    for id in ids("a") {
+        objects.push(rendition(doc(&id, Some(PDF)), "text", "ok", 1));
+    }
+    for id in ids("b") {
+        objects.push(attached(doc(&id, Some(ZIP)), "dms:UnpackAttempt", attempt.clone()));
+    }
+    for id in ids("c") {
+        objects.push(unpack_state(doc(&id, Some(ZIP)), "waiting"));
+    }
+    for id in ids("d") {
+        objects.push(doc(&id, Some(PDF)));
+    }
+    for id in ids("e") {
+        objects.push(doc(&id, Some(DOCX)));
+        with_md.push(id);
+    }
+    for id in ids("f") {
+        objects.push(concerns(doc(&id, None), "x1"));
+        binder_docs.push(id);
+    }
+    let refs: Vec<&str> = binder_docs.iter().map(String::as_str).collect();
+    objects.push(binder("x1", &refs, &[]));
+    let md: Vec<&str> = with_md.iter().map(String::as_str).collect();
+    let mut f = tenant(objects, &md);
+    let failing: Vec<String> = ["a", "b", "c", "d", "e", "f"]
+        .iter()
+        .flat_map(|p| ids(p).into_iter().take(20))
+        .collect();
+    f.fail_on = failing.iter().map(|id| (id.clone(), LOCKED.to_string())).collect();
+
+    let (last, total, failed_calls) = upgrade_through_failures(&mut f, json!({}));
+    assert_eq!(failed_calls, 120, "each failure costs one call");
+    assert_eq!(last["failed"], 120);
+    assert_eq!(last["failedIds"].as_array().unwrap().len(), crate::upgrade::MAX_FAILED_IDS);
+    assert_eq!(total["failures"]["marked"], 120);
+    let marks: Vec<&Value> = f.views.values().filter(|v| v["types"][0]["type"] == "dms:UpgradeFailure").collect();
+    assert_eq!(marks.len(), 120);
+    // every other object came over
+    let ok = |p: &str| ids(p).into_iter().skip(20).collect::<Vec<_>>();
+    for p in ["a", "b", "c", "d", "e", "f"] {
+        for id in ok(p) {
+            assert!(in_step(&f, &id), "{id} came over");
+        }
+    }
+    for id in &failing {
+        assert!(!in_step(&f, id), "{id} stays as it was");
+    }
+
+    // the cause is gone: a run with retryFailed clears the marks and brings the rest over
+    f.fail_on.clear();
+    let (last, total, failed_calls) = upgrade_through_failures(&mut f, json!({ "retryFailed": true }));
+    assert_eq!(failed_calls, 0);
+    assert_eq!(
+        (last["failed"].clone(), total["failures"].clone()),
+        (json!(0), json!({ "marked": 0, "cleared": 120 }))
+    );
+    assert!(last.get("failedIds").is_none());
+    assert!(!f.views.values().any(|v| v["types"][0]["type"] == "dms:UpgradeFailure"));
+    for p in ["a", "b", "c", "d", "e", "f"] {
+        for id in ids(p) {
+            assert!(in_step(&f, &id), "{id} came over on the retry");
+        }
+    }
+}
+
+/// Whether the object of the test with 120 failures came over in its step (its id begins with the
+/// letter of the step).
+fn in_step(f: &Fake, id: &str) -> bool {
+    let has = |t: &str| f.views[id]["types"].as_array().unwrap().iter().any(|x| x["type"] == t);
+    let records = |t: &str| {
+        f.views
+            .values()
+            .filter(|v| v["types"][0]["type"] == t && v["parts"][0]["attributes"]["documentId"] == id)
+            .count()
+    };
+    match &id[..1] {
+        "a" => !has("dms:Rendition") && records("dms:RenderRecord") == 1,
+        "b" => !has("dms:UnpackAttempt") && records("dms:UnpackRecord") == 1,
+        "c" => f.views[id]["parts"][0]["attributes"].get("unpackState").is_none() && records("dms:UnpackRecord") == 1,
+        "d" => records("dms:RenderRecord") == 1,
+        "e" => f.texts.contains_key(&(id.to_string(), "dms:mdplain".to_string())),
+        _ => f.views["x1"]["references"]["items"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x == id)),
+    }
 }
