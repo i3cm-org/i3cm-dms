@@ -21,8 +21,9 @@ jobs:
       tag-runner: github                 # tag builds on GitHub-hosted runners
       rust-toolchain: stable
       typecat: true
-      # The kernel the module is built against (release 0.12.4, WIT i3cm:module@0.11.0).
-      kernel-ref: c724210081d655490b0b381c47086f7e47af9273
+      # The kernel the module is built against: the tag of release 0.12.4 (commit c724210,
+      # WIT i3cm:module@0.11.0).
+      kernel-ref: v0.12.4
 
   release:
     needs: ci

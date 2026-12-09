@@ -14,7 +14,7 @@ render and unpack documents.
 |---|---|---|
 | 0.4.3 | 0.11.3 | `i3cm:module@0.6.6` |
 | 0.5.0 | 0.12.4 or later | `i3cm:module@0.11.0` |
-| 0.5.1 | 0.12.4 or later (checked against the kernel commit named in `.github/workflows/ci.yml`) | `i3cm:module@0.11.0` |
+| 0.5.1 | 0.12.4 or later (checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.4`) | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.1 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
