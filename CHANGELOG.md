@@ -4,6 +4,16 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`) are steps towards the next version and are not tagged; release candidates (`-rc.N`) are
 tagged pre-releases.
 
+## Unreleased
+
+- Docs: the duration of `upgradeStock` is measured and given in place of "not measured yet"
+  (operator guide, operations reference, decision 0018, README, planned work).
+- Docs: the upgrade's steps find their work by search; only the step for `mdplain` reads every
+  document with `md` (operator guide, README).
+- Docs: decision 0018 has an addendum for 0.5.3; its item on the cursor is marked superseded.
+- Docs: the comment on `upgradeStock` in `i3cm/module.ts` names the parameters and rules of 0.5.3
+  (no change to the catalog).
+
 ## 0.5.3
 
 Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.2.

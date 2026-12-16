@@ -22,8 +22,8 @@ A module version runs only on the kernel it names. Version 0.5.3 needs kernel 0.
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
 rights, which kernel 0.12 refuses (`module.conditions_unsupported`). Upgrade the kernel and the module together. A tenant moves from
 0.4.3 to 0.5.3 in one step; its stock is then brought over by the operation `upgradeStock`,
-called repeatedly (see [Upgrading from 0.4](#upgrading-from-04); its duration on large tenants
-is not measured yet).
+called repeatedly (see [Upgrading from 0.4](#upgrading-from-04), which also gives measured
+durations).
 
 **Limits of 0.5.** Its `upgradeStock` brings
 the records, `mdplain` and the binders of the stock over (see
@@ -96,7 +96,8 @@ order of its own instead.
       objects (`waiting` stays, `started` without an attempt becomes `stale`);
    3. documents without a record get one: those without `md` whose media type a tool family
       handles, archives, and PDFs and images with `md` (`mdNote = "stage unknown"`);
-   4. `mdplain` is cut again from every `md` and written where it differs;
+   4. `mdplain` is cut again from every `md` and written where it differs (only in white space,
+      line endings or a byte order mark counts as no difference);
    5. documents filed into a binder through `concerns` are linked at the binder's `items`, and
       the link `concerns` is ended; a large binder takes several calls, and `next` then names
       the binder and the position in it.
@@ -138,12 +139,18 @@ waiting (see [How the backlog runs](#how-the-backlog-runs)). Records that failed
 over unchanged and stay out of the lists; a clerk starts them again with `retry`.
 
 **Size and duration.** Each call is one order under the kernel's time limit for an order (10 s).
-Every document costs a few reads and at most one write per step; the budget of a call is meant to
-stay well within the limit, but it is not measured on a large tenant yet. A call that exceeds it
-is taken back whole (nothing half written), and the same `next` meets the same work again. Steps
-1 and 2 query only what is left; steps 3 to 5 go through every document and binder, so the
-number of calls grows with the size of the tenant (about one call per 50 documents for each of
-steps 3 and 4).
+A call that exceeds it is taken back whole (nothing half written), and the same `next` meets the
+same work again. Every step finds its work by a search for what is not brought over yet, so a
+stock already brought over costs few calls; only the step for `mdplain` reads every document that
+has `md` (whether `mdplain` differs is no search), at most 10 documents per call. A pass after the
+first runs only the steps that left objects open.
+
+Measured: on a test tenant, calls of 50 objects took about 0.3 to 0.7 s each (at most 0.72 s in a
+run over 600 documents in 30 calls). On a large stock of mails the step for `mdplain` as it was
+before 0.5.3 (50 documents per call, no time budget) took a median of 10.6 s per call, and calls
+ran into the time limit, because rewriting `mdplain` updates the kernel's text and search indexes.
+That is why 0.5.3 cuts that step into sections of 10 documents, ends every call after 4 s and
+offers `skipMdplain`. With `skipMdplain`, a paused run on that stock finished in one call.
 
 **Checking the result.** Each answer carries the counters of its call; add them up. Afterwards:
 

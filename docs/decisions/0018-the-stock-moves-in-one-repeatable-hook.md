@@ -1,5 +1,8 @@
 # 0018 — The stock of earlier versions moves through one repeatable, budgeted operation that leaves frozen objects alone
 
+> The file name still says "hook" from the first draft; the stock moves through the operation
+> `upgradeStock`, not through a lifecycle hook (item 1).
+
 - Status: proposed
 - Date: 2026-12-08
 
@@ -42,7 +45,9 @@ frozen under 0.4.3 stay frozen, although binders are `@noFreeze` from now on.
    is passed over, a document in `items` is not linked again, `mdplain` in step is not written. A
    run from the beginning over a stock brought over writes nothing. Steps 1 and 2 find their work
    by queries for what is left; steps 3 to 5 go through every document or binder with a cursor,
-   since no query tells which of them still need work.
+   since no query tells which of them still need work. *Superseded by the addendum for 0.5.2:*
+   every step finds its work through a named filter; only the step for `mdplain` still reads every
+   document with `md`.
 5. **Frozen objects are asked first and left alone.** At a frozen document the new record is
    created all the same (an object of its own); the old record, `unpackState` and the link
    `concerns` stay, and no work list reads them. A frozen document is put into its binders'
@@ -93,6 +98,19 @@ frozen under 0.4.3 stay frozen, although binders are `@noFreeze` from now on.
    after the first runs only the steps that left objects open. The report lists the final marks,
    what the last pass left open, and what a step finds but cannot bring over (`unmigratable`).
 
+   **Addendum for 0.5.3: `mdplain` apart, smaller sections, a time budget.** On a large stock of
+   mails the step for `mdplain` took a median of 10.6 s per call with 50 documents and 8 MiB, and
+   calls ran into the kernel's limit of 10 s: rewriting `mdplain` updates the kernel's text and
+   search indexes. Since 0.5.3 that step handles at most 10 documents and 2 MiB of `md` and
+   `mdplain` per call (50 objects and 8 MiB elsewhere), and every call that has handled an object
+   ends with `more` after 4 s of wall time. A stored `mdplain` that differs from the new cut only
+   in a byte order mark, line endings, white space at line ends or blank lines is not written
+   again. Two options split the run: `skipMdplain: true` leaves the step for `mdplain` out of
+   every pass, and `only: "mdplain"` runs it alone to catch up later; both travel in `next` and
+   may be given with a `next` to switch a paused run. A `next` of 0.5.2 is taken as it is. With
+   `skipMdplain`, a paused run on that stock finished in one call; on a test tenant, calls of 50
+   objects took about 0.3 to 0.7 s.
+
 ## Alternatives considered
 
 - **A lifecycle hook** (`upgrade`, `activate`): runs in the one order that records the new version,
@@ -120,8 +138,11 @@ Upgrading never blocks the module, and an interrupted or repeated run does no ha
 call `upgradeStock` until it is done; until then a document not reached yet is in no work list
 (a clerk's `retry` gives it a record at once), and documents filed through `concerns` show in the
 view `binders` only once their binder is reached. Each call runs under the kernel's limit of 10 s
-for an order of module code (`ORDER_TIMEOUT`); the budget is not measured against it yet, and a call that exceeds it meets
-the same work again from the same `next`. Frozen documents keep the old records and links for
+for an order of module code (`ORDER_TIMEOUT`), and a call that exceeds it meets the same work
+again from the same `next`. Measured, calls of 50 objects took about 0.3 to 0.7 s on a test tenant
+(at most 0.72 s over 600 documents in 30 calls); on a large stock of mails the step for `mdplain`
+before 0.5.3 took a median of 10.6 s per call and timed out, which the addendum for 0.5.3
+answers. Frozen documents keep the old records and links for
 good: queries for `dms:Rendition` and `dms:UnpackAttempt` keep finding them. Documents of a
 frozen binder do not show in the view `binders`. The readers of scan sources and the documents in
 source rooms are a later step.

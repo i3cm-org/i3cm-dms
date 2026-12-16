@@ -18,10 +18,11 @@ small steps, each a pre-release `0.5.0-alpha.N` on a branch, reviewed before the
 | docling after the first text (0.5.0-alpha.3) | docling once more on PDFs and images after their text layer or OCR, replacing `md` on success; images reach docling also after OCR found no text; current work before the backlog | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | frozen documents, references (0.5.0-alpha.4) | binders hold their documents (`items`); the hook `checkSourceLink` goes | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | images and parts of frozen documents (0.5.0-alpha.5) | loose images and parts next to the frozen document (`of`, `containerOf`, mark `looseOf`), in all its rooms; `alignRooms`; `file` aligns them; `onGone` and `sweepRecords` delete them; `retry` catches up what 0.5.0-alpha.2 to alpha.4 left | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
-| upgrade of the stock (0.5.0-alpha.6) | the operation `upgradeStock`, called until done: records of earlier versions as objects, missing records, the docling backlog, `mdplain`, binders over `items`; repeatable, frozen stock counted | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md); one budgeted order per call, duration not measured yet |
+| upgrade of the stock (0.5.0-alpha.6) | the operation `upgradeStock`, called until done: records of earlier versions as objects, missing records, the docling backlog, `mdplain`, binders over `items`; repeatable, frozen stock counted | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md); one budgeted order per call |
 | every PDF and image to docling (0.5.0-alpha.7) | no OCR stage: images go to docling at once, a PDF's text layer gives a provisional text (`ok` or `poor`) that docling replaces; the OCR lists are gone, the stage `ocr` is refused, records of the former OCR go to docling; module interface 0.11.0 (kernel 0.12.4) | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | failures of the upgrade kept as marks (0.5.1) | `upgradeStock` marks an object whose write failed (`dms:UpgradeFailure` in the work room) and passes it over in every step and later run; a run always ends and reports the marked objects; `retryFailed` clears the marks and tries again | done, see [../CHANGELOG.md](../CHANGELOG.md) |
 | the upgrade finds its work by search (0.5.2) | every step of `upgradeStock` finds what is not brought over yet through a named filter, in passes until a pass moves nothing; a lock is no failure (the object stays open and the next pass tries it again); only real failures are marked, final after three | done, see [../CHANGELOG.md](../CHANGELOG.md) |
+| `mdplain` apart, measured calls (0.5.3) | `skipMdplain` and `only: "mdplain"`; the step for `mdplain` at most 10 documents and 2 MiB per call; a time budget of 4 s per call; `mdplain` that differs only in white space is not written again; a `next` of 0.5.2 is taken | done, see [../CHANGELOG.md](../CHANGELOG.md) |
 | upgrade of readers and rooms | the readers of scan sources get their assignments and documents move into their source's room, in the same budgeted way, with a measured duration | planned for 0.6.0; needs the kernel's filing rules and assignments from module code |
 | pages, icons, colours | a setup page per level, colours of the types (the icons of the default views came with 0.5.2) | planned for 0.6.0 |
 
@@ -113,10 +114,14 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
 
 ## Limits and behaviour to expect
 
-- `upgradeStock` runs one budgeted order per call (at most 50 objects, 8 MiB of `md` and
-  `mdplain`), each under the kernel's limit of 10 s for an order of module code (`ORDER_TIMEOUT`);
-  the budget is not measured against it yet. *To be measured:* the duration of
-  a call and of the whole run per 1,000 documents. *Planned, if the kernel offers it:* running
+- `upgradeStock` runs one budgeted order per call (at most 50 objects and 8 MiB of `md` and
+  `mdplain`; in the step for `mdplain` 10 documents and 2 MiB; at most 4 s once an object is
+  handled), each under the kernel's limit of 10 s for an order of module code (`ORDER_TIMEOUT`).
+  Measured: calls of 50 objects took about 0.3 to 0.7 s on a test tenant (at most 0.72 s over 600
+  documents in 30 calls); on a large stock of mails the step for `mdplain` before 0.5.3 took a
+  median of 10.6 s per call and timed out, since rewriting `mdplain` updates the kernel's text and
+  search indexes, hence the smaller sections, the time budget and `skipMdplain` of 0.5.3. With
+  `skipMdplain`, a paused run on that stock finished in one call. *Planned, if the kernel offers it:* running
   the stock in budgeted orders on its own after an upgrade (for example a lifecycle hook that may
   hand on to later orders), so that no clerk has to call it.
 

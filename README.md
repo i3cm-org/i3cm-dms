@@ -233,10 +233,10 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
   touched. A frozen loose object whose whole is gone stays and is counted in
   `kept`. Call it after deleting documents on a way that runs no hooks
   (`purge-object`).
-- **`upgradeStock {next?}`**, for a clerk in the module room: brings the stock
-  of versions before 0.5 over, one budgeted part per call, continued with
-  `next` while the answer has `more: true` (see
-  [Upgrading from 0.4](#upgrading-from-04)).
+- **`upgradeStock {next?, retryFailed?, skipMdplain?, only?}`**, for a clerk
+  in the module room: brings the stock of versions before 0.5 over, one
+  budgeted part per call, continued with `next` while the answer has
+  `more: true` (see [Upgrading from 0.4](#upgrading-from-04)).
 - **Hooks:** `onContent` (new content: records created, `contentHash` set,
   derived results of replaced content discarded; refused with `lock.held` while
   a renderer or unpacker holds the lock on a record), `onText` (`md` written or
@@ -459,8 +459,9 @@ once and the module's operations stay open. A clerk in the module room then
 calls `upgradeStock` without parameters, and again with `next` of each answer
 as long as the answer has `more: true`. Each call is one order of its own,
 handles at most 50 objects and reads no further document after 8 MiB of `md`
-and `mdplain`, under the kernel's limit of 10 s for an order of module code
-(not measured against it yet). Each step finds what is not brought over yet by
+and `mdplain` (in the step for `mdplain` 10 documents and 2 MiB), and ends
+after 4 s once it has handled one, under the kernel's limit of 10 s for an
+order of module code. Each step finds what is not brought over yet by
 a search, in passes; a pass after the first retries only the steps that left
 objects open, and the run ends at a pass that left objects open but made no
 progress, or after ten passes. Stop renderers and
@@ -470,7 +471,10 @@ which goes on after that object. A locked object stays open and the next pass
 tries it again; the last answer lists what stayed open and what cannot be
 brought over (`unmigratable`). Only real failures are
 marked (`dms:UpgradeFailure` in `dms-work`, final after three); a run with
-`{"retryFailed": true}` tries those again.
+`{"retryFailed": true}` tries those again. On a large stock, run with
+`{"skipMdplain": true}` first and catch up later with `{"only": "mdplain"}`;
+both options travel in `next` and can switch a paused run (a `next` of 0.5.2
+is taken).
 
 Until the stock is through, a document not reached yet works as under the
 earlier version, except that it is in no work list (no record yet; `retry`
@@ -490,15 +494,18 @@ gives it one), and documents filed through `concerns` show in the view
    family handles, and archives, get a record if they have none, frozen ones
    too. PDFs and images with `md` but no record get one with
    `mdNote = "stage unknown"`.
-4. **`mdplain`** is cut again from every `md` and written where it differs.
+4. **`mdplain`** is cut again from every `md` and written where it differs
+   (a difference only in white space, line endings or a byte order mark is
+   none).
 5. **Binders.** Documents filed into a binder through `concerns` are linked
    at the binder's `items`, and the link `concerns` is ended. A binder with
    many documents is handled over several calls; `next` then holds the
    position within the binder.
 
-Steps 1 and 2 find their work by queries for what is left; steps 3 to 5 go
-through every document and binder, so even a tenant brought over takes a
-number of calls proportional to its size.
+Every step finds its work by a search for what is left; only the step for
+`mdplain` reads every document that has `md`, since whether `mdplain` differs
+is no search. A pass after the first runs only the steps that left objects
+open.
 
 **docling.** Records of PDFs whose `md` came from their text layer, of PDFs and
 images whose `md` came from OCR (judged `ok` or `poor`), and those of step 3 with
@@ -519,9 +526,14 @@ the view `binders` does not show them. Each answer counts what it leaves
 (`frozenSkipped`).
 
 **Time limit.** Each call is one order under the kernel's time limit for an
-order (10 s). The budget is meant to stay well within it but is not measured
-on large tenants yet; a call that exceeds it is taken back whole and the same
-`next` meets the same work again. The readers of scan sources and the
+order (10 s); a call that exceeds it is taken back whole and the same `next`
+meets the same work again. On a test tenant, calls of 50 objects took about
+0.3 to 0.7 s (at most 0.72 s over 600 documents in 30 calls). On a large
+stock of mails the step for `mdplain` before 0.5.3 took a median of 10.6 s
+per call and timed out, because rewriting `mdplain` updates the kernel's text
+and search indexes; hence the sections of 10 documents, the budget of 4 s and
+`skipMdplain`. With `skipMdplain`, a paused run on that stock finished in one
+call. The readers of scan sources and the
 documents in source rooms are not brought over yet
 ([docs/planned.md](docs/planned.md)). Sequence and checks:
 [docs/operator/README.md](docs/operator/README.md#upgrading-from-04).

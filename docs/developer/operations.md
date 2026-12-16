@@ -791,12 +791,18 @@ and the position in its end `documents`. The position counts only the
 documents that stay at that end (frozen ones, objects that are not
 documents), since the others leave it when their `concerns` is ended. Each
 call is one order of module code, and the kernel gives such an order 10 s
-(its limit `ORDER_TIMEOUT`, error `module.timeout`). The budget of 50 objects
-and 8 MiB is meant to stay well within it, but it has not been measured
-against that limit yet, neither on a large tenant nor with large `md`. A call
-that exceeds the limit is taken back whole, nothing is half written, and the
-same `next` meets the same work again: there is no smaller budget to ask for
-yet.
+(its limit `ORDER_TIMEOUT`, error `module.timeout`). A call that exceeds the
+limit is taken back whole, nothing is half written, and the same `next` meets
+the same work again.
+
+**Measured.** On a test tenant, calls of 50 objects took about 0.3 to 0.7 s
+each; a run over 600 documents in 30 calls took at most 0.72 s per call. On a
+large stock of mails the step for `mdplain` as it was before 0.5.3 (50
+documents and 8 MiB per call, no time budget) took a median of 10.6 s per
+call, and calls ran into the time limit: rewriting `mdplain` is expensive,
+since every write updates the kernel's text and search indexes. Hence the
+smaller sections of that step, the time budget of 4 s and `skipMdplain`. With `skipMdplain`, a paused run on that stock finished in one
+call.
 
 **A failing write.** The kernel has no savepoints: a write that fails aborts
 the whole order, also when the module catches the error, so a call cannot
@@ -861,7 +867,8 @@ run deletes it.
 **`next`.** `next` is checked strictly: anything that is not a position of this
 version is `dms.bad_params`, also a `next` of 0.5.1 (with `skip`, without
 `pass`). A run interrupted under 0.5.1 starts again from the beginning; it
-repeats no work.
+repeats no work. A `next` of 0.5.2 is taken as it is (it carries neither
+option).
 
 **Answer.** `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
 frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, unmigratable?,

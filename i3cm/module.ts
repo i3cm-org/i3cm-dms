@@ -147,13 +147,21 @@ export const carriers: CarrierDef[] = [
  *   and loose images and parts whose whole is gone, for a clerk in the module room;
  * - `onContent`, `onText` and `onGone` are hooks: new content, a written or ended `md`, a deleted
  *   document (its records and its loose images and parts go);
- * - `upgradeStock {next?, retryFailed?}` brings the stock of versions before 0.5 over (records as
- *   objects of their own, the backlog of docling, `mdplain`, binders over `items`), for a clerk in
- *   the module room: at most 50 documents per call, `more` and `next` to go on; repeatable, it
- *   writes nothing where the stock is in step, and leaves what is frozen as it is. An object whose
- *   write fails is marked (`dms:UpgradeFailure`) and passed over, in this run and later ones, until
- *   a run with `retryFailed` clears the marks and tries again. Not a lifecycle hook: the kernel runs
- *   those in one order under its time limit, and a large tenant would never get through.
+ * - `upgradeStock {next?, retryFailed?, skipMdplain?, only?}` brings the stock of versions before
+ *   0.5 over (records as objects of their own, the backlog of docling, `mdplain`, binders over
+ *   `items`), for a clerk in the module room, with `more` and `next` to go on. Each step finds its
+ *   work through a named filter below (`upgrade…`); a run goes in passes, a later pass only over
+ *   the steps that left objects open, and ends at a pass without progress or after ten passes. A
+ *   call handles at most 50 objects (in the step for `mdplain` 10 documents and 2 MiB of texts)
+ *   and ends after 4 s once it has handled one. A lock leaves the object open for the next pass,
+ *   unmarked; any other failed write counts at the object's mark (`dms:UpgradeFailure`, `tries`),
+ *   final after three, until a run with `retryFailed` clears the marks and tries again.
+ *   `skipMdplain: true` leaves the step for `mdplain` out, `only: "mdplain"` runs it alone; both
+ *   travel in `next`, may switch a paused run, and a `next` of 0.5.2 is taken. A stored `mdplain`
+ *   that differs from the new cut only in white space, line endings or a byte order mark is not
+ *   written again. Repeatable: it writes nothing where the stock is in step and leaves what is
+ *   frozen as it is. Not a lifecycle hook: the kernel runs those in one order under its time
+ *   limit, and a large tenant would never get through.
  */
 export const operations: OperationDef[] = [
   { name: "import", impersonates: ["system"] },
