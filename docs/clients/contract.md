@@ -72,8 +72,8 @@ below it. Profiles are assigned by a tenant administrator
 | `dms:importer` | ingest | create documents in the module room `dms` and below it (which includes the rooms of scan sources). It **reads no documents**: `duplicateOf` and `params.existing` are answered only for documents the caller may read, so an importer usually gets neither. |
 | `dms:clerk` | admin, and ingest with `file` | read, write, create and delete documents and binders; edit and delete images; read rooms; read the records of rendering and unpacking and the failure marks of the upgrade. Calls `file`, `retry`, `alignRooms`; in the module room also `sweepRecords` and `upgradeStock`. |
 | `dms:sourceAdmin` | admin | read, write, create and delete scan sources in the module room; needed for `createScanSource` |
-| `dms:renderer` | worker | read documents and images everywhere, `derive` on documents (write their derived texts), read and write rendering records in the work room |
-| `dms:unpacker` | worker | read documents everywhere, `derive` on documents, read and write unpacking records in the work room. Can place up to 10,000 parts per outermost archive: give it to trusted agents only. |
+| `dms:renderer` | drone | read documents and images everywhere, `derive` on documents (write their derived texts), read and write rendering records in the work room |
+| `dms:unpacker` | drone | read documents everywhere, `derive` on documents, read and write unpacking records in the work room. Can place up to 10,000 parts per outermost archive: give it to trusted agents only. |
 | `dms:reader`, `dms:sourceReader` | reading | read documents, images, scan sources (and binders); `sourceReader` is assigned at a scan source's room |
 | `dms:keeper` | none | held only by the module's own carrier, which writes inside the module's operations and hooks. **No client account holds it.** |
 
@@ -88,7 +88,7 @@ features:
 | Feature | Operations | Kernel parts used |
 |---|---|---|
 | **ingest** | `import`, `file` | upload tickets, `Idempotency-Key` |
-| **worker** | `render`, `addParts`, `finishUnpack` | named filters, locks (`POST /v1/locks`, `I3cm-Lock`), upload tickets |
+| **drone** | `render`, `addParts`, `finishUnpack` | named filters, locks (`POST /v1/locks`, `I3cm-Lock`), upload tickets |
 | **admin** | `createScanSource`, `retry`, `alignRooms`, `sweepRecords`, `upgradeStock` | `Idempotency-Key`, paging by cursor |
 
 `alignRooms` is also called by other modules (as their carrier) after they move frozen documents
@@ -115,7 +115,7 @@ Each outcome maps to one client class:
 
 | Class | Meaning for the item |
 |---|---|
-| `done` | the item is finished; for worker operations release the lock and take the next record |
+| `done` | the item is finished; for drone operations release the lock and take the next record |
 | `duplicate` | the item is finished because the server already has it; the answer may name the existing object |
 | `skip` | the item is not done and the client stops working on it; the **skip reason** (section 5) says whether it is `pending` (comes back by itself or after a clerk acts) or `final` |
 | `retry` | repeat the same call; **consumes an attempt** of the client's retry budget (the kernel's contract sets the budget and the back-off) |
@@ -130,7 +130,7 @@ In the tables "attempt" says whether the outcome consumes an attempt; `—` wher
 | Error | Class | Note |
 |---|---|---|
 | `ticket.invalid` (409) | as the kernel's contract (upload again, then repeat) | a ticket of a call that succeeded is spent; see `import` for what the repeat then answers |
-| `lock.held` (409) | worker operations: `skip`, `locked` (pending); others: `wait` | section 6 |
+| `lock.held` (409) | drone operations: `skip`, `locked` (pending); others: `wait` | section 6 |
 | `version.changed` (409) | per operation | section 6 |
 | `order.retry` (409), `tenant.busy` (409) | `wait` | repeat with the same `Idempotency-Key` |
 | `module.timeout` | `retry` | section 6 |
@@ -224,7 +224,12 @@ document's rooms: if it lies in `room` and not in `from`, the item is `done`.
 | 404 | `rights.denied` | `skip`, `rights_denied` (rights may differ per document) | — |
 | 400 | `dms.bad_params` with `param = "from"` after a lost answer | check the rooms, see above | — |
 
-### 4.2 worker
+### 4.2 drone
+
+These are the calls that drones make to `dms`: a drone finds the gaps in the named work lists,
+does the work itself (rendering, unpacking) and writes the results back through these operations.
+The feature is named after the drone that makes the calls; it is not a worker in the kernel's sense
+(a called function: task in, result out).
 
 #### Taking work
 
@@ -429,7 +434,7 @@ result throws that result away. Use an `Idempotency-Key`; repeat only on `more`.
 | 200 | `{id, done: "document_gone" \| "no_content"}` | `done` | — |
 | 409 | `dms.not_renderable` | `skip`, `not_renderable` | — |
 | 409 | `dms.bad_binding`, `dms.not_a_part` | `skip`, `bad_binding` | — |
-| 409 | `lock.held` | `wait` (a worker holds the record) | no |
+| 409 | `lock.held` | `wait` (a drone holds the record) | no |
 | 422 | `dms.not_an_archive` | `skip`, `not_an_archive` | — |
 | 404 | `rights.denied` | `skip`, `rights_denied` | — |
 
@@ -512,7 +517,7 @@ acts; `final`: it stays as it is until someone changes the document.
 | Reason | From | Meaning | Kind |
 |---|---|---|---|
 | `content_changed` | `dms.content_changed` | the document has other content than the one worked on | pending: the new content comes back in the list |
-| `locked` | `lock.held` in a worker operation | someone else holds a lock on the document | pending |
+| `locked` | `lock.held` in a drone operation | someone else holds a lock on the document | pending |
 | `record_changed` | `version.changed` in `render`, `finishUnpack` | someone wrote the record during the call | pending |
 | `md_present` | `dms.md_present` | the document has its text already, or docling is not due | final |
 | `not_renderable` | `dms.not_renderable` | no tool family handles the media type, or no record yet | final; a clerk's `retry` gives it a record |
@@ -548,9 +553,9 @@ Candidates that are **not** skip reasons of 0.5.3:
 
 ## 6. Locks, conflicts and the 10 s order limit
 
-| Situation | Worker operations (`render`, `addParts`, `finishUnpack`) | Other operations |
+| Situation | Drone operations (`render`, `addParts`, `finishUnpack`) | Other operations |
 |---|---|---|
-| `lock.held` | someone else holds a lock on the document (a clerk editing it): release the record's lock without a report; `skip`, `locked` | `wait` and repeat; `retry`, `sweepRecords`: a worker holds a record |
+| `lock.held` | someone else holds a lock on the document (a clerk editing it): release the record's lock without a report; `skip`, `locked` | `wait` and repeat; `retry`, `sweepRecords`: a drone holds a record |
 | `lock.held` with `params.holder` = the caller | the call did not present the caller's own lock: add `I3cm-Lock` and repeat (a client fault if it persists) | same |
 | `version.changed` | `render`, `finishUnpack`: release the lock, `skip`, `record_changed`; `addParts`: the outermost archive's record was written by a sibling archive, repeat under the same lock (`wait`) | `wait` |
 | `module.timeout` | the call was taken back whole; `retry` (for `addParts` with a smaller group) | `retry` with the same parameters or cursor; paged operations stay within the limit by design |
@@ -562,8 +567,8 @@ read; `sweepRecords` 50 objects; `retry` with `unpack` 50 parts deleted; `upgrad
 (10 documents and 2 MiB in the step for `mdplain`) and 4 s of wall time. A client never splits these
 itself: it follows `more`/`next`/`after`.
 
-A worker refreshes its lock during long work and keeps its locks few: deleting a document fails
-with `lock.held` while a worker holds the lock on one of its records.
+A drone refreshes its lock during long work and keeps its locks few: deleting a document fails
+with `lock.held` while a drone holds the lock on one of its records.
 
 ## 7. Conformance cases
 
