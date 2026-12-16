@@ -247,7 +247,7 @@ store, so that it does not send it again. Unused tickets count against the kerne
 import with many duplicates can fill it within a day. A release of tickets is planned
 ([i3cm-base#129](https://github.com/i3cm-org/i3cm-base/issues/129)).
 
-**Pre-check before uploading (recommended where possible).** A client can ask before uploading
+**Pre-check before uploading (optional, only with read rights at the room of the source).** It is an optimisation, not part of the required preflight. A client can ask before uploading
 whether the content is there already: `GET /v1/types/dms:Document/objects?where=` with
 `_content.sha256 = '<hex>'` (the 64 digits, without `sha256:`; the field is part of the kernel's
 filter language). The filter only finds documents the caller may read, and **`dms:importer` reads
