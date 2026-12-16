@@ -94,6 +94,20 @@ features:
 `alignRooms` is also called by other modules (as their carrier) after they move frozen documents
 of `dms`.
 
+### 3.0 Storing never waits for a drone
+
+A client that stores documents is done as soon as `dms` has accepted the call: `import` or
+`file` answered with success (or as a duplicate). Rendering, unpacking, texts and every other
+step after that are done later by drones, independently of the client that stored the item.
+
+- No client of the feature **ingest**, and no layer on top of `dms`, waits, polls or blocks for
+  the result of a drone. A missing text, rendition or part is never a reason to keep an item open.
+- **Pending** for a storing client means only that the server has not accepted the item yet
+  (it answered `wait`, or a skip reason marked pending). It never means "a drone has not
+  finished".
+- The feature **drone** is used by drones only. Its skip reasons describe the drone's own work
+  list, not the state of a stored item.
+
 ### 3.1 Common rules
 
 - **Idempotency.** Send an `Idempotency-Key` with every call (the kernel's contract). A repeat with
@@ -621,4 +635,4 @@ fixes their names and content.
 
 | Version | Changes |
 |---|---|
-| 0.5.3 | First version of this contract (draft), describing module 0.5.3 on kernel 0.12.4. |
+| 0.5.3 | First version of this contract (draft), describing module 0.5.3 on kernel 0.12.4. States that storing never waits for a drone (section 3.0). |
