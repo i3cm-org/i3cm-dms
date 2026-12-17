@@ -572,7 +572,7 @@ the call was stored; the item is `done`:
 |---|---|
 | `document_gone` | the document was deleted; the module deleted its records |
 | `md_present` | `render`: the document had `md` although its record said otherwise; the record was corrected |
-| `no_content` | `render`: the document's content was removed; its rendering record was deleted |
+| `no_content` | `render`: the document's content was removed; its rendering record was deleted. From 0.5.4 also `addParts` and `finishUnpack`: the archive's content was removed; its unpacking record was deleted, parts already stored stay |
 
 A gone document **whose records are already deleted** (for example the repeat of a call that
 answered `document_gone`) answers `object.not_found` (404) instead: read it as `done` when the call
@@ -657,8 +657,8 @@ creates a part twice.
 | 422 | `dms.outermost_not_unpacked` | `skip`, `waiting_for_outer` | — |
 | 422 | `dms.too_many_parts` | `skip`, `archive_limit`: close with `finishUnpack`, `skipped`, note `archive.limit` | — |
 | 422 | `dms.too_many_duplicates` | `retry` with smaller groups | no |
-| 422 | `dms.not_an_archive` | `skip`, `not_an_archive` | — |
-| 422 | `dms.no_content` | `skip`, `no_content` | — |
+| 422 | `dms.not_an_archive` | `skip`, `not_an_archive`; `done` when it answers a repeat of a call that already got `done: "no_content"` (the record is gone) | — |
+| 422 | `dms.no_content` | only up to 0.5.3: `skip`, `no_content`; from 0.5.4 the answer is `done: "no_content"` | — |
 | 422 | `dms.container_chain` | `skip`, `bad_nesting` | — |
 | 404 | `object.not_found` | see [`done` answers](#done-answers) | — |
 | 400 | `module.timeout` | `retry` with a smaller group (a new body, so a new key), 2 or 3 times, then `skip`, `timeout` | yes |
@@ -691,7 +691,8 @@ Answer: `{"id", "tries"}` or `{"id", "done"}`.
 | 409 | `version.changed` | adapter override: `skip`, `record_changed` (section 6) | — |
 | 422 | `dms.unpack_outcome`, `dms.unpack_payload` | `stop` | — |
 | 422 | `dms.too_many_parts` | `skip`, `too_many_inner_archives` | — |
-| 422 | `dms.not_an_archive`, `dms.no_content` | `skip` with that reason | — |
+| 422 | `dms.not_an_archive` | `skip`, `not_an_archive`; `done` after an earlier `done: "no_content"` | — |
+| 422 | `dms.no_content` | only up to 0.5.3: `skip`, `no_content`; from 0.5.4 `done: "no_content"` | — |
 | 400 | `dms.md_inline_image`, `dms.bad_params` | `stop` | — |
 | 404 | `object.not_found` | see [`done` answers](#done-answers) | — |
 
@@ -898,7 +899,7 @@ acts; `final`: it stays as it is until someone changes the document.
 | `mail` | `dms.render_mail` | mails are not rendered | final |
 | `too_many_images` | `dms.too_many_images` | more than 500 images of an earlier text to replace | pending: a clerk calls `retry` |
 | `not_an_archive` | `dms.not_an_archive` | no unpacking record, or not an archive media type | final |
-| `no_content` | `dms.no_content` | the archive has no content | final |
+| `no_content` | `dms.no_content` | the archive has no content (only up to 0.5.3; from 0.5.4 a `done` answer) | final |
 | `unpack_stale` | `dms.unpack_stale` | parts of earlier content are still to be cleared | pending: a clerk calls `retry` |
 | `unpack_closed` | `dms.unpack_closed` | the attempt was closed already | final |
 | `waiting_for_outer` | `dms.archive_waiting`, `dms.outermost_in_progress`, `dms.container_in_progress`, `dms.outermost_not_unpacked` | the archive lies in an archive that is not finished | pending |
@@ -926,8 +927,8 @@ Candidates that are **not** skip reasons of 0.5.3:
 - The channel errors planned for 0.6.0 (`dms.channel_paused`, `dms.channel_retired`,
   `dms.bad_channel`) set no skip reason: they are `wait` or `stop` (section
   [3.3](#33-channels-planned-for-060)).
-- `no_content` from `render` is a `done` answer, not a skip; the skip reason `no_content` comes from
-  `addParts` and `finishUnpack`.
+- `no_content` from `render` is a `done` answer, not a skip. From 0.5.4 `addParts` and
+  `finishUnpack` answer it as `done` too; the skip reason `no_content` remains only for 0.5.3.
 
 ## 6. Locks, conflicts and the 10 s order limit
 
@@ -1061,6 +1062,8 @@ The other cases, in short:
 | `render-done-gone` | `render` | 200 `{id, done: "document_gone"}` | `done` |
 | `render-done-md-present` | `render` | 200 `{id, done: "md_present"}` | `done` |
 | `render-done-no-content` | `render` | 200 `{id, done: "no_content"}` | `done` |
+| `addparts-done-no-content` | `addParts` on an archive without content (0.5.4) | 200 `{id, done: "no_content"}` | `done`, no parts sent again |
+| `finish-repeat-after-no-content` | repeated `finishUnpack` after `done: "no_content"` | 422 `dms.not_an_archive` | `done` |
 | `render-done-unknown` | `render` | 200 `{id, done: "<unknown>"}` | `done` |
 | `render-content-changed` | `render` | 409 `dms.content_changed` | `skip`, `content_changed` (pending) |
 | `render-md-present` | `render` | 409 `dms.md_present` | `skip`, `md_present` |
@@ -1115,4 +1118,5 @@ Planned for 0.6.0, for channels (section [3.3](#33-channels-planned-for-060)):
 | 0.5.3 | First version of this contract (draft), describing module 0.5.3 on kernel 0.12.4. States that storing never waits for a drone (section 3.0). |
 | 0.5.3 draft, round 1 | Review input from the kernel and mail layers: the base classes with adapter overrides (`duplicate` from `duplicateOf`, `replayed`, only `retry` consumes an attempt); the base readings of `lock.held`, `version.changed`, `module.timeout` and 404 with the stop threshold; the lifetime and scope of the `Idempotency-Key` and the resume rules; `tenant.syncing`; an unknown 422 is a pending skip; the preflight through `GET /v1/version` and `loaded`; tickets after a duplicate and the pre-check by content hash; `sha256` with every `complete`; calls between modules; the shape of the conformance cases. |
 | 0.5.3 draft, round 2 | Kernel 0.12.7: a part sent again is stored once (`upload.part_conflict` with other bytes, release and restart of the session), tickets after a duplicate are released with `POST /v1/tickets/release`, idempotency keys are visible ASCII. The older behaviour stays described for kernel 0.12.4 to 0.12.6. |
+| 0.5.4 draft | `addParts` and `finishUnpack` answer `done: "no_content"` on an archive without content instead of the error `dms.no_content`; a repeat then gets `dms.not_an_archive`, which counts as `done`. |
 | 0.6.0 draft: inbound channels | Planned, not built: the type `dms:Channel` and the channel of a document (`channel`, else `source`, else `mailbox` for mails), scan sources as channels of kind `scanner` with the same ids, channels of other modules as facets, the ingester's rule and the extra preflight check (section 3.3); `createChannel`, `setChannelState`, `reportChannel` with `imported` and `rejected` (refused items, one task per channel), `adoptChannel` between modules only, from their operations and upgrades; `channel` in `import` with `dms.channel_paused`, `dms.channel_retired` and `dms.bad_channel`, and `source` as an alias; the profiles `channelReader` and `channelAdmin`; tasks for failing channels and channels without readers; the view `dms:channels`; conformance cases for channels. |
