@@ -442,3 +442,25 @@ fn retry_render_goes_through_in_one_call_with_md_and_mdplain() {
     super::fake::atomically(&[&caller, &system], || run(&caller, &system, "render")).unwrap();
     assert!(!system.ops().iter().any(|o| o["textType"] == "dms:mdplain"));
 }
+
+/// An archive whose content was removed: `retry` with `unpack` clears its leftover parts and then
+/// deletes its unpacking record (it is no archive any more), so that it leaves the work list; its
+/// texts stay and no rendering record is touched.
+#[test]
+fn retry_unpack_without_content_deletes_the_record_and_keeps_the_texts() {
+    let mut view = doc("application/zip", &["dms:md", "dms:mdplain"], json!({ "parts": ["p1"] }));
+    view["content"] = Value::Null;
+    let system = carrier(
+        view,
+        vec![
+            record(UR, UREC, ID, json!({ "unpackOutcome": "partial", "unpackParts": 1 })),
+            record(RR, RREC, ID, json!({ "mediaType": "application/zip" })),
+        ],
+    )
+    .with("p1", part("p1", ID, false));
+    assert_eq!(run(&clerk("r-a"), &system, "unpack").unwrap(), json!({ "id": ID, "kept": 0 }));
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "delete", "id": "p1" }), json!({ "op": "delete", "id": UREC })]
+    );
+}

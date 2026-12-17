@@ -240,17 +240,11 @@ fn bad_parts_and_documents_that_are_no_archives_are_refused() {
     // a document without an unpacking record is no archive in the work list
     let (caller, mut system) = hosts(archive("application/zip", None, &[], None));
     system.query_items.clear();
-    for view in [archive("application/pdf", None, &[], None), {
-        let mut v = archive("application/zip", None, &[], None);
-        v["content"] = Value::Null;
-        v
-    }] {
-        let expected = if view["content"].is_null() {
-            "\"dms.no_content\""
-        } else {
-            "\"dms.not_an_archive\""
-        };
-        let (caller, system) = hosts(view);
+    // a document of another media type with a record (an archive without content: see
+    // `an_archive_without_content_loses_its_record_and_stores_nothing`)
+    {
+        let expected = "\"dms.not_an_archive\"";
+        let (caller, system) = hosts(archive("application/pdf", None, &[], None));
         let e = add_parts(&caller, &system, &params(vec![part("a", 1)]), NOW).unwrap_err();
         assert!(e.contains(expected), "{expected}: {e}");
         let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap_err();
@@ -923,4 +917,175 @@ fn three_parts_and_their_content_hooks_in_one_call() {
     assert_eq!(out["parts"].as_array().unwrap().len(), 3);
     let creates = system.ops().iter().filter(|o| o["op"] == "create").count();
     assert_eq!(creates, 6, "three parts and their rendering records");
+}
+
+/// An archive whose content was removed after its unpacking record was made, with a part stored
+/// already and a table of contents.
+fn without_content() -> Value {
+    let mut v = archive(
+        "application/zip",
+        None,
+        &["p1"],
+        Some(json!({ "unpackOutcome": "partial", "unpackParts": 1, "unpackBytes": 3, "unpackTries": 1 })),
+    );
+    v["content"] = Value::Null;
+    v["texts"] = json!(["dms:md", "dms:mdplain"]);
+    v
+}
+
+/// Content removed since the record was made: `addParts` and `finishUnpack` delete that record and
+/// answer `done: "no_content"` (an error would leave it in the work list for ever, without a try
+/// counted, and the unpacker would come back again and again). The parts stored already and the
+/// texts stay; none of the call's parts is stored; the caller writes nothing, no try is counted.
+#[test]
+fn an_archive_without_content_loses_its_record_and_stores_nothing() {
+    let (caller, system) = hosts(without_content());
+    let out = add_parts(&caller, &system, &params(vec![part("a.pdf", 1), part("b.pdf", 2)]), NOW).unwrap();
+    assert_eq!(out, json!({ "id": ID, "done": "no_content" }));
+    assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": REC })]);
+    assert!(caller.ops().is_empty(), "no try counted");
+
+    for outcome in ["ok", "empty", "skipped", "failed"] {
+        let (caller, system) = hosts(without_content());
+        let out = finish_unpack(
+            &caller,
+            &system,
+            &json!({ "id": ID, "outcome": outcome, "contentHash": "sha256:abc" }),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(out, json!({ "id": ID, "done": "no_content" }), "{outcome}");
+        assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": REC })], "{outcome}");
+        assert!(caller.ops().is_empty(), "{outcome}: no try counted");
+    }
+    // a table of contents sent with the end is not stored either
+    let (caller, system) = hosts(without_content());
+    let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok", "md": "# a.zip" }), NOW).unwrap();
+    assert_eq!(out["done"], "no_content");
+    assert!(system.ops().iter().all(|o| o["op"] == "delete" && o["id"] == REC));
+}
+
+/// With a second unpacking record: that one goes on the way, the kept one after it, each once;
+/// no rendering record is touched.
+#[test]
+fn an_archive_without_content_loses_only_its_unpacking_records() {
+    let (mut caller, system) = hosts(without_content());
+    caller.may_on.push(("urec-2".into(), "write".into()));
+    let second = record("urec-2", ID, Some(2), json!({}));
+    let rendering = json!({ "id": "rrec-1", "types": [ { "type": "dms:RenderRecord" } ],
+        "parts": [ { "type": "dms:RenderRecord", "attributes": { "documentId": ID } } ], "references": { "document": [ID] } });
+    let mut system = system.with("urec-2", second.clone()).with("rrec-1", rendering.clone());
+    system.query_items.push(second);
+    system.query_items.push(rendering);
+    for call in ["addParts", "finishUnpack"] {
+        system.orders.borrow_mut().clear();
+        let out = if call == "addParts" {
+            add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW)
+        } else {
+            finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "failed" }), NOW)
+        }
+        .unwrap();
+        assert_eq!(out, json!({ "id": ID, "done": "no_content" }), "{call}");
+        assert_eq!(
+            system.ops(),
+            vec![json!({ "op": "delete", "id": "urec-2" }), json!({ "op": "delete", "id": REC })],
+            "{call}"
+        );
+    }
+}
+
+/// The checks before the answer stay in their order: the parameters, the rights, a gone archive,
+/// an empty list of parts come first; a held lock is explained.
+#[test]
+fn an_archive_without_content_is_checked_first() {
+    // parameters
+    let (caller, system) = hosts(without_content());
+    let e = add_parts(&caller, &system, &params(vec![part("/abs.pdf", 1)]), NOW).unwrap_err();
+    assert!(e.contains("\"param\":\"parts.path\""), "{e}");
+    let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "done" }), NOW).unwrap_err();
+    assert!(e.contains("\"param\":\"outcome\""), "{e}");
+    // an empty list of parts
+    let e = add_parts(&caller, &system, &params(vec![]), NOW).unwrap_err();
+    assert!(e.contains("\"param\":\"parts\""), "{e}");
+    assert!(system.ops().is_empty());
+    // rights: without derive, nothing is deleted
+    let (mut caller, system) = hosts(without_content());
+    caller.may_on.retain(|(_, r)| r != "derive");
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert!(e.contains("\"rights.denied\""), "{e}");
+    let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap_err();
+    assert!(e.contains("\"rights.denied\""), "{e}");
+    assert!(system.ops().is_empty());
+    // a held lock: the order fails with the module's hint
+    let (caller, mut system) = hosts(without_content());
+    system.fail_orders = Some(crate::error("lock.held", "locked", json!({ "id": REC })));
+    let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "lock.held");
+    assert!(v["hint"].as_str().unwrap().contains("try again"), "{e}");
+}
+
+/// Red probe: the answer of the versions before, the error `dms.no_content`, takes back the whole
+/// order of the call, a deletion of the record too: the record stays, and the archive comes back
+/// to the unpackers. Only an answer with success lets the deletion stand.
+#[test]
+fn an_error_answer_would_keep_the_record_of_an_archive_without_content() {
+    use crate::Host;
+    let (caller, system) = hosts(without_content());
+    let old = super::fake::atomically(&[&caller, &system], || {
+        system.order(&json!([{ "op": "delete", "id": REC }]))?;
+        Err::<Value, String>(crate::error(
+            "dms.no_content",
+            "the document has no content to unpack",
+            json!({ "id": ID }),
+        ))
+    });
+    assert!(old.unwrap_err().contains("\"dms.no_content\""));
+    assert!(system.ops().is_empty(), "the record is still there");
+    for call in ["addParts", "finishUnpack"] {
+        let (caller, system) = hosts(without_content());
+        let new = super::fake::atomically(&[&caller, &system], || {
+            if call == "addParts" {
+                add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW)
+            } else {
+                finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW)
+            }
+        });
+        assert_eq!(new.unwrap(), json!({ "id": ID, "done": "no_content" }), "{call}");
+        assert_eq!(
+            system.ops(),
+            vec![json!({ "op": "delete", "id": REC })],
+            "{call}: the record is gone"
+        );
+    }
+}
+
+/// The way through: an archive loses its content, the unpacker's call deletes its record; new
+/// content of an archive media type gives it a new record (the content hook), so that it is
+/// unpacked again.
+#[test]
+fn an_archive_without_content_gets_a_new_record_with_new_content() {
+    let (caller, system) = hosts(without_content());
+    let out = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert_eq!(out["done"], "no_content");
+    assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": REC })]);
+    // the record is gone; the same archive or another one comes as new content
+    for sha in ["abc", "def"] {
+        let mut view = without_content();
+        view["content"] = json!({ "sha256": sha, "mediaType": "application/zip" });
+        view["parts"][0]["attributes"]["contentHash"] = json!("sha256:abc");
+        view["references"] = json!({});
+        let hook = Fake::new(view);
+        let out = crate::on_content(
+            &hook,
+            &json!({ "phase": "after", "on": "content", "type": "dms:Document", "id": ID, "op": "onContent" }),
+        )
+        .unwrap();
+        assert_eq!(out["records"], json!(["unpack"]), "{sha}");
+        assert!(
+            hook.ops().iter().any(|o| o["op"] == "create" && o["types"][UR]["documentId"] == ID),
+            "{sha}: {:?}",
+            hook.ops()
+        );
+    }
 }

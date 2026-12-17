@@ -17,14 +17,17 @@
 //!    is answered with `done: "document_gone"` (its records deleted), an archive without a record
 //!    is `dms.not_an_archive`;
 //! 3. an empty list of parts is `dms.bad_params`, at every archive, frozen or not;
-//! 4. content of an archive media type ([`ARCHIVES`]); with `contentHash` the content must still
+//! 4. an archive whose content was removed since its record was made is answered with
+//!    `done: "no_content"`: its record is deleted (no other record), so that it leaves the work
+//!    list; its parts and texts stay, and none of the call's parts is stored;
+//! 5. content of an archive media type ([`ARCHIVES`]); with `contentHash` the content must still
 //!    be that one (`dms.content_changed`); a record with `unpackState` `stale` (leftover parts of
 //!    earlier content wait to be cleared) refuses the call (`dms.unpack_stale`); a closed attempt
 //!    (`ok`, `empty`, `skipped`) is `dms.unpack_closed`; an archive inside another waits
 //!    (`unpackState` `waiting`: `dms.archive_waiting`) until the outermost archive has a record
 //!    (`dms.outermost_not_unpacked`) that is not `partial` (`dms.outermost_in_progress`) and every
 //!    archive between is finished (`dms.container_in_progress`);
-//! 5. the whole tree of an outermost archive holds at most 10 000 parts and 4 GiB
+//! 6. the whole tree of an outermost archive holds at most 10 000 parts and 4 GiB
 //!    (`dms.too_many_parts`); a path the archive has a part for already refuses the call
 //!    (`dms.duplicate_part`, with `params.existing: [{path, id}]`).
 //!
@@ -48,7 +51,8 @@
 //!   third try);
 //! * `md` (the table of contents) only with `ok` or `skipped`; `mdplain` is cut by the module and
 //!   refused as a parameter; an earlier table of contents is replaced; no `data:` URI;
-//! * the same checks 2 and 4 as `addParts`, at frozen archives as at others; writes the record in
+//! * the same checks 2, 4 and 5 as `addParts`, at frozen archives as at others (without content:
+//!   `done: "no_content"`, the record deleted, no try counted, nothing else written); writes the record in
 //!   the caller's identity (bound to its version), `md` as the carrier (a derived text, also at a
 //!   frozen archive), and ends `waiting` at the records of the archives inside, which then go to
 //!   the work list.
@@ -62,12 +66,12 @@
 use serde_json::{Map, Value, json};
 
 use crate::loose::{LOOSE_OF, is_loose_of, part_form, place_in_rest};
-use crate::records::{RecordState, Start, check_content, find_records, start_unpack};
+use crate::records::{DONE_NO_CONTENT, RecordState, Start, check_content, done, find_records, start_unpack};
 use crate::render::{has_data_uri, is_plain_name};
 use crate::view::{attribute, container_of, is_frozen, listed, media_type, rooms_of};
 use crate::{
     DOCUMENT, END_CONTAINER, END_CONTAINER_OF, END_LOOSE_PARTS, END_PARTS, Host, TEXT_MD, UNPACK_RECORD, bad_param, created, error,
-    media_type_param, opt_str, opt_text, quote, required, ticket,
+    media_type_param, opt_str, opt_text, quote, required, ticket, with_hint,
 };
 
 /// The media types the unpackers take, as in the named filter `needsUnpack` of `module.ts`.
@@ -124,6 +128,9 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         ));
     }
     let view = state.document.as_ref().expect("an archive that is not gone");
+    if let Some(a) = no_content(system, &state, view)? {
+        return Ok(a);
+    }
     archive_check(view, id)?;
     content_check(view, id, params)?;
     stale_check(&state)?;
@@ -319,6 +326,9 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
         Start::Proceed(state) => state,
     };
     let view = state.document.as_ref().expect("an archive that is not gone");
+    if let Some(a) = no_content(system, &state, view)? {
+        return Ok(a);
+    }
     archive_check(view, id)?;
     content_check(view, id, params)?;
     stale_check(&state)?;
@@ -404,14 +414,22 @@ pub fn file_name(path: &str) -> String {
     }
 }
 
-fn archive_check(view: &Value, id: &str) -> Result<(), String> {
-    if !view.get("content").is_some_and(Value::is_object) {
-        return Err(error(
-            "dms.no_content",
-            "the document has no content to unpack",
-            json!({ "id": id, "hint": "unpack documents with content only" }),
-        ));
+/// Content removed since the record was made: nothing to unpack. The operation's own record goes
+/// (a second one was deleted on the way, `Start::Proceed`), so that the archive leaves the work
+/// list instead of coming back without a try counted; its parts and texts stay, nothing of the
+/// call is stored. `None` for an archive with content.
+fn no_content(system: &dyn Host, state: &RecordState, view: &Value) -> Result<Option<Value>, String> {
+    if view.get("content").is_some_and(Value::is_object) {
+        return Ok(None);
     }
+    let ops: Vec<Value> = state.record().iter().map(|(r, _)| json!({ "op": "delete", "id": r })).collect();
+    system
+        .order(&Value::Array(ops))
+        .map_err(|e| with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;
+    Ok(Some(done(&state.id, DONE_NO_CONTENT)))
+}
+
+fn archive_check(view: &Value, id: &str) -> Result<(), String> {
     if !is_archive(media_type(view)) {
         return Err(error(
             "dms.not_an_archive",

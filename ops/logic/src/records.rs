@@ -17,6 +17,7 @@
 //! | the document is gone | deletes its records of both kinds | `{"id", "done": "document_gone"}` |
 //! | `md` is there, the record said `hasMd = false` | corrects the copies | `{"id", "done": "md_present"}` |
 //! | `render`, `retry`: the document has no content any more | deletes its rendering record | `{"id", "done": "no_content"}` |
+//! | `addParts`, `finishUnpack`: the archive has no content any more | deletes its unpacking record | `{"id", "done": "no_content"}` |
 //!
 //! [`reset_render_values`] and [`reset_unpack_values`] put a record back to "not tried yet"; the
 //! hooks and `retry` share them, so that every way of starting again clears the same fields.
