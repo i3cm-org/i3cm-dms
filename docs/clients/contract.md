@@ -234,6 +234,7 @@ below). Channels are never frozen.
 | `lastImportAt?` | written by the module on each `import` into the channel, and by `reportChannel` with `imported` above 0 (for modules with an import operation of their own) |
 | `lastSeenAt?` | the last report of the ingester (`reportChannel`) |
 | `lastErrorAt?`, `lastError?`, `lastErrorText?`, `errorRun?` | the last error reported: its time, its code (searchable), its text, and the number of consecutive failed reports |
+| `rejectedOpen?`, `lastRejectedAt?` | the number of finally refused items collected in the channel's open task for refusals, and when the last one was reported (`reportChannel` with `rejected`); written by the module |
 
 A document shows its channel at `channel`; a channel shows its documents at the opposite end
 `arrivals`.
@@ -274,8 +275,10 @@ channel**, whatever the source: it is configured with the id of its channel and 
   `{channel, ok: true}` when the stream works, `{channel, error: {code, text}}` when it does not
   (the scanner is offline, the folder cannot be read, the mailbox refuses the login). It does
   **not** report a broken stream by failing imports, and it never makes up an import to signal it.
-  An error of a single item (a bad message, a file too large) is not a stream error: it goes to
-  that item's own answer, not to `reportChannel`.
+  An error of a single item (a bad message, a file too large) is not a stream error: it never
+  goes to `lastError`. An item that the system **finally refuses** (a `stop` or final `skip`, for
+  example `mail.unparsable`) is reported as well, in the list `rejected` of `reportChannel`, so
+  that a person sees it (see Tasks below).
 - A report is cheap and never waits for a drone; storing still never waits for one (section
   [3.0](#30-storing-never-waits-for-a-drone)). A failed report never holds up storing: whatever
   class it gets, the ingester goes on with its items, and the next poll reports again.
@@ -305,7 +308,11 @@ removing a channel with its room stays a separate, planned step ([../planned.md]
 **Tasks** (planned; depends on the interface of the task module). A channel that turns `failing`
 opens a task in the central task list ("channel X failing", linking the channel and its view); the
 task closes when the channel is `active` again. A new channel without readers opens a task for the
-holders of `dms:channelAdmin`. Clients do nothing for these tasks.
+holders of `dms:channelAdmin`. Items reported as `rejected` open **at most one task per channel**
+("N deliveries refused"), which `dms` updates with each new report instead of opening a task per
+item; the list of cases (code and the sender's key, never content) hangs on that task. The task
+closes when a person resolves it; the next refusal opens a new one. Clients do nothing for these
+tasks beyond reporting.
 
 **Views.** The view `dms:channels` lists the channels by kind, with their state and their
 documents; it replaces the view `dms:sources` in time. A kind may have a specialist view through
@@ -424,6 +431,8 @@ the channel as its carrier.
 ```json
 {"channel": "<channel id>", "ok": true, "imported"?: 12}
 {"channel": "<channel id>", "error": {"code": "imap.auth", "text": "…"}, "imported"?: 0}
+{"channel": "<channel id>", "ok": true,
+ "rejected"?: [{"code": "mail.unparsable", "ref": "<message-id or file name>", "at"?: "2026-12-17T15:00:00Z"}]}
 ```
 
 `ok` and `error` exclude each other. `code` is a free string with a prefix for the transport, for
@@ -432,6 +441,15 @@ example `imap.connect`, `imap.auth`, `imap.folder_missing`, `oauth.expired`, `gr
 message for people (at most 1,000 characters, no credentials). Only errors of the **stream** are
 reported here: an error that concerns one item (a bad message, a file too large) belongs to that
 item's own answer and never to `lastError`.
+
+`rejected` (optional, with `ok` or `error`) lists items that were **finally refused** since the last
+report: per case the error `code` the ingester got (`mail.unparsable`, `dms.bad_params`, …), `ref`,
+the item's key at the sender (a Message-ID, a file name, a path; at most 500 characters, never
+content or credentials), and optionally `at`. At most 100 cases per report; the ingester sends more
+in the next report. `dms` adds them to the channel's one open task for refusals (section 3.3) and
+counts them in `rejectedOpen`, and sets `lastRejectedAt`; they do not touch `errorRun` or the
+state. Items still being retried are not reported. A report with `rejected` is still a report:
+the ingester does not wait for it, and storing goes on.
 
 `imported` (optional, an integer of 0 or more) is the number of documents the ingester stored
 since its last report. With `imported` above 0 the report sets `lastImportAt`. This is for modules
@@ -459,7 +477,7 @@ poll reports again. A repeated error report without a stored answer counts once 
 | 200 | `{channel, state, errorRun}` | `done`; with `state` `paused` hold the items (`wait`), with `retired` `stop` | — |
 | 404 | `dms.bad_channel` | `stop` | — |
 | 404 | `rights.denied` | adapter override: `stop` (no importer's right at the channel's room: a fault of the configuration) | — |
-| 400 | `dms.bad_params` (both or neither of `ok` and `error`, bad `code`, text too long) | `stop` | — |
+| 400 | `dms.bad_params` (both or neither of `ok` and `error`, bad `code`, text too long, more than 100 `rejected` or a bad case) | `stop` | — |
 
 Whatever the class, a failed report does not stop storing (section 3.3).
 
@@ -1081,4 +1099,4 @@ Planned for 0.6.0, for channels (section [3.3](#33-channels-planned-for-060)):
 |---|---|
 | 0.5.3 | First version of this contract (draft), describing module 0.5.3 on kernel 0.12.4. States that storing never waits for a drone (section 3.0). |
 | 0.5.3 draft, round 1 | Review input from the kernel and mail layers: the base classes with adapter overrides (`duplicate` from `duplicateOf`, `replayed`, only `retry` consumes an attempt); the base readings of `lock.held`, `version.changed`, `module.timeout` and 404 with the stop threshold; the lifetime and scope of the `Idempotency-Key` and the resume rules; `tenant.syncing`; an unknown 422 is a pending skip; the preflight through `GET /v1/version` and `loaded`; tickets after a duplicate and the pre-check by content hash; `sha256` with every `complete`; calls between modules; the shape of the conformance cases. |
-| 0.6.0 draft: inbound channels | Planned, not built: the type `dms:Channel` and the channel of a document (`channel`, else `source`, else `mailbox` for mails), scan sources as channels of kind `scanner` with the same ids, channels of other modules as facets, the ingester's rule and the extra preflight check (section 3.3); `createChannel`, `setChannelState`, `reportChannel` with `imported`, `adoptChannel` between modules only, from their operations and upgrades; `channel` in `import` with `dms.channel_paused`, `dms.channel_retired` and `dms.bad_channel`, and `source` as an alias; the profiles `channelReader` and `channelAdmin`; tasks for failing channels and channels without readers; the view `dms:channels`; conformance cases for channels. |
+| 0.6.0 draft: inbound channels | Planned, not built: the type `dms:Channel` and the channel of a document (`channel`, else `source`, else `mailbox` for mails), scan sources as channels of kind `scanner` with the same ids, channels of other modules as facets, the ingester's rule and the extra preflight check (section 3.3); `createChannel`, `setChannelState`, `reportChannel` with `imported` and `rejected` (refused items, one task per channel), `adoptChannel` between modules only, from their operations and upgrades; `channel` in `import` with `dms.channel_paused`, `dms.channel_retired` and `dms.bad_channel`, and `source` as an alias; the profiles `channelReader` and `channelAdmin`; tasks for failing channels and channels without readers; the view `dms:channels`; conformance cases for channels. |

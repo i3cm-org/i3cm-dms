@@ -27,7 +27,8 @@ The design is planned for 0.6.0; nothing of it is built.
    Attributes: `name`, `kind` (a free string, documented values `scanner`, `folder`, `upload`,
    `mailbox`, `phone`), `description`, `location` (shown only), its own `room` directly below the
    module room (an adopted channel keeps its room where it lies), `readers`, `state` (`active`, `paused`, `failing`, `retired`), `lastImportAt`,
-   `lastSeenAt`, and the last error (`lastErrorAt`, `lastError`, `lastErrorText`, `errorRun`). A
+   `lastSeenAt`, the last error (`lastErrorAt`, `lastError`, `lastErrorText`, `errorRun`), and the
+   refusals collected (`rejectedOpen`, `lastRejectedAt`). A
    tenant may have several channels of one kind. A document points to its channel with
    `channel`.
 2. **Scan sources become a facet.** `dms:ScanSource` requires `dms:Channel`. A step of
@@ -57,7 +58,10 @@ The design is planned for 0.6.0; nothing of it is built.
    The preflight checks that the configured channel exists and is `active` or `failing`.
 8. **Tasks and views:** a channel that turns `failing` opens a task in the central task list,
    closed when it is `active` again; a new channel without readers opens a task for
-   `channelAdmin`. The view `dms:channels` lists channels by kind with their state and documents
+   `channelAdmin`. Items finally refused one by one (for example `mail.unparsable`) are reported in
+   `reportChannel` as `rejected` (code and the sender's key, no content) and collected in at most
+   one open task per channel ("N deliveries refused"), updated rather than one task per item.
+   The view `dms:channels` lists channels by kind with their state and documents
    and replaces `dms:sources` in time; a kind may have its own view through its facet type.
 
 ## Alternatives considered
