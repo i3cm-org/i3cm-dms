@@ -1061,31 +1061,89 @@ fn an_error_answer_would_keep_the_record_of_an_archive_without_content() {
 }
 
 /// The way through: an archive loses its content, the unpacker's call deletes its record; new
-/// content of an archive media type gives it a new record (the content hook), so that it is
-/// unpacked again.
+/// content of an archive media type gives it a new record (the content hook). The same content
+/// again keeps the parts stored before the removal (the record is not `stale`; an unpacker meets
+/// them as `dms.duplicate_part`); other content deletes them, and parts kept or left for later make
+/// the new record `stale`.
 #[test]
 fn an_archive_without_content_gets_a_new_record_with_new_content() {
     let (caller, system) = hosts(without_content());
     let out = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
     assert_eq!(out["done"], "no_content");
     assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": REC })]);
-    // the record is gone; the same archive or another one comes as new content
-    for sha in ["abc", "def"] {
+
+    // the record is gone; new content comes, the archive still lists its parts
+    let hook_on = |sha: &str, parts: &[String], frozen: bool| {
         let mut view = without_content();
         view["content"] = json!({ "sha256": sha, "mediaType": "application/zip" });
         view["parts"][0]["attributes"]["contentHash"] = json!("sha256:abc");
-        view["references"] = json!({});
-        let hook = Fake::new(view);
+        view["references"] = json!({ "parts": parts });
+        let mut hook = Fake::new(view);
+        for p in parts {
+            hook = hook.with(
+                p,
+                json!({ "id": p, "types": [{ "type": "dms:Document" }], "frozen": frozen, "references": { "container": [ID], "parts": [] } }),
+            );
+        }
         let out = crate::on_content(
             &hook,
             &json!({ "phase": "after", "on": "content", "type": "dms:Document", "id": ID, "op": "onContent" }),
         )
         .unwrap();
         assert_eq!(out["records"], json!(["unpack"]), "{sha}");
-        assert!(
-            hook.ops().iter().any(|o| o["op"] == "create" && o["types"][UR]["documentId"] == ID),
-            "{sha}: {:?}",
-            hook.ops()
-        );
+        let ops = hook.ops();
+        let created = ops
+            .iter()
+            .find(|o| o["op"] == "create" && o["types"][UR]["documentId"] == ID)
+            .unwrap_or_else(|| panic!("{sha}: a new record in {ops:?}"))["types"][UR]
+            .clone();
+        (out, ops, created.get("unpackState").cloned())
+    };
+    let one = vec!["p1".to_string()];
+
+    // the same content: not replaced, the parts stored before stay, the record is not stale
+    let (out, ops, state) = hook_on("abc", &one, false);
+    assert_eq!(out["replaced"], false);
+    assert_eq!(state, None, "not stale");
+    assert!(!ops.iter().any(|o| o["op"] == "delete"), "the parts stay: {ops:?}");
+
+    // other content: replaced, the parts go; the record is not stale
+    let (out, ops, state) = hook_on("def", &one, false);
+    assert_eq!(out["replaced"], true);
+    assert_eq!(state, None, "not stale");
+    assert!(ops.contains(&json!({ "op": "delete", "id": "p1" })));
+
+    // other content with a frozen part: the part is kept, the record is stale
+    let (out, ops, state) = hook_on("def", &one, true);
+    assert_eq!((out["replaced"].clone(), out["partsKept"].clone()), (json!(true), json!(1)));
+    assert_eq!(state, Some(json!("stale")));
+    assert!(!ops.contains(&json!({ "op": "delete", "id": "p1" })));
+
+    // other content with more parts than one call deletes: the record is stale
+    let many: Vec<String> = (1..=60).map(|i| format!("p{i}")).collect();
+    let (out, _, state) = hook_on("def", &many, false);
+    assert_eq!((out["replaced"].clone(), out["partsMore"].clone()), (json!(true), json!(true)));
+    assert_eq!(state, Some(json!("stale")));
+}
+
+/// An archive inside another, `waiting`, without content: the record is deleted before the
+/// waiting check, so the archive does not stay waiting in the work list either.
+#[test]
+fn a_waiting_archive_without_content_loses_its_record() {
+    let mut view = archive("application/zip", Some(TOP), &[], Some(json!({ "unpackState": "waiting" })));
+    view["content"] = Value::Null;
+    let (caller, system) = hosts(view);
+    let system = container(system, TOP, None, Some((TOP_REC, Some(3), json!({}))));
+    for call in ["addParts", "finishUnpack"] {
+        system.orders.borrow_mut().clear();
+        let out = if call == "addParts" {
+            add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW)
+        } else {
+            finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW)
+        }
+        .unwrap();
+        assert_eq!(out, json!({ "id": ID, "done": "no_content" }), "{call}");
+        assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": REC })], "{call}");
+        assert!(caller.ops().is_empty(), "{call}");
     }
 }

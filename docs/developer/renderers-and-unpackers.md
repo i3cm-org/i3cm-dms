@@ -188,8 +188,11 @@ holds a lock on the **document** itself (a clerk editing it), the module's write
    `dms.outermost_in_progress`, `dms.container_in_progress`), release the lock without a report:
    the archive comes back to the list when the outer one is finished.
    `{id, done: "no_content"}` (from `addParts` or `finishUnpack`): the archive's content was
-   removed; its record is deleted, nothing of the call is stored. Release the lock and take the
-   next record; new content brings the archive back with a new record.
+   removed; its unpacking records are deleted (never a rendering record), nothing of the call is
+   stored. Release the lock and take the next record; new content brings the archive back with a
+   new record. If the same content comes back, the parts stored before the removal stay: you get
+   `dms.duplicate_part` for them and leave them out, and a clerk can clear them with `retry`
+   (`what: "unpack"`).
 6. **Close the attempt** with `finishUnpack`: `ok`, `empty`, `skipped` (with a reason such as
    `archive.encrypted` or `archive.limit`) or `failed`. With `ok` or `skipped` it may carry a table
    of contents as `md` (no `mdplain`). Release the lock as for renderers.

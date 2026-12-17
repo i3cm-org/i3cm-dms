@@ -11,8 +11,8 @@ Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, a
 ### Fixed
 
 - **`addParts` and `finishUnpack` at an archive without content** answer
-  `{"id", "done": "no_content"}` and delete the archive's unpacking record (only that one)
-  instead of the error `dms.no_content`. The error took back the whole order and counted no
+  `{"id", "done": "no_content"}` and delete the archive's unpacking records (never a rendering
+  record) instead of the error `dms.no_content`. The error took back the whole order and counted no
   try, so the record stayed in `needsUnpack` and unpackers came back to it again and again. The
   parts stored before and the texts stay; none of the call's parts is stored. Parameters,
   rights and a gone archive are checked first, as before; new content of an archive media type

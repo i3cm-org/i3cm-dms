@@ -40,7 +40,7 @@ correction back:
 | `document_gone` | the document was deleted | deleted its records of both kinds |
 | `md_present` | `render`: the document has `md`, but its record said `hasMd = false` (for example after `md` was written another way) | set `hasMd` and `mediaType` of the record from the document |
 | `no_content` | `render`, `retry` with `what: "render"`: the document's content was removed | deleted its rendering record, so that the document leaves the work lists; its texts stay |
-| `no_content` | `addParts`, `finishUnpack`: the archive's content was removed (since 0.5.4; before, `dms.no_content`) | deleted its unpacking record (no other record), so that the archive leaves `needsUnpack`; its parts and texts stay, no try is counted and none of the call's parts is stored |
+| `no_content` | `addParts`, `finishUnpack`: the archive's content was removed (since 0.5.4; before, `dms.no_content`) | deleted the archive's unpacking records (never a rendering record), so that the archive leaves `needsUnpack`; its parts and texts stay, no try is counted and none of the call's parts is stored. If the same content comes back, the parts stored before the removal stay: an unpacker gets `dms.duplicate_part` for them and leaves them out, and a clerk can clear them with `retry` (`what: "unpack"`) |
 
 An answer with `done` stored nothing of the call: release the lock and take
 the next record. Versions 0.5.0-alpha.2 to alpha.4 also answered
@@ -315,7 +315,8 @@ Checked in this order, before anything is written:
    `dms.not_an_archive`;
 3. an empty list of parts is `dms.bad_params` (a frozen archive is unpacked
    like any other, into loose parts);
-4. no content (`done: "no_content"`: the unpacking record is deleted, nothing
+4. no content (`done: "no_content"`: deletes the archive's unpacking records
+   (never a rendering record), nothing
    of the call is stored, the parts stored before and the texts stay; formerly
    `dms.no_content`); content of a media type of `needsUnpack`
    (`dms.not_an_archive`); with `contentHash` (`sha256:` and the
@@ -383,7 +384,8 @@ holds no files), `skipped` (not unpacked, or not completely; the reason in
 offers the record again until the third try). Checked as for `addParts`
 (points 2 and 4 to 7, at frozen archives as at others; a `stale` record is
 `dms.unpack_stale`; an archive without content answers `done: "no_content"`
-and loses its unpacking record, no try counted); `empty` is
+and the operation deletes the archive's unpacking records (never a rendering
+record), no try counted); `empty` is
 refused for an archive with parts (`dms.unpack_outcome`). `md`, the table of
 contents, comes only with `ok` or `skipped` (`dms.unpack_payload`); an earlier
 table of contents is replaced; no `data:` URI. `mdplain` is refused as a

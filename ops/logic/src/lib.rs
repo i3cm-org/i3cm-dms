@@ -289,6 +289,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.bad_stage"
         | "dms.stage_mismatch"
         | "dms.too_many_images"
+        // raised by no operation since 0.5.4 (a document without content answers `done`); kept
+        // for older callers
         | "dms.no_content"
         | "dms.concern_not_readable"
         | "dms.too_many_duplicates"

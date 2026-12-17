@@ -18,8 +18,8 @@
 //!    is `dms.not_an_archive`;
 //! 3. an empty list of parts is `dms.bad_params`, at every archive, frozen or not;
 //! 4. an archive whose content was removed since its record was made is answered with
-//!    `done: "no_content"`: its record is deleted (no other record), so that it leaves the work
-//!    list; its parts and texts stay, and none of the call's parts is stored;
+//!    `done: "no_content"`: the operation deletes the archive's unpacking records (never a
+//!    rendering record), so that it leaves the work list; its parts and texts stay, and none of the call's parts is stored;
 //! 5. content of an archive media type ([`ARCHIVES`]); with `contentHash` the content must still
 //!    be that one (`dms.content_changed`); a record with `unpackState` `stale` (leftover parts of
 //!    earlier content wait to be cleared) refuses the call (`dms.unpack_stale`); a closed attempt
@@ -52,7 +52,8 @@
 //! * `md` (the table of contents) only with `ok` or `skipped`; `mdplain` is cut by the module and
 //!   refused as a parameter; an earlier table of contents is replaced; no `data:` URI;
 //! * the same checks 2, 4 and 5 as `addParts`, at frozen archives as at others (without content:
-//!   `done: "no_content"`, the record deleted, no try counted, nothing else written); writes the record in
+//!   `done: "no_content"`, deletes the archive's unpacking records (never a rendering record), no
+//!   try counted, nothing else written); writes the record in
 //!   the caller's identity (bound to its version), `md` as the carrier (a derived text, also at a
 //!   frozen archive), and ends `waiting` at the records of the archives inside, which then go to
 //!   the work list.
@@ -414,8 +415,9 @@ pub fn file_name(path: &str) -> String {
     }
 }
 
-/// Content removed since the record was made: nothing to unpack. The operation's own record goes
-/// (a second one was deleted on the way, `Start::Proceed`), so that the archive leaves the work
+/// Content removed since the record was made: nothing to unpack. Deletes the archive's unpacking
+/// records (never a rendering record): the one kept here, a second one was deleted on the way
+/// (`Start::Proceed`), so that the archive leaves the work
 /// list instead of coming back without a try counted; its parts and texts stay, nothing of the
 /// call is stored. `None` for an archive with content.
 fn no_content(system: &dyn Host, state: &RecordState, view: &Value) -> Result<Option<Value>, String> {
