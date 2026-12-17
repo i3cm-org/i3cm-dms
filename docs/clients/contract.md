@@ -277,7 +277,7 @@ channel**, whatever the source: it is configured with the id of its channel and 
   **not** report a broken stream by failing imports, and it never makes up an import to signal it.
   An error of a single item (a bad message, a file too large) is not a stream error: it never
   goes to `lastError`. An item that the system **finally refuses** (a `stop` or final `skip`, for
-  example `mail.unparsable`) is reported as well, in the list `rejected` of `reportChannel`, so
+  example `mail.too_many_parts`) is reported as well, in the list `rejected` of `reportChannel`, so
   that a person sees it (see Tasks below).
 - A report is cheap and never waits for a drone; storing still never waits for one (section
   [3.0](#30-storing-never-waits-for-a-drone)). A failed report never holds up storing: whatever
@@ -432,7 +432,7 @@ the channel as its carrier.
 {"channel": "<channel id>", "ok": true, "imported"?: 12}
 {"channel": "<channel id>", "error": {"code": "imap.auth", "text": "…"}, "imported"?: 0}
 {"channel": "<channel id>", "ok": true,
- "rejected"?: [{"code": "mail.unparsable", "ref": "<message-id or file name>", "at"?: "2026-12-17T15:00:00Z"}]}
+ "rejected"?: [{"code": "mail.too_many_parts", "ref": "<message-id or file name>", "at"?: "2026-12-17T15:00:00Z"}]}
 ```
 
 `ok` and `error` exclude each other. `code` is a free string with a prefix for the transport, for
@@ -443,7 +443,7 @@ reported here: an error that concerns one item (a bad message, a file too large)
 item's own answer and never to `lastError`.
 
 `rejected` (optional, with `ok` or `error`) lists items that were **finally refused** since the last
-report: per case the error `code` the ingester got (`mail.unparsable`, `dms.bad_params`, …), `ref`,
+report: per case the error `code` the ingester got (`mail.too_many_parts`, `dms.bad_params`, …), `ref`,
 the item's key at the sender (a Message-ID, a file name, a path; at most 500 characters, never
 content or credentials), and optionally `at`. At most 100 cases per report; the ingester sends more
 in the next report. `dms` adds them to the channel's one open task for refusals (section 3.3) and
