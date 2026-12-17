@@ -24,6 +24,7 @@ small steps, each a pre-release `0.5.0-alpha.N` on a branch, reviewed before the
 | the upgrade finds its work by search (0.5.2) | every step of `upgradeStock` finds what is not brought over yet through a named filter, in passes until a pass moves nothing; a lock is no failure (the object stays open and the next pass tries it again); only real failures are marked, final after three | done, see [../CHANGELOG.md](../CHANGELOG.md) |
 | `mdplain` apart, measured calls (0.5.3) | `skipMdplain` and `only: "mdplain"`; the step for `mdplain` at most 10 documents and 2 MiB per call; a time budget of 4 s per call; `mdplain` that differs only in white space is not written again; a `next` of 0.5.2 is taken | done, see [../CHANGELOG.md](../CHANGELOG.md) |
 | upgrade of readers and rooms | the readers of scan sources get their assignments and documents move into their source's room, in the same budgeted way, with a measured duration | planned for 0.6.0; needs the kernel's filing rules and assignments from module code |
+| inbound channels | `dms:Channel` for every inbound stream, scan sources as channels of kind `scanner` with the same ids, `createChannel`, `setChannelState`, `reportChannel`, `channel` in `import`, profiles `channelReader` and `channelAdmin` (see [decisions/0019-inbound-channels.md](decisions/0019-inbound-channels.md)) | planned for 0.6.0 |
 | pages, icons, colours | a setup page per level, colours of the types (the icons of the default views came with 0.5.2) | planned for 0.6.0 |
 
 ## Rights act at rooms
