@@ -233,7 +233,7 @@ below). Channels are never frozen.
 | `state` | `active`, `paused`, `failing` or `retired`; searchable |
 | `lastImportAt?` | written by the module on each `import` into the channel, and by `reportChannel` with `imported` above 0 (for modules with an import operation of their own) |
 | `lastSeenAt?` | the last report of the ingester (`reportChannel`) |
-| `lastErrorAt?`, `lastError?`, `lastErrorText?`, `errorRun?` | the last error reported: its time, its code (searchable), its text, and the number of consecutive failed reports |
+| `lastErrorAt?`, `lastError?`, `lastErrorText?`, `errorRun?` | the last error reported: its time, its code (searchable), its text, and the number of consecutive failed reports; `lastErrorBy?` the reporting ingester, if named |
 | `rejectedOpen?`, `lastRejectedAt?` | the number of finally refused items collected in the channel's open task for refusals, and when the last one was reported (`reportChannel` with `rejected`); written by the module |
 
 A document shows its channel at `channel`; a channel shows its documents at the opposite end
@@ -437,7 +437,7 @@ the channel as its carrier.
 
 `ok` and `error` exclude each other. `code` is a free string with a prefix for the transport, for
 example `imap.connect`, `imap.auth`, `imap.folder_missing`, `oauth.expired`, `graph.throttled`,
-`scanner.offline` (lowercase letters, digits, `.`, `_`, `-`; at most 64 characters); `text` is a
+`scanner.offline`, `thunderbird.folder_missing` (lowercase letters, digits, `.`, `_`, `-`; at most 64 characters); `text` is a
 message for people (at most 1,000 characters, no credentials). Only errors of the **stream** are
 reported here: an error that concerns one item (a bad message, a file too large) belongs to that
 item's own answer and never to `lastError`.
@@ -446,8 +446,9 @@ item's own answer and never to `lastError`.
 report: per case the error `code` the ingester got (`mail.too_many_parts`, `dms.bad_params`, …), `ref`,
 the item's key at the sender (a Message-ID, a file name, a path; at most 500 characters, never
 content or credentials), and optionally `at`. At most 100 cases per report; the ingester sends more
-in the next report. `dms` adds them to the channel's one open task for refusals (section 3.3) and
-counts them in `rejectedOpen`, and sets `lastRejectedAt`; they do not touch `errorRun` or the
+in the next report. `dms` adds them to the channel's one open task for refusals (section 3.3),
+merging cases with the same `code` and `ref` (a report repeated after a lost answer adds nothing),
+and counts them in `rejectedOpen`, and sets `lastRejectedAt`; they do not touch `errorRun` or the
 state. Items still being retried are not reported. A report with `rejected` is still a report:
 the ingester does not wait for it, and storing goes on.
 
@@ -459,7 +460,12 @@ example); `dms:import` sets `lastImportAt` itself, so an ingester that uses it m
 
 Answer: `{"channel": "<channel id>", "state": "active", "errorRun": 0}`.
 
-- Every report sets `lastSeenAt`.
+- Every report sets `lastSeenAt`. **Silence is never an error:** a channel does not turn `failing`
+  because no report came (an ingester may run only while a desktop program is open).
+- Several ingesters may serve one channel (a desktop add-on and a drone). A report may name its
+  sender in the optional `ingester` (at most 64 characters), which is kept with the last error
+  (`lastErrorBy`) and with each refused case. `errorRun` counts per channel, not per ingester: a
+  success from one ingester resets it.
 - An error report sets `lastErrorAt`, `lastError`, `lastErrorText` and counts `errorRun` up; at
   the third error in a row an `active` channel becomes `failing`.
 - A success report sets `errorRun` to 0 and makes a `failing` channel `active` again.
@@ -477,7 +483,7 @@ poll reports again. A repeated error report without a stored answer counts once 
 | 200 | `{channel, state, errorRun}` | `done`; with `state` `paused` hold the items (`wait`), with `retired` `stop` | — |
 | 404 | `dms.bad_channel` | `stop` | — |
 | 404 | `rights.denied` | adapter override: `stop` (no importer's right at the channel's room: a fault of the configuration) | — |
-| 400 | `dms.bad_params` (both or neither of `ok` and `error`, bad `code`, text too long, more than 100 `rejected` or a bad case) | `stop` | — |
+| 400 | `dms.bad_params` (both or neither of `ok` and `error`, bad `code`, text too long, more than 100 `rejected` or a bad case, `ingester` too long) | `stop` | — |
 
 Whatever the class, a failed report does not stop storing (section 3.3).
 
