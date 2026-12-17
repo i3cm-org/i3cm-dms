@@ -1,6 +1,6 @@
 # Operations, hooks and errors
 
-> Describes module 0.5.2 (requires kernel 0.12.4 or later). What
+> Describes module 0.5.4 (requires kernel 0.12.4 or later). What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 ## Operations
@@ -40,6 +40,7 @@ correction back:
 | `document_gone` | the document was deleted | deleted its records of both kinds |
 | `md_present` | `render`: the document has `md`, but its record said `hasMd = false` (for example after `md` was written another way) | set `hasMd` and `mediaType` of the record from the document |
 | `no_content` | `render`, `retry` with `what: "render"`: the document's content was removed | deleted its rendering record, so that the document leaves the work lists; its texts stay |
+| `no_content` | `addParts`, `finishUnpack`: the archive's content was removed (since 0.5.4; before, `dms.no_content`) | deleted its unpacking record (no other record), so that the archive leaves `needsUnpack`; its parts and texts stay, no try is counted and none of the call's parts is stored |
 
 An answer with `done` stored nothing of the call: release the lock and take
 the next record. Versions 0.5.0-alpha.2 to alpha.4 also answered
@@ -314,8 +315,10 @@ Checked in this order, before anything is written:
    `dms.not_an_archive`;
 3. an empty list of parts is `dms.bad_params` (a frozen archive is unpacked
    like any other, into loose parts);
-4. content of a media type of `needsUnpack` (`dms.no_content`,
-   `dms.not_an_archive`); with `contentHash` (`sha256:` and the
+4. no content (`done: "no_content"`: the unpacking record is deleted, nothing
+   of the call is stored, the parts stored before and the texts stay; formerly
+   `dms.no_content`); content of a media type of `needsUnpack`
+   (`dms.not_an_archive`); with `contentHash` (`sha256:` and the
    `content.sha256` of the object view, read when the archive was taken) the
    archive must still have that content (`dms.content_changed`, 409).
    Unpackers send it with every call: content replaced between two calls
@@ -379,7 +382,8 @@ holds no files), `skipped` (not unpacked, or not completely; the reason in
 `note`; parts already stored stay), `failed` (a broken archive; the filter
 offers the record again until the third try). Checked as for `addParts`
 (points 2 and 4 to 7, at frozen archives as at others; a `stale` record is
-`dms.unpack_stale`); `empty` is
+`dms.unpack_stale`; an archive without content answers `done: "no_content"`
+and loses its unpacking record, no try counted); `empty` is
 refused for an archive with parts (`dms.unpack_outcome`). `md`, the table of
 contents, comes only with `ok` or `skipped` (`dms.unpack_payload`); an earlier
 table of contents is replaced; no `data:` URI. `mdplain` is refused as a
@@ -1035,7 +1039,7 @@ next step) and `status` (the HTTP status).
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
 | `dms.bad_stage` | 422 | `render`: the stage `ocr` of earlier versions; docling renders every PDF and image |
 | `dms.stage_mismatch` | 422 | `render`: the tool family `stage` does not handle the document's media type |
-| `dms.no_content` | 422 | `addParts`, `finishUnpack`: the document has no content (`render` answers `done: "no_content"`) |
+| `dms.no_content` | 422 | answered by no operation since 0.5.4: `render`, `addParts` and `finishUnpack` answer `done: "no_content"` for a document without content (`addParts` and `finishUnpack` answered this error up to 0.5.3) |
 | `dms.too_many_images` | 422 | `render`: more than 500 images of an earlier `md` to replace |
 | `dms.concern_not_readable` | 422 | `import`: the caller cannot read an object named in `concerns` (`params.concern`) |
 | `dms.too_many_duplicates` | 422 | `import`: more than 10,000 documents have the same content; `addParts`: too many documents with the paths of the call to check |

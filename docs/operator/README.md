@@ -1,6 +1,6 @@
 # Running the module
 
-> Describes module 0.5.3 (requires kernel 0.12.4 or later). What
+> Describes module 0.5.4 (requires kernel 0.12.4 or later). What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md); the changes are in
 > [../../CHANGELOG.md](../../CHANGELOG.md).
 
@@ -16,12 +16,13 @@ render and unpack documents.
 | 0.5.0 | 0.12.4 or later | `i3cm:module@0.11.0` |
 | 0.5.1 | 0.12.4 or later | `i3cm:module@0.11.0` |
 | 0.5.2 | 0.12.4 or later | `i3cm:module@0.11.0` |
-| 0.5.3 | 0.12.4 or later (checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.4`) | `i3cm:module@0.11.0` |
+| 0.5.3 | 0.12.4 or later | `i3cm:module@0.11.0` |
+| 0.5.4 | 0.12.4 or later (checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.4`) | `i3cm:module@0.11.0` |
 
-A module version runs only on the kernel it names. Version 0.5.3 needs kernel 0.12.4 or
+A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
 rights, which kernel 0.12 refuses (`module.conditions_unsupported`). Upgrade the kernel and the module together. A tenant moves from
-0.4.3 to 0.5.3 in one step; its stock is then brought over by the operation `upgradeStock`,
+0.4.3 to 0.5.4 in one step; its stock is then brought over by the operation `upgradeStock`,
 called repeatedly (see [Upgrading from 0.4](#upgrading-from-04), which also gives measured
 durations).
 

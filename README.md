@@ -32,7 +32,7 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.5.3`, which **requires kernel 0.12.4 or later** and the module interface
+**Version and kernel.** This branch holds module version `0.5.4`, which **requires kernel 0.12.4 or later** and the module interface
 `i3cm:module@0.11.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
 0.4.3 does not load on kernel 0.12. What is planned for 0.6.0 is listed in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).
@@ -216,7 +216,9 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
   error: `document_gone` (the document was deleted; its records are deleted),
   `md_present` (`render`: `md` is there, the record is corrected),
   `no_content` (`render`, `retry` with `render`: the document's
-  content was removed; its rendering record is deleted). Such an answer stored
+  content was removed; its rendering record is deleted; since 0.5.4 also
+  `addParts` and `finishUnpack` at an archive without content: its unpacking
+  record is deleted). Such an answer stored
   nothing of the call.
 - **`retry {id, what}`** (`what`: `render` or `unpack`), for a clerk in a room
   of the document: resets the record so the document is back in its work list,
@@ -444,7 +446,8 @@ and `finishUnpack`. `dms.content_changed` now also answers `render`. Removed:
 no errors but markers `done` in success answers (`document_gone`,
 `md_present`, `no_content`; `frozen_archive` only from 0.5.0-alpha.2 to
 alpha.4); `render` without content no
-longer answers `dms.no_content`. Passed through from the kernel:
+longer answers `dms.no_content`, and since 0.5.4 neither do `addParts` and
+`finishUnpack`. Passed through from the kernel:
 `ticket.invalid`, `placement.owned`, `object.last_room`, `object.frozen`,
 `version.changed`, `lock.held`. The full list
 is in [docs/developer/operations.md](docs/developer/operations.md#errors).

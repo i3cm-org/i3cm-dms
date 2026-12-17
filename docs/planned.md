@@ -1,7 +1,7 @@
 # Planned: the module on kernel 0.12
 
 > **Status: in progress.** Except the rows marked done below, nothing on this page is built yet.
-> The released module is 0.5.3 for kernel 0.12.4 or later, which the
+> The released module is 0.5.4 for kernel 0.12.4 or later, which the
 > other pages describe (0.4.3 for kernel 0.11.3 is the tag `v0.4.3`). **Version 0.5 holds the steps marked done below;** the steps marked for
 > 0.6.0 are planned for that version. Version 0.5 runs on kernel 0.12.4 or later only, and a tenant
 > moves to it in one step. Open questions are marked and collected at the end.
@@ -22,6 +22,7 @@ small steps, each a pre-release `0.5.0-alpha.N` on a branch, reviewed before the
 | every PDF and image to docling (0.5.0-alpha.7) | no OCR stage: images go to docling at once, a PDF's text layer gives a provisional text (`ok` or `poor`) that docling replaces; the OCR lists are gone, the stage `ocr` is refused, records of the former OCR go to docling; module interface 0.11.0 (kernel 0.12.4) | done on this branch, see [../CHANGELOG.md](../CHANGELOG.md) |
 | failures of the upgrade kept as marks (0.5.1) | `upgradeStock` marks an object whose write failed (`dms:UpgradeFailure` in the work room) and passes it over in every step and later run; a run always ends and reports the marked objects; `retryFailed` clears the marks and tries again | done, see [../CHANGELOG.md](../CHANGELOG.md) |
 | the upgrade finds its work by search (0.5.2) | every step of `upgradeStock` finds what is not brought over yet through a named filter, in passes until a pass moves nothing; a lock is no failure (the object stays open and the next pass tries it again); only real failures are marked, final after three | done, see [../CHANGELOG.md](../CHANGELOG.md) |
+| archives without content (0.5.4) | `addParts` and `finishUnpack` answer `done: "no_content"` and delete the unpacking record instead of `dms.no_content`, so the archive leaves the work list | done, see [../CHANGELOG.md](../CHANGELOG.md) |
 | `mdplain` apart, measured calls (0.5.3) | `skipMdplain` and `only: "mdplain"`; the step for `mdplain` at most 10 documents and 2 MiB per call; a time budget of 4 s per call; `mdplain` that differs only in white space is not written again; a `next` of 0.5.2 is taken | done, see [../CHANGELOG.md](../CHANGELOG.md) |
 | upgrade of readers and rooms | the readers of scan sources get their assignments and documents move into their source's room, in the same budgeted way, with a measured duration | planned for 0.6.0; needs the kernel's filing rules and assignments from module code |
 | pages, icons, colours | a setup page per level, colours of the types (the icons of the default views came with 0.5.2) | planned for 0.6.0 |

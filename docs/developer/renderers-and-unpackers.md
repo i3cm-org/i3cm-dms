@@ -1,6 +1,6 @@
 # Writing a renderer or an unpacker
 
-> Describes module 0.5.2 (requires kernel 0.12.4 or later). What
+> Describes module 0.5.4 (requires kernel 0.12.4 or later). What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
 The module does not read file contents itself. External agents do that work; they are not part
@@ -187,6 +187,9 @@ holds a lock on the **document** itself (a clerk editing it), the module's write
    and send the rest again. If the archive waits for an outer archive (`dms.archive_waiting`,
    `dms.outermost_in_progress`, `dms.container_in_progress`), release the lock without a report:
    the archive comes back to the list when the outer one is finished.
+   `{id, done: "no_content"}` (from `addParts` or `finishUnpack`): the archive's content was
+   removed; its record is deleted, nothing of the call is stored. Release the lock and take the
+   next record; new content brings the archive back with a new record.
 6. **Close the attempt** with `finishUnpack`: `ok`, `empty`, `skipped` (with a reason such as
    `archive.encrypted` or `archive.limit`) or `failed`. With `ok` or `skipped` it may carry a table
    of contents as `md` (no `mdplain`). Release the lock as for renderers.

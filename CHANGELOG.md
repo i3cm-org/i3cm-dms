@@ -4,15 +4,32 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`) are steps towards the next version and are not tagged; release candidates (`-rc.N`) are
 tagged pre-releases.
 
-## Unreleased
+## 0.5.4
 
-- Docs: the duration of `upgradeStock` is measured and given in place of "not measured yet"
+Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.3.
+
+### Fixed
+
+- **`addParts` and `finishUnpack` at an archive without content** answer
+  `{"id", "done": "no_content"}` and delete the archive's unpacking record (only that one)
+  instead of the error `dms.no_content`. The error took back the whole order and counted no
+  try, so the record stayed in `needsUnpack` and unpackers came back to it again and again. The
+  parts stored before and the texts stay; none of the call's parts is stored. Parameters,
+  rights and a gone archive are checked first, as before; new content of an archive media type
+  gives the archive a new record. `render` has answered this way since 0.5.0.
+
+### Docs
+
+- The duration of `upgradeStock` is measured and given in place of "not measured yet"
   (operator guide, operations reference, decision 0018, README, planned work).
-- Docs: the upgrade's steps find their work by search; only the step for `mdplain` reads every
+- The upgrade's steps find their work by search; only the step for `mdplain` reads every
   document with `md` (operator guide, README).
-- Docs: decision 0018 has an addendum for 0.5.3; its item on the cursor is marked superseded.
-- Docs: the comment on `upgradeStock` in `i3cm/module.ts` names the parameters and rules of 0.5.3
+- Decision 0018 has an addendum for 0.5.3; its item on the cursor is marked superseded.
+- The comment on `upgradeStock` in `i3cm/module.ts` names the parameters and rules of 0.5.3
   (no change to the catalog).
+- The operations reference, the guide for renderers and unpackers and the README describe the
+  answer `done: "no_content"` of `addParts` and `finishUnpack`; the header of the operations
+  reference names the module version again.
 
 ## 0.5.3
 
