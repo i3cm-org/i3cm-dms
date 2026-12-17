@@ -26,7 +26,7 @@ The design is planned for 0.6.0; nothing of it is built.
 1. **A type `dms:Channel`** (never frozen, default view `dms:channels`) is one inbound stream.
    Attributes: `name`, `kind` (a free string, documented values `scanner`, `folder`, `upload`,
    `mailbox`, `phone`), `description`, `location` (shown only), its own `room` directly below the
-   module room, `readers`, `state` (`active`, `paused`, `failing`, `retired`), `lastImportAt`,
+   module room (an adopted channel keeps its room where it lies), `readers`, `state` (`active`, `paused`, `failing`, `retired`), `lastImportAt`,
    `lastSeenAt`, and the last error (`lastErrorAt`, `lastError`, `lastErrorText`, `errorRun`). A
    tenant may have several channels of one kind. A document points to its channel with
    `channel`.
@@ -39,12 +39,12 @@ The design is planned for 0.6.0; nothing of it is built.
 3. **The channel of a document** is `channel`; if empty, `source` (scans before 0.6.0); for a mail,
    the mail module's `mailbox`. A list of a channel's documents asks for these references.
 4. **Channels of other modules** are facet types that require `dms:Channel` (the mail module's
-   mailbox). New ones are made with `createChannel` and the facet attached in the same order;
-   existing ones become channels through `adoptChannel`, called from that module's upgrade and
-   written by the carrier of `dms`. Such a module's own import operation checks `paused` and
+   mailbox). That module creates its objects and rooms as before; new and existing ones become channels
+   through `adoptChannel`, called from that module's operations (in the same order) and upgrade and
+   written by the carrier of `dms`. An adopted channel keeps its room where it lies. Such a module's own import operation checks `paused` and
    `retired` and answers with the same error ids as `import`.
 5. **Operations:** `createChannel` and `setChannelState` (administrators), `reportChannel`
-   (ingesters, with the importer's right at the channel's room: `ok` or a stream error, and an
+   (ingesters, with the right to create documents in the channel's room: `ok` or a stream error, and an
    optional count `imported`; three errors in a row turn `active` into `failing`, a success turns
    it back; `paused` and `retired` are left alone), `adoptChannel` (between modules), and
    `channel` in `import` in place of `source` (`dms.channel_paused` is `wait`,

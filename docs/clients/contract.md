@@ -97,8 +97,7 @@ below it. Profiles are assigned by a tenant administrator
 | `dms:channelReader` (planned for 0.6.0) | reading | replaces `sourceReader` with the same rights on `dms:Channel`: read documents, images and the channel, assigned at a channel's room. `sourceReader` stays an alias for one release. `dms:reader` reads channels as well. |
 | `dms:keeper` | none | held only by the module's own carrier, which writes inside the module's operations and hooks. **No client account holds it.** |
 
-**Planned for 0.6.0:** `dms:importer` is unchanged; `reportChannel` needs it at the channel's
-room.
+**Planned for 0.6.0:** `dms:importer` is unchanged. `reportChannel` needs the right to create documents in the channel's room, which `dms:importer` gives there, and so does an importer profile of another module whose documents are documents of `dms` (the mail module's importer at a mailbox's room).
 
 `file`, `retry`, `sweepRecords` and `upgradeStock` ask whether the caller is a clerk in a room by
 the right `create@dms:Binder`; a profile that creates documents but not binders does not count.
@@ -220,7 +219,7 @@ In the tables "attempt" says whether the outcome consumes an attempt; `—` wher
 **What a channel is.** An inbound channel (`dms:Channel`) is one stream through which documents
 arrive: a scanner, a watched folder, an upload gateway, a mailbox, later a phone gateway. A tenant
 may have several channels of the same kind (a scanner station in the office and one in the lab).
-Each channel has its own room directly below the module room, and a document stored through it
+Each channel has its own room: directly below the module room for a channel made by `createChannel`, wherever it lies for a channel adopted from another module (a mailbox's room below the mail module's room). And a document stored through it
 points to it with its reference `channel` (for older documents see "The channel of a document"
 below). Channels are never frozen.
 
@@ -256,15 +255,16 @@ need it.
 new mails alike and does not set `channel` on new mails as well. A client that lists the documents
 of channel X therefore asks for `channel = X or source = X`
 (`GET /v1/types/dms:Document/objects?where=` with that filter) and, for mails, for `mailbox = X`,
-as the mail module's contract says.
+as the mail module's contract says. For a mail channel, the list of its documents is the list of its mails; their attachments (`mail:MailAttachment`) hang on the mail, not directly on the channel. Alternatively, a client lists everything in the channel's room.
 
 **Channels of other modules.** A module with a kind of channel of its own (a mail module's
 mailbox, for example) declares its type as a facet that requires `dms:Channel`. Its objects are
 channels as well: they appear in the common list of channels, their documents point to them, and
-the ingester rules below hold for them. That module creates new channels through `createChannel`
-and adds its own facet in the same order. Its existing objects become channels through
-`adoptChannel` `{id, kind, name, room}`, an operation between modules only (called from that
-module's upgrade, written by the carrier of `dms`); HTTP clients never call it.
+the ingester rules below hold for them. That module creates its objects and their rooms as before and makes them channels through
+`adoptChannel` `{id, kind, name, room}`, in the same order for a new object and from its upgrade
+for existing ones. It is an operation between modules only (called from another module's
+operations and upgrade, written by the carrier of `dms`, so the caller needs no `channelAdmin`).
+HTTP clients never call it. `createChannel` is for channels that `dms` itself holds.
 
 **The ingester's rule.** An ingester (the client that brings documents in) always stores **into a
 channel**, whatever the source: it is configured with the id of its channel and sends it as
@@ -417,8 +417,9 @@ A `failing` channel takes imports as usual.
 #### `reportChannel` (planned for 0.6.0)
 
 Reports the health of a channel's stream (see [3.3](#33-channels-planned-for-060)). Needs the
-importer's right at the channel's room (`dms:importer`, that is `create` on documents there); the
-module writes the channel as its carrier.
+right to create documents in the channel's room (`create` on `dms:Document` there: `dms:importer`,
+or another module's importer profile whose documents are documents of `dms`); the module writes
+the channel as its carrier.
 
 ```json
 {"channel": "<channel id>", "ok": true, "imported"?: 12}
@@ -743,8 +744,8 @@ answers success.
 
 #### `adoptChannel` (planned for 0.6.0; between modules only)
 
-`{id, kind, name, room}`: another module calls it from its upgrade to make its existing objects
-(for example mailboxes) channels, keeping their ids; the carrier of `dms` attaches `dms:Channel`.
+`{id, kind, name, room}`: another module calls it from its operations (a new mailbox, in the same order) and from its upgrade (existing mailboxes) to make its objects
+channels, keeping their ids; the carrier of `dms` attaches `dms:Channel`.
 It is not part of the HTTP contract, and an HTTP client never calls it. `room` is the object's existing room, wherever it lies (a mailbox's room stays below the mail module's room); `dms` does not move it and does not require it below the `dms` module room, unlike `createChannel`. Readers of the channel act through an assignment at that room. A repeat for an object that already carries `dms:Channel` changes nothing.
 
 #### `retry`
@@ -1080,4 +1081,4 @@ Planned for 0.6.0, for channels (section [3.3](#33-channels-planned-for-060)):
 |---|---|
 | 0.5.3 | First version of this contract (draft), describing module 0.5.3 on kernel 0.12.4. States that storing never waits for a drone (section 3.0). |
 | 0.5.3 draft, round 1 | Review input from the kernel and mail layers: the base classes with adapter overrides (`duplicate` from `duplicateOf`, `replayed`, only `retry` consumes an attempt); the base readings of `lock.held`, `version.changed`, `module.timeout` and 404 with the stop threshold; the lifetime and scope of the `Idempotency-Key` and the resume rules; `tenant.syncing`; an unknown 422 is a pending skip; the preflight through `GET /v1/version` and `loaded`; tickets after a duplicate and the pre-check by content hash; `sha256` with every `complete`; calls between modules; the shape of the conformance cases. |
-| 0.6.0 draft: inbound channels | Planned, not built: the type `dms:Channel` and the channel of a document (`channel`, else `source`, else `mailbox` for mails), scan sources as channels of kind `scanner` with the same ids, channels of other modules as facets, the ingester's rule and the extra preflight check (section 3.3); `createChannel`, `setChannelState`, `reportChannel` with `imported`, `adoptChannel` between modules only; `channel` in `import` with `dms.channel_paused`, `dms.channel_retired` and `dms.bad_channel`, and `source` as an alias; the profiles `channelReader` and `channelAdmin`; tasks for failing channels and channels without readers; the view `dms:channels`; conformance cases for channels. |
+| 0.6.0 draft: inbound channels | Planned, not built: the type `dms:Channel` and the channel of a document (`channel`, else `source`, else `mailbox` for mails), scan sources as channels of kind `scanner` with the same ids, channels of other modules as facets, the ingester's rule and the extra preflight check (section 3.3); `createChannel`, `setChannelState`, `reportChannel` with `imported`, `adoptChannel` between modules only, from their operations and upgrades; `channel` in `import` with `dms.channel_paused`, `dms.channel_retired` and `dms.bad_channel`, and `source` as an alias; the profiles `channelReader` and `channelAdmin`; tasks for failing channels and channels without readers; the view `dms:channels`; conformance cases for channels. |
