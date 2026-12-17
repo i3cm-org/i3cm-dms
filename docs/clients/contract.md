@@ -745,7 +745,7 @@ answers success.
 
 `{id, kind, name, room}`: another module calls it from its upgrade to make its existing objects
 (for example mailboxes) channels, keeping their ids; the carrier of `dms` attaches `dms:Channel`.
-It is not part of the HTTP contract, and an HTTP client never calls it.
+It is not part of the HTTP contract, and an HTTP client never calls it. `room` is the object's existing room, wherever it lies (a mailbox's room stays below the mail module's room); `dms` does not move it and does not require it below the `dms` module room, unlike `createChannel`. Readers of the channel act through an assignment at that room. A repeat for an object that already carries `dms:Channel` changes nothing.
 
 #### `retry`
 
