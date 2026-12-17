@@ -166,10 +166,16 @@ step after that are done later by drones, independently of the client that store
   the content's SHA-256. The kernel reports the digits without the prefix, in `content.sha256` of
   the object view (and as `sha256` in the answer of an upload); the client adds `sha256:`. It is
   compared as a string.
-- **Uploads.** Always send `sha256` with `complete` of an upload session. A part sent again with
-  other bytes currently overwrites the earlier part without an error
-  ([i3cm-base#128](https://github.com/i3cm-org/i3cm-base/issues/128)); the checksum at `complete`
-  is what catches it.
+- **Uploads.** Always send `sha256` with `complete` of an upload session. Since kernel 0.12.7 each
+  part is stored once: the same part sent again with the same bytes answers 200 and changes
+  nothing (`done`); with other bytes it answers 409 `upload.part_conflict` and the first part stays
+  (`stop` for that session: release it with `DELETE /upload/{tenant}/sessions/{id}` and start a new
+  one, which is also the way to resume with another part size). On kernel 0.12.4 to 0.12.6 a part
+  sent again with other bytes overwrites the earlier one without an error
+  ([i3cm-base#128](https://github.com/i3cm-org/i3cm-base/issues/128)); the checksum at
+  `complete` is what catches it there.
+- **Idempotency keys** consist of visible ASCII characters (kernel 0.12.7); hexadecimal keys and
+  UUIDs fit. Anything else is `idempotency.bad_key`.
 
 ### 3.2 Classes and attempts
 
@@ -369,11 +375,14 @@ done); **without `source`, a second document is created** with `duplicateOf`. Cl
 always send an `Idempotency-Key`, keep key and body in their resume store until they have the
 answer, and resume within 24 hours.
 
-**Tickets after a duplicate.** A ticket of a call answered `dms.duplicate` stays unused. There is
-no way to release it today: the client lets it expire (24 hours) and marks it used in its resume
-store, so that it does not send it again. Unused tickets count against the kernel's staging limit
-(`upload.staging_full`: 8 GiB per account, 64 GiB per tenant, open sessions included), so a mass
-import with many duplicates can fill it within a day. A release of tickets is planned
+**Tickets after a duplicate.** A ticket of a call answered `dms.duplicate` stays unused. Unused
+tickets count against the kernel's staging limit (`upload.staging_full`: 8 GiB per account,
+64 GiB per tenant, open sessions included; also `ticket.too_many`), so a mass import with many
+duplicates can fill it within a day. Since kernel 0.12.7 the client releases such a ticket with
+`POST /v1/tickets/release` `{"ticket": "tk_…"}` (only the account that owns it; another gets 404
+`rights.denied`); the space is free at once. An answer `released: false` means the ticket was
+already used, expired or released: that is `done` as well. It then marks the ticket used in its
+resume store. On kernel 0.12.4 to 0.12.6 there is no release: let the ticket expire (24 hours)
 ([i3cm-base#129](https://github.com/i3cm-org/i3cm-base/issues/129)).
 
 **Pre-check before uploading (optional, only with read rights at the room of the source).** It is an optimisation, not part of the required preflight. A client can ask before uploading
@@ -1105,4 +1114,5 @@ Planned for 0.6.0, for channels (section [3.3](#33-channels-planned-for-060)):
 |---|---|
 | 0.5.3 | First version of this contract (draft), describing module 0.5.3 on kernel 0.12.4. States that storing never waits for a drone (section 3.0). |
 | 0.5.3 draft, round 1 | Review input from the kernel and mail layers: the base classes with adapter overrides (`duplicate` from `duplicateOf`, `replayed`, only `retry` consumes an attempt); the base readings of `lock.held`, `version.changed`, `module.timeout` and 404 with the stop threshold; the lifetime and scope of the `Idempotency-Key` and the resume rules; `tenant.syncing`; an unknown 422 is a pending skip; the preflight through `GET /v1/version` and `loaded`; tickets after a duplicate and the pre-check by content hash; `sha256` with every `complete`; calls between modules; the shape of the conformance cases. |
+| 0.5.3 draft, round 2 | Kernel 0.12.7: a part sent again is stored once (`upload.part_conflict` with other bytes, release and restart of the session), tickets after a duplicate are released with `POST /v1/tickets/release`, idempotency keys are visible ASCII. The older behaviour stays described for kernel 0.12.4 to 0.12.6. |
 | 0.6.0 draft: inbound channels | Planned, not built: the type `dms:Channel` and the channel of a document (`channel`, else `source`, else `mailbox` for mails), scan sources as channels of kind `scanner` with the same ids, channels of other modules as facets, the ingester's rule and the extra preflight check (section 3.3); `createChannel`, `setChannelState`, `reportChannel` with `imported` and `rejected` (refused items, one task per channel), `adoptChannel` between modules only, from their operations and upgrades; `channel` in `import` with `dms.channel_paused`, `dms.channel_retired` and `dms.bad_channel`, and `source` as an alias; the profiles `channelReader` and `channelAdmin`; tasks for failing channels and channels without readers; the view `dms:channels`; conformance cases for channels. |
