@@ -96,6 +96,9 @@ below it. Profiles are assigned by a tenant administrator
 | `dms:reader`, `dms:sourceReader` | reading | read documents, images, scan sources (and binders); `sourceReader` is assigned at a scan source's room |
 | `dms:channelAdmin` (planned for 0.6.0) | admin | replaces `sourceAdmin` with the same rights on `dms:Channel`: read, write, create and delete channels in the module room; needed for `createChannel` and `setChannelState`. `sourceAdmin` stays an alias for one release. |
 | `dms:channelReader` (planned for 0.6.0) | reading | replaces `sourceReader` with the same rights on `dms:Channel`: read documents, images and the channel, assigned at a channel's room. `sourceReader` stays an alias for one release. `dms:reader` reads channels as well. |
+| `dms:intakeResponsible` (planned for 0.6.0) | tasks | receives the tasks of the inbound channels (section 3.3): reads channels in the module room and the rooms of channels; writes `readers` and `state` of a channel to resolve a task |
+| `dms:preparationResponsible` (planned for 0.6.0) | tasks | receives the tasks of rendering and unpacking: reads the records in the work room and the documents they belong to; calls `retry` |
+| `dms:stockResponsible` (planned for 0.6.0) | tasks | receives the tasks of the stock upgrade: reads the failure marks of the upgrade; calls `upgradeStock` |
 | `dms:keeper` | none | held only by the module's own carrier, which writes inside the module's operations and hooks. **No client account holds it.** |
 
 **Planned for 0.6.0:** `dms:importer` is unchanged. `reportChannel` needs the right to create documents in the channel's room, which `dms:importer` gives there, and so does an importer profile of another module whose documents are documents of `dms` (the mail module's importer at a mailbox's room).
@@ -319,7 +322,8 @@ removing a channel with its room stays a separate, planned step ([../planned.md]
 **Tasks** (planned; depends on the task module's facet). `dms` creates no task objects of its own:
 an object that needs a person gets the task module's facet and so appears in the central task
 list; its state is kept once, on the object. A task goes to the role responsible for its process;
-who holds the role is set per tenant.
+who holds the role is set per tenant. The role's profile (section 2) brings the read rights the
+task needs; the task facet grants none.
 
 | Process | Role | Becomes a task | Ends |
 |---|---|---|---|
