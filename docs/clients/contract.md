@@ -118,7 +118,7 @@ separate features:
 `alignRooms` is also called by other modules (as their carrier) after they move frozen documents
 of `dms`.
 
-Planned for 0.6.0: `reportChannel` joins **ingest**, `createChannel` and `setChannelState` join
+Planned for 0.6.0: `reportChannel` and `myChannels` join **ingest**, `createChannel` and `setChannelState` join
 **admin** (section [3.3](#33-channels-planned-for-060)).
 
 A third feature set, **drone**, has its own contract ([../drones/contract.md](../drones/contract.md)).
@@ -237,6 +237,7 @@ below). Channels are never frozen.
 | `kind` | required, searchable; a free string, not a fixed list, so that another module can add a kind without a release of `dms`. Documented values: `scanner`, `folder`, `upload`, `mailbox`, `phone`. Lowercase letters, digits and `-`, at most 32 characters. It is an attribute of `dms:Channel` itself because views group only by attributes of their entry type, so the list of channels by kind needs it there; it also names the kind of channels that have no facet type (`folder`, `upload`). A module with a facet type sets it for its channels (`mailbox`). |
 | `description?`, `location?` | shown only; `location` never holds credentials |
 | `room` | the channel's own room |
+| `ingestTypes?` | the types an ingester must be allowed to create in the channel's room to deliver into it; absent means `dms:Document`. Absent on channels made with `createChannel`; set by `adoptChannel` (a mailbox: `mail:Mail` and `mail:MailAttachment`). Read by `myChannels`. |
 | `readers` | the accounts and groups meant to read the channel's documents (the right itself comes from an assignment of `dms:channelReader` at the channel's room) |
 | `state` | `active`, `paused`, `failing` or `retired`; searchable |
 | `lastImportAt?` | written by the module on each `import` into the channel, and by `reportChannel` with `imported` above 0 (for modules with an import operation of their own) |
@@ -500,6 +501,30 @@ poll reports again. A repeated error report without a stored answer counts once 
 
 Whatever the class, a failed report does not stop storing (section 3.3).
 
+#### `myChannels` (planned for 0.6.0)
+
+`{kind?}` → `{items: [{channel, kind, name, state}]}`: the channels the caller may deliver into,
+so that an ingester can offer them for choice ("where may I store?") instead of being configured
+with an id by hand.
+
+- A channel is listed when the caller may create, in the channel's room, an object of every type
+  in its `ingestTypes` (absent: `dms:Document`). The module asks the kernel for each type, in the
+  caller's identity, as an order would decide it, also for rooms the caller cannot read.
+- It needs **no read right**: an importer (`dms:importer`, an importer profile of another module)
+  calls it. The answer carries only id, kind, name and state; it says nothing about other
+  channels, not even how many there are.
+- `paused` and `retired` channels are listed with their `state`; the ingester decides whether to
+  show them. Channels without a room are left out.
+- `kind` filters by kind (for example `mailbox` for a mail client).
+- A create right that holds only under a condition counts as not given: such a channel is left
+  out, although an import into it might succeed.
+- At most 1,000 channels are listed, ordered by `name`, then id.
+
+| Status | Error | Class | Attempt? |
+|---|---|---|---|
+| 200 | `{items}` (possibly empty) | `done` | — |
+| 400 | `dms.bad_params` (`kind` not of the form of a kind) | `stop` | — |
+
 #### `file`
 
 Places a document in one more room, or moves it with `from`. Needs a clerk in `room` (and
@@ -619,9 +644,9 @@ answers success.
 
 #### `adoptChannel` (planned for 0.6.0; between modules only)
 
-`{id, kind, name, room}`: another module calls it from its operations (a new mailbox, in the same order) and from its upgrade (existing mailboxes) to make its objects
+`{id, kind, name, room, ingestTypes?}`: another module calls it from its operations (a new mailbox, in the same order) and from its upgrade (existing mailboxes) to make its objects
 channels, keeping their ids; the carrier of `dms` attaches `dms:Channel`.
-It is not part of the HTTP contract, and an HTTP client never calls it. `room` is the object's existing room, wherever it lies (a mailbox's room stays below the mail module's room); `dms` does not move it and does not require it below the `dms` module room, unlike `createChannel`. Readers of the channel act through an assignment at that room. A repeat for an object that already carries `dms:Channel` changes nothing.
+It is not part of the HTTP contract, and an HTTP client never calls it. `room` is the object's existing room, wherever it lies (a mailbox's room stays below the mail module's room); `dms` does not move it and does not require it below the `dms` module room, unlike `createChannel`. Readers of the channel act through an assignment at that room. A repeat for an object that already carries `dms:Channel` changes only `ingestTypes`, if given; nothing else.
 
 #### `retry`
 
@@ -868,6 +893,12 @@ Planned for 0.6.0, for channels (section [3.3](#33-channels-planned-for-060)):
 | `report-paused` | `reportChannel` with `ok: true` | 200 `{state: "paused"}` | items held (`wait`), no import sent |
 | `report-bad-channel` | `reportChannel` | 404 `dms.bad_channel` | `stop` |
 | `channel-state-failing` | `setChannelState` with `state: "failing"` | 400 `dms.bad_params` | `stop` |
+| `my-channels-none` | `myChannels` by an importer without any channel | 200 `{items: []}` | `done` |
+| `my-channels-one` | `myChannels` by an importer at one channel's room | 200 `{items: [{channel, kind, name, state: "active"}]}` | `done` |
+| `my-channels-paused-retired` | `myChannels` with a paused and a retired channel the caller may deliver into | 200, both listed with `state` `paused` and `retired` | `done` |
+| `my-channels-foreign-hidden` | `myChannels` with a channel at whose room the caller has no right | 200, that channel absent | `done` |
+| `my-channels-kind` | `myChannels` with `kind: "mailbox"` | 200, only channels of that kind | `done` |
+| `my-channels-mailbox-types` | `myChannels` for a mailbox channel with `ingestTypes` `mail:Mail`, `mail:MailAttachment`, caller may create only `mail:Mail` | 200, the channel absent | `done` |
 | `channel-create-replayed` | repeated `createChannel` with `$key` | 200 `{id, room}`, `Idempotent-Replay: true` | `done`, `replayed` |
 
 ## 8. Contract history
@@ -878,4 +909,4 @@ Planned for 0.6.0, for channels (section [3.3](#33-channels-planned-for-060)):
 | 0.5.3 draft, round 1 | Review input from the kernel and mail layers: the base classes with adapter overrides (`duplicate` from `duplicateOf`, `replayed`, only `retry` consumes an attempt); the base readings of `lock.held`, `version.changed`, `module.timeout` and 404 with the stop threshold; the lifetime and scope of the `Idempotency-Key` and the resume rules; `tenant.syncing`; an unknown 422 is a pending skip; the preflight through `GET /v1/version` and `loaded`; tickets after a duplicate and the pre-check by content hash; `sha256` with every `complete`; calls between modules; the shape of the conformance cases. |
 | 0.5.3 draft, round 2 | Kernel 0.12.7: a part sent again is stored once (`upload.part_conflict` with other bytes, release and restart of the session), tickets after a duplicate are released with `POST /v1/tickets/release`, idempotency keys are visible ASCII. The older behaviour stays described for kernel 0.12.4 to 0.12.6. |
 | 0.5.4 draft | Drone operations moved to the drone contract ([../drones/contract.md](../drones/contract.md)); no change in behaviour. |
-| 0.6.0 draft: inbound channels | Planned, not built: the type `dms:Channel` and the channel of a document (`channel`, else `source`, else `mailbox` for mails), scan sources as channels of kind `scanner` with the same ids, channels of other modules as facets, the ingester's rule and the extra preflight check (section 3.3); `createChannel`, `setChannelState`, `reportChannel` with `imported` and `rejected` (refused items, one task per channel), `adoptChannel` between modules only, from their operations and upgrades; `channel` in `import` with `dms.channel_paused`, `dms.channel_retired` and `dms.bad_channel`, and `source` as an alias; the profiles `channelReader` and `channelAdmin`; tasks for failing channels and channels without readers; the view `dms:channels`; conformance cases for channels. `import` no longer refuses a document because too many documents share its content (`dms.too_many_duplicates`): it is stored without `duplicateOf`. |
+| 0.6.0 draft: inbound channels | Planned, not built: the type `dms:Channel` and the channel of a document (`channel`, else `source`, else `mailbox` for mails), scan sources as channels of kind `scanner` with the same ids, channels of other modules as facets, the ingester's rule and the extra preflight check (section 3.3); `createChannel`, `setChannelState`, `reportChannel` with `imported` and `rejected`, `myChannels` (the channels the caller may deliver into, by the attribute `ingestTypes`) (refused items, one task per channel), `adoptChannel` between modules only, from their operations and upgrades; `channel` in `import` with `dms.channel_paused`, `dms.channel_retired` and `dms.bad_channel`, and `source` as an alias; the profiles `channelReader` and `channelAdmin`; tasks for failing channels and channels without readers; the view `dms:channels`; conformance cases for channels. `import` no longer refuses a document because too many documents share its content (`dms.too_many_duplicates`): it is stored without `duplicateOf`. |

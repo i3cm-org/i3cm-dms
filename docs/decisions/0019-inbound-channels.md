@@ -63,6 +63,12 @@ The design is planned for 0.6.0; nothing of it is built.
    one open task per channel ("N deliveries refused"), updated rather than one task per item.
    The view `dms:channels` lists channels by kind with their state and documents
    and replaces `dms:sources` in time; a kind may have its own view through its facet type.
+9. **Where may I store?** `myChannels` lists the channels the caller may deliver into, for
+   ingesters without a read right. A channel names in `ingestTypes` the types an ingester must
+   be allowed to create in its room (absent: `dms:Document`; a mailbox: the mail module's types,
+   given with `adoptChannel`). The module asks the kernel in the caller's identity, as an order
+   would decide, so the answer reveals nothing the caller could not learn by trying, and `dms`
+   needs no knowledge of the other module's rights.
 
 ## Alternatives considered
 
