@@ -237,7 +237,7 @@ below). Channels are never frozen.
 | `kind` | required, searchable; a free string, not a fixed list, so that another module can add a kind without a release of `dms`. Documented values: `scanner`, `folder`, `upload`, `mailbox`, `phone`. Lowercase letters, digits and `-`, at most 32 characters. It is an attribute of `dms:Channel` itself because views group only by attributes of their entry type, so the list of channels by kind needs it there; it also names the kind of channels that have no facet type (`folder`, `upload`). A module with a facet type sets it for its channels (`mailbox`). |
 | `description?`, `location?` | shown only; `location` never holds credentials |
 | `room` | the channel's own room |
-| `ingestRights?` | the rights an ingester must hold **at the channel object itself** to deliver into it, each in the form the kernel's rights query takes (`read`, `create@ns:Type`, `create@ns:A+ns:B`, …; at most 10). Absent means `create@dms:Document` at the channel's `room`. Absent on channels made with `createChannel`; set by `adoptChannel` (a mailbox: `read`, `create@mail:Mail`, `create@mail:MailAttachment` at the mailbox, because the mail module checks its import there). Read by `myChannels`. |
+| `ingestRights?` | the rights an ingester must hold **at the channel object itself** to deliver into it, each in the form the kernel's rights query takes (`read`, `create@ns:Type`, `create@ns:A+ns:B`, …; at most 10). Absent means `create@dms:Document` at the channel's `room`. Absent on channels made with `createChannel`; set by `adoptChannel` (a mailbox: `create@mail:Mail`, `create@mail:MailAttachment` at the mailbox, because the mail module checks its import there). An ingester may be blind: no read right is required, and none is listed. Read by `myChannels`. |
 | `readers` | the accounts and groups meant to read the channel's documents (the right itself comes from an assignment of `dms:channelReader` at the channel's room) |
 | `state` | `active`, `paused`, `failing` or `retired`; searchable |
 | `lastImportAt?` | written by the module on each `import` into the channel, and by `reportChannel` with `imported` above 0 (for modules with an import operation of their own) |
@@ -511,9 +511,9 @@ with an id by hand.
   object, or, if it has none, may create a `dms:Document` in the channel's room. The module asks
   the kernel for each right, in the caller's identity, as an order would decide it, also for
   rooms the caller cannot read.
-- It needs **no read right** of its own: an importer (`dms:importer`, an importer profile of
-  another module) calls it. A channel whose `ingestRights` include `read` is listed only for
-  callers who may read it. The answer carries only id, kind, name and state; it says nothing about other
+- It needs **no read right**: an importer (`dms:importer`, an importer profile of another
+  module) calls it. The list and the import give the same answer for the same identity: a
+  channel is listed exactly when an import into it would pass the rights check. The answer carries only id, kind, name and state; it says nothing about other
   channels, not even how many there are.
 - `paused` and `retired` channels are listed with their `state`; the ingester decides whether to
   show them. Channels without a room are left out.
@@ -900,7 +900,8 @@ Planned for 0.6.0, for channels (section [3.3](#33-channels-planned-for-060)):
 | `my-channels-paused-retired` | `myChannels` with a paused and a retired channel the caller may deliver into | 200, both listed with `state` `paused` and `retired` | `done` |
 | `my-channels-foreign-hidden` | `myChannels` with a channel at whose room the caller has no right | 200, that channel absent | `done` |
 | `my-channels-kind` | `myChannels` with `kind: "mailbox"` | 200, only channels of that kind | `done` |
-| `my-channels-mailbox-rights` | `myChannels` for a mailbox channel with `ingestRights` `read`, `create@mail:Mail`, `create@mail:MailAttachment`, caller may create both but not read the mailbox | 200, the channel absent | `done` |
+| `my-channels-mailbox-rights` | `myChannels` for a mailbox channel with `ingestRights` `create@mail:Mail`, `create@mail:MailAttachment`, caller may create both but not read the mailbox | 200, the channel listed; an import into it by the same caller succeeds | `done` |
+| `my-channels-matches-import` | `myChannels`, then an import into each listed channel and into one unlisted channel, same identity | listed: the import passes the rights check; unlisted: `rights.denied` | `done`, then as the import |
 | `channel-create-replayed` | repeated `createChannel` with `$key` | 200 `{id, room}`, `Idempotent-Replay: true` | `done`, `replayed` |
 
 ## 8. Contract history

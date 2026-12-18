@@ -65,9 +65,10 @@ The design is planned for 0.6.0; nothing of it is built.
    and replaces `dms:sources` in time; a kind may have its own view through its facet type.
 9. **Where may I store?** `myChannels` lists the channels the caller may deliver into, for
    ingesters without a read right. A channel names in `ingestRights` the rights an ingester must
-   hold at the channel object (absent: create a `dms:Document` in its room; a mailbox: read and
-   create the mail module's types at the mailbox, as the mail module's import checks them, given
-   with `adoptChannel`). The module asks the kernel in the caller's identity, as an order
+   hold at the channel object (absent: create a `dms:Document` in its room; a mailbox: create the
+   mail module's types at the mailbox, as the mail module's import checks them, given with
+   `adoptChannel`). No read right is required: an ingester may be blind, and the list and the
+   import answer alike. The module asks the kernel in the caller's identity, as an order
    would decide, so the answer reveals nothing the caller could not learn by trying, and `dms`
    needs no knowledge of the other module's rights.
 
