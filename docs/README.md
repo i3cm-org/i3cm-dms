@@ -11,7 +11,8 @@ in [../CHANGELOG.md](../CHANGELOG.md).
 | Look up types, named filters and views | [developer/types.md](developer/types.md) |
 | Call an operation, handle an error | [developer/operations.md](developer/operations.md) |
 | Write a renderer or an unpacker | [developer/renderers-and-unpackers.md](developer/renderers-and-unpackers.md) |
-| Write an HTTP client: requests, answers, outcome classes (**draft**) | [clients/contract.md](clients/contract.md) |
+| Write an HTTP client that brings documents in, or an admin client: requests, answers, outcome classes (**draft**) | [clients/contract.md](clients/contract.md) |
+| Write a drone (renderer, unpacker): work lists, results, outcome classes (**draft**) | [drones/contract.md](drones/contract.md) |
 | Install and run the module | [operator/README.md](operator/README.md) |
 | Give people and agents rights, set up scanners | [tenant-admin/README.md](tenant-admin/README.md) |
 | See what is still to come for kernel 0.12 | [planned.md](planned.md) |

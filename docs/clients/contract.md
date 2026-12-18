@@ -19,7 +19,8 @@ the middle of three layers:
    ([api.md](https://github.com/i3cm-org/i3cm-base/blob/main/docs/developer/api.md)).
 2. **`dms` (this page)** covers storing documents: scans, file drops, archive files and their
    parts, texts and renditions; duplicates by `contentHash`; the outcomes of each operation; the
-   skip reasons that `dms` owns; the conformance cases of `dms`.
+   skip reasons that `dms` owns; the conformance cases of `dms`. The work of drones on stored
+   documents has a contract of its own ([../drones/contract.md](../drones/contract.md)).
 3. **Modules on top of `dms`** (a mail module, for example) have contracts of their own. Their
    types may extend `dms:Document` (a mail attachment, say), but they create such objects through
    their own operations: `import` only ever creates a plain `dms:Document`. Such a layer reuses
@@ -39,10 +40,13 @@ as it does, follow the links to the operations reference.
 | Call shape | `POST /v1/modules/dms/ops/<operation>` with a JSON object of parameters |
 | Answers | a JSON object; errors in the kernel's error envelope (`error_id`, `description`, `params`, `hint`) with the HTTP status of the table below |
 
-This contract is for **HTTP clients**. Calls between modules (for example `alignRooms` called
-from another module's operation) have the same outcomes, but they run inside the caller's order:
-any error aborts the caller's whole order. There are no client classes and no `Idempotency-Key`
-for them.
+This contract is for **HTTP clients** that bring items in (ingesters) and for admin clients.
+Drones have their own contract ([../drones/contract.md](../drones/contract.md)); an ingester never
+needs it.
+
+Calls between modules (for example `alignRooms` called from another module's operation) have the
+same outcomes, but they run inside the caller's order: any error aborts the caller's whole order.
+There are no client classes and no `Idempotency-Key` for them.
 
 **Checking the version at start (preflight).** The generic check is the base's (the kernel's
 contract): it reads the kernel's version from `GET /v1/version` (no token needed; the answer
@@ -74,8 +78,7 @@ A failing check is `stop`: the client names the version it found and the one it 
 [3.3](#33-channels-planned-for-060)), with the new operations `createChannel`, `setChannelState`
 and `reportChannel`, `channel` in `import`, and a further preflight check of the configured
 channel. A client pins the minor version it was built for.
-- **Unknown answers.** An unknown `done` value is read as `done` (nothing stored, release the
-  lock). An unknown `dms.*` error id is read by its status: 400 and 404 as `stop`, 409 and 422 as
+- **Unknown answers.** An unknown `done` value is read as `done` (nothing stored). An unknown `dms.*` error id is read by its status: 400 and 404 as `stop`, 409 and 422 as
   `skip` (pending), 5xx as `retry`. A client names every unknown error id in its report, so that
   a new precondition the module reports is seen and the item can be taken up again.
 
@@ -90,8 +93,6 @@ below it. Profiles are assigned by a tenant administrator
 | `dms:importer` | ingest | create documents in the module room `dms` and below it (which includes the rooms of scan sources). It **reads no documents**: `duplicateOf` and `params.existing` are answered only for documents the caller may read, so an importer usually gets neither. |
 | `dms:clerk` | admin, and ingest with `file` | read, write, create and delete documents and binders; edit and delete images; read rooms; read the records of rendering and unpacking and the failure marks of the upgrade. Calls `file`, `retry`, `alignRooms`; in the module room also `sweepRecords` and `upgradeStock`. |
 | `dms:sourceAdmin` | admin | read, write, create and delete scan sources in the module room; needed for `createScanSource` |
-| `dms:renderer` | drone | read documents and images everywhere, `derive` on documents (write their derived texts), read and write rendering records in the work room |
-| `dms:unpacker` | drone | read documents everywhere, `derive` on documents, read and write unpacking records in the work room. Can place up to 10,000 parts per outermost archive: give it to trusted agents only. |
 | `dms:reader`, `dms:sourceReader` | reading | read documents, images, scan sources (and binders); `sourceReader` is assigned at a scan source's room |
 | `dms:channelAdmin` (planned for 0.6.0) | admin | replaces `sourceAdmin` with the same rights on `dms:Channel`: read, write, create and delete channels in the module room; needed for `createChannel` and `setChannelState`. `sourceAdmin` stays an alias for one release. |
 | `dms:channelReader` (planned for 0.6.0) | reading | replaces `sourceReader` with the same rights on `dms:Channel`: read documents, images and the channel, assigned at a channel's room. `sourceReader` stays an alias for one release. `dms:reader` reads channels as well. |
@@ -102,15 +103,16 @@ below it. Profiles are assigned by a tenant administrator
 `file`, `retry`, `sweepRecords` and `upgradeStock` ask whether the caller is a clerk in a room by
 the right `create@dms:Binder`; a profile that creates documents but not binders does not count.
 
+The profiles of drones (`dms:renderer`, `dms:unpacker`) are in the drone contract.
+
 ## 3. Feature sets
 
-The operations fall into three feature sets, which client libraries may offer as separate
-features:
+The operations of this contract fall into two feature sets, which client libraries may offer as
+separate features:
 
 | Feature | Operations | Kernel parts used |
 |---|---|---|
 | **ingest** | `import`, `file` | upload tickets, `Idempotency-Key` |
-| **drone** | `render`, `addParts`, `finishUnpack` | named filters, locks (`POST /v1/locks`, `I3cm-Lock`), upload tickets |
 | **admin** | `createScanSource`, `retry`, `alignRooms`, `sweepRecords`, `upgradeStock` | `Idempotency-Key`, paging by cursor |
 
 `alignRooms` is also called by other modules (as their carrier) after they move frozen documents
@@ -119,19 +121,19 @@ of `dms`.
 Planned for 0.6.0: `reportChannel` joins **ingest**, `createChannel` and `setChannelState` join
 **admin** (section [3.3](#33-channels-planned-for-060)).
 
-### 3.0 Storing never waits for a drone
+A third feature set, **drone**, has its own contract ([../drones/contract.md](../drones/contract.md)).
+
+### 3.0 Storing never waits
 
 A client that stores documents is done as soon as `dms` has accepted the call: `import` or
-`file` answered with success (or as a duplicate). Rendering, unpacking, texts and every other
-step after that are done later by drones, independently of the client that stored the item.
+`file` answered with success (or as a duplicate). Everything after that (texts, renditions, the
+parts of an archive) happens later without the client and never blocks storing.
 
 - No client of the feature **ingest**, and no layer on top of `dms`, waits, polls or blocks for
-  the result of a drone. A missing text, rendition or part is never a reason to keep an item open.
+  that later processing. A missing text, rendition or part is never a reason to keep an item open.
 - **Pending** for a storing client means only that the server has not accepted the item yet
-  (it answered `wait`, or a skip reason marked pending). It never means "a drone has not
+  (it answered `wait`, or a skip reason marked pending). It never means "later processing has not
   finished".
-- The feature **drone** is used by drones only. Its skip reasons describe the drone's own work
-  list, not the state of a stored item.
 
 ### 3.1 Common rules
 
@@ -184,7 +186,7 @@ contract; `dms` only says which of its answers set which class.
 
 | Class | Meaning for the item |
 |---|---|
-| `done` | the item is finished; for drone operations release the lock and take the next record. A replayed answer (`Idempotent-Replay: true`) is `done` with the flag `replayed`. |
+| `done` | the item is finished. A replayed answer (`Idempotent-Replay: true`) is `done` with the flag `replayed`. |
 | `duplicate` | the item is finished and the server already had its content. The kernel never reports duplicates (an upload does not tell whether the content exists); the `dms` adapter sets this class from `dms.duplicate` (nothing stored) and from `duplicateOf` in the answer of `import` (stored, pointing to the original), and per part from `dms.duplicate_part`. A replayed answer of this kind stays `duplicate`, with the flag `replayed`. |
 | `skip` | the item is not done and the client stops working on it; the **skip reason** (section 5) says whether it is `pending` (it comes back by itself or after a clerk acts) or `final` |
 | `retry` | repeat the same call with the same `Idempotency-Key`; **consumes an attempt** of the client's retry budget (the kernel's contract sets the budget and the back-off) |
@@ -203,8 +205,8 @@ In the tables "attempt" says whether the outcome consumes an attempt; `—` wher
 | Error | Class | Note |
 |---|---|---|
 | `ticket.invalid` (409) | as the kernel's contract (upload again, then repeat) | a ticket of a call that succeeded is spent; see `import` for what the repeat then answers |
-| `lock.held` (409) | base: own lock known to this process `stop`, own lock unknown to it `wait`, someone else's lock `wait` until `params.expires`, then `skip`, `locked`; adapter override for drone operations: `skip`, `locked` (pending) at once | section 6 |
-| `version.changed` (409) | base: `retry` with the same key (no `dms` operation takes an expected version from the client); adapter overrides in `render`, `finishUnpack` and `addParts` | section 6 |
+| `lock.held` (409) | base: own lock known to this process `stop`, own lock unknown to it `wait`, someone else's lock `wait` until `params.expires`, then `skip`, `locked` | section 6 |
+| `version.changed` (409) | base: `retry` with the same key (no `dms` operation takes an expected version from the client) | section 6 |
 | `order.retry` (409), `tenant.busy` (409) | `wait` | repeat with the same `Idempotency-Key` |
 | `module.timeout` (400) | `retry` 2 or 3 times with back-off, then `skip`, `timeout` (pending) | the order was rolled back whole and the key is free again; section 6 |
 | `module.upgrade_pending` (409) | `wait` | |
@@ -283,10 +285,10 @@ channel**, whatever the source: it is configured with the id of its channel and 
   **not** report a broken stream by failing imports, and it never makes up an import to signal it.
   An error of a single item (a bad message, a file too large) is not a stream error: it never
   goes to `lastError`. An item that the system **finally refuses** (a `stop` or final `skip`, for
-  example `mail.too_many_parts`) is reported as well, in the list `rejected` of `reportChannel`, so
+  example `rights.denied`, a missing right on the target room) is reported as well, in the list `rejected` of `reportChannel`, so
   that a person sees it (see Tasks below).
-- A report is cheap and never waits for a drone; storing still never waits for one (section
-  [3.0](#30-storing-never-waits-for-a-drone)). A failed report never holds up storing: whatever
+- A report is cheap and never waits for later processing; storing never waits for it either
+  (section [3.0](#30-storing-never-waits)). A failed report never holds up storing: whatever
   class it gets, the ingester goes on with its items, and the next poll reports again.
 - **Preflight, in addition to section 1:** the configured channel exists and is `active` or
   `failing`. An account that may read the channel (`dms:channelReader` at its room) reads it with
@@ -441,7 +443,7 @@ the channel as its carrier.
 {"channel": "<channel id>", "ok": true, "imported"?: 12}
 {"channel": "<channel id>", "error": {"code": "imap.auth", "text": "…"}, "imported"?: 0}
 {"channel": "<channel id>", "ok": true,
- "rejected"?: [{"code": "mail.too_many_parts", "ref": "<message-id or file name>", "at"?: "2026-12-17T15:00:00Z"}]}
+ "rejected"?: [{"code": "rights.denied", "ref": "<message-id or file name>", "at"?: "2026-12-17T15:00:00Z"}]}
 ```
 
 `ok` and `error` exclude each other. `code` is a free string with a prefix for the transport, for
@@ -452,7 +454,7 @@ reported here: an error that concerns one item (a bad message, a file too large)
 item's own answer and never to `lastError`.
 
 `rejected` (optional, with `ok` or `error`) lists items that were **finally refused** since the last
-report: per case the error `code` the ingester got (`mail.too_many_parts`, `dms.bad_params`, …), `ref`,
+report: per case the error `code` the ingester got (`rights.denied`, `dms.bad_params`, …), `ref`,
 the item's key at the sender (a Message-ID, a file name, a path; at most 500 characters, never
 content or credentials), and optionally `at`. At most 100 cases per report; the ingester sends more
 in the next report. `dms` adds them to the channel's one open task for refusals (section 3.3),
@@ -471,7 +473,7 @@ Answer: `{"channel": "<channel id>", "state": "active", "errorRun": 0}`.
 
 - Every report sets `lastSeenAt`. **Silence is never an error:** a channel does not turn `failing`
   because no report came (an ingester may run only while a desktop program is open).
-- Several ingesters may serve one channel (a desktop add-on and a drone). A report may name its
+- Several ingesters may serve one channel (a desktop add-on and a background service, say). A report may name its
   sender in the optional `ingester` (at most 64 characters), which is kept with the last error
   (`lastErrorBy`) and with each refused case. `errorRun` counts per channel, not per ingester: a
   success from one ingester resets it.
@@ -480,7 +482,7 @@ Answer: `{"channel": "<channel id>", "state": "active", "errorRun": 0}`.
 - A success report sets `errorRun` to 0 and makes a `failing` channel `active` again.
 - A `paused` or `retired` channel keeps its state; the report is still recorded, and the answer's
   `state` tells the ingester that it should not store now.
-- It never waits for a drone and writes only the channel.
+- It never waits for later processing and writes only the channel.
 
 **Repeat behaviour.** A report is an observation, not an item: send a new `Idempotency-Key` with
 each report. A replay with the same key changes nothing; a lost answer is not repeated, the next
@@ -530,171 +532,8 @@ document's rooms: if it lies in `room` and not in `from`, the item is `done`.
 
 ### 4.2 drone
 
-These are the calls that drones make to `dms`: a drone finds the gaps in the named work lists,
-does the work itself (rendering, unpacking) and writes the results back through these operations.
-The feature is named after the drone that makes the calls; it is not a worker in the kernel's sense
-(a called function: task in, result out).
-
-#### Taking work
-
-1. **Lock records** of a named filter, a few at a time:
-   `POST /v1/locks {"filter": "@dms:<list>", "limit": 5}`. The answer names **records**
-   (`dms:RenderRecord`, `dms:UnpackRecord`), not documents.
-2. **Read each record** (`GET /v1/objects/<record id>`); its attribute `documentId` names the
-   document. Read the document and keep `sha256:` followed by its `content.sha256` as the
-   `contentHash` of the call.
-3. **Call the operation with the document's id**, never the record's, and present the lock
-   (`I3cm-Lock: lk_…`).
-4. **Release the lock** after the answer (explicitly, or `I3cm-Lock-Release: true` with the call).
-   Refresh it during long work (`POST /v1/locks/{id}/refresh`).
-
-| List | Record | `stage` to send |
-|---|---|---|
-| `needsMdTextLayer` | rendering | `text` (the text layer of a PDF) |
-| `needsMdDocling` | rendering | `docling` |
-| `needsMdConvert` | rendering | `convert` |
-| `needsMdText` | rendering | `text` |
-| `needsMdDoclingAfter` | rendering | `docling` (current work: replaces a provisional text) |
-| `needsMdDoclingBacklog` | rendering | `docling`; lock from it only while `needsMdDoclingAfter` is empty |
-| `needsMd` | rendering | the family that handles the media type (all families in one list) |
-| `needsUnpack` | unpacking | — (`addParts`, then `finishUnpack`) |
-
-A record leaves its list when a call stores a result, and comes back when the document gets new
-content or a clerk calls `retry`. A failure (`outcome: "failed"`) keeps it in the list until the
-third failed try of the same family.
-
-#### `done` answers
-
-`render`, `addParts` and `finishUnpack` answer a settled matter with success and `done`. Nothing of
-the call was stored; the item is `done`:
-
-| `done` | Meaning |
-|---|---|
-| `document_gone` | the document was deleted; the module deleted its records |
-| `md_present` | `render`: the document had `md` although its record said otherwise; the record was corrected |
-| `no_content` | `render`: the document's content was removed; its rendering record was deleted. From 0.5.4 also `addParts` and `finishUnpack`: the archive's content was removed; its unpacking record was deleted, parts already stored stay |
-
-A gone document **whose records are already deleted** (for example the repeat of a call that
-answered `document_gone`) answers `object.not_found` (404) instead: read it as `done` when the call
-repeats one that answered `document_gone`, else as `skip`, `not_found`.
-
-#### `render`
-
-Stores a renderer's result for a document.
-
-```json
-{"id": "<document id>", "contentHash": "sha256:<hex>", "stage": "docling",
- "outcome": "ok", "tool": "…", "toolVersion"?: "…", "pages"?: 3, "chars"?: 1200,
- "tables"?: 0, "note"?: "…", "md"?: "…",
- "images"?: [{"ticket": "tk_…", "mediaType": "image/png", "name": "fig1.png",
-              "page"?: 1, "caption"?: "…"}]}
-```
-
-- `outcome` is one of `ok`, `poor`, `empty`, `skipped`, `failed`. `ok` needs a non-empty `md`;
-  `poor` may carry `md` and images; the others carry neither.
-- `images`: at most 500, names unique in the call (case ignored), linked from `md` as
-  `images/<name>/<name>`; no `data:` URIs in `md`. Do not send `mdplain` (refused).
-- `contentHash` is required.
-
-Answer: `{"id", "tries", "imagesKept"?}` or `{"id", "done"}`.
-
-**Repeat behaviour.** A repeat after a stored result with `md` answers `dms.md_present` (the item
-was done by the first call); a repeat after a result without `md` (`failed`, `empty`, …) counts
-one more try. Send an `Idempotency-Key` so that a lost answer is replayed instead.
-
-| Status | Error id or answer | Class | Attempt |
-|---|---|---|---|
-| 200 | `{id, tries}` | `done` | — |
-| 200 | `{id, done}` | `done` | — |
-| 409 | `dms.content_changed` | `skip`, `content_changed` | — |
-| 409 | `dms.md_present` | `skip`, `md_present` (also: another renderer was faster, or docling is not due); `done` if it repeats a call of this client that stored `md` | — |
-| 409 | `dms.not_renderable` | `skip`, `not_renderable` | — |
-| 409 | `dms.bad_binding` | `skip`, `bad_binding` | — |
-| 409 | `lock.held` | adapter override: `skip`, `locked` (section 6) | — |
-| 409 | `version.changed` | adapter override: `skip`, `record_changed` (section 6) | — |
-| 422 | `dms.render_mail` | `skip`, `mail` | — |
-| 422 | `dms.too_many_images` | `skip`, `too_many_images` | — |
-| 422 | `dms.stage_mismatch` | `stop` (the client's list-to-stage mapping is wrong) | — |
-| 422 | `dms.bad_stage` | `stop` (`stage: "ocr"` is no longer taken) | — |
-| 400 | `dms.render_ok_without_texts`, `dms.render_payload_without_ok`, `dms.md_inline_image`, `dms.image_name_taken`, `dms.bad_params` | `stop` | — |
-| 404 | `object.not_found` | see [`done` answers](#done-answers) | — |
-| 404 | `rights.denied` | base: `skip`, `rights_denied`; an account without the renderer profile reaches the stop threshold | — |
-| 400 | `module.timeout` | `retry` 2 or 3 times, then `skip`, `timeout` | yes |
-
-#### `addParts`
-
-Stores up to 50 files of an archive as its parts.
-
-```json
-{"id": "<archive id>", "contentHash": "sha256:<hex>", "tool"?: "…", "toolVersion"?: "…",
- "parts": [{"ticket": "tk_…", "mediaType": "text/plain", "path": "dir/a.txt",
-            "size": 1234, "filename"?: "a.txt"}]}
-```
-
-`contentHash` is optional on the server; **this contract requires it**: without it a replaced
-archive is not detected. `path` uses `/`, is unique in the call, has no empty, `.` or `..`
-segment, no leading `/`, no backslash, at most 1024 bytes. `parts` holds 1 to 50 entries.
-
-Answer: `{"parts": [{"path", "id"}]}` or `{"id", "done"}`.
-
-**Repeat behaviour.** A part is identified by its path. Sending a path the archive has already
-refuses the whole call with `dms.duplicate_part`, listing `params.existing: [{path, id}]`. The
-client records those parts as `duplicate` (with their ids), removes them from the group and sends
-the rest again; if nothing is left, the group is done. A repeat after a lost answer therefore never
-creates a part twice.
-
-| Status | Error id or answer | Class | Attempt |
-|---|---|---|---|
-| 200 | `{parts}` | `done` for each part | — |
-| 200 | `{id, done}` | `done` | — |
-| 409 | `dms.duplicate_part` (`params.existing`) | per listed part `duplicate`; resend the rest | no |
-| 409 | `dms.content_changed` | `skip`, `content_changed` | — |
-| 409 | `dms.unpack_stale` | `skip`, `unpack_stale` | — |
-| 409 | `dms.unpack_closed` | `skip`, `unpack_closed` | — |
-| 409 | `dms.archive_waiting`, `dms.outermost_in_progress`, `dms.container_in_progress` | `skip`, `waiting_for_outer` (release without a report) | — |
-| 409 | `version.changed` (of the outermost archive's record) | adapter override: `wait`, repeat under the same lock with the same key (section 6) | no |
-| 409 | `lock.held` | adapter override: `skip`, `locked` (section 6) | — |
-| 422 | `dms.outermost_not_unpacked` | `skip`, `waiting_for_outer` | — |
-| 422 | `dms.too_many_parts` | `skip`, `archive_limit`: close with `finishUnpack`, `skipped`, note `archive.limit` | — |
-| 422 | `dms.too_many_duplicates` | `retry` with smaller groups | no |
-| 422 | `dms.not_an_archive` | `skip`, `not_an_archive`; `done` when it answers a repeat of a call that already got `done: "no_content"` (the record is gone) | — |
-| 422 | `dms.no_content` | only up to 0.5.3: `skip`, `no_content`; from 0.5.4 the answer is `done: "no_content"` | — |
-| 422 | `dms.container_chain` | `skip`, `bad_nesting` | — |
-| 404 | `object.not_found` | see [`done` answers](#done-answers) | — |
-| 400 | `module.timeout` | `retry` with a smaller group (a new body, so a new key), 2 or 3 times, then `skip`, `timeout` | yes |
-
-#### `finishUnpack`
-
-Closes the attempt on an archive.
-
-```json
-{"id": "<archive id>", "outcome": "ok", "contentHash": "sha256:<hex>", "tool"?: "…",
- "toolVersion"?: "…", "total"?: 12, "note"?: "…", "md"?: "…"}
-```
-
-`outcome`: `ok`, `empty` (no files; refused when parts were stored), `skipped` (reason in `note`,
-for example `archive.encrypted` or `archive.limit`), `failed`. `md`, a table of contents, only with
-`ok` or `skipped`. `contentHash` is required by this contract, as for `addParts`.
-
-Answer: `{"id", "tries"}` or `{"id", "done"}`.
-
-**Repeat behaviour.** After `ok`, `empty` or `skipped` a repeat answers `dms.unpack_closed`; after
-`failed` a repeat counts one more try. Send an `Idempotency-Key`.
-
-| Status | Error id or answer | Class | Attempt |
-|---|---|---|---|
-| 200 | `{id, tries}` | `done` | — |
-| 200 | `{id, done}` | `done` | — |
-| 409 | `dms.unpack_closed` | `skip`, `unpack_closed`; `done` if it repeats this client's own closing call | — |
-| 409 | `dms.content_changed`, `dms.unpack_stale`, `dms.archive_waiting` | `skip` with the reason as for `addParts` | — |
-| 409 | `lock.held` | adapter override: `skip`, `locked` (section 6) | — |
-| 409 | `version.changed` | adapter override: `skip`, `record_changed` (section 6) | — |
-| 422 | `dms.unpack_outcome`, `dms.unpack_payload` | `stop` | — |
-| 422 | `dms.too_many_parts` | `skip`, `too_many_inner_archives` | — |
-| 422 | `dms.not_an_archive` | `skip`, `not_an_archive`; `done` after an earlier `done: "no_content"` | — |
-| 422 | `dms.no_content` | only up to 0.5.3: `skip`, `no_content`; from 0.5.4 `done: "no_content"` | — |
-| 400 | `dms.md_inline_image`, `dms.bad_params` | `stop` | — |
-| 404 | `object.not_found` | see [`done` answers](#done-answers) | — |
+The operations of the feature drone are described in the drone contract
+([../drones/contract.md](../drones/contract.md)). No ingester calls them.
 
 ### 4.3 admin
 
@@ -887,25 +726,15 @@ counted in `unmigratable`.
 
 Skip reasons are names of this contract, not server error ids; several error ids may map to one
 reason. `pending`: the item comes back by itself (a work list offers it again) or after a clerk
-acts; `final`: it stays as it is until someone changes the document.
+acts; `final`: it stays as it is until someone changes the document. The table lists the reasons
+of the operations on this page; the drone contract lists those of drone operations
+([section 5](../drones/contract.md#5-skip-reasons-of-drone-operations)).
 
 | Reason | From | Meaning | Kind |
 |---|---|---|---|
-| `content_changed` | `dms.content_changed` | the document has other content than the one worked on | pending: the new content comes back in the list |
-| `locked` | `lock.held` in a drone operation; in other operations after waiting until `params.expires` | someone else (or another process of the same account) holds a lock on the document | pending |
-| `record_changed` | `version.changed` in `render`, `finishUnpack` | someone wrote the record during the call | pending |
-| `md_present` | `dms.md_present` | the document has its text already, or docling is not due | final |
+| `locked` | `lock.held` after waiting until `params.expires` | someone else (or another process of the same account) holds a lock on the document | pending |
 | `not_renderable` | `dms.not_renderable` | no tool family handles the media type, or no record yet | final; a clerk's `retry` gives it a record |
-| `mail` | `dms.render_mail` | mails are not rendered | final |
-| `too_many_images` | `dms.too_many_images` | more than 500 images of an earlier text to replace | pending: a clerk calls `retry` |
 | `not_an_archive` | `dms.not_an_archive` | no unpacking record, or not an archive media type | final |
-| `no_content` | `dms.no_content` | the archive has no content (only up to 0.5.3; from 0.5.4 a `done` answer) | final |
-| `unpack_stale` | `dms.unpack_stale` | parts of earlier content are still to be cleared | pending: a clerk calls `retry` |
-| `unpack_closed` | `dms.unpack_closed` | the attempt was closed already | final |
-| `waiting_for_outer` | `dms.archive_waiting`, `dms.outermost_in_progress`, `dms.container_in_progress`, `dms.outermost_not_unpacked` | the archive lies in an archive that is not finished | pending |
-| `archive_limit` | `dms.too_many_parts` in `addParts` | the tree would exceed 10,000 parts or 4 GiB | final, after closing with `skipped`, `archive.limit` |
-| `too_many_inner_archives` | `dms.too_many_parts` in `finishUnpack` | too many archives inside to release | pending: a clerk calls `retry` on them |
-| `bad_nesting` | `dms.container_chain` | archives nested deeper than 16 or in a circle | final |
 | `bad_binding` | `dms.bad_binding`, `dms.not_a_part` | an image or part is bound both ways, or a part is bound otherwise | pending: a clerk unlinks one end |
 | `concern_not_readable` | `dms.concern_not_readable` | the importer cannot read an object in `concerns` | final |
 | `too_many_duplicates` | `dms.too_many_duplicates` in `import` | more than 10,000 documents have this content | final |
@@ -914,62 +743,37 @@ acts; `final`: it stays as it is until someone changes the document.
 | `not_a_document` | `dms.not_a_document` | the object is not a document | final |
 | `too_many_loose` | `dms.too_many_loose` | more than 500 loose objects to check for a caller who is a clerk in none of the document's rooms | final for this account |
 | `not_movable` | `object.last_room`, `placement.owned`, `room.unknown` | the kernel refuses the placement | final |
-| `rights_denied` | `rights.denied` on an object (`file`, `retry`, `render`, and wherever the base reading applies) | the caller may not act on this document | final for this account |
+| `rights_denied` | `rights.denied` on an object (`file`, `retry`, and wherever the base reading applies) | the caller may not act on this document | final for this account |
 | `not_found` | `object.not_found` | the object is not there or not visible | final |
 | `timeout` | `module.timeout` after the last retry | the call ran out of the 10 s order limit each time (the limit includes waiting for locks, so it depends on load) | pending |
 
 Candidates that are **not** skip reasons of 0.5.3:
 
-- `frozen_archive` is no longer answered: since 0.5.0-alpha.5 frozen archives are unpacked into
-  loose parts.
-- `duplicate_part` is the class `duplicate` for single parts (see `addParts`), not a skip.
-- `bad_stage` (`stage: "ocr"`) is a client fault: `stop`.
 - The channel errors planned for 0.6.0 (`dms.channel_paused`, `dms.channel_retired`,
   `dms.bad_channel`) set no skip reason: they are `wait` or `stop` (section
   [3.3](#33-channels-planned-for-060)).
-- `no_content` from `render` is a `done` answer, not a skip. From 0.5.4 `addParts` and
-  `finishUnpack` answer it as `done` too; the skip reason `no_content` remains only for 0.5.3.
 
 ## 6. Locks, conflicts and the 10 s order limit
 
-The base readings come from the kernel's contract; the column for drone operations names the
-adapter overrides of `dms` and why they keep to the base.
+The readings come from the kernel's contract; the operations of this page keep to them. (Drone
+operations have adapter overrides of their own, in the drone contract.)
 
-| Situation | Base reading (all operations unless overridden) | Adapter override for drone operations (`render`, `addParts`, `finishUnpack`) |
-|---|---|---|
-| `lock.held`, `params.holder` = the caller, `params.lock` a lock this process holds (or its own read lock) | `stop`: the call did not present the lock (`I3cm-Lock`), a client fault | none: `stop` |
-| `lock.held`, `params.holder` = the caller, lock unknown to this process | `wait`: another process with the same account holds it (the holder is the account, not the process) | `skip`, `locked` (pending) |
-| `lock.held`, someone else's lock | `wait` until `params.expires`, then `skip`, `locked`; `retry`, `sweepRecords`: a drone holds a record | `skip`, `locked` (pending) at once: release the record's lock without a report |
-| `version.changed` | `retry` with the same key, since no `dms` operation takes an expected version from the client (a client that sent one would `skip` unless its adapter rebases) | `render`, `finishUnpack`: release the lock, `skip`, `record_changed` (pending). `addParts`: repeat under the same lock with the same key, `wait` (no attempt) |
-| `module.timeout` (400) | the order was rolled back whole and the key is free again; the server never repeats it. `retry` 2 or 3 times with back-off, then `skip`, `timeout`; paged operations stay within the limit by design | the same; `addParts` retries with a smaller group |
-| `order.retry` | `wait`, repeat with the same `Idempotency-Key` (the server has already repeated it once) | same |
-| `tenant.busy` | `wait` | same |
-
-**Why the drone overrides keep to the base.**
-
-- **`lock.held`.** A drone locks the **record** of its work list, not the document. The lock it
-  meets is one on the document itself (a clerk editing it, or another process of the same
-  account), and it may last up to an hour. Waiting would keep the record locked and the drone
-  idle; the base would end in `skip`, `locked` after `params.expires` anyway. The drone skips at
-  once and releases the record: the record stays in its work list, so the item comes back by
-  itself, which is what `pending` means. A lock of the drone's own process that it did not present
-  stays a client fault (`stop`), as in the base.
-- **`version.changed`.** The module binds its first write to the version of the record it read at
-  the start of the call; the client sends no version. In `render` and `finishUnpack` the record
-  was written meanwhile by another writer (for example a second renderer that was faster): a
-  repeat would work on a state that has moved on, so the drone skips, and the record comes back if
-  it is still due. In `addParts` the record written is the one of the **outermost** archive, whose
-  counts of the tree a sibling archive's parts updated: that is progress, not a conflict, so the
-  drone repeats the same call under the same lock without consuming an attempt. As nothing of the
-  failed call was stored, the same key is free and the parts are not created twice.
+| Situation | Reading |
+|---|---|
+| `lock.held`, `params.holder` = the caller, `params.lock` a lock this process holds (or its own read lock) | `stop`: the call did not present the lock (`I3cm-Lock`), a client fault |
+| `lock.held`, `params.holder` = the caller, lock unknown to this process | `wait`: another process with the same account holds it (the holder is the account, not the process) |
+| `lock.held`, someone else's lock | `wait` until `params.expires`, then `skip`, `locked`; `retry`, `sweepRecords`: a drone holds a record |
+| `version.changed` | `retry` with the same key, since no `dms` operation takes an expected version from the client (a client that sent one would `skip` unless its adapter rebases) |
+| `module.timeout` (400) | the order was rolled back whole and the key is free again; the server never repeats it. `retry` 2 or 3 times with back-off, then `skip`, `timeout`; paged operations stay within the limit by design |
+| `order.retry` | `wait`, repeat with the same `Idempotency-Key` (the server has already repeated it once) |
+| `tenant.busy` | `wait` |
 
 Paged operations and their budgets per call: `alignRooms` 50 movements and 500 loose objects
 read; `sweepRecords` 50 objects; `retry` with `unpack` 50 parts deleted; `upgradeStock` 50 objects
 (10 documents and 2 MiB in the step for `mdplain`) and 4 s of wall time. A client never splits these
 itself: it follows `more`/`next`/`after`.
 
-A drone refreshes its lock during long work and keeps its locks few: deleting a document fails
-with `lock.held` while a drone holds the lock on one of its records.
+Deleting a document fails with `lock.held` while a drone holds the lock on one of its records.
 
 ## 7. Conformance cases
 
@@ -986,33 +790,10 @@ follow once it exists.** Until then the cases are sketched in the shape the kern
 - an **unknown value** in a case is an `error_id` the client does not know, or a body that is not
   JSON.
 
-Two cases in full, as examples:
+The cases of drone operations are listed in the drone contract
+([section 7](../drones/contract.md#7-conformance-cases)).
 
-```json
-{
-  "case": "addparts-outer-version",
-  "context": {
-    "credentials": {"profile": "dms:unpacker"},
-    "locks": [{"lock": "lk_1", "objects": ["<record id>"]}],
-    "resume": {}
-  },
-  "steps": [
-    {"request": {"method": "POST", "path": "/v1/modules/dms/ops/addParts",
-                 "headers": {"Idempotency-Key": "$key", "I3cm-Lock": "lk_1"},
-                 "body": {"id": "<archive id>", "contentHash": "sha256:<hex>",
-                          "parts": [{"ticket": "tk_1", "mediaType": "text/plain",
-                                     "path": "a.txt", "size": 3}]}},
-     "response": {"status": 409,
-                  "body": {"error_id": "version.changed", "description": "…",
-                           "params": {"objects": {"…": "the current state"}}}}},
-    {"request": {"method": "POST", "path": "/v1/modules/dms/ops/addParts",
-                 "headers": {"Idempotency-Key": "$key", "I3cm-Lock": "lk_1"},
-                 "body": "same as step 1"},
-     "response": {"status": 200, "body": {"parts": [{"path": "a.txt", "id": "<part id>"}]}}}
-  ],
-  "outcome": {"class": "done", "attempts": 0}
-}
-```
+One case in full, as an example:
 
 ```json
 {
@@ -1058,30 +839,6 @@ The other cases, in short:
 | `file-foreign-type` | `file` | 409 `dms.foreign_type`, `params.type = "mail:MailAttachment"` | `skip`, `foreign_type` |
 | `file-locked-expires` | `file`, repeated after `params.expires` | 409 `lock.held` (someone else) twice | `wait`, then `skip`, `locked`; no attempt |
 | `file-denied-threshold` | `file` on 20 distinct documents | 404 `rights.denied` each | `skip`, `rights_denied` 19 times, then `stop` |
-| `render-ok` | `render` with lock | 200 `{id, tries}` | `done`, lock released |
-| `render-done-gone` | `render` | 200 `{id, done: "document_gone"}` | `done` |
-| `render-done-md-present` | `render` | 200 `{id, done: "md_present"}` | `done` |
-| `render-done-no-content` | `render` | 200 `{id, done: "no_content"}` | `done` |
-| `addparts-done-no-content` | `addParts` on an archive without content (0.5.4) | 200 `{id, done: "no_content"}` | `done`, no parts sent again |
-| `finish-repeat-after-no-content` | repeated `finishUnpack` after `done: "no_content"` | 422 `dms.not_an_archive` | `done` |
-| `render-done-unknown` | `render` | 200 `{id, done: "<unknown>"}` | `done` |
-| `render-content-changed` | `render` | 409 `dms.content_changed` | `skip`, `content_changed` (pending) |
-| `render-md-present` | `render` | 409 `dms.md_present` | `skip`, `md_present` |
-| `render-locked` | `render` | 409 `lock.held` (someone else) | `skip`, `locked` (pending), record's lock released |
-| `render-own-lock-not-sent` | `render` without `I3cm-Lock` | 409 `lock.held`, `params.holder` = caller, `params.lock` = `lk_1` held by this process | `stop` |
-| `render-record-changed` | `render` | 409 `version.changed` | `skip`, `record_changed` (pending) |
-| `render-too-many-images` | `render` | 422 `dms.too_many_images` | `skip`, `too_many_images` |
-| `render-bad-stage` | `render` with `stage: "ocr"` | 422 `dms.bad_stage` | `stop` |
-| `render-gone-twice` | `render` repeated after `document_gone` | 404 `object.not_found` | `done` |
-| `render-timeout` | `render` | 400 `module.timeout`, then 200 | `retry` with `$key`, 1 attempt consumed, then `done` |
-| `render-timeout-exhausted` | `render` | 400 `module.timeout` each time | the retry budget (2 or 3 attempts) consumed, then `skip`, `timeout` |
-| `addparts-ok` | `addParts` | 200 `{parts}` | `done` per part |
-| `addparts-duplicate-part` | `addParts` | 409 `dms.duplicate_part`, `params.existing` | listed parts `duplicate`, rest sent again |
-| `addparts-waiting` | `addParts` | 409 `dms.archive_waiting` | `skip`, `waiting_for_outer` |
-| `addparts-limit` | `addParts` | 422 `dms.too_many_parts` | `finishUnpack` `skipped` `archive.limit` |
-| `addparts-outer-version` | `addParts` | 409 `version.changed`, then 200 | repeat under the same lock with `$key`, no attempt (in full above) |
-| `finish-closed` | `finishUnpack` | 409 `dms.unpack_closed` | `skip`, `unpack_closed` |
-| `finish-stale` | `finishUnpack` | 409 `dms.unpack_stale` | `skip`, `unpack_stale` (pending) |
 | `retry-more` | `retry` with `unpack` | 200 `{id, kept, more: true}` | call again |
 | `align-loop` | `alignRooms` | 200 with `more`, `next` | next call with `next` unchanged |
 | `sweep-loop` | `sweepRecords` | 200 with `next` | next call with `after = next` |
@@ -1118,5 +875,5 @@ Planned for 0.6.0, for channels (section [3.3](#33-channels-planned-for-060)):
 | 0.5.3 | First version of this contract (draft), describing module 0.5.3 on kernel 0.12.4. States that storing never waits for a drone (section 3.0). |
 | 0.5.3 draft, round 1 | Review input from the kernel and mail layers: the base classes with adapter overrides (`duplicate` from `duplicateOf`, `replayed`, only `retry` consumes an attempt); the base readings of `lock.held`, `version.changed`, `module.timeout` and 404 with the stop threshold; the lifetime and scope of the `Idempotency-Key` and the resume rules; `tenant.syncing`; an unknown 422 is a pending skip; the preflight through `GET /v1/version` and `loaded`; tickets after a duplicate and the pre-check by content hash; `sha256` with every `complete`; calls between modules; the shape of the conformance cases. |
 | 0.5.3 draft, round 2 | Kernel 0.12.7: a part sent again is stored once (`upload.part_conflict` with other bytes, release and restart of the session), tickets after a duplicate are released with `POST /v1/tickets/release`, idempotency keys are visible ASCII. The older behaviour stays described for kernel 0.12.4 to 0.12.6. |
-| 0.5.4 draft | `addParts` and `finishUnpack` answer `done: "no_content"` on an archive without content instead of the error `dms.no_content`; a repeat then gets `dms.not_an_archive`, which counts as `done`. |
+| 0.5.4 draft | `addParts` and `finishUnpack` answer `done: "no_content"` on an archive without content instead of the error `dms.no_content`; a repeat then gets `dms.not_an_archive`, which counts as `done`. Drone operations moved to the drone contract ([../drones/contract.md](../drones/contract.md)); no change in behaviour. |
 | 0.6.0 draft: inbound channels | Planned, not built: the type `dms:Channel` and the channel of a document (`channel`, else `source`, else `mailbox` for mails), scan sources as channels of kind `scanner` with the same ids, channels of other modules as facets, the ingester's rule and the extra preflight check (section 3.3); `createChannel`, `setChannelState`, `reportChannel` with `imported` and `rejected` (refused items, one task per channel), `adoptChannel` between modules only, from their operations and upgrades; `channel` in `import` with `dms.channel_paused`, `dms.channel_retired` and `dms.bad_channel`, and `source` as an alias; the profiles `channelReader` and `channelAdmin`; tasks for failing channels and channels without readers; the view `dms:channels`; conformance cases for channels. |
