@@ -323,7 +323,9 @@ removing a channel with its room stays a separate, planned step ([../planned.md]
 an object that needs a person gets the task module's facet and so appears in the central task
 list; its state is kept once, on the object. A task goes to the role responsible for its process;
 who holds the role is set per tenant. The role's profile (section 2) brings the read rights the
-task needs; the task facet grants none.
+task needs; the task facet grants none. The reasons are the object's own attributes (for a channel
+`state`, `readers`, `rejectedOpen`); `dms` writes the task's message from them, keeps it current,
+and removes the facet when nothing is open any more, so one object carries at most one task.
 
 | Process | Role | Becomes a task | Ends |
 |---|---|---|---|
