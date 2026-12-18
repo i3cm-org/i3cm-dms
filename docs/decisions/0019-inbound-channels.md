@@ -58,8 +58,8 @@ The design is planned for 0.6.0; nothing of it is built.
    The preflight checks that the configured channel exists and is `active` or `failing`.
 8. **Tasks and views:** a channel that turns `failing` opens a task in the central task list,
    closed when it is `active` again; a new channel without readers opens a task for
-   `channelAdmin`. Items finally refused one by one (for example `rights.denied`, a missing right on the target room) are reported in
-   `reportChannel` as `rejected` (code and the sender's key, no content) and collected in at most
+   `channelAdmin`. Items finally refused one by one (a final `skip`, for example
+   `dms.concern_not_readable`) are reported in `reportChannel` as `rejected` (code and the sender's key, no content) and collected in at most
    one open task per channel ("N deliveries refused"), updated rather than one task per item.
    The view `dms:channels` lists channels by kind with their state and documents
    and replaces `dms:sources` in time; a kind may have its own view through its facet type.

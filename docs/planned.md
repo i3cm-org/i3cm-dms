@@ -131,6 +131,9 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
 - `import` with `source` checks the right to create documents in that source's room. An importer
   that holds it only at the source's room cannot pass `concerns`.
 - The kernel's own check of `source` is to be confirmed on the released kernel 0.12.
+- Planned for 0.6.0: `import` accepts a document even when more than 10,000 documents share its
+  content. It is stored without `duplicateOf` instead of being refused with
+  `dms.too_many_duplicates`, because a limit of the module is never a reason to refuse an item.
 
 ## Other changes for agents and administrators
 

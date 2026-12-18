@@ -78,8 +78,8 @@ A failing check is `stop`: the client names the version it found and the one it 
 [3.3](#33-channels-planned-for-060)), with the new operations `createChannel`, `setChannelState`
 and `reportChannel`, `channel` in `import`, and a further preflight check of the configured
 channel. A client pins the minor version it was built for.
-- **Unknown answers.** An unknown `done` value is read as `done` (nothing stored). An unknown `dms.*` error id is read by its status: 400 and 404 as `stop`, 409 and 422 as
-  `skip` (pending), 5xx as `retry`. A client names every unknown error id in its report, so that
+- **Unknown answers.** An unknown `done` value is read as `done` (nothing stored). An unknown `dms.*`
+  error id is read by its status: 400 and 404 as `stop`, 409 and 422 as `skip` (pending), 5xx as `retry`. A client names every unknown error id in its report, so that
   a new precondition the module reports is seen and the item can be taken up again.
 
 ## 2. Profiles and roles
@@ -91,7 +91,7 @@ below it. Profiles are assigned by a tenant administrator
 | Profile | Use | Rights in plain words |
 |---|---|---|
 | `dms:importer` | ingest | create documents in the module room `dms` and below it (which includes the rooms of scan sources). It **reads no documents**: `duplicateOf` and `params.existing` are answered only for documents the caller may read, so an importer usually gets neither. |
-| `dms:clerk` | admin, and ingest with `file` | read, write, create and delete documents and binders; edit and delete images; read rooms; read the records of rendering and unpacking and the failure marks of the upgrade. Calls `file`, `retry`, `alignRooms`; in the module room also `sweepRecords` and `upgradeStock`. |
+| `dms:clerk` | admin, and ingest with `file` | read, write, create and delete documents and binders; edit and delete images; read rooms; read the records the module keeps for later processing and the failure marks of the upgrade. Calls `file`, `retry`, `alignRooms`; in the module room also `sweepRecords` and `upgradeStock`. |
 | `dms:sourceAdmin` | admin | read, write, create and delete scan sources in the module room; needed for `createScanSource` |
 | `dms:reader`, `dms:sourceReader` | reading | read documents, images, scan sources (and binders); `sourceReader` is assigned at a scan source's room |
 | `dms:channelAdmin` (planned for 0.6.0) | admin | replaces `sourceAdmin` with the same rights on `dms:Channel`: read, write, create and delete channels in the module room; needed for `createChannel` and `setChannelState`. `sourceAdmin` stays an alias for one release. |
@@ -284,9 +284,11 @@ channel**, whatever the source: it is configured with the id of its channel and 
   (the scanner is offline, the folder cannot be read, the mailbox refuses the login). It does
   **not** report a broken stream by failing imports, and it never makes up an import to signal it.
   An error of a single item (a bad message, a file too large) is not a stream error: it never
-  goes to `lastError`. An item that the system **finally refuses** (a `stop` or final `skip`, for
-  example `rights.denied`, a missing right on the target room) is reported as well, in the list `rejected` of `reportChannel`, so
-  that a person sees it (see Tasks below).
+  goes to `lastError`. An item that the system **finally refuses** (a final `skip`, for example
+  `dms.concern_not_readable`: the importer cannot read an object named in `concerns`) is reported
+  as well, in the list `rejected` of `reportChannel`, so that a person sees it (see Tasks below). A
+  `stop` such as `rights.denied` on the target room concerns the configuration, not the item: it is
+  a stream error and goes to `error`.
 - A report is cheap and never waits for later processing; storing never waits for it either
   (section [3.0](#30-storing-never-waits)). A failed report never holds up storing: whatever
   class it gets, the ingester goes on with its items, and the next poll reports again.
@@ -443,7 +445,7 @@ the channel as its carrier.
 {"channel": "<channel id>", "ok": true, "imported"?: 12}
 {"channel": "<channel id>", "error": {"code": "imap.auth", "text": "…"}, "imported"?: 0}
 {"channel": "<channel id>", "ok": true,
- "rejected"?: [{"code": "rights.denied", "ref": "<message-id or file name>", "at"?: "2026-12-17T15:00:00Z"}]}
+ "rejected"?: [{"code": "dms.concern_not_readable", "ref": "<message-id or file name>", "at"?: "2026-12-17T15:00:00Z"}]}
 ```
 
 `ok` and `error` exclude each other. `code` is a free string with a prefix for the transport, for
@@ -454,7 +456,7 @@ reported here: an error that concerns one item (a bad message, a file too large)
 item's own answer and never to `lastError`.
 
 `rejected` (optional, with `ok` or `error`) lists items that were **finally refused** since the last
-report: per case the error `code` the ingester got (`rights.denied`, `dms.bad_params`, …), `ref`,
+report: per case the error `code` of a final `skip` the ingester got (`dms.concern_not_readable`, …), `ref`,
 the item's key at the sender (a Message-ID, a file name, a path; at most 500 characters, never
 content or credentials), and optionally `at`. At most 100 cases per report; the ingester sends more
 in the next report. `dms` adds them to the channel's one open task for refusals (section 3.3),
@@ -473,8 +475,8 @@ Answer: `{"channel": "<channel id>", "state": "active", "errorRun": 0}`.
 
 - Every report sets `lastSeenAt`. **Silence is never an error:** a channel does not turn `failing`
   because no report came (an ingester may run only while a desktop program is open).
-- Several ingesters may serve one channel (a desktop add-on and a background service, say). A report may name its
-  sender in the optional `ingester` (at most 64 characters), which is kept with the last error
+- Several ingesters may serve one channel (a desktop add-on and a background service, say). A
+  report may name its sender in the optional `ingester` (at most 64 characters), which is kept with the last error
   (`lastErrorBy`) and with each refused case. `errorRun` counts per channel, not per ingester: a
   success from one ingester resets it.
 - An error report sets `lastErrorAt`, `lastError`, `lastErrorText` and counts `errorRun` up; at
@@ -632,8 +634,8 @@ Starts rendering or unpacking of a document again.
 Answer: `{"id", "kept", "more"?}` or `{"id", "done"}`. With `"what": "unpack"` and `more: true`,
 call again with the same parameters until `more` is absent.
 
-**Repeat behaviour.** Each call resets again: a repeat after a renderer has already stored a new
-result throws that result away. Use an `Idempotency-Key`; repeat only on `more`.
+**Repeat behaviour.** Each call resets again: a repeat throws away a result that later processing has
+already stored. Use an `Idempotency-Key`; repeat only on `more`.
 
 | Status | Error id or answer | Class | Attempt |
 |---|---|---|---|
@@ -733,11 +735,11 @@ of the operations on this page; the drone contract lists those of drone operatio
 | Reason | From | Meaning | Kind |
 |---|---|---|---|
 | `locked` | `lock.held` after waiting until `params.expires` | someone else (or another process of the same account) holds a lock on the document | pending |
-| `not_renderable` | `dms.not_renderable` | no tool family handles the media type, or no record yet | final; a clerk's `retry` gives it a record |
-| `not_an_archive` | `dms.not_an_archive` | no unpacking record, or not an archive media type | final |
+| `not_renderable` | `dms.not_renderable` | the document cannot be rendered, or its rendering has not been started | final; a clerk's `retry` starts it |
+| `not_an_archive` | `dms.not_an_archive` | the document is not an archive, or its unpacking has not been started | final |
 | `bad_binding` | `dms.bad_binding`, `dms.not_a_part` | an image or part is bound both ways, or a part is bound otherwise | pending: a clerk unlinks one end |
 | `concern_not_readable` | `dms.concern_not_readable` | the importer cannot read an object in `concerns` | final |
-| `too_many_duplicates` | `dms.too_many_duplicates` in `import` | more than 10,000 documents have this content | final |
+| `too_many_duplicates` | `dms.too_many_duplicates` in `import` | more than 10,000 documents have this content (planned for 0.6.0: no longer refused, stored without `duplicateOf`) | final |
 | `part_of_archive` | `dms.part_follows_whole` | a part lies where its archive lies; file the archive | final |
 | `foreign_type` | `dms.foreign_type` | the object has a type of another module, which moves it, for example `mail:MailAttachment` (the mail module moves its attachments itself); not a client fault | final |
 | `not_a_document` | `dms.not_a_document` | the object is not a document | final |
@@ -875,5 +877,5 @@ Planned for 0.6.0, for channels (section [3.3](#33-channels-planned-for-060)):
 | 0.5.3 | First version of this contract (draft), describing module 0.5.3 on kernel 0.12.4. States that storing never waits for a drone (section 3.0). |
 | 0.5.3 draft, round 1 | Review input from the kernel and mail layers: the base classes with adapter overrides (`duplicate` from `duplicateOf`, `replayed`, only `retry` consumes an attempt); the base readings of `lock.held`, `version.changed`, `module.timeout` and 404 with the stop threshold; the lifetime and scope of the `Idempotency-Key` and the resume rules; `tenant.syncing`; an unknown 422 is a pending skip; the preflight through `GET /v1/version` and `loaded`; tickets after a duplicate and the pre-check by content hash; `sha256` with every `complete`; calls between modules; the shape of the conformance cases. |
 | 0.5.3 draft, round 2 | Kernel 0.12.7: a part sent again is stored once (`upload.part_conflict` with other bytes, release and restart of the session), tickets after a duplicate are released with `POST /v1/tickets/release`, idempotency keys are visible ASCII. The older behaviour stays described for kernel 0.12.4 to 0.12.6. |
-| 0.5.4 draft | `addParts` and `finishUnpack` answer `done: "no_content"` on an archive without content instead of the error `dms.no_content`; a repeat then gets `dms.not_an_archive`, which counts as `done`. Drone operations moved to the drone contract ([../drones/contract.md](../drones/contract.md)); no change in behaviour. |
-| 0.6.0 draft: inbound channels | Planned, not built: the type `dms:Channel` and the channel of a document (`channel`, else `source`, else `mailbox` for mails), scan sources as channels of kind `scanner` with the same ids, channels of other modules as facets, the ingester's rule and the extra preflight check (section 3.3); `createChannel`, `setChannelState`, `reportChannel` with `imported` and `rejected` (refused items, one task per channel), `adoptChannel` between modules only, from their operations and upgrades; `channel` in `import` with `dms.channel_paused`, `dms.channel_retired` and `dms.bad_channel`, and `source` as an alias; the profiles `channelReader` and `channelAdmin`; tasks for failing channels and channels without readers; the view `dms:channels`; conformance cases for channels. |
+| 0.5.4 draft | Drone operations moved to the drone contract ([../drones/contract.md](../drones/contract.md)); no change in behaviour. |
+| 0.6.0 draft: inbound channels | Planned, not built: the type `dms:Channel` and the channel of a document (`channel`, else `source`, else `mailbox` for mails), scan sources as channels of kind `scanner` with the same ids, channels of other modules as facets, the ingester's rule and the extra preflight check (section 3.3); `createChannel`, `setChannelState`, `reportChannel` with `imported` and `rejected` (refused items, one task per channel), `adoptChannel` between modules only, from their operations and upgrades; `channel` in `import` with `dms.channel_paused`, `dms.channel_retired` and `dms.bad_channel`, and `source` as an alias; the profiles `channelReader` and `channelAdmin`; tasks for failing channels and channels without readers; the view `dms:channels`; conformance cases for channels. `import` no longer refuses a document because too many documents share its content (`dms.too_many_duplicates`): it is stored without `duplicateOf`. |
