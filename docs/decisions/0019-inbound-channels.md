@@ -56,11 +56,12 @@ The design is planned for 0.6.0; nothing of it is built.
 7. **The ingester's rule:** an ingester always stores into a channel and reports the health of its
    stream with `reportChannel`, never by failing imports. Storing still never waits for a drone.
    The preflight checks that the configured channel exists and is `active` or `failing`.
-8. **Tasks and views:** a channel that turns `failing` opens a task in the central task list,
-   closed when it is `active` again; a new channel without readers opens a task for
-   `channelAdmin`. Items finally refused one by one (a final `skip`, for example
-   `dms.concern_not_readable`) are reported in `reportChannel` as `rejected` (code and the sender's key, no content) and collected in at most
-   one open task per channel ("N deliveries refused"), updated rather than one task per item.
+8. **Tasks and views:** `dms` creates no task objects: the channel itself gets the task module's
+   facet, for the role `dms:intakeResponsible`, when it turns `failing` (removed when it is
+   `active` again), when it has no readers, and when items are finally refused one by one (a
+   final `skip`, for example `dms.concern_not_readable`), which the ingester reports in
+   `reportChannel` as `rejected` (code and the sender's key, no content), collected on the
+   channel rather than one task per item.
    The view `dms:channels` lists channels by kind with their state and documents
    and replaces `dms:sources` in time; a kind may have its own view through its facet type.
 9. **Where may I store?** `myChannels` lists the channels the caller may deliver into, for

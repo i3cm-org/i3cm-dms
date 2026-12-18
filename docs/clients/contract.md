@@ -316,14 +316,20 @@ answers with the same error ids, `dms.channel_paused` and `dms.channel_retired`,
 reads the same classes whichever operation stores into the channel. Retiring is not deleting:
 removing a channel with its room stays a separate, planned step ([../planned.md](../planned.md)).
 
-**Tasks** (planned; depends on the interface of the task module). A channel that turns `failing`
-opens a task in the central task list ("channel X failing", linking the channel and its view); the
-task closes when the channel is `active` again. A new channel without readers opens a task for the
-holders of `dms:channelAdmin`. Items reported as `rejected` open **at most one task per channel**
-("N deliveries refused"), which `dms` updates with each new report instead of opening a task per
-item; the list of cases (code and the sender's key, never content) hangs on that task. The task
-closes when a person resolves it; the next refusal opens a new one. Clients do nothing for these
-tasks beyond reporting.
+**Tasks** (planned; depends on the task module's facet). `dms` creates no task objects of its own:
+an object that needs a person gets the task module's facet and so appears in the central task
+list; its state is kept once, on the object. A task goes to the role responsible for its process;
+who holds the role is set per tenant.
+
+| Process | Role | Becomes a task | Ends |
+|---|---|---|---|
+| inbound channels | `dms:intakeResponsible` | a channel that turns `failing`; a channel without readers; items reported as `rejected` (the cases, code and the sender's key, never content, collected on the channel: at most one task per channel, updated with each report) | `active` again, readers named, the refusals resolved by a person |
+| rendering and unpacking | `dms:preparationResponsible` | a record whose drones gave up: `failed` at the third try, or an unpacking left `partial` | `retry`, or the document is deleted |
+| stock upgrade | `dms:stockResponsible` | an object `upgradeStock` marked as failed | a later `upgradeStock` moves it |
+
+A failure below the limit of tries is drone work, not a task. An outcome `skipped` (for example an
+archive over the limit) is a documented end, not a task. Clients do nothing for these tasks beyond
+reporting.
 
 **Views.** The view `dms:channels` lists the channels by kind, with their state and their
 documents; it replaces the view `dms:sources` in time. A kind may have a specialist view through
@@ -460,7 +466,7 @@ item's own answer and never to `lastError`.
 report: per case the error `code` of a final `skip` the ingester got (`dms.concern_not_readable`, …), `ref`,
 the item's key at the sender (a Message-ID, a file name, a path; at most 500 characters, never
 content or credentials), and optionally `at`. At most 100 cases per report; the ingester sends more
-in the next report. `dms` adds them to the channel's one open task for refusals (section 3.3),
+in the next report. `dms` adds them to the channel's task for refusals (section 3.3),
 merging cases with the same `code` and `ref` (a report repeated after a lost answer adds nothing),
 and counts them in `rejectedOpen`, and sets `lastRejectedAt`; they do not touch `errorRun` or the
 state. Items still being retried are not reported. A report with `rejected` is still a report:
