@@ -990,14 +990,20 @@ fn guard(me: &str, p: Value) -> Result<Value, String> {
         me: me.into(),
         ..Fake::default()
     };
-    guard_channel(&writer, &["acct-dms-system".to_string(), "acct-dms-rooms".to_string()], &p)
+    // the channel as it is: a folder without ingest lists
+    let system = system_with(vec![channel(CH, "C", "folder", "active", Some(ROOM))]);
+    guard_channel(&writer, &system, &["acct-dms-system".to_string(), "acct-dms-rooms".to_string()], &p)
 }
 
 #[test]
 fn only_the_carriers_set_room_kind_and_ingest_lists() {
     let update = |values: Value| json!({ "phase": "before", "on": "update", "type": "dms:Channel", "id": CH, "op": { "op": "update", "id": CH, "types": { "dms:Channel": values } } });
-    for k in ["kind", "ingestTypes", "ingestRooms"] {
-        let e = guard("acct-intake", update(json!({ k: null }))).unwrap_err();
+    for (k, other) in [
+        ("kind", json!("upload")),
+        ("ingestTypes", json!(["x:Y"])),
+        ("ingestRooms", json!(["r"])),
+    ] {
+        let e = guard("acct-intake", update(json!({ k: other }))).unwrap_err();
         assert!(
             e.contains("\"dms.channel_managed\"") && e.contains(&format!("\"what\":\"{k}\"")) && e.contains("\"status\":409"),
             "{e}"
@@ -1014,9 +1020,14 @@ fn only_the_carriers_set_room_kind_and_ingest_lists() {
     );
     // the room: no link or unlink but by the carriers
     for on in ["link", "unlink"] {
-        let p = json!({ "phase": "before", "on": on, "type": "dms:Channel", "id": CH, "end": "room", "other": "room-x", "op": {} });
-        assert!(guard("acct-intake", p.clone()).unwrap_err().contains("\"what\":\"room\""));
-        assert!(guard("acct-dms-rooms", p).is_ok());
+        for (type_, reference) in [("dms:Channel", "dms:Channel.room"), ("dms:ScanSource", "dms:ScanSource.room")] {
+            let p = json!({ "phase": "before", "on": on, "type": type_, "id": CH, "end": "room", "other": "room-x", "reference": reference, "op": {} });
+            assert!(guard("acct-intake", p.clone()).unwrap_err().contains("\"what\":\"room\""));
+            assert!(guard("acct-dms-rooms", p).is_ok());
+        }
+        // the kernel matches link hooks by end name: the adopting module's own `room` stays free
+        let mailbox = json!({ "phase": "before", "on": on, "type": "dms:Channel", "id": CH, "end": "room", "other": "room-x", "reference": "mail:Mailbox.room", "op": {} });
+        assert!(guard("acct-mail-system", mailbox).is_ok());
     }
     // create: a channel of createChannel, but no ingest lists and no attach to an existing object
     let create = |op: &str, values: Value| json!({ "phase": "before", "on": "create", "type": "dms:Channel", "op": { "op": op, "types": { "dms:Channel": values } } });
@@ -1167,6 +1178,11 @@ fn module_declares_channels() {
         );
     }
     assert!(include_str!("../../../component/src/lib.rs").contains("\"guardChannel\" =>"));
+    for on in ["link", "unlink"] {
+        assert!(flat.contains(&format!(
+            r#"{{ type: "dms:ScanSource", on: "{on}", end: "room", phase: "before", op: "guardChannel" }}"#
+        )));
+    }
     assert!(flat.contains(r#"{ on: "activate", op: "upgradeChannels" },"#));
     assert!(flat.contains(r#"{ on: "upgrade", op: "upgradeChannels" },"#));
     let component = include_str!("../../../component/src/lib.rs");
@@ -1306,4 +1322,80 @@ fn the_hook_checks_before_it_writes_and_names_what_fails() {
         (out["channels"]["attached"].clone(), out["channels"]["present"].clone()),
         (json!(1), json!(1))
     );
+}
+
+/// An update that repeats the current value of a managed attribute passes (a form that sends the
+/// whole channel back); a different value is refused.
+#[test]
+fn the_guard_compares_with_the_current_value() {
+    let update = |values: Value| json!({ "phase": "before", "on": "update", "type": "dms:Channel", "id": CH, "op": { "op": "update", "id": CH, "types": { "dms:Channel": values } } });
+    assert!(
+        guard(
+            "acct-intake",
+            update(json!({ "name": "N", "kind": "folder", "ingestTypes": null, "ingestRooms": null }))
+        )
+        .is_ok()
+    );
+    assert!(
+        guard("acct-intake", update(json!({ "kind": "upload" })))
+            .unwrap_err()
+            .contains("\"what\":\"kind\"")
+    );
+    assert!(guard("acct-intake", update(json!({ "ingestRooms": [] }))).is_err());
+}
+
+/// A create by someone else than the carriers: only `dms:Channel`, with `dms:ScanSource` as
+/// `createScanSource` makes it; no other types, and no kind of a facet type alone.
+#[test]
+fn the_guard_on_create_keeps_to_what_create_channel_and_create_scan_source_do() {
+    let create =
+        |types: Value| json!({ "phase": "before", "on": "create", "type": "dms:Channel", "op": { "op": "create", "types": types } });
+    // createScanSource: both types, kind scanner, in the caller's identity
+    assert!(
+        guard(
+            "acct-admin",
+            create(json!({ "dms:Channel": { "name": "S", "kind": "scanner", "state": "active" }, "dms:ScanSource": { "name": "S" } }))
+        )
+        .is_ok()
+    );
+    for (types, what) in [
+        (json!({ "dms:Channel": { "name": "S", "kind": "scanner" } }), "kind"),
+        (json!({ "dms:Channel": { "name": "M", "kind": "mailbox" } }), "kind"),
+        (
+            json!({ "dms:Channel": { "name": "M", "kind": "mailbox" }, "dms:ScanSource": { "name": "M" } }),
+            "kind",
+        ),
+        (
+            json!({ "dms:Channel": { "name": "D", "kind": "folder" }, "dms:Document": { "title": "t" } }),
+            "dms:Document",
+        ),
+        (
+            json!({ "dms:Channel": { "name": "M", "kind": "folder" }, "mail:Mailbox": {} }),
+            "mail:Mailbox",
+        ),
+    ] {
+        let e = guard("acct-admin", create(types)).unwrap_err();
+        assert!(e.contains(&format!("\"what\":\"{what}\"")), "{what}: {e}");
+    }
+    assert!(
+        guard(
+            "acct-dms-system",
+            create(json!({ "dms:Channel": { "kind": "mailbox" }, "mail:Mailbox": {} }))
+        )
+        .is_ok()
+    );
+}
+
+/// The check for types of dms reads the object as the carrier of dms too: a part of dms the
+/// calling carrier cannot see still refuses the adoption.
+#[test]
+fn adopt_channel_sees_dms_types_the_caller_cannot() {
+    let mut system = mail_tenant();
+    system.views.insert(
+        MB.into(),
+        json!({ "id": MB, "types": [{ "type": "dms:Document" }], "parts": [{ "type": "dms:Document", "attributes": {} }], "references": {} }),
+    );
+    let e = adopt_channel(&mail_carrier(), &system, &adopt_params()).unwrap_err();
+    assert!(e.contains("dms.bad_params") && e.contains("\"param\":\"id\""), "{e}");
+    assert!(system.ops().is_empty());
 }

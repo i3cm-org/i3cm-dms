@@ -274,6 +274,9 @@ export const hooks: HookDef[] = [
   { type: "dms:Channel", on: "update", phase: "before", op: "guardChannel" },
   { type: "dms:Channel", on: "link", end: "room", phase: "before", op: "guardChannel" },
   { type: "dms:Channel", on: "unlink", end: "room", phase: "before", op: "guardChannel" },
+  /** the room of a scan source as well (the same object as its channel); other references stay free */
+  { type: "dms:ScanSource", on: "link", end: "room", phase: "before", op: "guardChannel" },
+  { type: "dms:ScanSource", on: "unlink", end: "room", phase: "before", op: "guardChannel" },
 ];
 
 /**

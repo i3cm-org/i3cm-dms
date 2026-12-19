@@ -666,7 +666,11 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     }
     // 3: the object, as its own module's carrier reads it
     let object = caller.get(&id).map_err(|_| denied_adopt())?;
-    if let Some(t) = all_types(&object).into_iter().find(|t| t.starts_with("dms:") && t != CHANNEL) {
+    // the types as the carrier of dms reads them (it reads every type of dms), and as the caller
+    // does: a part of dms the caller cannot see still counts
+    let mut seen = system.get(&id).map(|v| all_types(&v)).unwrap_or_default();
+    seen.extend(all_types(&object));
+    if let Some(t) = seen.into_iter().find(|t| t.starts_with("dms:") && t != CHANNEL) {
         return Err(error(
             "dms.bad_params",
             "an object of dms cannot become a channel",
@@ -737,33 +741,78 @@ fn managed(what: &str) -> String {
     )
 }
 
-/// The hook `guardChannel` (phase `before`, on `create`, `update` and links at the end `room` of
-/// `dms:Channel`): writers other than the module's carriers (`carriers`, their accounts) may not
-/// set `kind`, `ingestTypes` or `ingestRooms` after the channel exists, may not give a new channel
-/// `ingestTypes` or `ingestRooms`, may not attach `dms:Channel` to an existing object, and may not
-/// link or unlink a channel's room. Reads nothing; refuses with `dms.channel_managed`.
-pub fn guard_channel(caller: &dyn Host, carriers: &[String], params: &Value) -> Result<Value, String> {
+/// The references whose links at the end `room` the hook guards: a channel's room, and the room
+/// of a scan source (so that no writer redirects a scanner's channel through it). Links of other
+/// modules' references with an end of the same name (a mailbox's own `room`) stay free.
+pub const GUARDED_ROOMS: [&str; 2] = [LINK_CHANNEL_ROOM, "dms:ScanSource.room"];
+
+/// The hook `guardChannel` (phase `before`, on `create` and `update` of `dms:Channel` and on links
+/// at the end `room` of `dms:Channel` and `dms:ScanSource`). Writers other than the module's
+/// carriers (`carriers`, their accounts) may not
+/// - change `kind`, `ingestTypes` or `ingestRooms` of a channel (an update that repeats the current
+///   value passes; `system` reads it);
+/// - attach `dms:Channel` to an existing object, create a channel together with types other than
+///   `dms:ScanSource`, give a new channel ingest lists, or create one of the kinds of facet types
+///   (`mailbox`; `scanner` only together with `dms:ScanSource`, as `createScanSource` does);
+/// - link or unlink the room of a channel or scan source (`params.reference`).
+///
+/// Refuses with `dms.channel_managed`.
+pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], params: &Value) -> Result<Value, String> {
     let me = caller.me()?;
     if carriers.contains(&me) {
         return Ok(json!({}));
     }
     let op = &params["op"];
+    let types = op["types"].as_object();
     let values = &op["types"][CHANNEL];
+    let ok = Ok(json!({}));
     match params.get("on").and_then(Value::as_str).unwrap_or("") {
         "create" if op["op"] == "attach" => Err(managed("attach")),
-        "create" => match ["ingestTypes", "ingestRooms"]
-            .into_iter()
-            .find(|k| values.get(*k).is_some_and(|v| !v.is_null()))
-        {
-            Some(k) => Err(managed(k)),
-            None => Ok(json!({})),
-        },
-        "update" => match MANAGED.into_iter().find(|k| values.get(*k).is_some()) {
-            Some(k) => Err(managed(k)),
-            None => Ok(json!({})),
-        },
-        "link" | "unlink" => Err(managed("room")),
-        _ => Ok(json!({})),
+        "create" => {
+            if let Some(t) = types
+                .into_iter()
+                .flat_map(|m| m.keys())
+                .find(|t| *t != CHANNEL && *t != SCAN_SOURCE)
+            {
+                return Err(managed(t));
+            }
+            if let Some(k) = ["ingestTypes", "ingestRooms"]
+                .into_iter()
+                .find(|k| values.get(*k).is_some_and(|v| !v.is_null()))
+            {
+                return Err(managed(k));
+            }
+            let kind = values.get("kind").and_then(Value::as_str).unwrap_or("");
+            let with_source = types.is_some_and(|m| m.contains_key(SCAN_SOURCE));
+            if crate::source::OWNED_KINDS.contains(&kind) && !(kind == KIND_SCANNER && with_source) {
+                return Err(managed("kind"));
+            }
+            ok
+        }
+        "update" => {
+            let id = params.get("id").and_then(Value::as_str).unwrap_or("");
+            let current = system.get(id).ok();
+            let now = |k: &str| {
+                current
+                    .as_ref()
+                    .and_then(|v| attribute(v, CHANNEL, k))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            };
+            match MANAGED.into_iter().find(|k| values.get(*k).is_some_and(|v| *v != now(k))) {
+                Some(k) => Err(managed(k)),
+                None => ok,
+            }
+        }
+        "link" | "unlink" => {
+            let reference = params.get("reference").and_then(Value::as_str).unwrap_or("");
+            if GUARDED_ROOMS.contains(&reference) {
+                Err(managed("room"))
+            } else {
+                ok
+            }
+        }
+        _ => ok,
     }
 }
 
