@@ -814,6 +814,8 @@ pub struct Report {
     pub channels_source_not_channel: u64,
     /// Documents whose channel has no room: left with `source` only (the filing rule needs a room).
     pub channels_without_room: u64,
+    /// Scan sources whose room no longer lies directly under the module room: passed over.
+    pub readers_room_moved: u64,
     /// Readers unlinked from adopted channels.
     pub readers_removed_adopted: u64,
     /// Documents with a type of another module: never linked to a channel.
@@ -884,7 +886,7 @@ impl Report {
                 "frozenBinderLinks": self.binders_frozen_links,
             },
             "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel, "withoutRoom": self.channels_without_room, "foreignTypes": self.channels_foreign_types },
-            "readers": { "channels": self.readers_channels, "granted": self.readers_granted, "removedAdopted": self.readers_removed_adopted },
+            "readers": { "channels": self.readers_channels, "granted": self.readers_granted, "removedAdopted": self.readers_removed_adopted, "roomMoved": self.readers_room_moved },
             "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room },
             "frozenSkipped": self.frozen_skipped(),
             "doclingBacklog": self.docling_backlog(),
@@ -1524,9 +1526,13 @@ fn readers_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
         return Ok(false);
     };
     let named = all_ends(system, id, view, crate::END_CHANNEL_READERS)?;
+    // decided only on what was read: a read that fails fails the step for this channel (and marks
+    // it), never makes it "adopted"
+    let in_dms = crate::channel::dms_room_checked(system, &room)?;
+    let adopted = crate::channel::has_foreign_type(view) || (!has_type(view, crate::SCAN_SOURCE) && !in_dms);
     // an adopted channel has no readers here (its module answers who reads it): readers left from
     // before are unlinked, and the module's hook ends the assignments it made for them
-    if !crate::channel::is_dms_room(system, &room) {
+    if adopted {
         if named.is_empty() {
             return Ok(false);
         }
@@ -1536,6 +1542,12 @@ fn readers_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
             .collect();
         order(system, run, ops)?;
         run.report.readers_removed_adopted += named.len() as u64;
+        return Ok(false);
+    }
+    // a scan source whose room an administrator moved from under the module room: neither granted
+    // nor stripped, only counted
+    if !in_dms {
+        run.report.readers_room_moved += 1;
         return Ok(false);
     }
     run.report.readers_channels += 1;

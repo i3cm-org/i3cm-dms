@@ -430,7 +430,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "mdplain": { "checked": 7, "written": 7 },
             "binders": { "linked": 2, "present": 0, "unlinked": 1, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0, "foreignTypes": 0 },
-            "readers": { "channels": 2, "granted": 1, "removedAdopted": 0 },
+            "readers": { "channels": 2, "granted": 1, "removedAdopted": 0, "roomMoved": 0 },
             "rooms": { "placed": 1, "withoutRoom": 0 },
             "frozenSkipped": 4,
             "doclingBacklog": 5,
@@ -543,7 +543,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "mdplain": { "checked": 7, "written": 0 },
             "binders": { "linked": 0, "present": 1, "unlinked": 0, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0, "foreignTypes": 0 },
-            "readers": { "channels": 2, "granted": 0, "removedAdopted": 0 },
+            "readers": { "channels": 2, "granted": 0, "removedAdopted": 0, "roomMoved": 0 },
             "rooms": { "placed": 0, "withoutRoom": 0 },
             "frozenSkipped": 2,
             "doclingBacklog": 0,
@@ -1936,6 +1936,7 @@ fn a_source_that_is_no_channel_leaves_its_documents_unmigratable() {
             // a document of another module's type: the filing rule's carrier could not place it
             sourced(attached(doc("d04", None), "mail:MailAttachment", json!({})), "s1"),
             with_room(scan_source("s1", true), "r-s1"),
+            json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
             frozen(scan_source("s9", false)),
             scan_source("s2", true),
         ],
@@ -2002,8 +2003,73 @@ fn readers_left_on_an_adopted_channel_are_unlinked() {
         &[],
     );
     let (out, _, _) = upgrade_all(&mut f);
-    assert_eq!(out["readers"], json!({ "channels": 0, "granted": 0, "removedAdopted": 2 }));
+    assert_eq!(
+        out["readers"],
+        json!({ "channels": 0, "granted": 0, "removedAdopted": 2, "roomMoved": 0 })
+    );
     assert_eq!(f.views["m1"]["references"]["channelReaders"], json!([]));
     let (out, _, _) = upgrade_all(&mut f);
     assert_eq!(out["readers"]["removedAdopted"], 0);
+}
+
+/// The step decides "adopted" only on what it read: a room it cannot read fails the step for the
+/// channel (a mark), and nothing is unlinked.
+#[test]
+fn a_room_that_cannot_be_read_marks_the_channel_and_unlinks_nothing() {
+    let mut f = tenant(
+        vec![
+            channel_with("c1", "r-c1", &["g1"]),
+            json!({ "id": "r-c1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
+            json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": {} }),
+        ],
+        &[],
+    );
+    f.fail_get = vec!["r-c1".into()];
+    let d = drive(&mut f, json!({}), |_| {});
+    assert!(
+        !d.errors.is_empty() && named(&d.errors).iter().all(|(_, id)| id == "c1"),
+        "{:?}",
+        d.errors
+    );
+    let m: Vec<(String, String)> = marks(&f).into_iter().map(|m| (m.0, m.1)).collect();
+    assert_eq!(m, vec![("c1".to_string(), "readers".to_string())]);
+    assert_eq!(f.views["c1"]["references"]["channelReaders"], json!(["g1"]));
+    assert!(d.total["readers"]["removedAdopted"].as_u64().unwrap_or(0) == 0);
+}
+
+/// A scan source whose room an administrator moved away from under the module room is no adopted
+/// channel: passed over and counted, its readers kept, nothing granted.
+#[test]
+fn a_scan_source_in_a_moved_room_keeps_its_readers() {
+    let mut s1 = with_room(scan_source("s1", true), "r-s1");
+    s1["references"]["channelReaders"] = json!(["g1"]);
+    let mut f = tenant(
+        vec![
+            s1,
+            json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-elsewhere"] } }),
+            json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": {} }),
+        ],
+        &[],
+    );
+    let (out, _, _) = upgrade_all(&mut f);
+    assert!(out["readers"]["roomMoved"].as_u64().unwrap() >= 1);
+    assert_eq!(out["readers"]["removedAdopted"], 0);
+    assert_eq!(out["readers"]["granted"], 0);
+    assert_eq!(f.views["s1"]["references"]["channelReaders"], json!(["g1"]));
+}
+
+/// A channel that carries another module's type is adopted, wherever its room lies: its readers go.
+#[test]
+fn a_channel_of_another_modules_type_loses_its_readers() {
+    let mut f = tenant(
+        vec![
+            attached(channel_with("m1", "r-mb", &["g1"]), "mail:Mailbox", json!({})),
+            json!({ "id": "r-mb", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
+            json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": {} }),
+        ],
+        &[],
+    );
+    let (out, _, _) = upgrade_all(&mut f);
+    assert_eq!(out["readers"]["removedAdopted"], 1);
+    assert_eq!(f.views["m1"]["references"]["channelReaders"], json!([]));
 }

@@ -841,8 +841,10 @@ The steps, in this order:
    is not frozen: the readers its scan source kept are linked at
    `channelReaders` and unlinked from `readers` (a move), and for each reader
    without its assignment at the room the link is ended and made again, in one
-   order; at an adopted channel every reader left is unlinked
-   (`readers.removedAdopted`); the module's hook `keepReaders`
+   order; at a channel known to be adopted (another module's type, or no scan
+   source and a room not directly under `dms`) every reader left is unlinked
+   (`readers.removedAdopted`); a room that cannot be read fails the step for the
+   channel; a scan source in a moved room is passed over (`readers.roomMoved`); the module's hook `keepReaders`
    makes the assignments (the carrier `system` reads assignments but grants
    none). Counted in `readers.channels` and, after the order went through,
    `readers.granted`.

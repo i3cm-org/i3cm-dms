@@ -761,6 +761,15 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     // module could not be placed by the module's carrier, so the move is refused before
     if let Some((view, ch)) = existing.as_ref().filter(|(_, ch)| ch.room.is_some()) {
         let current = ch.room.clone().unwrap_or_default();
+        // readers left from an earlier version would be granted nowhere and revoked nowhere at the
+        // new room: the upgrade removes them first
+        if !listed(view, crate::END_CHANNEL_READERS).is_empty() {
+            return Err(bad_param(
+                "id",
+                "the channel still has readers from an earlier version",
+                "run dms:upgradeStock first (its step readers removes them), then move the channel",
+            ));
+        }
         if let Some(d) = first_foreign_arrival(system, &id, view)? {
             return Err(error(
                 "dms.channel_foreign_documents",
@@ -901,8 +910,17 @@ fn readers_managed(why: &str) -> String {
 /// Whether `room` is a room the module made for a channel: directly under the module room `dms`
 /// (`createChannel`, `createScanSource`), read as `host` (a carrier that reads rooms).
 pub fn is_dms_room(host: &dyn Host, room: &str) -> bool {
-    let Ok(module) = crate::module_room(host) else { return false };
-    room != module && host.get(room).is_ok_and(|v| listed(&v, "parent").contains(&module))
+    dms_room_checked(host, room).unwrap_or(false)
+}
+
+/// As [`is_dms_room`], but a read that fails is an error, not a "no": for decisions that would
+/// destroy something on a "no".
+pub fn dms_room_checked(host: &dyn Host, room: &str) -> Result<bool, String> {
+    let module = crate::module_room(host)?;
+    if room == module {
+        return Ok(false);
+    }
+    Ok(listed(&host.get(room)?, "parent").contains(&module))
 }
 
 /// The hook `guardChannel` (phase `before`, on `create` and `update` of `dms:Channel` and on

@@ -84,6 +84,8 @@ pub struct Fake {
     /// A query of one of these types fails with `type.unknown`, as the kernel answers for a type
     /// no installed module declares.
     pub unknown_types: Vec<String>,
+    /// Ids whose reading fails with an error other than "not found".
+    pub fail_get: Vec<String>,
 }
 
 thread_local! {
@@ -265,6 +267,9 @@ impl Host for Fake {
         })
     }
     fn get(&self, id: &str) -> Result<Value, String> {
+        if self.fail_get.iter().any(|f| f == id) {
+            return Err(error("kernel.unavailable", "the read failed", json!({ "id": id })));
+        }
         // an image listed in `images` or at the end `images` of a view, without a view of its own:
         // a plain image, not frozen
         let plain_image = || {

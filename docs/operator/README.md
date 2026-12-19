@@ -88,7 +88,8 @@ room.
 3. **Run `upgradeStock` once more**: the steps `readers` and `rooms` count what they did in
    `readers.granted` and `rooms.placed`; `rooms.withoutRoom` counts documents of a channel that has
    no room, which stay where they are, `readers.removedAdopted` counts readers unlinked from
-   channels of other modules, and `channels.withoutRoom` and `channels.foreignTypes` count
+   channels of other modules, `readers.roomMoved` scan sources whose room no longer lies
+   directly under `dms` (passed over, readers kept), and `channels.withoutRoom` and `channels.foreignTypes` count
    documents left without `channel`. Assignments an administrator made by hand stay and are not
    made twice. `dms:stockResponsible` may now call it as well as a clerk.
    Measure the duration of the calls as for 0.5; the two steps take at most 50 objects per call.

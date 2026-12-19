@@ -1905,6 +1905,11 @@ fn an_adopted_channel_moves_to_its_objects_new_room() {
         assert!(e.contains("\"dms.bad_params\"") && e.contains(why), "{room}: {e}");
         assert!(system.orders.borrow().is_empty());
     }
+    // readers left from an earlier version: the upgrade removes them first
+    let mut system = moved();
+    system.views.get_mut(MB).unwrap()["references"]["channelReaders"] = json!(["g1"]);
+    let e = adopt_channel(&mail_carrier(), &system, &p).unwrap_err();
+    assert!(e.contains("upgradeStock"), "{e}");
     // a document of another module's type at the channel
     let mut system = moved();
     system.views.get_mut(MB).unwrap()["references"]["arrivals"] = json!(["m1"]);

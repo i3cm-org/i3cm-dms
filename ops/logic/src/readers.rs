@@ -144,7 +144,12 @@ pub fn keep_readers(grantor: &dyn Host, system: &dyn Host, params: &Value) -> Re
     }
     // a reader removed from the channel is removed from the scan source's former list as well, so
     // that the upgrade does not name it again
-    if on == "unlink" && has_type(&view, crate::SCAN_SOURCE) && crate::view::listed(&view, crate::END_READERS).iter().any(|r| r == other) {
+    if on == "unlink"
+        && has_type(&view, crate::SCAN_SOURCE)
+        && crate::view::all_ends(grantor, id, &view, crate::END_READERS)?
+            .iter()
+            .any(|r| r == other)
+    {
         system.order(&json!([{ "op": "unlink", "id": id, "end": crate::END_READERS, "target": other }]))?;
     }
     Ok(json!({ "granted": granted, "revoked": revoked }))
