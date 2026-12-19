@@ -603,10 +603,10 @@ fn all_types(view: &Value) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for key in ["types", "parts"] {
         for t in view.get(key).and_then(Value::as_array).into_iter().flatten() {
-            if let Some(n) = t.get("type").and_then(Value::as_str) {
-                if !out.iter().any(|o| o == n) {
-                    out.push(n.to_string());
-                }
+            if let Some(n) = t.get("type").and_then(Value::as_str)
+                && !out.iter().any(|o| o == n)
+            {
+                out.push(n.to_string());
             }
         }
     }
@@ -744,7 +744,7 @@ fn managed(what: &str) -> String {
 /// link or unlink a channel's room. Reads nothing; refuses with `dms.channel_managed`.
 pub fn guard_channel(caller: &dyn Host, carriers: &[String], params: &Value) -> Result<Value, String> {
     let me = caller.me()?;
-    if carriers.iter().any(|c| *c == me) {
+    if carriers.contains(&me) {
         return Ok(json!({}));
     }
     let op = &params["op"];
