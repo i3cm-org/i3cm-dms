@@ -767,16 +767,28 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
     let values = &op["types"][CHANNEL];
     let ok = Ok(json!({}));
     let on = params.get("on").and_then(Value::as_str).unwrap_or("");
-    // a before hook runs ahead of the kernel's rights check: a writer without the right to write
-    // the object passes here, so that the kernel refuses every such write alike and no answer
-    // tells whether a guessed value is the current one
-    let existing = on != "create" || op["op"] == "attach";
+    // a before hook runs ahead of the kernel's rights check: a writer without the right on the
+    // type whose values or room the write changes passes here, so that the kernel refuses every
+    // such write alike and no answer tells whether a guessed value is the current one. The right
+    // is asked for that one type (`write@ns:Type` on the object): a plain `write` would ask for
+    // every explicit type, and a writer of channels who may not write a mailbox or a scan source
+    // would slip past the checks below. An attach is refused without comparing anything, so it
+    // needs no such step.
     let id = params
         .get("id")
         .and_then(Value::as_str)
         .or_else(|| op.get("id").and_then(Value::as_str))
         .unwrap_or("");
-    if existing && !caller.may(id, "write").unwrap_or(false) {
+    let reference = params.get("reference").and_then(Value::as_str).unwrap_or("");
+    let guarded_type = match on {
+        "update" => Some(CHANNEL),
+        "link" | "unlink" if reference == LINK_CHANNEL_ROOM => Some(CHANNEL),
+        "link" | "unlink" if reference == GUARDED_ROOMS[1] => Some(SCAN_SOURCE),
+        _ => None,
+    };
+    if let Some(t) = guarded_type
+        && !caller.may(id, &format!("write@{t}")).unwrap_or(false)
+    {
         return ok;
     }
     match on {
@@ -822,7 +834,6 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
             }
         }
         "link" | "unlink" => {
-            let reference = params.get("reference").and_then(Value::as_str).unwrap_or("");
             if GUARDED_ROOMS.contains(&reference) {
                 Err(managed("room"))
             } else {

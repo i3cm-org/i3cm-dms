@@ -986,10 +986,10 @@ fn objects_of_dms_are_never_adopted() {
 // guardChannel, the hook that keeps room, kind and ingest lists to the module's carriers
 
 fn guard(me: &str, p: Value) -> Result<Value, String> {
-    // a writer who may write the channel: only such writes reach the guard's checks
+    // a writer who may write channels and scan sources: only such writes reach the guard's checks
     let writer = Fake {
         me: me.into(),
-        may: vec!["write".into()],
+        may: vec!["write@dms:Channel".into(), "write@dms:ScanSource".into()],
         ..Fake::default()
     };
     // the channel as it is: a folder without ingest lists
@@ -1418,10 +1418,17 @@ fn the_guard_tells_nothing_to_writers_without_the_right() {
         update(json!({ "kind": "folder" })),
         update(json!({ "kind": "upload" })),
         json!({ "phase": "before", "on": "link", "type": "dms:Channel", "id": CH, "end": "room", "reference": "dms:Channel.room", "op": {} }),
-        json!({ "phase": "before", "on": "create", "type": "dms:Channel", "id": CH, "op": { "op": "attach", "id": CH, "types": { "dms:Channel": {} } } }),
+        json!({ "phase": "before", "on": "unlink", "type": "dms:ScanSource", "id": CH, "end": "room", "reference": "dms:ScanSource.room", "op": {} }),
     ] {
         assert_eq!(guard_channel(&blind, &system, &carriers, &p).unwrap(), json!({}), "{p}");
     }
+    // an attach is refused for every writer but the carriers: it compares nothing
+    let attach = json!({ "phase": "before", "on": "create", "type": "dms:Channel", "id": CH, "op": { "op": "attach", "id": CH, "types": { "dms:Channel": {} } } });
+    assert!(
+        guard_channel(&blind, &system, &carriers, &attach)
+            .unwrap_err()
+            .contains("\"what\":\"attach\"")
+    );
     // lazy: no managed attribute, no read
     struct NoReads;
     impl Host for NoReads {
@@ -1434,8 +1441,47 @@ fn the_guard_tells_nothing_to_writers_without_the_right() {
     }
     let writer = Fake {
         me: "acct-intake".into(),
-        may: vec!["write".into()],
+        may: vec!["write@dms:Channel".into()],
         ..Fake::default()
     };
     assert!(guard_channel(&writer, &NoReads, &carriers, &update(json!({ "name": "N", "state": "paused" }))).is_ok());
+}
+
+/// A writer who may write channels but not the object's other types (`intakeResponsible` at an
+/// adopted mailbox or a scanner's channel: no write on `mail:Mailbox` or `dms:ScanSource`) is
+/// checked by the guard: the right is asked for `dms:Channel` alone, as a plain `write` would ask
+/// for every type and let such a writer through to the kernel, which would allow the change.
+#[test]
+fn a_writer_of_channels_only_is_still_guarded() {
+    let carriers = ["acct-dms-system".to_string()];
+    let mailbox = with_attrs(
+        channel(CH, "info@", "mailbox", "active", Some("room-mb")),
+        json!({ "ingestTypes": ["mail:Mail"], "ingestRooms": ["room-mails"] }),
+    );
+    let mut scanner = channel(CH, "Scanner", "scanner", "active", Some(ROOM));
+    scanner["types"].as_array_mut().unwrap().push(json!({ "type": "dms:ScanSource" }));
+    for (view, other) in [(mailbox, "mail:Mailbox"), (scanner, "dms:ScanSource")] {
+        let mut v = view.clone();
+        v["types"].as_array_mut().unwrap().push(json!({ "type": other }));
+        let system = system_with(vec![v.clone()]);
+        // may write the channel's type, not the object's other one
+        let writer = Fake {
+            me: "acct-intake".into(),
+            may_on: vec![(CH.into(), "write@dms:Channel".into())],
+            ..Fake::default()
+        }
+        .with(CH, v);
+        assert!(!writer.may(CH, "write").unwrap(), "{other}: a plain write asks for every type");
+        let update = json!({ "phase": "before", "on": "update", "type": "dms:Channel", "id": CH,
+            "op": { "op": "update", "id": CH, "types": { "dms:Channel": { "ingestRooms": ["room-x"] } } } });
+        let e = guard_channel(&writer, &system, &carriers, &update).unwrap_err();
+        assert!(
+            e.contains("\"dms.channel_managed\"") && e.contains("\"what\":\"ingestRooms\""),
+            "{other}: {e}"
+        );
+        let unlink = json!({ "phase": "before", "on": "unlink", "type": "dms:Channel", "id": CH, "end": "room",
+            "other": "room-mb", "reference": "dms:Channel.room", "op": {} });
+        let e = guard_channel(&writer, &system, &carriers, &unlink).unwrap_err();
+        assert!(e.contains("\"what\":\"room\""), "{other}: {e}");
+    }
 }
