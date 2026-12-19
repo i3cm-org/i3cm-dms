@@ -1,4 +1,4 @@
-import { ns, defaultView, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, indexed, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, AnyObject } from "@i3cm/lib";
+import { ns, defaultView, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, indexed, searchable, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, Struct, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 
 /**
@@ -17,6 +17,9 @@ import { Carrier, Room } from "@i3cm/base";
  * A document can be attached to any object through `concerns`; every object then shows its
  * documents at the opposite end `documents`. `contentHash` is the duplicate key with its method as
  * prefix (`sha256:<hex>` for files); `duplicateOf` points to the original with the same content.
+ * `channel` is the inbound channel the document arrived through (`dms:Channel`, its end
+ * `arrivals`); documents of a scan source stored before 0.6.0, and frozen ones, have only
+ * `source`, which points to the same object, since a scan source is a channel with the same id.
  * A file taken out of an archive is a part of it (`container`, its path in `archivePath`): it lies
  * in the rooms of its archive, is read and written with the rights on the archive, moves with it and
  * is deleted with it; `archiveId` repeats the archive's id for searching (queries do not follow
@@ -42,6 +45,7 @@ export class Document {
   concerns!: Ref<AnyObject, "documents">[];
   @indexed contentHash?: string;
   source?: Ref<ScanSource, "imports", "0..n">;
+  channel?: Ref<Channel, "arrivals", "0..n">;
   duplicateOf?: Ref<Document, "duplicates", "0..n">;
   @partOf @inheritsRights container?: Ref<Document, "parts", "0..n">;
   @indexed archivePath?: string;
@@ -252,12 +256,62 @@ export class Image {
 }
 
 /**
- * A scan source (a scanner or a watched folder) with its own room directly under the module room;
- * documents imported from it live there. `readers` names the accounts and groups meant to read its
- * documents; the right itself comes from an assignment of `dms:sourceReader` at the source's room.
- * `location` is shown only; it never holds credentials.
+ * An inbound channel: one stream through which documents arrive (a scanner, a watched folder, an
+ * upload gateway, a mailbox of another module). Never frozen.
+ * - `name`, `kind`: a display name and the kind of stream, a free string of lowercase letters,
+ *   digits and `-` (at most 32; documented: `scanner`, `folder`, `upload`, `mailbox`, `phone`).
+ *   Views group only by attributes of their entry type, hence the kind here and not only as a
+ *   facet type.
+ * - `description`, `location`: shown only; `location` never holds credentials.
+ * - `room`: the channel's own room; directly under the module room for a channel made by
+ *   `dms:createChannel`, wherever it lies for a channel another module adopted.
+ * - `ingestTypes`, `ingestRooms`: what an ingester must be allowed to do to deliver into the
+ *   channel: create an object of every type in `ingestTypes` (empty: `dms:Document`) in every room
+ *   in `ingestRooms` (room ids; empty: `room`). No read right is needed. Set by `dms:adoptChannel`.
+ * - `readers`: the accounts and groups meant to read the channel's documents; the right itself
+ *   comes from an assignment of `dms:channelReader` at the channel's room.
+ * - `state`: `active`, `paused` (an administrator stopped the inbound direction), `failing` (three
+ *   error reports in a row) or `retired` (out of use; its documents stay).
+ * - `lastImportAt`, `lastSeenAt`: the last import into the channel and the last report of an
+ *   ingester (`dms:reportChannel`).
+ * - `lastErrorAt`, `lastError`, `lastErrorText`, `lastErrorBy`, `errorRun`: the last error of the
+ *   stream reported (time, code, text, the reporting ingester) and the error reports in a row.
+ * - `rejectedCases`, `rejectedOpen`, `lastRejectedAt`: items ingesters reported as finally refused
+ *   (`code`, the sender's key `ref`, never content), merged by `code` and `ref`; the number open
+ *   and when the last one was reported. A person resolves them by emptying the list and the count.
+ * Every document that arrived through the channel points to it with `channel` (end `arrivals`).
  */
-@ns("dms") @defaultView({ icon: "scan-source.svg", views: ["dms:sources"] })
+@ns("dms") @noFreeze @defaultView({ icon: "channel.svg", views: ["dms:channels"] })
+export class Channel {
+  @indexed @searchable name!: string;
+  @indexed @searchable kind!: string;
+  description?: string;
+  location?: string;
+  room?: Ref<Room, "channel", "0..1">;
+  ingestTypes?: string[];
+  ingestRooms?: string[];
+  readers!: Ref<Carrier, "readableChannels">[];
+  @indexed state!: Enum<"active" | "paused" | "failing" | "retired">;
+  lastImportAt?: DateTime;
+  lastSeenAt?: DateTime;
+  lastErrorAt?: DateTime;
+  @indexed lastError?: string;
+  lastErrorText?: string;
+  lastErrorBy?: string;
+  errorRun?: Int;
+  rejectedCases?: Struct<{ code: string; ref: string; at?: DateTime; ingester?: string }>[];
+  rejectedOpen?: Int;
+  lastRejectedAt?: DateTime;
+}
+
+/**
+ * A scan source (a scanner or a watched folder): a facet of the inbound channel of kind `scanner`
+ * on the same object. Since 0.6.0 the channel's attributes count (`dms:Channel`: `name`,
+ * `location`, `room`, `readers`, `lastImportAt`, ...); the attributes below are those of 0.5,
+ * kept for one release so that the stock upgrade can copy them to the channel, and read only.
+ * `dms:createScanSource` still fills them.
+ */
+@ns("dms") @requires(Channel) @defaultView({ icon: "scan-source.svg", views: ["dms:sources"] })
 export class ScanSource {
   @indexed name!: string;
   location?: string;

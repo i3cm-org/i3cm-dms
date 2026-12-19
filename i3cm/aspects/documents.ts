@@ -63,6 +63,28 @@ export const sources = aspect("sources", {
   },
 });
 
+/**
+ * Inbound channels by kind, with their state and the documents that arrived through them
+ * (`arrivals`; documents of a scan source stored before 0.6.0 show once `upgradeStock` set their
+ * `channel`).
+ */
+export const channels = aspect("channels", {
+  entry: { type: "dms:Channel", groupBy: ["kind"] },
+  nodes: {
+    "dms:Channel": {
+      attributes: {
+        name: "name", kind: "kind", state: "state", location: "location", lastImport: "lastImportAt",
+        lastSeen: "lastSeenAt", lastError: "lastError", errorRun: "errorRun", rejectedOpen: "rejectedOpen",
+        documentCount: "arrivals.count()",
+      },
+      subNodes: { arrivals: { path: "arrivals" } },
+      tabs: { arrivals: { path: "arrivals", columns: { title: "title", date: "documentDate", sender: "sender", file: "_content.filename" } } },
+    },
+    "dms:Document": documentNode,
+    "dms:Image": imageNode,
+  },
+});
+
 /** A rendering record: the attempt, and its document as a sub-node (records still without `md`). */
 const renderRecordNode = {
   attributes: {

@@ -3,11 +3,14 @@
 //! connection and hands in one host per identity: the caller, and the module's carriers `system`
 //! and `rooms`. Files come as pickup tickets (`ticket`); the bytes never pass through this code.
 //!
-//! * `import` stores a file as a document, in a scan source or a room, with its duplicate key;
-//!   a file already imported from the same source is refused.
+//! * `import` stores a file as a document, in an inbound channel or a room, with its duplicate key;
+//!   a file already in the same channel is refused.
 //! * `render` stores the result of a renderer: its rendering record (`dms:RenderRecord`) and,
 //!   when the rendering succeeded, images (created by the carrier `system`) and `md`.
-//! * `createScanSource` creates a scan source with its own room and its readers.
+//! * `createChannel` creates an inbound channel with its own room; `createScanSource`, the former
+//!   way, a channel of kind `scanner` with its scan source and readers. `setChannelState`,
+//!   `reportChannel`, `myChannels`, `mayIngest` and `adoptChannel` work on channels, and the
+//!   lifecycle hook `upgradeChannels` makes every scan source a channel (see [`channel`]).
 //! * `addParts` and `finishUnpack` store what an unpacker takes out of an archive: its files as parts
 //!   of it, the record of the attempt (`dms:UnpackRecord`) and the table of contents.
 //! * `file` places a document in a room, or moves it between rooms, for a clerk of both rooms;
@@ -30,6 +33,7 @@
 //! **loose form** ([`loose`]), as objects of their own with a plain reference to the whole and the
 //! mark `looseOf`, placed by the module in the rooms of the whole.
 
+pub mod channel;
 pub mod content;
 pub mod docling;
 pub mod file;
@@ -50,13 +54,14 @@ pub mod view;
 
 use serde_json::{Value, json};
 
+pub use channel::{adopt_channel, may_ingest, my_channels, report_channel, set_channel_state, upgrade_channels};
 pub use content::on_content;
 pub use gone::on_gone;
 pub use import::import;
 pub use loose::align_rooms;
 pub use render::render;
 pub use retry::{retry, sweep_records};
-pub use source::create_scan_source;
+pub use source::{create_channel, create_scan_source};
 pub use text::on_text;
 pub use unpack::{add_parts, finish_unpack};
 pub use upgrade::upgrade_stock;
@@ -72,6 +77,8 @@ pub const IMAGE: &str = "dms:Image";
 /// The attached unpacking record of versions before 0.5: only read and detached.
 pub const UNPACK: &str = "dms:UnpackAttempt";
 pub const SCAN_SOURCE: &str = "dms:ScanSource";
+/// An inbound channel; a scan source is a facet of it since 0.6.0.
+pub const CHANNEL: &str = "dms:Channel";
 pub const ROOM: &str = "base:Room";
 pub const BINDER: &str = "dms:Binder";
 pub const RENDER_RECORD: &str = "dms:RenderRecord";
@@ -86,6 +93,10 @@ pub const LINK_IMAGE: &str = "dms:Image.document";
 pub const LINK_CONTAINER: &str = "dms:Document.container";
 pub const LINK_SOURCE_ROOM: &str = "dms:ScanSource.room";
 pub const LINK_READERS: &str = "dms:ScanSource.readers";
+/// A document at the channel it arrived through.
+pub const LINK_CHANNEL: &str = "dms:Document.channel";
+pub const LINK_CHANNEL_ROOM: &str = "dms:Channel.room";
+pub const LINK_CHANNEL_READERS: &str = "dms:Channel.readers";
 pub const LINK_PARENT: &str = "base:Room.parent";
 pub const LINK_RENDER_RECORD: &str = "dms:RenderRecord.document";
 pub const LINK_UNPACK_RECORD: &str = "dms:UnpackRecord.document";
@@ -104,6 +115,10 @@ pub const END_DUPLICATE: &str = "duplicateOf";
 pub const END_ROOM: &str = "room";
 /// End at a room that a scan source uses as its own room.
 pub const END_SCAN_SOURCE: &str = "scanSource";
+/// End of a document at its channel, and end at a room that a channel uses as its own room.
+pub const END_CHANNEL: &str = "channel";
+/// End of a channel (and of a scan source) at its readers.
+pub const END_READERS: &str = "readers";
 /// End of a loose part at its frozen whole.
 pub const END_CONTAINER_OF: &str = "containerOf";
 /// End of a loose image at its frozen document.
@@ -217,7 +232,7 @@ pub(crate) fn reserved_room(param: &str, room: &str) -> String {
     error(
         "dms.reserved_room",
         "the room is reserved",
-        json!({ "param": param, "room": room, "hint": "the placeholder room stays empty and the work room holds records only; a document comes into the room of a scan source through source" }),
+        json!({ "param": param, "room": room, "hint": "the placeholder room stays empty and the work room holds records only; a document comes into the room of a channel through channel" }),
     )
 }
 
@@ -283,8 +298,11 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.too_many_loose"
         | "dms.upgrade_object_failed"
         | "dms.upgrade_mark_failed"
-        | "dms.not_a_document" => 409,
-        "dms.bad_source" | "dms.no_module_room" | "rights.denied" => 404,
+        | "dms.not_a_document"
+        | "dms.channel_paused"
+        | "dms.channel_retired" => 409,
+        // `dms.bad_source` is raised by no operation since 0.6.0 (`dms.bad_channel`); kept for older callers
+        "dms.bad_source" | "dms.bad_channel" | "dms.no_module_room" | "rights.denied" => 404,
         "dms.render_mail"
         | "dms.bad_stage"
         | "dms.stage_mismatch"
@@ -293,6 +311,7 @@ pub fn status_of(error_id: &str) -> u16 {
         // for older callers
         | "dms.no_content"
         | "dms.concern_not_readable"
+        // raised by `addParts` only since 0.6.0: `import` stores without `duplicateOf` instead
         | "dms.too_many_duplicates"
         | "dms.not_an_archive"
         | "dms.too_many_parts"

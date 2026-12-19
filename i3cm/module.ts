@@ -1,18 +1,21 @@
 import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
 
-/** Requires kernel 0.12. */
-export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.5.4" };
+/**
+ * Requires kernel 0.12.7: a facet added to a type with objects (`dms:ScanSource` requires
+ * `dms:Channel`) is checked only where an order changes the object's types.
+ */
+export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.6.0-alpha.1", minKernel: "0.12.7" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
  * and the failure marks of `upgradeStock` lie there (a second room under the root room until the
- * kernel knows room paths such as `dms/work`). `dms-nobody`: an empty placeholder room, the fixed room of `sourceReader`, so that
+ * kernel knows room paths such as `dms/work`). `dms-nobody`: an empty placeholder room, the fixed room of `channelReader` and `sourceReader`, so that
  * an assignment of that profile without a room reads nothing. No code of the module puts
  * documents into the work room or the placeholder room, and `file` and `import` refuse both.
  */
 export const rooms: string[] = ["dms", "dms-work", "dms-nobody"];
 export const profiles: ProfileDef[] = [
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
   /**
    * Files documents; edits and deletes images but creates none (the renderers' images are
    * created by the module); reads the records of rendering and unpacking and starts the work again
@@ -29,11 +32,17 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
     { sign: "+", art: ["read"], types: ["dms:UpgradeFailure"], room: "dms-work" } ] },
   /**
-   * Reads the documents (with their images) of one scan source and the source itself. Assigned by an administrator at the room of the scan source (`room` in the assignment);
+   * Reads the documents (with their images) of one inbound channel and the channel itself. Assigned by an administrator at the room of the channel (`room` in the assignment);
    * an assignment without a room acts at the empty placeholder room `dms-nobody` and reads nothing.
    */
+  { name: "channelReader", rights: [
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel"], room: "dms-nobody" } ] },
+  /**
+   * The former name of `channelReader`, kept for one release: reads the documents (with their images) of one scan source and the source, as a channel and as a scan source.
+   * Assigned at the room of the scan source; without a room it reads nothing.
+   */
   { name: "sourceReader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:ScanSource"], room: "dms-nobody" } ] },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ScanSource"], room: "dms-nobody" } ] },
   /**
    * For renderers that produce `md` from the content: read documents and images everywhere (also
    * attachments in other modules' rooms) and the rendering records, their work items, which they
@@ -54,15 +63,45 @@ export const profiles: ProfileDef[] = [
   { name: "unpacker", rights: [
     { sign: "+", art: ["read", "derive"], types: ["dms:Document"], room: "root" },
     { sign: "+", art: ["read", "write"], types: ["dms:UnpackRecord"], room: "dms-work" } ] },
-  /** For scan importers: may create documents in the module room and the rooms of scan sources, reads nothing. */
+  /** For importers: may create documents in the module room and the rooms of the channels below it, reads nothing. */
   { name: "importer", rights: [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" } ] },
-  /** Manages scan sources and names their readers. */
-  { name: "sourceAdmin",
-    selfService: "naming the readers of a scan source is the purpose of this administering profile; the readers read the source's room through an assignment of dms:sourceReader made by an administrator",
+  /** Manages the inbound channels in the module room (also those of kind `scanner` with their scan source) and names their readers. */
+  { name: "channelAdmin",
+    selfService: "naming the readers of a channel is the purpose of this administering profile; the readers read the channel's room through an assignment of dms:channelReader made by an administrator",
     rights: [
-    { sign: "+", art: ["read", "write", "create", "delete"], types: ["dms:ScanSource"], room: "dms" },
+    { sign: "+", art: ["read", "write", "create", "delete"], types: ["dms:Channel", "dms:ScanSource"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
+  /** The former name of `channelAdmin`, kept for one release, with the same rights. */
+  { name: "sourceAdmin",
+    selfService: "naming the readers of a scan source is the purpose of this administering profile; the readers read the source's room through an assignment of dms:channelReader made by an administrator",
+    rights: [
+    { sign: "+", art: ["read", "write", "create", "delete"], types: ["dms:Channel", "dms:ScanSource"], room: "dms" },
+    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
+  /**
+   * The role responsible for the inbound channels: reads every channel (also those other modules
+   * adopted, whose rooms lie outside the module room) and writes `readers` and `state` to resolve
+   * what a channel needs from a person.
+   */
+  { name: "intakeResponsible",
+    selfService: "naming the readers of a channel is part of resolving its task; the readers read through an assignment of dms:channelReader made by an administrator",
+    rights: [
+    { sign: "+", art: ["read", "write"], types: ["dms:Channel"], room: "root" },
+    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
+  /**
+   * The role responsible for rendering and unpacking: reads the records in the work room and the
+   * documents (with their images) they belong to, wherever these lie. Starting the work again
+   * with `retry` still needs `dms:clerk` in a room of the document.
+   */
+  { name: "preparationResponsible", rights: [
+    { sign: "+", art: ["read"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" } ] },
+  /**
+   * The role responsible for the stock upgrade: reads the failure marks of `upgradeStock`.
+   * Running `upgradeStock` still needs `dms:clerk` in the module room.
+   */
+  { name: "stockResponsible", rights: [
+    { sign: "+", art: ["read"], types: ["dms:UpgradeFailure"], room: "dms-work" } ] },
   /**
    * Only for the module's carrier `system`: acts inside the module's operations and hooks, which
    * check what callers may do: duplicate search, `lastImportAt`, links to sources and originals,
@@ -85,6 +124,12 @@ export const profiles: ProfileDef[] = [
     selfService: "held only by the module's carrier, which writes only inside the module's operations and hooks",
     rights: [
     { sign: "+", art: ["read", "write"], types: ["dms:Document", "dms:ScanSource"], room: "root" },
+    /**
+     * channels: links a new one to its room, keeps `lastImportAt` and what ingesters report, and
+     * attaches `dms:Channel` to scan sources (upgrade) and to the objects of other modules
+     * (`adoptChannel`), wherever these lie
+     */
+    { sign: "+", art: ["read", "create", "write"], types: ["dms:Channel"], room: "root" },
     { sign: "+", art: ["derive"], types: ["dms:Document"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:Image"], room: "root" },
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "root" },
@@ -95,12 +140,14 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
     { sign: "+", art: ["read", "create", "delete"], types: ["dms:UpgradeFailure"], room: "dms-work" },
     { sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" },
-    /** the rooms of scan sources (`get` on a source shows its end `room`) and every room a document lies in (`file`) */
-    { sign: "+", art: ["read"], types: ["base:Room"], room: "root" } ] },
+    /** the rooms of scan sources and channels (`get` shows their end `room`) and every room a document lies in (`file`) */
+    { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
+    /** the readers of a scan source become the readers of its channel (upgrade): linking reads the target */
+    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /**
- * Only for the module's carrier `rooms`: gives each scan source its own room under the module room.
+ * Only for the module's carrier `rooms`: gives each scan source and each channel its own room under the module room.
  * The caller creates the source directly in that room, and the carrier `system` links the source to
- * it, so this profile has no rights on scan sources.
+ * it, so this profile has no rights on scan sources. The same for the rooms of channels (`createChannel`).
  */
   { name: "roomMaker", rights: [
     { sign: "+", art: ["create"], types: ["base:Room"], room: "dms" },
@@ -114,11 +161,12 @@ export const carriers: CarrierDef[] = [
 ];
 /**
  * Code in `ops/` (WebAssembly component):
- * - `import {ticket, mediaType, filename?, source?, room?, title?, documentDate?, sender?, concerns?}`
- *   stores a file as a document in a scan source (its room), a room or the module room; refuses a file already
- *   imported from the same source (`dms.duplicate`), otherwise links duplicates to the original; `ticket`
- *   is a pickup ticket; the module's reserved rooms and the rooms of scan sources are refused as `room`
- *   (`dms.reserved_room`);
+ * - `import {ticket, mediaType, filename?, channel?, source?, room?, title?, documentDate?, sender?, concerns?}`
+ *   stores a file as a document in an inbound channel (its room; `source` is the former name), a room or
+ *   the module room; refuses a file already in the same channel (`dms.duplicate`), otherwise links
+ *   duplicates to the original (none beyond 10,000 documents with the content); a paused channel answers
+ *   `dms.channel_paused`, a retired one `dms.channel_retired`; `ticket` is a pickup ticket; the module's
+ *   reserved rooms and the rooms of channels are refused as `room` (`dms.reserved_room`);
  * - `render {id, contentHash, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?,
  *   images?: [{ticket, mediaType, name, page?, caption?}]}` stores a renderer's result: the rendering
  *   record (first, bound to its version), images (created by the carrier; loose images of a
@@ -132,10 +180,20 @@ export const carriers: CarrierDef[] = [
  * - `finishUnpack {id, outcome, contentHash?, tool?, toolVersion?, total?, note?, md?}` closes the
  *   attempt: `ok`, `empty` (not with parts), `skipped` or `failed`, with the table of contents as
  *   `md`, and releases the archives inside;
- * - `createScanSource {name, parent?, location?, description?, readers?}` creates a scan source
- *   with its own room directly under the module room `dms` (`parent` only that room, else
- *   `dms.bad_parent`): the carrier `rooms` creates the room, the caller creates the source in it,
- *   the carrier `system` links the source to its room;
+ * - `createChannel {name, kind, parent?, location?, description?}` creates an inbound channel with its
+ *   own room directly under the module room `dms` (`parent` only that room, else `dms.bad_parent`):
+ *   the carrier `rooms` creates the room, the caller creates the channel in it, the carrier `system`
+ *   links the channel to its room; `createScanSource {name, parent?, location?, description?,
+ *   readers?}`, the former way, creates a channel of kind `scanner` with its scan source, one object;
+ * - `setChannelState {channel, state}` pauses, retires or activates a channel, for a caller who may
+ *   write it; `reportChannel {channel, ok | error, imported?, rejected?, ingester?}` records an
+ *   ingester's report on the stream, for a caller who may deliver into the channel (`mayIngest`, or
+ *   create documents in its room); `myChannels {kind?}` lists the channels the caller may deliver
+ *   into; `mayIngest {channel}` answers whether the caller may (for other modules, which call it
+ *   before they import); `adoptChannel {id, kind, name, room, ingestTypes?, ingestRooms?}` makes an
+ *   object of another module a channel with the same id, for a caller who may write the object
+ *   (another module's operation or upgrade hook); `upgradeChannels`, the lifecycle hook, makes every
+ *   scan source a channel of kind `scanner` (frozen ones are left and reported);
  * - `file {id, room, from?}` places a document in a room, or moves it from `from`, for a clerk in
  *   both rooms (a document that is not frozen also needs the write right on it); the carrier moves
  *   and aligns the document's loose images and parts with its rooms;
@@ -149,7 +207,8 @@ export const carriers: CarrierDef[] = [
  *   document (its records and its loose images and parts go);
  * - `upgradeStock {next?, retryFailed?, skipMdplain?, only?}` brings the stock of versions before
  *   0.5 over (records as objects of their own, the backlog of docling, `mdplain`, binders over
- *   `items`), for a clerk in the module room, with `more` and `next` to go on. Each step finds its
+ *   `items`), and sets `channel` from `source` on the documents of scan sources stored before 0.6.0
+ *   that are not frozen, for a clerk in the module room, with `more` and `next` to go on. Each step finds its
  *   work through a named filter below (`upgrade…`); a run goes in passes, a later pass only over
  *   the steps that left objects open, and ends at a pass without progress or after ten passes. A
  *   call handles at most 50 objects (in the step for `mdplain` 10 documents and 2 MiB of texts)
@@ -169,6 +228,12 @@ export const operations: OperationDef[] = [
   { name: "addParts", impersonates: ["system"] },
   { name: "finishUnpack", impersonates: ["system"] },
   { name: "createScanSource", impersonates: ["rooms", "system"] },
+  { name: "createChannel", impersonates: ["rooms", "system"] },
+  { name: "setChannelState", impersonates: ["system"] },
+  { name: "reportChannel", impersonates: ["system"] },
+  { name: "myChannels", impersonates: ["system"] },
+  { name: "mayIngest", impersonates: ["system"] },
+  { name: "adoptChannel", impersonates: ["system"] },
   { name: "file", impersonates: ["system"] },
   { name: "retry", impersonates: ["system"] },
   { name: "sweepRecords", impersonates: ["system"] },
@@ -177,6 +242,8 @@ export const operations: OperationDef[] = [
   { name: "onText", impersonates: ["system"], hookOnly: true },
   { name: "onGone", impersonates: ["system"], hookOnly: true },
   { name: "upgradeStock", impersonates: ["system"] },
+  /** lifecycle hook: runs as the first carrier, `system`, and impersonates no one */
+  { name: "upgradeChannels", hookOnly: true },
 ];
 export const hooks: HookDef[] = [
   /** New content of a document (also of subtypes): records, new `contentHash`, derived results discarded. */
@@ -185,6 +252,12 @@ export const hooks: HookDef[] = [
   { type: "dms:Document", on: "text", textType: "dms:md", phase: "after", op: "onText" },
   /** A document with content deleted (also parts deleted with their whole): its records and its loose images and parts go. */
   { filter: "@stored", on: "leave", op: "onGone" },
+  /**
+   * Every scan source becomes a channel of kind `scanner` with the same id. `activate` as well: a
+   * tenant that ran the module before it had lifecycle hooks may get `activate` at its first sync.
+   */
+  { on: "activate", op: "upgradeChannels" },
+  { on: "upgrade", op: "upgradeChannels" },
 ];
 
 /**
@@ -275,7 +348,8 @@ export const filters: Record<string, FilterDef> = {
    * record yet; documents with content and without the record they need (step 3; a document with
    * `md` needs a rendering record only as a PDF or an image); documents with `md`, whose `mdplain`
    * the step compares (step 4); binders still linked by `concerns` (step 5). A query may follow
-   * reference ends only through a named filter alone, so these are named filters.
+   * reference ends only through a named filter alone, so these are named filters. Documents of a scan
+   * source that are not frozen and have no `channel` yet (step 6).
    */
   upgradeRendition: { type: "dms:Document", where: "mdStage.exists() and not(_frozen = true and renderRecord.exists())" },
   upgradeUnpackAttempt: { type: "dms:Document", where: "unpackOutcome.exists() and not(_frozen = true and unpackRecord.exists())" },
@@ -283,6 +357,7 @@ export const filters: Record<string, FilterDef> = {
   upgradeMissingRecord: { type: "dms:Document", where: "_content.exists() and ((renderRecord.empty() and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html') and (_texts.md.empty() or _content.mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif'))) or (unpackRecord.empty() and _content.mediaType in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar')))" },
   upgradeMdplain: { type: "dms:Document", where: "_texts.md.exists()" },
   upgradeBinder: { type: "dms:Binder", where: "documents.exists()" },
+  upgradeChannel: { type: "dms:Document", where: "source.exists() and channel.empty() and not(_frozen = true)" },
   /** Every document with content; only to learn when one is deleted (hook `onGone`). */
   stored: { type: "dms:Document", where: "_content.exists()" },
 };

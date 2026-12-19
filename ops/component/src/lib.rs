@@ -107,6 +107,33 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::create_scan_source(&caller, &Kernel(&rooms), &Kernel(&system), &params)
             }
+            "createChannel" => {
+                let rooms = conn.impersonate(CARRIER_ROOMS)?;
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::create_channel(&caller, &Kernel(&rooms), &Kernel(&system), &params)
+            }
+            "setChannelState" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::set_channel_state(&caller, &Kernel(&system), &params)
+            }
+            "reportChannel" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::report_channel(&caller, &Kernel(&system), &params, &now())
+            }
+            "myChannels" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::my_channels(&caller, &Kernel(&system), &params)
+            }
+            "mayIngest" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::may_ingest(&caller, &Kernel(&system), &params)
+            }
+            "adoptChannel" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::adopt_channel(&caller, &Kernel(&system), &params)
+            }
+            // the lifecycle hook runs as the module's first carrier, `system`, already
+            "upgradeChannels" => dms_logic::upgrade_channels(&caller, &params),
             "onContent" => {
                 // the hook runs in the writer's identity; the carrier sees and discards everything
                 let system = conn.impersonate(CARRIER_SYSTEM)?;

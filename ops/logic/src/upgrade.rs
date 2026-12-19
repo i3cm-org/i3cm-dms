@@ -33,6 +33,12 @@
 //! 5. **Binders** ([`Step::Binders`]): each link `concerns` from a document to a `dms:Binder`
 //!    becomes a link `Binder.items`; the link `concerns` is then ended, except at a frozen
 //!    document, where it cannot be ended and stays.
+//! 6. **Channels** ([`Step::Channels`], since 0.6.0): each document with `source` and without
+//!    `channel` that is not frozen gets `channel` set to its source, which is the same object since
+//!    the module's lifecycle hook made every scan source a channel. A source that is no channel (a
+//!    scan source frozen before 0.6.0, which took no new type) leaves the document as it is; it
+//!    counts as unmigratable. Frozen documents are not in the step's search: they keep only
+//!    `source`, which already points to their channel.
 //!
 //! **Work is found by a search.** Each step queries a named filter of the catalog
 //! ([`Step::query`]) that finds what is not brought over yet; an object brought over drops out of
@@ -73,8 +79,9 @@
 //!
 //! **What cannot be brought over.** Some objects stay in a step's search although the step has
 //! nothing to write: a frozen document with an old record or state whose media type gets no new
-//! record, and a document whose new record exists but is not linked to it (found by
-//! `documentId`). They are neither open nor marked; the first pass counts them in steps 1 to 3,
+//! record, a document whose new record exists but is not linked to it (found by
+//! `documentId`), and a document whose source is no channel. They are neither open nor marked; the
+//! first pass counts them in steps 1 to 3 and 6,
 //! and the last answer reports them as `unmigratable` (a count and the first [`MAX_FAILED_IDS`]).
 //!
 //! **A failing write.** The kernel has no savepoints: a write that fails aborts the whole order at
@@ -131,11 +138,11 @@ use crate::mdplain::{Current, MAX_MD_BYTES, Plain, cut, mdplain_ops};
 use crate::records::{
     find_record_ids, find_records, new_render_record, new_unpack_record, record_media_type, render_ref, renderable, unpack_ref, unpackable,
 };
-use crate::view::{all_ends, attribute, has_text, has_type, is_frozen, is_mail, strings};
+use crate::view::{all_ends, attribute, has_text, has_type, is_frozen, is_mail, listed, strings};
 use crate::{
-    BINDER, DOCUMENT, END_CONCERNS, END_DOCUMENTS, END_ITEMS, Host, LINK_BINDER_ITEMS, LINK_RENDER_RECORD, LINK_UNPACK_RECORD,
-    RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK, UNPACK_RECORD, UPGRADE_FAILURE, WORK_ROOM, bad_param, error, is_clerk_in,
-    is_not_found, module_room,
+    BINDER, CHANNEL, DOCUMENT, END_CHANNEL, END_CONCERNS, END_DOCUMENTS, END_ITEMS, END_SOURCE, Host, LINK_BINDER_ITEMS, LINK_CHANNEL,
+    LINK_RENDER_RECORD, LINK_UNPACK_RECORD, RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK, UNPACK_RECORD, UPGRADE_FAILURE,
+    WORK_ROOM, bad_param, error, is_clerk_in, is_not_found, module_room,
 };
 
 /// Objects handled per section.
@@ -210,11 +217,12 @@ pub enum Step {
     MissingRecords,
     Mdplain,
     Binders,
+    Channels,
     Report,
 }
 
 impl Step {
-    pub const ALL: [Step; 8] = [
+    pub const ALL: [Step; 9] = [
         Step::ClearFailures,
         Step::RenderRecords,
         Step::UnpackAttempts,
@@ -222,6 +230,7 @@ impl Step {
         Step::MissingRecords,
         Step::Mdplain,
         Step::Binders,
+        Step::Channels,
         Step::Report,
     ];
 
@@ -234,6 +243,7 @@ impl Step {
             Step::MissingRecords => "missingRecords",
             Step::Mdplain => "mdplain",
             Step::Binders => "binders",
+            Step::Channels => "channels",
             Step::Report => "report",
         }
     }
@@ -261,6 +271,7 @@ impl Step {
             Step::MissingRecords => (DOCUMENT, Some("@dms:upgradeMissingRecord")),
             Step::Mdplain => (DOCUMENT, Some("@dms:upgradeMdplain")),
             Step::Binders => (BINDER, Some("@dms:upgradeBinder")),
+            Step::Channels => (DOCUMENT, Some("@dms:upgradeChannel")),
         }
     }
 }
@@ -778,6 +789,10 @@ pub struct Report {
     pub binders_frozen: u64,
     /// The links `concerns` to frozen binders, left as they are.
     pub binders_frozen_links: u64,
+    /// Documents that got `channel` from `source`.
+    pub channels_linked: u64,
+    /// Documents whose source is no channel (a scan source frozen before 0.6.0): left as they are.
+    pub channels_source_not_channel: u64,
     /// Objects passed over in this call because their mark is final (three real failures), in
     /// each step that passes them.
     pub failed: u64,
@@ -835,6 +850,7 @@ impl Report {
                 "frozenDocuments": self.binders_frozen_documents, "frozenBinders": self.binders_frozen,
                 "frozenBinderLinks": self.binders_frozen_links,
             },
+            "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel },
             "frozenSkipped": self.frozen_skipped(),
             "doclingBacklog": self.docling_backlog(),
             "failed": self.failed,
@@ -1405,8 +1421,31 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usi
         Step::UnpackStates => unpack_record(system, run, id, &view, false).map(|s| (0, s)),
         Step::MissingRecords => missing_records(system, run, id, &view).map(|s| (0, s)),
         Step::Mdplain => mdplain(system, run, id, &view).map(|b| (b, false)),
+        Step::Channels => channel_link(system, run, id, &view).map(|s| (0, s)),
         Step::Binders | Step::ClearFailures | Step::Report => Ok((0, false)),
     }
+}
+
+/// Step 6: `channel` from `source` at a document that is not frozen; returns whether the step
+/// cannot bring it over (its source is no channel, or it is frozen after all).
+fn channel_link(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
+    if is_frozen(view) || !listed(view, END_CHANNEL).is_empty() {
+        return Ok(is_frozen(view));
+    }
+    let Some(source) = listed(view, END_SOURCE).into_iter().next() else {
+        return Ok(false);
+    };
+    if !system.get(&source).is_ok_and(|v| has_type(&v, CHANNEL)) {
+        run.report.channels_source_not_channel += 1;
+        return Ok(true);
+    }
+    order(
+        system,
+        run,
+        vec![json!({ "op": "link", "reference": LINK_CHANNEL, "from": id, "to": source })],
+    )?;
+    run.report.channels_linked += 1;
+    Ok(false)
 }
 
 /// The operations that create a record of `type_` for document `id` in the work room with

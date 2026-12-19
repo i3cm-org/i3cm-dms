@@ -81,6 +81,9 @@ pub struct Fake {
     /// target's end is a datum too (`@partOf`). Failures answer `rights.denied` with `art`, `type`
     /// and `op_index` (counted in that order). Types unknown to the test host are not checked.
     pub rights: Option<Vec<String>>,
+    /// A query of one of these types fails with `type.unknown`, as the kernel answers for a type
+    /// no installed module declares.
+    pub unknown_types: Vec<String>,
 }
 
 thread_local! {
@@ -127,11 +130,14 @@ const SUPERTYPES: [(&str, &str); 2] = [("mail:Mail", "dms:Document"), ("mail:Mai
 const DATUM_TARGETS: [&str; 2] = ["dms:Document.container", "dms:Image.document"];
 
 /// Target types of references whose targets the test host may not know.
-const TARGET_TYPES: [(&str, &str); 4] = [
+const TARGET_TYPES: [(&str, &str); 7] = [
     ("base:Room.parent", "base:Room"),
     ("dms:ScanSource.room", "base:Room"),
     ("dms:ScanSource.readers", "base:Carrier"),
     ("dms:Document.source", "dms:ScanSource"),
+    ("dms:Channel.room", "base:Room"),
+    ("dms:Channel.readers", "base:Carrier"),
+    ("dms:Document.channel", "dms:Channel"),
 ];
 
 /// Ids the kernel lists per end in an object view.
@@ -169,6 +175,11 @@ impl Fake {
             }
             "Mdplain" => crate::view::has_text(v, crate::TEXT_MD),
             "Binder" => v["references"]["documents"].as_array().is_some_and(|a| !a.is_empty()),
+            "Channel" => {
+                !frozen
+                    && v["references"]["source"].as_array().is_some_and(|a| !a.is_empty())
+                    && v["references"]["channel"].as_array().is_none_or(|a| a.is_empty())
+            }
             other => panic!("the test host does not know the filter upgrade{other}"),
         }
     }
@@ -286,6 +297,9 @@ impl Host for Fake {
     /// every item that is not a record is an answer (the tests give the hits).
     fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
         self.queries.borrow_mut().push(filter.clone());
+        if self.unknown_types.iter().any(|t| t == type_) {
+            return Err(error("type.unknown", "no such type", json!({ "type": type_ })));
+        }
         let filtered: Vec<Value>;
         let named = filter
             .get("where")
@@ -617,6 +631,13 @@ impl Fake {
                     }
                     if let Some(local) = op["ref"].as_str() {
                         CALL.with(|c| c.borrow_mut().insert(resolve(local), types));
+                    }
+                }
+                // attaching a type needs create on it, as creating an object of it
+                "attach" => {
+                    let t = op["type"].as_str().unwrap_or("");
+                    if !has("create", t) {
+                        return denied("create", t, i);
                     }
                 }
                 kind @ ("place" | "move") => {

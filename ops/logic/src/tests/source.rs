@@ -22,14 +22,21 @@ fn room_as_the_carrier_then_source_in_the_callers_identity_then_the_link() {
     assert_eq!(
         caller.ops(),
         vec![
-            json!({ "op": "create", "ref": "dms-source", "room": "room-1", "types": { "dms:ScanSource": { "name": "Scanner Office", "location": "/srv/scans/office" } } }),
+            json!({ "op": "create", "ref": "dms-source", "room": "room-1", "types": {
+                "dms:Channel": { "name": "Scanner Office", "location": "/srv/scans/office", "kind": "scanner", "state": "active" },
+                "dms:ScanSource": { "name": "Scanner Office", "location": "/srv/scans/office" } } }),
+            json!({ "op": "link", "reference": "dms:Channel.readers", "from": "dms-source", "to": "g1" }),
             json!({ "op": "link", "reference": "dms:ScanSource.readers", "from": "dms-source", "to": "g1" }),
+            json!({ "op": "link", "reference": "dms:Channel.readers", "from": "dms-source", "to": "a2" }),
             json!({ "op": "link", "reference": "dms:ScanSource.readers", "from": "dms-source", "to": "a2" }),
         ]
     );
     assert_eq!(
         system.ops(),
-        vec![json!({ "op": "link", "reference": "dms:ScanSource.room", "from": "src-1", "to": "room-1" })]
+        vec![
+            json!({ "op": "link", "reference": "dms:Channel.room", "from": "src-1", "to": "room-1" }),
+            json!({ "op": "link", "reference": "dms:ScanSource.room", "from": "src-1", "to": "room-1" }),
+        ]
     );
 }
 
@@ -105,25 +112,37 @@ fn a_parent_other_than_the_module_room_is_refused() {
 
 /// The type rights of the module's profiles that `createScanSource` acts with, as the test host
 /// checks them (rooms do not matter here: all of it lies in or under the module room).
-fn source_admin() -> Vec<String> {
+pub fn source_admin() -> Vec<String> {
     [
         "read@dms:ScanSource",
         "write@dms:ScanSource",
         "create@dms:ScanSource",
         "delete@dms:ScanSource",
+        "read@dms:Channel",
+        "write@dms:Channel",
+        "create@dms:Channel",
+        "delete@dms:Channel",
         "read@base:Carrier",
     ]
     .map(String::from)
     .to_vec()
 }
-fn room_maker() -> Vec<String> {
+pub fn room_maker() -> Vec<String> {
     ["create@base:Room", "read@base:Room"].map(String::from).to_vec()
 }
 /// The rights of the module's carrier `system` this operation needs.
-fn keeper() -> Vec<String> {
-    ["read@dms:ScanSource", "write@dms:ScanSource", "read@base:Room"]
-        .map(String::from)
-        .to_vec()
+pub fn keeper() -> Vec<String> {
+    [
+        "read@dms:ScanSource",
+        "write@dms:ScanSource",
+        "read@base:Room",
+        "read@dms:Channel",
+        "create@dms:Channel",
+        "write@dms:Channel",
+        "read@base:Carrier",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 /// Everything the identities order in one call is one order: the kernel checks the link from a new
@@ -150,7 +169,7 @@ fn every_step_is_allowed_for_the_identity_that_orders_it() {
         create_scan_source(&caller, &rooms, &system, &json!({ "name": "S", "readers": ["g1"] }))
     });
     assert_eq!(out.unwrap(), json!({ "id": "src-1", "room": "room-1" }));
-    assert_eq!(rooms.ops().len() + caller.ops().len() + system.ops().len(), 5);
+    assert_eq!(rooms.ops().len() + caller.ops().len() + system.ops().len(), 7);
 }
 
 /// The former order of the steps fails at the kernel, and the test host refuses it the same way:

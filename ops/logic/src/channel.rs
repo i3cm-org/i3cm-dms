@@ -1,0 +1,716 @@
+//! Inbound channels (`dms:Channel`): the streams through which documents arrive.
+//!
+//! * `createChannel {name, kind, parent?, location?, description?} -> {id, room}`: a channel with its
+//!   own room directly under the module room (see [`crate::source`], which makes both).
+//! * `setChannelState {channel, state} -> {channel, state, previous}`: `active`, `paused` or
+//!   `retired`, written in the caller's identity (the kernel checks `write` on the channel).
+//! * `reportChannel {channel, ok | error, imported?, rejected?, ingester?} -> {channel, state,
+//!   errorRun}`: an ingester reports the health of its stream; the carrier writes the channel.
+//! * `myChannels {kind?} -> {items}`: the channels the caller may deliver into.
+//! * `mayIngest {channel} -> {ok}`: whether the caller may deliver into the channel; the one check
+//!   that `myChannels`, `reportChannel` and the import operations of other modules share.
+//! * `adoptChannel {id, kind, name, room, ingestTypes?, ingestRooms?} -> {id, room, adopted}`: another
+//!   module makes one of its objects a channel with the same id; the carrier attaches `dms:Channel`.
+//! * `upgradeChannels`, the lifecycle hook: every scan source becomes a channel of kind `scanner`
+//!   with the same id, in sections.
+//!
+//! **What an ingester must be allowed to do.** A channel names in `ingestTypes` the types and in
+//! `ingestRooms` the rooms in which an import into it creates objects (empty: `dms:Document` in the
+//! channel's room). The caller may deliver when the kernel answers `create@T` at every such room R
+//! for every such type T in the caller's identity. The kernel answers this at rooms the caller
+//! cannot read; the channel itself is read as the carrier, so no read right is needed.
+
+use serde_json::{Map, Value, json};
+
+use crate::time::parse_rfc3339;
+use crate::view::{all_ends, attribute, has_type, is_frozen, listed};
+use crate::{
+    CHANNEL, DOCUMENT, END_READERS, END_ROOM, Host, LINK_CHANNEL_READERS, LINK_CHANNEL_ROOM, ROOM, SCAN_SOURCE, bad_param, error, opt_str,
+    required,
+};
+
+/// The most characters of a kind.
+pub const MAX_KIND: usize = 32;
+/// The most characters of an error code in `reportChannel`.
+pub const MAX_CODE: usize = 64;
+/// The most characters of an error text in `reportChannel`.
+pub const MAX_TEXT: usize = 1000;
+/// The most characters of the sender's key of a refused item.
+pub const MAX_REF: usize = 500;
+/// The most characters of an ingester's name.
+pub const MAX_INGESTER: usize = 64;
+/// The most refused items in one report.
+pub const MAX_REJECTED_PER_REPORT: usize = 100;
+/// The most refused items kept on a channel; beyond, `rejectedOpen` counts on without keeping the
+/// case (so a repeated report of such a case counts again).
+pub const MAX_REJECTED_KEPT: usize = 1000;
+/// Error reports in a row that turn an `active` channel `failing`.
+pub const FAILING_AFTER: i64 = 3;
+/// The most entries in `ingestTypes` and in `ingestRooms`.
+pub const MAX_INGEST: usize = 10;
+/// The most channels `myChannels` lists.
+pub const MAX_LISTED: usize = 1000;
+/// Channels read per query in `myChannels` and scan sources per section of the upgrade hook.
+const PAGE: u32 = 100;
+/// The most pages `myChannels` reads.
+const MAX_PAGES: usize = 100;
+/// Frozen scan sources listed by id in the upgrade hook's answer.
+pub const MAX_FROZEN_IDS: usize = 50;
+
+pub const STATE_ACTIVE: &str = "active";
+pub const STATE_PAUSED: &str = "paused";
+pub const STATE_FAILING: &str = "failing";
+pub const STATE_RETIRED: &str = "retired";
+/// The kind of the channels that scan sources become.
+pub const KIND_SCANNER: &str = "scanner";
+
+/// A channel as the module reads it (as the carrier).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub state: String,
+    pub room: Option<String>,
+    pub ingest_types: Vec<String>,
+    pub ingest_rooms: Vec<String>,
+}
+
+impl Channel {
+    /// The channel in an object view, if the object carries `dms:Channel`.
+    pub fn of(view: &Value) -> Option<Channel> {
+        if !has_type(view, CHANNEL) {
+            return None;
+        }
+        let s = |n: &str| attribute(view, CHANNEL, n).and_then(Value::as_str).unwrap_or("").to_string();
+        let list = |n: &str| -> Vec<String> {
+            attribute(view, CHANNEL, n)
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                .unwrap_or_default()
+        };
+        Some(Channel {
+            id: view.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+            name: s("name"),
+            kind: s("kind"),
+            state: Some(s("state")).filter(|x| !x.is_empty()).unwrap_or_else(|| STATE_ACTIVE.into()),
+            room: listed(view, END_ROOM).into_iter().next(),
+            ingest_types: list("ingestTypes"),
+            ingest_rooms: list("ingestRooms"),
+        })
+    }
+
+    /// The types an import into the channel creates: `ingestTypes`, else `dms:Document`.
+    pub fn types(&self) -> Vec<String> {
+        if self.ingest_types.is_empty() {
+            vec![DOCUMENT.to_string()]
+        } else {
+            self.ingest_types.clone()
+        }
+    }
+
+    /// The rooms an import into the channel creates in: `ingestRooms`, else the channel's room.
+    pub fn rooms(&self) -> Vec<String> {
+        if self.ingest_rooms.is_empty() {
+            self.room.iter().cloned().collect()
+        } else {
+            self.ingest_rooms.clone()
+        }
+    }
+}
+
+/// The channel under `id`, read as the carrier; `None` when there is no object, it is no channel,
+/// or the carrier cannot read it.
+pub fn read_channel(system: &dyn Host, id: &str) -> Option<(Value, Channel)> {
+    let view = system.get(id).ok()?;
+    let ch = Channel::of(&view)?;
+    Some((view, ch))
+}
+
+/// Whether `caller` may deliver into the channel: `create@T` at every room of [`Channel::rooms`]
+/// for every type of [`Channel::types`], as the kernel answers it in the caller's identity. A
+/// channel without a room may take nothing. A question the kernel answers with an error counts as
+/// not allowed.
+pub fn may_deliver(caller: &dyn Host, ch: &Channel) -> bool {
+    if ch.room.is_none() {
+        return false;
+    }
+    let rooms = ch.rooms();
+    !rooms.is_empty()
+        && rooms
+            .iter()
+            .all(|r| ch.types().iter().all(|t| caller.may(r, &format!("create@{t}")).unwrap_or(false)))
+}
+
+/// The error for a channel that does not exist, is not visible, or has no room.
+pub fn bad_channel(id: &str) -> String {
+    error(
+        "dms.bad_channel",
+        "no inbound channel with its own room under this id",
+        json!({ "channel": id, "hint": "give the id of a channel created with dms:createChannel (or of a scan source), or of a channel another module adopted" }),
+    )
+}
+
+/// The error of an import into a paused or retired channel; `None` for a channel that takes
+/// documents (`active`, `failing`). Other modules' import operations answer the same.
+pub fn closed(ch: &Channel) -> Option<String> {
+    match ch.state.as_str() {
+        STATE_PAUSED => Some(error(
+            "dms.channel_paused",
+            "the channel is paused",
+            json!({ "channel": ch.id, "hint": "an administrator paused the channel; repeat later with the same Idempotency-Key" }),
+        )),
+        STATE_RETIRED => Some(error(
+            "dms.channel_retired",
+            "the channel is retired",
+            json!({ "channel": ch.id, "hint": "the configured channel is out of use; configure another channel" }),
+        )),
+        _ => None,
+    }
+}
+
+/// A kind: 1 to [`MAX_KIND`] lowercase letters, digits and `-`.
+pub fn valid_kind(kind: &str) -> bool {
+    !kind.is_empty() && kind.len() <= MAX_KIND && kind.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+/// An error code of a report: 1 to [`MAX_CODE`] lowercase letters, digits, `.`, `_` and `-`.
+pub fn valid_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= MAX_CODE
+        && code
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-'))
+}
+
+/// A qualified type name `ns:Name`.
+fn valid_type(t: &str) -> bool {
+    let Some((ns, name)) = t.split_once(':') else { return false };
+    let ok = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
+    ok(ns) && ok(name) && name.as_bytes()[0].is_ascii_uppercase()
+}
+
+fn kind_param(params: &Value) -> Result<String, String> {
+    let kind = required(
+        params,
+        "kind",
+        "give the kind of the channel, e.g. scanner, folder, upload or mailbox",
+    )?;
+    if !valid_kind(kind) {
+        return Err(bad_param(
+            "kind",
+            "not the form of a kind",
+            "give lowercase letters, digits and -, at most 32 characters",
+        ));
+    }
+    Ok(kind.to_string())
+}
+
+fn channel_param(params: &Value) -> Result<String, String> {
+    Ok(required(params, "channel", "give the id of the channel")?.to_string())
+}
+
+/// The id of the channel in an answer, or the error that it is none.
+fn known_channel(system: &dyn Host, id: &str) -> Result<(Value, Channel), String> {
+    let (view, ch) = read_channel(system, id).ok_or_else(|| bad_channel(id))?;
+    if ch.room.is_none() {
+        return Err(bad_channel(id));
+    }
+    Ok((view, ch))
+}
+
+/// The ops of one write of the carrier at the channel: with the version read, so that two reports
+/// at once do not lose a count (`version.changed`, which the client repeats).
+fn at_version(view: &Value, ops: Value) -> Value {
+    match view.get("_version").filter(|v| v.is_number()) {
+        Some(v) => json!({ "ops": ops, "expectVersions": { view["id"].as_str().unwrap_or(""): v } }),
+        None => ops,
+    }
+}
+
+/// `setChannelState {channel, state} -> {channel, state, previous}`.
+pub fn set_channel_state(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = channel_param(params)?;
+    let state = required(params, "state", "give active, paused or retired")?;
+    if ![STATE_ACTIVE, STATE_PAUSED, STATE_RETIRED].contains(&state) {
+        return Err(bad_param(
+            "state",
+            if state == STATE_FAILING {
+                "failing is set only by reports"
+            } else {
+                "not a state"
+            },
+            "give active, paused or retired; a channel turns failing through reportChannel",
+        ));
+    }
+    let (_, ch) = read_channel(system, &id).ok_or_else(|| bad_channel(&id))?;
+    if !caller.may(&id, &format!("write@{CHANNEL}"))? {
+        return Err(error(
+            "rights.denied",
+            "setting the state of a channel needs the right to write it",
+            json!({ "channel": id, "hint": "use an account with the profile dms:channelAdmin" }),
+        ));
+    }
+    if ch.state != state {
+        let mut values = Map::new();
+        values.insert("state".into(), json!(state));
+        if state == STATE_ACTIVE {
+            values.insert("errorRun".into(), json!(0));
+        }
+        caller.order(&json!([{ "op": "update", "id": id, "types": { CHANNEL: values } }]))?;
+    }
+    Ok(json!({ "channel": id, "state": state, "previous": ch.state }))
+}
+
+/// A refused item of a report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Rejected {
+    code: String,
+    reference: String,
+    at: Option<String>,
+}
+
+fn rejected_param(params: &Value) -> Result<Vec<Rejected>, String> {
+    let Some(v) = params.get("rejected").filter(|v| !v.is_null()) else {
+        return Ok(vec![]);
+    };
+    let bad = |d: &str| bad_param("rejected", d, "give a list of {code, ref, at?}, at most 100 per report");
+    let a = v.as_array().ok_or_else(|| bad("expected a list"))?;
+    if a.len() > MAX_REJECTED_PER_REPORT {
+        return Err(bad("more than 100 cases"));
+    }
+    let mut out: Vec<Rejected> = vec![];
+    for c in a {
+        let code = c
+            .get("code")
+            .and_then(Value::as_str)
+            .filter(|s| valid_code(s))
+            .ok_or_else(|| bad("a case needs a code of lowercase letters, digits, ., _ and -, at most 64 characters"))?;
+        let reference = c
+            .get("ref")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty() && s.chars().count() <= MAX_REF)
+            .ok_or_else(|| bad("a case needs ref, the item's key at the sender, at most 500 characters"))?;
+        let at = match c.get("at") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if parse_rfc3339(s).is_some() => Some(s.clone()),
+            Some(_) => return Err(bad("at is not a time (RFC 3339)")),
+        };
+        let r = Rejected {
+            code: code.to_string(),
+            reference: reference.to_string(),
+            at,
+        };
+        if !out.iter().any(|o| o.code == r.code && o.reference == r.reference) {
+            out.push(r);
+        }
+    }
+    Ok(out)
+}
+
+/// `reportChannel {channel, ok | error: {code, text?}, imported?, rejected?, ingester?} ->
+/// {channel, state, errorRun}`.
+pub fn report_channel(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
+    let id = channel_param(params)?;
+    let ok = match params.get("ok") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => {
+            return Err(bad_param(
+                "ok",
+                "ok is true or absent",
+                "give ok: true for a working stream, or error",
+            ));
+        }
+    };
+    let err = params.get("error").filter(|v| !v.is_null());
+    if ok == err.is_some() {
+        return Err(bad_param(
+            "ok",
+            "give either ok or error",
+            "ok: true when the stream works, error: {code, text} when it does not",
+        ));
+    }
+    let error_of = match err {
+        None => None,
+        Some(e) => {
+            let code = e.get("code").and_then(Value::as_str).filter(|s| valid_code(s)).ok_or_else(|| {
+                bad_param(
+                    "error",
+                    "the code is missing or not of its form",
+                    "give a code of lowercase letters, digits, ., _ and -, at most 64 characters, with a prefix for the transport (imap.auth)",
+                )
+            })?;
+            let text = match e.get("text") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(t)) if t.chars().count() <= MAX_TEXT => Some(t.clone()),
+                Some(_) => {
+                    return Err(bad_param(
+                        "error",
+                        "the text is not a string of at most 1,000 characters",
+                        "shorten the text; never put credentials in it",
+                    ));
+                }
+            };
+            Some((code.to_string(), text))
+        }
+    };
+    let imported = match params.get("imported") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().ok_or_else(|| {
+            bad_param(
+                "imported",
+                "not a whole number of 0 or more",
+                "give the number of documents stored since the last report",
+            )
+        })?,
+    };
+    let ingester = opt_str(params, "ingester")?.map(String::from);
+    if ingester.as_ref().is_some_and(|i| i.chars().count() > MAX_INGESTER) {
+        return Err(bad_param(
+            "ingester",
+            "longer than 64 characters",
+            "give a short name of the ingester",
+        ));
+    }
+    let rejected = rejected_param(params)?;
+
+    let (view, ch) = known_channel(system, &id)?;
+    let room = ch.room.clone().unwrap_or_default();
+    if !(may_deliver(caller, &ch) || caller.may(&room, &format!("create@{DOCUMENT}")).unwrap_or(false)) {
+        return Err(error(
+            "rights.denied",
+            "reporting on a channel needs the right to deliver into it",
+            json!({ "channel": id, "hint": "use the importing account: dms:importer at the channel's room, or the importer profile of the module that owns the channel" }),
+        ));
+    }
+
+    let run = attribute(&view, CHANNEL, "errorRun").and_then(Value::as_i64).unwrap_or(0);
+    let mut values = Map::new();
+    values.insert("lastSeenAt".into(), json!(now));
+    if imported > 0 {
+        values.insert("lastImportAt".into(), json!(now));
+    }
+    let mut state = ch.state.clone();
+    let error_run = match &error_of {
+        Some((code, text)) => {
+            values.insert("lastErrorAt".into(), json!(now));
+            values.insert("lastError".into(), json!(code));
+            values.insert("lastErrorText".into(), text.as_ref().map_or(Value::Null, |t| json!(t)));
+            values.insert("lastErrorBy".into(), ingester.as_ref().map_or(Value::Null, |i| json!(i)));
+            if state == STATE_ACTIVE && run + 1 >= FAILING_AFTER {
+                state = STATE_FAILING.into();
+            }
+            run + 1
+        }
+        None => {
+            if state == STATE_FAILING {
+                state = STATE_ACTIVE.into();
+            }
+            0
+        }
+    };
+    if error_run != run || attribute(&view, CHANNEL, "errorRun").is_none() {
+        values.insert("errorRun".into(), json!(error_run));
+    }
+    if state != ch.state {
+        values.insert("state".into(), json!(state));
+    }
+    if !rejected.is_empty() {
+        let mut cases: Vec<Value> = attribute(&view, CHANNEL, "rejectedCases")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut open = attribute(&view, CHANNEL, "rejectedOpen")
+            .and_then(Value::as_i64)
+            .unwrap_or(cases.len() as i64);
+        for r in &rejected {
+            let known = cases.iter().any(|c| {
+                c.get("code").and_then(Value::as_str) == Some(r.code.as_str())
+                    && c.get("ref").and_then(Value::as_str) == Some(r.reference.as_str())
+            });
+            if known {
+                continue;
+            }
+            open += 1;
+            if cases.len() < MAX_REJECTED_KEPT {
+                let mut c = json!({ "code": r.code, "ref": r.reference });
+                if let Some(a) = &r.at {
+                    c["at"] = json!(a);
+                }
+                if let Some(i) = &ingester {
+                    c["ingester"] = json!(i);
+                }
+                cases.push(c);
+            }
+        }
+        values.insert("rejectedCases".into(), json!(cases));
+        values.insert("rejectedOpen".into(), json!(open));
+        values.insert("lastRejectedAt".into(), json!(now));
+    }
+    system.order(&at_version(
+        &view,
+        json!([{ "op": "update", "id": id, "types": { CHANNEL: values } }]),
+    ))?;
+    Ok(json!({ "channel": id, "state": state, "errorRun": error_run }))
+}
+
+/// `mayIngest {channel} -> {ok}`: unknown ids, objects that are no channel and channels without a
+/// room give `ok: false`.
+pub fn may_ingest(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = channel_param(params)?;
+    let ok = read_channel(system, &id).is_some_and(|(_, ch)| may_deliver(caller, &ch));
+    Ok(json!({ "ok": ok }))
+}
+
+/// `myChannels {kind?} -> {items: [{channel, kind, name, state}]}`: the channels the caller may
+/// deliver into ([`may_deliver`]), at most [`MAX_LISTED`], by name, then id.
+pub fn my_channels(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    let kind = opt_str(params, "kind")?;
+    if kind.is_some_and(|k| !valid_kind(k)) {
+        return Err(bad_param(
+            "kind",
+            "not the form of a kind",
+            "give lowercase letters, digits and -, at most 32 characters, or leave it out",
+        ));
+    }
+    let mut found: Vec<(String, String, Value)> = vec![];
+    let mut after: Option<String> = None;
+    for _ in 0..MAX_PAGES {
+        let mut q = json!({ "limit": PAGE, "references": true });
+        if let Some(k) = kind {
+            q["where"] = json!(format!("kind = '{k}'"));
+        }
+        if let Some(a) = &after {
+            q["after"] = json!(a);
+        }
+        let page = system.query(CHANNEL, &q)?;
+        for v in page.get("items").and_then(Value::as_array).into_iter().flatten() {
+            let Some(ch) = Channel::of(v) else { continue };
+            if kind.is_some_and(|k| k != ch.kind) || !may_deliver(caller, &ch) {
+                continue;
+            }
+            let item = json!({ "channel": ch.id, "kind": ch.kind, "name": ch.name, "state": ch.state });
+            found.push((ch.name, ch.id, item));
+        }
+        match page.get("next").and_then(Value::as_str) {
+            Some(n) => after = Some(n.to_string()),
+            None => break,
+        }
+    }
+    found.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    let items: Vec<Value> = found.into_iter().take(MAX_LISTED).map(|(_, _, v)| v).collect();
+    Ok(json!({ "items": items }))
+}
+
+/// A list of strings for `adoptChannel`: absent is `None`; at most [`MAX_INGEST`], each checked.
+fn ingest_list(params: &Value, name: &str, check: impl Fn(&str) -> bool, hint: &str) -> Result<Option<Vec<String>>, String> {
+    let Some(v) = params.get(name).filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let a = v.as_array().ok_or_else(|| bad_param(name, "expected a list", hint))?;
+    if a.len() > MAX_INGEST {
+        return Err(bad_param(name, "more than 10 entries", hint));
+    }
+    let mut out: Vec<String> = vec![];
+    for x in a {
+        let s = x
+            .as_str()
+            .map(str::trim)
+            .filter(|s| check(s))
+            .ok_or_else(|| bad_param(name, "an entry is not valid", hint))?;
+        if !out.iter().any(|o| o == s) {
+            out.push(s.to_string());
+        }
+    }
+    Ok(Some(out))
+}
+
+/// `adoptChannel {id, kind, name, room, ingestTypes?, ingestRooms?} -> {id, room, adopted}`: another
+/// module's object becomes a channel with the same id. The caller must be able to write the object
+/// (another module's carrier, in its operation or upgrade hook); the carrier `system` attaches
+/// `dms:Channel` and links the room, which stays where it lies. For an object that is a channel
+/// already, only `ingestTypes` and `ingestRooms` change, and only when given.
+pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = required(params, "id", "give the id of the object that becomes a channel")?.to_string();
+    let kind = kind_param(params)?;
+    let name = required(params, "name", "give a display name for the channel")?.to_string();
+    let room = required(params, "room", "give the id of the object's room")?.to_string();
+    let types = ingest_list(params, "ingestTypes", valid_type, "give at most 10 qualified type names (ns:Type)")?;
+    let rooms = ingest_list(params, "ingestRooms", |s| !s.is_empty(), "give at most 10 room ids")?;
+    // unknown types and rooms are refused: the check would be false for every ingester
+    for t in types.iter().flatten() {
+        if system.query(t, &json!({ "limit": 1 })).is_err() {
+            return Err(bad_param(
+                "ingestTypes",
+                "an unknown type",
+                "give types of installed modules (ns:Type)",
+            ));
+        }
+    }
+    let is_room = |r: &str| system.get(r).is_ok_and(|v| has_type(&v, ROOM));
+    for r in rooms.iter().flatten() {
+        if !is_room(r) {
+            return Err(bad_param(
+                "ingestRooms",
+                "a room that does not exist",
+                "give the ids of existing rooms",
+            ));
+        }
+    }
+    if !caller.may(&id, "write").unwrap_or(false) {
+        return Err(error(
+            "rights.denied",
+            "making an object a channel needs the right to write it",
+            json!({ "id": id, "hint": "call adoptChannel from the operation or upgrade of the module that owns the object" }),
+        ));
+    }
+    if let Some((view, ch)) = read_channel(system, &id) {
+        let mut values = Map::new();
+        if let Some(t) = types {
+            values.insert("ingestTypes".into(), json!(t));
+        }
+        if let Some(r) = rooms {
+            values.insert("ingestRooms".into(), json!(r));
+        }
+        if !values.is_empty() {
+            system.order(&at_version(
+                &view,
+                json!([{ "op": "update", "id": id, "types": { CHANNEL: values } }]),
+            ))?;
+        }
+        return Ok(json!({ "id": id, "room": ch.room, "adopted": false }));
+    }
+    if !is_room(&room) {
+        return Err(bad_param(
+            "room",
+            "a room that does not exist",
+            "give the id of the object's existing room",
+        ));
+    }
+    let mut values = Map::new();
+    values.insert("name".into(), json!(name));
+    values.insert("kind".into(), json!(kind));
+    values.insert("state".into(), json!(STATE_ACTIVE));
+    if let Some(t) = types {
+        values.insert("ingestTypes".into(), json!(t));
+    }
+    if let Some(r) = rooms {
+        values.insert("ingestRooms".into(), json!(r));
+    }
+    system.order(&json!([
+        { "op": "attach", "id": id, "type": CHANNEL, "values": values },
+        { "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room },
+    ]))?;
+    Ok(json!({ "id": id, "room": room, "adopted": true }))
+}
+
+/// What the upgrade hook did, carried from section to section.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Adopted {
+    /// Scan sources that got `dms:Channel`.
+    pub attached: u64,
+    /// Scan sources that were channels already.
+    pub present: u64,
+    /// Frozen scan sources, left as they are (a frozen object takes no new type).
+    pub frozen: u64,
+    /// The first [`MAX_FROZEN_IDS`] of them.
+    pub frozen_ids: Vec<String>,
+    /// Scan sources without a room: channels without a room, which take no documents.
+    pub without_room: u64,
+}
+
+impl Adopted {
+    fn to_json(&self) -> Value {
+        json!({
+            "attached": self.attached, "present": self.present, "frozen": self.frozen,
+            "frozenIds": self.frozen_ids, "withoutRoom": self.without_room,
+        })
+    }
+    fn from_json(v: &Value) -> Adopted {
+        let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+        Adopted {
+            attached: n("attached"),
+            present: n("present"),
+            frozen: n("frozen"),
+            frozen_ids: v
+                .get("frozenIds")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                .unwrap_or_default(),
+            without_room: n("withoutRoom"),
+        }
+    }
+}
+
+/// The lifecycle hook `upgradeChannels` (`activate` and `upgrade`), as the carrier `system`: every
+/// scan source becomes a channel of kind `scanner` with the same id, its name, location,
+/// description, last import, room and readers copied; frozen scan sources are left and reported.
+/// Idempotent: a scan source that is a channel already is passed over. Works in sections of
+/// [`PAGE`] scan sources: `{more, state}` hands on to the next order, `state` carries the position
+/// and the counts.
+pub fn upgrade_channels(system: &dyn Host, params: &Value) -> Result<Value, String> {
+    let state = params.get("state").filter(|v| v.is_object());
+    let mut done = state.and_then(|s| s.get("channels")).map(Adopted::from_json).unwrap_or_default();
+    let after = state.and_then(|s| s.get("after")).and_then(Value::as_str);
+    let mut q = json!({ "limit": PAGE });
+    if let Some(a) = after {
+        q["after"] = json!(a);
+    }
+    let page = system.query(SCAN_SOURCE, &q)?;
+    let ids: Vec<String> = page
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.get("id").and_then(Value::as_str).map(String::from))
+        .collect();
+    for id in &ids {
+        let Ok(view) = system.get(id) else { continue };
+        if has_type(&view, CHANNEL) {
+            done.present += 1;
+            continue;
+        }
+        if is_frozen(&view) {
+            done.frozen += 1;
+            if done.frozen_ids.len() < MAX_FROZEN_IDS {
+                done.frozen_ids.push(id.clone());
+            }
+            continue;
+        }
+        system.order(&json!(scan_source_ops(system, id, &view)?))?;
+        done.attached += 1;
+        if listed(&view, END_ROOM).is_empty() {
+            done.without_room += 1;
+        }
+    }
+    let mut out = json!({ "channels": done.to_json() });
+    if let Some(n) = page.get("next").and_then(Value::as_str) {
+        out["more"] = json!(true);
+        out["state"] = json!({ "after": n, "channels": done.to_json() });
+    }
+    Ok(out)
+}
+
+/// The operations that make the scan source `id` a channel: attach `dms:Channel` with the values
+/// of the scan source, then its room and readers as the channel's.
+pub fn scan_source_ops(system: &dyn Host, id: &str, view: &Value) -> Result<Vec<Value>, String> {
+    let mut values = Map::new();
+    let name = attribute(view, SCAN_SOURCE, "name").and_then(Value::as_str).unwrap_or(id);
+    values.insert("name".into(), json!(name));
+    values.insert("kind".into(), json!(KIND_SCANNER));
+    values.insert("state".into(), json!(STATE_ACTIVE));
+    for f in ["location", "description", "lastImportAt"] {
+        if let Some(v) = attribute(view, SCAN_SOURCE, f) {
+            values.insert(f.into(), v.clone());
+        }
+    }
+    let mut ops = vec![json!({ "op": "attach", "id": id, "type": CHANNEL, "values": values })];
+    if let Some(room) = listed(view, END_ROOM).into_iter().next() {
+        ops.push(json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room }));
+    }
+    for r in all_ends(system, id, view, END_READERS)? {
+        ops.push(json!({ "op": "link", "reference": LINK_CHANNEL_READERS, "from": id, "to": r }));
+    }
+    Ok(ops)
+}

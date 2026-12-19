@@ -1,3 +1,4 @@
+mod channel;
 mod checks;
 mod content;
 mod fake;
@@ -92,7 +93,7 @@ fn module_declares_carriers_operations_and_hook() {
     let component = include_str!("../../component/src/lib.rs");
     assert!(!component.contains("checkSourceLink") && !component.contains("check_source_link"));
     // clerks move documents through `file` only; they read rooms, so that `may` answers at a room
-    let clerk = &flat[flat.find(r#"name: "clerk""#).unwrap()..flat.find(r#"name: "sourceReader""#).unwrap()];
+    let clerk = &flat[flat.find(r#"name: "clerk""#).unwrap()..flat.find(r#"name: "channelReader""#).unwrap()];
     assert!(
         !clerk.contains(r#""place""#) && !clerk.contains(r#""remove""#),
         "clerk has no place or remove"
@@ -189,7 +190,16 @@ fn binders_hold_their_documents_in_items() {
     assert!(node.contains(r#"concerns: "concerns.count()""#));
     // every view that shows documents names the new tab
     for lang in [include_str!("../../../i3cm/i18n/en.ftl"), include_str!("../../../i3cm/i18n/de.ftl")] {
-        for aspect in ["filing", "senders", "inbox", "binders", "sources", "rendering", "untextured"] {
+        for aspect in [
+            "filing",
+            "senders",
+            "inbox",
+            "binders",
+            "sources",
+            "channels",
+            "rendering",
+            "untextured",
+        ] {
             assert!(lang.contains(&format!("dms-{aspect}--label-binders = ")), "{aspect}");
         }
     }
@@ -215,6 +225,7 @@ fn searchable_types_have_a_default_view() {
         ),
         ("Binder", r#"@defaultView({ icon: "binder.svg", views: ["dms:binders"] })"#),
         ("ScanSource", r#"@defaultView({ icon: "scan-source.svg", views: ["dms:sources"] })"#),
+        ("Channel", r#"@defaultView({ icon: "channel.svg", views: ["dms:channels"] })"#),
     ];
     for (class, view) in wanted {
         assert!(deco_of(class).contains(view), "{class}: {}", deco_of(class));
@@ -239,6 +250,7 @@ fn searchable_types_have_a_default_view() {
         ("inbox", "Document"),
         ("binders", "Binder"),
         ("sources", "ScanSource"),
+        ("channels", "Channel"),
     ] {
         let at = aspects.find(&format!(
             r#"export const {aspect} = aspect("{aspect}", {{ entry: {{ type: "dms:{entry}""#
@@ -251,6 +263,7 @@ fn searchable_types_have_a_default_view() {
         include_str!("../../../i3cm/ui/icons/document.svg"),
         include_str!("../../../i3cm/ui/icons/binder.svg"),
         include_str!("../../../i3cm/ui/icons/scan-source.svg"),
+        include_str!("../../../i3cm/ui/icons/channel.svg"),
     ] {
         assert!(icon.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""), "{icon}");
         assert!(icon.contains("stroke=\"currentColor\""), "{icon}");
@@ -261,7 +274,7 @@ fn searchable_types_have_a_default_view() {
 
     // a description in both languages, names present, no emphasis around a value
     for lang in [include_str!("../../../i3cm/i18n/en.ftl"), include_str!("../../../i3cm/i18n/de.ftl")] {
-        for class in ["Document", "Binder", "ScanSource"] {
+        for class in ["Document", "Binder", "ScanSource", "Channel"] {
             assert!(lang.contains(&format!("dms-{class}-name = ")), "{class}");
             let key = format!("dms-{class}--view-description = ");
             let line = lang.lines().find(|l| l.starts_with(&key)).unwrap_or_else(|| panic!("{key}"));
@@ -294,15 +307,20 @@ fn profiles_have_no_conditions() {
     assert_eq!(code.matches("sign:").count(), code.matches(r#"sign: "+""#).count());
     let reader = &code[code.find(r#"name: "sourceReader""#).unwrap()..code.find(r#"name: "renderer""#).unwrap()];
     assert_eq!(reader.matches("sign:").count(), 1, "one right");
-    assert!(reader.contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:ScanSource"], room: "dms-nobody" }"#));
+    assert!(reader.contains(
+        r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ScanSource"], room: "dms-nobody" }"#
+    ));
+    let reader = &code[code.find(r#"name: "channelReader""#).unwrap()..code.find(r#"name: "sourceReader""#).unwrap()];
+    assert_eq!(reader.matches("sign:").count(), 1, "one right");
+    assert!(reader.contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel"], room: "dms-nobody" }"#));
     assert!(flat.contains(&format!(
         r#"export const rooms: string[] = ["dms", "{}", "{}"];"#,
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.5.4""#));
+    assert!(flat.contains(r#"version: "0.6.0-alpha.1", minKernel: "0.12.7""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.5.4""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.6.0-alpha.1""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's
@@ -423,6 +441,7 @@ fn documents_are_created_in_two_places_only() {
         ("render.rs", include_str!("render.rs")),
         ("content.rs", include_str!("content.rs")),
         ("source.rs", include_str!("source.rs")),
+        ("channel.rs", include_str!("channel.rs")),
         ("text.rs", include_str!("text.rs")),
         ("gone.rs", include_str!("gone.rs")),
         ("lib.rs", include_str!("lib.rs")),
@@ -454,6 +473,7 @@ fn no_code_reads_a_single_room() {
         ("render.rs", include_str!("render.rs")),
         ("content.rs", include_str!("content.rs")),
         ("source.rs", include_str!("source.rs")),
+        ("channel.rs", include_str!("channel.rs")),
         ("text.rs", include_str!("text.rs")),
         ("gone.rs", include_str!("gone.rs")),
         ("lib.rs", include_str!("lib.rs")),

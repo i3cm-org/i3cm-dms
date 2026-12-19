@@ -110,6 +110,22 @@ fn concerns(mut v: Value, binder: &str) -> Value {
     v
 }
 
+/// A document of a scan source stored before 0.6.0: `source` without `channel`.
+fn sourced(mut v: Value, source: &str) -> Value {
+    v["references"]["source"] = json!([source]);
+    v
+}
+
+/// A scan source; a channel as well once the module's lifecycle hook ran (`channel`).
+fn scan_source(id: &str, channel: bool) -> Value {
+    let mut v = json!({ "id": id, "rooms": ["r-dms"], "types": [{ "type": "dms:ScanSource" }],
+            "parts": [{ "type": "dms:ScanSource", "attributes": { "name": id } }], "references": {} });
+    if channel {
+        v = attached(v, "dms:Channel", json!({ "name": id, "kind": "scanner", "state": "active" }));
+    }
+    v
+}
+
 fn binder(id: &str, documents: &[&str], items: &[&str]) -> Value {
     json!({ "id": id, "rooms": ["r-dms"], "types": [{ "type": "dms:Binder" }],
             "parts": [{ "type": "dms:Binder", "attributes": { "name": id } }],
@@ -301,6 +317,9 @@ fn stock() -> Fake {
             )),
             binder("b1", &["d01", "d06"], &[]),
             frozen(binder("b2", &["d04"], &[])),
+            sourced(doc("d16", None), "s1"),
+            frozen(sourced(doc("d17", None), "s1")),
+            scan_source("s1", true),
         ],
         &["d01", "d02", "d03", "d04", "d06", "d11", "d12"],
     )
@@ -351,6 +370,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "missingRecords": { "render": 2, "unpack": 0, "stageUnknown": 1 },
             "mdplain": { "checked": 7, "written": 7 },
             "binders": { "linked": 2, "present": 0, "unlinked": 1, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
+            "channels": { "linked": 1, "sourceNotChannel": 0 },
             "frozenSkipped": 4,
             "doclingBacklog": 5,
             "failed": 0,
@@ -440,6 +460,13 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             json!({ "op": "link", "reference": "dms:Binder.items", "from": "b1", "to": "d06" }),
         ]
     );
+    // channels: `channel` from `source` at the document that is not frozen; the frozen one keeps
+    // only `source`, which points to its channel already
+    let channel_ops: Vec<Value> = f.ops().into_iter().filter(|o| o["reference"] == "dms:Document.channel").collect();
+    assert_eq!(
+        channel_ops,
+        vec![json!({ "op": "link", "reference": "dms:Document.channel", "from": "d16", "to": "s1" })]
+    );
 
     // the second run: nothing to write; the searches no longer find frozen documents with their new
     // record, frozen binders and the documents of a binder kept at it are counted again
@@ -454,6 +481,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "missingRecords": { "render": 0, "unpack": 0, "stageUnknown": 0 },
             "mdplain": { "checked": 7, "written": 0 },
             "binders": { "linked": 0, "present": 1, "unlinked": 0, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
+            "channels": { "linked": 0, "sourceNotChannel": 0 },
             "frozenSkipped": 2,
             "doclingBacklog": 0,
             "failed": 0,
@@ -660,14 +688,17 @@ fn frozen_binders_and_frozen_documents_are_counted() {
 }
 
 /// The stock is brought over by an operation for a clerk in the module room, not by a lifecycle
-/// hook; the carrier may write binders, to put documents into `items`.
+/// hook: the only lifecycle hook makes the scan sources channels, a handful of objects; the
+/// carrier may write binders, to put documents into `items`.
 #[test]
 fn the_operation_is_declared() {
     let flat = super::module_flat();
     assert!(flat.contains(r#"{ name: "upgradeStock", impersonates: ["system"] }"#));
+    assert_eq!(flat.matches(r#"on: "upgrade""#).count(), 1);
+    assert_eq!(flat.matches(r#"on: "activate""#).count(), 1);
     assert!(
-        !flat.contains(r#"on: "upgrade""#) && !flat.contains(r#"on: "activate""#),
-        "no lifecycle hook"
+        flat.contains(r#"{ on: "upgrade", op: "upgradeChannels" }"#) && flat.contains(r#"{ on: "activate", op: "upgradeChannels" }"#),
+        "no lifecycle hook for the stock"
     );
     let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
     assert!(keeper.contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" }"#));
@@ -1318,6 +1349,11 @@ fn the_steps_find_their_work_through_named_filters() {
         ("upgradeMissingRecord", "dms:Document", missing),
         ("upgradeMdplain", "dms:Document", "_texts.md.exists()".to_string()),
         ("upgradeBinder", "dms:Binder", "documents.exists()".to_string()),
+        (
+            "upgradeChannel",
+            "dms:Document",
+            "source.exists() and channel.empty() and not(_frozen = true)".to_string(),
+        ),
     ] {
         let def = format!(r#"{name}: {{ type: "{type_}", where: "{filter}" }}"#);
         assert!(flat.contains(&def), "{def}");
@@ -1801,4 +1837,25 @@ fn a_switched_next_keeps_the_mark_to_write() {
     assert_eq!(marks(&f), vec![("e00".to_string(), "mdplain".to_string(), 1)]);
     assert_eq!(d.total["mdplain"]["checked"], 0);
     assert_eq!(d.total["binders"]["linked"], 1);
+}
+
+/// A document whose source is no channel (a scan source frozen before 0.6.0, which took no new
+/// type) is left as it is and counted as unmigratable, once; the run ends.
+#[test]
+fn a_source_that_is_no_channel_leaves_its_documents_unmigratable() {
+    let mut f = tenant(
+        vec![
+            sourced(doc("d01", None), "s1"),
+            sourced(doc("d02", None), "s9"),
+            scan_source("s1", true),
+            frozen(scan_source("s9", false)),
+        ],
+        &[],
+    );
+    let (out, _, _) = upgrade_all(&mut f);
+    assert_eq!(out["channels"], json!({ "linked": 1, "sourceNotChannel": 1 }));
+    assert_eq!(out["unmigratable"], 1);
+    assert_eq!(out["unmigratableIds"], json!(["d02"]));
+    assert_eq!(f.views["d01"]["references"]["channel"], json!(["s1"]));
+    assert!(f.views["d02"]["references"].get("channel").is_none());
 }

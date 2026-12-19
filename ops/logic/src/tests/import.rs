@@ -8,8 +8,15 @@ const SRC: &str = "5c0e0000-0000-4000-8000-000000000001";
 const ROOM: &str = "room-src";
 const DOC: &str = "doc-new";
 
+/// A scan source of 0.5, a channel of kind `scanner` since 0.6.0, in `state`.
+pub fn channel_view(state: &str) -> Value {
+    json!({ "id": SRC, "types": [{ "type": "dms:ScanSource" }, { "type": "dms:Channel" }],
+            "parts": [{ "type": "dms:Channel", "attributes": { "name": "Scanner", "kind": "scanner", "state": state } }],
+            "references": { "room": [ROOM] } })
+}
+
 fn source_view() -> Value {
-    json!({ "id": SRC, "references": { "room": [ROOM] } })
+    channel_view("active")
 }
 
 fn doc_view(hash: Option<&str>) -> Value {
@@ -66,10 +73,10 @@ fn the_callers_order_comes_before_any_write_of_the_carrier() {
     assert_eq!(
         orders[0],
         json!([
-            { "op": "update", "id": SRC, "types": { "dms:ScanSource": { "lastImportAt": NOW } } },
-            { "op": "link", "reference": "dms:Document.source", "from": DOC, "to": SRC },
+            { "op": "update", "id": SRC, "types": { "dms:Channel": { "lastImportAt": NOW } } },
+            { "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC },
         ]),
-        "serialize per source before the duplicate search"
+        "serialize per channel before the duplicate search"
     );
     assert_eq!(
         orders[1],
@@ -105,7 +112,8 @@ fn unknown_sources_and_sources_without_room_get_one_answer() {
     let e1 = import(&caller, &system, &p, NOW).unwrap_err();
     system.views.insert(SRC.into(), json!({ "id": SRC, "references": {} }));
     let e2 = import(&caller, &system, &params(), NOW).unwrap_err();
-    assert!(e1.contains("dms.bad_source") && e2.contains("dms.bad_source"), "{e1} {e2}");
+    assert!(e1.contains("dms.bad_channel") && e2.contains("dms.bad_channel"), "{e1} {e2}");
+    assert!(e1.contains("\"status\":404"), "{e1}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
 }
 
@@ -405,4 +413,160 @@ fn import_refuses_the_room_of_a_scan_source() {
     // with source, the same room is where the document goes
     import(&caller, &system, &params(), NOW).unwrap();
     assert_eq!(caller.ops()[0]["room"], ROOM);
+}
+
+/// `channel` with a document id of a channel: the document goes to the channel's room, the
+/// carrier sets `lastImportAt` of the channel and links `channel` (conformance `import-channel-ok`).
+#[test]
+fn import_into_a_channel() {
+    let (caller, system) = hosts(vec![]);
+    let mut p = params();
+    p.as_object_mut().unwrap().remove("source");
+    p["channel"] = json!(SRC);
+    assert_eq!(import(&caller, &system, &p, NOW).unwrap(), json!({ "id": DOC }));
+    assert_eq!(caller.ops()[0]["room"], ROOM);
+    assert_eq!(
+        system.orders.borrow()[0],
+        json!([
+            { "op": "update", "id": SRC, "types": { "dms:Channel": { "lastImportAt": NOW } } },
+            { "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC },
+        ])
+    );
+    assert!(!system.ops().iter().any(|o| o["reference"] == "dms:Document.source"));
+    // `source` and `channel` naming the same channel are taken
+    let (caller, system) = hosts(vec![]);
+    p["source"] = json!(SRC);
+    import(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(caller.ops()[0]["room"], ROOM);
+}
+
+/// A paused channel answers `dms.channel_paused` (409, `wait`), a retired one
+/// `dms.channel_retired` (409, `stop`), before anything is written; a failing channel takes
+/// documents (conformance `import-channel-paused`, `import-channel-retired`,
+/// `report-failing-goes-on`).
+#[test]
+fn paused_and_retired_channels_take_nothing_failing_ones_do() {
+    for (state, id) in [("paused", "dms.channel_paused"), ("retired", "dms.channel_retired")] {
+        let (caller, mut system) = hosts(vec![]);
+        system.views.insert(SRC.into(), channel_view(state));
+        let e = import(&caller, &system, &params(), NOW).unwrap_err();
+        assert!(
+            e.contains(&format!("\"{id}\"")) && e.contains("\"status\":409") && e.contains("hint"),
+            "{e}"
+        );
+        assert!(caller.ops().is_empty() && system.ops().is_empty(), "{state}: nothing written");
+        assert_eq!(crate::status_of(id), 409);
+    }
+    let (caller, mut system) = hosts(vec![]);
+    system.views.insert(SRC.into(), channel_view("failing"));
+    assert_eq!(import(&caller, &system, &params(), NOW).unwrap(), json!({ "id": DOC }));
+}
+
+/// An id that is no channel (an unconverted, frozen scan source; any other object), a channel
+/// without a room and an unknown id get one answer, `dms.bad_channel` (conformance
+/// `import-bad-channel`); also for the alias `source`.
+#[test]
+fn objects_that_are_no_channel_are_bad_channels() {
+    let frozen_source = json!({ "id": SRC, "frozen": true, "types": [{ "type": "dms:ScanSource" }], "references": { "room": [ROOM] } });
+    let mut roomless = channel_view("active");
+    roomless["references"] = json!({});
+    for view in [frozen_source, roomless] {
+        for param in ["source", "channel"] {
+            let (caller, mut system) = hosts(vec![]);
+            system.views.insert(SRC.into(), view.clone());
+            let mut p = params();
+            p.as_object_mut().unwrap().remove("source");
+            p[param] = json!(SRC);
+            let e = import(&caller, &system, &p, NOW).unwrap_err();
+            assert!(e.contains("\"dms.bad_channel\"") && e.contains("\"status\":404"), "{e}");
+            assert!(caller.ops().is_empty() && system.ops().is_empty());
+        }
+    }
+}
+
+#[test]
+fn channel_parameters_are_checked() {
+    let (caller, system) = hosts(vec![]);
+    for (p, param) in [
+        (
+            json!({ "ticket": "u", "mediaType": "a/b", "channel": SRC, "source": "5c0e0000-0000-4000-8000-000000000002" }),
+            "source",
+        ),
+        (json!({ "ticket": "u", "mediaType": "a/b", "channel": SRC, "room": "r" }), "room"),
+        (json!({ "ticket": "u", "mediaType": "a/b", "channel": "not-an-id" }), "channel"),
+        (json!({ "ticket": "u", "mediaType": "a/b", "channel": 5 }), "channel"),
+    ] {
+        let e = import(&caller, &system, &p, NOW).unwrap_err();
+        assert!(
+            e.contains(&format!("\"param\":\"{param}\"")) && e.contains("dms.bad_params"),
+            "{param}: {e}"
+        );
+    }
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+}
+
+/// The same content in the same channel is `dms.duplicate`, found by `channel` and, for documents
+/// stored before 0.6.0, by `source` (conformance `import-duplicate-same-channel`).
+#[test]
+fn duplicates_in_the_same_channel_by_channel_or_source() {
+    let by_channel = json!({ "id": "old", "created_at": "2026-01-01T00:00:00Z", "references": { "channel": [SRC] } });
+    let by_source = other("old", "2026-01-01T00:00:00Z", Some(SRC), None);
+    for o in [by_channel, by_source] {
+        let (caller, system) = hosts(vec![o.clone()]);
+        let caller = caller.with("old", json!({ "id": "old" }));
+        let mut p = params();
+        p.as_object_mut().unwrap().remove("source");
+        p["channel"] = json!(SRC);
+        let e = import(&caller, &system, &p, NOW).unwrap_err();
+        assert!(e.contains("\"dms.duplicate\"") && e.contains("\"existing\":\"old\""), "{e}");
+    }
+    // another channel: stored, pointing to the original
+    let (caller, system) = hosts(vec![
+        json!({ "id": "old", "created_at": "2026-01-01T00:00:00Z", "references": { "channel": ["other"] } }),
+    ]);
+    import(&caller, &system, &params(), NOW).unwrap();
+    assert_eq!(system.ops().last().unwrap()["to"], "old");
+}
+
+/// The room of a channel is refused as `room`, like that of a scan source.
+#[test]
+fn import_refuses_the_room_of_a_channel() {
+    let (mut caller, mut system) = hosts(vec![]);
+    caller.rooms = json!({ "dms": "room-dms" });
+    system.rooms = caller.rooms.clone();
+    system.views.insert(
+        "room-ch".into(),
+        json!({ "id": "room-ch", "types": [{ "type": "base:Room" }], "references": { "channel": ["ch"] } }),
+    );
+    let p = json!({ "ticket": "tk_1", "mediaType": "application/pdf", "room": "room-ch" });
+    let e = import(&caller, &system, &p, NOW).unwrap_err();
+    assert!(e.contains("\"dms.reserved_room\""), "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+}
+
+/// More than 10,000 documents with the same content no longer refuse the import: the document is
+/// stored without `duplicateOf`; a document of the same channel among those read still refuses it.
+#[test]
+fn beyond_the_duplicate_limit_the_document_is_stored_without_duplicate_of() {
+    let n = crate::import::DUPLICATE_PAGES * 100 + 5;
+    let many = |same: bool| -> Vec<Value> {
+        (0..n)
+            .map(|i| {
+                let src = if same && i == 3 { SRC } else { "s2" };
+                other(&format!("o{i:05}"), "2026-01-02T00:00:00Z", Some(src), None)
+            })
+            .collect()
+    };
+    let (caller, system) = hosts(many(false));
+    let caller = caller.with("o00000", json!({ "id": "o00000" }));
+    let out = import(&caller, &system, &params(), NOW).unwrap();
+    assert_eq!(out, json!({ "id": DOC }), "stored, without duplicateOf");
+    assert!(!system.ops().iter().any(|o| o["reference"] == "dms:Document.duplicateOf"));
+    assert_eq!(
+        system.queries.borrow().len(),
+        crate::import::DUPLICATE_PAGES,
+        "the search stops at the limit"
+    );
+    let (caller, system) = hosts(many(true));
+    assert!(import(&caller, &system, &params(), NOW).unwrap_err().contains("\"dms.duplicate\""));
 }
