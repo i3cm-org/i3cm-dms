@@ -63,7 +63,7 @@ pub use loose::align_rooms;
 pub use readers::keep_readers;
 pub use render::render;
 pub use retry::{retry, sweep_records};
-pub use source::{create_channel, create_scan_source, delete_scan_source};
+pub use source::{create_channel, create_scan_source, delete_channel, delete_scan_source};
 pub use text::on_text;
 pub use unpack::{add_parts, finish_unpack};
 pub use upgrade::upgrade_stock;

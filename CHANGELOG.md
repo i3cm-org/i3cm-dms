@@ -14,27 +14,40 @@ A pre-release on the way to 0.6.0.
 - **Readers as assignments.** Each account or group in a channel's `channelReaders` gets an
   assignment of `dms:channelReader` (`dms:sourceReader` at a scan source) at the channel's room,
   made by the module's new carrier `readers` (profile `readerGrantor`) in the hook `keepReaders`
-  after every link or unlink of `channelReaders` and `channelRoom`. A reader removed loses the
-  assignment the module made (origin `module:dms`); one made by hand stays and is not made twice.
-  A channel without a room grants nothing.
+  after every link or unlink of `channelReaders`. A reader removed loses the assignment the module
+  made (origin `module:dms`); one made by hand stays and is not made twice. Naming a reader grants,
+  so only a channel admin names readers, and only on channels with a room made by `dms`; who reads
+  an adopted channel is answered by the module that owns the object (its `channelReaders` stay
+  empty).
 - **Filing rule `documentsAtChannel`.** A document with `channel` lies in its channel's room and
   leaves the module room; when `channel` ends, a document without another room goes back to `dms`.
-  `channelRoom` is now a room end of the kernel, linked only by the module's code.
-- **`deleteScanSource {id}`** deletes a scan source with its room and the readers' assignments in
-  one order; a source from which documents came is refused (`dms.source_in_use`).
-- **Upgrade.** The lifecycle hook gives the readers of existing channels their assignments; the
-  kernel applies the filing rule to the stock; `upgradeStock` has two more steps, `readers` and
-  `rooms`, that catch what is left (`readers.{channels, granted}`, `rooms.{placed, withoutRoom}`).
+  `channelRoom` is now a room end of the kernel, linked only by the module's code, and so is the
+  link `channel` of a document. Documents of other modules' types are never linked to a channel
+  (the rule could not place them): `import` refuses `types`.
+- **`deleteScanSource {id}`** and **`deleteChannel {id}`** delete a scan source, or a channel the
+  module made, with its room and the readers' assignments in one order; one from which documents
+  came is refused (`dms.source_in_use`). A channel with readers cannot be deleted directly
+  (`dms.channel_managed`), because nothing could end the assignments afterwards.
+- **Upgrade.** The kernel applies the filing rule to the stock; `upgradeStock` has two more steps:
+  `readers` names the readers each scan source kept at its channel and grants every reader its
+  assignment (`readers.{channels, granted}`; the lifecycle hook grants nothing), and `rooms`
+  catches the documents the rule left (`rooms.{placed, withoutRoom}`). The step `channels` leaves
+  documents whose channel has no room or that carry another module's type
+  (`channels.{withoutRoom, foreignTypes}`).
 - **Facet types of other modules can be created new:** another module's carrier may create an
   object of its own type together with `dms:Channel` (name, kind, state, description, location
   only), and `adoptChannel` then links the room of a channel that has none (`adopted: true`).
+  `adoptChannel` with another room moves an adopted channel with its object (`rehomed: true`); it
+  refuses the root room and the rooms of `dms`, and reads the object's rooms as the module's
+  carrier.
 
 ### Changed
 
 - `retry` is accepted from `dms:preparationResponsible` (it reads the history of the records) and
-  `upgradeStock` from `dms:stockResponsible` (it reads the history of the module room), besides
-  clerks.
-- `dms:channelAdmin` and `dms:sourceAdmin` no longer delete scan sources directly.
+  `upgradeStock` from `dms:stockResponsible` (it creates failure marks in the work room), besides
+  clerks: rights no other profile shipped carries, so granting them grants the operation.
+- `dms:channelAdmin` and `dms:sourceAdmin` no longer delete channels or scan sources directly.
+- `dms:intakeResponsible` no longer names readers.
 
 ## 0.6.0-alpha.1
 

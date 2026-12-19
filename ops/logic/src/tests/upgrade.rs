@@ -133,6 +133,11 @@ fn channel_with(id: &str, room: &str, readers: &[&str]) -> Value {
             "references": { "channelRoom": [room], "channelReaders": readers } })
 }
 
+fn with_room(mut v: Value, room: &str) -> Value {
+    v["references"]["channelRoom"] = json!([room]);
+    v
+}
+
 fn of_channel(mut v: Value, channel: &str) -> Value {
     v["references"]["channel"] = json!([channel]);
     v
@@ -158,6 +163,7 @@ fn tenant(objects: Vec<Value>, with_md: &[&str]) -> Fake {
         }
         f.views.insert(id, v);
     }
+    f.rooms = json!({ "dms": "r-dms", "dms-work": "dms-work" });
     sync(&mut f);
     f
 }
@@ -213,6 +219,16 @@ fn apply(f: &mut Fake) {
                         refs[&end] = json!([]);
                     }
                     refs[&end].as_array_mut().unwrap().push(json!(to));
+                    // the filing rule: a document linked to a channel with a room lies there too
+                    if end == "channel"
+                        && let Some(room) = f
+                            .views
+                            .get(&to)
+                            .and_then(|c| c["references"]["channelRoom"][0].as_str().map(String::from))
+                    {
+                        let rooms = f.views.get_mut(&from).unwrap()["rooms"].as_array_mut().unwrap();
+                        rooms.push(json!(room));
+                    }
                     // the module's hook on the link of a reader: its assignment at the channel's room
                     if end == "channelReaders"
                         && let Some(room) = f.views[&from]["references"]["channelRoom"][0].as_str().map(String::from)
@@ -354,10 +370,12 @@ fn stock() -> Fake {
             frozen(binder("b2", &["d04"], &[])),
             sourced(doc("d16", None), "s1"),
             frozen(sourced(doc("d17", None), "s1")),
-            scan_source("s1", true),
+            with_room(scan_source("s1", true), "r-s1"),
+            json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
             // a channel with a room and a reader without its assignment; a document of it outside
             // its room, and a frozen one
             channel_with("c1", "r-c1", &["g1"]),
+            json!({ "id": "r-c1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
             json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": {} }),
             of_channel(doc("d18", None), "c1"),
             frozen(of_channel(doc("d19", None), "c1")),
@@ -411,8 +429,8 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "missingRecords": { "render": 2, "unpack": 0, "stageUnknown": 1 },
             "mdplain": { "checked": 7, "written": 7 },
             "binders": { "linked": 2, "present": 0, "unlinked": 1, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
-            "channels": { "linked": 1, "sourceNotChannel": 0 },
-            "readers": { "channels": 1, "granted": 1 },
+            "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0, "foreignTypes": 0 },
+            "readers": { "channels": 2, "granted": 1 },
             "rooms": { "placed": 1, "withoutRoom": 0 },
             "frozenSkipped": 4,
             "doclingBacklog": 5,
@@ -524,9 +542,9 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "missingRecords": { "render": 0, "unpack": 0, "stageUnknown": 0 },
             "mdplain": { "checked": 7, "written": 0 },
             "binders": { "linked": 0, "present": 1, "unlinked": 0, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
-            "channels": { "linked": 0, "sourceNotChannel": 0 },
-            "readers": { "channels": 1, "granted": 0 },
-            "rooms": { "placed": 0, "withoutRoom": 1 },
+            "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0, "foreignTypes": 0 },
+            "readers": { "channels": 2, "granted": 0 },
+            "rooms": { "placed": 0, "withoutRoom": 0 },
             "frozenSkipped": 2,
             "doclingBacklog": 0,
             "failed": 0,
@@ -774,20 +792,22 @@ fn only_a_clerk_in_the_module_room_brings_the_stock_over() {
     assert!(f.orders.borrow().is_empty());
 }
 
-/// The role responsible for the stock upgrade runs it as well: `history` on the module room.
+/// The role responsible for the stock upgrade runs it as well: `create` on the marks in the work
+/// room; `history` on the module room (which administrators of rooms may hold) does not count.
 #[test]
 fn the_stock_responsible_brings_the_stock_over() {
     let f = stock();
     let responsible = Fake {
-        rooms: json!({ "dms": "r-dms" }),
-        room_ids: vec!["r-dms".into()],
-        may_on: vec![("r-dms".into(), "history@base:Room".into())],
+        rooms: json!({ "dms": "r-dms", "dms-work": "r-work" }),
+        room_ids: vec!["r-dms".into(), "r-work".into()],
+        may_on: vec![("r-work".into(), "create@dms:UpgradeFailure".into())],
         ..Fake::default()
     };
     assert!(upgrade_stock(&responsible, &f, &json!({})).is_ok());
     let nobody = Fake {
-        rooms: json!({ "dms": "r-dms" }),
-        room_ids: vec!["r-dms".into()],
+        rooms: json!({ "dms": "r-dms", "dms-work": "r-work" }),
+        room_ids: vec!["r-dms".into(), "r-work".into()],
+        may_on: vec![("r-dms".into(), "history@base:Room".into())],
         ..Fake::default()
     };
     let g = stock();
@@ -1912,15 +1932,25 @@ fn a_source_that_is_no_channel_leaves_its_documents_unmigratable() {
         vec![
             sourced(doc("d01", None), "s1"),
             sourced(doc("d02", None), "s9"),
-            scan_source("s1", true),
+            sourced(doc("d03", None), "s2"),
+            // a document of another module's type: the filing rule's carrier could not place it
+            sourced(attached(doc("d04", None), "mail:MailAttachment", json!({})), "s1"),
+            with_room(scan_source("s1", true), "r-s1"),
             frozen(scan_source("s9", false)),
+            scan_source("s2", true),
         ],
         &[],
     );
     let (out, _, _) = upgrade_all(&mut f);
-    assert_eq!(out["channels"], json!({ "linked": 1, "sourceNotChannel": 1 }));
-    assert_eq!(out["unmigratable"], 1);
-    assert_eq!(out["unmigratableIds"], json!(["d02"]));
+    // a channel without a room: the filing rule would refuse the link (no room to place into)
+    assert_eq!(
+        out["channels"],
+        json!({ "linked": 1, "sourceNotChannel": 1, "withoutRoom": 1, "foreignTypes": 1 })
+    );
+    assert_eq!(out["unmigratable"], 3);
+    assert_eq!(out["unmigratableIds"], json!(["d02", "d03", "d04"]));
+    assert!(f.views["d04"]["references"].get("channel").is_none());
+    assert!(f.views["d03"]["references"].get("channel").is_none());
     assert_eq!(f.views["d01"]["references"]["channel"], json!(["s1"]));
     assert!(f.views["d02"]["references"].get("channel").is_none());
 }

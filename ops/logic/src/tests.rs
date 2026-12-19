@@ -88,7 +88,7 @@ fn module_declares_carriers_operations_and_hook() {
     );
     // `source` is a datum of the document: the kernel asks for write on it, the module adds no hook
     assert!(
-        !flat.contains("checkSourceLink") && !flat.contains(r#"type: "dms:Document", on: "link""#),
+        !flat.contains("checkSourceLink") && !flat.contains(r#"type: "dms:Document", on: "link", end: "source""#),
         "no hook on linking a source"
     );
     let component = include_str!("../../component/src/lib.rs");

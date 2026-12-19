@@ -25,17 +25,19 @@ fn room_as_the_carrier_then_source_in_the_callers_identity_then_the_link() {
             json!({ "op": "create", "ref": "dms-source", "room": "room-1", "types": {
                 "dms:Channel": { "name": "Scanner Office", "location": "/srv/scans/office", "kind": "scanner", "state": "active" },
                 "dms:ScanSource": { "name": "Scanner Office", "location": "/srv/scans/office" } } }),
-            json!({ "op": "link", "reference": "dms:Channel.channelReaders", "from": "dms-source", "to": "g1" }),
             json!({ "op": "link", "reference": "dms:ScanSource.readers", "from": "dms-source", "to": "g1" }),
-            json!({ "op": "link", "reference": "dms:Channel.channelReaders", "from": "dms-source", "to": "a2" }),
             json!({ "op": "link", "reference": "dms:ScanSource.readers", "from": "dms-source", "to": "a2" }),
         ]
     );
+    // the channel's readers grant: linked by the carrier after the room, so that the module's
+    // hook finds the room when it makes their assignments
     assert_eq!(
         system.ops(),
         vec![
             json!({ "op": "link", "reference": "dms:Channel.channelRoom", "from": "src-1", "to": "room-1" }),
             json!({ "op": "link", "reference": "dms:ScanSource.room", "from": "src-1", "to": "room-1" }),
+            json!({ "op": "link", "reference": "dms:Channel.channelReaders", "from": "src-1", "to": "g1" }),
+            json!({ "op": "link", "reference": "dms:Channel.channelReaders", "from": "src-1", "to": "a2" }),
         ]
     );
 }

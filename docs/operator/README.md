@@ -78,15 +78,20 @@ room.
 1. **At the sync of the tenant** the kernel installs the module's new carrier `readers` and the
    filing rule `documentsAtChannel`, and runs the rule over the whole stock in batches: every
    document with `channel` is placed into its channel's room and leaves the module room `dms`. The
-   lifecycle hook then gives the readers of every channel with a room their assignments
-   (`dms:channelReader`, or `dms:sourceReader` at a scan source), in sections of 100 channels, as
-   the carrier `readers`. Assignments an administrator made by hand stay and are not made twice.
-2. **Run `upgradeStock` once more**: its steps `readers` and `rooms` catch what the sync left (a
-   reader without an assignment, a document outside its channel's room) and count it in
+   sync grants no rights.
+2. **Review the readers before upgrading.** `upgradeStock` grants: its step `readers` names, at
+   each channel made by `dms`, the readers its scan source kept (`readers` of 0.5) and gives every
+   named reader `dms:sourceReader` (`dms:channelReader` at other channels) at the channel's room.
+   A list that named someone only for show now gives that one the right to read the channel's
+   documents: correct the scan sources' `readers` first. Its step `rooms` moves the documents into
+   their channel's rooms, so who may read a document follows the channel from then on.
+3. **Run `upgradeStock` once more**: the steps `readers` and `rooms` count what they did in
    `readers.granted` and `rooms.placed`; `rooms.withoutRoom` counts documents of a channel that has
-   no room, which stay where they are. `dms:stockResponsible` may now call it as well as a clerk.
+   no room, which stay where they are, and `channels.withoutRoom` and `channels.foreignTypes` count
+   documents left without `channel`. Assignments an administrator made by hand stay and are not
+   made twice. `dms:stockResponsible` may now call it as well as a clerk.
    Measure the duration of the calls as for 0.5; the two steps take at most 50 objects per call.
-3. Frozen channels and frozen documents are left as they are.
+4. Frozen channels and frozen documents are left as they are.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 

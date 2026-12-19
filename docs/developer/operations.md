@@ -496,40 +496,54 @@ their parameters, answers and errors in the client contract
   hook's own counts (`frozen`, `frozenIds`) are not shown to anyone. A refusal
   names the scan source in `params.id`.
 
-### Readers, filing rule and `deleteScanSource` (since 0.6.0-alpha.2)
+### Readers, filing rule, `deleteChannel` and `deleteScanSource` (since 0.6.0-alpha.2)
 
 - **Hook `keepReaders`** (phase `after`, on `link` and `unlink` of `dms:Channel`
-  at `channelReaders` and `channelRoom`; `hookOnly`), as the carrier `readers`
-  (profile `readerGrantor`: `grant` and `read` on `base:Assignment`, read on
-  documents, images, channels, scan sources, accounts, groups and rooms): a reader
-  linked gets an assignment of `dms:channelReader` (`dms:sourceReader` when the
-  object also carries `dms:ScanSource`) at the channel's room, one order per
-  assignment (`create` with `profile` and the holder link); a reader unlinked
-  loses the assignments of that profile at that room whose `origin` is
-  `module:dms`; a room linked grants every reader, a room unlinked revokes every
-  reader's. An existing assignment of the profile, holder and room (without
-  `profileRooms`) is not made twice. A channel without a room grants nothing; a
-  channel gone in the order is passed over.
-- **Lifecycle hook `upgradeChannels`** gets a second phase (`state.phase:
-  "readers"`): every channel's readers their assignments, as `readers`,
-  answering `readers: {channels, granted}`.
+  at `channelReaders`; `hookOnly`), as the carrier `readers` (profile
+  `readerGrantor`: `grant` and `read` on `base:Assignment`, read on documents,
+  images, channels, scan sources, accounts, groups and rooms): a reader linked
+  gets an assignment of `dms:channelReader` (`dms:sourceReader` when the object
+  also carries `dms:ScanSource`) at the channel's room, when that room lies
+  directly under the module room (a room `dms` made); one order per assignment
+  (`create` with `profile` and the holder link, under a local name of its own,
+  as local names are unique in the whole order, hooks included). A reader
+  unlinked loses the assignments of that profile at that room whose `origin` is
+  `module:dms`. An existing assignment of the profile, holder and room (without
+  `profileRooms`) is not made twice. A channel without a room grants nothing.
+  Finding the module's assignments reads every assignment of the holder: the
+  kernel's filters cannot name a holder or a room by id.
+- **Guards** (`guardChannel`, phase `before`): links of `channelReaders` only
+  by a channel admin (`create@dms:Channel` at the module room) and only at a
+  channel whose room `dms` made; links of `dms:Document.channel` only by the
+  module's carriers; a delete of a channel with readers only by the module's
+  carriers (`deleteChannel`, `deleteScanSource`), since a hook cannot write when
+  an object is deleted. A caller who can neither read nor write the object nor
+  create such objects where it lies is left to the kernel's own answer.
+- **The lifecycle hook `upgradeChannels`** links no readers: linking grants,
+  and the upgrade grants in the step `readers` of `upgradeStock`.
 - **Placement rule `documentsAtChannel`** (`module.ts`, `placements`):
   `dms:Document` on `channel`, `place` at `channel.channelRoom`, `leave` `@dms`,
   `fallback` `@dms`. Applied by the kernel as the carrier `system`, which has
-  `place` and `remove` on documents everywhere. `channelRoom` becomes a room end
-  of the kernel: only the module's code links it.
+  `place` and `remove` on documents everywhere, but not on other modules' types:
+  documents with such a type are never linked to a channel (`import` refuses
+  `types`, the step `channels` leaves them). `channelRoom` becomes a room end of
+  the kernel: only the module's code links it.
 - **Foreign facet types.** `guardChannel` lets another module's carrier create a
   new object of a type of its own namespace together with `dms:Channel` (plain
   attributes only); `adoptChannel` then links the room of a channel that has
-  none.
-- **`deleteScanSource`** `{id}` → `{id, room, readers}`, as the carrier
-  `system`: the caller reads the source (`object.not_found` otherwise) and has
-  `write@dms:ScanSource` and `delete@dms:Channel` on it (`rights.denied`); it is a
-  scan source (`dms.bad_params`), not frozen (`object.frozen`), without documents
-  at `imports` or `arrivals` (`dms.source_in_use`, `documents`). One order:
-  unlink every reader (the hook revokes), delete the source, delete its room.
-  `keeper` deletes channels and scan sources everywhere and rooms in `dms`;
-  `channelAdmin` and `sourceAdmin` no longer delete scan sources.
+  none, or moves the link to the object's new room (`rehomed: true`). The rooms
+  of the object are read as `system`.
+- **`deleteChannel`** and **`deleteScanSource`** `{id}` → `{id, room, readers}`,
+  as the carrier `system`: the caller reads the channel (`object.not_found`
+  otherwise), may write it (and the scan source) and holds
+  `create@dms:Channel` at the module room (`rights.denied`); `deleteChannel`
+  takes a channel that is no scan source with a room `dms` made,
+  `deleteScanSource` a scan source (`dms.bad_params`); not frozen
+  (`object.frozen`), without documents at `imports` or `arrivals`
+  (`dms.source_in_use`, `documents`). One order: unlink every reader (the hook
+  revokes), delete the channel, delete its room. `keeper` deletes channels and
+  scan sources everywhere and rooms in `dms`; `channelAdmin` and `sourceAdmin`
+  no longer delete either directly.
 
 ### `file`
 
@@ -770,7 +784,7 @@ unmigratableIds?, passes?, more?, next?}`
 Brings the stock of versions before 0.5 over to the records as objects of
 their own, one budgeted part per call, as the module's carrier `system`. For a
 clerk in the module room, or since 0.6.0-alpha.2 `dms:stockResponsible` there
-(asked as `history@base:Room` on the module room; `rights.denied` otherwise): the work covers the whole
+(asked as `create@dms:UpgradeFailure` at the work room; `rights.denied` otherwise): the work covers the whole
 tenant, as `sweepRecords` does. Call it without `next` to start, then again with
 `next` of each answer, unchanged, as long as the answer has `more: true`; a value
 of another form is `dms.bad_params`. Without `next` it starts from the
@@ -816,12 +830,16 @@ The steps, in this order:
 5. **Binders.** Each link `concerns` from a document to a `dms:Binder`
    becomes a link at `dms:Binder.items`; the link `concerns` is then ended.
 6. **Channels** (since 0.6.0-alpha.1). Each document with `source` and without
-   `channel` that is not frozen gets `channel` set to its source.
-7. **Readers** (since 0.6.0-alpha.2). Each channel with a room and readers that
-   is not frozen: for each reader without its assignment at the room, the link
-   at `channelReaders` is ended and made again in one order, and the module's
-   hook `keepReaders` makes the assignment (the carrier `system` reads
-   assignments but grants none). Counted in `readers.channels` and
+   `channel` that is not frozen gets `channel` set to its source. Left with
+   `source` only (unmigratable): documents whose channel has no room
+   (`channels.withoutRoom`; the filing rule could not place them) and documents
+   with a type of another module (`channels.foreignTypes`).
+7. **Readers** (since 0.6.0-alpha.2). Each channel with a room `dms` made that
+   is not frozen: the readers its scan source kept are linked at
+   `channelReaders`, and for each reader without its assignment at the room the
+   link is ended and made again, in one order; the module's hook `keepReaders`
+   makes the assignments (the carrier `system` reads assignments but grants
+   none). Counted in `readers.channels` and, after the order went through,
    `readers.granted`.
 8. **Rooms** (since 0.6.0-alpha.2). Each document of a channel that lies in no
    channel's room and is not frozen is placed into its channel's room; the
@@ -847,7 +865,7 @@ over drops out of it:
 | 4 | `dms:upgradeMdplain` | documents with `md` (`_texts.md.exists()`): whether `mdplain` differs is no filter, so this step compares |
 | 5 | `dms:upgradeBinder` | binders still linked by `concerns` (`documents.exists()`) |
 | 6 | `dms:upgradeChannel` | documents with `source`, without `channel`, not frozen |
-| 7 | `dms:upgradeReaders` | channels with a room and readers, not frozen: whether an assignment is missing is no filter, so this step compares |
+| 7 | `dms:upgradeReaders` | channels with a room, not frozen: whether a reader or an assignment is missing is no filter, so this step compares |
 | 8 | `dms:upgradeRoom` | documents with `channel` that lie in no channel's room (`not(_room.channel.exists())`), not frozen |
 
 A query may follow reference ends only through a named filter alone, so

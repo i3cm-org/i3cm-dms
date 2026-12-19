@@ -774,7 +774,10 @@ fn carrier_account(id: &str, key: &str) -> Value {
             "parts": [{ "type": "base:Registered", "attributes": { "key": key } }], "references": {} })
 }
 
-fn room_view(id: &str, refs: Value) -> Value {
+fn room_view(id: &str, mut refs: Value) -> Value {
+    if refs.get("parent").is_none() {
+        refs["parent"] = json!(["room-mail"]);
+    }
     json!({ "id": id, "types": [{ "type": "base:Room" }], "references": refs })
 }
 
@@ -796,6 +799,11 @@ fn mail_tenant() -> Fake {
         json!({ "id": "acct-person", "types": [{ "type": "base:Person" }, { "type": "base:PersonAccount" }], "references": {} }),
     );
     f.unknown_types = vec!["mail:Nope".into()];
+    // the mailbox as the carrier of dms reads it (with every room it lies in)
+    f.views.insert(
+        MB.into(),
+        json!({ "id": MB, "rooms": ["room-mb", "room-taken"], "types": [{ "type": "mail:Mailbox" }], "references": {} }),
+    );
     f
 }
 
@@ -1041,8 +1049,11 @@ fn only_the_carriers_set_room_kind_and_ingest_lists() {
         let e = guard("acct-intake", p.clone()).unwrap_err();
         assert!(e.contains("\"what\":\"channelRoom\""), "{e}");
         assert!(guard("acct-dms-rooms", p).is_ok());
-        // a link hook on another end (none is declared) or reference passes
-        let other = json!({ "phase": "before", "on": on, "type": "dms:Channel", "id": CH, "end": "channelReaders", "other": "g1", "reference": "dms:Channel.channelReaders", "op": {} });
+        // naming readers grants them: not for the intake role
+        let readers = json!({ "phase": "before", "on": on, "type": "dms:Channel", "id": CH, "end": "channelReaders", "other": "g1", "reference": "dms:Channel.channelReaders", "op": {} });
+        assert!(guard("acct-intake", readers).unwrap_err().contains("\"what\":\"channelReaders\""));
+        // a link hook on another reference passes
+        let other = json!({ "phase": "before", "on": on, "type": "dms:Channel", "id": CH, "end": "x", "other": "g1", "reference": "dms:Channel.x", "op": {} });
         assert!(guard("acct-intake", other).is_ok());
     }
     // create: a channel of createChannel, but no ingest lists and no attach to an existing object
@@ -1105,14 +1116,12 @@ fn every_scan_source_becomes_a_channel_frozen_ones_are_reported() {
     ]);
     let out = upgrade_channels(
         &system,
-        &system,
         &json!({ "on": "upgrade", "module": "dms", "from": "0.5.4", "to": "0.6.0-alpha.1" }),
     )
     .unwrap();
-    let channels = json!({ "attached": 2, "present": 1, "frozen": 1, "frozenIds": ["s3"], "withoutRoom": 1 });
     assert_eq!(
         out,
-        json!({ "channels": channels, "more": true, "state": { "phase": "readers", "channels": channels } })
+        json!({ "channels": { "attached": 2, "present": 1, "frozen": 1, "frozenIds": ["s3"], "withoutRoom": 1 } })
     );
     assert_eq!(
         system.orders.borrow()[0],
@@ -1120,8 +1129,6 @@ fn every_scan_source_becomes_a_channel_frozen_ones_are_reported() {
             { "op": "attach", "id": "s1", "type": "dms:Channel", "values": { "name": "Scanner s1", "kind": "scanner", "state": "active",
                 "location": "/srv/scans", "lastImportAt": "2026-12-01T08:00:00Z" } },
             { "op": "link", "reference": "dms:Channel.channelRoom", "from": "s1", "to": "room-1" },
-            { "op": "link", "reference": "dms:Channel.channelReaders", "from": "s1", "to": "g1" },
-            { "op": "link", "reference": "dms:Channel.channelReaders", "from": "s1", "to": "a2" },
         ])
     );
     assert_eq!(system.orders.borrow()[1].as_array().unwrap().len(), 1, "s4: attach only");
@@ -1145,27 +1152,18 @@ fn the_hook_goes_on_in_sections_with_the_carriers_rights() {
         ..system_with(views)
     };
     let first = atomically(&[&system], || {
-        upgrade_channels(
-            &system,
-            &system,
-            &json!({ "on": "activate", "module": "dms", "version": "0.6.0-alpha.1" }),
-        )
+        upgrade_channels(&system, &json!({ "on": "activate", "module": "dms", "version": "0.6.0-alpha.1" }))
     })
     .unwrap();
     assert_eq!(first["more"], true);
     assert_eq!(first["state"]["after"], "s099");
     assert_eq!(first["state"]["channels"]["attached"], 100);
     let p = json!({ "on": "activate", "module": "dms", "state": first["state"], "section": 1 });
-    let second = atomically(&[&system], || upgrade_channels(&system, &system, &p)).unwrap();
-    assert_eq!(second["state"]["phase"], "readers", "then the readers' assignments");
+    let second = atomically(&[&system], || upgrade_channels(&system, &p)).unwrap();
+    assert!(second.get("more").is_none());
     assert_eq!(second["channels"]["attached"], 150);
-    // without read on carriers, the readers cannot be linked
-    let blind = Fake {
-        rights: Some(keeper().into_iter().filter(|r| r != "read@base:Carrier").collect()),
-        ..system_with(vec![old_source("s1", Some("r"), &["g1"])])
-    };
-    let e = atomically(&[&blind], || upgrade_channels(&blind, &blind, &json!({}))).unwrap_err();
-    assert!(e.contains("base:Carrier"), "{e}");
+    // the hook links no readers: linking grants, and the lifecycle hook grants nothing
+    assert!(!system.ops().iter().any(|o| o["reference"] == "dms:Channel.channelReaders"));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1186,7 +1184,8 @@ fn module_declares_channels() {
         let entry = &flat[at..at + flat[at..].find('}').unwrap()];
         assert!(!entry.contains(flag), "{flag}");
     }
-    assert!(flat.contains(r#"{ name: "upgradeChannels", hookOnly: true, impersonates: ["readers"] },"#));
+    assert!(flat.contains(r#"{ name: "upgradeChannels", hookOnly: true },"#));
+    assert!(flat.contains(r#"{ type: "dms:Channel", on: "delete", phase: "before", op: "guardChannel" },"#));
     assert!(flat.contains(r#"{ name: "keepReaders", hookOnly: true, impersonates: ["readers"] },"#));
     assert!(flat.contains(r#"{ name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms"] },"#));
     for on in [r#"on: "create", phase: "before""#, r#"on: "update", phase: "before""#] {
@@ -1203,13 +1202,17 @@ fn module_declares_channels() {
         assert!(flat.contains(&format!(
             r#"{{ type: "dms:Channel", on: "{on}", end: "channelRoom", phase: "before", op: "guardChannel" }}"#
         )));
-        for end in ["channelRoom", "channelReaders"] {
-            assert!(flat.contains(&format!(
-                r#"{{ type: "dms:Channel", on: "{on}", end: "{end}", phase: "after", op: "keepReaders" }}"#
-            )));
-        }
+        assert!(flat.contains(&format!(
+            r#"{{ type: "dms:Channel", on: "{on}", end: "channelReaders", phase: "before", op: "guardChannel" }}"#
+        )));
+        assert!(flat.contains(&format!(
+            r#"{{ type: "dms:Channel", on: "{on}", end: "channelReaders", phase: "after", op: "keepReaders" }}"#
+        )));
+        assert!(flat.contains(&format!(
+            r#"{{ type: "dms:Document", on: "{on}", end: "channel", phase: "before", op: "guardChannel" }}"#
+        )));
     }
-    assert_eq!(flat.matches(r#"on: "link""#).count() + flat.matches(r#"on: "unlink""#).count(), 6);
+    assert_eq!(flat.matches(r#"on: "link""#).count() + flat.matches(r#"on: "unlink""#).count(), 8);
     assert!(include_str!("../../../../i3cm/types/documents.ts").contains(r#"channelRoom?: Ref<Room, "channel", "0..1">;"#));
     assert!(flat.contains(r#"{ sign: "+", art: ["read"], types: ["base:Registered"], room: "root" }"#));
     assert!(flat.contains(r#"{ on: "activate", op: "upgradeChannels" },"#));
@@ -1225,6 +1228,7 @@ fn module_declares_channels() {
         "upgradeChannels",
         "keepReaders",
         "deleteScanSource",
+        "deleteChannel",
     ] {
         assert!(component.contains(&format!("\"{op}\" =>")), "{op} dispatched");
     }
@@ -1240,31 +1244,38 @@ fn module_declares_channels() {
         rest[..rest.find("] },").unwrap()].to_string()
     };
     assert!(
-        profile("channelAdmin").contains(r#"art: ["read", "write", "create", "delete"], types: ["dms:Channel"], room: "dms" }"#)
+        profile("channelAdmin").contains(r#"art: ["read", "write", "create"], types: ["dms:Channel"], room: "dms" }"#)
             && profile("channelAdmin").contains(r#"art: ["read", "write", "create"], types: ["dms:ScanSource"], room: "dms" }"#),
-        "a scan source goes only through deleteScanSource"
+        "channels and scan sources go only through deleteChannel and deleteScanSource"
     );
     assert!(
-        profile("sourceAdmin").contains(r#"art: ["read", "write", "create", "delete"], types: ["dms:Channel"], room: "dms" }"#)
+        profile("sourceAdmin").contains(r#"art: ["read", "write", "create"], types: ["dms:Channel"], room: "dms" }"#)
             && profile("sourceAdmin").contains(r#"art: ["read", "write", "create"], types: ["dms:ScanSource"], room: "dms" }"#),
-        "a scan source goes only through deleteScanSource"
+        "channels and scan sources go only through deleteChannel and deleteScanSource"
     );
     assert!(profile("intakeResponsible").contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:Channel"], room: "root" }"#));
     assert!(
         profile("preparationResponsible")
             .contains(r#"{ sign: "+", art: ["read", "history"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" }"#)
     );
-    // the marker by which `upgradeStock` recognises the stock role: a right that writes nothing
-    assert!(profile("stockResponsible").contains(r#"{ sign: "+", art: ["read", "history"], types: ["base:Room"], room: "dms" }"#));
+    // the marker by which `upgradeStock` recognises the stock role: create on the marks, which no
+    // other profile shipped holds (granting the profile grants the operation)
+    assert!(
+        profile("stockResponsible").contains(r#"{ sign: "+", art: ["read", "create"], types: ["dms:UpgradeFailure"], room: "dms-work" }"#)
+    );
     assert!(
         profile("preparationResponsible").contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" }"#)
     );
-    assert!(profile("stockResponsible").contains(r#"{ sign: "+", art: ["read"], types: ["dms:UpgradeFailure"], room: "dms-work" }"#));
     for role in ["preparationResponsible", "stockResponsible"] {
-        assert!(
-            !profile(role).contains(r#""write""#) && !profile(role).contains(r#""create""#),
-            "{role} reads only (and acts through the module's operations)"
-        );
+        assert!(!profile(role).contains(r#""write""#), "{role} writes nothing directly");
+    }
+    // no other profile shipped carries the markers of the two roles
+    for (role, marker) in [
+        ("preparationResponsible", r#""history"], types: ["dms:RenderRecord""#),
+        ("stockResponsible", r#""create"], types: ["dms:UpgradeFailure""#),
+    ] {
+        let profiles = &flat[flat.find("export const profiles").unwrap()..flat.find("export const carriers").unwrap()];
+        assert_eq!(profiles.matches(marker).count(), 1, "{role}: the marker {marker} once");
     }
     assert!(profile("importer").contains(r#"{ sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" }"#));
     // the types: a scan source is a facet of a channel; a channel never freezes
@@ -1333,7 +1344,7 @@ fn the_hook_checks_before_it_writes_and_names_what_fails() {
     system
         .views
         .insert("other".into(), channel("other", "Other", "folder", "active", Some("room-2")));
-    let out = upgrade_channels(&system, &system, &json!({})).unwrap();
+    let out = upgrade_channels(&system, &json!({})).unwrap();
     assert_eq!(out["channels"]["attached"], 2);
     assert_eq!(out["channels"]["withoutRoom"], 1);
     let orders = system.orders.borrow();
@@ -1346,7 +1357,7 @@ fn the_hook_checks_before_it_writes_and_names_what_fails() {
         fail_at: Some(("s2".into(), crate::error("lock.held", "held", json!({ "id": "s2" })))),
         ..system_with(vec![old_source("s1", Some("room-1"), &[]), old_source("s2", Some("room-2"), &[])])
     };
-    let e = upgrade_channels(&failing, &failing, &json!({})).unwrap_err();
+    let e = upgrade_channels(&failing, &json!({})).unwrap_err();
     assert!(
         e.contains("\"lock.held\"") && e.contains("\"id\":\"s2\"") && e.contains("createChannel"),
         "{e}"
@@ -1355,7 +1366,7 @@ fn the_hook_checks_before_it_writes_and_names_what_fails() {
     let mut s1 = old_source("s1", Some("room-1"), &[]);
     s1["types"].as_array_mut().unwrap().push(json!({ "type": "dms:Channel" }));
     let again = system_with(vec![s1, old_source("s2", Some("room-2"), &[])]);
-    let out = upgrade_channels(&again, &again, &json!({})).unwrap();
+    let out = upgrade_channels(&again, &json!({})).unwrap();
     assert_eq!(
         (out["channels"]["attached"].clone(), out["channels"]["present"].clone()),
         (json!(1), json!(1))
@@ -1813,4 +1824,113 @@ fn only_a_foreign_carrier_with_its_own_type_and_plain_values_passes() {
     };
     let e = guard_channel(&writer, &mail_tenant(), &["acct-dms-system".to_string()], &link).unwrap_err();
     assert!(e.contains("\"dms.channel_managed\""), "{e}");
+}
+
+/// The root room and the rooms of dms are no channel's room for `adoptChannel`.
+#[test]
+fn adopt_channel_refuses_the_root_room_and_the_rooms_of_dms() {
+    for (room, view) in [
+        (
+            "r-root",
+            json!({ "id": "r-root", "types": [{ "type": "base:Room" }], "references": {} }),
+        ),
+        ("r-dms", room_view("r-dms", json!({ "parent": ["r-root"] }))),
+    ] {
+        let mut system = mail_tenant();
+        system.rooms = json!({ "dms": "r-dms", "dms-work": "r-work" });
+        system.views.insert(room.into(), view);
+        system.views.insert(
+            MB.into(),
+            json!({ "id": MB, "rooms": [room], "types": [{ "type": "mail:Mailbox" }], "references": {} }),
+        );
+        let caller = Fake {
+            me: MAIL_CARRIER.into(),
+            may_on: vec![(MB.into(), "write@mail:Mailbox".into())],
+            ..Fake::default()
+        }
+        .with(
+            MB,
+            json!({ "id": MB, "rooms": [room], "types": [{ "type": "mail:Mailbox" }], "references": {} }),
+        );
+        let mut p = adopt_params();
+        p["room"] = json!(room);
+        let e = adopt_channel(&caller, &system, &p).unwrap_err();
+        assert!(e.contains("\"dms.bad_params\"") && e.contains("root room"), "{room}: {e}");
+        assert!(system.orders.borrow().is_empty());
+    }
+}
+
+/// An adopted channel moves with its object: `adoptChannel` with another room relinks the room
+/// after the same checks; a channel made by dms keeps its room; a document of another module's
+/// type at the channel refuses the move.
+#[test]
+fn an_adopted_channel_moves_to_its_objects_new_room() {
+    let moved = || {
+        let mut system = mail_tenant();
+        let mut mb = channel(MB, "info@", "mailbox", "active", Some("room-mb"));
+        mb["rooms"] = json!(["room-mb", "room-new"]);
+        mb["types"].as_array_mut().unwrap().insert(0, json!({ "type": "mail:Mailbox" }));
+        system.views.insert(MB.into(), mb);
+        system.views.insert("room-new".into(), room_view("room-new", json!({})));
+        system
+    };
+    let mut p = adopt_params();
+    p["room"] = json!("room-new");
+    let system = moved();
+    let out = adopt_channel(&mail_carrier(), &system, &p).unwrap();
+    assert_eq!(out, json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true }));
+    let ops = system.ops();
+    assert_eq!(
+        &ops[ops.len() - 2..],
+        &[
+            json!({ "op": "unlink", "id": MB, "end": "channelRoom", "target": "room-mb" }),
+            json!({ "op": "link", "reference": "dms:Channel.channelRoom", "from": MB, "to": "room-new" }),
+        ]
+    );
+    // a room the object does not lie in, a room of another channel
+    for (room, why) in [("room-other", "not a room the object lies in"), ("room-taken", "another channel")] {
+        let mut system = moved();
+        if room == "room-taken" {
+            system.views.get_mut(MB).unwrap()["rooms"] = json!(["room-mb", "room-taken"]);
+        }
+        let mut p = adopt_params();
+        p["room"] = json!(room);
+        let e = adopt_channel(&mail_carrier(), &system, &p).unwrap_err();
+        assert!(e.contains("\"dms.bad_params\"") && e.contains(why), "{room}: {e}");
+        assert!(system.orders.borrow().is_empty());
+    }
+    // a document of another module's type at the channel
+    let mut system = moved();
+    system.views.get_mut(MB).unwrap()["references"]["arrivals"] = json!(["m1"]);
+    system.views.insert(
+        "m1".into(),
+        json!({ "id": "m1", "types": [{ "type": "mail:Mail" }], "references": {} }),
+    );
+    let e = adopt_channel(&mail_carrier(), &system, &p).unwrap_err();
+    assert!(e.contains("\"dms.channel_foreign_documents\""), "{e}");
+    // a channel made by dms keeps its room
+    let mut system = moved();
+    system.rooms = json!({ "dms": "r-dms" });
+    system
+        .views
+        .insert("room-mb".into(), room_view("room-mb", json!({ "parent": ["r-dms"] })));
+    let e = adopt_channel(&mail_carrier(), &system, &p).unwrap_err();
+    assert!(e.contains("does not change"), "{e}");
+}
+
+/// The room check reads the object's rooms as the carrier of dms: a module carrier that reads no
+/// rooms (its view of the object lists none) still adopts its object.
+#[test]
+fn adopt_channel_reads_the_rooms_as_the_carrier() {
+    let blind_to_rooms = Fake {
+        me: MAIL_CARRIER.into(),
+        may_on: vec![(MB.into(), "write@mail:Mailbox".into())],
+        ..Fake::default()
+    }
+    .with(
+        MB,
+        json!({ "id": MB, "rooms": [], "types": [{ "type": "mail:Mailbox" }], "references": {} }),
+    );
+    let out = adopt_channel(&blind_to_rooms, &mail_tenant(), &adopt_params()).unwrap();
+    assert_eq!(out["adopted"], true);
 }

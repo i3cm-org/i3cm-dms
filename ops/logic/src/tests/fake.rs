@@ -194,7 +194,6 @@ impl Fake {
                 !frozen
                     && crate::view::has_type(v, crate::CHANNEL)
                     && v["references"]["channelRoom"].as_array().is_some_and(|a| !a.is_empty())
-                    && v["references"]["channelReaders"].as_array().is_some_and(|a| !a.is_empty())
             }
             // `channel.exists() and not(_room.channel.exists()) and not(_frozen = true)`: in no room
             // a channel of the test host links at `channelRoom`
@@ -434,9 +433,8 @@ impl Host for Fake {
     }
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
         let is_room = self.room_ids.iter().any(|r| r == id) || self.views.get(id).is_some_and(|v| crate::view::has_type(v, crate::ROOM));
-        // at a room the kernel answers `create@ns:Type`, and a right on the room itself
-        // (`history@base:Room`, the marker of the role responsible for the stock upgrade)
-        if is_room && !art.starts_with("create@") && art != "history@base:Room" {
+        // at a room the kernel answers only `create@ns:Type`
+        if is_room && !art.starts_with("create@") {
             return Ok(false);
         }
         let listed = |art: &str| self.may.iter().any(|a| a == art) || self.may_on.iter().any(|(i, a)| i == id && a == art);

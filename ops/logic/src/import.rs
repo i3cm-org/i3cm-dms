@@ -49,6 +49,15 @@ pub const MAX_CONCERNS: usize = 100;
 const DOC_REF: &str = "dms-import";
 
 pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
+    // documents of other modules' types never come through a channel: the module's filing rule
+    // could not place them; their module imports them and puts them where they belong
+    if params.get("types").is_some_and(|v| !v.is_null()) {
+        return Err(bad_param(
+            "types",
+            "import stores documents of dms only",
+            "leave out types; a module with types of its own imports its objects itself and records where they arrived",
+        ));
+    }
     let ticket = ticket(
         params,
         "ticket",

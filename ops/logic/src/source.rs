@@ -13,10 +13,15 @@
 //!
 //! `createScanSource`, the former way, creates one object with both types: a channel of kind
 //! `scanner` and its scan source, with the same values in the attributes of both (those of the
-//! scan source are kept for one release) and the room and readers linked at both. `readers` gives no
-//! right by itself: a reader reads the channel and its documents through an assignment of
-//! `dms:channelReader` at the channel's room. `createChannel` takes no readers; they are written
-//! to the channel afterwards.
+//! scan source are kept for one release) and the room and readers linked at both: the scan
+//! source's readers in the caller's identity, the channel's readers by `system` after the room, so
+//! that the module's hook `keepReaders` finds the room when it grants each one
+//! `dms:sourceReader` there. `createChannel` takes no readers; a channel admin links them to the
+//! channel afterwards.
+//!
+//! `deleteScanSource {id}` and `deleteChannel {id}` -> `{id, room, readers}` delete a scan source,
+//! or another channel the module made, with its room in one order, after unlinking its readers
+//! (the hook ends their assignments); a channel adopted from another module is its module's.
 
 use serde_json::{Map, Value, json};
 
@@ -127,8 +132,9 @@ fn create(
         types.insert(SCAN_SOURCE.into(), Value::Object(attrs));
     }
     let mut ops = vec![json!({ "op": "create", "ref": "dms-source", "room": room, "types": types })];
+    // the caller links the scan source's readers (it must be able to read them); the channel's
+    // readers, which grant, follow as `system` after the room
     for r in readers {
-        ops.push(json!({ "op": "link", "reference": LINK_CHANNEL_READERS, "from": "dms-source", "to": r }));
         ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "dms-source", "to": r }));
     }
     let id = created(&caller.order(&Value::Array(ops))?, "dms-source")?;
@@ -136,6 +142,9 @@ fn create(
     let mut links = vec![json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room })];
     if scan_source {
         links.push(json!({ "op": "link", "reference": LINK_SOURCE_ROOM, "from": id, "to": room }));
+    }
+    for r in readers {
+        links.push(json!({ "op": "link", "reference": LINK_CHANNEL_READERS, "from": id, "to": r }));
     }
     system.order(&Value::Array(links))?;
     Ok(json!({ "id": id, "room": room }))
@@ -149,54 +158,90 @@ fn has_credentials(location: &str) -> bool {
 }
 
 /// `deleteScanSource {id} -> {id, room, readers}`: deletes a scan source (and the channel it is,
-/// one object) with its room, in one order as the carrier `system`, after the checks:
+/// one object) with its room; see [`delete_channel`] for the checks and the order.
+pub fn delete_scan_source(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    delete(caller, system, params, true)
+}
+
+/// `deleteChannel {id} -> {id, room, readers}`: deletes a channel the module made (not a scan
+/// source, not an adopted channel) with its room, in one order as the carrier `system`, after the
+/// checks:
 ///
-/// 1. the caller reads the source (`object.not_found`, as the kernel answers for an object the
-///    caller cannot see, otherwise) and may write it as a scan source and delete it as a channel
-///    (`write@dms:ScanSource`, `delete@dms:Channel`: `dms:channelAdmin`; `rights.denied`);
-/// 2. it is a scan source (`dms.bad_params` otherwise), not frozen (`object.frozen`);
+/// 1. the caller reads the channel (`object.not_found`, as the kernel answers for an object the
+///    caller cannot see, otherwise), may write it (and, for a scan source, write it as one) and
+///    is a channel admin (`create@dms:Channel` at the module room; `rights.denied`);
+/// 2. `deleteChannel`: a channel that is no scan source (`deleteScanSource` for those) whose room,
+///    if any, the module made (an adopted channel is its module's; `dms.bad_params`);
+///    `deleteScanSource`: a scan source (`dms.bad_params`); not frozen (`object.frozen`);
 /// 3. no document came from it or arrived through it (`source`, `channel`): `dms.source_in_use`
 ///    with the count, to be filed or deleted first. Anything else left in its room makes the
 ///    kernel refuse the deletion of the room, and with it the whole order.
 ///
 /// The order ends the links to the readers first (the module's hook ends their assignments at the
-/// room), then deletes the source and its room. An assignment someone else made at the room makes
-/// the deletion of the room fail with the kernel's refusal: nothing is deleted then.
-pub fn delete_scan_source(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = required(params, "id", "give the id of the scan source")?;
+/// room), then deletes the channel and its room. An assignment someone else made at the room makes
+/// the deletion of the room fail with the kernel's refusal: nothing is deleted then. The room of a
+/// scan source without `channelRoom` is taken from its `room` only when that room names this
+/// source at `scanSource` and no channel links it.
+pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    delete(caller, system, params, false)
+}
+
+fn delete(caller: &dyn Host, system: &dyn Host, params: &Value, scan: bool) -> Result<Value, String> {
+    let what = if scan { "scan source" } else { "channel" };
+    let id = required(params, "id", &format!("give the id of the {what}"))?;
     let not_found = || error("object.not_found", "no such object", json!({ "id": id }));
     if caller.get(id).is_err() {
         return Err(not_found());
     }
     let view = system.get(id).map_err(|_| not_found())?;
-    if !caller.may(id, &format!("write@{SCAN_SOURCE}"))? || !caller.may(id, &format!("delete@{CHANNEL}"))? {
+    let admin = module_room(system).is_ok_and(|m| caller.may(&m, &format!("create@{CHANNEL}")).unwrap_or(false));
+    let writes = caller.may(id, &format!("write@{CHANNEL}"))? && (!scan || caller.may(id, &format!("write@{SCAN_SOURCE}"))?);
+    if !admin || !writes {
         return Err(error(
             "rights.denied",
-            "deleting a scan source needs the right to write it and to delete it as a channel",
+            &format!("deleting a {what} needs the right to write it and the profile dms:channelAdmin"),
             json!({ "id": id, "hint": "use an account with the profile dms:channelAdmin" }),
         ));
     }
-    if !has_type(&view, SCAN_SOURCE) {
+    let Some(channel) = crate::channel::Channel::of(&view) else {
+        return Err(bad_param("id", "not a channel", "give the id of a channel"));
+    };
+    let is_source = has_type(&view, SCAN_SOURCE);
+    if scan && !is_source {
         return Err(bad_param(
             "id",
             "not a scan source",
-            "give the id of a scan source; other channels are deleted directly",
+            "give the id of a scan source; other channels go with deleteChannel",
+        ));
+    }
+    if !scan && is_source {
+        return Err(bad_param("id", "a scan source", "delete a scan source with deleteScanSource"));
+    }
+    if !scan && channel.room.as_deref().is_some_and(|r| !crate::channel::is_dms_room(system, r)) {
+        return Err(bad_param(
+            "id",
+            "a channel adopted from another module",
+            "the module that owns the object deletes it (its channel first, then its room)",
         ));
     }
     if is_frozen(&view) {
-        return Err(error("object.frozen", "the scan source is frozen", json!({ "id": id })));
+        return Err(error("object.frozen", &format!("the {what} is frozen"), json!({ "id": id })));
     }
     let documents = all_ends(system, id, &view, END_IMPORTS)?.len() + all_ends(system, id, &view, END_ARRIVALS)?.len();
-    let room = crate::channel::Channel::of(&view)
-        .and_then(|c| c.room)
-        .or_else(|| listed(&view, crate::END_ROOM).into_iter().next());
     if documents > 0 {
         return Err(error(
             "dms.source_in_use",
-            "documents still come from this scan source",
-            json!({ "id": id, "documents": documents, "hint": "file the documents into another room or delete them, then delete the scan source" }),
+            &format!("documents still come from this {what}"),
+            json!({ "id": id, "documents": documents, "hint": format!("file the documents into another room or delete them, then delete the {what}") }),
         ));
     }
+    let room = channel.room.or_else(|| {
+        listed(&view, crate::END_ROOM).into_iter().next().filter(|r| {
+            system.get(r).is_ok_and(|rv| {
+                listed(&rv, crate::END_SCAN_SOURCE).iter().any(|s| s == id) && crate::channel::channels_at(system, r, &rv).is_empty()
+            })
+        })
+    });
     let readers = all_ends(system, id, &view, crate::END_CHANNEL_READERS)?;
     let mut ops: Vec<Value> = readers
         .iter()

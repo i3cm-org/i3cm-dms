@@ -4,8 +4,13 @@
 //! them the module's carrier `readers` keeps one assignment at the channel's room (`channelRoom`):
 //! of the profile `dms:sourceReader` for a scan source (an object that also carries
 //! `dms:ScanSource`), of `dms:channelReader` for any other channel. The hook `keepReaders` runs
-//! after each link and unlink of `channelReaders` and `channelRoom`; the lifecycle hook brings the
-//! channels of earlier versions in step ([`sync_channel`]).
+//! after each link and unlink of `channelReaders`; the step `readers` of `upgradeStock` brings the
+//! channels of earlier versions in step. A channel with readers is deleted only through
+//! `deleteChannel` or `deleteScanSource`, which unlink the readers first (a hook cannot write
+//! when an object is deleted).
+//!
+//! Finding what the module made reads every assignment of the holder (the kernel's filters
+//! cannot name a holder or a room by id): the cost grows with the assignments a group holds.
 //!
 //! - The module makes an assignment only where none of that profile, holder and room exists yet
 //!   (also one an administrator made by hand), and ends only the ones it made itself (`origin`
@@ -64,11 +69,25 @@ pub fn grant(grantor: &dyn Host, room: &str, holder: &str, profile: &str) -> Res
     if !assignments_at(grantor, holder, room, profile)?.is_empty() {
         return Ok(false);
     }
+    // a local name is unique in the whole order, across every call and hook: one of its own per
+    // grant (the same reader may be granted, revoked and granted again in one order)
+    let local = reader_ref(grantor, room, holder, profile);
     grantor.order(&json!([
-        { "op": "create", "ref": "dms-reader", "room": room, "types": { ASSIGNMENT: { "profile": profile } } },
-        { "op": "link", "reference": LINK_HOLDER, "from": "dms-reader", "to": holder },
+        { "op": "create", "ref": local, "room": room, "types": { ASSIGNMENT: { "profile": profile } } },
+        { "op": "link", "reference": LINK_HOLDER, "from": local, "to": holder },
     ]))?;
     Ok(true)
+}
+
+/// A local name for one grant that no other call in the order uses. Each hook call runs in a new
+/// instance, so a counter alone repeats: the name hashes the holder, room, profile and clock with
+/// keys the standard library draws at random (from the host's random source) in each instance.
+fn reader_ref(host: &dyn Host, room: &str, holder: &str, profile: &str) -> String {
+    use std::hash::BuildHasher;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static GRANTS: AtomicU64 = AtomicU64::new(0);
+    let key = (room, holder, profile, host.millis(), GRANTS.fetch_add(1, Ordering::Relaxed));
+    format!("dms-reader-{:016x}", std::collections::hash_map::RandomState::new().hash_one(key))
 }
 
 /// Ends the assignments of `profile` for `holder` at `room` that the module made; how many.
@@ -102,42 +121,18 @@ pub fn missing(reader: &dyn Host, id: &str, view: &Value) -> Result<Vec<String>,
     Ok(out)
 }
 
-/// Counts of [`sync_channel`].
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Kept {
-    pub granted: usize,
-    pub revoked: usize,
-}
-
-/// Brings the assignments of one channel in step with its readers: one per reader at its room.
-/// Assignments of readers no longer named are not found from the channel; they are ended when the
-/// reader is unlinked (hook) or with the room.
-pub fn sync_channel(grantor: &dyn Host, id: &str, view: &Value) -> Result<Kept, String> {
-    let mut kept = Kept::default();
-    let Some(room) = crate::channel::Channel::of(view).and_then(|c| c.room) else {
-        return Ok(kept);
-    };
-    let profile = profile_for(view);
-    for r in all_ends(grantor, id, view, END_CHANNEL_READERS)? {
-        if grant(grantor, &room, &r, profile)? {
-            kept.granted += 1;
-        }
-    }
-    Ok(kept)
-}
-
-/// The hook `keepReaders` (phase `after`, on `link` and `unlink` of `dms:Channel` at the ends
-/// `channelReaders` and `channelRoom`), acting as the carrier `readers` (`grantor`):
-/// - a reader linked: its assignment at the channel's room (none while the channel has no room);
-/// - a reader unlinked: the module's assignment of it there ends;
-/// - the room linked: every reader's assignment there;
-/// - the room unlinked (only the module's carriers do that): the module's assignments of every
-///   reader at that room end.
+/// The hook `keepReaders` (phase `after`, on `link` and `unlink` of `dms:Channel` at the end
+/// `channelReaders`), acting as the carrier `readers` (`grantor`):
+/// - a reader linked: its assignment at the channel's room, when that room is one the module
+///   made ([`crate::channel::is_dms_room`]); none while the channel has no room;
+/// - a reader unlinked: the module's assignment of it there ends.
+///
+/// The room is linked only by the module's code, before any reader (`createChannel`,
+/// `createScanSource`); the lifecycle hook links no readers, so it grants nothing.
 pub fn keep_readers(grantor: &dyn Host, params: &Value) -> Result<Value, String> {
     let s = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
-    let (on, id, end, other) = (s("on"), s("id"), s("end"), s("other"));
-    // a channel deleted in the order (its links end with it) leaves nothing to keep: its room
-    // goes with it or keeps what an administrator made
+    let (on, id, other) = (s("on"), s("id"), s("other"));
+    // a channel deleted in the order leaves nothing to keep here
     let Ok(view) = grantor.get(id) else {
         return Ok(json!({}));
     };
@@ -145,28 +140,18 @@ pub fn keep_readers(grantor: &dyn Host, params: &Value) -> Result<Value, String>
         return Ok(json!({}));
     }
     let profile = profile_for(&view);
-    let room = crate::channel::Channel::of(&view).and_then(|c| c.room);
-    let mut kept = Kept::default();
-    match (on, end) {
-        ("link", END_CHANNEL_READERS) => {
-            if let Some(room) = room
-                && grant(grantor, &room, other, profile)?
-            {
-                kept.granted += 1;
+    let Some(room) = crate::channel::Channel::of(&view).and_then(|c| c.room) else {
+        return Ok(json!({ "granted": 0, "revoked": 0 }));
+    };
+    let (mut granted, mut revoked) = (0, 0);
+    match on {
+        "link" if crate::channel::is_dms_room(grantor, &room) => {
+            if grant(grantor, &room, other, profile)? {
+                granted += 1;
             }
         }
-        ("unlink", END_CHANNEL_READERS) => {
-            if let Some(room) = room {
-                kept.revoked += revoke(grantor, &room, other, profile)?;
-            }
-        }
-        ("link", crate::END_CHANNEL_ROOM) => kept = sync_channel(grantor, id, &view)?,
-        ("unlink", crate::END_CHANNEL_ROOM) => {
-            for r in all_ends(grantor, id, &view, END_CHANNEL_READERS)? {
-                kept.revoked += revoke(grantor, other, &r, profile)?;
-            }
-        }
+        "unlink" => revoked += revoke(grantor, &room, other, profile)?,
         _ => {}
     }
-    Ok(json!({ "granted": kept.granted, "revoked": kept.revoked }))
+    Ok(json!({ "granted": granted, "revoked": revoked }))
 }

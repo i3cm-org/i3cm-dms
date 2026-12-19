@@ -70,25 +70,26 @@ export const profiles: ProfileDef[] = [
   { name: "channelAdmin",
     selfService: "naming the readers of a channel is the purpose of this administering profile; the readers read the channel's room through an assignment of dms:channelReader the module makes at the room",
     rights: [
-    { sign: "+", art: ["read", "write", "create", "delete"], types: ["dms:Channel"], room: "dms" },
+    { sign: "+", art: ["read", "write", "create"], types: ["dms:Channel"], room: "dms" },
     { sign: "+", art: ["read", "write", "create"], types: ["dms:ScanSource"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /** The former name of `channelAdmin`, kept for one release, with the same rights. */
   { name: "sourceAdmin",
     selfService: "naming the readers of a scan source is the purpose of this administering profile; the readers read the source's room through an assignment of dms:channelReader the module makes at the room",
     rights: [
-    { sign: "+", art: ["read", "write", "create", "delete"], types: ["dms:Channel"], room: "dms" },
+    { sign: "+", art: ["read", "write", "create"], types: ["dms:Channel"], room: "dms" },
     { sign: "+", art: ["read", "write", "create"], types: ["dms:ScanSource"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /**
    * The role responsible for the inbound channels: reads every channel (also those other modules
-   * adopted, whose rooms lie outside the module room) and names its readers (`channelReaders`), description and
-   * location; the state goes through `setChannelState`. The room (`channelRoom`), the kind and
-   * what an ingester must be allowed to do (`ingestTypes`, `ingestRooms`) are written by the module
-   * only (hook `guardChannel`).
+   * adopted, whose rooms lie outside the module room) and the accounts and groups named as its
+   * readers; writes its description and location; reports, pauses and retires it through
+   * `setChannelState`. Naming readers grants them and is for channel admins; the room
+   * (`channelRoom`), the kind and what an ingester must be allowed to do (`ingestTypes`,
+   * `ingestRooms`) are written by the module only (hook `guardChannel`).
    */
   { name: "intakeResponsible",
-    selfService: "naming the readers of a channel is part of resolving its task; the readers read through an assignment of dms:channelReader the module makes at the room",
+    selfService: "pausing and retiring channels and resolving their tasks; it names no readers, which grants rights and is for channel admins",
     rights: [
     { sign: "+", art: ["read", "write"], types: ["dms:Channel"], room: "root" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
@@ -102,12 +103,12 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" } ] },
   /**
    * The role responsible for the stock upgrade: reads the failure marks of `upgradeStock` and runs
-   * it (also with `retryFailed`). Recognised by `history` on the module room, a right that writes
-   * nothing (the upgrade has no object of its own to ask at).
+   * it (also with `retryFailed`). Recognised by `create` on the marks in the work room, a right no
+   * other profile shipped holds (at a room the kernel answers only `create`); granting this
+   * profile grants `upgradeStock`.
    */
   { name: "stockResponsible", rights: [
-    { sign: "+", art: ["read"], types: ["dms:UpgradeFailure"], room: "dms-work" },
-    { sign: "+", art: ["read", "history"], types: ["base:Room"], room: "dms" } ] },
+    { sign: "+", art: ["read", "create"], types: ["dms:UpgradeFailure"], room: "dms-work" } ] },
   /**
    * Only for the module's carrier `system`: acts inside the module's operations and hooks, which
    * check what callers may do: duplicate search, `lastImportAt`, links to sources and originals,
@@ -156,7 +157,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     /** the readers of a scan source become the readers of its channel (upgrade): linking reads the target */
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" },
-    /** `deleteScanSource`, after its checks: the source (one object with its channel) and its room */
+    /** `deleteScanSource` and `deleteChannel`, after their checks: the channel (with its scan source) and its room */
     { sign: "+", art: ["delete"], types: ["dms:Channel", "dms:ScanSource"], room: "root" },
     { sign: "+", art: ["delete"], types: ["base:Room"], room: "dms" },
     /** `upgradeStock` finds the readers of a channel without their assignment (it grants none itself) */
@@ -172,7 +173,7 @@ export const profiles: ProfileDef[] = [
   /**
    * Only for the module's carrier `readers`: makes and ends the assignments of `channelReader` and
    * `sourceReader` at the room of a channel for the accounts and groups named in `channelReaders`
-   * (hook `keepReaders`, lifecycle hook `upgradeChannels`). It hands on only what it reads itself:
+   * (hook `keepReaders`). It hands on only what it reads itself:
    * documents, images, channels and scan sources; it reads the accounts, groups and assignments
    * to find what it made before.
    */
@@ -226,12 +227,14 @@ export const carriers: CarrierDef[] = [
  *   object (another module's operation or upgrade hook, after the object exists), at a room the
  *   object lies in that is no other channel's; `upgradeChannels`, the lifecycle hook, makes every
  *   scan source a channel of kind `scanner` (frozen ones are left: the kernel reports them as
- *   unmet requirements), then gives the readers of every channel their assignments; `guardChannel`,
+ *   unmet requirements) and grants nothing; with another room it moves an adopted channel with
+ *   its object; `guardChannel`,
  *   a hook, keeps the room, the kind and the ingest lists of a channel to the module's carriers
  *   (another module's carrier may create a new object of its own type with a channel, plain
  *   values only, and adopt it afterwards); `keepReaders`, a hook, makes and ends the assignments
- *   of a channel's readers at its room; `deleteScanSource {id}` deletes a scan source with its
- *   room and the readers' assignments, for a channel admin, while no documents came from it;
+ *   of a channel's readers at its room, only at rooms the module made; `deleteScanSource {id}` and
+ *   `deleteChannel {id}` delete a scan source, or a channel the module made, with its room and
+ *   the readers' assignments, for a channel admin, while no documents came from it;
  * - `file {id, room, from?}` places a document in a room, or moves it from `from`, for a clerk in
  *   both rooms (a document that is not frozen also needs the write right on it); the carrier moves
  *   and aligns the document's loose images and parts with its rooms;
@@ -282,11 +285,12 @@ export const operations: OperationDef[] = [
   { name: "onText", impersonates: ["system"], hookOnly: true },
   { name: "onGone", impersonates: ["system"], hookOnly: true },
   { name: "upgradeStock", impersonates: ["system"] },
-  /** lifecycle hook: runs as the first carrier, `system`; the readers' assignments as `readers` */
-  { name: "upgradeChannels", hookOnly: true, impersonates: ["readers"] },
-  /** hook after a link of a channel's readers or room: the readers' assignments, as `readers` */
+  /** lifecycle hook: runs as the first carrier, `system`; links no readers (the step `readers` of `upgradeStock` grants) */
+  { name: "upgradeChannels", hookOnly: true },
+  /** hook after a link of a channel's readers: the readers' assignments, as `readers` */
   { name: "keepReaders", hookOnly: true, impersonates: ["readers"] },
   { name: "deleteScanSource", impersonates: ["system"] },
+  { name: "deleteChannel", impersonates: ["system"] },
   { name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms"] },
 ];
 export const hooks: HookDef[] = [
@@ -307,22 +311,39 @@ export const hooks: HookDef[] = [
    * carriers set them (in createChannel, adoptChannel and the upgrade), not every writer of channels.
    * The room's end is called `channelRoom`, not `room`: the kernel names a link hook's end by its
    * bare name, and a facet type carried by the same object (a scan source) has an end `room`.
-   * The readers (`channelReaders`) stay free: they name who is meant to read; the module makes
-   * the assignments of the reader profile at the channel's room (`keepReaders`, below).
+   * The readers (`channelReaders`) grant: only a channel admin names them, only at a channel whose
+   * room the module made; the module makes the assignments of the reader profile at the channel's
+   * room (`keepReaders`, below).
    */
   { type: "dms:Channel", on: "create", phase: "before", op: "guardChannel" },
   { type: "dms:Channel", on: "update", phase: "before", op: "guardChannel" },
   { type: "dms:Channel", on: "link", end: "channelRoom", phase: "before", op: "guardChannel" },
   { type: "dms:Channel", on: "unlink", end: "channelRoom", phase: "before", op: "guardChannel" },
   /**
+   * Naming readers grants them: only channel admins name them, and only at a channel whose room
+   * the module made (an adopted channel's readers are its module's business).
+   */
+  { type: "dms:Channel", on: "link", end: "channelReaders", phase: "before", op: "guardChannel" },
+  { type: "dms:Channel", on: "unlink", end: "channelReaders", phase: "before", op: "guardChannel" },
+  /**
    * Each reader named in `channelReaders` gets an assignment of `dms:channelReader` (of
    * `dms:sourceReader` at a scan source) at the channel's room; a reader removed loses the one the
-   * module made. A room linked gives every reader theirs; a room unlinked ends them.
+   * module made. The room is always linked before the readers (by the module's code).
    */
   { type: "dms:Channel", on: "link", end: "channelReaders", phase: "after", op: "keepReaders" },
   { type: "dms:Channel", on: "unlink", end: "channelReaders", phase: "after", op: "keepReaders" },
-  { type: "dms:Channel", on: "link", end: "channelRoom", phase: "after", op: "keepReaders" },
-  { type: "dms:Channel", on: "unlink", end: "channelRoom", phase: "after", op: "keepReaders" },
+  /**
+   * A channel with readers is deleted through `deleteChannel` or `deleteScanSource`, which end the
+   * readers' links (and with them their assignments) first: a hook cannot write when an object is
+   * deleted, so a direct delete would leave the assignments behind.
+   */
+  { type: "dms:Channel", on: "delete", phase: "before", op: "guardChannel" },
+  /**
+   * The link of a document to its channel decides the document's room (the filing rule): only the
+   * module's carriers make or end it (`import`, `upgradeStock`).
+   */
+  { type: "dms:Document", on: "link", end: "channel", phase: "before", op: "guardChannel" },
+  { type: "dms:Document", on: "unlink", end: "channel", phase: "before", op: "guardChannel" },
 ];
 
 /**
@@ -435,8 +456,8 @@ export const filters: Record<string, FilterDef> = {
   upgradeMdplain: { type: "dms:Document", where: "_texts.md.exists()" },
   upgradeBinder: { type: "dms:Binder", where: "documents.exists()" },
   upgradeChannel: { type: "dms:Document", where: "source.exists() and channel.empty() and not(_frozen = true)" },
-  /** Channels with a room and readers, not frozen: the step compares their assignments (step 7). */
-  upgradeReaders: { type: "dms:Channel", where: "channelRoom.exists() and channelReaders.exists() and not(_frozen = true)" },
+  /** Channels with a room, not frozen: the step compares their readers and assignments (step 7). */
+  upgradeReaders: { type: "dms:Channel", where: "channelRoom.exists() and not(_frozen = true)" },
   /** Documents of a channel that lie in no channel's room, not frozen (step 8). */
   upgradeRoom: { type: "dms:Document", where: "channel.exists() and not(_room.channel.exists()) and not(_frozen = true)" },
   /** Every document with content; only to learn when one is deleted (hook `onGone`). */

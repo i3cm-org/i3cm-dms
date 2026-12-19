@@ -631,3 +631,15 @@ fn source_and_channel_with_the_same_id() {
     assert_eq!(import(&caller, &system, &p, NOW).unwrap(), json!({ "id": DOC }));
     assert_eq!(caller.ops()[0]["room"], ROOM);
 }
+
+/// Documents of other modules' types never come through a channel: `types` is refused before
+/// anything is written.
+#[test]
+fn import_refuses_types_of_other_modules() {
+    let (caller, system) = hosts(vec![]);
+    let mut p = params();
+    p["types"] = json!(["mail:Mail"]);
+    let e = import(&caller, &system, &p, NOW).unwrap_err();
+    assert!(e.contains("\"dms.bad_params\"") && e.contains("\"types\""), "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+}

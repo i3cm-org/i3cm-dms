@@ -23,10 +23,10 @@
 use serde_json::{Map, Value, json};
 
 use crate::time::{parse_rfc3339, rfc3339};
-use crate::view::{all_ends, attribute, has_type, is_frozen, listed};
+use crate::view::{attribute, has_type, is_frozen, listed};
 use crate::{
-    CHANNEL, DOCUMENT, END_CHANNEL, END_CHANNEL_ROOM, END_READERS, END_ROOM, Host, LINK_CHANNEL_READERS, LINK_CHANNEL_ROOM, ROOM,
-    SCAN_SOURCE, bad_param, error, opt_str, required,
+    CHANNEL, DOCUMENT, END_CHANNEL, END_CHANNEL_ROOM, END_ROOM, Host, LINK_CHANNEL_ROOM, ROOM, SCAN_SOURCE, bad_param, error, opt_str,
+    required,
 };
 
 /// The most characters of a kind.
@@ -723,53 +723,68 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         ));
     }
     let existing = read_channel(system, &id);
-    if let Some((view, ch)) = existing.as_ref().filter(|(_, ch)| ch.room.is_some()) {
-        let (view, ch) = (view.clone(), ch.clone());
+    let lists = || {
         let mut values = Map::new();
-        if let Some(t) = types {
+        if let Some(t) = &types {
             values.insert("ingestTypes".into(), json!(t));
         }
-        if let Some(r) = rooms {
+        if let Some(r) = &rooms {
             values.insert("ingestRooms".into(), json!(r));
         }
-        if !values.is_empty() {
-            system.order(&at_version(
-                &view,
-                json!([{ "op": "update", "id": id, "types": { CHANNEL: values } }]),
-            ))?;
-        }
-        return Ok(json!({ "id": id, "room": ch.room, "adopted": false }));
-    }
-    let lies_in = object
-        .get("rooms")
-        .and_then(Value::as_array)
-        .is_some_and(|a| a.iter().any(|r| r.as_str() == Some(room.as_str())));
-    let room_view = system.get(&room).ok().filter(|v| has_type(v, ROOM));
-    let Some(room_view) = room_view.filter(|_| lies_in) else {
-        return Err(bad_param(
-            "room",
-            "not a room the object lies in",
-            "give the id of the room the object lies in",
-        ));
+        values
     };
-    if channels_at(system, &room, &room_view).iter().any(|c| *c != id) {
-        return Err(bad_param(
-            "room",
-            "the room belongs to another channel",
-            "give the object's own room; a room is the room of one channel only",
-        ));
+    // a repeat with the same room (or for a channel the module made, whose room never changes):
+    // only the lists
+    if let Some((view, ch)) = existing.as_ref().filter(|(_, ch)| ch.room.is_some()) {
+        let current = ch.room.clone().unwrap_or_default();
+        if current != room && is_dms_room(system, &current) {
+            return Err(bad_param(
+                "room",
+                "the room of a channel made by dms does not change",
+                "leave out a new room; adopt only objects of your own module",
+            ));
+        }
+        if current == room {
+            let values = lists();
+            if !values.is_empty() {
+                system.order(&at_version(
+                    view,
+                    json!([{ "op": "update", "id": id, "types": { CHANNEL: values } }]),
+                ))?;
+            }
+            return Ok(json!({ "id": id, "room": current, "adopted": false }));
+        }
+    }
+    check_adopt_room(system, &id, &room)?;
+    // an adopted channel moving to another room (its object moved): the link follows, and the
+    // documents linked at `channel` follow by the filing rule; one of them with a type of another
+    // module could not be placed by the module's carrier, so the move is refused before
+    if let Some((view, ch)) = existing.as_ref().filter(|(_, ch)| ch.room.is_some()) {
+        let current = ch.room.clone().unwrap_or_default();
+        for d in crate::view::all_ends(system, &id, view, "arrivals")? {
+            if system.get(&d).is_ok_and(|v| has_foreign_type(&v)) {
+                return Err(error(
+                    "dms.channel_foreign_documents",
+                    "a document of this channel carries a type of another module, which the module cannot move",
+                    json!({ "id": id, "document": d, "hint": "end the document's link channel first; documents of other modules' types are not linked to channels" }),
+                ));
+            }
+        }
+        let mut ops = vec![];
+        let values = lists();
+        if !values.is_empty() {
+            ops.push(json!({ "op": "update", "id": id, "types": { CHANNEL: values } }));
+        }
+        ops.push(json!({ "op": "unlink", "id": id, "end": END_CHANNEL_ROOM, "target": current }));
+        ops.push(json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room }));
+        system.order(&at_version(view, json!(ops)))?;
+        return Ok(json!({ "id": id, "room": room, "adopted": false, "rehomed": true }));
     }
     // a channel its own module's carrier created together with its facet type: no room yet; the
     // room is linked and the lists set as at a first adoption, name, kind and state stay
     if let Some((view, _)) = existing {
-        let mut values = Map::new();
-        if let Some(t) = types {
-            values.insert("ingestTypes".into(), json!(t));
-        }
-        if let Some(r) = rooms {
-            values.insert("ingestRooms".into(), json!(r));
-        }
         let mut ops = vec![];
+        let values = lists();
         if !values.is_empty() {
             ops.push(json!({ "op": "update", "id": id, "types": { CHANNEL: values } }));
         }
@@ -777,21 +792,62 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         system.order(&at_version(&view, json!(ops)))?;
         return Ok(json!({ "id": id, "room": room, "adopted": true }));
     }
-    let mut values = Map::new();
+    let mut values = lists();
     values.insert("name".into(), json!(name));
     values.insert("kind".into(), json!(kind));
     values.insert("state".into(), json!(STATE_ACTIVE));
-    if let Some(t) = types {
-        values.insert("ingestTypes".into(), json!(t));
-    }
-    if let Some(r) = rooms {
-        values.insert("ingestRooms".into(), json!(r));
-    }
     system.order(&json!([
         { "op": "attach", "id": id, "type": CHANNEL, "values": values },
         { "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room },
     ]))?;
     Ok(json!({ "id": id, "room": room, "adopted": true }))
+}
+
+/// Whether an object view carries an explicit type outside `dms` (a mail, an attachment of the mail
+/// module): the module's carrier may not place it, so it is never linked to a channel.
+pub fn has_foreign_type(view: &Value) -> bool {
+    view.get("types")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.get("type").and_then(Value::as_str))
+        .any(|t| !t.starts_with("dms:"))
+}
+
+/// The checks of `room` in `adoptChannel`: a room the object lies in (read as `system`, which
+/// reads every room; the caller may not read rooms), not the root room nor a room of dms, and no
+/// other channel's room.
+fn check_adopt_room(system: &dyn Host, id: &str, room: &str) -> Result<(), String> {
+    let lies_in = system.get(id).is_ok_and(|v| crate::view::rooms_of(&v).iter().any(|r| r == room));
+    let room_view = system.get(room).ok().filter(|v| has_type(v, ROOM));
+    let Some(room_view) = room_view.filter(|_| lies_in) else {
+        return Err(bad_param(
+            "room",
+            "not a room the object lies in",
+            "give the id of the room the object lies in",
+        ));
+    };
+    let module_rooms: Vec<String> = system
+        .rooms()
+        .ok()
+        .and_then(|r| r.as_object().cloned())
+        .map(|m| m.values().filter_map(Value::as_str).map(String::from).collect())
+        .unwrap_or_default();
+    if listed(&room_view, "parent").is_empty() || module_rooms.iter().any(|r| r == room) {
+        return Err(bad_param(
+            "room",
+            "the root room and the rooms of dms are no channel's room",
+            "give the object's own room",
+        ));
+    }
+    if channels_at(system, room, &room_view).iter().any(|c| c != id) {
+        return Err(bad_param(
+            "room",
+            "the room belongs to another channel",
+            "give the object's own room; a room is the room of one channel only",
+        ));
+    }
+    Ok(())
 }
 
 /// The attributes of a channel only the module's carriers write: they decide who may deliver
@@ -806,6 +862,21 @@ fn managed(what: &str) -> String {
     )
 }
 
+fn readers_managed(why: &str) -> String {
+    error(
+        "dms.channel_managed",
+        "this part of a channel is set by the module only",
+        json!({ "what": "channelReaders", "hint": why }),
+    )
+}
+
+/// Whether `room` is a room the module made for a channel: directly under the module room `dms`
+/// (`createChannel`, `createScanSource`), read as `host` (a carrier that reads rooms).
+pub fn is_dms_room(host: &dyn Host, room: &str) -> bool {
+    let Ok(module) = crate::module_room(host) else { return false };
+    room != module && host.get(room).is_ok_and(|v| listed(&v, "parent").contains(&module))
+}
+
 /// The hook `guardChannel` (phase `before`, on `create` and `update` of `dms:Channel` and on
 /// `link` and `unlink` at its end `channelRoom`). Writers other than the module's carriers
 /// (`carriers`, their accounts) may not
@@ -816,6 +887,11 @@ fn managed(what: &str) -> String {
 ///   (`mailbox`; `scanner` only together with `dms:ScanSource`, as `createScanSource` does);
 /// - link or unlink a channel's room (`dms:Channel.channelRoom`), also for a channel the same order
 ///   creates.
+///
+/// It also guards, at the same rule for callers who cannot see the object, the links
+/// `channelReaders` (only a channel admin, `create@dms:Channel` at the module room; a link only at
+/// a channel whose room the module made, [`is_dms_room`]) and `dms:Document.channel` (only the
+/// module's carriers).
 ///
 /// One exception for creates: the carrier of another module (`base:Registered` key
 /// `<module>:<carrier>`, the module not `dms`) may create a new object of a type of its own
@@ -851,8 +927,14 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
         .or_else(|| op.get("id").and_then(Value::as_str))
         .unwrap_or("");
     let reference = params.get("reference").and_then(Value::as_str).unwrap_or("");
+    // the type the hook guards: a channel, or a document for its link `channel`
+    let guarded = if reference == crate::LINK_CHANNEL {
+        crate::DOCUMENT
+    } else {
+        CHANNEL
+    };
     let blind =
-        || !caller.may(id, &format!("read@{CHANNEL}")).unwrap_or(false) && !caller.may(id, &format!("write@{CHANNEL}")).unwrap_or(false);
+        || !caller.may(id, &format!("read@{guarded}")).unwrap_or(false) && !caller.may(id, &format!("write@{guarded}")).unwrap_or(false);
     // blind, and no creator: the kernel's own answer is the one to give
     let for_the_kernel = || {
         blind()
@@ -862,10 +944,56 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_str)
-                    .any(|r| caller.may(r, &format!("create@{CHANNEL}")).unwrap_or(false))
+                    .any(|r| caller.may(r, &format!("create@{guarded}")).unwrap_or(false))
             })
     };
+    // the link of a document to its channel decides the document's room (the filing rule): only
+    // the module's carriers make or end it (`import`, `upgradeStock`)
+    if reference == crate::LINK_CHANNEL {
+        return if for_the_kernel() { ok } else { Err(managed("channel")) };
+    }
+    // naming readers grants them an assignment: only channel admins (`create@dms:Channel` at
+    // the module room), and links only at a channel whose room the module made
+    if reference == crate::LINK_CHANNEL_READERS {
+        if for_the_kernel() {
+            return ok;
+        }
+        let admin = crate::module_room(system).is_ok_and(|m| caller.may(&m, &format!("create@{CHANNEL}")).unwrap_or(false));
+        if !admin {
+            return Err(readers_managed("naming the readers of a channel needs dms:channelAdmin"));
+        }
+        if on == "link"
+            && !system
+                .get(id)
+                .ok()
+                .and_then(|v| Channel::of(&v))
+                .and_then(|c| c.room)
+                .is_some_and(|r| is_dms_room(system, &r))
+        {
+            return Err(readers_managed(
+                "readers are named only at a channel with a room made by dms; who reads an adopted channel is answered by the module that owns it",
+            ));
+        }
+        return ok;
+    }
     match on {
+        // a hook cannot write when an object is deleted: a channel with readers goes through
+        // deleteChannel or deleteScanSource, which end the readers' links (and assignments) first
+        "delete" => {
+            if for_the_kernel() {
+                return ok;
+            }
+            let has_readers = system.get(id).is_ok_and(|v| !listed(&v, crate::END_CHANNEL_READERS).is_empty());
+            if has_readers {
+                Err(error(
+                    "dms.channel_managed",
+                    "a channel with readers is deleted by the module",
+                    json!({ "what": "delete", "hint": "use dms:deleteChannel or dms:deleteScanSource, which end the readers' assignments first" }),
+                ))
+            } else {
+                ok
+            }
+        }
         "create" if op["op"] == "attach" => Err(managed("attach")),
         // a new object of another module's facet type that requires `dms:Channel` (the kernel
         // checks the requirement at the end of each order, so the channel comes in the create):
@@ -996,17 +1124,14 @@ impl Adopted {
 
 /// The lifecycle hook `upgradeChannels` (`activate` and `upgrade`), as the carrier `system`: every
 /// scan source becomes a channel of kind `scanner` with the same id, its name, location,
-/// description, last import, room and readers copied; frozen scan sources are left and reported.
-/// Then, as the carrier `readers` (`grantor`), every channel's readers get their assignments at its
-/// room ([`crate::readers::sync_channel`]; `readers: {channels, granted}`).
-/// Idempotent: a scan source that is a channel already is passed over, an assignment that exists
-/// is not made again. Works in sections of [`PAGE`] objects: `{more, state}` hands on to the next
-/// order, `state` carries the phase, the position and the counts.
-pub fn upgrade_channels(system: &dyn Host, grantor: &dyn Host, params: &Value) -> Result<Value, String> {
+/// description, last import and room copied; frozen scan sources are left and reported.
+/// The readers are not linked here: linking a reader grants it an assignment, and the lifecycle
+/// hook grants nothing; the step `readers` of `upgradeStock` links them from the scan source's
+/// `readers`. Idempotent: a scan source that is a channel already is passed over. Works in
+/// sections of [`PAGE`] scan sources: `{more, state}` hands on to the next order, `state` carries
+/// the position and the counts.
+pub fn upgrade_channels(system: &dyn Host, params: &Value) -> Result<Value, String> {
     let state = params.get("state").filter(|v| v.is_object());
-    if state.and_then(|s| s.get("phase")).and_then(Value::as_str) == Some("readers") {
-        return upgrade_readers(system, grantor, state.unwrap_or(&Value::Null));
-    }
     let mut done = state.and_then(|s| s.get("channels")).map(Adopted::from_json).unwrap_or_default();
     let after = state.and_then(|s| s.get("after")).and_then(Value::as_str);
     let mut q = json!({ "limit": PAGE });
@@ -1042,40 +1167,9 @@ pub fn upgrade_channels(system: &dyn Host, grantor: &dyn Host, params: &Value) -
         }
     }
     let mut out = json!({ "channels": done.to_json() });
-    out["more"] = json!(true);
-    out["state"] = match page.get("next").and_then(Value::as_str) {
-        Some(n) => json!({ "after": n, "channels": done.to_json() }),
-        None => json!({ "phase": "readers", "channels": done.to_json() }),
-    };
-    Ok(out)
-}
-
-/// The second phase of [`upgrade_channels`]: one section of [`PAGE`] channels, their readers'
-/// assignments made where missing.
-fn upgrade_readers(system: &dyn Host, grantor: &dyn Host, state: &Value) -> Result<Value, String> {
-    let n = |k: &str| state.get("readers").and_then(|r| r.get(k)).and_then(Value::as_u64).unwrap_or(0);
-    let (mut channels, mut granted) = (n("channels"), n("granted"));
-    let mut q = json!({ "limit": PAGE });
-    if let Some(a) = state.get("after").and_then(Value::as_str) {
-        q["after"] = json!(a);
-    }
-    let page = system.query(CHANNEL, &q)?;
-    for id in page
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.get("id").and_then(Value::as_str))
-    {
-        let Ok(view) = grantor.get(id) else { continue };
-        channels += 1;
-        granted += crate::readers::sync_channel(grantor, id, &view).map_err(|e| naming(e, id))?.granted as u64;
-    }
-    let readers = json!({ "channels": channels, "granted": granted });
-    let mut out = json!({ "channels": state.get("channels").cloned().unwrap_or(json!({})), "readers": readers });
-    if let Some(next) = page.get("next").and_then(Value::as_str) {
+    if let Some(n) = page.get("next").and_then(Value::as_str) {
         out["more"] = json!(true);
-        out["state"] = json!({ "phase": "readers", "after": next, "channels": out["channels"], "readers": readers });
+        out["state"] = json!({ "after": n, "channels": done.to_json() });
     }
     Ok(out)
 }
@@ -1123,9 +1217,6 @@ pub fn scan_source_ops(system: &dyn Host, id: &str, view: &Value) -> Result<(Vec
             ops.push(json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room }));
             linked = true;
         }
-    }
-    for r in all_ends(system, id, view, END_READERS)? {
-        ops.push(json!({ "op": "link", "reference": LINK_CHANNEL_READERS, "from": id, "to": r }));
     }
     Ok((ops, linked))
 }

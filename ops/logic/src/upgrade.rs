@@ -39,12 +39,13 @@
 //!    scan source frozen before 0.6.0, which took no new type) leaves the document as it is; it
 //!    counts as unmigratable. Frozen documents are not in the step's search: they keep only
 //!    `source`, which already points to their channel.
-//! 7. **Readers** ([`Step::Readers`], since 0.6.0): each channel with a room and readers that is not
-//!    frozen gets the assignment of each reader at its room where it is missing (`dms:channelReader`,
-//!    `dms:sourceReader` for a scan source). The carrier `system` grants nothing itself: it ends
-//!    and links the reader again in one order, and the module's hook on that link makes the
-//!    assignment as the carrier `readers`, as for any reader named. Channels whose readers all
-//!    have theirs write nothing.
+//! 7. **Readers** ([`Step::Readers`], since 0.6.0): each channel with a room the module made that is
+//!    not frozen gets the readers of its scan source (earlier versions kept them there) linked at
+//!    `channelReaders`, and the assignment of each reader at its room where it is missing
+//!    (`dms:channelReader`, `dms:sourceReader` for a scan source). The carrier `system` grants
+//!    nothing itself: it links (or ends and links again) the reader, and the module's hook on that
+//!    link makes the assignment as the carrier `readers`. Channels whose readers all have theirs
+//!    write nothing; adopted channels name no readers here.
 //! 8. **Rooms** ([`Step::Rooms`], since 0.6.0): each document with `channel` that lies in no
 //!    channel's room and is not frozen is placed into its channel's room; the module's filing rule
 //!    then holds it there and takes it out of the module room. A channel without a room leaves the
@@ -811,6 +812,10 @@ pub struct Report {
     pub channels_linked: u64,
     /// Documents whose source is no channel (a scan source frozen before 0.6.0): left as they are.
     pub channels_source_not_channel: u64,
+    /// Documents whose channel has no room: left with `source` only (the filing rule needs a room).
+    pub channels_without_room: u64,
+    /// Documents with a type of another module: never linked to a channel.
+    pub channels_foreign_types: u64,
     /// Channels looked at in the step for readers.
     pub readers_channels: u64,
     /// Readers whose missing assignment was made (through the hook on the link).
@@ -876,7 +881,7 @@ impl Report {
                 "frozenDocuments": self.binders_frozen_documents, "frozenBinders": self.binders_frozen,
                 "frozenBinderLinks": self.binders_frozen_links,
             },
-            "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel },
+            "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel, "withoutRoom": self.channels_without_room, "foreignTypes": self.channels_foreign_types },
             "readers": { "channels": self.readers_channels, "granted": self.readers_granted },
             "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room },
             "frozenSkipped": self.frozen_skipped(),
@@ -927,17 +932,22 @@ struct End {
 /// For a clerk in the module room (or above): the work covers the whole tenant, as
 /// `sweepRecords`. The counters are those of this call. Call it again with `next` while the answer
 /// says `more`.
-/// Whether the caller holds the role responsible for the stock upgrade in the module room `room`:
-/// it may read the room's earlier versions (`history@base:Room`), a right only
-/// `dms:stockResponsible` (and administrators) hold among the module's profiles. A right that
-/// writes nothing, asked at the room because the upgrade has no object of its own to ask at.
-pub fn is_stock_responsible(caller: &dyn Host, room: &str) -> bool {
-    caller.may(room, &format!("history@{}", crate::ROOM)).unwrap_or(false)
+/// Whether the caller holds the role responsible for the stock upgrade: it may create failure
+/// marks in the work room (`create@dms:UpgradeFailure`), a right of `dms:stockResponsible` only
+/// among the profiles shipped (besides the module's carrier and administrators). At a room the
+/// kernel answers only `create@…`, so the marker is a create right; granting the profile grants
+/// `upgradeStock`.
+pub fn is_stock_responsible(caller: &dyn Host) -> bool {
+    let work = caller
+        .rooms()
+        .ok()
+        .and_then(|r| r.get(WORK_ROOM).and_then(Value::as_str).map(String::from));
+    work.is_some_and(|w| caller.may(&w, &format!("create@{UPGRADE_FAILURE}")).unwrap_or(false))
 }
 
 pub fn upgrade_stock(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let room = module_room(caller)?;
-    if !is_clerk_in(caller, &room)? && !is_stock_responsible(caller, &room) {
+    if !is_clerk_in(caller, &room)? && !is_stock_responsible(caller) {
         return Err(error(
             "rights.denied",
             "bringing the stock over needs the profile dms:clerk or dms:stockResponsible in the module room",
@@ -1473,8 +1483,20 @@ fn channel_link(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
     let Some(source) = listed(view, END_SOURCE).into_iter().next() else {
         return Ok(false);
     };
-    if !system.get(&source).is_ok_and(|v| has_type(&v, CHANNEL)) {
+    // a document with a type of another module is never linked to a channel: the filing rule's
+    // carrier may not place it, and the kernel would refuse the whole order
+    if crate::channel::has_foreign_type(view) {
+        run.report.channels_foreign_types += 1;
+        return Ok(true);
+    }
+    let Some(channel) = system.get(&source).ok().filter(|v| has_type(v, CHANNEL)) else {
         run.report.channels_source_not_channel += 1;
+        return Ok(true);
+    };
+    // the filing rule places a document of a channel into the channel's room and refuses the
+    // order when the channel has none (`placement.no_target`): such a document keeps only `source`
+    if crate::channel::Channel::of(&channel).and_then(|c| c.room).is_none() {
+        run.report.channels_without_room += 1;
         return Ok(true);
     }
     order(
@@ -1486,32 +1508,51 @@ fn channel_link(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
     Ok(false)
 }
 
-/// Step 7: the missing assignments of a channel's readers, made by the hook on the link of each
-/// reader ended and made again in one order; returns whether the step cannot bring it over (a
-/// frozen channel).
+/// Step 7: the readers of a channel whose room the module made. Readers named at the scan
+/// source (`readers`, which earlier versions kept) and not yet at `channelReaders` are linked
+/// there; readers at `channelReaders` without their assignment at the room are unlinked and linked
+/// again; both in one order, and the module's hook on the link makes each assignment as the carrier
+/// `readers` (`system` grants nothing itself). An adopted channel names no readers here and is
+/// passed over. Returns whether the step cannot bring it over (a frozen channel).
 fn readers_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
     if is_frozen(view) {
         return Ok(true);
     }
-    run.report.readers_channels += 1;
-    let missing = crate::readers::missing(system, id, view)?;
-    if missing.is_empty() {
+    let Some(room) = crate::channel::Channel::of(view).and_then(|c| c.room) else {
+        return Ok(false);
+    };
+    if !crate::channel::is_dms_room(system, &room) {
         return Ok(false);
     }
+    run.report.readers_channels += 1;
+    let named = all_ends(system, id, view, crate::END_CHANNEL_READERS)?;
     let mut ops = vec![];
-    for r in &missing {
+    if has_type(view, crate::SCAN_SOURCE) {
+        for r in all_ends(system, id, view, crate::END_READERS)? {
+            if !named.contains(&r) && system.get(&r).is_ok() {
+                ops.push(json!({ "op": "link", "reference": crate::LINK_CHANNEL_READERS, "from": id, "to": r }));
+            }
+        }
+    }
+    for r in crate::readers::missing(system, id, view)? {
         ops.push(json!({ "op": "unlink", "id": id, "end": crate::END_CHANNEL_READERS, "target": r }));
         ops.push(json!({ "op": "link", "reference": crate::LINK_CHANNEL_READERS, "from": id, "to": r }));
     }
+    let n = ops.iter().filter(|o| o["op"] == "link").count();
+    if n == 0 {
+        return Ok(false);
+    }
     order(system, run, ops)?;
-    run.report.readers_granted += missing.len() as u64;
+    // counted once the order went through
+    run.report.readers_granted += n as u64;
     Ok(false)
 }
 
 /// Step 8: a document of a channel outside its channel's room is placed there; returns whether
 /// the step cannot bring it over (frozen after all). A channel without a room leaves it in place.
 fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
-    if is_frozen(view) {
+    // frozen, or with a type of another module the carrier may not place
+    if is_frozen(view) || crate::channel::has_foreign_type(view) {
         return Ok(true);
     }
     let Some(channel) = listed(view, END_CHANNEL).into_iter().next() else {

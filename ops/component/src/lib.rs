@@ -139,9 +139,10 @@ impl Guest for Dms {
                 dms_logic::guard_channel(&caller, &Kernel(&system), &carriers, &params)
             }
             // the lifecycle hook runs as the module's first carrier, `system`, already
-            "upgradeChannels" => {
-                let readers = conn.impersonate(CARRIER_READERS)?;
-                dms_logic::upgrade_channels(&caller, &Kernel(&readers), &params)
+            "upgradeChannels" => dms_logic::upgrade_channels(&caller, &params),
+            "deleteChannel" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::delete_channel(&caller, &Kernel(&system), &params)
             }
             // a hook after links of a channel's readers or room: the carrier `readers` keeps their
             // assignments
