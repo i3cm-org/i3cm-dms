@@ -30,12 +30,12 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::channel::{bad_channel, closed, read_channel};
+use crate::channel::{bad_channel, closed, may_deliver, not_for_documents, read_channel};
 use crate::time::{is_date, parse_rfc3339};
 use crate::view::{attribute, listed, strings};
 use crate::{
-    CHANNEL, DOCUMENT, END_CHANNEL, END_DUPLICATE, END_SCAN_SOURCE, END_SOURCE, HASH_PREFIX, Host, LINK_CHANNEL, LINK_CONCERNS,
-    LINK_DUPLICATE, bad_param, created, error, id_list, media_type_param, module_room, opt_str, reserved_room, reserved_rooms, ticket,
+    CHANNEL, DOCUMENT, END_CHANNEL, END_DUPLICATE, END_SOURCE, HASH_PREFIX, Host, LINK_CHANNEL, LINK_CONCERNS, LINK_DUPLICATE, bad_param,
+    channel_room, created, error, id_list, is_channel_room, media_type_param, module_room, opt_str, reserved_room, reserved_rooms, ticket,
 };
 
 /// Documents with the same content read per page and at most this many pages.
@@ -102,6 +102,20 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         Some(c) => {
             let (_, ch) = read_channel(system, c).ok_or_else(|| bad_channel(c))?;
             let room = ch.room.clone().ok_or_else(|| bad_channel(c))?;
+            // a channel of another module whose import creates other types takes no documents
+            // of `dms:import` (mayIngest and myChannels would not offer it for them either)
+            if !ch.takes_documents() {
+                return Err(not_for_documents(c));
+            }
+            // the caller's right before the channel's state: who may not deliver learns nothing
+            // more than the import itself would tell
+            if !may_deliver(caller, &ch) {
+                return Err(error(
+                    "rights.denied",
+                    "importing into the channel needs the right to deliver into it",
+                    json!({ "channel": c, "hint": "use the importing account: dms:importer at the channel's room; dms:myChannels lists the channels you may deliver into" }),
+                ));
+            }
             if let Some(e) = closed(&ch) {
                 return Err(e);
             }
@@ -113,10 +127,10 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
                 // into it only through `channel`, else its readers would read what does not stem
                 // from it. The carrier reads the room for every caller, as an importer does not
                 // read it. This tells a caller only whether an id is the room of a channel.
-                let channel_room = system
-                    .get(r)
-                    .is_ok_and(|v| !listed(&v, END_SCAN_SOURCE).is_empty() || !listed(&v, END_CHANNEL).is_empty());
-                if channel_room || reserved_rooms(system)?.iter().any(|x| x == r) {
+                if system.get(r).is_ok_and(|v| is_channel_room(&v)) {
+                    return Err(channel_room("room", r));
+                }
+                if reserved_rooms(system)?.iter().any(|x| x == r) {
                     return Err(reserved_room("room", r));
                 }
                 r.to_string()

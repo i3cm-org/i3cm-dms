@@ -15,7 +15,7 @@ export const module = { name: "dms", requires: ["base"], mandatory: true, versio
 export const rooms: string[] = ["dms", "dms-work", "dms-nobody"];
 export const profiles: ProfileDef[] = [
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
   /**
    * Files documents; edits and deletes images but creates none (the renderers' images are
    * created by the module); reads the records of rendering and unpacking and starts the work again
@@ -80,8 +80,10 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /**
    * The role responsible for the inbound channels: reads every channel (also those other modules
-   * adopted, whose rooms lie outside the module room) and writes `readers` and `state` to resolve
-   * what a channel needs from a person.
+   * adopted, whose rooms lie outside the module room) and names its readers, description and
+   * location; the state goes through `setChannelState`. The room, the kind and what an ingester
+   * must be allowed to do (`ingestTypes`, `ingestRooms`) are written by the module only (hook
+   * `guardChannel`).
    */
   { name: "intakeResponsible",
     selfService: "naming the readers of a channel is part of resolving its task; the readers read through an assignment of dms:channelReader made by an administrator",
@@ -130,6 +132,8 @@ export const profiles: ProfileDef[] = [
      * (`adoptChannel`), wherever these lie
      */
     { sign: "+", art: ["read", "create", "write"], types: ["dms:Channel"], room: "root" },
+    /** `adoptChannel` takes only module carriers as callers: agent accounts with `base:Registered` */
+    { sign: "+", art: ["read"], types: ["base:AgentAccount"], room: "root" },
     { sign: "+", art: ["derive"], types: ["dms:Document"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:Image"], room: "root" },
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "root" },
@@ -191,9 +195,12 @@ export const carriers: CarrierDef[] = [
  *   create documents in its room); `myChannels {kind?}` lists the channels the caller may deliver
  *   into; `mayIngest {channel}` answers whether the caller may (for other modules, which call it
  *   before they import); `adoptChannel {id, kind, name, room, ingestTypes?, ingestRooms?}` makes an
- *   object of another module a channel with the same id, for a caller who may write the object
- *   (another module's operation or upgrade hook); `upgradeChannels`, the lifecycle hook, makes every
- *   scan source a channel of kind `scanner` (frozen ones are left and reported);
+ *   object of another module a channel with the same id, for a module carrier who may write the
+ *   object (another module's operation or upgrade hook, after the object exists), at a room the
+ *   object lies in that is no other channel's; `upgradeChannels`, the lifecycle hook, makes every
+ *   scan source a channel of kind `scanner` (frozen ones are left: the kernel reports them as
+ *   unmet requirements); `guardChannel`, a hook, keeps the room, the kind and the ingest lists of a
+ *   channel to the module's carriers;
  * - `file {id, room, from?}` places a document in a room, or moves it from `from`, for a clerk in
  *   both rooms (a document that is not frozen also needs the write right on it); the carrier moves
  *   and aligns the document's loose images and parts with its rooms;
@@ -244,6 +251,7 @@ export const operations: OperationDef[] = [
   { name: "upgradeStock", impersonates: ["system"] },
   /** lifecycle hook: runs as the first carrier, `system`, and impersonates no one */
   { name: "upgradeChannels", hookOnly: true },
+  { name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms"] },
 ];
 export const hooks: HookDef[] = [
   /** New content of a document (also of subtypes): records, new `contentHash`, derived results discarded. */
@@ -258,6 +266,14 @@ export const hooks: HookDef[] = [
    */
   { on: "activate", op: "upgradeChannels" },
   { on: "upgrade", op: "upgradeChannels" },
+  /**
+   * Room, kind and ingest lists of a channel decide who may deliver into it: only the module's
+   * carriers set them (in createChannel, adoptChannel and the upgrade), not every writer of channels.
+   */
+  { type: "dms:Channel", on: "create", phase: "before", op: "guardChannel" },
+  { type: "dms:Channel", on: "update", phase: "before", op: "guardChannel" },
+  { type: "dms:Channel", on: "link", end: "room", phase: "before", op: "guardChannel" },
+  { type: "dms:Channel", on: "unlink", end: "room", phase: "before", op: "guardChannel" },
 ];
 
 /**

@@ -132,6 +132,11 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::adopt_channel(&caller, &Kernel(&system), &params)
             }
+            "guardChannel" => {
+                // a `before` hook in the writer's identity: the module's own carriers pass
+                let carriers = [conn.impersonate(CARRIER_SYSTEM)?.me(), conn.impersonate(CARRIER_ROOMS)?.me()];
+                dms_logic::guard_channel(&caller, &carriers, &params)
+            }
             // the lifecycle hook runs as the module's first carrier, `system`, already
             "upgradeChannels" => dms_logic::upgrade_channels(&caller, &params),
             "onContent" => {

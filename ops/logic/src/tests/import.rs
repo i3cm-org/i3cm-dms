@@ -40,10 +40,12 @@ fn other(id: &str, created: &str, source: Option<&str>, duplicate_of: Option<&st
 }
 
 fn hosts(others: Vec<Value>) -> (Fake, Fake) {
-    let caller = Fake::default()
+    // an importer: may create documents (in the channel's room among others), reads no channel
+    let mut caller = Fake::default()
         .creating(json!({ "dms-import": DOC }))
         .with("c1", json!({ "id": "c1" }))
         .with("c2", json!({ "id": "c2" }));
+    caller.may = vec!["create@dms:Document".into()];
     let mut system = Fake::default().with(SRC, source_view()).with(DOC, doc_view(None));
     system.query_items = std::iter::once(json!({ "id": DOC, "created_at": NOW, "references": {} }))
         .chain(others)
@@ -95,6 +97,9 @@ fn a_caller_without_rights_never_reaches_the_carriers_writes() {
         }
         fn order(&self, _ops: &Value) -> Result<Value, String> {
             Err("rights.denied".into())
+        }
+        fn may(&self, _id: &str, art: &str) -> Result<bool, String> {
+            Ok(art == "create@dms:Document")
         }
     }
     let (_, system) = hosts(vec![]);
@@ -569,4 +574,56 @@ fn beyond_the_duplicate_limit_the_document_is_stored_without_duplicate_of() {
     );
     let (caller, system) = hosts(many(true));
     assert!(import(&caller, &system, &params(), NOW).unwrap_err().contains("\"dms.duplicate\""));
+}
+
+/// A channel of another module whose import creates other types takes no documents of
+/// `dms:import`: `dms.bad_channel` with a hint, as `mayIngest` and `myChannels` would not offer it.
+#[test]
+fn a_channel_for_other_types_takes_no_documents() {
+    let (caller, mut system) = hosts(vec![]);
+    let mut v = channel_view("active");
+    v["parts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|p| p["type"] == "dms:Channel")
+        .unwrap()["attributes"]["ingestTypes"] = json!(["mail:Mail", "mail:MailAttachment"]);
+    system.views.insert(SRC.into(), v.clone());
+    let e = import(&caller, &system, &params(), NOW).unwrap_err();
+    assert!(e.contains("\"dms.bad_channel\"") && e.contains("another module"), "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+    // with dms:Document among the types, it takes them
+    v["parts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|p| p["type"] == "dms:Channel")
+        .unwrap()["attributes"]["ingestTypes"] = json!(["mail:Mail", "dms:Document"]);
+    let (mut caller, mut system) = hosts(vec![]);
+    caller.may.push("create@mail:Mail".into());
+    system.views.insert(SRC.into(), v);
+    assert_eq!(import(&caller, &system, &params(), NOW).unwrap(), json!({ "id": DOC }));
+}
+
+/// A caller who may not deliver into the channel learns `rights.denied`, never the channel's state.
+#[test]
+fn the_rights_come_before_the_state() {
+    for state in ["active", "paused", "retired"] {
+        let (mut caller, mut system) = hosts(vec![]);
+        caller.may = vec![];
+        system.views.insert(SRC.into(), channel_view(state));
+        let e = import(&caller, &system, &params(), NOW).unwrap_err();
+        assert!(e.contains("\"rights.denied\"") && !e.contains("channel_"), "{state}: {e}");
+        assert!(caller.ops().is_empty() && system.ops().is_empty());
+    }
+}
+
+/// `source` and `channel` naming the same id are one channel.
+#[test]
+fn source_and_channel_with_the_same_id() {
+    let (caller, system) = hosts(vec![]);
+    let mut p = params();
+    p["channel"] = json!(SRC);
+    assert_eq!(import(&caller, &system, &p, NOW).unwrap(), json!({ "id": DOC }));
+    assert_eq!(caller.ops()[0]["room"], ROOM);
 }

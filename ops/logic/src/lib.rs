@@ -54,7 +54,7 @@ pub mod view;
 
 use serde_json::{Value, json};
 
-pub use channel::{adopt_channel, may_ingest, my_channels, report_channel, set_channel_state, upgrade_channels};
+pub use channel::{adopt_channel, guard_channel, may_ingest, my_channels, report_channel, set_channel_state, upgrade_channels};
 pub use content::on_content;
 pub use gone::on_gone;
 pub use import::import;
@@ -227,6 +227,21 @@ pub(crate) fn with_hint(e: String, id: &str, hint: &str) -> String {
     v.to_string()
 }
 
+/// Whether the room view is the room of a channel or of a scan source (its end `channel` or
+/// `scanSource` is filled): documents come into it only through `channel` in `import`.
+pub(crate) fn is_channel_room(room_view: &Value) -> bool {
+    !view::listed(room_view, END_SCAN_SOURCE).is_empty() || !view::listed(room_view, END_CHANNEL).is_empty()
+}
+
+/// The error for the room of a channel named as `param` (`dms.reserved_room`).
+pub(crate) fn channel_room(param: &str, room: &str) -> String {
+    error(
+        "dms.reserved_room",
+        "the room belongs to an inbound channel",
+        json!({ "param": param, "room": room, "hint": "a channel's documents come through channel in import; choose another room" }),
+    )
+}
+
 /// The error for a reserved room named as `param`.
 pub(crate) fn reserved_room(param: &str, room: &str) -> String {
     error(
@@ -300,6 +315,7 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.upgrade_mark_failed"
         | "dms.not_a_document"
         | "dms.channel_paused"
+        | "dms.channel_managed"
         | "dms.channel_retired" => 409,
         // `dms.bad_source` is raised by no operation since 0.6.0 (`dms.bad_channel`); kept for older callers
         "dms.bad_source" | "dms.bad_channel" | "dms.no_module_room" | "rights.denied" => 404,

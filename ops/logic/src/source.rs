@@ -21,6 +21,9 @@
 use serde_json::{Map, Value, json};
 
 use crate::channel::{KIND_SCANNER, STATE_ACTIVE, valid_kind};
+
+/// Kinds of channels that carry a facet type (`dms:ScanSource`, a mail module's mailbox).
+pub const OWNED_KINDS: [&str; 2] = [KIND_SCANNER, "mailbox"];
 use crate::{
     CHANNEL, Host, LINK_CHANNEL_READERS, LINK_CHANNEL_ROOM, LINK_PARENT, LINK_READERS, LINK_SOURCE_ROOM, ROOM, SCAN_SOURCE, bad_param,
     created, error, id_list, module_room, opt_str, required,
@@ -42,12 +45,21 @@ pub fn create_channel(caller: &dyn Host, rooms: &dyn Host, system: &dyn Host, pa
             "create the channel, then write its readers; assign dms:channelReader at its room",
         ));
     }
-    let kind = required(params, "kind", "give the kind of the channel, e.g. scanner, folder or upload")?;
+    let kind = required(params, "kind", "give the kind of the channel, e.g. folder or upload")?;
     if !valid_kind(kind) {
         return Err(bad_param(
             "kind",
             "not the form of a kind",
             "give lowercase letters, digits and -, at most 32 characters",
+        ));
+    }
+    // kinds whose channels carry a facet type: a channel of such a kind without the facet would
+    // be one that its module does not know
+    if OWNED_KINDS.contains(&kind) {
+        return Err(bad_param(
+            "kind",
+            "this kind belongs to a type of its own",
+            "create a scanner with createScanSource and a mailbox in the mail module; other kinds (folder, upload, …) here",
         ));
     }
     create(caller, rooms, system, params, kind, &[], false)

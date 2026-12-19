@@ -23,6 +23,7 @@ fn carrier(view: Value) -> Fake {
         .with("r-b", room("r-b", json!({})))
         .with("r-c", room("r-c", json!({})))
         .with("r-src", room("r-src", json!({ "scanSource": ["s1"] })))
+        .with("r-ch", room("r-ch", json!({ "channel": ["c1"] })))
         .with("r-work", room("r-work", json!({})))
         .with("r-nobody", room("r-nobody", json!({})))
         .with("img", json!({ "id": "img", "types": [{ "type": "dms:Image" }] }));
@@ -34,7 +35,7 @@ fn carrier(view: Value) -> Fake {
 fn caller(may: &[(&str, &str)]) -> Fake {
     let mut f = Fake::new(json!({ "id": ID })).with("img", json!({ "id": "img" }));
     f.may_on = may.iter().map(|(i, a)| (i.to_string(), a.to_string())).collect();
-    f.room_ids = ["r-a", "r-b", "r-c", "r-src", "r-work", "r-nobody", "r-dms", "r-x"]
+    f.room_ids = ["r-a", "r-b", "r-c", "r-src", "r-ch", "r-work", "r-nobody", "r-dms", "r-x"]
         .map(String::from)
         .to_vec();
     f.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody", "dms-work": "r-work" });
@@ -383,4 +384,25 @@ fn filing_an_object_of_a_subtype_asks_write_on_the_document_type() {
     reader.views.insert(ID.into(), json!({ "id": ID, "types": types }));
     let e = file(&reader, &s, json!({ "id": ID, "room": "r-c" })).unwrap_err();
     assert!(e.contains("rights.denied"), "{e}");
+}
+
+/// The room of a channel (end `channel`, also an adopted channel of another module) is refused as
+/// target and as `from`, with the hint that a channel's documents come through `channel`.
+#[test]
+fn file_refuses_the_rooms_of_channels() {
+    let c = caller(&[("r-ch", WRITE_DOCS), ("r-c", WRITE_DOCS), ("r-a", WRITE_DOCS), (ID, "write")]);
+    let s = carrier(doc(json!({ "rooms": ["r-a", "r-ch"] })));
+    for (room, from, param) in [("r-ch", None, "room"), ("r-c", Some("r-ch"), "from")] {
+        let mut p = json!({ "id": ID, "room": room });
+        if let Some(f) = from {
+            p["from"] = json!(f);
+        }
+        let e = file(&c, &s, p).unwrap_err();
+        assert!(
+            e.contains("dms.reserved_room") && e.contains(&format!("\"param\":\"{param}\"")) && e.contains("come through channel"),
+            "{room}: {e}"
+        );
+    }
+    assert!(file(&c, &s, json!({ "id": ID, "room": "r-c", "from": "r-a" })).is_ok());
+    assert!(s.ops().is_empty() && c.ops().is_empty());
 }

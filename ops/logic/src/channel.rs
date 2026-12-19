@@ -22,11 +22,11 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::time::parse_rfc3339;
+use crate::time::{parse_rfc3339, rfc3339};
 use crate::view::{all_ends, attribute, has_type, is_frozen, listed};
 use crate::{
-    CHANNEL, DOCUMENT, END_READERS, END_ROOM, Host, LINK_CHANNEL_READERS, LINK_CHANNEL_ROOM, ROOM, SCAN_SOURCE, bad_param, error, opt_str,
-    required,
+    CHANNEL, DOCUMENT, END_CHANNEL, END_READERS, END_ROOM, Host, LINK_CHANNEL_READERS, LINK_CHANNEL_ROOM, ROOM, SCAN_SOURCE, bad_param,
+    error, opt_str, required,
 };
 
 /// The most characters of a kind.
@@ -109,6 +109,13 @@ impl Channel {
         }
     }
 
+    /// Whether `dms:import` may store into the channel: it names no types, or `dms:Document` among
+    /// them. A channel of another module whose import creates its own types takes its documents
+    /// only through that module's import.
+    pub fn takes_documents(&self) -> bool {
+        self.ingest_types.is_empty() || self.ingest_types.iter().any(|t| t == DOCUMENT)
+    }
+
     /// The rooms an import into the channel creates in: `ingestRooms`, else the channel's room.
     pub fn rooms(&self) -> Vec<String> {
         if self.ingest_rooms.is_empty() {
@@ -149,6 +156,21 @@ pub fn bad_channel(id: &str) -> String {
         "no inbound channel with its own room under this id",
         json!({ "channel": id, "hint": "give the id of a channel created with dms:createChannel (or of a scan source), or of a channel another module adopted" }),
     )
+}
+
+/// The error of `import` into a channel whose import creates other types than documents.
+pub fn not_for_documents(id: &str) -> String {
+    error(
+        "dms.bad_channel",
+        "the channel takes no documents of dms:import",
+        json!({ "channel": id, "hint": "this channel belongs to another module; store into it through that module's import" }),
+    )
+}
+
+/// Whether the caller can read the object: callers who cannot read a channel get the answer for
+/// an unknown id, so that an id tells nothing about channels they have no right on.
+fn readable(caller: &dyn Host, id: &str) -> bool {
+    caller.get(id).is_ok()
 }
 
 /// The error of an import into a paused or retired channel; `None` for a channel that takes
@@ -244,6 +266,9 @@ pub fn set_channel_state(caller: &dyn Host, system: &dyn Host, params: &Value) -
         ));
     }
     let (_, ch) = read_channel(system, &id).ok_or_else(|| bad_channel(&id))?;
+    if !readable(caller, &id) {
+        return Err(bad_channel(&id));
+    }
     if !caller.may(&id, &format!("write@{CHANNEL}"))? {
         return Err(error(
             "rights.denied",
@@ -293,7 +318,11 @@ fn rejected_param(params: &Value) -> Result<Vec<Rejected>, String> {
             .ok_or_else(|| bad("a case needs ref, the item's key at the sender, at most 500 characters"))?;
         let at = match c.get("at") {
             None | Some(Value::Null) => None,
-            Some(Value::String(s)) if parse_rfc3339(s).is_some() => Some(s.clone()),
+            Some(Value::String(s)) => match parse_rfc3339(s) {
+                // in UTC with seconds, as the module writes every time
+                Some((secs, _)) if secs >= 0 => Some(rfc3339(secs as u64)),
+                _ => return Err(bad("at is not a time (RFC 3339)")),
+            },
             Some(_) => return Err(bad("at is not a time (RFC 3339)")),
         };
         let r = Rejected {
@@ -378,6 +407,9 @@ pub fn report_channel(caller: &dyn Host, system: &dyn Host, params: &Value, now:
     let (view, ch) = known_channel(system, &id)?;
     let room = ch.room.clone().unwrap_or_default();
     if !(may_deliver(caller, &ch) || caller.may(&room, &format!("create@{DOCUMENT}")).unwrap_or(false)) {
+        if !readable(caller, &id) {
+            return Err(bad_channel(&id));
+        }
         return Err(error(
             "rights.denied",
             "reporting on a channel needs the right to deliver into it",
@@ -421,6 +453,7 @@ pub fn report_channel(caller: &dyn Host, system: &dyn Host, params: &Value, now:
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let mut added = false;
         let mut open = attribute(&view, CHANNEL, "rejectedOpen")
             .and_then(Value::as_i64)
             .unwrap_or(cases.len() as i64);
@@ -432,6 +465,7 @@ pub fn report_channel(caller: &dyn Host, system: &dyn Host, params: &Value, now:
             if known {
                 continue;
             }
+            added = true;
             open += 1;
             if cases.len() < MAX_REJECTED_KEPT {
                 let mut c = json!({ "code": r.code, "ref": r.reference });
@@ -444,14 +478,23 @@ pub fn report_channel(caller: &dyn Host, system: &dyn Host, params: &Value, now:
                 cases.push(c);
             }
         }
-        values.insert("rejectedCases".into(), json!(cases));
-        values.insert("rejectedOpen".into(), json!(open));
-        values.insert("lastRejectedAt".into(), json!(now));
+        // a report repeated after a lost answer adds no case: nothing about refusals changes
+        if added {
+            values.insert("rejectedCases".into(), json!(cases));
+            values.insert("rejectedOpen".into(), json!(open));
+            values.insert("lastRejectedAt".into(), json!(now));
+        }
     }
-    system.order(&at_version(
-        &view,
-        json!([{ "op": "update", "id": id, "types": { CHANNEL: values } }]),
-    ))?;
+    // nothing new (a report repeated within the same second): no write, no version
+    let unchanged = values
+        .iter()
+        .all(|(k, v)| attribute(&view, CHANNEL, k).unwrap_or(&Value::Null) == v);
+    if !unchanged {
+        system.order(&at_version(
+            &view,
+            json!([{ "op": "update", "id": id, "types": { CHANNEL: values } }]),
+        ))?;
+    }
     Ok(json!({ "channel": id, "state": state, "errorRun": error_run }))
 }
 
@@ -476,7 +519,9 @@ pub fn my_channels(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
     }
     let mut found: Vec<(String, String, Value)> = vec![];
     let mut after: Option<String> = None;
-    for _ in 0..MAX_PAGES {
+    // more channels than the pages read: the list may lack some
+    let mut cut = false;
+    for page_no in 0..MAX_PAGES {
         let mut q = json!({ "limit": PAGE, "references": true });
         if let Some(k) = kind {
             q["where"] = json!(format!("kind = '{k}'"));
@@ -494,13 +539,21 @@ pub fn my_channels(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
             found.push((ch.name, ch.id, item));
         }
         match page.get("next").and_then(Value::as_str) {
-            Some(n) => after = Some(n.to_string()),
+            Some(n) => {
+                after = Some(n.to_string());
+                cut = page_no + 1 == MAX_PAGES;
+            }
             None => break,
         }
     }
     found.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    let truncated = found.len() > MAX_LISTED || cut;
     let items: Vec<Value> = found.into_iter().take(MAX_LISTED).map(|(_, _, v)| v).collect();
-    Ok(json!({ "items": items }))
+    let mut out = json!({ "items": items });
+    if truncated {
+        out["truncated"] = json!(true);
+    }
+    Ok(out)
 }
 
 /// A list of strings for `adoptChannel`: absent is `None`; at most [`MAX_INGEST`], each checked.
@@ -526,13 +579,66 @@ fn ingest_list(params: &Value, name: &str, check: impl Fn(&str) -> bool, hint: &
     Ok(Some(out))
 }
 
+/// The kernel's account type of agents, module carriers among them.
+const AGENT_ACCOUNT: &str = "base:AgentAccount";
+/// The facet that names a module carrier (`key` `<module>:<carrier>`).
+const REGISTERED: &str = "base:Registered";
+
+/// Whether `account` is a carrier of a module: an agent account with `base:Registered` whose `key`
+/// is `<module>:<carrier>`, as the kernel makes carriers. Read as the module's carrier; an account
+/// it cannot read counts as none.
+pub fn is_module_carrier(system: &dyn Host, account: &str) -> bool {
+    system.get(account).is_ok_and(|v| {
+        has_type(&v, AGENT_ACCOUNT)
+            && attribute(&v, REGISTERED, "key")
+                .and_then(Value::as_str)
+                .and_then(|k| k.split_once(':'))
+                .is_some_and(|(m, c)| !m.is_empty() && !c.is_empty())
+    })
+}
+
+/// The types of an object view: those in `types` and those of its `parts` (an object of a
+/// subtype lists the part of its supertype there).
+fn all_types(view: &Value) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for key in ["types", "parts"] {
+        for t in view.get(key).and_then(Value::as_array).into_iter().flatten() {
+            if let Some(n) = t.get("type").and_then(Value::as_str) {
+                if !out.iter().any(|o| o == n) {
+                    out.push(n.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn denied_adopt() -> String {
+    error(
+        "rights.denied",
+        "only another module's carrier may make an object of that module a channel",
+        json!({ "hint": "call adoptChannel from the operation or upgrade hook of the module that owns the object, on a handle of its carrier" }),
+    )
+}
+
 /// `adoptChannel {id, kind, name, room, ingestTypes?, ingestRooms?} -> {id, room, adopted}`: another
-/// module's object becomes a channel with the same id. The caller must be able to write the object
-/// (another module's carrier, in its operation or upgrade hook); the carrier `system` attaches
-/// `dms:Channel` and links the room, which stays where it lies. For an object that is a channel
-/// already, only `ingestTypes` and `ingestRooms` change, and only when given.
+/// module's object becomes a channel with the same id. In this order, before anything else is
+/// looked at: the caller must be a module carrier (no account of a person or agent) and allowed to
+/// write the object (an unknown object answers the same `rights.denied`). The object must carry no
+/// type of `dms` (a document is no channel), and `room` must be a room it lies in whose end
+/// `channel` is free or names the object. The carrier `system` attaches `dms:Channel` and links the
+/// room, which stays where it lies. For an object that is a channel already, only `ingestTypes` and
+/// `ingestRooms` change, and only when given.
 pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
-    let id = required(params, "id", "give the id of the object that becomes a channel")?.to_string();
+    // 1: who calls, before any parameter is checked: no answer tells an account more
+    if !is_module_carrier(system, &caller.me()?) {
+        return Err(denied_adopt());
+    }
+    let id = params.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    if id.is_empty() || !caller.may(&id, "write").unwrap_or(false) {
+        return Err(denied_adopt());
+    }
+    // 2: the parameters
     let kind = kind_param(params)?;
     let name = required(params, "name", "give a display name for the channel")?.to_string();
     let room = required(params, "room", "give the id of the object's room")?.to_string();
@@ -558,11 +664,13 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             ));
         }
     }
-    if !caller.may(&id, "write").unwrap_or(false) {
+    // 3: the object, as its own module's carrier reads it
+    let object = caller.get(&id).map_err(|_| denied_adopt())?;
+    if let Some(t) = all_types(&object).into_iter().find(|t| t.starts_with("dms:") && t != CHANNEL) {
         return Err(error(
-            "rights.denied",
-            "making an object a channel needs the right to write it",
-            json!({ "id": id, "hint": "call adoptChannel from the operation or upgrade of the module that owns the object" }),
+            "dms.bad_params",
+            "an object of dms cannot become a channel",
+            json!({ "param": "id", "type": t, "hint": "adopt an object of your own module; dms creates its channels with createChannel" }),
         ));
     }
     if let Some((view, ch)) = read_channel(system, &id) {
@@ -581,11 +689,23 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         }
         return Ok(json!({ "id": id, "room": ch.room, "adopted": false }));
     }
-    if !is_room(&room) {
+    let lies_in = object
+        .get("rooms")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().any(|r| r.as_str() == Some(room.as_str())));
+    let room_view = system.get(&room).ok().filter(|v| has_type(v, ROOM));
+    let Some(room_view) = room_view.filter(|_| lies_in) else {
         return Err(bad_param(
             "room",
-            "a room that does not exist",
-            "give the id of the object's existing room",
+            "not a room the object lies in",
+            "give the id of the room the object lies in",
+        ));
+    };
+    if listed(&room_view, END_CHANNEL).iter().any(|c| *c != id) {
+        return Err(bad_param(
+            "room",
+            "the room belongs to another channel",
+            "give the object's own room; a room is the room of one channel only",
         ));
     }
     let mut values = Map::new();
@@ -603,6 +723,48 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         { "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room },
     ]))?;
     Ok(json!({ "id": id, "room": room, "adopted": true }))
+}
+
+/// The attributes of a channel only the module's carriers write: they decide who may deliver
+/// into the channel (`mayIngest`) and what the channel is.
+pub const MANAGED: [&str; 3] = ["kind", "ingestTypes", "ingestRooms"];
+
+fn managed(what: &str) -> String {
+    error(
+        "dms.channel_managed",
+        "this part of a channel is set by the module only",
+        json!({ "what": what, "hint": "room, kind, ingestTypes and ingestRooms are set by createChannel and adoptChannel; the state through setChannelState; name, description, location and readers may be written" }),
+    )
+}
+
+/// The hook `guardChannel` (phase `before`, on `create`, `update` and links at the end `room` of
+/// `dms:Channel`): writers other than the module's carriers (`carriers`, their accounts) may not
+/// set `kind`, `ingestTypes` or `ingestRooms` after the channel exists, may not give a new channel
+/// `ingestTypes` or `ingestRooms`, may not attach `dms:Channel` to an existing object, and may not
+/// link or unlink a channel's room. Reads nothing; refuses with `dms.channel_managed`.
+pub fn guard_channel(caller: &dyn Host, carriers: &[String], params: &Value) -> Result<Value, String> {
+    let me = caller.me()?;
+    if carriers.iter().any(|c| *c == me) {
+        return Ok(json!({}));
+    }
+    let op = &params["op"];
+    let values = &op["types"][CHANNEL];
+    match params.get("on").and_then(Value::as_str).unwrap_or("") {
+        "create" if op["op"] == "attach" => Err(managed("attach")),
+        "create" => match ["ingestTypes", "ingestRooms"]
+            .into_iter()
+            .find(|k| values.get(*k).is_some_and(|v| !v.is_null()))
+        {
+            Some(k) => Err(managed(k)),
+            None => Ok(json!({})),
+        },
+        "update" => match MANAGED.into_iter().find(|k| values.get(*k).is_some()) {
+            Some(k) => Err(managed(k)),
+            None => Ok(json!({})),
+        },
+        "link" | "unlink" => Err(managed("room")),
+        _ => Ok(json!({})),
+    }
 }
 
 /// What the upgrade hook did, carried from section to section.
@@ -678,9 +840,10 @@ pub fn upgrade_channels(system: &dyn Host, params: &Value) -> Result<Value, Stri
             }
             continue;
         }
-        system.order(&json!(scan_source_ops(system, id, &view)?))?;
+        let (ops, linked_room) = scan_source_ops(system, id, &view)?;
+        system.order(&json!(ops)).map_err(|e| naming(e, id))?;
         done.attached += 1;
-        if listed(&view, END_ROOM).is_empty() {
+        if !linked_room {
             done.without_room += 1;
         }
     }
@@ -692,11 +855,31 @@ pub fn upgrade_channels(system: &dyn Host, params: &Value) -> Result<Value, Stri
     Ok(out)
 }
 
+/// A refusal of the kernel while making the scan source `id` a channel, with the id named, so that
+/// an administrator finds the object that holds the module's upgrade back.
+fn naming(e: String, id: &str) -> String {
+    let mut v: Value = serde_json::from_str(&e).unwrap_or_else(|_| json!({ "error_id": "dms.upgrade_object_failed", "description": e }));
+    let hint = "the scan source could not become a channel; fix or delete it (create a new channel with dms:createChannel for its scanner), then activate the module again";
+    if !v["params"].is_object() {
+        v["params"] = json!({});
+    }
+    v["params"]["id"] = json!(id);
+    v["params"]["hint"] = json!(hint);
+    v["hint"] = json!(hint);
+    v.to_string()
+}
+
 /// The operations that make the scan source `id` a channel: attach `dms:Channel` with the values
-/// of the scan source, then its room and readers as the channel's.
-pub fn scan_source_ops(system: &dyn Host, id: &str, view: &Value) -> Result<Vec<Value>, String> {
+/// of the scan source, then its room and readers as the channel's; and whether the room is linked.
+/// An empty name counts as missing (the id stands in); a room whose end `channel` names another
+/// channel already is not linked (the channel then has no room and takes no documents).
+pub fn scan_source_ops(system: &dyn Host, id: &str, view: &Value) -> Result<(Vec<Value>, bool), String> {
     let mut values = Map::new();
-    let name = attribute(view, SCAN_SOURCE, "name").and_then(Value::as_str).unwrap_or(id);
+    let name = attribute(view, SCAN_SOURCE, "name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(id);
     values.insert("name".into(), json!(name));
     values.insert("kind".into(), json!(KIND_SCANNER));
     values.insert("state".into(), json!(STATE_ACTIVE));
@@ -706,11 +889,16 @@ pub fn scan_source_ops(system: &dyn Host, id: &str, view: &Value) -> Result<Vec<
         }
     }
     let mut ops = vec![json!({ "op": "attach", "id": id, "type": CHANNEL, "values": values })];
+    let mut linked = false;
     if let Some(room) = listed(view, END_ROOM).into_iter().next() {
-        ops.push(json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room }));
+        let taken = system.get(&room).is_ok_and(|r| listed(&r, END_CHANNEL).iter().any(|c| c != id));
+        if !taken {
+            ops.push(json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room }));
+            linked = true;
+        }
     }
     for r in all_ends(system, id, view, END_READERS)? {
         ops.push(json!({ "op": "link", "reference": LINK_CHANNEL_READERS, "from": id, "to": r }));
     }
-    Ok(ops)
+    Ok((ops, linked))
 }

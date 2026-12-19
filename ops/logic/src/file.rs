@@ -40,7 +40,7 @@ use crate::loose::{
 };
 use crate::view::{has_type, is_frozen, listed, rooms_of};
 use crate::{
-    DOCUMENT, END_CONTAINER, END_CONTAINER_OF, END_SCAN_SOURCE, Host, ROOM, bad_param, error, is_clerk_in, opt_str, required,
+    DOCUMENT, END_CONTAINER, END_CONTAINER_OF, Host, ROOM, bad_param, channel_room, error, is_channel_room, is_clerk_in, opt_str, required,
     reserved_room, reserved_rooms,
 };
 
@@ -130,8 +130,12 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
     }
     let reserved = reserved_rooms(system)?;
     for (r, rv) in &rooms_read {
-        if reserved.iter().any(|x| x == r) || !listed(rv, END_SCAN_SOURCE).is_empty() {
-            return Err(reserved_room(if *r == room { "room" } else { "from" }, r));
+        let param = if *r == room { "room" } else { "from" };
+        if is_channel_room(rv) {
+            return Err(channel_room(param, r));
+        }
+        if reserved.iter().any(|x| x == r) {
+            return Err(reserved_room(param, r));
         }
     }
     // 5: the loose objects come along; only the module's own count (others may link objects of
