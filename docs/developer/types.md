@@ -112,7 +112,9 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `rejectedOpen`, `lastRejectedAt`), and `ingestTypes`/`ingestRooms` (what an
   ingester must be allowed to create where). A document points to its channel
   at `channel` (opposite end `arrivals`). `roomId` pins the room: the channel
-  takes documents only while `room` links the room it names. The module writes
+  takes documents only while `room` links the room it names. `roomId` is
+  authoritative and `room` only shows it; `roomId` is a transition and goes once
+  the kernel lets a link hook name its end by reference. The module writes
   `room`, `roomId`, `kind`, `ingestTypes` and `ingestRooms` as its carrier only (see
   [operations.md](operations.md#channels-since-060-alpha1)).
 - `dms:ScanSource`: a scanner or watched folder with its own room (`room`),

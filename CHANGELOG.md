@@ -28,7 +28,7 @@ A pre-release on the way to 0.6.0; not tagged.
   `dms:Channel` to an existing object, or create a channel with other types or of the kind
   `mailbox` (`scanner` only with `dms:ScanSource`), answering `dms.channel_managed` (409), so that
   no writer of channels can change who may deliver into one.
-- **A channel's room is pinned:** the module sets `roomId` when it links the room. A channel
+- **A channel's room is pinned:** the module sets `roomId` when it links the room. `roomId` is authoritative; the link `room` only shows it. `roomId` is a transition: once the kernel lets a link hook name its end by reference, the module guards the room link with a hook and drops `roomId` in two steps (first no longer read, then removed). A channel
   takes documents only while `room` links that room; a writer of channels who links another room
   makes it a channel without a room (nothing is delivered, `import` answers `dms.bad_channel`)
   instead of redirecting it, and that other room does not become a reserved channel room. The
