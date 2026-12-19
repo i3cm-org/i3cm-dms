@@ -25,17 +25,16 @@ fn room_as_the_carrier_then_source_in_the_callers_identity_then_the_link() {
             json!({ "op": "create", "ref": "dms-source", "room": "room-1", "types": {
                 "dms:Channel": { "name": "Scanner Office", "location": "/srv/scans/office", "kind": "scanner", "state": "active" },
                 "dms:ScanSource": { "name": "Scanner Office", "location": "/srv/scans/office" } } }),
-            json!({ "op": "link", "reference": "dms:Channel.readers", "from": "dms-source", "to": "g1" }),
+            json!({ "op": "link", "reference": "dms:Channel.channelReaders", "from": "dms-source", "to": "g1" }),
             json!({ "op": "link", "reference": "dms:ScanSource.readers", "from": "dms-source", "to": "g1" }),
-            json!({ "op": "link", "reference": "dms:Channel.readers", "from": "dms-source", "to": "a2" }),
+            json!({ "op": "link", "reference": "dms:Channel.channelReaders", "from": "dms-source", "to": "a2" }),
             json!({ "op": "link", "reference": "dms:ScanSource.readers", "from": "dms-source", "to": "a2" }),
         ]
     );
     assert_eq!(
         system.ops(),
         vec![
-            json!({ "op": "link", "reference": "dms:Channel.room", "from": "src-1", "to": "room-1" }),
-            json!({ "op": "update", "id": "src-1", "types": { "dms:Channel": { "roomId": "room-1" } } }),
+            json!({ "op": "link", "reference": "dms:Channel.channelRoom", "from": "src-1", "to": "room-1" }),
             json!({ "op": "link", "reference": "dms:ScanSource.room", "from": "src-1", "to": "room-1" }),
         ]
     );
@@ -173,7 +172,7 @@ fn every_step_is_allowed_for_the_identity_that_orders_it() {
         create_scan_source(&caller, &rooms, &system, &json!({ "name": "S", "readers": ["g1"] }))
     });
     assert_eq!(out.unwrap(), json!({ "id": "src-1", "room": "room-1" }));
-    assert_eq!(rooms.ops().len() + caller.ops().len() + system.ops().len(), 8);
+    assert_eq!(rooms.ops().len() + caller.ops().len() + system.ops().len(), 7);
 }
 
 /// The former order of the steps fails at the kernel, and the test host refuses it the same way:

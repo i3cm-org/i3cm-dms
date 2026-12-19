@@ -25,8 +25,8 @@ use serde_json::{Map, Value, json};
 use crate::time::{parse_rfc3339, rfc3339};
 use crate::view::{all_ends, attribute, has_type, is_frozen, listed};
 use crate::{
-    CHANNEL, DOCUMENT, END_CHANNEL, END_READERS, END_ROOM, Host, LINK_CHANNEL_READERS, LINK_CHANNEL_ROOM, ROOM, SCAN_SOURCE, bad_param,
-    error, opt_str, required,
+    CHANNEL, DOCUMENT, END_CHANNEL, END_CHANNEL_ROOM, END_READERS, END_ROOM, Host, LINK_CHANNEL_READERS, LINK_CHANNEL_ROOM, ROOM,
+    SCAN_SOURCE, bad_param, error, opt_str, required,
 };
 
 /// The most characters of a kind.
@@ -94,7 +94,7 @@ impl Channel {
             name: s("name"),
             kind: s("kind"),
             state: Some(s("state")).filter(|x| !x.is_empty()).unwrap_or_else(|| STATE_ACTIVE.into()),
-            room: pinned_room(view),
+            room: listed(view, END_CHANNEL_ROOM).into_iter().next(),
             ingest_types: list("ingestTypes"),
             ingest_rooms: list("ingestRooms"),
         })
@@ -126,25 +126,17 @@ impl Channel {
     }
 }
 
-/// The room of a channel: the linked room (end `room`) when it is the one `roomId` names. A
-/// channel whose link points elsewhere (relinked by a writer of channels) has no room and takes
-/// nothing until the link is restored. A channel without `roomId` (made by 0.6.0-alpha.1 before it
-/// pinned rooms) takes its linked room.
-pub fn pinned_room(view: &Value) -> Option<String> {
-    let linked = listed(view, END_ROOM);
-    match attribute(view, CHANNEL, ROOM_ID).and_then(Value::as_str) {
-        Some(pin) => linked.into_iter().find(|r| r == pin),
-        None => linked.into_iter().next(),
-    }
-}
-
-/// The channels whose room `room` is, as the module pinned it: those named at the room's end
-/// `channel` whose [`pinned_room`] is `room`. A writer of channels who links some channel to a
-/// room does not make it a channel's room this way.
+/// The channels whose room `room` is: the objects at the room's end `channel` that carry
+/// `dms:Channel` and link `room` at `channelRoom`. Another module's reference whose end at the
+/// room happens to be called `channel` as well neither reserves the room nor blocks a channel.
 pub fn channels_at(system: &dyn Host, room: &str, room_view: &Value) -> Vec<String> {
     listed(room_view, END_CHANNEL)
         .into_iter()
-        .filter(|c| system.get(c).ok().and_then(|v| pinned_room(&v)).is_some_and(|r| r == room))
+        .filter(|c| {
+            system
+                .get(c)
+                .is_ok_and(|v| has_type(&v, CHANNEL) && listed(&v, END_CHANNEL_ROOM).iter().any(|r| r == room))
+        })
         .collect()
 }
 
@@ -738,7 +730,6 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     values.insert("name".into(), json!(name));
     values.insert("kind".into(), json!(kind));
     values.insert("state".into(), json!(STATE_ACTIVE));
-    values.insert(ROOM_ID.into(), json!(room));
     if let Some(t) = types {
         values.insert("ingestTypes".into(), json!(t));
     }
@@ -754,32 +745,26 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
 
 /// The attributes of a channel only the module's carriers write: they decide who may deliver
 /// into the channel (`mayIngest`) and what the channel is.
-pub const MANAGED: [&str; 4] = ["kind", "ingestTypes", "ingestRooms", ROOM_ID];
-
-/// The attribute that pins a channel's room: the id the module linked.
-pub const ROOM_ID: &str = "roomId";
+pub const MANAGED: [&str; 3] = ["kind", "ingestTypes", "ingestRooms"];
 
 fn managed(what: &str) -> String {
     error(
         "dms.channel_managed",
         "this part of a channel is set by the module only",
-        json!({ "what": what, "hint": "kind, roomId, ingestTypes and ingestRooms are set by createChannel and adoptChannel; the state through setChannelState; name, description, location and readers may be written" }),
+        json!({ "what": what, "hint": "channelRoom, kind, ingestTypes and ingestRooms are set by createChannel and adoptChannel; the state through setChannelState; name, description, location and readers may be written" }),
     )
 }
 
-/// The hook `guardChannel` (phase `before`, on `create` and `update` of `dms:Channel`). Writers
-/// other than the module's carriers (`carriers`, their accounts) may not
-/// - change `kind`, `roomId`, `ingestTypes` or `ingestRooms` of a channel (an update that repeats
-///   the current value passes; `system` reads it);
+/// The hook `guardChannel` (phase `before`, on `create` and `update` of `dms:Channel` and on
+/// `link` and `unlink` at its end `channelRoom`). Writers other than the module's carriers
+/// (`carriers`, their accounts) may not
+/// - change `kind`, `ingestTypes` or `ingestRooms` of a channel (an update that repeats the current
+///   value passes; `system` reads it);
 /// - attach `dms:Channel` to an existing object, create a channel together with types other than
-///   `dms:ScanSource`, give a new channel ingest lists or `roomId`, or create one of the kinds of
-///   facet types (`mailbox`; `scanner` only together with `dms:ScanSource`, as `createScanSource`
-///   does).
-///
-/// The room link has no hook: the kernel names a link hook's end by its bare name, and `room` is
-/// the end of both `dms:Channel` and `dms:ScanSource`, which one object carries together, so such
-/// a hook does not load. [`Channel::of`] takes the linked room only when it is the one `roomId`
-/// names, so relinking it makes the channel take nothing instead of redirecting it.
+///   `dms:ScanSource`, give a new channel ingest lists, or create one of the kinds of facet types
+///   (`mailbox`; `scanner` only together with `dms:ScanSource`, as `createScanSource` does);
+/// - link or unlink a channel's room (`dms:Channel.channelRoom`), also for a channel the same order
+///   creates.
 ///
 /// Refuses with `dms.channel_managed`.
 pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], params: &Value) -> Result<Value, String> {
@@ -792,18 +777,26 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
     let values = &op["types"][CHANNEL];
     let ok = Ok(json!({}));
     let on = params.get("on").and_then(Value::as_str).unwrap_or("");
-    // a before hook runs ahead of the kernel's rights check: a writer without the right on
-    // `dms:Channel` passes an update here, so that the kernel refuses every such write alike and
-    // no answer tells whether a guessed value is the current one. The right is asked for that one
-    // type (`write@ns:Type` on the object): a plain `write` would ask for every explicit type, and
-    // a writer of channels who may not write a mailbox or a scan source would slip past the checks
-    // below. An attach is refused without comparing anything, so it needs no such step.
+    // a before hook runs ahead of the kernel's rights check: a caller who may neither read nor
+    // write the channel passes here, so that the kernel refuses every such write alike and no
+    // answer tells whether a guessed value is the current one (whoever may read the channel sees
+    // its values anyway). The rights are asked for that one type (`read@ns:Type`, `write@ns:Type`
+    // on the object): a plain `write` would ask for every explicit type, and a writer of channels
+    // who may not write a mailbox or a scan source would slip past the checks below. Asking for
+    // `read` as well catches a channel the same order creates: the kernel lets its creator link and
+    // update it with `create` alone, so `write` would be false and the early way out wrong. An
+    // attach is refused without comparing anything, so it needs no such step.
     let id = params
         .get("id")
         .and_then(Value::as_str)
         .or_else(|| op.get("id").and_then(Value::as_str))
         .unwrap_or("");
-    if on == "update" && !caller.may(id, &format!("write@{CHANNEL}")).unwrap_or(false) {
+    let reference = params.get("reference").and_then(Value::as_str).unwrap_or("");
+    let guarded = on == "update" || (matches!(on, "link" | "unlink") && reference == LINK_CHANNEL_ROOM);
+    if guarded
+        && !caller.may(id, &format!("read@{CHANNEL}")).unwrap_or(false)
+        && !caller.may(id, &format!("write@{CHANNEL}")).unwrap_or(false)
+    {
         return ok;
     }
     match on {
@@ -816,7 +809,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
             {
                 return Err(managed(t));
             }
-            if let Some(k) = ["ingestTypes", "ingestRooms", ROOM_ID]
+            if let Some(k) = ["ingestTypes", "ingestRooms"]
                 .into_iter()
                 .find(|k| values.get(*k).is_some_and(|v| !v.is_null()))
             {
@@ -848,6 +841,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
                 None => ok,
             }
         }
+        "link" | "unlink" if reference == LINK_CHANNEL_ROOM => Err(managed(END_CHANNEL_ROOM)),
         _ => ok,
     }
 }
@@ -980,7 +974,6 @@ pub fn scan_source_ops(system: &dyn Host, id: &str, view: &Value) -> Result<(Vec
             .get(&room)
             .is_ok_and(|r| channels_at(system, &room, &r).iter().any(|c| c != id));
         if !taken {
-            ops[0]["values"][ROOM_ID] = json!(room);
             ops.push(json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room }));
             linked = true;
         }

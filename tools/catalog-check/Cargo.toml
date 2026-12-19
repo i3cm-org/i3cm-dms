@@ -1,5 +1,5 @@
-# Loads a catalog.json made by typecat into the kernel's model, as the server does when it starts
-# or installs a module part: the same checks (hook ends, paths, profiles), without a database.
+# Loads a catalog.json made by typecat into the kernel's model; the model's checks (hook ends,
+# paths, profiles) run without a database.
 # Its own workspace, so that the module's component build stays as it is.
 [package]
 name = "dms-catalog-check"

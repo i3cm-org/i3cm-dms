@@ -25,10 +25,10 @@ jobs:
       # component still uses WIT i3cm:module@0.11.0, which that kernel keeps running.
       kernel-ref: v0.12.7
 
-  # Loads the module's part into the kernel's model (the checks the server runs when it starts or
-  # installs a module: hook ends, paths, profiles), which typecat leaves to the server. The kernel
-  # tag here, the rev of i3cm-core in tools/catalog-check/Cargo.toml and kernel-ref above name the
-  # same commit; the job fails when they drift apart.
+  # Loads the module's part into the kernel's model, whose checks (hook ends, paths, profiles)
+  # typecat leaves to the kernel. minKernel in i3cm/module.ts, kernel-ref above, the kernel tag
+  # here and the rev of i3cm-core in tools/catalog-check/Cargo.toml name the same release; the job
+  # fails when they drift apart.
   kernel-model:
     runs-on: ubuntu-latest
     steps:
@@ -44,11 +44,14 @@ jobs:
           ref: v0.12.7
           path: .i3cm-kernel
           persist-credentials: false
-      - name: Same kernel commit as the checker
+      - name: Same kernel everywhere
         run: |
           want=$(sed -n 's/^i3cm-core = .*rev = "\([0-9a-f]*\)".*/\1/p' tools/catalog-check/Cargo.toml)
           have=$(git -C .i3cm-kernel rev-parse HEAD)
           [ "$want" = "$have" ] || { echo "::error::tools/catalog-check uses $want, the kernel tag is $have"; exit 1; }
+          min=$(sed -n 's/.*minKernel: "\([0-9.]*\)".*/\1/p' i3cm/module.ts)
+          refs=$(sed -n 's/^ *\(kernel-ref\|ref\): \(v[0-9.]*\).*/\2/p' .github/workflows/ci.yml | sort -u)
+          [ "$refs" = "v$min" ] || { echo "::error::minKernel $min, kernel refs in ci.yml: $refs"; exit 1; }
       - name: Catalog with the module's part
         run: |
           (cd .i3cm-kernel/tools/typecat && npm ci --no-audit --no-fund)

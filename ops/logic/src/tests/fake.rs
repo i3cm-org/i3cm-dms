@@ -145,8 +145,8 @@ const TARGET_TYPES: [(&str, &str); 7] = [
     ("dms:ScanSource.room", "base:Room"),
     ("dms:ScanSource.readers", "base:Carrier"),
     ("dms:Document.source", "dms:ScanSource"),
-    ("dms:Channel.room", "base:Room"),
-    ("dms:Channel.readers", "base:Carrier"),
+    ("dms:Channel.channelRoom", "base:Room"),
+    ("dms:Channel.channelReaders", "base:Carrier"),
     ("dms:Document.channel", "dms:Channel"),
 ];
 

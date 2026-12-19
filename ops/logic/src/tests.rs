@@ -531,3 +531,29 @@ fn work_lists_leave_out_no_frozen_document() {
     }
     assert!(flat.contains(r#"needsUnpack: { type: "dms:UnpackRecord", where: `"#));
 }
+
+/// The kernel the module is built and checked against is the one it requires: `minKernel`, the
+/// `kernel-ref` of the CI job, the kernel tag the load check checks out and the commit of
+/// `i3cm-core` in `tools/catalog-check` name the same release.
+#[test]
+fn the_kernel_versions_agree() {
+    let module = include_str!("../../../i3cm/module.ts");
+    let min = module.split(r#"minKernel: ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
+    let ci = include_str!("../../../.github/workflows/ci.yml");
+    let tag = format!("v{min}");
+    let refs: Vec<&str> = ci
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            l.strip_prefix("kernel-ref:").or_else(|| l.strip_prefix("ref: v").map(|_| &l[4..]))
+        })
+        .map(|r| r.split('#').next().unwrap().trim())
+        .collect();
+    assert_eq!(refs, [tag.as_str(), tag.as_str()], "kernel-ref of ci, ref of kernel-model");
+    let check = include_str!("../../../tools/catalog-check/Cargo.toml");
+    let rev = check.split(r#"rev = ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
+    assert!(
+        ci.contains(&format!("{min} (commit {})", &rev[..7])),
+        "ci.yml names the commit of {tag} that tools/catalog-check uses ({rev})"
+    );
+}

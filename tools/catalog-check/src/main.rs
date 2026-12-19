@@ -1,7 +1,7 @@
 //! `dms-catalog-check <catalog.json>`: loads the catalog into the kernel's model
-//! (`Model::from_json`, as `i3cm-server catalog check` does) and prints the result as JSON; exit 1
-//! when the kernel refuses it. Catches what typecat leaves to the server, such as hook ends that
-//! name several references.
+//! (`Model::from_json`, the call behind `i3cm-server catalog check`) and prints the result as JSON;
+//! exit 1 when the kernel's model checks refuse it. Catches what typecat leaves to the kernel, such
+//! as hook ends that name several references.
 
 fn main() {
     let Some(path) = std::env::args().nth(1) else {

@@ -180,6 +180,12 @@ view `channels` replaces `sources`, which is no longer kept current. `dms:reader
 channels (they carry the ingesters' error texts and refused items): give `channelReader` at a
 channel's room or `intakeResponsible` to those who look after channels.
 
+A channel's room and readers are its ends `channelRoom` and `channelReaders`; the upgrade links
+them from the scan source's `room` and `readers`, which stay one more version and decide nothing.
+Only the module links or unlinks a channel's room (`dms.channel_managed` for anyone else): make
+channels with `createChannel` or `createScanSource`, not by creating `dms:Channel` objects
+directly, which get no room and take nothing. Readers may be named by every writer of channels.
+
 ## Rooms
 
 The module owns three rooms:

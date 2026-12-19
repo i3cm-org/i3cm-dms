@@ -263,12 +263,16 @@ export class Image {
  *   Views group only by attributes of their entry type, hence the kind here and not only as a
  *   facet type.
  * - `description`, `location`: shown only; `location` never holds credentials.
- * - `room`: the channel's own room; directly under the module room for a channel made by
- *   `dms:createChannel`, wherever it lies for a channel another module adopted.
+ * - `channelRoom`: the channel's own room; directly under the module room for a channel made by
+ *   `dms:createChannel`, wherever it lies for a channel another module adopted. Linked by the
+ *   module only. The ends of a channel carry the prefix `channel` because one object carries
+ *   `dms:Channel` together with a facet type (`dms:ScanSource`, another module's mailbox) whose
+ *   own ends may be called `room` or `readers`; a facet type must not reuse `channelRoom` or
+ *   `channelReaders`.
  * - `ingestTypes`, `ingestRooms`: what an ingester must be allowed to do to deliver into the
  *   channel: create an object of every type in `ingestTypes` (empty: `dms:Document`) in every room
- *   in `ingestRooms` (room ids; empty: `room`). No read right is needed. Set by `dms:adoptChannel`.
- * - `readers`: the accounts and groups meant to read the channel's documents; the right itself
+ *   in `ingestRooms` (room ids; empty: `channelRoom`). No read right is needed. Set by `dms:adoptChannel`.
+ * - `channelReaders`: the accounts and groups meant to read the channel's documents; the right itself
  *   comes from an assignment of `dms:channelReader` at the channel's room.
  * - `state`: `active`, `paused` (an administrator stopped the inbound direction), `failing` (three
  *   error reports in a row) or `retired` (out of use; its documents stay).
@@ -287,16 +291,10 @@ export class Channel {
   @indexed @searchable kind!: string;
   description?: string;
   location?: string;
-  room?: Ref<Room, "channel", "0..1">;
-  /**
-   * The id of the channel's room as the module set it (in `createChannel`, `adoptChannel` and the
-   * upgrade); written by the module only. The channel takes documents only while `room` links that
-   * room: a link to another room makes it a channel without a room until the link is restored.
-   */
-  roomId?: string;
+  channelRoom?: Ref<Room, "channel", "0..1">;
   ingestTypes?: string[];
   ingestRooms?: string[];
-  readers!: Ref<Carrier, "readableChannels">[];
+  channelReaders!: Ref<Carrier, "readableChannels">[];
   @indexed state!: Enum<"active" | "paused" | "failing" | "retired">;
   lastImportAt?: DateTime;
   lastSeenAt?: DateTime;

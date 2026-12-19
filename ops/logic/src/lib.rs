@@ -95,8 +95,8 @@ pub const LINK_SOURCE_ROOM: &str = "dms:ScanSource.room";
 pub const LINK_READERS: &str = "dms:ScanSource.readers";
 /// A document at the channel it arrived through.
 pub const LINK_CHANNEL: &str = "dms:Document.channel";
-pub const LINK_CHANNEL_ROOM: &str = "dms:Channel.room";
-pub const LINK_CHANNEL_READERS: &str = "dms:Channel.readers";
+pub const LINK_CHANNEL_ROOM: &str = "dms:Channel.channelRoom";
+pub const LINK_CHANNEL_READERS: &str = "dms:Channel.channelReaders";
 pub const LINK_PARENT: &str = "base:Room.parent";
 pub const LINK_RENDER_RECORD: &str = "dms:RenderRecord.document";
 pub const LINK_UNPACK_RECORD: &str = "dms:UnpackRecord.document";
@@ -113,12 +113,13 @@ pub const END_CONTAINER: &str = "container";
 pub const END_SOURCE: &str = "source";
 pub const END_DUPLICATE: &str = "duplicateOf";
 pub const END_ROOM: &str = "room";
-/// End at a room that a scan source uses as its own room.
-pub const END_SCAN_SOURCE: &str = "scanSource";
 /// End of a document at its channel, and end at a room that a channel uses as its own room.
 pub const END_CHANNEL: &str = "channel";
 /// End of a channel (and of a scan source) at its readers.
 pub const END_READERS: &str = "readers";
+/// The ends of `dms:Channel` (named apart from the ends of its facet types).
+pub const END_CHANNEL_ROOM: &str = "channelRoom";
+pub const END_CHANNEL_READERS: &str = "channelReaders";
 /// End of a loose part at its frozen whole.
 pub const END_CONTAINER_OF: &str = "containerOf";
 /// End of a loose image at its frozen document.
@@ -227,11 +228,12 @@ pub(crate) fn with_hint(e: String, id: &str, hint: &str) -> String {
     v.to_string()
 }
 
-/// Whether `room` is the room of a scan source (its end `scanSource` is filled) or of a channel
-/// that the module pinned to it (see [`channel::channels_at`]): documents come into it only
-/// through `channel` in `import`.
+/// Whether `room` is the room of a channel (see [`channel::channels_at`]): documents come into it
+/// only through `channel` in `import`. Only the channel's own end counts: a scan source's `room`
+/// is shown for one more version and decides nothing (every scan source the module could make a
+/// channel links the same room at `channelRoom`).
 pub(crate) fn is_channel_room(system: &dyn Host, room: &str, room_view: &Value) -> bool {
-    !view::listed(room_view, END_SCAN_SOURCE).is_empty() || !channel::channels_at(system, room, room_view).is_empty()
+    !channel::channels_at(system, room, room_view).is_empty()
 }
 
 /// The error for the room of a channel named as `param` (`dms.reserved_room`).

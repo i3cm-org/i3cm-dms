@@ -102,21 +102,23 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   images in those rooms and is not frozen with the document. An image carries
   `document` or `of`, not both.
 - `dms:Channel` (since 0.6.0-alpha.1, `@noFreeze`): one inbound stream with
-  its own room (`room`): directly below the module room for a channel made by
-  `createChannel`, wherever it lies for a channel adopted from another module.
-  `name`, `kind` (searchable, free: `scanner`, `folder`, `upload`, `mailbox`,
-  `phone`, …), `description`, `location`, `readers`, `state` (`active`,
-  `paused`, `failing`, `retired`), the last import, report and error
-  (`lastImportAt`, `lastSeenAt`, `lastErrorAt`, `lastError`, `lastErrorText`,
-  `lastErrorBy`, `errorRun`), the refused items (`rejectedCases`,
-  `rejectedOpen`, `lastRejectedAt`), and `ingestTypes`/`ingestRooms` (what an
-  ingester must be allowed to create where). A document points to its channel
-  at `channel` (opposite end `arrivals`). `roomId` pins the room: the channel
-  takes documents only while `room` links the room it names. `roomId` is
-  authoritative and `room` only shows it; `roomId` is a transition and goes once
-  the kernel lets a link hook name its end by reference. The module writes
-  `room`, `roomId`, `kind`, `ingestTypes` and `ingestRooms` as its carrier only (see
-  [operations.md](operations.md#channels-since-060-alpha1)).
+  its own room (`channelRoom`): directly below the module room for a channel
+  made by `createChannel`, wherever it lies for a channel adopted from another
+  module. `name`, `kind` (searchable, free: `scanner`, `folder`, `upload`,
+  `mailbox`, `phone`, …), `description`, `location`, `channelReaders`,
+  `state` (`active`, `paused`, `failing`, `retired`), the last import, report
+  and error (`lastImportAt`, `lastSeenAt`, `lastErrorAt`, `lastError`,
+  `lastErrorText`, `lastErrorBy`, `errorRun`), the refused items
+  (`rejectedCases`, `rejectedOpen`, `lastRejectedAt`), and
+  `ingestTypes`/`ingestRooms` (what an ingester must be allowed to create
+  where). A document points to its channel at `channel` (opposite end
+  `arrivals`). The module writes `channelRoom`, `kind`, `ingestTypes` and
+  `ingestRooms` as its carrier only (see
+  [operations.md](operations.md#channels-since-060-alpha1)). The ends carry
+  the prefix `channel` because one object carries `dms:Channel` together with
+  a facet type (a scan source, another module's mailbox) that has ends of its
+  own named `room` or `readers`; a facet type must not reuse `channelRoom` or
+  `channelReaders`.
 - `dms:ScanSource`: a scanner or watched folder with its own room (`room`),
   directly below the module room. Since 0.6.0-alpha.1 a facet that requires
   `dms:Channel`: every scan source is a channel of kind `scanner` with the

@@ -12,7 +12,7 @@ const DOC: &str = "doc-new";
 pub fn channel_view(state: &str) -> Value {
     json!({ "id": SRC, "types": [{ "type": "dms:ScanSource" }, { "type": "dms:Channel" }],
             "parts": [{ "type": "dms:Channel", "attributes": { "name": "Scanner", "kind": "scanner", "state": state } }],
-            "references": { "room": [ROOM] } })
+            "references": { "room": [ROOM], "channelRoom": [ROOM] } })
 }
 
 fn source_view() -> Value {
@@ -402,7 +402,7 @@ fn import_refuses_the_room_of_a_scan_source() {
     system.rooms = caller.rooms.clone();
     system.views.insert(
         ROOM.into(),
-        json!({ "id": ROOM, "types": [{ "type": "base:Room" }], "references": { "scanSource": [SRC] } }),
+        json!({ "id": ROOM, "types": [{ "type": "base:Room" }], "references": { "scanSource": [SRC], "channel": [SRC] } }),
     );
     let p = json!({ "ticket": "tk_1", "mediaType": "application/pdf", "room": ROOM });
     // a caller without any right at the room (an importer cannot read rooms, so `may` answers
@@ -545,7 +545,7 @@ fn import_refuses_the_room_of_a_channel() {
     );
     system.views.insert(
         "ch".into(),
-        json!({ "id": "ch", "types": [{ "type": "dms:Channel" }], "parts": [{ "type": "dms:Channel", "attributes": { "roomId": "room-ch" } }], "references": { "room": ["room-ch"] } }),
+        json!({ "id": "ch", "types": [{ "type": "dms:Channel" }], "references": { "channelRoom": ["room-ch"] } }),
     );
     let p = json!({ "ticket": "tk_1", "mediaType": "application/pdf", "room": "room-ch" });
     let e = import(&caller, &system, &p, NOW).unwrap_err();

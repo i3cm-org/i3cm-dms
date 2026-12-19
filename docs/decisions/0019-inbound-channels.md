@@ -29,8 +29,8 @@ take the new type, are skipped and reported.
 
 1. **A type `dms:Channel`** (never frozen, default view `dms:channels`) is one inbound stream.
    Attributes: `name`, `kind` (a free string, documented values `scanner`, `folder`, `upload`,
-   `mailbox`, `phone`), `description`, `location` (shown only), its own `room` directly below the
-   module room (an adopted channel keeps its room where it lies), `readers`, `state` (`active`, `paused`, `failing`, `retired`), `lastImportAt`,
+   `mailbox`, `phone`), `description`, `location` (shown only), its own room (`channelRoom`) directly below the
+   module room (an adopted channel keeps its room where it lies), its readers (`channelReaders`), `state` (`active`, `paused`, `failing`, `retired`), `lastImportAt`,
    `lastSeenAt`, the last error (`lastErrorAt`, `lastError`, `lastErrorText`, `errorRun`), and the
    refusals collected (`rejectedOpen`, `lastRejectedAt`). A
    tenant may have several channels of one kind. A document points to its channel with
@@ -105,5 +105,13 @@ take the new type, are skipped and reported.
 - The tasks of point 8 depend on the interface of the task module, which is not settled yet.
 - The planned removal of scan sources (`deleteScanSource`) has to apply to channels; retiring a
   channel is not removing it.
+- The ends of `dms:Channel` are named `channelRoom` and `channelReaders`, not `room` and
+  `readers`. One object carries `dms:Channel` together with a facet type (a scan source, another
+  module's mailbox) whose own ends may be called `room` or `readers`, and the kernel names a link
+  hook's end by its bare name: an end name shared on one object makes every link hook on it fail
+  to load, the guard of the channel's room as well as the facet module's own hooks. Facet types
+  therefore keep their own end names and must not reuse the channel's. Only `channelRoom` makes a
+  room a channel's room; a scan source's `room` and `readers` stay one more version and decide
+  nothing. A load check in CI runs the kernel's model checks on the module's part.
 - See the client contract ([../clients/contract.md](../clients/contract.md), section 3.3) for the
   wire.
