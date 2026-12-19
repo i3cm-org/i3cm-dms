@@ -496,6 +496,41 @@ their parameters, answers and errors in the client contract
   hook's own counts (`frozen`, `frozenIds`) are not shown to anyone. A refusal
   names the scan source in `params.id`.
 
+### Readers, filing rule and `deleteScanSource` (since 0.6.0-alpha.2)
+
+- **Hook `keepReaders`** (phase `after`, on `link` and `unlink` of `dms:Channel`
+  at `channelReaders` and `channelRoom`; `hookOnly`), as the carrier `readers`
+  (profile `readerGrantor`: `grant` and `read` on `base:Assignment`, read on
+  documents, images, channels, scan sources, accounts, groups and rooms): a reader
+  linked gets an assignment of `dms:channelReader` (`dms:sourceReader` when the
+  object also carries `dms:ScanSource`) at the channel's room, one order per
+  assignment (`create` with `profile` and the holder link); a reader unlinked
+  loses the assignments of that profile at that room whose `origin` is
+  `module:dms`; a room linked grants every reader, a room unlinked revokes every
+  reader's. An existing assignment of the profile, holder and room (without
+  `profileRooms`) is not made twice. A channel without a room grants nothing; a
+  channel gone in the order is passed over.
+- **Lifecycle hook `upgradeChannels`** gets a second phase (`state.phase:
+  "readers"`): every channel's readers their assignments, as `readers`,
+  answering `readers: {channels, granted}`.
+- **Placement rule `documentsAtChannel`** (`module.ts`, `placements`):
+  `dms:Document` on `channel`, `place` at `channel.channelRoom`, `leave` `@dms`,
+  `fallback` `@dms`. Applied by the kernel as the carrier `system`, which has
+  `place` and `remove` on documents everywhere. `channelRoom` becomes a room end
+  of the kernel: only the module's code links it.
+- **Foreign facet types.** `guardChannel` lets another module's carrier create a
+  new object of a type of its own namespace together with `dms:Channel` (plain
+  attributes only); `adoptChannel` then links the room of a channel that has
+  none.
+- **`deleteScanSource`** `{id}` → `{id, room, readers}`, as the carrier
+  `system`: the caller reads the source (`object.not_found` otherwise) and has
+  `write@dms:ScanSource` and `delete@dms:Channel` on it (`rights.denied`); it is a
+  scan source (`dms.bad_params`), not frozen (`object.frozen`), without documents
+  at `imports` or `arrivals` (`dms.source_in_use`, `documents`). One order:
+  unlink every reader (the hook revokes), delete the source, delete its room.
+  `keeper` deletes channels and scan sources everywhere and rooms in `dms`;
+  `channelAdmin` and `sourceAdmin` no longer delete scan sources.
+
 ### `file`
 
 `{id, room, from?}` → `{id, rooms, placed?, removed?, more?, next?, skipped?}`
@@ -653,8 +688,10 @@ Starts rendering (`what: "render"`) or unpacking (`what: "unpack"`) of the
 document `id` again: it puts the document's record back to "not tried yet", so
 that the document is back in its work list, and clears what the earlier
 attempt stored. The caller reads the document and is a clerk in at least one of
-its rooms (asked as `create@dms:Binder`, as for `file`); renderers, unpackers
-and importers cannot call it (`rights.denied`). The same holds for frozen
+its rooms (asked as `create@dms:Binder`, as for `file`), or, since
+0.6.0-alpha.2, holds `dms:preparationResponsible` (asked as
+`history@dms:RenderRecord` or `history@dms:UnpackRecord` on the document's record
+of that kind); renderers, unpackers and importers cannot call it (`rights.denied`). The same holds for frozen
 documents. A document that is gone answers `done: "document_gone"` after its
 records are deleted; that needs the right of `sweepRecords` (a clerk in the
 module room). Everything as the module's carrier, in one order:
@@ -726,13 +763,14 @@ more calls.
 
 ### `upgradeStock`
 
-`{next?, retryFailed?, skipMdplain?, only?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders,
+`{next?, retryFailed?, skipMdplain?, only?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders, channels, readers, rooms,
 frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, unmigratable?,
 unmigratableIds?, passes?, more?, next?}`
 
 Brings the stock of versions before 0.5 over to the records as objects of
 their own, one budgeted part per call, as the module's carrier `system`. For a
-clerk in the module room (`rights.denied` otherwise): the work covers the whole
+clerk in the module room, or since 0.6.0-alpha.2 `dms:stockResponsible` there
+(asked as `history@base:Room` on the module room; `rights.denied` otherwise): the work covers the whole
 tenant, as `sweepRecords` does. Call it without `next` to start, then again with
 `next` of each answer, unchanged, as long as the answer has `more: true`; a value
 of another form is `dms.bad_params`. Without `next` it starts from the
@@ -777,7 +815,20 @@ The steps, in this order:
    written where it differs or is missing.
 5. **Binders.** Each link `concerns` from a document to a `dms:Binder`
    becomes a link at `dms:Binder.items`; the link `concerns` is then ended.
-6. **Report** (`report`). Counts the final failure marks (below) for the last
+6. **Channels** (since 0.6.0-alpha.1). Each document with `source` and without
+   `channel` that is not frozen gets `channel` set to its source.
+7. **Readers** (since 0.6.0-alpha.2). Each channel with a room and readers that
+   is not frozen: for each reader without its assignment at the room, the link
+   at `channelReaders` is ended and made again in one order, and the module's
+   hook `keepReaders` makes the assignment (the carrier `system` reads
+   assignments but grants none). Counted in `readers.channels` and
+   `readers.granted`.
+8. **Rooms** (since 0.6.0-alpha.2). Each document of a channel that lies in no
+   channel's room and is not frozen is placed into its channel's room; the
+   filing rule then holds it there and ends its placement in `dms`. Counted in
+   `rooms.placed`; a document whose channel has no room stays and is counted in
+   `rooms.withoutRoom`.
+9. **Report** (`report`). Counts the final failure marks (below) for the last
    answer. It only reads, in a call of its own: a call that handled objects
    ends before it (`next` names the step `report`), so that a slow report
    never takes the last section's work back with it. It reads at most 1000
@@ -795,6 +846,9 @@ over drops out of it:
 | 3 | `dms:upgradeMissingRecord` | documents with content without the rendering record their media type needs (with `md`: only PDFs and images), or archives without an unpacking record |
 | 4 | `dms:upgradeMdplain` | documents with `md` (`_texts.md.exists()`): whether `mdplain` differs is no filter, so this step compares |
 | 5 | `dms:upgradeBinder` | binders still linked by `concerns` (`documents.exists()`) |
+| 6 | `dms:upgradeChannel` | documents with `source`, without `channel`, not frozen |
+| 7 | `dms:upgradeReaders` | channels with a room and readers, not frozen: whether an assignment is missing is no filter, so this step compares |
+| 8 | `dms:upgradeRoom` | documents with `channel` that lie in no channel's room (`not(_room.channel.exists())`), not frozen |
 
 A query may follow reference ends only through a named filter alone, so
 these are named filters, not expressions of the operation. Frozen

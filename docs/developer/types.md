@@ -119,6 +119,10 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   a facet type (a scan source, another module's mailbox) that has ends of its
   own named `room` or `readers`; a facet type must not reuse `channelRoom` or
   `channelReaders`.
+  Since 0.6.0-alpha.2 each reader in `channelReaders` holds an assignment of
+  `dms:channelReader` (`dms:sourceReader` at a scan source) at `channelRoom`,
+  made by the module, and a document with `channel` lies in the channel's room
+  by the placement rule `documentsAtChannel`.
 - `dms:ScanSource`: a scanner or watched folder with its own room (`room`),
   directly below the module room. Since 0.6.0-alpha.1 a facet that requires
   `dms:Channel`: every scan source is a channel of kind `scanner` with the

@@ -20,7 +20,9 @@ A new version may add `@requires` to a type: its existing objects stay usable un
 Views group only by attributes of their entry type.
 
 The design is built in 0.6.0-alpha.1 (kernel 0.12.7), except the tasks (the task module offers no
-facet yet), the readers as assignments and the setup page. Two points differ from the decision
+facet yet), the readers as assignments and the setup page; the readers as assignments, the
+filing rule into a channel's room and the creation of new facet objects together with their
+channel follow in 0.6.0-alpha.2. Two points differ from the decision
 below as first written: scan sources become channels in the module's lifecycle hook, not in
 `upgradeStock` (which links `channel` at documents only), and frozen scan sources, which cannot
 take the new type, are skipped and reported.

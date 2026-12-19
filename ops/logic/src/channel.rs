@@ -611,6 +611,18 @@ pub fn is_module_carrier(system: &dyn Host, account: &str) -> bool {
     })
 }
 
+/// The module of a module carrier (`<module>` of its `base:Registered` key `<module>:<carrier>`),
+/// read as the carrier `system`; `None` for any other account.
+pub fn carrier_module(system: &dyn Host, account: &str) -> Option<String> {
+    let v = system.get(account).ok().filter(|v| has_type(v, AGENT_ACCOUNT))?;
+    let (m, c) = attribute(&v, REGISTERED, "key").and_then(Value::as_str)?.split_once(':')?;
+    (!m.is_empty() && !c.is_empty()).then(|| m.to_string())
+}
+
+/// The attributes another module's carrier may give a new channel of its facet type (see
+/// [`guard_channel`]); everything else is the module's.
+pub const FACET_CREATE_KEYS: [&str; 5] = ["name", "kind", "state", "description", "location"];
+
 /// The types of an object view: those in `types` and those of its `parts` (an object of a
 /// subtype lists the part of its supertype there).
 fn all_types(view: &Value) -> Vec<String> {
@@ -641,8 +653,11 @@ fn denied_adopt() -> String {
 /// write the object (an unknown object answers the same `rights.denied`). The object must carry no
 /// type of `dms` (a document is no channel), and `room` must be a room it lies in whose end
 /// `channel` is free or names the object. The carrier `system` attaches `dms:Channel` and links the
-/// room, which stays where it lies. For an object that is a channel already, only `ingestTypes` and
-/// `ingestRooms` change, and only when given.
+/// room, which stays where it lies. For an object that is a channel already with a room, only
+/// `ingestTypes` and `ingestRooms` change, and only when given (`adopted: false`). A channel without
+/// a room (one its module's carrier created together with its facet type) gets its room linked
+/// after the same checks as a first adoption, and the lists when given; its name, kind and state
+/// stay (`adopted: true`).
 pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     // 1: who calls, before any parameter is checked: no answer tells an account more
     if !is_module_carrier(system, &caller.me()?) {
@@ -707,7 +722,9 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             json!({ "param": "id", "type": t, "hint": "adopt an object of your own module; dms creates its channels with createChannel" }),
         ));
     }
-    if let Some((view, ch)) = read_channel(system, &id) {
+    let existing = read_channel(system, &id);
+    if let Some((view, ch)) = existing.as_ref().filter(|(_, ch)| ch.room.is_some()) {
+        let (view, ch) = (view.clone(), ch.clone());
         let mut values = Map::new();
         if let Some(t) = types {
             values.insert("ingestTypes".into(), json!(t));
@@ -741,6 +758,24 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             "the room belongs to another channel",
             "give the object's own room; a room is the room of one channel only",
         ));
+    }
+    // a channel its own module's carrier created together with its facet type: no room yet; the
+    // room is linked and the lists set as at a first adoption, name, kind and state stay
+    if let Some((view, _)) = existing {
+        let mut values = Map::new();
+        if let Some(t) = types {
+            values.insert("ingestTypes".into(), json!(t));
+        }
+        if let Some(r) = rooms {
+            values.insert("ingestRooms".into(), json!(r));
+        }
+        let mut ops = vec![];
+        if !values.is_empty() {
+            ops.push(json!({ "op": "update", "id": id, "types": { CHANNEL: values } }));
+        }
+        ops.push(json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room }));
+        system.order(&at_version(&view, json!(ops)))?;
+        return Ok(json!({ "id": id, "room": room, "adopted": true }));
     }
     let mut values = Map::new();
     values.insert("name".into(), json!(name));
@@ -781,6 +816,12 @@ fn managed(what: &str) -> String {
 ///   (`mailbox`; `scanner` only together with `dms:ScanSource`, as `createScanSource` does);
 /// - link or unlink a channel's room (`dms:Channel.channelRoom`), also for a channel the same order
 ///   creates.
+///
+/// One exception for creates: the carrier of another module (`base:Registered` key
+/// `<module>:<carrier>`, the module not `dms`) may create a new object of a type of its own
+/// namespace together with `dms:Channel` (a facet type that requires it), with no other type of
+/// `dms`, giving only `name`, `kind` (not `scanner`), `state`, `description` and `location`. The
+/// room and the ingest lists then come through `adoptChannel`.
 ///
 /// Refuses with `dms.channel_managed`.
 pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], params: &Value) -> Result<Value, String> {
@@ -826,6 +867,41 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
     };
     match on {
         "create" if op["op"] == "attach" => Err(managed("attach")),
+        // a new object of another module's facet type that requires `dms:Channel` (the kernel
+        // checks the requirement at the end of each order, so the channel comes in the create):
+        // only that module's carrier, with a type of its own and no other type of dms, and only
+        // the plain attributes; the room and the ingest lists follow through `adoptChannel`
+        "create"
+            if types.is_some_and(|m| m.keys().any(|t| !t.starts_with("dms:")))
+                && carrier_module(system, &me).is_some_and(|m| m != "dms") =>
+        {
+            let module = carrier_module(system, &me).unwrap_or_default();
+            let types = types.into_iter().flat_map(|m| m.keys());
+            let mut own = false;
+            for t in types {
+                if t.split_once(':').is_some_and(|(ns, _)| ns == module) {
+                    own = true;
+                } else if t != CHANNEL {
+                    return Err(managed(t));
+                }
+            }
+            if !own {
+                return Err(managed("types"));
+            }
+            if let Some(k) = values
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.iter())
+                .find(|(k, v)| !v.is_null() && !FACET_CREATE_KEYS.contains(&k.as_str()))
+                .map(|(k, _)| k.clone())
+            {
+                return Err(managed(&k));
+            }
+            if values.get("kind").and_then(Value::as_str) == Some(KIND_SCANNER) {
+                return Err(managed("kind"));
+            }
+            ok
+        }
         "create" => {
             if let Some(t) = types
                 .into_iter()
@@ -921,11 +997,16 @@ impl Adopted {
 /// The lifecycle hook `upgradeChannels` (`activate` and `upgrade`), as the carrier `system`: every
 /// scan source becomes a channel of kind `scanner` with the same id, its name, location,
 /// description, last import, room and readers copied; frozen scan sources are left and reported.
-/// Idempotent: a scan source that is a channel already is passed over. Works in sections of
-/// [`PAGE`] scan sources: `{more, state}` hands on to the next order, `state` carries the position
-/// and the counts.
-pub fn upgrade_channels(system: &dyn Host, params: &Value) -> Result<Value, String> {
+/// Then, as the carrier `readers` (`grantor`), every channel's readers get their assignments at its
+/// room ([`crate::readers::sync_channel`]; `readers: {channels, granted}`).
+/// Idempotent: a scan source that is a channel already is passed over, an assignment that exists
+/// is not made again. Works in sections of [`PAGE`] objects: `{more, state}` hands on to the next
+/// order, `state` carries the phase, the position and the counts.
+pub fn upgrade_channels(system: &dyn Host, grantor: &dyn Host, params: &Value) -> Result<Value, String> {
     let state = params.get("state").filter(|v| v.is_object());
+    if state.and_then(|s| s.get("phase")).and_then(Value::as_str) == Some("readers") {
+        return upgrade_readers(system, grantor, state.unwrap_or(&Value::Null));
+    }
     let mut done = state.and_then(|s| s.get("channels")).map(Adopted::from_json).unwrap_or_default();
     let after = state.and_then(|s| s.get("after")).and_then(Value::as_str);
     let mut q = json!({ "limit": PAGE });
@@ -961,9 +1042,40 @@ pub fn upgrade_channels(system: &dyn Host, params: &Value) -> Result<Value, Stri
         }
     }
     let mut out = json!({ "channels": done.to_json() });
-    if let Some(n) = page.get("next").and_then(Value::as_str) {
+    out["more"] = json!(true);
+    out["state"] = match page.get("next").and_then(Value::as_str) {
+        Some(n) => json!({ "after": n, "channels": done.to_json() }),
+        None => json!({ "phase": "readers", "channels": done.to_json() }),
+    };
+    Ok(out)
+}
+
+/// The second phase of [`upgrade_channels`]: one section of [`PAGE`] channels, their readers'
+/// assignments made where missing.
+fn upgrade_readers(system: &dyn Host, grantor: &dyn Host, state: &Value) -> Result<Value, String> {
+    let n = |k: &str| state.get("readers").and_then(|r| r.get(k)).and_then(Value::as_u64).unwrap_or(0);
+    let (mut channels, mut granted) = (n("channels"), n("granted"));
+    let mut q = json!({ "limit": PAGE });
+    if let Some(a) = state.get("after").and_then(Value::as_str) {
+        q["after"] = json!(a);
+    }
+    let page = system.query(CHANNEL, &q)?;
+    for id in page
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.get("id").and_then(Value::as_str))
+    {
+        let Ok(view) = grantor.get(id) else { continue };
+        channels += 1;
+        granted += crate::readers::sync_channel(grantor, id, &view).map_err(|e| naming(e, id))?.granted as u64;
+    }
+    let readers = json!({ "channels": channels, "granted": granted });
+    let mut out = json!({ "channels": state.get("channels").cloned().unwrap_or(json!({})), "readers": readers });
+    if let Some(next) = page.get("next").and_then(Value::as_str) {
         out["more"] = json!(true);
-        out["state"] = json!({ "after": n, "channels": done.to_json() });
+        out["state"] = json!({ "phase": "readers", "after": next, "channels": out["channels"], "readers": readers });
     }
     Ok(out)
 }

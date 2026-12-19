@@ -190,6 +190,23 @@ impl Fake {
                     && v["references"]["source"].as_array().is_some_and(|a| !a.is_empty())
                     && v["references"]["channel"].as_array().is_none_or(|a| a.is_empty())
             }
+            "Readers" => {
+                !frozen
+                    && crate::view::has_type(v, crate::CHANNEL)
+                    && v["references"]["channelRoom"].as_array().is_some_and(|a| !a.is_empty())
+                    && v["references"]["channelReaders"].as_array().is_some_and(|a| !a.is_empty())
+            }
+            // `channel.exists() and not(_room.channel.exists()) and not(_frozen = true)`: in no room
+            // a channel of the test host links at `channelRoom`
+            "Room" => {
+                let rooms = self.moved.borrow().get(id).cloned().unwrap_or_else(|| crate::view::rooms_of(v));
+                let channel_room = |r: &String| {
+                    self.views
+                        .values()
+                        .any(|c| crate::view::has_type(c, crate::CHANNEL) && crate::view::listed(c, "channelRoom").contains(r))
+                };
+                !frozen && v["references"]["channel"].as_array().is_some_and(|a| !a.is_empty()) && !rooms.iter().any(channel_room)
+            }
             other => panic!("the test host does not know the filter upgrade{other}"),
         }
     }
@@ -417,7 +434,9 @@ impl Host for Fake {
     }
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
         let is_room = self.room_ids.iter().any(|r| r == id) || self.views.get(id).is_some_and(|v| crate::view::has_type(v, crate::ROOM));
-        if is_room && !art.starts_with("create@") {
+        // at a room the kernel answers `create@ns:Type`, and a right on the room itself
+        // (`history@base:Room`, the marker of the role responsible for the stock upgrade)
+        if is_room && !art.starts_with("create@") && art != "history@base:Room" {
             return Ok(false);
         }
         let listed = |art: &str| self.may.iter().any(|a| a == art) || self.may_on.iter().any(|(i, a)| i == id && a == art);

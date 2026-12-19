@@ -3,7 +3,7 @@
 
 wit_bindgen::generate!({ path: "../wit", world: "module" });
 
-use dms_logic::{CARRIER_ROOMS, CARRIER_SYSTEM};
+use dms_logic::{CARRIER_READERS, CARRIER_ROOMS, CARRIER_SYSTEM};
 use serde_json::{Value, json};
 
 struct Dms;
@@ -139,7 +139,20 @@ impl Guest for Dms {
                 dms_logic::guard_channel(&caller, &Kernel(&system), &carriers, &params)
             }
             // the lifecycle hook runs as the module's first carrier, `system`, already
-            "upgradeChannels" => dms_logic::upgrade_channels(&caller, &params),
+            "upgradeChannels" => {
+                let readers = conn.impersonate(CARRIER_READERS)?;
+                dms_logic::upgrade_channels(&caller, &Kernel(&readers), &params)
+            }
+            // a hook after links of a channel's readers or room: the carrier `readers` keeps their
+            // assignments
+            "deleteScanSource" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::delete_scan_source(&caller, &Kernel(&system), &params)
+            }
+            "keepReaders" => {
+                let readers = conn.impersonate(CARRIER_READERS)?;
+                dms_logic::keep_readers(&Kernel(&readers), &params)
+            }
             "onContent" => {
                 // the hook runs in the writer's identity; the carrier sees and discards everything
                 let system = conn.impersonate(CARRIER_SYSTEM)?;

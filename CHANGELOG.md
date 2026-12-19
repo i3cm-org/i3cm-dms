@@ -4,6 +4,38 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`) are steps towards the next version and are not tagged; release candidates (`-rc.N`) are
 tagged pre-releases.
 
+## 0.6.0-alpha.2
+
+Requires kernel 0.12.7 or later (`minKernel`) and the module interface `i3cm:module@0.11.0`.
+A pre-release on the way to 0.6.0.
+
+### Added
+
+- **Readers as assignments.** Each account or group in a channel's `channelReaders` gets an
+  assignment of `dms:channelReader` (`dms:sourceReader` at a scan source) at the channel's room,
+  made by the module's new carrier `readers` (profile `readerGrantor`) in the hook `keepReaders`
+  after every link or unlink of `channelReaders` and `channelRoom`. A reader removed loses the
+  assignment the module made (origin `module:dms`); one made by hand stays and is not made twice.
+  A channel without a room grants nothing.
+- **Filing rule `documentsAtChannel`.** A document with `channel` lies in its channel's room and
+  leaves the module room; when `channel` ends, a document without another room goes back to `dms`.
+  `channelRoom` is now a room end of the kernel, linked only by the module's code.
+- **`deleteScanSource {id}`** deletes a scan source with its room and the readers' assignments in
+  one order; a source from which documents came is refused (`dms.source_in_use`).
+- **Upgrade.** The lifecycle hook gives the readers of existing channels their assignments; the
+  kernel applies the filing rule to the stock; `upgradeStock` has two more steps, `readers` and
+  `rooms`, that catch what is left (`readers.{channels, granted}`, `rooms.{placed, withoutRoom}`).
+- **Facet types of other modules can be created new:** another module's carrier may create an
+  object of its own type together with `dms:Channel` (name, kind, state, description, location
+  only), and `adoptChannel` then links the room of a channel that has none (`adopted: true`).
+
+### Changed
+
+- `retry` is accepted from `dms:preparationResponsible` (it reads the history of the records) and
+  `upgradeStock` from `dms:stockResponsible` (it reads the history of the module room), besides
+  clerks.
+- `dms:channelAdmin` and `dms:sourceAdmin` no longer delete scan sources directly.
+
 ## 0.6.0-alpha.1
 
 Requires kernel 0.12.7 or later (`minKernel`) and the module interface `i3cm:module@0.11.0`.

@@ -24,10 +24,16 @@ use crate::channel::{KIND_SCANNER, STATE_ACTIVE, valid_kind};
 
 /// Kinds of channels that carry a facet type (`dms:ScanSource`, a mail module's mailbox).
 pub const OWNED_KINDS: [&str; 2] = [KIND_SCANNER, "mailbox"];
+use crate::view::{all_ends, has_type, is_frozen, listed};
 use crate::{
     CHANNEL, Host, LINK_CHANNEL_READERS, LINK_CHANNEL_ROOM, LINK_PARENT, LINK_READERS, LINK_SOURCE_ROOM, ROOM, SCAN_SOURCE, bad_param,
     created, error, id_list, module_room, opt_str, required,
 };
+
+/// The end of a scan source at the documents that came from it (`dms:Document.source`).
+pub const END_IMPORTS: &str = "imports";
+/// The end of a channel at the documents that arrived through it (`dms:Document.channel`).
+pub const END_ARRIVALS: &str = "arrivals";
 
 /// At most this many readers; more are a case for a group.
 pub const MAX_READERS: usize = 50;
@@ -140,4 +146,66 @@ fn has_credentials(location: &str) -> bool {
     let rest = location.split_once("://").map_or(location, |(_, r)| r);
     let authority = rest.split(['/', '\\']).next().unwrap_or("");
     authority.contains('@')
+}
+
+/// `deleteScanSource {id} -> {id, room, readers}`: deletes a scan source (and the channel it is,
+/// one object) with its room, in one order as the carrier `system`, after the checks:
+///
+/// 1. the caller reads the source (`object.not_found`, as the kernel answers for an object the
+///    caller cannot see, otherwise) and may write it as a scan source and delete it as a channel
+///    (`write@dms:ScanSource`, `delete@dms:Channel`: `dms:channelAdmin`; `rights.denied`);
+/// 2. it is a scan source (`dms.bad_params` otherwise), not frozen (`object.frozen`);
+/// 3. no document came from it or arrived through it (`source`, `channel`): `dms.source_in_use`
+///    with the count, to be filed or deleted first. Anything else left in its room makes the
+///    kernel refuse the deletion of the room, and with it the whole order.
+///
+/// The order ends the links to the readers first (the module's hook ends their assignments at the
+/// room), then deletes the source and its room. An assignment someone else made at the room makes
+/// the deletion of the room fail with the kernel's refusal: nothing is deleted then.
+pub fn delete_scan_source(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = required(params, "id", "give the id of the scan source")?;
+    let not_found = || error("object.not_found", "no such object", json!({ "id": id }));
+    if caller.get(id).is_err() {
+        return Err(not_found());
+    }
+    let view = system.get(id).map_err(|_| not_found())?;
+    if !caller.may(id, &format!("write@{SCAN_SOURCE}"))? || !caller.may(id, &format!("delete@{CHANNEL}"))? {
+        return Err(error(
+            "rights.denied",
+            "deleting a scan source needs the right to write it and to delete it as a channel",
+            json!({ "id": id, "hint": "use an account with the profile dms:channelAdmin" }),
+        ));
+    }
+    if !has_type(&view, SCAN_SOURCE) {
+        return Err(bad_param(
+            "id",
+            "not a scan source",
+            "give the id of a scan source; other channels are deleted directly",
+        ));
+    }
+    if is_frozen(&view) {
+        return Err(error("object.frozen", "the scan source is frozen", json!({ "id": id })));
+    }
+    let documents = all_ends(system, id, &view, END_IMPORTS)?.len() + all_ends(system, id, &view, END_ARRIVALS)?.len();
+    let room = crate::channel::Channel::of(&view)
+        .and_then(|c| c.room)
+        .or_else(|| listed(&view, crate::END_ROOM).into_iter().next());
+    if documents > 0 {
+        return Err(error(
+            "dms.source_in_use",
+            "documents still come from this scan source",
+            json!({ "id": id, "documents": documents, "hint": "file the documents into another room or delete them, then delete the scan source" }),
+        ));
+    }
+    let readers = all_ends(system, id, &view, crate::END_CHANNEL_READERS)?;
+    let mut ops: Vec<Value> = readers
+        .iter()
+        .map(|r| json!({ "op": "unlink", "id": id, "end": crate::END_CHANNEL_READERS, "target": r }))
+        .collect();
+    ops.push(json!({ "op": "delete", "id": id }));
+    if let Some(r) = &room {
+        ops.push(json!({ "op": "delete", "id": r }));
+    }
+    system.order(&Value::Array(ops))?;
+    Ok(json!({ "id": id, "room": room, "readers": readers.len() }))
 }

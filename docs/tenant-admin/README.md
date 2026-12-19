@@ -1,8 +1,9 @@
 # Setting up documents in a tenant
 
 > Describes module 0.5.4 (requires kernel 0.12.4 or later). What
-> is still to come for kernel 0.12 is in [../planned.md](../planned.md). This version is an
-> intermediate step: the readers of scan sources are assigned by hand (see below).
+> is still to come for kernel 0.12 is in [../planned.md](../planned.md). In 0.5 the readers of
+> scan sources are assigned by hand (see below); since 0.6.0-alpha.2 the module makes these
+> assignments from a channel's readers itself.
 
 The module is mandatory: it is active in every tenant from its creation, with its rooms `dms`,
 `dms-work` and `dms-nobody` under the root room. A tenant administrator decides who may do what by assigning the
@@ -48,8 +49,8 @@ assignment names, and in the rooms below it.
 | `channelAdmin` | `dms` | as `sourceAdmin` (since 0.6.0-alpha.1): needed for `createChannel`, `createScanSource` (which creates `dms:Channel+dms:ScanSource`) and `setChannelState` |
 | `channelReader` | `dms-nobody` (empty) | reads documents, images and channels. Meant to be assigned at the room of a channel (since 0.6.0-alpha.1); `sourceReader` reads channels as well |
 | `intakeResponsible` | root | reads every channel and writes its name, description, location and readers; sets the state through `setChannelState`; reads accounts and groups (since 0.6.0-alpha.1). Room, kind and `ingestTypes`/`ingestRooms` are written by the module only |
-| `preparationResponsible` | root; records in `dms-work` | reads rendering and unpacking records, documents and images; to call `retry` it also needs `clerk` (since 0.6.0-alpha.1). **It reads every document and image of the tenant**, in every room: give it only to people who may see all documents |
-| `stockResponsible` | `dms-work` | reads the failure marks of `upgradeStock`; to call it, it also needs `clerk` in the module room (since 0.6.0-alpha.1) |
+| `preparationResponsible` | root; records in `dms-work` | reads rendering and unpacking records (with their earlier versions), documents and images (since 0.6.0-alpha.1); since 0.6.0-alpha.2 calls `retry` itself for documents with a record of that kind. **It reads every document and image of the tenant**, in every room: give it only to people who may see all documents |
+| `stockResponsible` | `dms-work`; `dms` | reads the failure marks of `upgradeStock` (since 0.6.0-alpha.1); since 0.6.0-alpha.2 calls `upgradeStock` itself when assigned at `dms` or above (it reads the earlier versions of the module room, by which the module recognises it) |
 
 `keeper` and `roomMaker` belong to the module's own identities, the carriers `system` and `rooms`,
 which act only inside the module's operations and hooks. They are not meant for accounts.
@@ -123,14 +124,21 @@ module room, and its documents lie there.
    room too, as the source lies in its own room). `GET /v1/assignments?carrier=<id>` lists the assignments of an
    account or group, `DELETE /v1/assignments/<assignment id>` ends one. The assignment needs the
    right to grant in that room. Name the same accounts or groups in the
-   source's `readers`, so that the source shows who reads it; in this version `readers` gives no
-   right by itself. (Planned: the module creates and ends these assignments from `readers` itself;
-   see [../planned.md](../planned.md).)
+   source's `readers`, so that the source shows who reads it; in 0.5 `readers` gives no
+   right by itself.
+
+   **Since 0.6.0-alpha.2** this step is done by the module: name the accounts and groups in the
+   channel's `channelReaders` (link them at that end, or `readers` of `createScanSource`), and the
+   module's carrier `readers` makes the assignment of `dms:sourceReader` (`dms:channelReader` for
+   other channels) at the room; removing a reader ends the assignment the module made. An
+   assignment made by hand stays and is not made twice; end it by hand if it is no longer wanted.
+   `GET /v1/assignments?carrier=<id>` shows the module's ones with the origin `module:dms`.
 3. The importer agent gets `dms:importer` and calls `import` with `source` set to the id of the
    scan source. The document is created in the source's room. Imports into one source run one
    after the other; a file imported twice from the same source is refused as a duplicate.
 4. A `clerk` files documents into further rooms with `file`; they stay in the source's room as
-   well. A document goes into a binder through the binder's reference `items` (writing the
+   well (since 0.6.0-alpha.2 the module's filing rule holds a document of a channel in the
+   channel's room while its `channel` is set). A document goes into a binder through the binder's reference `items` (writing the
    binder, reading the document; also a frozen document), not through `file`.
 
 **Warnings for this version:**
@@ -203,3 +211,12 @@ The module owns three rooms:
 Documents may lie in several rooms, also in the rooms of other modules: a mail attachment lies
 where its mail lies. `file` refuses `dms-nobody`, `dms-work` and the rooms of scan sources as targets: a
 document comes into a source's room only through `import` with `source`.
+
+## Deleting a scan source (since 0.6.0-alpha.2)
+
+`channelAdmin` (or `sourceAdmin`) calls `deleteScanSource` with `{id}`; the profiles no longer
+delete scan sources directly. It ends the readers' links and with them the assignments the module
+made, then deletes the source and its room in one order. A source from which documents came is
+refused with `dms.source_in_use`: file or delete its documents first. An assignment made by hand at
+the room, or anything else left there, makes the kernel refuse the deletion: end it and call
+again.

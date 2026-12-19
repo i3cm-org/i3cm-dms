@@ -126,6 +126,18 @@ fn scan_source(id: &str, channel: bool) -> Value {
     v
 }
 
+/// A channel (no scan source) with its room and readers.
+fn channel_with(id: &str, room: &str, readers: &[&str]) -> Value {
+    json!({ "id": id, "rooms": [room], "types": [{ "type": "dms:Channel" }],
+            "parts": [{ "type": "dms:Channel", "attributes": { "name": id, "kind": "folder", "state": "active" } }],
+            "references": { "channelRoom": [room], "channelReaders": readers } })
+}
+
+fn of_channel(mut v: Value, channel: &str) -> Value {
+    v["references"]["channel"] = json!([channel]);
+    v
+}
+
 fn binder(id: &str, documents: &[&str], items: &[&str]) -> Value {
     json!({ "id": id, "rooms": ["r-dms"], "types": [{ "type": "dms:Binder" }],
             "parts": [{ "type": "dms:Binder", "attributes": { "name": id } }],
@@ -201,6 +213,29 @@ fn apply(f: &mut Fake) {
                         refs[&end] = json!([]);
                     }
                     refs[&end].as_array_mut().unwrap().push(json!(to));
+                    // the module's hook on the link of a reader: its assignment at the channel's room
+                    if end == "channelReaders"
+                        && let Some(room) = f.views[&from]["references"]["channelRoom"][0].as_str().map(String::from)
+                    {
+                        n += 1;
+                        let a = format!("new-{n:03}");
+                        f.views.insert(
+                            a.clone(),
+                            json!({ "id": a, "rooms": [room], "types": [{ "type": "base:Assignment" }],
+                                    "parts": [{ "type": "base:Assignment", "attributes": { "profile": "dms:channelReader", "origin": "module:dms" } }],
+                                    "references": {} }),
+                        );
+                        let h = &mut f.views.get_mut(&to).unwrap()["references"];
+                        if h.get("assignments").is_none() {
+                            h["assignments"] = json!([]);
+                        }
+                        h["assignments"].as_array_mut().unwrap().push(json!(a));
+                    }
+                }
+                "place" => {
+                    let id = resolve(&locals, &op["id"]);
+                    let rooms = f.views.get_mut(&id).unwrap()["rooms"].as_array_mut().unwrap();
+                    rooms.push(op["room"].clone());
                 }
                 "unlink" => {
                     let (id, end, target) = (
@@ -320,6 +355,12 @@ fn stock() -> Fake {
             sourced(doc("d16", None), "s1"),
             frozen(sourced(doc("d17", None), "s1")),
             scan_source("s1", true),
+            // a channel with a room and a reader without its assignment; a document of it outside
+            // its room, and a frozen one
+            channel_with("c1", "r-c1", &["g1"]),
+            json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": {} }),
+            of_channel(doc("d18", None), "c1"),
+            frozen(of_channel(doc("d19", None), "c1")),
         ],
         &["d01", "d02", "d03", "d04", "d06", "d11", "d12"],
     )
@@ -371,6 +412,8 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "mdplain": { "checked": 7, "written": 7 },
             "binders": { "linked": 2, "present": 0, "unlinked": 1, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "channels": { "linked": 1, "sourceNotChannel": 0 },
+            "readers": { "channels": 1, "granted": 1 },
+            "rooms": { "placed": 1, "withoutRoom": 0 },
             "frozenSkipped": 4,
             "doclingBacklog": 5,
             "failed": 0,
@@ -482,6 +525,8 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "mdplain": { "checked": 7, "written": 0 },
             "binders": { "linked": 0, "present": 1, "unlinked": 0, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "channels": { "linked": 0, "sourceNotChannel": 0 },
+            "readers": { "channels": 1, "granted": 0 },
+            "rooms": { "placed": 0, "withoutRoom": 1 },
             "frozenSkipped": 2,
             "doclingBacklog": 0,
             "failed": 0,
@@ -727,6 +772,26 @@ fn only_a_clerk_in_the_module_room_brings_the_stock_over() {
         assert!(e.contains("dms.bad_params"), "{next}: {e}");
     }
     assert!(f.orders.borrow().is_empty());
+}
+
+/// The role responsible for the stock upgrade runs it as well: `history` on the module room.
+#[test]
+fn the_stock_responsible_brings_the_stock_over() {
+    let f = stock();
+    let responsible = Fake {
+        rooms: json!({ "dms": "r-dms" }),
+        room_ids: vec!["r-dms".into()],
+        may_on: vec![("r-dms".into(), "history@base:Room".into())],
+        ..Fake::default()
+    };
+    assert!(upgrade_stock(&responsible, &f, &json!({})).is_ok());
+    let nobody = Fake {
+        rooms: json!({ "dms": "r-dms" }),
+        room_ids: vec!["r-dms".into()],
+        ..Fake::default()
+    };
+    let g = stock();
+    assert!(upgrade_stock(&nobody, &g, &json!({})).unwrap_err().contains("rights.denied"));
 }
 
 /// The cases at the edges of the steps.

@@ -2,11 +2,13 @@
 //!
 //! `retry` starts the work on a document again: it resets the document's record so that the
 //! document is back in its work list, and clears what the earlier attempt stored. The caller reads
-//! the document and is a clerk in at least one of its rooms ([`is_clerk_in`](crate::is_clerk_in));
-//! the rooms are read as the carrier, the question is asked per room as the caller. The same for
-//! frozen and other documents; renderers, unpackers and importers have no such right. A document
-//! that is gone leaves only its records to delete; that needs the right of `sweepRecords`, and is
-//! answered with success and `done: "document_gone"` like the other operations.
+//! the document and is a clerk in at least one of its rooms ([`is_clerk_in`](crate::is_clerk_in)),
+//! or the role responsible for the preparation (`dms:preparationResponsible`, recognised by its
+//! `history` right on the document's record of that kind, see [`is_responsible_for`]); the rooms
+//! are read as the carrier, the question is asked per room as the caller. The same for frozen and
+//! other documents; renderers, unpackers and importers have no such right. A document that is gone
+//! leaves only its records to delete; that needs the right of `sweepRecords` or the responsible
+//! role, and is answered with success and `done: "document_gone"` like the other operations.
 //!
 //! A renderer or unpacker holding the lock on a record makes `retry` fail with `lock.held` and
 //! the module's hint.
@@ -55,7 +57,7 @@ pub fn check_retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
         Ok(v) => v,
         Err(e) if is_not_found(&e) => {
             let room = module_room(caller)?;
-            if !is_clerk_in(caller, &room)? {
+            if !is_clerk_in(caller, &room)? && !is_responsible_for(caller, system, id, what)? {
                 return Err(denied(id));
             }
             return Ok(Retry::Gone { id: id.into(), what });
@@ -73,7 +75,32 @@ pub fn check_retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
             });
         }
     }
+    if is_responsible_for(caller, system, id, what)? {
+        return Ok(Retry::Proceed {
+            id: id.into(),
+            what,
+            rooms,
+        });
+    }
     Err(denied(id))
+}
+
+/// Whether the caller holds the role responsible for the preparation of document `id`: it may
+/// read the earlier versions of the document's record of that kind (`history@dms:RenderRecord`
+/// or `history@dms:UnpackRecord`, which only `dms:preparationResponsible` and administrators
+/// hold; renderers and unpackers read and write records but have no `history`). A document
+/// without such a record gives false: then only a clerk starts it again.
+pub fn is_responsible_for(caller: &dyn Host, system: &dyn Host, id: &str, what: What) -> Result<bool, String> {
+    let type_ = match what {
+        What::Render => RENDER_RECORD,
+        What::Unpack => UNPACK_RECORD,
+    };
+    for r in crate::records::find_record_ids(system, type_, id)? {
+        if caller.may(&r, &format!("history@{type_}")).unwrap_or(false) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The start of `retry`: the checks, then for a gone document the deletion of its records as
@@ -104,8 +131,8 @@ pub fn check_sweep(caller: &dyn Host, params: &Value) -> Result<Option<String>, 
 fn denied(id: &str) -> String {
     error(
         "rights.denied",
-        "starting the work again needs the profile dms:clerk in a room of the document",
-        json!({ "id": id, "hint": "use an account with the profile dms:clerk" }),
+        "starting the work again needs the profile dms:clerk in a room of the document, or dms:preparationResponsible",
+        json!({ "id": id, "hint": "use an account with the profile dms:clerk or dms:preparationResponsible" }),
     )
 }
 

@@ -8,6 +8,7 @@ mod import;
 mod loose;
 mod mdplain;
 mod parts;
+mod readers;
 mod records;
 mod render;
 mod retry;
@@ -70,7 +71,7 @@ fn module_declares_carriers_operations_and_hook() {
         "operation createScanSource"
     );
     // the carrier rooms only makes rooms; the caller creates the source and system links it
-    let room_maker = &flat[flat.find(r#"name: "roomMaker""#).unwrap()..flat.find("export const carriers").unwrap()];
+    let room_maker = &flat[flat.find(r#"name: "roomMaker""#).unwrap()..flat.find(r#"name: "readerGrantor""#).unwrap()];
     assert!(!room_maker.contains("dms:ScanSource"), "{room_maker}");
     assert!(
         flat.contains(r#"{ type: "dms:Document", on: "content", phase: "after", op: "onContent" }"#),
@@ -318,9 +319,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.6.0-alpha.1", minKernel: "0.12.7""#));
+    assert!(flat.contains(r#"version: "0.6.0-alpha.2", minKernel: "0.12.7""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.6.0-alpha.1""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.6.0-alpha.2""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's

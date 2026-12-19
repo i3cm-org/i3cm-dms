@@ -39,6 +39,16 @@
 //!    scan source frozen before 0.6.0, which took no new type) leaves the document as it is; it
 //!    counts as unmigratable. Frozen documents are not in the step's search: they keep only
 //!    `source`, which already points to their channel.
+//! 7. **Readers** ([`Step::Readers`], since 0.6.0): each channel with a room and readers that is not
+//!    frozen gets the assignment of each reader at its room where it is missing (`dms:channelReader`,
+//!    `dms:sourceReader` for a scan source). The carrier `system` grants nothing itself: it ends
+//!    and links the reader again in one order, and the module's hook on that link makes the
+//!    assignment as the carrier `readers`, as for any reader named. Channels whose readers all
+//!    have theirs write nothing.
+//! 8. **Rooms** ([`Step::Rooms`], since 0.6.0): each document with `channel` that lies in no
+//!    channel's room and is not frozen is placed into its channel's room; the module's filing rule
+//!    then holds it there and takes it out of the module room. A channel without a room leaves the
+//!    document where it is (counted as `withoutRoom`, not as a failure).
 //!
 //! **Work is found by a search.** Each step queries a named filter of the catalog
 //! ([`Step::query`]) that finds what is not brought over yet; an object brought over drops out of
@@ -218,11 +228,13 @@ pub enum Step {
     Mdplain,
     Binders,
     Channels,
+    Readers,
+    Rooms,
     Report,
 }
 
 impl Step {
-    pub const ALL: [Step; 9] = [
+    pub const ALL: [Step; 11] = [
         Step::ClearFailures,
         Step::RenderRecords,
         Step::UnpackAttempts,
@@ -231,6 +243,8 @@ impl Step {
         Step::Mdplain,
         Step::Binders,
         Step::Channels,
+        Step::Readers,
+        Step::Rooms,
         Step::Report,
     ];
 
@@ -244,6 +258,8 @@ impl Step {
             Step::Mdplain => "mdplain",
             Step::Binders => "binders",
             Step::Channels => "channels",
+            Step::Readers => "readers",
+            Step::Rooms => "rooms",
             Step::Report => "report",
         }
     }
@@ -272,6 +288,8 @@ impl Step {
             Step::Mdplain => (DOCUMENT, Some("@dms:upgradeMdplain")),
             Step::Binders => (BINDER, Some("@dms:upgradeBinder")),
             Step::Channels => (DOCUMENT, Some("@dms:upgradeChannel")),
+            Step::Readers => (CHANNEL, Some("@dms:upgradeReaders")),
+            Step::Rooms => (DOCUMENT, Some("@dms:upgradeRoom")),
         }
     }
 }
@@ -793,6 +811,14 @@ pub struct Report {
     pub channels_linked: u64,
     /// Documents whose source is no channel (a scan source frozen before 0.6.0): left as they are.
     pub channels_source_not_channel: u64,
+    /// Channels looked at in the step for readers.
+    pub readers_channels: u64,
+    /// Readers whose missing assignment was made (through the hook on the link).
+    pub readers_granted: u64,
+    /// Documents placed into their channel's room.
+    pub rooms_placed: u64,
+    /// Documents whose channel has no room: left where they are.
+    pub rooms_without_room: u64,
     /// Objects passed over in this call because their mark is final (three real failures), in
     /// each step that passes them.
     pub failed: u64,
@@ -851,6 +877,8 @@ impl Report {
                 "frozenBinderLinks": self.binders_frozen_links,
             },
             "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel },
+            "readers": { "channels": self.readers_channels, "granted": self.readers_granted },
+            "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room },
             "frozenSkipped": self.frozen_skipped(),
             "doclingBacklog": self.docling_backlog(),
             "failed": self.failed,
@@ -899,13 +927,21 @@ struct End {
 /// For a clerk in the module room (or above): the work covers the whole tenant, as
 /// `sweepRecords`. The counters are those of this call. Call it again with `next` while the answer
 /// says `more`.
+/// Whether the caller holds the role responsible for the stock upgrade in the module room `room`:
+/// it may read the room's earlier versions (`history@base:Room`), a right only
+/// `dms:stockResponsible` (and administrators) hold among the module's profiles. A right that
+/// writes nothing, asked at the room because the upgrade has no object of its own to ask at.
+pub fn is_stock_responsible(caller: &dyn Host, room: &str) -> bool {
+    caller.may(room, &format!("history@{}", crate::ROOM)).unwrap_or(false)
+}
+
 pub fn upgrade_stock(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let room = module_room(caller)?;
-    if !is_clerk_in(caller, &room)? {
+    if !is_clerk_in(caller, &room)? && !is_stock_responsible(caller, &room) {
         return Err(error(
             "rights.denied",
-            "bringing the stock over needs the profile dms:clerk in the module room",
-            json!({ "hint": "use an account with the profile dms:clerk in the module room or above" }),
+            "bringing the stock over needs the profile dms:clerk or dms:stockResponsible in the module room",
+            json!({ "hint": "use an account with the profile dms:clerk or dms:stockResponsible in the module room or above" }),
         ));
     }
     let retry_failed = match params.get("retryFailed") {
@@ -1422,6 +1458,8 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usi
         Step::MissingRecords => missing_records(system, run, id, &view).map(|s| (0, s)),
         Step::Mdplain => mdplain(system, run, id, &view).map(|b| (b, false)),
         Step::Channels => channel_link(system, run, id, &view).map(|s| (0, s)),
+        Step::Readers => readers_step(system, run, id, &view).map(|s| (0, s)),
+        Step::Rooms => room_step(system, run, id, &view).map(|s| (0, s)),
         Step::Binders | Step::ClearFailures | Step::Report => Ok((0, false)),
     }
 }
@@ -1445,6 +1483,54 @@ fn channel_link(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
         vec![json!({ "op": "link", "reference": LINK_CHANNEL, "from": id, "to": source })],
     )?;
     run.report.channels_linked += 1;
+    Ok(false)
+}
+
+/// Step 7: the missing assignments of a channel's readers, made by the hook on the link of each
+/// reader ended and made again in one order; returns whether the step cannot bring it over (a
+/// frozen channel).
+fn readers_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
+    if is_frozen(view) {
+        return Ok(true);
+    }
+    run.report.readers_channels += 1;
+    let missing = crate::readers::missing(system, id, view)?;
+    if missing.is_empty() {
+        return Ok(false);
+    }
+    let mut ops = vec![];
+    for r in &missing {
+        ops.push(json!({ "op": "unlink", "id": id, "end": crate::END_CHANNEL_READERS, "target": r }));
+        ops.push(json!({ "op": "link", "reference": crate::LINK_CHANNEL_READERS, "from": id, "to": r }));
+    }
+    order(system, run, ops)?;
+    run.report.readers_granted += missing.len() as u64;
+    Ok(false)
+}
+
+/// Step 8: a document of a channel outside its channel's room is placed there; returns whether
+/// the step cannot bring it over (frozen after all). A channel without a room leaves it in place.
+fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
+    if is_frozen(view) {
+        return Ok(true);
+    }
+    let Some(channel) = listed(view, END_CHANNEL).into_iter().next() else {
+        return Ok(false);
+    };
+    let room = system
+        .get(&channel)
+        .ok()
+        .and_then(|c| crate::channel::Channel::of(&c).and_then(|c| c.room));
+    // a channel without a room keeps its documents in the module room: nothing to bring over
+    let Some(room) = room else {
+        run.report.rooms_without_room += 1;
+        return Ok(false);
+    };
+    if crate::view::rooms_of(view).contains(&room) {
+        return Ok(false);
+    }
+    order(system, run, vec![json!({ "op": "place", "id": id, "room": room })])?;
+    run.report.rooms_placed += 1;
     Ok(false)
 }
 

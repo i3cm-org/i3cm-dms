@@ -274,6 +274,27 @@ fn retry_is_for_clerks_of_the_document() {
     assert!(system.ops().is_empty());
 }
 
+/// The role responsible for the preparation starts the work again: it may read the history of
+/// the document's record of that kind. It is not a clerk anywhere.
+#[test]
+fn retry_is_for_the_preparation_responsible_too() {
+    let system = carrier(
+        doc("application/pdf", &["dms:md"], json!({})),
+        vec![record(RR, RREC, ID, json!({ "mediaType": "application/pdf", "hasMd": true }))],
+    );
+    let mut responsible = Fake::new(json!({ "id": ID }));
+    responsible.may_on = vec![(RREC.into(), "history@dms:RenderRecord".into())];
+    assert!(run(&responsible, &system, "render").is_ok());
+    // the history of a record of the other kind does not count
+    let system = carrier(
+        doc("application/pdf", &["dms:md"], json!({})),
+        vec![record(RR, RREC, ID, json!({ "mediaType": "application/pdf", "hasMd": true }))],
+    );
+    let mut other = Fake::new(json!({ "id": ID }));
+    other.may_on = vec![(RREC.into(), "history@dms:UnpackRecord".into())];
+    assert!(run(&other, &system, "render").unwrap_err().contains("\"rights.denied\""));
+}
+
 /// A sweeper with a gone document per record of each kind, and one with its document.
 fn sweep_carrier() -> Fake {
     let gone = |t: &str, id: &str, doc: &str| json!({ "id": id, "types": [{ "type": t }], "parts": [{ "type": t, "attributes": { "documentId": doc } }], "references": {} });

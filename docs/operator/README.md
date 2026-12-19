@@ -70,6 +70,24 @@ tenant. Tenants coming from 0.5.x are not affected.
 New imports link only `channel`, no longer `source`; `ScanSource.lastImportAt` and the view
 `sources` are no longer kept current and go in the next version: use the view `channels`.
 
+## Upgrading to 0.6.0-alpha.2
+
+The pre-release makes the readers of channels assignments and files documents in their channel's
+room.
+
+1. **At the sync of the tenant** the kernel installs the module's new carrier `readers` and the
+   filing rule `documentsAtChannel`, and runs the rule over the whole stock in batches: every
+   document with `channel` is placed into its channel's room and leaves the module room `dms`. The
+   lifecycle hook then gives the readers of every channel with a room their assignments
+   (`dms:channelReader`, or `dms:sourceReader` at a scan source), in sections of 100 channels, as
+   the carrier `readers`. Assignments an administrator made by hand stay and are not made twice.
+2. **Run `upgradeStock` once more**: its steps `readers` and `rooms` catch what the sync left (a
+   reader without an assignment, a document outside its channel's room) and count it in
+   `readers.granted` and `rooms.placed`; `rooms.withoutRoom` counts documents of a channel that has
+   no room, which stay where they are. `dms:stockResponsible` may now call it as well as a clerk.
+   Measure the duration of the calls as for 0.5; the two steps take at most 50 objects per call.
+3. Frozen channels and frozen documents are left as they are.
+
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
 ## Upgrading from 0.4

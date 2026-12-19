@@ -4,7 +4,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * Requires kernel 0.12.7: a facet added to a type with objects (`dms:ScanSource` requires
  * `dms:Channel`) is checked only where an order changes the object's types.
  */
-export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.6.0-alpha.1", minKernel: "0.12.7" };
+export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.6.0-alpha.2", minKernel: "0.12.7" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
  * and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -68,15 +68,17 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" } ] },
   /** Manages the inbound channels in the module room (also those of kind `scanner` with their scan source) and names their readers. */
   { name: "channelAdmin",
-    selfService: "naming the readers of a channel is the purpose of this administering profile; the readers read the channel's room through an assignment of dms:channelReader made by an administrator",
+    selfService: "naming the readers of a channel is the purpose of this administering profile; the readers read the channel's room through an assignment of dms:channelReader the module makes at the room",
     rights: [
-    { sign: "+", art: ["read", "write", "create", "delete"], types: ["dms:Channel", "dms:ScanSource"], room: "dms" },
+    { sign: "+", art: ["read", "write", "create", "delete"], types: ["dms:Channel"], room: "dms" },
+    { sign: "+", art: ["read", "write", "create"], types: ["dms:ScanSource"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /** The former name of `channelAdmin`, kept for one release, with the same rights. */
   { name: "sourceAdmin",
-    selfService: "naming the readers of a scan source is the purpose of this administering profile; the readers read the source's room through an assignment of dms:channelReader made by an administrator",
+    selfService: "naming the readers of a scan source is the purpose of this administering profile; the readers read the source's room through an assignment of dms:channelReader the module makes at the room",
     rights: [
-    { sign: "+", art: ["read", "write", "create", "delete"], types: ["dms:Channel", "dms:ScanSource"], room: "dms" },
+    { sign: "+", art: ["read", "write", "create", "delete"], types: ["dms:Channel"], room: "dms" },
+    { sign: "+", art: ["read", "write", "create"], types: ["dms:ScanSource"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /**
    * The role responsible for the inbound channels: reads every channel (also those other modules
@@ -86,24 +88,26 @@ export const profiles: ProfileDef[] = [
    * only (hook `guardChannel`).
    */
   { name: "intakeResponsible",
-    selfService: "naming the readers of a channel is part of resolving its task; the readers read through an assignment of dms:channelReader made by an administrator",
+    selfService: "naming the readers of a channel is part of resolving its task; the readers read through an assignment of dms:channelReader the module makes at the room",
     rights: [
     { sign: "+", art: ["read", "write"], types: ["dms:Channel"], room: "root" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /**
-   * The role responsible for rendering and unpacking: reads the records in the work room and the
-   * documents (with their images) they belong to, wherever these lie. Starting the work again
-   * with `retry` still needs `dms:clerk` in a room of the document.
+   * The role responsible for rendering and unpacking: reads the records in the work room, with
+   * their earlier versions (`history`, by which `retry` recognises the role), and the documents
+   * (with their images) they belong to, wherever these lie; starts the work again with `retry`.
    */
   { name: "preparationResponsible", rights: [
-    { sign: "+", art: ["read"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
+    { sign: "+", art: ["read", "history"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" } ] },
   /**
-   * The role responsible for the stock upgrade: reads the failure marks of `upgradeStock`.
-   * Running `upgradeStock` still needs `dms:clerk` in the module room.
+   * The role responsible for the stock upgrade: reads the failure marks of `upgradeStock` and runs
+   * it (also with `retryFailed`). Recognised by `history` on the module room, a right that writes
+   * nothing (the upgrade has no object of its own to ask at).
    */
   { name: "stockResponsible", rights: [
-    { sign: "+", art: ["read"], types: ["dms:UpgradeFailure"], room: "dms-work" } ] },
+    { sign: "+", art: ["read"], types: ["dms:UpgradeFailure"], room: "dms-work" },
+    { sign: "+", art: ["read", "history"], types: ["base:Room"], room: "dms" } ] },
   /**
    * Only for the module's carrier `system`: acts inside the module's operations and hooks, which
    * check what callers may do: duplicate search, `lastImportAt`, links to sources and originals,
@@ -151,7 +155,12 @@ export const profiles: ProfileDef[] = [
     /** the rooms of scan sources and channels (`get` shows their ends `room` and `channelRoom`) and every room a document lies in (`file`) */
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     /** the readers of a scan source become the readers of its channel (upgrade): linking reads the target */
-    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" },
+    /** `deleteScanSource`, after its checks: the source (one object with its channel) and its room */
+    { sign: "+", art: ["delete"], types: ["dms:Channel", "dms:ScanSource"], room: "root" },
+    { sign: "+", art: ["delete"], types: ["base:Room"], room: "dms" },
+    /** `upgradeStock` finds the readers of a channel without their assignment (it grants none itself) */
+    { sign: "+", art: ["read"], types: ["base:Assignment"], room: "root" } ] },
   /**
  * Only for the module's carrier `rooms`: gives each scan source and each channel its own room under the module room.
  * The caller creates the source directly in that room, and the carrier `system` links the source to
@@ -160,12 +169,26 @@ export const profiles: ProfileDef[] = [
   { name: "roomMaker", rights: [
     { sign: "+", art: ["create"], types: ["base:Room"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" } ] },
+  /**
+   * Only for the module's carrier `readers`: makes and ends the assignments of `channelReader` and
+   * `sourceReader` at the room of a channel for the accounts and groups named in `channelReaders`
+   * (hook `keepReaders`, lifecycle hook `upgradeChannels`). It hands on only what it reads itself:
+   * documents, images, channels and scan sources; it reads the accounts, groups and assignments
+   * to find what it made before.
+   */
+  { name: "readerGrantor",
+    selfService: "held only by the module's carrier, which grants only the reader profiles of a channel to the readers the channel names",
+    rights: [
+    { sign: "+", art: ["grant", "read"], types: ["base:Assignment"], room: "root" },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ScanSource"], room: "root" },
+    { sign: "+", art: ["read"], types: ["base:Carrier", "base:Room"], room: "root" } ] },
 ];
 
 /** The module's own identities for its operations and hooks. */
 export const carriers: CarrierDef[] = [
   { name: "system", profiles: ["keeper"] },
   { name: "rooms", profiles: ["roomMaker"] },
+  { name: "readers", profiles: ["readerGrantor"] },
 ];
 /**
  * Code in `ops/` (WebAssembly component):
@@ -203,8 +226,12 @@ export const carriers: CarrierDef[] = [
  *   object (another module's operation or upgrade hook, after the object exists), at a room the
  *   object lies in that is no other channel's; `upgradeChannels`, the lifecycle hook, makes every
  *   scan source a channel of kind `scanner` (frozen ones are left: the kernel reports them as
- *   unmet requirements); `guardChannel`, a hook, keeps the room, the kind and the ingest lists of a
- *   channel to the module's carriers;
+ *   unmet requirements), then gives the readers of every channel their assignments; `guardChannel`,
+ *   a hook, keeps the room, the kind and the ingest lists of a channel to the module's carriers
+ *   (another module's carrier may create a new object of its own type with a channel, plain
+ *   values only, and adopt it afterwards); `keepReaders`, a hook, makes and ends the assignments
+ *   of a channel's readers at its room; `deleteScanSource {id}` deletes a scan source with its
+ *   room and the readers' assignments, for a channel admin, while no documents came from it;
  * - `file {id, room, from?}` places a document in a room, or moves it from `from`, for a clerk in
  *   both rooms (a document that is not frozen also needs the write right on it); the carrier moves
  *   and aligns the document's loose images and parts with its rooms;
@@ -212,14 +239,16 @@ export const carriers: CarrierDef[] = [
  *   of their whole, for any reader of the documents (50 movements and 500 reads per call, `next`
  *   to go on); a module that moves frozen documents of this module calls it afterwards;
  * - `retry {id, what}` starts rendering (`render`) or unpacking (`unpack`) of a document again, for a
- *   clerk in a room of the document; `sweepRecords {after?}` deletes records whose document is gone,
+ *   clerk in a room of the document or the role responsible for the preparation; `sweepRecords {after?}` deletes records whose document is gone,
  *   and loose images and parts whose whole is gone, for a clerk in the module room;
  * - `onContent`, `onText` and `onGone` are hooks: new content, a written or ended `md`, a deleted
  *   document (its records and its loose images and parts go);
  * - `upgradeStock {next?, retryFailed?, skipMdplain?, only?}` brings the stock of versions before
  *   0.5 over (records as objects of their own, the backlog of docling, `mdplain`, binders over
  *   `items`), and sets `channel` from `source` on the documents of scan sources stored before 0.6.0
- *   that are not frozen, for a clerk in the module room, with `more` and `next` to go on. Each step finds its
+ *   that are not frozen, gives the readers of channels missing assignments and places documents
+ *   into their channel's room, for a clerk in the module room or the role responsible for the
+ *   stock, with `more` and `next` to go on. Each step finds its
  *   work through a named filter below (`upgrade…`); a run goes in passes, a later pass only over
  *   the steps that left objects open, and ends at a pass without progress or after ten passes. A
  *   call handles at most 50 objects (in the step for `mdplain` 10 documents and 2 MiB of texts)
@@ -253,8 +282,11 @@ export const operations: OperationDef[] = [
   { name: "onText", impersonates: ["system"], hookOnly: true },
   { name: "onGone", impersonates: ["system"], hookOnly: true },
   { name: "upgradeStock", impersonates: ["system"] },
-  /** lifecycle hook: runs as the first carrier, `system`, and impersonates no one */
-  { name: "upgradeChannels", hookOnly: true },
+  /** lifecycle hook: runs as the first carrier, `system`; the readers' assignments as `readers` */
+  { name: "upgradeChannels", hookOnly: true, impersonates: ["readers"] },
+  /** hook after a link of a channel's readers or room: the readers' assignments, as `readers` */
+  { name: "keepReaders", hookOnly: true, impersonates: ["readers"] },
+  { name: "deleteScanSource", impersonates: ["system"] },
   { name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms"] },
 ];
 export const hooks: HookDef[] = [
@@ -275,13 +307,33 @@ export const hooks: HookDef[] = [
    * carriers set them (in createChannel, adoptChannel and the upgrade), not every writer of channels.
    * The room's end is called `channelRoom`, not `room`: the kernel names a link hook's end by its
    * bare name, and a facet type carried by the same object (a scan source) has an end `room`.
-   * The readers (`channelReaders`) stay free: they name who is meant to read, the right itself
-   * comes from an assignment of `dms:channelReader` that an administrator makes.
+   * The readers (`channelReaders`) stay free: they name who is meant to read; the module makes
+   * the assignments of the reader profile at the channel's room (`keepReaders`, below).
    */
   { type: "dms:Channel", on: "create", phase: "before", op: "guardChannel" },
   { type: "dms:Channel", on: "update", phase: "before", op: "guardChannel" },
   { type: "dms:Channel", on: "link", end: "channelRoom", phase: "before", op: "guardChannel" },
   { type: "dms:Channel", on: "unlink", end: "channelRoom", phase: "before", op: "guardChannel" },
+  /**
+   * Each reader named in `channelReaders` gets an assignment of `dms:channelReader` (of
+   * `dms:sourceReader` at a scan source) at the channel's room; a reader removed loses the one the
+   * module made. A room linked gives every reader theirs; a room unlinked ends them.
+   */
+  { type: "dms:Channel", on: "link", end: "channelReaders", phase: "after", op: "keepReaders" },
+  { type: "dms:Channel", on: "unlink", end: "channelReaders", phase: "after", op: "keepReaders" },
+  { type: "dms:Channel", on: "link", end: "channelRoom", phase: "after", op: "keepReaders" },
+  { type: "dms:Channel", on: "unlink", end: "channelRoom", phase: "after", op: "keepReaders" },
+];
+
+/**
+ * The filing rule: a document of a channel lies in the channel's room, and leaves the module room
+ * `dms` for it (an import into a channel creates it there already). While `channel` is set the
+ * kernel holds it there; when `channel` ends, the rule's placement ends and a document without
+ * another room goes back to `dms`. The rule makes `channelRoom` a room end: only the module's own
+ * code links it.
+ */
+export const placements = [
+  { name: "documentsAtChannel", type: "dms:Document", on: "channel", action: "place", target: "channel.channelRoom", leave: "@dms", fallback: "@dms" },
 ];
 
 /**
@@ -373,7 +425,8 @@ export const filters: Record<string, FilterDef> = {
    * `md` needs a rendering record only as a PDF or an image); documents with `md`, whose `mdplain`
    * the step compares (step 4); binders still linked by `concerns` (step 5). A query may follow
    * reference ends only through a named filter alone, so these are named filters. Documents of a scan
-   * source that are not frozen and have no `channel` yet (step 6).
+   * source that are not frozen and have no `channel` yet (step 6); channels and documents of
+   * steps 7 and 8 below.
    */
   upgradeRendition: { type: "dms:Document", where: "mdStage.exists() and not(_frozen = true and renderRecord.exists())" },
   upgradeUnpackAttempt: { type: "dms:Document", where: "unpackOutcome.exists() and not(_frozen = true and unpackRecord.exists())" },
@@ -382,6 +435,10 @@ export const filters: Record<string, FilterDef> = {
   upgradeMdplain: { type: "dms:Document", where: "_texts.md.exists()" },
   upgradeBinder: { type: "dms:Binder", where: "documents.exists()" },
   upgradeChannel: { type: "dms:Document", where: "source.exists() and channel.empty() and not(_frozen = true)" },
+  /** Channels with a room and readers, not frozen: the step compares their assignments (step 7). */
+  upgradeReaders: { type: "dms:Channel", where: "channelRoom.exists() and channelReaders.exists() and not(_frozen = true)" },
+  /** Documents of a channel that lie in no channel's room, not frozen (step 8). */
+  upgradeRoom: { type: "dms:Document", where: "channel.exists() and not(_room.channel.exists()) and not(_frozen = true)" },
   /** Every document with content; only to learn when one is deleted (hook `onGone`). */
   stored: { type: "dms:Document", where: "_content.exists()" },
 };

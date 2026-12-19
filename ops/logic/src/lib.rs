@@ -42,6 +42,7 @@ pub mod import;
 pub mod loose;
 pub mod mdplain;
 pub mod parts;
+pub mod readers;
 pub mod records;
 pub mod render;
 pub mod retry;
@@ -59,9 +60,10 @@ pub use content::on_content;
 pub use gone::on_gone;
 pub use import::import;
 pub use loose::align_rooms;
+pub use readers::keep_readers;
 pub use render::render;
 pub use retry::{retry, sweep_records};
-pub use source::{create_channel, create_scan_source};
+pub use source::{create_channel, create_scan_source, delete_scan_source};
 pub use text::on_text;
 pub use unpack::{add_parts, finish_unpack};
 pub use upgrade::upgrade_stock;
@@ -69,6 +71,8 @@ pub use upgrade::upgrade_stock;
 /// The module's carriers as the catalog names them (qualified with the module).
 pub const CARRIER_SYSTEM: &str = "dms:system";
 pub const CARRIER_ROOMS: &str = "dms:rooms";
+/// The carrier that makes and ends the assignments of channel readers (see [`readers`]).
+pub const CARRIER_READERS: &str = "dms:readers";
 
 pub const DOCUMENT: &str = "dms:Document";
 /// The attached rendering record of versions before 0.5: only read and detached.
