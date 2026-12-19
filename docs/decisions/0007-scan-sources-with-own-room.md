@@ -1,6 +1,6 @@
 # 0007 — Each scan source has its own room
 
-- Status: accepted
+- Status: accepted; superseded in part by [0019](0019-inbound-channels.md) (planned)
 - Date: 2026-11-28
 
 ## Context

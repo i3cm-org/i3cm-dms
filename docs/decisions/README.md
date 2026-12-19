@@ -27,3 +27,4 @@ New records start from [the template](0000-template.md).
 | [0016](0016-docling-after-the-first-text.md) | docling runs after the first text and replaces it | accepted |
 | [0017](0017-records-are-objects-of-their-own.md) | Records of rendering and unpacking are objects of their own | accepted |
 | [0018](0018-the-stock-moves-in-one-repeatable-hook.md) | The stock of earlier versions moves through one repeatable, budgeted operation that leaves frozen objects alone | proposed |
+| [0019](0019-inbound-channels.md) | Documents arrive through inbound channels, of which scan sources are one kind | proposed |
