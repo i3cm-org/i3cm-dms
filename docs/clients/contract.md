@@ -97,7 +97,7 @@ below it. Profiles are assigned by a tenant administrator
 | `dms:reader`, `dms:sourceReader` | reading | read documents, images, scan sources (and binders); `sourceReader` is assigned at a scan source's room |
 | `dms:channelAdmin` (since 0.6.0-alpha.1) | admin | replaces `sourceAdmin`: read, write, create and delete channels and scan sources in the module room; needed for `createChannel`, `createScanSource` and `setChannelState`. `sourceAdmin` stays an alias for one release and has the same rights (a scan source is a channel as well, so creating one needs `create` on both types). |
 | `dms:channelReader` (since 0.6.0-alpha.1) | reading | replaces `sourceReader`: read documents, images and the channel, assigned at a channel's room. `sourceReader` stays an alias for one release and reads channels as well. `dms:reader` does not read channels (they carry the ingesters' error texts and refused items). |
-| `dms:intakeResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the inbound channels (section 3.3): reads channels wherever they lie (also adopted channels outside the module room) and the accounts and groups named as readers; writes a channel's name, description, location and `readers`, and sets its state with `setChannelState`. Room, `kind`, `ingestTypes` and `ingestRooms` are written by the module only (`dms.channel_managed`). |
+| `dms:intakeResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the inbound channels (section 3.3): reads channels wherever they lie (also adopted channels outside the module room) and the accounts and groups named as readers; writes a channel's name, description, location, `readers` and `state` (directly, or through `setChannelState`, which also ends the run of errors). Room, `kind`, `ingestTypes` and `ingestRooms` are written by the module only: writing them is refused with `dms.channel_managed`. |
 | `dms:preparationResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of rendering and unpacking: reads the records in the work room and the documents and images they belong to. It reads only: `retry` still asks for a clerk (`create@dms:Binder`) in the document's room, so a person in this role also needs `dms:clerk` there to call it. |
 | `dms:stockResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the stock upgrade: reads the failure marks of the upgrade. It reads only: `upgradeStock` still asks for a clerk in the module room. |
 | `dms:keeper` | none | held only by the module's own carrier, which writes inside the module's operations and hooks. **No client account holds it.** |
@@ -244,8 +244,8 @@ below). Channels are never frozen.
 | `kind` | required, searchable; a free string, not a fixed list, so that another module can add a kind without a release of `dms`. Documented values: `scanner`, `folder`, `upload`, `mailbox`, `phone`. Lowercase letters, digits and `-`, at most 32 characters. It is an attribute of `dms:Channel` itself because views group only by attributes of their entry type, so the list of channels by kind needs it there; it also names the kind of channels that have no facet type (`folder`, `upload`). A module with a facet type sets it for its channels (`mailbox`). |
 | `description?`, `location?` | shown only; `location` never holds credentials |
 | `room` | the channel's own room |
-| `ingestTypes?`, `ingestRooms?` | what an ingester must be allowed to do to deliver into the channel: create an object of every type in `ingestTypes` (absent: `dms:Document`) in every room in `ingestRooms` (absent: the channel's `room`). No read right is required: an ingester may be blind. Absent on channels made with `createChannel`; set by `adoptChannel`, for a mailbox the mail module's types and the rooms in which its import actually creates mails. Checked by `mayIngest`, read by `myChannels`. Name types that an import creates as objects of their own; a facet type that needs a host type is created together with it, so name the host type as well. |
-| (managed) | `room`, `kind`, `ingestTypes` and `ingestRooms` decide who may deliver into the channel: only the module's carriers set them (in `createChannel`, `createScanSource`, `adoptChannel` and the upgrade). Any other write of them, a link or unlink of the room, and attaching `dms:Channel` to an existing object answer `dms.channel_managed` (409, `stop`). |
+| `ingestTypes?`, `ingestRooms?` | what an ingester must be allowed to do to deliver into the channel: create an object of every type in `ingestTypes` (absent: `dms:Document`) in every room in `ingestRooms` (absent: the channel's `room`). No read right is required: an ingester may be blind. Absent on channels made with `createChannel`; set by `adoptChannel`, for a mailbox the mail module's types and the rooms in which its import actually creates mails. Checked by `mayIngest`, read by `myChannels`. A type that needs a host type (a facet) must be named together with its host: alone it can never be created, so no ingester could ever deliver into the channel; the module cannot check this at run time. |
+| (managed) | `room`, `kind`, `ingestTypes` and `ingestRooms` decide who may deliver into the channel: only the module's carriers set them (in `createChannel`, `createScanSource`, `adoptChannel` and the upgrade). Any other change of them (an update that repeats the current value passes), a link or unlink of the room of a channel or scan source (`dms:Channel.room`, `dms:ScanSource.room`), attaching `dms:Channel` to an existing object, and a create of a channel together with types other than `dms:ScanSource`, with ingest lists, or of the kind `mailbox` (or `scanner` without `dms:ScanSource`) answer `dms.channel_managed` (409, `stop`). |
 | `readers` | the accounts and groups meant to read the channel's documents (the right itself comes from an assignment of `dms:channelReader` at the channel's room) |
 | `state` | `active`, `paused`, `failing` or `retired`; searchable |
 | `lastImportAt?` | written by the module on each `import` into the channel, and by `reportChannel` with `imported` above 0 (for modules with an import operation of their own) |
@@ -460,7 +460,7 @@ the import creates a new document with `duplicateOf`.
 | 409 | `dms.channel_paused` | `wait` (an administrator paused the channel; repeat later with the same key) | no |
 | 409 | `dms.channel_retired` | `stop` (the configured channel is out of use) | — |
 | 404 | `dms.bad_channel` | `stop` (the configured channel does not exist, is not visible, or has no room; replaces `dms.bad_source`, also for the alias `source`; also a channel whose `ingestTypes` lack `dms:Document`: it takes its documents through its own module's import) | — |
-| 404 | `rights.denied` | `stop` (the caller may not deliver into the channel: checked before the channel's state, so an import never tells someone without the right whether a channel is paused) | — |
+| 404 | `rights.denied` | `stop` (the caller may not deliver into the channel: checked before the channel's state, so an import never tells someone without the right whether a channel is paused. A create right that holds only under a condition counts as not given, as in `myChannels`. An id that names no channel still answers `dms.bad_channel`: channel ids are random UUIDs, so this tells an importer only whether an id it already holds is a channel) | — |
 
 A `failing` channel takes imports as usual.
 
@@ -695,7 +695,12 @@ object. Both fail with the same `rights.denied`, also for an id that names no ob
 answer tells nothing about objects. Then: the object carries no type of `dms` (a document, also a
 mail as a document's subtype, never becomes a channel: `dms.bad_params`, `param` `id`), and `room`
 is a room the object lies in whose end `channel` is empty or names the object (else
-`dms.bad_params`, `param` `room`). Answer: `{id, room, adopted}`, `adopted` false for a repeat.
+`dms.bad_params`, `param` `room`). The types are read as the carrier of `dms` reads them, so a part of
+`dms` the caller cannot see still counts. Answer: `{id, room, adopted}`, `adopted` false for a repeat.
+
+The adopting module's own references stay its own: the guard on a channel's room refuses only
+links of `dms:Channel.room` and `dms:ScanSource.room`, so the module links and unlinks its own
+`room` (a mailbox's `mail:Mailbox.room`, say) as before, even though the end has the same name.
 
 #### `mayIngest` (since 0.6.0-alpha.1; between modules only)
 

@@ -447,11 +447,16 @@ their parameters, answers and errors in the client contract
   `dms:Document` is `dms.bad_channel`; the right to deliver is checked before
   the state; it links `dms:Document.channel` and sets `lastImportAt` of the
   channel.
-- The hook `guardChannel` (phase `before`, on `create`, `update` and links of
-  the end `room` of `dms:Channel`) refuses writers other than the module's
-  carriers that set `kind`, `ingestTypes` or `ingestRooms` of an existing
-  channel, give a new one ingest lists, attach `dms:Channel` to an existing
-  object, or link or unlink a channel's room (`dms.channel_managed`, 409).
+- The hook `guardChannel` (phase `before`, on `create` and `update` of
+  `dms:Channel` and on links of the end `room` of `dms:Channel` and
+  `dms:ScanSource`) refuses writers other than the module's carriers that
+  change `kind`, `ingestTypes` or `ingestRooms` of an existing channel (a
+  repeat of the current value passes), give a new one ingest lists or other
+  types than `dms:ScanSource` or the kind `mailbox` (`scanner` only with
+  `dms:ScanSource`), attach `dms:Channel` to an existing object, or link or
+  unlink `dms:Channel.room` or `dms:ScanSource.room` (`dms.channel_managed`,
+  409). The kernel matches link hooks by end name; links of other references
+  named `room` (a mailbox's own) pass.
 - The lifecycle hook `upgradeChannels` (on `activate` and `upgrade`, in
   sections of 100) attaches `dms:Channel` to every scan source and copies its
   name (the id if empty), location, description, last import, room (not when

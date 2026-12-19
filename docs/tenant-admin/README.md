@@ -48,7 +48,7 @@ assignment names, and in the rooms below it.
 | `channelAdmin` | `dms` | as `sourceAdmin` (since 0.6.0-alpha.1): needed for `createChannel`, `createScanSource` (which creates `dms:Channel+dms:ScanSource`) and `setChannelState` |
 | `channelReader` | `dms-nobody` (empty) | reads documents, images and channels. Meant to be assigned at the room of a channel (since 0.6.0-alpha.1); `sourceReader` reads channels as well |
 | `intakeResponsible` | root | reads every channel and writes its name, description, location and readers; sets the state through `setChannelState`; reads accounts and groups (since 0.6.0-alpha.1). Room, kind and `ingestTypes`/`ingestRooms` are written by the module only |
-| `preparationResponsible` | root; records in `dms-work` | reads rendering and unpacking records, documents and images; to call `retry` it also needs `clerk` (since 0.6.0-alpha.1) |
+| `preparationResponsible` | root; records in `dms-work` | reads rendering and unpacking records, documents and images; to call `retry` it also needs `clerk` (since 0.6.0-alpha.1). **It reads every document and image of the tenant**, in every room: give it only to people who may see all documents |
 | `stockResponsible` | `dms-work` | reads the failure marks of `upgradeStock`; to call it, it also needs `clerk` in the module room (since 0.6.0-alpha.1) |
 
 `keeper` and `roomMaker` belong to the module's own identities, the carriers `system` and `rooms`,

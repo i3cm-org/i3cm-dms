@@ -24,8 +24,11 @@ A pre-release on the way to 0.6.0; not tagged.
   `mayIngest` and `adoptChannel` (a module carrier makes an object of its module a channel, at a
   room the object lies in that belongs to no other channel; objects of `dms` are refused).
 - **A guard on channels:** only the module's carriers set a channel's room, `kind`, `ingestTypes`
-  and `ingestRooms` or attach `dms:Channel` to an existing object (`dms.channel_managed`, 409), so
-  that no writer of channels can change who may deliver into one.
+  and `ingestRooms` (an update repeating the current value passes), link or unlink the room of a
+  channel or scan source, attach `dms:Channel` to an existing object, or create a channel with
+  other types or of the kind `mailbox` (`scanner` only with `dms:ScanSource`), answering
+  `dms.channel_managed` (409), so that no writer of channels can change who may deliver into one.
+  Links of other modules' references with an end `room` stay free.
 - **`import` with `channel`:** stores into the channel's room, links `channel`, sets the channel's
   `lastImportAt`; `dms.channel_paused` (409, wait), `dms.channel_retired` (409, stop),
   `dms.bad_channel` (404). `source` stays accepted as an alias. The duplicate rule is "same
@@ -47,6 +50,8 @@ A pre-release on the way to 0.6.0; not tagged.
   the next version. Use `channel` (or `channel = X or source = X`) and the view `channels`.
 - `dms:reader` no longer reads channels (their error texts and refused items); `channelReader`,
   `sourceReader` and `intakeResponsible` do.
+- `import` with `channel` checks the right to deliver before the channel's state; a create right
+  that holds only under a condition counts as not given there, as in `myChannels`.
 - `file` and `import` refuse the room of any channel as `room` (and `file` as `from`) with
   `dms.reserved_room`: a channel's documents come through `channel`.
 - `dms:ScanSource` is a facet that requires `dms:Channel`; `createScanSource` creates both types
