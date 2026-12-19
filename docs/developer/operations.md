@@ -460,12 +460,15 @@ their parameters, answers and errors in the client contract
   `dms:Channel` to an existing object, or link or unlink `channelRoom`
   (`dms.channel_managed`, 409). A caller who may neither read nor write the
   channel (`read@dms:Channel`, `write@dms:Channel` on the object, asked for
-  that one type, not for every type of the object) passes the guard, so the
-  kernel's rights check refuses it like any other write and no answer tells a
-  matching guess from a wrong one; whoever may read the channel sees its
-  values anyway. Asking for `read` also catches a channel created in the same
-  order: the kernel lets its creator write it with `create` alone, so a
-  writer of channels cannot create one and link it to any room. An attach
+  that one type, not for every type of the object) is refused every update
+  of a managed attribute without comparing it, so a matching guess and a
+  wrong one get the same answer (the refusal tells only that the id is a
+  channel, as `import` does); whoever may read the channel sees its values
+  anyway. Its updates without a managed attribute go on to the kernel's
+  rights check. This also stops a channel created in the same order: the
+  kernel lets its creator write it with `create` alone, so neither a writer of
+  channels nor a profile with only `create@dms:Channel` can give a new channel
+  a room or ingest lists. An attach
   compares nothing and is refused for every writer but the carriers.
 - The ends of `dms:Channel` are `channelRoom` and `channelReaders`. The kernel
   names a link hook's end by its bare name and refuses a hook whose end

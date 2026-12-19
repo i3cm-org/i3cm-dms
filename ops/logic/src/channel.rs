@@ -751,7 +751,7 @@ fn managed(what: &str) -> String {
     error(
         "dms.channel_managed",
         "this part of a channel is set by the module only",
-        json!({ "what": what, "hint": "channelRoom, kind, ingestTypes and ingestRooms are set by createChannel and adoptChannel; the state through setChannelState; name, description, location and readers may be written" }),
+        json!({ "what": what, "hint": "channelRoom, kind, ingestTypes and ingestRooms are set by createChannel and adoptChannel; the state through setChannelState; name, description, location and channelReaders may be written" }),
     )
 }
 
@@ -777,28 +777,23 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
     let values = &op["types"][CHANNEL];
     let ok = Ok(json!({}));
     let on = params.get("on").and_then(Value::as_str).unwrap_or("");
-    // a before hook runs ahead of the kernel's rights check: a caller who may neither read nor
-    // write the channel passes here, so that the kernel refuses every such write alike and no
-    // answer tells whether a guessed value is the current one (whoever may read the channel sees
-    // its values anyway). The rights are asked for that one type (`read@ns:Type`, `write@ns:Type`
-    // on the object): a plain `write` would ask for every explicit type, and a writer of channels
-    // who may not write a mailbox or a scan source would slip past the checks below. Asking for
-    // `read` as well catches a channel the same order creates: the kernel lets its creator link and
-    // update it with `create` alone, so `write` would be false and the early way out wrong. An
-    // attach is refused without comparing anything, so it needs no such step.
+    // a before hook runs ahead of the kernel's rights check. A caller who may neither read nor
+    // write the channel (`read@ns:Type`, `write@ns:Type` for that one type: a plain `write` would
+    // ask for every explicit type of the object) is "blind": its update of a managed attribute is
+    // refused without comparing it to the current value, so no answer tells a matching guess from
+    // a wrong one. Refusing at all tells only that the id is a channel, as `import` does. A blind
+    // caller is not let through silently: the kernel lets the creator of an object link and update
+    // it in the same order with `create` alone, so a profile with `create@dms:Channel` but neither
+    // `read` nor `write` would otherwise give its new channel a room or ingest lists. Updates
+    // without a managed attribute go on to the kernel's rights check.
     let id = params
         .get("id")
         .and_then(Value::as_str)
         .or_else(|| op.get("id").and_then(Value::as_str))
         .unwrap_or("");
     let reference = params.get("reference").and_then(Value::as_str).unwrap_or("");
-    let guarded = on == "update" || (matches!(on, "link" | "unlink") && reference == LINK_CHANNEL_ROOM);
-    if guarded
-        && !caller.may(id, &format!("read@{CHANNEL}")).unwrap_or(false)
-        && !caller.may(id, &format!("write@{CHANNEL}")).unwrap_or(false)
-    {
-        return ok;
-    }
+    let blind =
+        || !caller.may(id, &format!("read@{CHANNEL}")).unwrap_or(false) && !caller.may(id, &format!("write@{CHANNEL}")).unwrap_or(false);
     match on {
         "create" if op["op"] == "attach" => Err(managed("attach")),
         "create" => {
@@ -826,6 +821,9 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
             let given: Vec<&str> = MANAGED.into_iter().filter(|k| values.get(*k).is_some()).collect();
             if given.is_empty() {
                 return ok;
+            }
+            if blind() {
+                return Err(managed(given[0]));
             }
             // read only when the update carries a managed attribute
             let current = system.get(id).ok();

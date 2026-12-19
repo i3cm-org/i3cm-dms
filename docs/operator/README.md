@@ -62,6 +62,11 @@ kind `scanner` with the same id.
    sets `channel` from `source` at documents that are not frozen. A tenant that ran it under 0.5
    has nothing else to do there.
 
+A test tenant that ran an earlier, untagged build of 0.6.0-alpha.1 lost the links of the channel
+references that were renamed since (`room` and `readers` of `dms:Channel`, now `channelRoom` and
+`channelReaders`), and the hook does not touch objects that are channels already: reset such a
+tenant. Tenants coming from 0.5.x are not affected.
+
 New imports link only `channel`, no longer `source`; `ScanSource.lastImportAt` and the view
 `sources` are no longer kept current and go in the next version: use the view `channels`.
 

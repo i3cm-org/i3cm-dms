@@ -80,7 +80,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /**
    * The role responsible for the inbound channels: reads every channel (also those other modules
-   * adopted, whose rooms lie outside the module room) and names its readers, description and
+   * adopted, whose rooms lie outside the module room) and names its readers (`channelReaders`), description and
    * location; the state goes through `setChannelState`. The room (`channelRoom`), the kind and
    * what an ingester must be allowed to do (`ingestTypes`, `ingestRooms`) are written by the module
    * only (hook `guardChannel`).

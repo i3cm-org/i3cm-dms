@@ -338,7 +338,7 @@ an object that needs a person gets the task module's facet and so appears in the
 list; its state is kept once, on the object. A task goes to the role responsible for its process;
 who holds the role is set per tenant. The role's profile (section 2) brings the read rights the
 task needs; the task facet grants none. The reasons are the object's own attributes (for a channel
-`state`, `readers`, `rejectedOpen`); `dms` writes the task's message from them, keeps it current,
+`state`, `channelReaders`, `rejectedOpen`); `dms` writes the task's message from them, keeps it current,
 and removes the facet when nothing is open any more, so one object carries at most one task.
 
 | Process | Role | Becomes a task | Ends |
@@ -642,8 +642,8 @@ Answer: `{"id": "<channel id>", "room": "<room id>"}`. Needs `dms:channelAdmin`.
 `active`. `parent`, if given, must be the module room. `kind` is free (section 3.3 gives its form),
 except `scanner` (use `createScanSource`) and `mailbox` (the mail module's), whose channels carry a
 type of their own;
-`location` must not hold credentials. Readers are named afterwards by writing the channel's
-`readers`; a channel without readers opens a task (planned, section 3.3). Another module calls
+`location` must not hold credentials. Readers are named afterwards by linking the channel's
+`channelReaders`; a channel without readers opens a task (planned, section 3.3). Another module calls
 `createChannel` from its own operation and attaches its facet type in the same order.
 
 **Repeat behaviour.** As `createScanSource`: not idempotent by itself; a repeat without the stored
@@ -704,7 +704,13 @@ The adopting module's own references stay its own. The ends of `dms:Channel` are
 object carries: a facet type keeps its own end names (a mailbox's `mail:Mailbox.room`, say) and
 must not reuse `channelRoom` or `channelReaders`. The kernel names a link hook's end by its bare
 name and refuses a hook on an end name several references of one object share, so such a reuse
-would break the hooks of both modules. The guard of `dms` watches only `channelRoom`.
+would break the hooks of both modules. The guard of `dms` watches only `channelRoom`. Attribute
+names are a related case: a facet type with attributes of the same name as `dms:Channel`'s (`name`,
+`description`, `location`, `lastImportAt`, …) may hit the kernel's check for ambiguous attribute
+paths (`path.ambiguous`, "several attachable types have this attribute") wherever a path names
+such an attribute without its type. A facet module checks its part together with `dms` against
+the kernel's model checks (the server's `catalog check`, or `Model::from_json` of the kernel's
+core crate) before it adopts channels.
 
 #### `mayIngest` (since 0.6.0-alpha.1; between modules only)
 

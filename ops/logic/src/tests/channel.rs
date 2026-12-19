@@ -1408,9 +1408,12 @@ fn adopt_channel_sees_dms_types_the_caller_cannot() {
     assert!(system.ops().is_empty());
 }
 
-/// A writer who may not write the channel passes the guard, so that the kernel's rights check
-/// refuses every such write alike (no `dms.channel_managed` that tells a matching guess from a
-/// wrong one); an update without a managed attribute reads nothing.
+/// A caller who may neither read nor write the channel ("blind") is refused every update of a
+/// managed attribute alike, a matching guess as a wrong one, without the guard reading the
+/// channel, and every link of `channelRoom`; an update without a managed attribute passes on to
+/// the kernel's rights check. Such a caller may still create a channel (`create@dms:Channel`
+/// alone, a profile of another kind) and the kernel lets it write that channel in the same order:
+/// the guard is what stops it there.
 #[test]
 fn the_guard_tells_nothing_to_writers_without_the_right() {
     let blind = Fake {
@@ -1420,13 +1423,23 @@ fn the_guard_tells_nothing_to_writers_without_the_right() {
     let system = system_with(vec![channel(CH, "C", "folder", "active", Some(ROOM))]);
     let carriers = ["acct-dms-system".to_string()];
     let update = |values: Value| json!({ "phase": "before", "on": "update", "type": "dms:Channel", "id": CH, "op": { "op": "update", "id": CH, "types": { "dms:Channel": values } } });
-    for p in [
-        update(json!({ "kind": "folder" })),
-        update(json!({ "kind": "upload" })),
-        json!({ "phase": "before", "on": "link", "type": "dms:Channel", "id": CH, "end": "channelRoom", "other": "room-x", "reference": "dms:Channel.channelRoom", "op": {} }),
-    ] {
-        assert_eq!(guard_channel(&blind, &system, &carriers, &p).unwrap(), json!({}), "{p}");
+    let matching = guard_channel(&blind, &system, &carriers, &update(json!({ "kind": "folder" }))).unwrap_err();
+    let wrong = guard_channel(&blind, &system, &carriers, &update(json!({ "kind": "upload" }))).unwrap_err();
+    assert_eq!(matching, wrong, "the same answer for a matching and a wrong guess");
+    assert!(matching.contains("\"what\":\"kind\""), "{matching}");
+    for k in ["ingestTypes", "ingestRooms"] {
+        let e = guard_channel(&blind, &system, &carriers, &update(json!({ k: null }))).unwrap_err();
+        assert!(e.contains(&format!("\"what\":\"{k}\"")), "{e}");
     }
+    for on in ["link", "unlink"] {
+        let link = json!({ "phase": "before", "on": on, "type": "dms:Channel", "id": CH, "end": "channelRoom", "other": "room-x", "reference": "dms:Channel.channelRoom", "op": {} });
+        let e = guard_channel(&blind, &system, &carriers, &link).unwrap_err();
+        assert!(e.contains("\"what\":\"channelRoom\""), "{on}: {e}");
+    }
+    assert_eq!(
+        guard_channel(&blind, &system, &carriers, &update(json!({ "name": "N" }))).unwrap(),
+        json!({})
+    );
     // an attach is refused for every writer but the carriers: it compares nothing
     let attach = json!({ "phase": "before", "on": "create", "type": "dms:Channel", "id": CH, "op": { "op": "attach", "id": CH, "types": { "dms:Channel": {} } } });
     assert!(
@@ -1450,6 +1463,34 @@ fn the_guard_tells_nothing_to_writers_without_the_right() {
         ..Fake::default()
     };
     assert!(guard_channel(&writer, &NoReads, &carriers, &update(json!({ "name": "N", "state": "paused" }))).is_ok());
+    // a blind caller is refused without a read either
+    assert!(guard_channel(&blind, &NoReads, &carriers, &update(json!({ "kind": "x" }))).is_err());
+}
+
+/// A profile with `create@dms:Channel` alone (neither read nor write) creates a channel and, in
+/// the same order, tries to give it a room and ingest lists: refused.
+#[test]
+fn a_creator_without_read_or_write_is_refused_too() {
+    let carriers = ["acct-dms-system".to_string()];
+    let creator = Fake {
+        me: "acct-custom".into(),
+        ..Fake::default()
+    };
+    let system = Fake::default();
+    let link = json!({ "phase": "before", "on": "link", "type": "dms:Channel", "id": "new-ch", "end": "channelRoom",
+        "other": "room-x", "reference": "dms:Channel.channelRoom", "op": {} });
+    assert!(
+        guard_channel(&creator, &system, &carriers, &link)
+            .unwrap_err()
+            .contains("\"dms.channel_managed\"")
+    );
+    let update = json!({ "phase": "before", "on": "update", "type": "dms:Channel", "id": "new-ch",
+        "op": { "op": "update", "id": "new-ch", "types": { "dms:Channel": { "ingestRooms": ["room-x"] } } } });
+    assert!(
+        guard_channel(&creator, &system, &carriers, &update)
+            .unwrap_err()
+            .contains("\"what\":\"ingestRooms\"")
+    );
 }
 
 /// A writer who may write channels but not the object's other types (`intakeResponsible` at an
@@ -1549,6 +1590,16 @@ fn only_the_channel_end_makes_a_channel_room() {
     assert!(channels_at(&system, "room-z", &room("room-z", json!({ "channel": [CH] }))).is_empty());
     let old = room("room-old", json!({ "scanSource": ["s0"] }));
     assert!(!crate::is_channel_room(&system, "room-old", &old), "a scan source's room alone");
+    // a frozen scan source the upgrade could not make a channel keeps its room reserved
+    let mut frozen = old_source("s9", Some("room-frozen"), &[]);
+    frozen["frozen"] = json!(true);
+    system.views.insert("s9".into(), frozen.clone());
+    let frozen_room = room("room-frozen", json!({ "scanSource": ["s9"] }));
+    assert!(crate::is_channel_room(&system, "room-frozen", &frozen_room));
+    // frozen but a channel already: its channelRoom decides
+    frozen["types"].as_array_mut().unwrap().push(json!({ "type": "dms:Channel" }));
+    system.views.insert("s9".into(), frozen);
+    assert!(!crate::is_channel_room(&system, "room-frozen", &frozen_room));
     system.views.insert("room-z".into(), room("room-z", json!({ "channel": ["x-1"] })));
     assert!(!crate::is_channel_room(&system, "room-z", &system.get("room-z").unwrap()));
 }

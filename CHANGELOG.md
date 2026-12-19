@@ -12,7 +12,8 @@ A pre-release on the way to 0.6.0; not tagged.
 ### Added
 
 - **Inbound channels.** The type `dms:Channel` (never frozen) is one stream through which
-  documents arrive: name, kind, location, description, room, readers, state (`active`, `paused`,
+  documents arrive: name, kind, location, description, room (`channelRoom`), readers
+  (`channelReaders`), state (`active`, `paused`,
   `failing`, `retired`), the last import, report and error, the run of errors, the refused items
   of the ingester, and `ingestTypes`/`ingestRooms` for channels of other modules. A document points
   to its channel at `channel` (opposite end `arrivals`). The view `dms:channels` lists channels by
@@ -68,6 +69,11 @@ A pre-release on the way to 0.6.0; not tagged.
   in one object and therefore needs `create` on both (`sourceAdmin` and `channelAdmin` have it).
   `sourceReader` reads channels as well. An import into a scan source sets `lastImportAt` of the
   channel, not of the scan source.
+- **Test tenants of earlier 0.6.0-alpha.1 builds:** the untagged builds before the renamed ends
+  linked a channel's room and readers at `dms:Channel.room` and `dms:Channel.readers`; those links
+  are lost with the new catalog, and the upgrade hook skips objects that are channels already.
+  Reset such tenants (or delete their channels and let the tenant sync again). Tenants coming from
+  0.5.x are not affected.
 - `import` no longer refuses a document because more than 10,000 documents share its content: it
   is stored without `duplicateOf` (`dms.too_many_duplicates` is no longer answered by `import`).
 

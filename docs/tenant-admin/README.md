@@ -117,7 +117,8 @@ module room, and its documents lie there.
    ```
 
    Carrier and room are ids (UUIDs). For an existing source,
-   `GET /v1/objects/<source id>/ends/room` answers its room and `…/ends/readers` its readers (the
+   `GET /v1/objects/<source id>/ends/room` answers its room and `…/ends/readers` its readers
+   (for its channel, the same object: `…/ends/channelRoom` and `…/ends/channelReaders`; the
    object view `GET /v1/objects/<source id>` shows no ends; its `rooms` field names the source's
    room too, as the source lies in its own room). `GET /v1/assignments?carrier=<id>` lists the assignments of an
    account or group, `DELETE /v1/assignments/<assignment id>` ends one. The assignment needs the

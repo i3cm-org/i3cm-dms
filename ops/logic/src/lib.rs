@@ -113,6 +113,8 @@ pub const END_CONTAINER: &str = "container";
 pub const END_SOURCE: &str = "source";
 pub const END_DUPLICATE: &str = "duplicateOf";
 pub const END_ROOM: &str = "room";
+/// End at a room that a scan source uses as its own room.
+pub const END_SCAN_SOURCE: &str = "scanSource";
 /// End of a document at its channel, and end at a room that a channel uses as its own room.
 pub const END_CHANNEL: &str = "channel";
 /// End of a channel (and of a scan source) at its readers.
@@ -229,11 +231,15 @@ pub(crate) fn with_hint(e: String, id: &str, hint: &str) -> String {
 }
 
 /// Whether `room` is the room of a channel (see [`channel::channels_at`]): documents come into it
-/// only through `channel` in `import`. Only the channel's own end counts: a scan source's `room`
-/// is shown for one more version and decides nothing (every scan source the module could make a
-/// channel links the same room at `channelRoom`).
+/// only through `channel` in `import`. A scan source's `room` is shown for one more version and
+/// counts only for a frozen scan source the upgrade could not make a channel: its room stays
+/// reserved (a frozen object takes no new link, so nobody can plant one); every other scan source
+/// links the same room at `channelRoom`.
 pub(crate) fn is_channel_room(system: &dyn Host, room: &str, room_view: &Value) -> bool {
     !channel::channels_at(system, room, room_view).is_empty()
+        || view::listed(room_view, END_SCAN_SOURCE)
+            .iter()
+            .any(|s| system.get(s).is_ok_and(|v| view::is_frozen(&v) && !view::has_type(&v, CHANNEL)))
 }
 
 /// The error for the room of a channel named as `param` (`dms.reserved_room`).
