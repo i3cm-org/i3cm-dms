@@ -32,7 +32,10 @@ A pre-release on the way to 0.6.0; not tagged.
   A channel a writer creates directly has no room and takes nothing.
 - **Rights asked before the guard answers:** a caller who may neither read nor write a channel
   nor create channels where it lies is left to the kernel, which answers as for an unknown object
-  (`object.not_found`, 404); `adoptChannel` asks the caller's write right for the object's types
+  (`object.not_found`, 404). A caller who may create channels where the object lies but cannot
+  read it still gets `dms.channel_managed` and so learns that the id is a channel; this is accepted,
+  because passing it on would let a creator link a channel's room with the create right alone.
+  `adoptChannel` asks the caller's write right for the object's types
   outside `dms` only, so the same carrier can adopt an object again (to change `ingestRooms`).
 - **The ends of a channel are `channelRoom` and `channelReaders`**, not `room` and `readers`: one
   object carries `dms:Channel` together with a facet type (a scan source, another module's
