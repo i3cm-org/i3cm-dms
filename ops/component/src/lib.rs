@@ -151,8 +151,10 @@ impl Guest for Dms {
                 dms_logic::delete_scan_source(&caller, &Kernel(&system), &params)
             }
             "keepReaders" => {
+                // grants as `readers`; ends a removed reader's former scan-source link as `system`
                 let readers = conn.impersonate(CARRIER_READERS)?;
-                dms_logic::keep_readers(&Kernel(&readers), &params)
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::keep_readers(&Kernel(&readers), &Kernel(&system), &params)
             }
             "onContent" => {
                 // the hook runs in the writer's identity; the carrier sees and discards everything

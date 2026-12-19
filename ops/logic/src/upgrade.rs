@@ -814,6 +814,8 @@ pub struct Report {
     pub channels_source_not_channel: u64,
     /// Documents whose channel has no room: left with `source` only (the filing rule needs a room).
     pub channels_without_room: u64,
+    /// Readers unlinked from adopted channels.
+    pub readers_removed_adopted: u64,
     /// Documents with a type of another module: never linked to a channel.
     pub channels_foreign_types: u64,
     /// Channels looked at in the step for readers.
@@ -882,7 +884,7 @@ impl Report {
                 "frozenBinderLinks": self.binders_frozen_links,
             },
             "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel, "withoutRoom": self.channels_without_room, "foreignTypes": self.channels_foreign_types },
-            "readers": { "channels": self.readers_channels, "granted": self.readers_granted },
+            "readers": { "channels": self.readers_channels, "granted": self.readers_granted, "removedAdopted": self.readers_removed_adopted },
             "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room },
             "frozenSkipped": self.frozen_skipped(),
             "doclingBacklog": self.docling_backlog(),
@@ -1521,17 +1523,33 @@ fn readers_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
     let Some(room) = crate::channel::Channel::of(view).and_then(|c| c.room) else {
         return Ok(false);
     };
+    let named = all_ends(system, id, view, crate::END_CHANNEL_READERS)?;
+    // an adopted channel has no readers here (its module answers who reads it): readers left from
+    // before are unlinked, and the module's hook ends the assignments it made for them
     if !crate::channel::is_dms_room(system, &room) {
+        if named.is_empty() {
+            return Ok(false);
+        }
+        let ops: Vec<Value> = named
+            .iter()
+            .map(|r| json!({ "op": "unlink", "id": id, "end": crate::END_CHANNEL_READERS, "target": r }))
+            .collect();
+        order(system, run, ops)?;
+        run.report.readers_removed_adopted += named.len() as u64;
         return Ok(false);
     }
     run.report.readers_channels += 1;
-    let named = all_ends(system, id, view, crate::END_CHANNEL_READERS)?;
     let mut ops = vec![];
+    let mut moved = 0;
     if has_type(view, crate::SCAN_SOURCE) {
+        // the scan source's former list moves to the channel: linked there (unless named already),
+        // then unlinked from the former end, so that a reader removed later stays removed
         for r in all_ends(system, id, view, crate::END_READERS)? {
             if !named.contains(&r) && system.get(&r).is_ok() {
                 ops.push(json!({ "op": "link", "reference": crate::LINK_CHANNEL_READERS, "from": id, "to": r }));
             }
+            ops.push(json!({ "op": "unlink", "id": id, "end": crate::END_READERS, "target": r }));
+            moved += 1;
         }
     }
     for r in crate::readers::missing(system, id, view)? {
@@ -1539,7 +1557,7 @@ fn readers_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
         ops.push(json!({ "op": "link", "reference": crate::LINK_CHANNEL_READERS, "from": id, "to": r }));
     }
     let n = ops.iter().filter(|o| o["op"] == "link").count();
-    if n == 0 {
+    if n == 0 && moved == 0 {
         return Ok(false);
     }
     order(system, run, ops)?;

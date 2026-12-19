@@ -44,9 +44,10 @@ pub const DUPLICATE_PAGES: usize = 100;
 /// At most this many objects named in `concerns`.
 pub const MAX_CONCERNS: usize = 100;
 
-/// The local name of the new document; the orders and hooks of a call share one namespace of
-/// local names, and a call imports one document.
-const DOC_REF: &str = "dms-import";
+/// The prefix of the new document's local name: the orders and hooks of a whole order share one
+/// namespace of local names, and another module may import twice in one order, so the name is
+/// made unique (`local_ref`).
+const DOC_REF_PREFIX: &str = "dms-import";
 
 pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
     // documents of other modules' types never come through a channel: the module's filing rule
@@ -169,18 +170,20 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     if let Some(v) = sender {
         attrs.insert("sender".into(), json!(v));
     }
-    let mut content = json!({ "op": "content", "id": DOC_REF, "mediaType": media_type, "ticket": ticket });
+    let doc_ref = crate::local_ref(caller, DOC_REF_PREFIX, &[ticket]);
+    let doc_ref = doc_ref.as_str();
+    let mut content = json!({ "op": "content", "id": doc_ref, "mediaType": media_type, "ticket": ticket });
     if let Some(f) = filename {
         content["filename"] = json!(f);
     }
     let mut ops = vec![
-        json!({ "op": "create", "ref": DOC_REF, "room": room, "types": { DOCUMENT: attrs } }),
+        json!({ "op": "create", "ref": doc_ref, "room": room, "types": { DOCUMENT: attrs } }),
         content,
     ];
     for c in &concerns {
-        ops.push(json!({ "op": "link", "reference": LINK_CONCERNS, "from": DOC_REF, "to": c }));
+        ops.push(json!({ "op": "link", "reference": LINK_CONCERNS, "from": doc_ref, "to": c }));
     }
-    let doc = created(&caller.order(&Value::Array(ops))?, DOC_REF)?;
+    let doc = created(&caller.order(&Value::Array(ops))?, doc_ref)?;
 
     // 3: serialize per channel, link it, and the duplicate key, as the carrier
     if let Some(c) = channel {

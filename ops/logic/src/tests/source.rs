@@ -5,7 +5,10 @@ use crate::{Host, create_scan_source};
 
 #[test]
 fn room_as_the_carrier_then_source_in_the_callers_identity_then_the_link() {
-    let caller = Fake::default().creating(json!({ "dms-source": "src-1" }));
+    let caller = Fake::default()
+        .creating(json!({ "dms-source": "src-1" }))
+        .with("g1", json!({ "id": "g1" }))
+        .with("a2", json!({ "id": "a2" }));
     let mut rooms = Fake::default().creating(json!({ "dms-source-room": "room-1" }));
     rooms.rooms = json!({ "dms": "room-dms" });
     let system = Fake::default();
@@ -21,13 +24,9 @@ fn room_as_the_carrier_then_source_in_the_callers_identity_then_the_link() {
     );
     assert_eq!(
         caller.ops(),
-        vec![
-            json!({ "op": "create", "ref": "dms-source", "room": "room-1", "types": {
+        vec![json!({ "op": "create", "ref": "dms-source", "room": "room-1", "types": {
                 "dms:Channel": { "name": "Scanner Office", "location": "/srv/scans/office", "kind": "scanner", "state": "active" },
-                "dms:ScanSource": { "name": "Scanner Office", "location": "/srv/scans/office" } } }),
-            json!({ "op": "link", "reference": "dms:ScanSource.readers", "from": "dms-source", "to": "g1" }),
-            json!({ "op": "link", "reference": "dms:ScanSource.readers", "from": "dms-source", "to": "a2" }),
-        ]
+                "dms:ScanSource": { "name": "Scanner Office", "location": "/srv/scans/office" } } }),]
     );
     // the channel's readers grant: linked by the carrier after the room, so that the module's
     // hook finds the room when it makes their assignments
@@ -84,7 +83,10 @@ fn credentials_in_the_location_and_missing_parameters_are_refused() {
 
 #[test]
 fn the_parent_defaults_to_the_module_room() {
-    let caller = Fake::default().creating(json!({ "dms-source": "src-1" }));
+    let caller = Fake::default()
+        .creating(json!({ "dms-source": "src-1" }))
+        .with("g1", json!({ "id": "g1" }))
+        .with("a2", json!({ "id": "a2" }));
     let mut rooms = Fake::default().creating(json!({ "dms-source-room": "room-1" }));
     rooms.rooms = json!({ "dms": "room-dms" });
     create_scan_source(&caller, &rooms, &Fake::default(), &json!({ "name": "S" })).unwrap();
@@ -100,7 +102,10 @@ fn the_parent_defaults_to_the_module_room() {
 /// refused before anything is written.
 #[test]
 fn a_parent_other_than_the_module_room_is_refused() {
-    let caller = Fake::default().creating(json!({ "dms-source": "src-1" }));
+    let caller = Fake::default()
+        .creating(json!({ "dms-source": "src-1" }))
+        .with("g1", json!({ "id": "g1" }))
+        .with("a2", json!({ "id": "a2" }));
     let mut rooms = Fake::default().creating(json!({ "dms-source-room": "room-1" }));
     rooms.rooms = json!({ "dms": "room-dms" });
     let e = create_scan_source(&caller, &rooms, &Fake::default(), &json!({ "name": "S", "parent": "room-project" })).unwrap_err();
@@ -159,7 +164,8 @@ fn every_step_is_allowed_for_the_identity_that_orders_it() {
         rights: Some(source_admin()),
         ..Fake::default()
     }
-    .creating(json!({ "dms-source": "src-1" }));
+    .creating(json!({ "dms-source": "src-1" }))
+    .with("g1", json!({ "id": "g1", "types": [{ "type": "base:Group" }] }));
     let mut rooms = Fake {
         rights: Some(room_maker()),
         ..Fake::default()
@@ -174,7 +180,7 @@ fn every_step_is_allowed_for_the_identity_that_orders_it() {
         create_scan_source(&caller, &rooms, &system, &json!({ "name": "S", "readers": ["g1"] }))
     });
     assert_eq!(out.unwrap(), json!({ "id": "src-1", "room": "room-1" }));
-    assert_eq!(rooms.ops().len() + caller.ops().len() + system.ops().len(), 7);
+    assert_eq!(rooms.ops().len() + caller.ops().len() + system.ops().len(), 6);
 }
 
 /// The former order of the steps fails at the kernel, and the test host refuses it the same way:

@@ -71,23 +71,12 @@ pub fn grant(grantor: &dyn Host, room: &str, holder: &str, profile: &str) -> Res
     }
     // a local name is unique in the whole order, across every call and hook: one of its own per
     // grant (the same reader may be granted, revoked and granted again in one order)
-    let local = reader_ref(grantor, room, holder, profile);
+    let local = crate::local_ref(grantor, "dms-reader", &[room, holder, profile]);
     grantor.order(&json!([
         { "op": "create", "ref": local, "room": room, "types": { ASSIGNMENT: { "profile": profile } } },
         { "op": "link", "reference": LINK_HOLDER, "from": local, "to": holder },
     ]))?;
     Ok(true)
-}
-
-/// A local name for one grant that no other call in the order uses. Each hook call runs in a new
-/// instance, so a counter alone repeats: the name hashes the holder, room, profile and clock with
-/// keys the standard library draws at random (from the host's random source) in each instance.
-fn reader_ref(host: &dyn Host, room: &str, holder: &str, profile: &str) -> String {
-    use std::hash::BuildHasher;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static GRANTS: AtomicU64 = AtomicU64::new(0);
-    let key = (room, holder, profile, host.millis(), GRANTS.fetch_add(1, Ordering::Relaxed));
-    format!("dms-reader-{:016x}", std::collections::hash_map::RandomState::new().hash_one(key))
 }
 
 /// Ends the assignments of `profile` for `holder` at `room` that the module made; how many.
@@ -129,7 +118,7 @@ pub fn missing(reader: &dyn Host, id: &str, view: &Value) -> Result<Vec<String>,
 ///
 /// The room is linked only by the module's code, before any reader (`createChannel`,
 /// `createScanSource`); the lifecycle hook links no readers, so it grants nothing.
-pub fn keep_readers(grantor: &dyn Host, params: &Value) -> Result<Value, String> {
+pub fn keep_readers(grantor: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let s = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
     let (on, id, other) = (s("on"), s("id"), s("other"));
     // a channel deleted in the order leaves nothing to keep here
@@ -152,6 +141,11 @@ pub fn keep_readers(grantor: &dyn Host, params: &Value) -> Result<Value, String>
         }
         "unlink" => revoked += revoke(grantor, &room, other, profile)?,
         _ => {}
+    }
+    // a reader removed from the channel is removed from the scan source's former list as well, so
+    // that the upgrade does not name it again
+    if on == "unlink" && has_type(&view, crate::SCAN_SOURCE) && crate::view::listed(&view, crate::END_READERS).iter().any(|r| r == other) {
+        system.order(&json!([{ "op": "unlink", "id": id, "end": crate::END_READERS, "target": other }]))?;
     }
     Ok(json!({ "granted": granted, "revoked": revoked }))
 }

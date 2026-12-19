@@ -95,13 +95,13 @@ fn created(f: &Fake) -> Vec<(String, String, String)> {
 fn a_reader_linked_gets_its_assignment_at_a_room_of_dms() {
     for (scan, profile) in [(false, CHANNEL_READER), (true, SOURCE_READER)] {
         let f = host(vec![channel(&["g1"], Some(ROOM), scan), holder("g1", &[])]);
-        let out = keep_readers(&f, &hook("link", "g1")).unwrap();
+        let out = keep_readers(&f, &f, &hook("link", "g1")).unwrap();
         assert_eq!(out, json!({ "granted": 1, "revoked": 0 }));
         assert_eq!(created(&f), vec![(ROOM.into(), profile.into(), "g1".into())]);
     }
     for room in [None, Some(ADOPTED)] {
         let f = host(vec![channel(&["g1"], room, false), holder("g1", &[])]);
-        assert_eq!(keep_readers(&f, &hook("link", "g1")).unwrap()["granted"], 0, "{room:?}");
+        assert_eq!(keep_readers(&f, &f, &hook("link", "g1")).unwrap()["granted"], 0, "{room:?}");
         assert!(f.orders.borrow().is_empty());
     }
 }
@@ -115,7 +115,7 @@ fn an_existing_assignment_is_not_made_twice() {
         holder("g1", &["a1"]),
         assignment("a1", CHANNEL_READER, ROOM, None),
     ]);
-    keep_readers(&f, &hook("link", "g1")).unwrap();
+    keep_readers(&f, &f, &hook("link", "g1")).unwrap();
     assert!(f.orders.borrow().is_empty());
     let mut fixed = assignment("a4", CHANNEL_READER, ROOM, None);
     fixed["parts"][0]["attributes"]["profileRooms"] = json!(true);
@@ -126,7 +126,7 @@ fn an_existing_assignment_is_not_made_twice() {
         assignment("a3", SOURCE_READER, ROOM, Some("module:dms")),
         fixed,
     ]);
-    keep_readers(&f, &hook("link", "g1")).unwrap();
+    keep_readers(&f, &f, &hook("link", "g1")).unwrap();
     assert_eq!(created(&f).len(), 1);
 }
 
@@ -139,7 +139,7 @@ fn a_reader_unlinked_loses_only_what_the_module_gave() {
         assignment("a1", CHANNEL_READER, ROOM, Some("module:dms")),
         assignment("a2", CHANNEL_READER, ROOM, None),
     ]);
-    let out = keep_readers(&f, &hook("unlink", "g1")).unwrap();
+    let out = keep_readers(&f, &f, &hook("unlink", "g1")).unwrap();
     assert_eq!(out, json!({ "granted": 0, "revoked": 1 }));
     assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": "a1" })]);
 }
@@ -148,11 +148,11 @@ fn a_reader_unlinked_loses_only_what_the_module_gave() {
 #[test]
 fn nothing_for_a_gone_channel_or_another_type() {
     let f = host(vec![]);
-    assert_eq!(keep_readers(&f, &hook("unlink", "g1")).unwrap(), json!({}));
+    assert_eq!(keep_readers(&f, &f, &hook("unlink", "g1")).unwrap(), json!({}));
     let mut other = channel(&["g1"], Some(ROOM), false);
     other["types"] = json!([{ "type": "mail:Mailbox" }]);
     let f = host(vec![other]);
-    assert_eq!(keep_readers(&f, &hook("link", "g1")).unwrap(), json!({}));
+    assert_eq!(keep_readers(&f, &f, &hook("link", "g1")).unwrap(), json!({}));
     assert!(f.orders.borrow().is_empty());
 }
 
@@ -166,8 +166,8 @@ fn grants_in_one_order_use_names_of_their_own() {
         holder("g2", &[]),
     ]);
     super::fake::atomically(&[&f], || {
-        keep_readers(&f, &hook("link", "g1"))?;
-        keep_readers(&f, &hook("link", "g2"))?;
+        keep_readers(&f, &f, &hook("link", "g1"))?;
+        keep_readers(&f, &f, &hook("link", "g2"))?;
         crate::readers::grant(&f, ROOM, "g1", CHANNEL_READER)?;
         Ok::<_, String>(())
     })
@@ -380,7 +380,7 @@ fn delete_scan_source_takes_the_old_room_only_when_it_is_its_own() {
         let mut system = host(vec![old.clone(), other]);
         system.views.insert(
             "room-old".into(),
-            json!({ "id": "room-old", "types": [{ "type": "base:Room" }], "references": refs }),
+            json!({ "id": "room-old", "types": [{ "type": "base:Room" }], "references": with_parent(refs.clone()) }),
         );
         let out = delete_scan_source(&admin(), &system, &json!({ "id": CH })).unwrap();
         assert_eq!(out["room"] == "room-old", deleted, "{refs}");
@@ -422,4 +422,28 @@ fn a_channel_with_readers_is_deleted_only_by_the_module() {
     assert!(guard_channel(&admin, &empty, &carriers(), &p).is_ok());
     assert!(guard_channel(&writer("acct-dms-system", &[], &[]), &system, &carriers(), &p).is_ok());
     assert!(guard_channel(&writer("acct-stranger", &[], &[]), &system, &carriers(), &p).is_ok());
+}
+
+fn with_parent(mut refs: Value) -> Value {
+    refs["parent"] = json!([MODULE]);
+    refs
+}
+
+/// A reader removed from a scan source's channel leaves its former list as well (as `system`), so
+/// that the upgrade does not name it again.
+#[test]
+fn a_removed_reader_leaves_the_former_list_of_the_scan_source() {
+    let mut ch = channel(&[], Some(ROOM), true);
+    ch["references"]["readers"] = json!(["g1", "g2"]);
+    let f = host(vec![ch, holder("g1", &[]), holder("g2", &[])]);
+    keep_readers(&f, &f, &hook("unlink", "g1")).unwrap();
+    assert!(
+        f.ops()
+            .contains(&json!({ "op": "unlink", "id": CH, "end": "readers", "target": "g1" }))
+    );
+    // a reader not in the former list, and a link: nothing there
+    let f = host(vec![channel(&[], Some(ROOM), true), holder("g1", &[])]);
+    keep_readers(&f, &f, &hook("unlink", "g1")).unwrap();
+    keep_readers(&f, &f, &hook("link", "g1")).unwrap();
+    assert!(!f.ops().iter().any(|o| o["end"] == "readers"));
 }

@@ -100,7 +100,7 @@ below it. Profiles are assigned by a tenant administrator
 | `dms:channelReader` (since 0.6.0-alpha.1) | reading | replaces `sourceReader`: read documents, images and the channel, assigned at a channel's room. `sourceReader` stays an alias for one release and reads channels as well. `dms:reader` does not read channels (they carry the ingesters' error texts and refused items). |
 | `dms:intakeResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the inbound channels (section 3.3): reads channels wherever they lie (also adopted channels outside the module room) and the accounts and groups named as readers; writes a channel's name, description, location and `state` (directly, or through `setChannelState`, which also ends the run of errors): it reports, pauses and retires channels. Since 0.6.0-alpha.2 it does not name readers: naming a reader grants it the reader profile, which is for channel admins (`dms.channel_managed`). Room, `kind`, `ingestTypes` and `ingestRooms` are written by the module only: writing them is refused with `dms.channel_managed`. |
 | `dms:preparationResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of rendering and unpacking: reads the records in the work room (with their earlier versions) and the documents and images they belong to. Since 0.6.0-alpha.2 it calls `retry` for any document that has a record of that kind, without being a clerk. |
-| `dms:stockResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the stock upgrade: reads the failure marks of the upgrade. Since 0.6.0-alpha.2 it calls `upgradeStock` (also with `retryFailed`) without being a clerk. The module recognises it by `create` on the failure marks in the work room, a right no other profile shipped carries: granting that right grants `upgradeStock`. |
+| `dms:stockResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the stock upgrade: reads the failure marks of the upgrade. Since 0.6.0-alpha.2 it calls `upgradeStock` (also with `retryFailed`) without being a clerk. The module recognises it by `create` on the failure marks in the work room, a right no other profile shipped carries: granting that right grants `upgradeStock`. Its holders may also create failure marks themselves, and the upgrade passes over every object that has a mark (until `retryFailed`). |
 | `dms:keeper` | none | held only by the module's own carrier, which writes inside the module's operations and hooks. **No client account holds it.** |
 
 **Since 0.6.0-alpha.1:** `dms:importer` is unchanged. `reportChannel` needs the right to deliver into the channel (`mayIngest`) or to create documents in the channel's room, which `dms:importer` gives there, and so does an importer profile of another module whose documents are documents of `dms` (the mail module's importer at a mailbox's room).
@@ -119,9 +119,10 @@ account or group named in a channel's `channelReaders` gets `dms:channelReader` 
 room (`dms:sourceReader` at a scan source's room), with the origin `module:dms`; one removed from
 `channelReaders` loses it. A channel with readers is deleted only through `deleteChannel` or
 `deleteScanSource`, which end the readers' links first; a direct delete of it answers
-`dms.channel_managed` (409), because nothing can end the assignments once the channel is gone. An
-assignment an
-administrator made stays as it is and is not made twice. Naming a reader grants: only a channel
+`dms.channel_managed` (409), because nothing can end the assignments once the channel is gone: a
+channel made by `dms` goes with `deleteChannel` or `deleteScanSource`; an adopted channel is
+deleted by its own module once its readers are gone (it has none since 0.6.0-alpha.2; the step
+`readers` of `upgradeStock` unlinks any left from before). An assignment an administrator made stays as it is and is not made twice. Naming a reader grants: only a channel
 admin names readers, and `channelReaders` is set only on channels with a room made by `dms`
 (`createChannel`, `createScanSource`); who reads an adopted channel is answered by the module that
 owns the object. `dms:channelAdmin` and `dms:sourceAdmin` no longer delete channels or scan sources
@@ -665,6 +666,12 @@ answer is in; after a lost answer without a key, or after 24 hours, look the sou
 creates one object with both types, so it needs `create` on `dms:Channel` and `dms:ScanSource`
 (`dms:channelAdmin`, or `dms:sourceAdmin` of 0.6).
 
+**Since 0.6.0-alpha.2:** `readers` are linked at the channel's `channelReaders` only, where they
+grant (section 3.3); the scan source's former list `readers` is no longer written. A reader the
+caller cannot read answers `dms.bad_params`. The step `readers` of `upgradeStock` moves what that
+list held from earlier versions to `channelReaders` once, and a reader removed from
+`channelReaders` is removed from the former list as well, so that no later run names it again.
+
 #### `deleteScanSource` (since 0.6.0-alpha.2)
 
 Deletes a scan source (one object with its channel) and its room, in one order.
@@ -699,8 +706,8 @@ after a lost answer means done.
 `{"id": "<channel id>"}` → `{"id", "room", "readers"}`: deletes a channel made by `dms` that is no
 scan source (`folder`, `upload`, …) with its room, as `deleteScanSource` does, with the same
 checks and answers. A scan source answers `dms.bad_params` (use `deleteScanSource`), and so does an
-adopted channel (its module deletes it). Needs the right to write the channel and
-`dms:channelAdmin`.
+adopted channel (its module deletes it), and so does a channel that carries a type of another
+module. Needs the right to write the channel and `dms:channelAdmin`.
 
 #### `createChannel` (since 0.6.0-alpha.1)
 
@@ -793,17 +800,22 @@ two steps of one operation of its module:
    `adopted: true`. A channel with a room already changes only its lists (`adopted: false`).
 
 Until step 2 the channel has no room and takes nothing. `adoptChannel` takes no readers, and
-`channelReaders` stays empty on adopted channels. `room` must not be the root room or a room of
-`dms` (`dms.bad_params`). The object's rooms are read as the carrier of `dms`, so the adopting
+`channelReaders` stays empty on adopted channels. `room` must not be the root room, a room of
+`dms` or a room `dms` made for one of its channels (directly under the module room), nor another
+channel's room (`dms.bad_params`). The object's rooms are read as the carrier of `dms`, so the adopting
 carrier needs no right to read rooms.
 
 **An adopted channel moves with its object (since 0.6.0-alpha.2).** When the object moves to
 another room, its module calls `adoptChannel` again with the new `room`: after the same checks as
-a first adoption (a room the object lies in, not the root room nor a room of `dms`, no other
-channel's) the carrier of `dms` ends the link to the old room and links the new one in one order;
-the answer says `rehomed: true` (and `adopted: false`). The lists are set as well when given.
-Documents linked to the channel at `channel` follow by the filing rule; one with a type of another
-module would refuse the move (`dms.channel_foreign_documents`, 409, `params.document`). A channel
+a first adoption the carrier of `dms` ends the link to the old room and links the new one in one
+order; the answer says `rehomed: true` (and `adopted: false`). The lists are set as well when
+given; explicit `ingestRooms` are not rewritten by the move, so the caller passes the new list
+with the new room. Documents linked to the channel at `channel` follow by the filing rule. One
+with a type of another module cannot be moved by the module's carrier and blocks the move:
+`dms.channel_foreign_documents` (409, `params.document`; the documents are read page by page and
+the check stops at the first). No caller can resolve it in its own identity: the owning module
+reports it to the tenant administrator, who ends the document's `channel` or deletes it. There
+should be none, since such documents are never linked to a channel. A channel
 made by `dms` keeps its room: another `room` answers `dms.bad_params`.
 
 **Documents of other modules' types.** Facet modules record where their objects arrived
@@ -927,9 +939,11 @@ not in this operation. A document whose source is no channel (a scan source froz
 is counted in `channels.sourceNotChannel` and in `unmigratable`.
 
 **Since 0.6.0-alpha.2:** two further steps. `readers` names, at every channel with a room made by
-`dms`, the readers its scan source kept (`readers` of 0.5) at `channelReaders` and gives every
-reader without its assignment one (`readers.channels` looked at, `readers.granted` made, counted
-after the order went through); this is where the upgrade grants, not the lifecycle hook, which
+`dms`, the readers its scan source kept (`readers` of 0.5) at `channelReaders` and unlinks them
+from the former list in the same order (a move, done once), and gives every reader without its
+assignment one (`readers.channels` looked at, `readers.granted` made, counted after the order went
+through); at an adopted channel it unlinks every reader left from before
+(`readers.removedAdopted`), and the module's hook ends the assignments it made for them; this is where the upgrade grants, not the lifecycle hook, which
 links no readers. `rooms` places each document of a channel that lies in no channel's room into
 its channel's room (`rooms.placed`; `rooms.withoutRoom` counts documents whose channel has no
 room, which stay where they are). The step `channels` leaves documents whose channel has no room
@@ -1114,6 +1128,7 @@ each case's name:
 | 0.6.0 draft: inbound channels | Design (built in 0.6.0-alpha.1, see the next row): the type `dms:Channel` and the channel of a document (`channel`, else `source`, else `mailbox` for mails), scan sources as channels of kind `scanner` with the same ids, channels of other modules as facets, the ingester's rule and the extra preflight check (section 3.3); `createChannel`, `setChannelState`, `reportChannel` with `imported` and `rejected` (refused items, one task per channel), `myChannels` (the channels the caller may deliver into, by the attributes `ingestTypes` and `ingestRooms`), `mayIngest` between modules (the one check shared by the list and the imports), `adoptChannel` between modules only, from their operations and upgrades; `channel` in `import` with `dms.channel_paused`, `dms.channel_retired` and `dms.bad_channel`, and `source` as an alias; the profiles `channelReader` and `channelAdmin`; tasks for failing channels and channels without readers; the view `dms:channels`; conformance cases for channels. `import` no longer refuses a document because too many documents share its content (`dms.too_many_duplicates`): it is stored without `duplicateOf`. |
 | 0.6.0-alpha.1 | Channels built on kernel 0.12.7: type, operations, profiles, `channel` in `import`, the view `dms:channels`. Differences from the draft: scan sources become channels in the module's lifecycle hook (frozen ones are skipped and answer `dms.bad_channel`), not in `upgradeStock`, which only links `channel` at documents; `reportChannel` also accepts the right to deliver into the channel; `setChannelState` needs the right to write the channel; `createScanSource` needs `create` on both types; `adoptChannel` needs the right to write the object; the three roles of tasks read only and get no tasks yet; readers stay a list without assignments. |
 | 0.6.0-alpha.1, review round | `adoptChannel` only for module carriers that may write the object, checked first; objects of `dms` refused; `room` must be a room the object lies in and no other channel's. Room, `kind` and the ingest lists only by the module (`dms.channel_managed`). `import` checks the right to deliver before the state and refuses channels for other types; `setChannelState` and `reportChannel` answer `dms.bad_channel` to callers who cannot read the channel. `file` and `import` refuse the room of any channel. `dms:reader` no longer reads channels. `myChannels` says `truncated`; `reportChannel` keeps `at` in UTC and writes nothing without news; `createChannel` refuses the kinds `scanner` and `mailbox`. |
+| 0.6.0-alpha.2, second review round | `createScanSource` no longer writes the scan source's former `readers`; the step `readers` moves them to the channel once, and a removed reader leaves the former list too. Readers left on adopted channels are unlinked (`readers.removedAdopted`). `adoptChannel` refuses rooms `dms` made; rehoming does not rewrite `ingestRooms`. Local names of `import` and `createChannel` are unique in the order. Types of the base do not count as another module's types. `deleteChannel` refuses objects with another module's type. |
 | 0.6.0-alpha.2, review round | Readers only on channels with a room made by `dms`, named only by channel admins (guard on `channelReaders`); adopted channels have none. The lifecycle hook links no readers; the upgrade grants in `upgradeStock` step `readers`. A channel with readers is deleted only through `deleteChannel` (new) or `deleteScanSource`; admins no longer delete channels directly. An adopted channel moves with its object (`rehomed`). Documents of other modules' types are never linked to a channel (`import` refuses `types`; `channels.foreignTypes`). The link `channel` of a document is the module's. `adoptChannel` refuses the root room and the rooms of `dms`. The roles are recognised by rights no other profile carries (`create@dms:UpgradeFailure` in the work room for `stockResponsible`). Step `channels` leaves documents of channels without a room. |
 | 0.6.0-alpha.2 | New objects of a facet type: another module's carrier creates them with `dms:Channel` (plain attributes only), and `adoptChannel` links the room of a channel that has none (`adopted: true`). Readers as assignments the module makes and ends (`channelReader`, `sourceReader` at a scan source) at the channel's room, on every change of `channelReaders` and of the room, and in the lifecycle hook for the existing channels. The filing rule `documentsAtChannel`: a document lies in its channel's room; `channelRoom` is a room end of the kernel. `deleteScanSource`; the admin profiles no longer delete scan sources directly. Steps `readers` and `rooms` of `upgradeStock`. `retry` for `dms:preparationResponsible`, `upgradeStock` for `dms:stockResponsible`. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

@@ -453,6 +453,19 @@ pub fn is_clerk_in(caller: &dyn Host, room: &str) -> Result<bool, String> {
     caller.may(room, &format!("create@{BINDER}"))
 }
 
+/// A local name for an object an order creates that no other call in the same order uses. The
+/// kernel keeps one namespace of local names for the whole order, across every module, operation
+/// and hook; each call runs in a new instance, so a counter alone repeats. The name hashes `parts`,
+/// the clock and a counter with keys the standard library draws at random (from the host's random
+/// source) in each instance.
+pub fn local_ref(host: &dyn Host, prefix: &str, parts: &[&str]) -> String {
+    use std::hash::BuildHasher;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let key = (parts, host.millis(), CALLS.fetch_add(1, Ordering::Relaxed));
+    format!("{prefix}-{:016x}", std::collections::hash_map::RandomState::new().hash_one(key))
+}
+
 /// The id the kernel reported for a local name of an order.
 pub(crate) fn created(result: &Value, local: &str) -> Result<String, String> {
     result.get(local).and_then(Value::as_str).map(String::from).ok_or_else(|| {

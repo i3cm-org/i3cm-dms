@@ -761,14 +761,12 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     // module could not be placed by the module's carrier, so the move is refused before
     if let Some((view, ch)) = existing.as_ref().filter(|(_, ch)| ch.room.is_some()) {
         let current = ch.room.clone().unwrap_or_default();
-        for d in crate::view::all_ends(system, &id, view, "arrivals")? {
-            if system.get(&d).is_ok_and(|v| has_foreign_type(&v)) {
-                return Err(error(
-                    "dms.channel_foreign_documents",
-                    "a document of this channel carries a type of another module, which the module cannot move",
-                    json!({ "id": id, "document": d, "hint": "end the document's link channel first; documents of other modules' types are not linked to channels" }),
-                ));
-            }
+        if let Some(d) = first_foreign_arrival(system, &id, view)? {
+            return Err(error(
+                "dms.channel_foreign_documents",
+                "a document of this channel carries a type of another module, which the module cannot move",
+                json!({ "id": id, "document": d, "hint": "such documents block moving the channel; ask the tenant administrator to end their link channel or delete them" }),
+            ));
         }
         let mut ops = vec![];
         let values = lists();
@@ -803,15 +801,45 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     Ok(json!({ "id": id, "room": room, "adopted": true }))
 }
 
-/// Whether an object view carries an explicit type outside `dms` (a mail, an attachment of the mail
-/// module): the module's carrier may not place it, so it is never linked to a channel.
+/// The first document at the channel's `arrivals` that carries a type of another module, read page
+/// by page (at most [`ARRIVALS_PAGE`] at a time) and stopping at the first.
+fn first_foreign_arrival(system: &dyn Host, id: &str, view: &Value) -> Result<Option<String>, String> {
+    let first = listed(view, crate::source::END_ARRIVALS);
+    let truncated = view
+        .get("referencesTruncated")
+        .and_then(Value::as_array)
+        .is_some_and(|t| t.iter().any(|x| x.as_str() == Some(crate::source::END_ARRIVALS)));
+    let foreign = |d: &String| system.get(d).is_ok_and(|v| has_foreign_type(&v));
+    if !truncated {
+        return Ok(first.iter().find(|d| foreign(d)).cloned());
+    }
+    let mut at = 0u32;
+    loop {
+        let page = crate::view::strings(Some(&system.ends(id, crate::source::END_ARRIVALS, at, ARRIVALS_PAGE)?));
+        if let Some(d) = page.iter().find(|d| foreign(d)) {
+            return Ok(Some(d.clone()));
+        }
+        if page.len() < ARRIVALS_PAGE as usize {
+            return Ok(None);
+        }
+        at += ARRIVALS_PAGE;
+    }
+}
+
+/// Documents read per page when an adopted channel moves.
+const ARRIVALS_PAGE: u32 = 100;
+
+/// Whether an object view carries an explicit type of another module (a mail, an attachment of the
+/// mail module): the module's carrier may not place it, so it is never linked to a channel. Types
+/// of `dms` and of the base do not count (the base's types are structural: rooms, accounts,
+/// groups, records of the kernel; no document carries one).
 pub fn has_foreign_type(view: &Value) -> bool {
     view.get("types")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|t| t.get("type").and_then(Value::as_str))
-        .any(|t| !t.starts_with("dms:"))
+        .any(|t| !t.starts_with("dms:") && !t.starts_with("base:"))
 }
 
 /// The checks of `room` in `adoptChannel`: a room the object lies in (read as `system`, which
@@ -833,10 +861,10 @@ fn check_adopt_room(system: &dyn Host, id: &str, room: &str) -> Result<(), Strin
         .and_then(|r| r.as_object().cloned())
         .map(|m| m.values().filter_map(Value::as_str).map(String::from).collect())
         .unwrap_or_default();
-    if listed(&room_view, "parent").is_empty() || module_rooms.iter().any(|r| r == room) {
+    if listed(&room_view, "parent").is_empty() || module_rooms.iter().any(|r| r == room) || is_dms_room(system, room) {
         return Err(bad_param(
             "room",
-            "the root room and the rooms of dms are no channel's room",
+            "the root room, the rooms of dms and the rooms dms made are no adopted channel's room",
             "give the object's own room",
         ));
     }
@@ -988,7 +1016,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
                 Err(error(
                     "dms.channel_managed",
                     "a channel with readers is deleted by the module",
-                    json!({ "what": "delete", "hint": "use dms:deleteChannel or dms:deleteScanSource, which end the readers' assignments first" }),
+                    json!({ "what": "delete", "hint": "a channel made by dms goes with dms:deleteChannel or dms:deleteScanSource, which end the readers' assignments first; an adopted channel is deleted by its own module once dms:upgradeStock has removed its readers" }),
                 ))
             } else {
                 ok

@@ -80,14 +80,15 @@ room.
    document with `channel` is placed into its channel's room and leaves the module room `dms`. The
    sync grants no rights.
 2. **Review the readers before upgrading.** `upgradeStock` grants: its step `readers` names, at
-   each channel made by `dms`, the readers its scan source kept (`readers` of 0.5) and gives every
+   each channel made by `dms`, the readers its scan source kept (`readers` of 0.5, moved once) and gives every
    named reader `dms:sourceReader` (`dms:channelReader` at other channels) at the channel's room.
    A list that named someone only for show now gives that one the right to read the channel's
    documents: correct the scan sources' `readers` first. Its step `rooms` moves the documents into
    their channel's rooms, so who may read a document follows the channel from then on.
 3. **Run `upgradeStock` once more**: the steps `readers` and `rooms` count what they did in
    `readers.granted` and `rooms.placed`; `rooms.withoutRoom` counts documents of a channel that has
-   no room, which stay where they are, and `channels.withoutRoom` and `channels.foreignTypes` count
+   no room, which stay where they are, `readers.removedAdopted` counts readers unlinked from
+   channels of other modules, and `channels.withoutRoom` and `channels.foreignTypes` count
    documents left without `channel`. Assignments an administrator made by hand stay and are not
    made twice. `dms:stockResponsible` may now call it as well as a clerk.
    Measure the duration of the calls as for 0.5; the two steps take at most 50 objects per call.

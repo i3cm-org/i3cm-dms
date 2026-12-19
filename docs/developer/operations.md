@@ -506,9 +506,12 @@ their parameters, answers and errors in the client contract
   also carries `dms:ScanSource`) at the channel's room, when that room lies
   directly under the module room (a room `dms` made); one order per assignment
   (`create` with `profile` and the holder link, under a local name of its own,
-  as local names are unique in the whole order, hooks included). A reader
+  as local names are unique in the whole order, hooks included; `import` and
+  `createChannel` name their objects the same way, `local_ref`). A reader
   unlinked loses the assignments of that profile at that room whose `origin` is
-  `module:dms`. An existing assignment of the profile, holder and room (without
+  `module:dms`, and, at a scan source, leaves its former list `readers` (as
+  `system`), so that the upgrade does not name it again. An existing assignment
+  of the profile, holder and room (without
   `profileRooms`) is not made twice. A channel without a room grants nothing.
   Finding the module's assignments reads every assignment of the holder: the
   kernel's filters cannot name a holder or a room by id.
@@ -836,8 +839,10 @@ The steps, in this order:
    with a type of another module (`channels.foreignTypes`).
 7. **Readers** (since 0.6.0-alpha.2). Each channel with a room `dms` made that
    is not frozen: the readers its scan source kept are linked at
-   `channelReaders`, and for each reader without its assignment at the room the
-   link is ended and made again, in one order; the module's hook `keepReaders`
+   `channelReaders` and unlinked from `readers` (a move), and for each reader
+   without its assignment at the room the link is ended and made again, in one
+   order; at an adopted channel every reader left is unlinked
+   (`readers.removedAdopted`); the module's hook `keepReaders`
    makes the assignments (the carrier `system` reads assignments but grants
    none). Counted in `readers.channels` and, after the order went through,
    `readers.granted`.

@@ -473,7 +473,11 @@ impl Host for Fake {
     fn rooms(&self) -> Result<Value, String> {
         Ok(if self.rooms.is_null() { json!({}) } else { self.rooms.clone() })
     }
-    fn order(&self, ops: &Value) -> Result<Value, String> {
+    fn order(&self, real: &Value) -> Result<Value, String> {
+        // the module's unique local names, recorded under their fixed prefix so that tests compare
+        // orders as before; the rights and the duplicate check see the real ones
+        let normalized = normalize_refs(real);
+        let ops = &normalized;
         self.orders.borrow_mut().push(ops.clone());
         if let Some(e) = &self.fail_orders {
             self.poisoned.set(true);
@@ -561,8 +565,17 @@ impl Host for Fake {
                 }
             }
         }
-        self.check_rights(ops)?;
-        Ok(if self.created.is_null() { json!({}) } else { self.created.clone() })
+        self.check_rights(real)?;
+        let mut answer = if self.created.is_null() { json!({}) } else { self.created.clone() };
+        for op in real.get("ops").unwrap_or(real).as_array().into_iter().flatten() {
+            if let Some(local) = op["ref"].as_str()
+                && let Some(prefix) = unique_prefix(local)
+                && let Some(id) = answer.get(prefix).cloned()
+            {
+                answer[local] = id;
+            }
+        }
+        Ok(answer)
     }
 }
 
@@ -609,7 +622,14 @@ impl Fake {
     fn check_rights(&self, ops: &Value) -> Result<(), String> {
         let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();
         let answer = &self.created;
-        let resolve = |x: &str| -> String { answer.get(x).and_then(Value::as_str).unwrap_or(x).to_string() };
+        let resolve = |x: &str| -> String {
+            answer
+                .get(x)
+                .or_else(|| unique_prefix(x).and_then(|p| answer.get(p)))
+                .and_then(Value::as_str)
+                .unwrap_or(x)
+                .to_string()
+        };
         let has = |a: &str, t: &str| self.rights.as_ref().is_none_or(|r| r.iter().any(|x| *x == format!("{a}@{t}")));
         let denied = |art: &str, t: &str, i: usize| {
             self.poisoned.set(true);
@@ -781,4 +801,23 @@ pub fn matches_where(item: &Value, type_: &str, filter: &str) -> bool {
         }
         panic!("the test host does not know the term {term}")
     })
+}
+
+/// The fixed prefix of one of the module's unique local names (`dms-import-<16 hex>`, …).
+pub fn unique_prefix(s: &str) -> Option<&'static str> {
+    let (head, tail) = s.rsplit_once('-')?;
+    if tail.len() != 16 || !tail.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    ["dms-import", "dms-source", "dms-source-room"].into_iter().find(|p| *p == head)
+}
+
+/// The order with the module's unique local names replaced by their prefixes.
+fn normalize_refs(v: &Value) -> Value {
+    match v {
+        Value::String(s) => unique_prefix(s).map_or_else(|| v.clone(), |p| json!(p)),
+        Value::Array(a) => Value::Array(a.iter().map(normalize_refs).collect()),
+        Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), normalize_refs(x))).collect()),
+        _ => v.clone(),
+    }
 }

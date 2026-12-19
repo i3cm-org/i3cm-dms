@@ -643,3 +643,27 @@ fn import_refuses_types_of_other_modules() {
     assert!(e.contains("\"dms.bad_params\"") && e.contains("\"types\""), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
 }
+
+/// Another module may import twice in one order: each document has a local name of its own.
+#[test]
+fn two_imports_in_one_order_use_names_of_their_own() {
+    let (caller, system) = hosts(vec![]);
+    let mut second = params();
+    second["ticket"] = json!("tk_2");
+    let out = super::fake::atomically(&[&caller, &system], || {
+        import(&caller, &system, &params(), NOW)?;
+        import(&caller, &system, &second, NOW)
+    });
+    assert!(out.as_ref().err().is_none_or(|e| !e.contains("order.duplicate_ref")), "{out:?}");
+    let refs: Vec<String> = caller
+        .orders
+        .borrow()
+        .iter()
+        .flat_map(|o| o.as_array().cloned().unwrap_or_default())
+        .filter(|o| o["op"] == "create")
+        .map(|o| o["ref"].to_string())
+        .collect();
+    assert_eq!(refs.len(), 2);
+    let real = crate::local_ref(&caller, "dms-import", &["tk_1"]);
+    assert!(real.starts_with("dms-import-") && real != crate::local_ref(&caller, "dms-import", &["tk_1"]));
+}

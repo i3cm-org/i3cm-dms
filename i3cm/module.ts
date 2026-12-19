@@ -105,7 +105,8 @@ export const profiles: ProfileDef[] = [
    * The role responsible for the stock upgrade: reads the failure marks of `upgradeStock` and runs
    * it (also with `retryFailed`). Recognised by `create` on the marks in the work room, a right no
    * other profile shipped holds (at a room the kernel answers only `create`); granting this
-   * profile grants `upgradeStock`.
+   * profile grants `upgradeStock`. Its holders may also create failure marks themselves, and the
+   * upgrade passes over every object that has a mark (until `retryFailed`).
    */
   { name: "stockResponsible", rights: [
     { sign: "+", art: ["read", "create"], types: ["dms:UpgradeFailure"], room: "dms-work" } ] },
@@ -287,8 +288,8 @@ export const operations: OperationDef[] = [
   { name: "upgradeStock", impersonates: ["system"] },
   /** lifecycle hook: runs as the first carrier, `system`; links no readers (the step `readers` of `upgradeStock` grants) */
   { name: "upgradeChannels", hookOnly: true },
-  /** hook after a link of a channel's readers: the readers' assignments, as `readers` */
-  { name: "keepReaders", hookOnly: true, impersonates: ["readers"] },
+  /** hook after a link of a channel's readers: the readers' assignments, as `readers`; a removed reader's former scan-source link, as `system` */
+  { name: "keepReaders", hookOnly: true, impersonates: ["readers", "system"] },
   { name: "deleteScanSource", impersonates: ["system"] },
   { name: "deleteChannel", impersonates: ["system"] },
   { name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms"] },

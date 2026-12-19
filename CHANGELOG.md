@@ -48,6 +48,13 @@ A pre-release on the way to 0.6.0.
   clerks: rights no other profile shipped carries, so granting them grants the operation.
 - `dms:channelAdmin` and `dms:sourceAdmin` no longer delete channels or scan sources directly.
 - `dms:intakeResponsible` no longer names readers.
+- `createScanSource` writes its `readers` only to the channel; the upgrade moves the scan source's
+  former `readers` once, and a reader removed from the channel leaves that list too, so no later
+  run names it again. Readers left on adopted channels are unlinked (`readers.removedAdopted`).
+- `adoptChannel` refuses rooms `dms` made for its channels; rehoming does not rewrite
+  `ingestRooms`; documents of another module's type block it (`dms.channel_foreign_documents`).
+- The local names of `import` and `createChannel` are unique in the order, so another module may
+  import twice in one order.
 
 ## 0.6.0-alpha.1
 

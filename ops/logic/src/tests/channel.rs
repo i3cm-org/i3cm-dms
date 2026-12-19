@@ -171,7 +171,8 @@ fn every_step_of_create_channel_is_allowed_for_its_identity() {
             rights: Some(rights),
             ..Fake::default()
         }
-        .creating(json!({ "dms-source": CH }));
+        .creating(json!({ "dms-source": CH }))
+        .with("g1", json!({ "id": "g1", "types": [{ "type": "base:Group" }] }));
         let out = atomically(&[&caller, &rooms, &system], || {
             create_scan_source(&caller, &rooms, &system, &json!({ "name": "S", "readers": ["g1"] }))
         });
@@ -716,7 +717,10 @@ impl Host for RoomRights {
                 ));
             }
         }
-        Ok(json!({ "dms-import": "doc-new" }))
+        let local = ops[0]["ref"].as_str().unwrap_or("dms-import");
+        let mut answer = serde_json::Map::new();
+        answer.insert(local.into(), json!("doc-new"));
+        Ok(Value::Object(answer))
     }
 }
 
@@ -1186,7 +1190,7 @@ fn module_declares_channels() {
     }
     assert!(flat.contains(r#"{ name: "upgradeChannels", hookOnly: true },"#));
     assert!(flat.contains(r#"{ type: "dms:Channel", on: "delete", phase: "before", op: "guardChannel" },"#));
-    assert!(flat.contains(r#"{ name: "keepReaders", hookOnly: true, impersonates: ["readers"] },"#));
+    assert!(flat.contains(r#"{ name: "keepReaders", hookOnly: true, impersonates: ["readers", "system"] },"#));
     assert!(flat.contains(r#"{ name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms"] },"#));
     for on in [r#"on: "create", phase: "before""#, r#"on: "update", phase: "before""#] {
         assert!(
@@ -1835,6 +1839,8 @@ fn adopt_channel_refuses_the_root_room_and_the_rooms_of_dms() {
             json!({ "id": "r-root", "types": [{ "type": "base:Room" }], "references": {} }),
         ),
         ("r-dms", room_view("r-dms", json!({ "parent": ["r-root"] }))),
+        // a room dms made (directly under the module room), with or without a channel
+        ("r-made", room_view("r-made", json!({ "parent": ["r-dms"] }))),
     ] {
         let mut system = mail_tenant();
         system.rooms = json!({ "dms": "r-dms", "dms-work": "r-work" });

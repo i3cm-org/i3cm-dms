@@ -31,8 +31,8 @@ use crate::channel::{KIND_SCANNER, STATE_ACTIVE, valid_kind};
 pub const OWNED_KINDS: [&str; 2] = [KIND_SCANNER, "mailbox"];
 use crate::view::{all_ends, has_type, is_frozen, listed};
 use crate::{
-    CHANNEL, Host, LINK_CHANNEL_READERS, LINK_CHANNEL_ROOM, LINK_PARENT, LINK_READERS, LINK_SOURCE_ROOM, ROOM, SCAN_SOURCE, bad_param,
-    created, error, id_list, module_room, opt_str, required,
+    CHANNEL, Host, LINK_CHANNEL_READERS, LINK_CHANNEL_ROOM, LINK_PARENT, LINK_SOURCE_ROOM, ROOM, SCAN_SOURCE, bad_param, created, error,
+    id_list, module_room, opt_str, required,
 };
 
 /// The end of a scan source at the documents that came from it (`dms:Document.source`).
@@ -109,11 +109,22 @@ fn create(
     }
     let parent = module.as_str();
 
+    // the caller names only readers it can read (the module links them as its carrier)
+    if let Some(r) = readers.iter().find(|r| caller.get(r).is_err()) {
+        return Err(bad_param(
+            "readers",
+            "not an account or group you can read",
+            &format!("leave out {r}, or name accounts and groups you can read"),
+        ));
+    }
+    // local names unique in the order: another module's code may create two channels in one
+    let room_ref = crate::local_ref(rooms, "dms-source-room", &[name]);
+    let source_ref = crate::local_ref(caller, "dms-source", &[name]);
     let room_ops = json!([
-        { "op": "create", "ref": "dms-source-room", "room": parent, "types": { ROOM: { "name": name } } },
-        { "op": "link", "reference": LINK_PARENT, "from": "dms-source-room", "to": parent },
+        { "op": "create", "ref": room_ref, "room": parent, "types": { ROOM: { "name": name } } },
+        { "op": "link", "reference": LINK_PARENT, "from": room_ref, "to": parent },
     ]);
-    let room = created(&rooms.order(&room_ops)?, "dms-source-room")?;
+    let room = created(&rooms.order(&room_ops)?, &room_ref)?;
 
     let mut attrs = Map::new();
     attrs.insert("name".into(), json!(name));
@@ -131,13 +142,10 @@ fn create(
     if scan_source {
         types.insert(SCAN_SOURCE.into(), Value::Object(attrs));
     }
-    let mut ops = vec![json!({ "op": "create", "ref": "dms-source", "room": room, "types": types })];
-    // the caller links the scan source's readers (it must be able to read them); the channel's
-    // readers, which grant, follow as `system` after the room
-    for r in readers {
-        ops.push(json!({ "op": "link", "reference": LINK_READERS, "from": "dms-source", "to": r }));
-    }
-    let id = created(&caller.order(&Value::Array(ops))?, "dms-source")?;
+    // the readers go to the channel only (as `system`, after the room, where they grant); the
+    // scan source's former list `readers` is no longer written
+    let ops = vec![json!({ "op": "create", "ref": source_ref, "room": room, "types": types })];
+    let id = created(&caller.order(&Value::Array(ops))?, &source_ref)?;
 
     let mut links = vec![json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room })];
     if scan_source {
@@ -217,7 +225,9 @@ fn delete(caller: &dyn Host, system: &dyn Host, params: &Value, scan: bool) -> R
     if !scan && is_source {
         return Err(bad_param("id", "a scan source", "delete a scan source with deleteScanSource"));
     }
-    if !scan && channel.room.as_deref().is_some_and(|r| !crate::channel::is_dms_room(system, r)) {
+    if !scan
+        && (channel.room.as_deref().is_some_and(|r| !crate::channel::is_dms_room(system, r)) || crate::channel::has_foreign_type(&view))
+    {
         return Err(bad_param(
             "id",
             "a channel adopted from another module",
@@ -237,9 +247,10 @@ fn delete(caller: &dyn Host, system: &dyn Host, params: &Value, scan: bool) -> R
     }
     let room = channel.room.or_else(|| {
         listed(&view, crate::END_ROOM).into_iter().next().filter(|r| {
-            system.get(r).is_ok_and(|rv| {
-                listed(&rv, crate::END_SCAN_SOURCE).iter().any(|s| s == id) && crate::channel::channels_at(system, r, &rv).is_empty()
-            })
+            crate::channel::is_dms_room(system, r)
+                && system.get(r).is_ok_and(|rv| {
+                    listed(&rv, crate::END_SCAN_SOURCE).iter().any(|s| s == id) && crate::channel::channels_at(system, r, &rv).is_empty()
+                })
         })
     });
     let readers = all_ends(system, id, &view, crate::END_CHANNEL_READERS)?;
