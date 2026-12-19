@@ -691,8 +691,10 @@ It is not part of the HTTP contract, and an HTTP client never calls it. `room` i
 
 Checked first, before any parameter: the caller is a **module carrier** (an agent account the
 kernel registered for a module; a person's or agent's account is refused) and may write the
-object. Both fail with the same `rights.denied`, also for an id that names no object, so the
-answer tells nothing about objects. Then: the object carries no type of `dms` (a document, also a
+object's own types, every type of it outside `dms` (an object with none is refused; `dms:Channel`
+is not asked for, so the same carrier can call again after the object became a channel). All
+fail with the same `rights.denied`, also for an id that names no object, so the answer tells
+nothing about objects. Then: the object carries no type of `dms` (a document, also a
 mail as a document's subtype, never becomes a channel: `dms.bad_params`, `param` `id`), and `room`
 is a room the object lies in that is no other channel's room (no other `dms:Channel` links it at
 `channelRoom`; else

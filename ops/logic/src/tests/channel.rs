@@ -803,7 +803,8 @@ fn mail_tenant() -> Fake {
 fn mail_carrier() -> Fake {
     Fake {
         me: MAIL_CARRIER.into(),
-        may_on: vec![(MB.into(), "write".into())],
+        // its own type only: a plain `write` asks for every explicit type, `dms:Channel` included
+        may_on: vec![(MB.into(), "write@mail:Mailbox".into())],
         ..Fake::default()
     }
     .with(
@@ -961,7 +962,9 @@ fn only_module_carriers_adopt_and_they_learn_nothing_first() {
 }
 
 /// An object of dms (a document, an image, a binder, a mail as a document's subtype) never becomes
-/// a channel: it would no longer freeze, and its room would turn into a channel's room.
+/// a channel: it would no longer freeze, and its room would turn into a channel's room. An object
+/// with no type outside `dms` is refused before anything else (no other module's carrier writes
+/// it), a mail as a document's subtype with `dms.bad_params`.
 #[test]
 fn objects_of_dms_are_never_adopted() {
     let system = mail_tenant();
@@ -981,7 +984,15 @@ fn objects_of_dms_are_never_adopted() {
         }
         .with(MB, v);
         let e = adopt_channel(&caller, &system, &adopt_params()).unwrap_err();
-        assert!(e.contains("dms.bad_params") && e.contains("\"param\":\"id\""), "{e}");
+        let own = types.to_string().contains("mail:Mail");
+        assert!(
+            if own {
+                e.contains("dms.bad_params") && e.contains("\"param\":\"id\"")
+            } else {
+                e.contains("\"rights.denied\"")
+            },
+            "{e}"
+        );
     }
     assert!(system.ops().is_empty());
 }
@@ -1420,24 +1431,41 @@ fn the_guard_tells_nothing_to_writers_without_the_right() {
         me: "acct-stranger".into(),
         ..Fake::default()
     };
-    let system = system_with(vec![channel(CH, "C", "folder", "active", Some(ROOM))]);
+    let mut lying = channel(CH, "C", "folder", "active", Some(ROOM));
+    lying["rooms"] = json!([ROOM]);
+    let system = system_with(vec![lying]);
     let carriers = ["acct-dms-system".to_string()];
     let update = |values: Value| json!({ "phase": "before", "on": "update", "type": "dms:Channel", "id": CH, "op": { "op": "update", "id": CH, "types": { "dms:Channel": values } } });
-    let matching = guard_channel(&blind, &system, &carriers, &update(json!({ "kind": "folder" }))).unwrap_err();
-    let wrong = guard_channel(&blind, &system, &carriers, &update(json!({ "kind": "upload" }))).unwrap_err();
+    let link = |on: &str| json!({ "phase": "before", "on": on, "type": "dms:Channel", "id": CH, "end": "channelRoom", "other": "room-x", "reference": "dms:Channel.channelRoom", "op": {} });
+    // nothing to do with the channel at all: left to the kernel, which answers as for an unknown
+    // object (`object.not_found`), so the answer does not tell that the id is a channel
+    for p in [
+        update(json!({ "kind": "folder" })),
+        update(json!({ "kind": "upload" })),
+        update(json!({ "ingestRooms": null })),
+        update(json!({ "name": "N" })),
+        link("link"),
+        link("unlink"),
+    ] {
+        assert_eq!(guard_channel(&blind, &system, &carriers, &p).unwrap(), json!({}), "{p}");
+    }
+    // blind but allowed to create channels where it lies (it may be this order's own new
+    // channel): refused, a matching guess as a wrong one
+    let creator = Fake {
+        me: "acct-custom".into(),
+        may_on: vec![(ROOM.into(), "create@dms:Channel".into())],
+        ..Fake::default()
+    };
+    let matching = guard_channel(&creator, &system, &carriers, &update(json!({ "kind": "folder" }))).unwrap_err();
+    let wrong = guard_channel(&creator, &system, &carriers, &update(json!({ "kind": "upload" }))).unwrap_err();
     assert_eq!(matching, wrong, "the same answer for a matching and a wrong guess");
     assert!(matching.contains("\"what\":\"kind\""), "{matching}");
-    for k in ["ingestTypes", "ingestRooms"] {
-        let e = guard_channel(&blind, &system, &carriers, &update(json!({ k: null }))).unwrap_err();
-        assert!(e.contains(&format!("\"what\":\"{k}\"")), "{e}");
-    }
     for on in ["link", "unlink"] {
-        let link = json!({ "phase": "before", "on": on, "type": "dms:Channel", "id": CH, "end": "channelRoom", "other": "room-x", "reference": "dms:Channel.channelRoom", "op": {} });
-        let e = guard_channel(&blind, &system, &carriers, &link).unwrap_err();
+        let e = guard_channel(&creator, &system, &carriers, &link(on)).unwrap_err();
         assert!(e.contains("\"what\":\"channelRoom\""), "{on}: {e}");
     }
     assert_eq!(
-        guard_channel(&blind, &system, &carriers, &update(json!({ "name": "N" }))).unwrap(),
+        guard_channel(&creator, &system, &carriers, &update(json!({ "name": "N" }))).unwrap(),
         json!({})
     );
     // an attach is refused for every writer but the carriers: it compares nothing
@@ -1463,8 +1491,6 @@ fn the_guard_tells_nothing_to_writers_without_the_right() {
         ..Fake::default()
     };
     assert!(guard_channel(&writer, &NoReads, &carriers, &update(json!({ "name": "N", "state": "paused" }))).is_ok());
-    // a blind caller is refused without a read either
-    assert!(guard_channel(&blind, &NoReads, &carriers, &update(json!({ "kind": "x" }))).is_err());
 }
 
 /// A profile with `create@dms:Channel` alone (neither read nor write) creates a channel and, in
@@ -1486,6 +1512,25 @@ fn a_creator_without_read_or_write_is_refused_too() {
     );
     let update = json!({ "phase": "before", "on": "update", "type": "dms:Channel", "id": "new-ch",
         "op": { "op": "update", "id": "new-ch", "types": { "dms:Channel": { "ingestRooms": ["room-x"] } } } });
+    // the new channel visible to the carrier, in a room where the creator may create channels
+    let mut new_ch = channel("new-ch", "N", "folder", "active", None);
+    new_ch["rooms"] = json!(["room-dms"]);
+    let seen = system_with(vec![new_ch]);
+    let in_room = Fake {
+        me: "acct-custom".into(),
+        may_on: vec![("room-dms".into(), "create@dms:Channel".into())],
+        ..Fake::default()
+    };
+    assert!(
+        guard_channel(&in_room, &seen, &carriers, &link)
+            .unwrap_err()
+            .contains("\"what\":\"channelRoom\"")
+    );
+    assert!(
+        guard_channel(&in_room, &seen, &carriers, &update)
+            .unwrap_err()
+            .contains("\"what\":\"ingestRooms\"")
+    );
     assert!(
         guard_channel(&creator, &system, &carriers, &update)
             .unwrap_err()
@@ -1621,4 +1666,32 @@ fn the_carrier_reads_the_registration_of_carrier_accounts() {
     };
     assert!(crate::channel::is_module_carrier(&seeing, MAIL_CARRIER));
     assert!(!crate::channel::is_module_carrier(&blind, MAIL_CARRIER));
+}
+
+/// The mail module's carrier adopts its mailbox, then again with other `ingestRooms`: the second
+/// call finds an object that carries `dms:Channel` too, which that carrier does not write. Its
+/// right is asked for the object's own types only, so the repeat passes.
+#[test]
+fn the_same_carrier_adopts_twice() {
+    let system = mail_tenant();
+    assert_eq!(
+        adopt_channel(&mail_carrier(), &system, &adopt_params()).unwrap()["adopted"],
+        json!(true)
+    );
+    // the object after the first call
+    let mut both = channel(MB, "info@", "mailbox", "active", Some("room-mb"));
+    both["types"].as_array_mut().unwrap().insert(0, json!({ "type": "mail:Mailbox" }));
+    both["rooms"] = json!(["room-mb"]);
+    let mut system = mail_tenant();
+    system.views.insert(MB.into(), both.clone());
+    let carrier = mail_carrier().with(MB, both);
+    assert!(!carrier.may(MB, "write").unwrap(), "a plain write asks for dms:Channel too");
+    let mut p = adopt_params();
+    p["ingestRooms"] = json!(["room-mails", "room-mb"]);
+    let out = adopt_channel(&carrier, &system, &p).unwrap();
+    assert_eq!(out, json!({ "id": MB, "room": "room-mb", "adopted": false }));
+    assert_eq!(
+        system.orders.borrow()[0]["ops"][0]["types"]["dms:Channel"]["ingestRooms"],
+        json!(["room-mails", "room-mb"])
+    );
 }

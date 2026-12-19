@@ -30,6 +30,10 @@ A pre-release on the way to 0.6.0; not tagged.
   other types or of the kind `mailbox` (`scanner` only with `dms:ScanSource`), answering
   `dms.channel_managed` (409), so that no writer of channels can change who may deliver into one.
   A channel a writer creates directly has no room and takes nothing.
+- **Rights asked before the guard answers:** a caller who may neither read nor write a channel
+  nor create channels where it lies is left to the kernel, which answers as for an unknown object
+  (`object.not_found`, 404); `adoptChannel` asks the caller's write right for the object's types
+  outside `dms` only, so the same carrier can adopt an object again (to change `ingestRooms`).
 - **The ends of a channel are `channelRoom` and `channelReaders`**, not `room` and `readers`: one
   object carries `dms:Channel` together with a facet type (a scan source, another module's
   mailbox) that has ends of its own named `room` or `readers`, and the kernel names a link hook's

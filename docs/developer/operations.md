@@ -442,7 +442,10 @@ their parameters, answers and errors in the client contract
 - `adoptChannel` `{id, kind, name, room, ingestTypes?, ingestRooms?}` →
   `{id, room, adopted}`. First, before any parameter: the caller is a module
   carrier (its account is a `base:AgentAccount` with `base:Registered`, read by
-  the carrier of `dms`, which reads both parts) and may write the object, else `rights.denied`. Then:
+  the carrier of `dms`, which reads both parts) and may write the object's
+  types outside `dms` (`write@ns:Type` for each; a plain `write` would ask for
+  `dms:Channel` too once the object is a channel, and a repeat would fail), else
+  `rights.denied`; an object with no type outside `dms` is refused alike. Then:
   no type of `dms` at the object, `room` a room the object lies in and no other
   channel's (another `dms:Channel` at `channelRoom`; objects of other types at
   the room's end `channel` do not count). The carrier of `dms` attaches
@@ -460,15 +463,18 @@ their parameters, answers and errors in the client contract
   `dms:Channel` to an existing object, or link or unlink `channelRoom`
   (`dms.channel_managed`, 409). A caller who may neither read nor write the
   channel (`read@dms:Channel`, `write@dms:Channel` on the object, asked for
-  that one type, not for every type of the object) is refused every update
-  of a managed attribute without comparing it, so a matching guess and a
-  wrong one get the same answer (the refusal tells only that the id is a
-  channel, as `import` does); whoever may read the channel sees its values
-  anyway. Its updates without a managed attribute go on to the kernel's
-  rights check. This also stops a channel created in the same order: the
-  kernel lets its creator write it with `create` alone, so neither a writer of
-  channels nor a profile with only `create@dms:Channel` can give a new channel
-  a room or ingest lists. An attach
+  that one type, not for every type of the object) and may not create
+  channels in any room the object lies in passes the guard: the kernel's
+  rights check refuses the write and answers for an object the caller cannot
+  read as for an unknown one (`object.not_found`, 404), so nothing tells that
+  the id is a channel. Such a caller who may create channels there (the
+  object may be the channel its own order creates, which the kernel lets its
+  creator write with `create` alone) is refused every update of a managed
+  attribute and every link of `channelRoom`, without comparing values, so a
+  matching guess and a wrong one get the same answer. So neither a writer of
+  channels nor a profile with only `create@dms:Channel` can give a new
+  channel a room or ingest lists. Updates without a managed attribute always
+  go on to the kernel. An attach
   compares nothing and is refused for every writer but the carriers.
 - The ends of `dms:Channel` are `channelRoom` and `channelReaders`. The kernel
   names a link hook's end by its bare name and refuses a hook whose end

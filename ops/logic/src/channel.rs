@@ -649,7 +649,24 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         return Err(denied_adopt());
     }
     let id = params.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-    if id.is_empty() || !caller.may(&id, "write").unwrap_or(false) {
+    if id.is_empty() {
+        return Err(denied_adopt());
+    }
+    // the right to write the object, asked for each of its types outside `dms` (`write@ns:Type`):
+    // a plain `write` asks for every explicit type, and once the object is a channel that
+    // includes `dms:Channel`, which its own module's carrier does not write, so a repeat would
+    // fail. An object with no type outside `dms` is refused the same way.
+    let object = caller.get(&id).map_err(|_| denied_adopt())?;
+    let own: Vec<String> = object
+        .get("types")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.get("type").and_then(Value::as_str))
+        .filter(|t| !t.starts_with("dms:"))
+        .map(String::from)
+        .collect();
+    if own.is_empty() || !own.iter().all(|t| caller.may(&id, &format!("write@{t}")).unwrap_or(false)) {
         return Err(denied_adopt());
     }
     // 2: the parameters
@@ -678,8 +695,7 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             ));
         }
     }
-    // 3: the object, as its own module's carrier reads it
-    let object = caller.get(&id).map_err(|_| denied_adopt())?;
+    // 3: the object, as its own module's carrier reads it (`object` above)
     // the types as the carrier of dms reads them (it reads every type of dms), and as the caller
     // does: a part of dms the caller cannot see still counts
     let mut seen = system.get(&id).map(|v| all_types(&v)).unwrap_or_default();
@@ -779,13 +795,15 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
     let on = params.get("on").and_then(Value::as_str).unwrap_or("");
     // a before hook runs ahead of the kernel's rights check. A caller who may neither read nor
     // write the channel (`read@ns:Type`, `write@ns:Type` for that one type: a plain `write` would
-    // ask for every explicit type of the object) is "blind": its update of a managed attribute is
-    // refused without comparing it to the current value, so no answer tells a matching guess from
-    // a wrong one. Refusing at all tells only that the id is a channel, as `import` does. A blind
-    // caller is not let through silently: the kernel lets the creator of an object link and update
-    // it in the same order with `create` alone, so a profile with `create@dms:Channel` but neither
-    // `read` nor `write` would otherwise give its new channel a room or ingest lists. Updates
-    // without a managed attribute go on to the kernel's rights check.
+    // ask for every explicit type of the object) is "blind". A blind caller who could not have
+    // created the channel either (no `create@dms:Channel` in any of its rooms) is left to the
+    // kernel: its rights check refuses the link or update and answers for an object the caller
+    // cannot read exactly as for an unknown one (`object.not_found`, 404), so nothing tells that
+    // the id is a channel. A blind caller who may create channels where the object lies is
+    // refused here, without comparing any value: the kernel lets the creator of an object link
+    // and update it in the same order with `create` alone, so a profile with `create@dms:Channel`
+    // but neither `read` nor `write` would otherwise give its new channel a room or ingest lists.
+    // An object the carrier cannot see yet counts as such a new one.
     let id = params
         .get("id")
         .and_then(Value::as_str)
@@ -794,6 +812,18 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
     let reference = params.get("reference").and_then(Value::as_str).unwrap_or("");
     let blind =
         || !caller.may(id, &format!("read@{CHANNEL}")).unwrap_or(false) && !caller.may(id, &format!("write@{CHANNEL}")).unwrap_or(false);
+    // blind, and no creator: the kernel's own answer is the one to give
+    let for_the_kernel = || {
+        blind()
+            && system.get(id).is_ok_and(|v| {
+                !v.get("rooms")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .any(|r| caller.may(r, &format!("create@{CHANNEL}")).unwrap_or(false))
+            })
+    };
     match on {
         "create" if op["op"] == "attach" => Err(managed("attach")),
         "create" => {
@@ -823,7 +853,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
                 return ok;
             }
             if blind() {
-                return Err(managed(given[0]));
+                return if for_the_kernel() { ok } else { Err(managed(given[0])) };
             }
             // read only when the update carries a managed attribute
             let current = system.get(id).ok();
@@ -839,7 +869,13 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
                 None => ok,
             }
         }
-        "link" | "unlink" if reference == LINK_CHANNEL_ROOM => Err(managed(END_CHANNEL_ROOM)),
+        "link" | "unlink" if reference == LINK_CHANNEL_ROOM => {
+            if for_the_kernel() {
+                ok
+            } else {
+                Err(managed(END_CHANNEL_ROOM))
+            }
+        }
         _ => ok,
     }
 }
