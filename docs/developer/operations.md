@@ -141,9 +141,9 @@ is refused. `source` must be an object id (a UUID): a malformed one gives
 `dms.bad_params`, one that names no scan source with its own room gives
 `dms.bad_source`. The module's reserved rooms are refused as `room`
 (`dms.reserved_room`, 409): the placeholder room `dms-nobody`, the work room
-`dms-work`, and the room of a scan source (its documents come with `source`;
-the module checks this for every caller, so the answer tells whether an id is
-the room of a scan source). `title` defaults to the file name, else to
+`dms-work`, and the room of a channel or scan source (its documents come with
+`channel`; the module checks this for every caller, so the answer tells whether
+an id is the room of a channel). `title` defaults to the file name, else to
 `Document <date>`; `documentDate` is `YYYY-MM-DD`; `concerns` lists up to 100
 object ids, each of which the caller must be able to read.
 
@@ -436,16 +436,29 @@ their parameters, answers and errors in the client contract
 - `reportChannel` `{channel, ok | error, imported?, ingester?, rejected?}` →
   `{channel, state, errorRun}`, written by the carrier with the version read,
   so that two reports at once lose no count.
-- `myChannels` `{kind?}` → `{items}`, `mayIngest` `{channel}` → `{ok}`.
+- `myChannels` `{kind?}` → `{items, truncated?}`, `mayIngest` `{channel}` → `{ok}`.
 - `adoptChannel` `{id, kind, name, room, ingestTypes?, ingestRooms?}` →
-  `{id, room, adopted}`, called by another module's carrier (it must be allowed
-  to write the object); the carrier of `dms` attaches `dms:Channel`.
-- `import` takes `channel` (alias `source`), links `dms:Document.channel` and
-  sets `lastImportAt` of the channel.
+  `{id, room, adopted}`. First, before any parameter: the caller is a module
+  carrier (its account is a `base:AgentAccount` with `base:Registered`, read by
+  the carrier of `dms`) and may write the object, else `rights.denied`. Then:
+  no type of `dms` at the object, `room` a room the object lies in and no other
+  channel's. The carrier of `dms` attaches `dms:Channel`.
+- `import` takes `channel` (alias `source`): a channel whose `ingestTypes` lack
+  `dms:Document` is `dms.bad_channel`; the right to deliver is checked before
+  the state; it links `dms:Document.channel` and sets `lastImportAt` of the
+  channel.
+- The hook `guardChannel` (phase `before`, on `create`, `update` and links of
+  the end `room` of `dms:Channel`) refuses writers other than the module's
+  carriers that set `kind`, `ingestTypes` or `ingestRooms` of an existing
+  channel, give a new one ingest lists, attach `dms:Channel` to an existing
+  object, or link or unlink a channel's room (`dms.channel_managed`, 409).
 - The lifecycle hook `upgradeChannels` (on `activate` and `upgrade`, in
   sections of 100) attaches `dms:Channel` to every scan source and copies its
-  name, location, description, last import, room and readers; frozen scan
-  sources are counted in `frozen` and `frozenIds`.
+  name (the id if empty), location, description, last import, room (not when
+  that room belongs to another channel) and readers. Frozen scan sources are
+  left: the kernel lists them as unmet requirements (`requiresUnmet`); the
+  hook's own counts (`frozen`, `frozenIds`) are not shown to anyone. A refusal
+  names the scan source in `params.id`.
 
 ### `file`
 
@@ -479,8 +492,9 @@ in this order, before anything is written:
    their whole lies), an object with a type of another module
    (`dms.foreign_type`: its module moves it), and as `room` or `from` the
    placeholder room `dms-nobody`, the work room `dms-work` or the room of a
-   scan source (`dms.reserved_room`: documents come into a source's room only through
-   `import` with `source`).
+   channel or scan source, also a channel adopted from another module
+   (`dms.reserved_room`: a channel's documents come only through `channel` in
+   `import`).
 5. A document with loose images or parts takes them along. The module first
    plans their alignment with the rooms the document will have (its rooms,
    plus `room`, minus `from`), as in [`alignRooms`](#alignrooms): at most 50
@@ -1055,7 +1069,7 @@ next step) and `status` (the HTTP status).
 | `dms.content_changed` | 409 | `render`, `addParts`, `finishUnpack`: the document has other content than `contentHash` names |
 | `dms.md_present` | 409 | `render`: the document has `md` already and its record says so, and the call is not docling after an earlier stage at a record in `needsMdDoclingAfter` or `needsMdDoclingBacklog` (for docling: another renderer was faster, or docling is not due; release the lock); to render it again a clerk calls `retry` with `what: "render"` |
 | `dms.not_renderable` | 409 | `render`: the document has no rendering record (no tool family handles its media type, or the document has no record yet: use `retry`); `retry` with `what: "render"`: no tool family handles the document's media type, or it is a mail |
-| `dms.reserved_room` | 409 | `file`: `room` or `from` is `dms-nobody`, the work room `dms-work` or the room of a scan source; `import`: `room` is one of these |
+| `dms.reserved_room` | 409 | `file`: `room` or `from` is `dms-nobody`, the work room `dms-work` or the room of a channel or scan source; `import`: `room` is one of these |
 | `dms.part_follows_whole` | 409 | `file`: the document is a part of an archive; file the archive |
 | `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
 | `dms.not_a_document` | 409 | `file`, `alignRooms`: the object is not a document |
@@ -1071,6 +1085,7 @@ next step) and `status` (the HTTP status).
 | `dms.too_many_images` | 422 | `render`: more than 500 images of an earlier `md` to replace |
 | `dms.concern_not_readable` | 422 | `import`: the caller cannot read an object named in `concerns` (`params.concern`) |
 | `dms.too_many_duplicates` | 422 | `addParts`: too many documents with the paths of the call to check (`import` answered it up to 0.5.4 for more than 10,000 documents with the same content; since 0.6.0-alpha.1 it stores the document without `duplicateOf`) |
+| `dms.channel_managed` | 409 | a write of a channel's room, `kind`, `ingestTypes` or `ingestRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |
 | `dms.channel_retired` | 409 | `import`: the channel is retired |
 | `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel) |

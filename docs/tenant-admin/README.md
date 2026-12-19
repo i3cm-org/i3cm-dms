@@ -43,11 +43,11 @@ assignment names, and in the rooms below it.
 | `sourceReader` | `dms-nobody` (empty) | reads documents, images and scan sources. Meant to be assigned at the room of a scan source: it then reads the source and what lies in its room |
 | `renderer` | root; records in `dms-work` | reads documents and images; `derive` on documents (the derived texts `md` and `mdplain`, also of frozen documents); reads and writes rendering records, its work items. Cannot change a document's attributes, content or other texts and creates no images (results go through `render`) |
 | `unpacker` | root; records in `dms-work` | reads documents; `derive` on documents; reads and writes unpacking records. Cannot create or change documents (parts go through `addParts`); it writes unpacking records, the counts of the limits included, so give it only to trusted unpackers |
-| `importer` | `dms` | creates documents in the module room and so in the rooms of scan sources; reads nothing |
+| `importer` | `dms` | creates documents in the module room and so in the rooms of channels and scan sources (there only through `channel` in `import`); reads nothing |
 | `sourceAdmin` | `dms` | reads, writes, creates and deletes channels and scan sources and names their readers; reads accounts and groups. Since 0.6.0-alpha.1 the same as `channelAdmin`, kept for one release |
 | `channelAdmin` | `dms` | as `sourceAdmin` (since 0.6.0-alpha.1): needed for `createChannel`, `createScanSource` (which creates `dms:Channel+dms:ScanSource`) and `setChannelState` |
 | `channelReader` | `dms-nobody` (empty) | reads documents, images and channels. Meant to be assigned at the room of a channel (since 0.6.0-alpha.1); `sourceReader` reads channels as well |
-| `intakeResponsible` | root | reads and writes channels (`readers`, `state`, also `setChannelState`), reads accounts and groups (since 0.6.0-alpha.1) |
+| `intakeResponsible` | root | reads every channel and writes its name, description, location and readers; sets the state through `setChannelState`; reads accounts and groups (since 0.6.0-alpha.1). Room, kind and `ingestTypes`/`ingestRooms` are written by the module only |
 | `preparationResponsible` | root; records in `dms-work` | reads rendering and unpacking records, documents and images; to call `retry` it also needs `clerk` (since 0.6.0-alpha.1) |
 | `stockResponsible` | `dms-work` | reads the failure marks of `upgradeStock`; to call it, it also needs `clerk` in the module room (since 0.6.0-alpha.1) |
 
@@ -89,7 +89,7 @@ The module asks "is the caller a clerk in this room" as the right to create bind
 (`create@dms:Binder`) there. A profile of another module that may create documents but not binders
 therefore cannot use `file`. A clerk who may not read every room of a document can still file it;
 taking a document out of a room (`from`) takes it away from the readers of that room. The rooms
-of scan sources and `dms-nobody` are refused, also as `from`. A frozen document takes its loose
+of channels and scan sources and `dms-nobody` are refused, also as `from`. A frozen document takes its loose
 images and parts along: the caller must be able to write them, which a clerk in a room the
 document lies in already can; `file` aligns up to 50 of them and answers `more` when some are
 left, and `alignRooms {"id"}` aligns the rest. Loose objects are not frozen: a clerk in one of
@@ -168,6 +168,17 @@ module room, and its documents lie there.
   room stays too. Delete the documents (or move them with `place` and `remove`), and remove the
   empty room. An operation that removes
   a source together with its room and its readers is planned.
+
+## Channels after the upgrade to 0.6.0-alpha.1
+
+Each scan source becomes a channel of kind `scanner` with the same id when the tenant syncs; the
+module answers `module.upgrade_pending` until that is done. A frozen scan source stays as it is
+(the kernel reports it as an unmet requirement) and takes no more imports (`dms.bad_channel`):
+create a new channel for that scanner and give the importer its id. After the sync, a clerk in the
+module room runs `upgradeStock` once more, so that older documents show at their channel. The
+view `channels` replaces `sources`, which is no longer kept current. `dms:reader` no longer reads
+channels (they carry the ingesters' error texts and refused items): give `channelReader` at a
+channel's room or `intakeResponsible` to those who look after channels.
 
 ## Rooms
 

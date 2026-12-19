@@ -17,7 +17,8 @@ render and unpack documents.
 | 0.5.1 | 0.12.4 or later | `i3cm:module@0.11.0` |
 | 0.5.2 | 0.12.4 or later | `i3cm:module@0.11.0` |
 | 0.5.3 | 0.12.4 or later | `i3cm:module@0.11.0` |
-| 0.5.4 | 0.12.4 or later (checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.4`) | `i3cm:module@0.11.0` |
+| 0.5.4 | 0.12.4 or later | `i3cm:module@0.11.0` |
+| 0.6.0-alpha.1 (pre-release) | 0.12.7 or later (`minKernel`; checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.7`) | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -40,6 +41,29 @@ a clerk catches them up with `retry`. Modules that move frozen documents of `dms
 attachments) must call `dms:alignRooms` afterwards.
 Documents filed into binders by 0.4.3 (through `concerns`) show in the view `binders` once
 `upgradeStock` has moved their links to `items`; those of a binder frozen under 0.4.3 do not.
+
+## Upgrading to 0.6.0-alpha.1
+
+The pre-release brings inbound channels (`dms:Channel`). Every scan source becomes a channel of
+kind `scanner` with the same id.
+
+1. **At the sync of the tenant** the module's lifecycle hook (`upgradeChannels`, on `activate` and
+   `upgrade`) attaches `dms:Channel` to every scan source and copies its name, location,
+   description, last import, room and readers, in sections of 100 scan sources. Until it is done,
+   the module answers every operation with `module.upgrade_pending`; the kernel repeats the hook
+   at the next sync if it failed. A refusal names the scan source (`params.id`); fix or delete
+   that object and let the tenant sync again.
+2. **Frozen scan sources** cannot take the new type. The hook leaves them; the kernel lists them
+   as unmet requirements of the type (`requiresUnmet` in its upgrade report). An import into one
+   answers `dms.bad_channel`. Create a new channel for that scanner (`createScanSource`, or
+   `createChannel` for another kind) and configure the importer with its id; the old documents
+   stay where they are.
+3. **Run `upgradeStock` once more** (a clerk in the module room, as for 0.5): its step `channels`
+   sets `channel` from `source` at documents that are not frozen. A tenant that ran it under 0.5
+   has nothing else to do there.
+
+New imports link only `channel`, no longer `source`; `ScanSource.lastImportAt` and the view
+`sources` are no longer kept current and go in the next version: use the view `channels`.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 

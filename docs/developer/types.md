@@ -101,8 +101,25 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   the document and deletes it with the document; it is read with the rights on
   images in those rooms and is not frozen with the document. An image carries
   `document` or `of`, not both.
+- `dms:Channel` (since 0.6.0-alpha.1, `@noFreeze`): one inbound stream with
+  its own room (`room`): directly below the module room for a channel made by
+  `createChannel`, wherever it lies for a channel adopted from another module.
+  `name`, `kind` (searchable, free: `scanner`, `folder`, `upload`, `mailbox`,
+  `phone`, …), `description`, `location`, `readers`, `state` (`active`,
+  `paused`, `failing`, `retired`), the last import, report and error
+  (`lastImportAt`, `lastSeenAt`, `lastErrorAt`, `lastError`, `lastErrorText`,
+  `lastErrorBy`, `errorRun`), the refused items (`rejectedCases`,
+  `rejectedOpen`, `lastRejectedAt`), and `ingestTypes`/`ingestRooms` (what an
+  ingester must be allowed to create where). A document points to its channel
+  at `channel` (opposite end `arrivals`). The module writes `room`, `kind`,
+  `ingestTypes` and `ingestRooms` as its carrier only (see
+  [operations.md](operations.md#channels-since-060-alpha1)).
 - `dms:ScanSource`: a scanner or watched folder with its own room (`room`),
-  directly below the module room. `name`, `location` (shown only, never
+  directly below the module room. Since 0.6.0-alpha.1 a facet that requires
+  `dms:Channel`: every scan source is a channel of kind `scanner` with the
+  same id; its own attributes and the view `sources` stay for this version and
+  are no longer kept current (new imports set the channel's `lastImportAt` and
+  the document's `channel`); they go in the next version. `name`, `location` (shown only, never
   credentials), `description`, `lastImportAt`; `readers` names the accounts and
   groups meant to read its documents. In this version `readers` gives no right
   by itself: they read through an assignment of `sourceReader` at the source's
@@ -203,12 +220,13 @@ content.
 ## Default views
 
 The kernel's default search (`GET /v1/search`, the UI's search field) counts only types with a
-default view. `dms:Document`, `dms:Binder` and `dms:ScanSource` have one:
+default view. `dms:Document`, `dms:Binder`, `dms:Channel` and `dms:ScanSource` have one:
 
 | Type | Icon | Views offered | Description (en) |
 |---|---|---|---|
 | `dms:Document` | `document.svg` | `filing`, `senders`, `inbox` | sender and document date |
 | `dms:Binder` | `binder.svg` | `binders` | the binder's description |
+| `dms:Channel` | `channel.svg` | `channels` | the channel's kind and state |
 | `dms:ScanSource` | `scan-source.svg` | `sources` | the source's location |
 
 The icons lie in `i3cm/ui/icons/` (plain SVG in `currentColor`). The display name is the type's
@@ -226,7 +244,8 @@ default view: they are left out of the default search and found with `all=true` 
 | `senders` | documents by sender |
 | `inbox` | documents without a document date, still to be filed; parts of archives are left out |
 | `binders` | binders by first letter with their documents (`items`: count, folder `documents` and tab `documents`); a file copied into a binder's folder becomes a document in it, linked at `items`: the drop needs the right to write the binder and to create documents (up to 0.4.3 it linked at the document's `concerns`, and reading the binder was enough) |
-| `sources` | scan sources by first letter with location, last import and their imported documents |
+| `sources` | scan sources by first letter with location, last import and their imported documents (since 0.6.0-alpha.1 no longer kept current: see `channels`) |
+| `channels` | channels by kind with state, location, last import, last report, last error, errors in a row, refused items and their documents (`arrivals`) |
 | `rendering` | rendering records by outcome, then tool family, with tool, tries, figures, `imagesPending` and docling after an earlier stage (`doclingOutcome`, `doclingTries`, `doclingBacklog`, `doclingNote`); each with its document |
 | `untextured` | rendering records of documents still without `md` that some renderer can handle (filter `needsMd`), each with its document |
 

@@ -19,9 +19,13 @@ A pre-release on the way to 0.6.0; not tagged.
   kind with their documents.
 - **Operations:** `createChannel`, `setChannelState`, `reportChannel` (three error reports in a row
   make an active channel `failing`, a success makes it `active` again; refused items merged by
-  code and ref), `myChannels` (the channels the caller may deliver into, without any read right),
-  and, between modules, `mayIngest` and `adoptChannel` (another module makes its objects channels
-  from its operations and upgrade).
+  code and ref; a report that changes nothing writes nothing), `myChannels` (the channels the
+  caller may deliver into, without any read right; `truncated` past 1,000), and, between modules,
+  `mayIngest` and `adoptChannel` (a module carrier makes an object of its module a channel, at a
+  room the object lies in that belongs to no other channel; objects of `dms` are refused).
+- **A guard on channels:** only the module's carriers set a channel's room, `kind`, `ingestTypes`
+  and `ingestRooms` or attach `dms:Channel` to an existing object (`dms.channel_managed`, 409), so
+  that no writer of channels can change who may deliver into one.
 - **`import` with `channel`:** stores into the channel's room, links `channel`, sets the channel's
   `lastImportAt`; `dms.channel_paused` (409, wait), `dms.channel_retired` (409, stop),
   `dms.bad_channel` (404). `source` stays accepted as an alias. The duplicate rule is "same
@@ -31,11 +35,20 @@ A pre-release on the way to 0.6.0; not tagged.
   tasks are created yet: the task module offers no facet for them.
 - **Upgrade:** the lifecycle hook `upgradeChannels` (on activate and upgrade) makes every scan
   source a channel of kind `scanner` with the same id and copies its attributes, room and readers;
-  frozen scan sources are skipped and reported. `upgradeStock` has a step `channels` that sets
+  frozen scan sources are left (the kernel lists them in `requiresUnmet`; create a new channel for
+  such a scanner); a refusal names the scan source. `upgradeStock` has a step `channels` that sets
   `channel` from `source` at documents that are not frozen.
 
 ### Changed
 
+- **Breaking for readers of `source`:** new imports link only `channel`, not `Document.source`,
+  also when the alias `source` is sent. `ScanSource.lastImportAt` and the view `dms:sources` are
+  no longer kept current; the old attributes of scan sources and the view `sources` are removed in
+  the next version. Use `channel` (or `channel = X or source = X`) and the view `channels`.
+- `dms:reader` no longer reads channels (their error texts and refused items); `channelReader`,
+  `sourceReader` and `intakeResponsible` do.
+- `file` and `import` refuse the room of any channel as `room` (and `file` as `from`) with
+  `dms.reserved_room`: a channel's documents come through `channel`.
 - `dms:ScanSource` is a facet that requires `dms:Channel`; `createScanSource` creates both types
   in one object and therefore needs `create` on both (`sourceAdmin` and `channelAdmin` have it).
   `sourceReader` reads channels as well. An import into a scan source sets `lastImportAt` of the

@@ -32,9 +32,10 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.5.4`, which **requires kernel 0.12.4 or later** and the module interface
-`i3cm:module@0.11.0`. The released version 0.4.3 runs on kernel 0.11.3 only, and
-0.4.3 does not load on kernel 0.12. What is planned for 0.6.0 is listed in [docs/planned.md](docs/planned.md),
+**Version and kernel.** This branch holds module version `0.6.0-alpha.1`, a pre-release that
+**requires kernel 0.12.7 or later** and the module interface `i3cm:module@0.11.0`; the released
+version 0.5.4 requires kernel 0.12.4 or later. The released version 0.4.3 runs on kernel 0.11.3
+only, and 0.4.3 does not load on kernel 0.12. What is planned for 0.6.0 is listed in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).
 
 The module requires `base`, is mandatory (every tenant has it) and owns three
@@ -65,8 +66,10 @@ The reference documentation is in [docs/](docs/README.md):
 - **Types:** `dms:Document` (content, media type, texts `txt`, `html`, `md`, `mdplain`), `dms:Image`
   (images of `md`), `dms:RenderRecord` and `dms:UnpackRecord` (records of rendering and
   unpacking, the agents' work items), `dms:UpgradeFailure` (an object that failed in `upgradeStock`),
-  `dms:ScanSource` (a scanner or watched folder with its own
-  room), `dms:Binder` (a file folder holding its documents in `items`).
+  `dms:Channel` (an inbound stream with its own room: a scanner, folder, upload gateway or another
+  module's mailbox; since 0.6.0-alpha.1), `dms:ScanSource` (a scanner or watched folder; since
+  0.6.0-alpha.1 a facet of a channel of kind `scanner`), `dms:Binder` (a file folder holding its
+  documents in `items`).
 - **Operations:** `import`, `render`, `addParts`, `finishUnpack`, `createScanSource`, `createChannel`,
   `setChannelState`, `reportChannel`, `myChannels`, `mayIngest`, `adoptChannel` (since
   0.6.0-alpha.1), `file`,
@@ -131,7 +134,7 @@ or above. The full table is in
 | `sourceReader` | reads the documents and images of one scan source and the source itself, when assigned at the source's room |
 | `renderer` | reads documents and images everywhere, reads and writes rendering records, `derive` on documents; results only through `render` |
 | `unpacker` | reads documents everywhere, reads and writes unpacking records, `derive` on documents; parts only through `addParts` and `finishUnpack` |
-| `importer` | creates documents in the module room and the rooms of scan sources; reads nothing |
+| `importer` | creates documents in the module room and so in the rooms of the module's channels and scan sources (documents come into those rooms only through `channel` in `import`); reads nothing |
 | `sourceAdmin` | manages scan sources and names their readers; since 0.6.0-alpha.1 the same as `channelAdmin` |
 | `channelReader` | reads the documents and images of one channel and the channel itself, when assigned at the channel's room (since 0.6.0-alpha.1) |
 | `channelAdmin` | manages channels and scan sources (since 0.6.0-alpha.1) |

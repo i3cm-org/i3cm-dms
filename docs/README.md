@@ -1,7 +1,8 @@
 # Documentation
 
-Where to start, by what you want to do. These pages describe module 0.5.4,
-which requires kernel 0.12.4 or later. Module 0.4.3 for kernel 0.11.3 is described at the tag `v0.4.3`.
+Where to start, by what you want to do. These pages describe module 0.6.0-alpha.1, a pre-release
+that requires kernel 0.12.7 or later (what is marked "since 0.6.0-alpha.1" is not in the released
+0.5.4, which requires kernel 0.12.4 or later). Module 0.4.3 for kernel 0.11.3 is described at the tag `v0.4.3`.
 What is still to come for kernel 0.12 is listed in [planned.md](planned.md), the changes per version
 in [../CHANGELOG.md](../CHANGELOG.md).
 
