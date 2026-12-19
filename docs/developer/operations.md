@@ -421,6 +421,32 @@ accounts or groups the caller can read; name a group instead of many accounts.
 A `location` with credentials (`user@host`, `scheme://user:password@host`) is
 refused: credentials belong to the importer's configuration.
 
+### Channels (since 0.6.0-alpha.1)
+
+`createScanSource` creates one object with the types `dms:Channel` (kind
+`scanner`) and `dms:ScanSource`, links `readers` and `room` of both, and so
+needs `create` on both types. The operations of channels are described with
+their parameters, answers and errors in the client contract
+([../clients/contract.md](../clients/contract.md#33-channels)):
+
+- `createChannel` `{name, kind, parent?, location?, description?}` → `{id, room}`,
+  as `createScanSource` without readers.
+- `setChannelState` `{channel, state}` → `{channel, state, previous}`, written in
+  the caller's identity (the right to write the channel).
+- `reportChannel` `{channel, ok | error, imported?, ingester?, rejected?}` →
+  `{channel, state, errorRun}`, written by the carrier with the version read,
+  so that two reports at once lose no count.
+- `myChannels` `{kind?}` → `{items}`, `mayIngest` `{channel}` → `{ok}`.
+- `adoptChannel` `{id, kind, name, room, ingestTypes?, ingestRooms?}` →
+  `{id, room, adopted}`, called by another module's carrier (it must be allowed
+  to write the object); the carrier of `dms` attaches `dms:Channel`.
+- `import` takes `channel` (alias `source`), links `dms:Document.channel` and
+  sets `lastImportAt` of the channel.
+- The lifecycle hook `upgradeChannels` (on `activate` and `upgrade`, in
+  sections of 100) attaches `dms:Channel` to every scan source and copies its
+  name, location, description, last import, room and readers; frozen scan
+  sources are counted in `frozen` and `frozenIds`.
+
 ### `file`
 
 `{id, room, from?}` → `{id, rooms, placed?, removed?, more?, next?, skipped?}`
@@ -1044,12 +1070,15 @@ next step) and `status` (the HTTP status).
 | `dms.no_content` | 422 | answered by no operation since 0.5.4: `render`, `addParts` and `finishUnpack` answer `done: "no_content"` for a document without content (`addParts` and `finishUnpack` answered this error up to 0.5.3) |
 | `dms.too_many_images` | 422 | `render`: more than 500 images of an earlier `md` to replace |
 | `dms.concern_not_readable` | 422 | `import`: the caller cannot read an object named in `concerns` (`params.concern`) |
-| `dms.too_many_duplicates` | 422 | `import`: more than 10,000 documents have the same content; `addParts`: too many documents with the paths of the call to check |
+| `dms.too_many_duplicates` | 422 | `addParts`: too many documents with the paths of the call to check (`import` answered it up to 0.5.4 for more than 10,000 documents with the same content; since 0.6.0-alpha.1 it stores the document without `duplicateOf`) |
+| `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |
+| `dms.channel_retired` | 409 | `import`: the channel is retired |
+| `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel) |
 | `dms.not_an_archive` | 422 | `addParts`, `finishUnpack`: the document has no unpacking record or is not an archive of `needsUnpack`; `retry` with `what: "unpack"`: the document is no archive and has no unpacking record |
 | `dms.too_many_parts` | 422 | `addParts`: the tree of the outermost archive would exceed 10,000 parts or 4 GiB; `finishUnpack`: more archives inside to release than it can page through |
 | `dms.outermost_not_unpacked` | 422 | `addParts`: an archive inside another whose outermost archive has no unpacking record |
 | `dms.container_chain` | 422 | `addParts`: the chain of archives is deeper than 16 or runs in a circle; hook `onContent`: the parts of an archive nest deeper than 32 or in a circle |
-| `dms.bad_parent` | 422 | `createScanSource`: `parent` is not the module room |
+| `dms.bad_parent` | 422 | `createScanSource`, `createChannel`: `parent` is not the module room |
 | `dms.unpack_outcome` | 422 | `finishUnpack`: `empty` for an archive with parts |
 | `dms.unpack_payload` | 422 | `finishUnpack`: a table of contents with another outcome than `ok` or `skipped` |
 

@@ -25,7 +25,9 @@ small steps, each a pre-release `0.5.0-alpha.N` on a branch, reviewed before the
 | archives without content (0.5.4) | `addParts` and `finishUnpack` answer `done: "no_content"` and delete the unpacking record instead of `dms.no_content`, so the archive leaves the work list | done, see [../CHANGELOG.md](../CHANGELOG.md) |
 | `mdplain` apart, measured calls (0.5.3) | `skipMdplain` and `only: "mdplain"`; the step for `mdplain` at most 10 documents and 2 MiB per call; a time budget of 4 s per call; `mdplain` that differs only in white space is not written again; a `next` of 0.5.2 is taken | done, see [../CHANGELOG.md](../CHANGELOG.md) |
 | upgrade of readers and rooms | the readers of scan sources get their assignments and documents move into their source's room, in the same budgeted way, with a measured duration | planned for 0.6.0; needs the kernel's filing rules and assignments from module code |
-| inbound channels | `dms:Channel` for every inbound stream, scan sources as channels of kind `scanner` with the same ids, `createChannel`, `setChannelState`, `reportChannel`, `channel` in `import`, profiles `channelReader` and `channelAdmin` (see [decisions/0019-inbound-channels.md](decisions/0019-inbound-channels.md)) | planned for 0.6.0 |
+| inbound channels (0.6.0-alpha.1) | `dms:Channel` for every inbound stream, scan sources as channels of kind `scanner` with the same ids (lifecycle hook), `channel` at documents (step `channels` of `upgradeStock`), `createChannel`, `setChannelState`, `reportChannel`, `myChannels`, `mayIngest`, `adoptChannel`, `channel` in `import`, profiles `channelReader`, `channelAdmin`, `intakeResponsible`, `preparationResponsible`, `stockResponsible`, the view `dms:channels`; kernel 0.12.7 (see [decisions/0019-inbound-channels.md](decisions/0019-inbound-channels.md)) | done on the branch of 0.6, see [../CHANGELOG.md](../CHANGELOG.md) |
+| tasks of channels, preparation and upgrade | the task facet at channels, records and failure marks, for the three roles | planned for 0.6.0; needs a task facet of the task module, which its released versions do not offer |
+| duplicate limit (0.6.0-alpha.1) | `import` stores a document even when more than 10,000 documents share its content, without `duplicateOf` | done on the branch of 0.6, see [../CHANGELOG.md](../CHANGELOG.md) |
 | pages, icons, colours | a setup page per level, colours of the types (the icons of the default views came with 0.5.2) | planned for 0.6.0 |
 
 ## Rights act at rooms
@@ -132,7 +134,7 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
 - `import` with `source` checks the right to create documents in that source's room. An importer
   that holds it only at the source's room cannot pass `concerns`.
 - The kernel's own check of `source` is to be confirmed on the released kernel 0.12.
-- Planned for 0.6.0: `import` accepts a document even when more than 10,000 documents share its
+- Since 0.6.0-alpha.1: `import` accepts a document even when more than 10,000 documents share its
   content. It is stored without `duplicateOf` instead of being refused with
   `dms.too_many_duplicates`, because a limit of the module is never a reason to refuse an item.
 

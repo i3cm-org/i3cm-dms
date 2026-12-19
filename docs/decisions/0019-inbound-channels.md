@@ -19,7 +19,11 @@ A new version may add `@requires` to a type: its existing objects stay usable un
 `upgrade` hook attaches the host. A frozen object takes no new type and no new reference value.
 Views group only by attributes of their entry type.
 
-The design is planned for 0.6.0; nothing of it is built.
+The design is built in 0.6.0-alpha.1 (kernel 0.12.7), except the tasks (the task module offers no
+facet yet), the readers as assignments and the setup page. Two points differ from the decision
+below as first written: scan sources become channels in the module's lifecycle hook, not in
+`upgradeStock` (which links `channel` at documents only), and frozen scan sources, which cannot
+take the new type, are skipped and reported.
 
 ## Decision
 

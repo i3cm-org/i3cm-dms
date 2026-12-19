@@ -44,7 +44,12 @@ assignment names, and in the rooms below it.
 | `renderer` | root; records in `dms-work` | reads documents and images; `derive` on documents (the derived texts `md` and `mdplain`, also of frozen documents); reads and writes rendering records, its work items. Cannot change a document's attributes, content or other texts and creates no images (results go through `render`) |
 | `unpacker` | root; records in `dms-work` | reads documents; `derive` on documents; reads and writes unpacking records. Cannot create or change documents (parts go through `addParts`); it writes unpacking records, the counts of the limits included, so give it only to trusted unpackers |
 | `importer` | `dms` | creates documents in the module room and so in the rooms of scan sources; reads nothing |
-| `sourceAdmin` | `dms` | reads, writes, creates and deletes scan sources and names their readers; reads accounts and groups |
+| `sourceAdmin` | `dms` | reads, writes, creates and deletes channels and scan sources and names their readers; reads accounts and groups. Since 0.6.0-alpha.1 the same as `channelAdmin`, kept for one release |
+| `channelAdmin` | `dms` | as `sourceAdmin` (since 0.6.0-alpha.1): needed for `createChannel`, `createScanSource` (which creates `dms:Channel+dms:ScanSource`) and `setChannelState` |
+| `channelReader` | `dms-nobody` (empty) | reads documents, images and channels. Meant to be assigned at the room of a channel (since 0.6.0-alpha.1); `sourceReader` reads channels as well |
+| `intakeResponsible` | root | reads and writes channels (`readers`, `state`, also `setChannelState`), reads accounts and groups (since 0.6.0-alpha.1) |
+| `preparationResponsible` | root; records in `dms-work` | reads rendering and unpacking records, documents and images; to call `retry` it also needs `clerk` (since 0.6.0-alpha.1) |
+| `stockResponsible` | `dms-work` | reads the failure marks of `upgradeStock`; to call it, it also needs `clerk` in the module room (since 0.6.0-alpha.1) |
 
 `keeper` and `roomMaker` belong to the module's own identities, the carriers `system` and `rooms`,
 which act only inside the module's operations and hooks. They are not meant for accounts.

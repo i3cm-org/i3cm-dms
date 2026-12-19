@@ -67,11 +67,14 @@ The reference documentation is in [docs/](docs/README.md):
   unpacking, the agents' work items), `dms:UpgradeFailure` (an object that failed in `upgradeStock`),
   `dms:ScanSource` (a scanner or watched folder with its own
   room), `dms:Binder` (a file folder holding its documents in `items`).
-- **Operations:** `import`, `render`, `addParts`, `finishUnpack`, `createScanSource`, `file`,
+- **Operations:** `import`, `render`, `addParts`, `finishUnpack`, `createScanSource`, `createChannel`,
+  `setChannelState`, `reportChannel`, `myChannels`, `mayIngest`, `adoptChannel` (since
+  0.6.0-alpha.1), `file`,
   `alignRooms`, `retry`, `sweepRecords`, `upgradeStock` (see
   [Upgrading from 0.4](#upgrading-from-04)); hooks `onContent`, `onText`, `onGone`.
-- **Profiles:** `reader`, `clerk`, `sourceReader`, `renderer`, `unpacker`, `importer`,
-  `sourceAdmin`.
+- **Profiles:** `reader`, `clerk`, `sourceReader`, `channelReader`, `renderer`, `unpacker`,
+  `importer`, `sourceAdmin`, `channelAdmin`, `intakeResponsible`, `preparationResponsible`,
+  `stockResponsible`.
 
 ## Types
 
@@ -129,7 +132,10 @@ or above. The full table is in
 | `renderer` | reads documents and images everywhere, reads and writes rendering records, `derive` on documents; results only through `render` |
 | `unpacker` | reads documents everywhere, reads and writes unpacking records, `derive` on documents; parts only through `addParts` and `finishUnpack` |
 | `importer` | creates documents in the module room and the rooms of scan sources; reads nothing |
-| `sourceAdmin` | manages scan sources and names their readers |
+| `sourceAdmin` | manages scan sources and names their readers; since 0.6.0-alpha.1 the same as `channelAdmin` |
+| `channelReader` | reads the documents and images of one channel and the channel itself, when assigned at the channel's room (since 0.6.0-alpha.1) |
+| `channelAdmin` | manages channels and scan sources (since 0.6.0-alpha.1) |
+| `intakeResponsible`, `preparationResponsible`, `stockResponsible` | read what the tasks of their process will need (since 0.6.0-alpha.1; no tasks yet) |
 
 **Assign `sourceReader` per scan source, by hand, at the source's room.**
 `createScanSource` answers the id of the source's room as `room` (for an

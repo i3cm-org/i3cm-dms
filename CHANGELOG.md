@@ -4,6 +4,45 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`) are steps towards the next version and are not tagged; release candidates (`-rc.N`) are
 tagged pre-releases.
 
+## 0.6.0-alpha.1
+
+Requires kernel 0.12.7 or later (`minKernel`) and the module interface `i3cm:module@0.11.0`.
+A pre-release on the way to 0.6.0; not tagged.
+
+### Added
+
+- **Inbound channels.** The type `dms:Channel` (never frozen) is one stream through which
+  documents arrive: name, kind, location, description, room, readers, state (`active`, `paused`,
+  `failing`, `retired`), the last import, report and error, the run of errors, the refused items
+  of the ingester, and `ingestTypes`/`ingestRooms` for channels of other modules. A document points
+  to its channel at `channel` (opposite end `arrivals`). The view `dms:channels` lists channels by
+  kind with their documents.
+- **Operations:** `createChannel`, `setChannelState`, `reportChannel` (three error reports in a row
+  make an active channel `failing`, a success makes it `active` again; refused items merged by
+  code and ref), `myChannels` (the channels the caller may deliver into, without any read right),
+  and, between modules, `mayIngest` and `adoptChannel` (another module makes its objects channels
+  from its operations and upgrade).
+- **`import` with `channel`:** stores into the channel's room, links `channel`, sets the channel's
+  `lastImportAt`; `dms.channel_paused` (409, wait), `dms.channel_retired` (409, stop),
+  `dms.bad_channel` (404). `source` stays accepted as an alias. The duplicate rule is "same
+  channel", by `channel` or, for documents stored earlier, by `source`.
+- **Profiles:** `channelReader`, `channelAdmin`, and the roles `intakeResponsible`,
+  `preparationResponsible` and `stockResponsible` with the read rights their tasks will need. No
+  tasks are created yet: the task module offers no facet for them.
+- **Upgrade:** the lifecycle hook `upgradeChannels` (on activate and upgrade) makes every scan
+  source a channel of kind `scanner` with the same id and copies its attributes, room and readers;
+  frozen scan sources are skipped and reported. `upgradeStock` has a step `channels` that sets
+  `channel` from `source` at documents that are not frozen.
+
+### Changed
+
+- `dms:ScanSource` is a facet that requires `dms:Channel`; `createScanSource` creates both types
+  in one object and therefore needs `create` on both (`sourceAdmin` and `channelAdmin` have it).
+  `sourceReader` reads channels as well. An import into a scan source sets `lastImportAt` of the
+  channel, not of the scan source.
+- `import` no longer refuses a document because more than 10,000 documents share its content: it
+  is stored without `duplicateOf` (`dms.too_many_duplicates` is no longer answered by `import`).
+
 ## 0.5.4
 
 Requires kernel 0.12.4 or later and the module interface `i3cm:module@0.11.0`, as 0.5.3.
