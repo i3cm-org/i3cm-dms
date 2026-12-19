@@ -131,7 +131,7 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
     let reserved = reserved_rooms(system)?;
     for (r, rv) in &rooms_read {
         let param = if *r == room { "room" } else { "from" };
-        if is_channel_room(rv) {
+        if is_channel_room(system, r, rv) {
             return Err(channel_room(param, r));
         }
         if reserved.iter().any(|x| x == r) {

@@ -127,7 +127,7 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
                 // into it only through `channel`, else its readers would read what does not stem
                 // from it. The carrier reads the room for every caller, as an importer does not
                 // read it. This tells a caller only whether an id is the room of a channel.
-                if system.get(r).is_ok_and(|v| is_channel_room(&v)) {
+                if system.get(r).is_ok_and(|v| is_channel_room(system, r, &v)) {
                     return Err(channel_room("room", r));
                 }
                 if reserved_rooms(system)?.iter().any(|x| x == r) {

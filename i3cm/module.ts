@@ -81,9 +81,9 @@ export const profiles: ProfileDef[] = [
   /**
    * The role responsible for the inbound channels: reads every channel (also those other modules
    * adopted, whose rooms lie outside the module room) and names its readers, description and
-   * location; the state goes through `setChannelState`. The room, the kind and what an ingester
-   * must be allowed to do (`ingestTypes`, `ingestRooms`) are written by the module only (hook
-   * `guardChannel`).
+   * location; the state goes through `setChannelState`. The kind, the pinned room (`roomId`) and
+   * what an ingester must be allowed to do (`ingestTypes`, `ingestRooms`) are written by the module
+   * only (hook `guardChannel`); relinking `room` makes the channel take nothing until it is undone.
    */
   { name: "intakeResponsible",
     selfService: "naming the readers of a channel is part of resolving its task; the readers read through an assignment of dms:channelReader made by an administrator",
@@ -132,8 +132,12 @@ export const profiles: ProfileDef[] = [
      * (`adoptChannel`), wherever these lie
      */
     { sign: "+", art: ["read", "create", "write"], types: ["dms:Channel"], room: "root" },
-    /** `adoptChannel` takes only module carriers as callers: agent accounts with `base:Registered` */
+    /**
+     * `adoptChannel` takes only module carriers as callers: agent accounts with `base:Registered`
+     * (rights hold per part of an object, so both parts need their own right)
+     */
     { sign: "+", art: ["read"], types: ["base:AgentAccount"], room: "root" },
+    { sign: "+", art: ["read"], types: ["base:Registered"], room: "root" },
     { sign: "+", art: ["derive"], types: ["dms:Document"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:Image"], room: "root" },
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "root" },
@@ -199,7 +203,7 @@ export const carriers: CarrierDef[] = [
  *   object (another module's operation or upgrade hook, after the object exists), at a room the
  *   object lies in that is no other channel's; `upgradeChannels`, the lifecycle hook, makes every
  *   scan source a channel of kind `scanner` (frozen ones are left: the kernel reports them as
- *   unmet requirements); `guardChannel`, a hook, keeps the room, the kind and the ingest lists of a
+ *   unmet requirements); `guardChannel`, a hook, keeps `roomId`, the kind and the ingest lists of a
  *   channel to the module's carriers;
  * - `file {id, room, from?}` places a document in a room, or moves it from `from`, for a clerk in
  *   both rooms (a document that is not frozen also needs the write right on it); the carrier moves
@@ -267,16 +271,13 @@ export const hooks: HookDef[] = [
   { on: "activate", op: "upgradeChannels" },
   { on: "upgrade", op: "upgradeChannels" },
   /**
-   * Room, kind and ingest lists of a channel decide who may deliver into it: only the module's
+   * Kind, ingest lists and `roomId` of a channel decide who may deliver into it: only the module's
    * carriers set them (in createChannel, adoptChannel and the upgrade), not every writer of channels.
+   * The room link itself has no hook (an end named `room` is not unique where a scan source needs a
+   * channel): a channel takes documents only while its room is the one `roomId` names.
    */
   { type: "dms:Channel", on: "create", phase: "before", op: "guardChannel" },
   { type: "dms:Channel", on: "update", phase: "before", op: "guardChannel" },
-  { type: "dms:Channel", on: "link", end: "room", phase: "before", op: "guardChannel" },
-  { type: "dms:Channel", on: "unlink", end: "room", phase: "before", op: "guardChannel" },
-  /** the room of a scan source as well (the same object as its channel); other references stay free */
-  { type: "dms:ScanSource", on: "link", end: "room", phase: "before", op: "guardChannel" },
-  { type: "dms:ScanSource", on: "unlink", end: "room", phase: "before", op: "guardChannel" },
 ];
 
 /**

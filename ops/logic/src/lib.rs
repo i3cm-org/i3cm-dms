@@ -227,10 +227,11 @@ pub(crate) fn with_hint(e: String, id: &str, hint: &str) -> String {
     v.to_string()
 }
 
-/// Whether the room view is the room of a channel or of a scan source (its end `channel` or
-/// `scanSource` is filled): documents come into it only through `channel` in `import`.
-pub(crate) fn is_channel_room(room_view: &Value) -> bool {
-    !view::listed(room_view, END_SCAN_SOURCE).is_empty() || !view::listed(room_view, END_CHANNEL).is_empty()
+/// Whether `room` is the room of a scan source (its end `scanSource` is filled) or of a channel
+/// that the module pinned to it (see [`channel::channels_at`]): documents come into it only
+/// through `channel` in `import`.
+pub(crate) fn is_channel_room(system: &dyn Host, room: &str, room_view: &Value) -> bool {
+    !view::listed(room_view, END_SCAN_SOURCE).is_empty() || !channel::channels_at(system, room, room_view).is_empty()
 }
 
 /// The error for the room of a channel named as `param` (`dms.reserved_room`).

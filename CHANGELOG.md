@@ -23,12 +23,21 @@ A pre-release on the way to 0.6.0; not tagged.
   caller may deliver into, without any read right; `truncated` past 1,000), and, between modules,
   `mayIngest` and `adoptChannel` (a module carrier makes an object of its module a channel, at a
   room the object lies in that belongs to no other channel; objects of `dms` are refused).
-- **A guard on channels:** only the module's carriers set a channel's room, `kind`, `ingestTypes`
-  and `ingestRooms` (an update repeating the current value passes), link or unlink the room of a
-  channel or scan source, attach `dms:Channel` to an existing object, or create a channel with
-  other types or of the kind `mailbox` (`scanner` only with `dms:ScanSource`), answering
-  `dms.channel_managed` (409), so that no writer of channels can change who may deliver into one.
-  Links of other modules' references with an end `room` stay free.
+- **A guard on channels:** only the module's carriers set a channel's `kind`, `roomId`,
+  `ingestTypes` and `ingestRooms` (an update repeating the current value passes), attach
+  `dms:Channel` to an existing object, or create a channel with other types or of the kind
+  `mailbox` (`scanner` only with `dms:ScanSource`), answering `dms.channel_managed` (409), so that
+  no writer of channels can change who may deliver into one.
+- **A channel's room is pinned:** the module sets `roomId` when it links the room. A channel
+  takes documents only while `room` links that room; a writer of channels who links another room
+  makes it a channel without a room (nothing is delivered, `import` answers `dms.bad_channel`)
+  instead of redirecting it, and that other room does not become a reserved channel room. The
+  room link has no hook: the kernel names a link hook's end by its bare name, and `room` is the
+  end of both `dms:Channel` and `dms:ScanSource`, so such a hook is refused when the module
+  loads.
+- **A load check in CI:** the job `kernel-model` loads the module's part into the model of the
+  kernel it requires (tag v0.12.7), as the server does at start and install, with the small
+  checker in `tools/catalog-check`.
 - **`import` with `channel`:** stores into the channel's room, links `channel`, sets the channel's
   `lastImportAt`; `dms.channel_paused` (409, wait), `dms.channel_retired` (409, stop),
   `dms.bad_channel` (404). `source` stays accepted as an alias. The duplicate rule is "same

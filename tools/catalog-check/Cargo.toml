@@ -1,0 +1,16 @@
+# Loads a catalog.json made by typecat into the kernel's model, as the server does when it starts
+# or installs a module part: the same checks (hook ends, paths, profiles), without a database.
+# Its own workspace, so that the module's component build stays as it is.
+[package]
+name = "dms-catalog-check"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+# the kernel release the module requires (tag v0.12.7); keep it equal to kernel-ref in ci.yml
+i3cm-core = { git = "https://github.com/i3cm-org/i3cm-base", rev = "4e234f9bddc0d2b6b7975790cfbe872b178411ca" }
+serde_json = "1"
+
+[workspace]

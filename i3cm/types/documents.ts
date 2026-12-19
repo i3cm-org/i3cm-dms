@@ -288,6 +288,12 @@ export class Channel {
   description?: string;
   location?: string;
   room?: Ref<Room, "channel", "0..1">;
+  /**
+   * The id of the channel's room as the module set it (in `createChannel`, `adoptChannel` and the
+   * upgrade); written by the module only. The channel takes documents only while `room` links that
+   * room: a link to another room makes it a channel without a room until the link is restored.
+   */
+  roomId?: string;
   ingestTypes?: string[];
   ingestRooms?: string[];
   readers!: Ref<Carrier, "readableChannels">[];

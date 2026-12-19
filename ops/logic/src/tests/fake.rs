@@ -126,6 +126,16 @@ pub fn new_call() {
 /// kernel answers `write@ns:Type` also for an object of a subtype.
 const SUPERTYPES: [(&str, &str); 2] = [("mail:Mail", "dms:Document"), ("mail:MailAttachment", "dms:Document")];
 
+/// Types of accounts whose parts the test host shows only with `read` on that very type (see
+/// [`Fake::rights`]).
+const PER_PART_TYPES: [&str; 5] = [
+    "base:Carrier",
+    "base:Account",
+    "base:AgentAccount",
+    "base:PersonAccount",
+    "base:Registered",
+];
+
 /// Ends whose target end is a datum too (`@partOf`): linking needs `write` on the target.
 const DATUM_TARGETS: [&str; 2] = ["dms:Document.container", "dms:Image.document"];
 
@@ -258,6 +268,28 @@ impl Host for Fake {
         })?;
         if let Some(rooms) = self.moved.borrow().get(id) {
             v["rooms"] = json!(rooms);
+        }
+        // the kernel's rights hold per part of an object, with no cover from a supertype: with
+        // `rights` set, a type of accounts is shown (in `types` and `parts`) only to an identity
+        // with `read` on that very type, and an account with none of them readable is not found
+        if let Some(rights) = &self.rights {
+            let readable = |t: &str| !PER_PART_TYPES.contains(&t) || rights.iter().any(|r| r == &format!("read@{t}"));
+            let mut shown = false;
+            let mut hidden = false;
+            for key in ["types", "parts"] {
+                if let Some(a) = v.get_mut(key).and_then(Value::as_array_mut) {
+                    a.retain(|x| {
+                        let t = x.get("type").and_then(Value::as_str).unwrap_or("");
+                        let keep = readable(t);
+                        hidden |= !keep;
+                        shown |= keep && key == "types";
+                        keep
+                    });
+                }
+            }
+            if hidden && !shown {
+                return Err(error("object.not_found", "no object under this id", json!({ "id": id })));
+            }
         }
         let mut cut = vec![];
         if let Some(refs) = v.get_mut("references").and_then(Value::as_object_mut) {

@@ -543,6 +543,10 @@ fn import_refuses_the_room_of_a_channel() {
         "room-ch".into(),
         json!({ "id": "room-ch", "types": [{ "type": "base:Room" }], "references": { "channel": ["ch"] } }),
     );
+    system.views.insert(
+        "ch".into(),
+        json!({ "id": "ch", "types": [{ "type": "dms:Channel" }], "parts": [{ "type": "dms:Channel", "attributes": { "roomId": "room-ch" } }], "references": { "room": ["room-ch"] } }),
+    );
     let p = json!({ "ticket": "tk_1", "mediaType": "application/pdf", "room": "room-ch" });
     let e = import(&caller, &system, &p, NOW).unwrap_err();
     assert!(e.contains("\"dms.reserved_room\""), "{e}");

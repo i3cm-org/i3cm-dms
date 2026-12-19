@@ -35,6 +35,7 @@ fn room_as_the_carrier_then_source_in_the_callers_identity_then_the_link() {
         system.ops(),
         vec![
             json!({ "op": "link", "reference": "dms:Channel.room", "from": "src-1", "to": "room-1" }),
+            json!({ "op": "update", "id": "src-1", "types": { "dms:Channel": { "roomId": "room-1" } } }),
             json!({ "op": "link", "reference": "dms:ScanSource.room", "from": "src-1", "to": "room-1" }),
         ]
     );
@@ -140,6 +141,9 @@ pub fn keeper() -> Vec<String> {
         "create@dms:Channel",
         "write@dms:Channel",
         "read@base:Carrier",
+        // as module.ts grants them: per part, so the registration of a carrier needs its own
+        "read@base:AgentAccount",
+        "read@base:Registered",
     ]
     .map(String::from)
     .to_vec()
@@ -169,7 +173,7 @@ fn every_step_is_allowed_for_the_identity_that_orders_it() {
         create_scan_source(&caller, &rooms, &system, &json!({ "name": "S", "readers": ["g1"] }))
     });
     assert_eq!(out.unwrap(), json!({ "id": "src-1", "room": "room-1" }));
-    assert_eq!(rooms.ops().len() + caller.ops().len() + system.ops().len(), 7);
+    assert_eq!(rooms.ops().len() + caller.ops().len() + system.ops().len(), 8);
 }
 
 /// The former order of the steps fails at the kernel, and the test host refuses it the same way:

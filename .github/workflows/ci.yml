@@ -25,8 +25,39 @@ jobs:
       # component still uses WIT i3cm:module@0.11.0, which that kernel keeps running.
       kernel-ref: v0.12.7
 
+  # Loads the module's part into the kernel's model (the checks the server runs when it starts or
+  # installs a module: hook ends, paths, profiles), which typecat leaves to the server. The kernel
+  # tag here, the rev of i3cm-core in tools/catalog-check/Cargo.toml and kernel-ref above name the
+  # same commit; the job fails when they drift apart.
+  kernel-model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: i3cm-org/i3cm-base
+          ref: v0.12.7
+          path: .i3cm-kernel
+          persist-credentials: false
+      - name: Same kernel commit as the checker
+        run: |
+          want=$(sed -n 's/^i3cm-core = .*rev = "\([0-9a-f]*\)".*/\1/p' tools/catalog-check/Cargo.toml)
+          have=$(git -C .i3cm-kernel rev-parse HEAD)
+          [ "$want" = "$have" ] || { echo "::error::tools/catalog-check uses $want, the kernel tag is $have"; exit 1; }
+      - name: Catalog with the module's part
+        run: |
+          (cd .i3cm-kernel/tools/typecat && npm ci --no-audit --no-fund)
+          node .i3cm-kernel/tools/typecat/typecat.mjs .i3cm-kernel/types --module . --out "$RUNNER_TEMP/catalog.json"
+      - name: Load into the kernel's model
+        run: cargo run --locked --release --manifest-path tools/catalog-check/Cargo.toml -- "$RUNNER_TEMP/catalog.json"
+
   release:
-    needs: ci
+    needs: [ci, kernel-model]
     if: github.ref_type == 'tag' && github.event_name == 'push'
     uses: i3cm-org/.github/.github/workflows/release.yml@b52aea1ae3a13e04781df6f322322d20a4ed99de
     permissions:

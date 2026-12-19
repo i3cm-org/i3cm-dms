@@ -20,7 +20,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::channel::{KIND_SCANNER, STATE_ACTIVE, valid_kind};
+use crate::channel::{KIND_SCANNER, ROOM_ID, STATE_ACTIVE, valid_kind};
 
 /// Kinds of channels that carry a facet type (`dms:ScanSource`, a mail module's mailbox).
 pub const OWNED_KINDS: [&str; 2] = [KIND_SCANNER, "mailbox"];
@@ -127,7 +127,11 @@ fn create(
     }
     let id = created(&caller.order(&Value::Array(ops))?, "dms-source")?;
 
-    let mut links = vec![json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room })];
+    // the carrier links the room and pins it (`roomId`, which only the module writes)
+    let mut links = vec![
+        json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room }),
+        json!({ "op": "update", "id": id, "types": { CHANNEL: { ROOM_ID: room } } }),
+    ];
     if scan_source {
         links.push(json!({ "op": "link", "reference": LINK_SOURCE_ROOM, "from": id, "to": room }));
     }

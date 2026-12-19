@@ -77,7 +77,10 @@ fn create_channel_makes_room_then_channel_then_link() {
     );
     assert_eq!(
         system.ops(),
-        vec![json!({ "op": "link", "reference": "dms:Channel.room", "from": CH, "to": ROOM })]
+        vec![
+            json!({ "op": "link", "reference": "dms:Channel.room", "from": CH, "to": ROOM }),
+            json!({ "op": "update", "id": CH, "types": { "dms:Channel": { "roomId": ROOM } } }),
+        ]
     );
 }
 
@@ -786,6 +789,13 @@ fn mail_tenant() -> Fake {
     }
     f.views
         .insert("room-taken".into(), room_view("room-taken", json!({ "channel": ["c-other"] })));
+    f.views.insert(
+        "c-other".into(),
+        with_attrs(
+            channel("c-other", "Other", "folder", "active", Some("room-taken")),
+            json!({ "roomId": "room-taken" }),
+        ),
+    );
     f.views.insert(MAIL_CARRIER.into(), carrier_account(MAIL_CARRIER, "mail:system"));
     f.views.insert(
         "acct-person".into(),
@@ -823,7 +833,7 @@ fn adopt_channel_attaches_the_channel() {
     assert_eq!(
         system.ops(),
         vec![
-            json!({ "op": "attach", "id": MB, "type": "dms:Channel", "values": { "name": "info@", "kind": "mailbox", "state": "active",
+            json!({ "op": "attach", "id": MB, "type": "dms:Channel", "values": { "name": "info@", "kind": "mailbox", "state": "active", "roomId": "room-mb",
                 "ingestTypes": ["mail:Mail", "mail:MailAttachment"], "ingestRooms": ["room-mails"] } }),
             json!({ "op": "link", "reference": "dms:Channel.room", "from": MB, "to": "room-mb" }),
         ]
@@ -1020,17 +1030,9 @@ fn only_the_carriers_set_room_kind_and_ingest_lists() {
         )
         .is_ok()
     );
-    // the room: no link or unlink but by the carriers
-    for on in ["link", "unlink"] {
-        for (type_, reference) in [("dms:Channel", "dms:Channel.room"), ("dms:ScanSource", "dms:ScanSource.room")] {
-            let p = json!({ "phase": "before", "on": on, "type": type_, "id": CH, "end": "room", "other": "room-x", "reference": reference, "op": {} });
-            assert!(guard("acct-intake", p.clone()).unwrap_err().contains("\"what\":\"room\""));
-            assert!(guard("acct-dms-rooms", p).is_ok());
-        }
-        // the kernel matches link hooks by end name: the adopting module's own `room` stays free
-        let mailbox = json!({ "phase": "before", "on": on, "type": "dms:Channel", "id": CH, "end": "room", "other": "room-x", "reference": "mail:Mailbox.room", "op": {} });
-        assert!(guard("acct-mail-system", mailbox).is_ok());
-    }
+    // the pin of the room: only the carriers
+    let e = guard("acct-intake", update(json!({ "roomId": "room-x" }))).unwrap_err();
+    assert!(e.contains("\"what\":\"roomId\""), "{e}");
     // create: a channel of createChannel, but no ingest lists and no attach to an existing object
     let create = |op: &str, values: Value| json!({ "phase": "before", "on": "create", "type": "dms:Channel", "op": { "op": op, "types": { "dms:Channel": values } } });
     assert!(
@@ -1102,7 +1104,7 @@ fn every_scan_source_becomes_a_channel_frozen_ones_are_reported() {
         system.orders.borrow()[0],
         json!([
             { "op": "attach", "id": "s1", "type": "dms:Channel", "values": { "name": "Scanner s1", "kind": "scanner", "state": "active",
-                "location": "/srv/scans", "lastImportAt": "2026-12-01T08:00:00Z" } },
+                "location": "/srv/scans", "lastImportAt": "2026-12-01T08:00:00Z", "roomId": "room-1" } },
             { "op": "link", "reference": "dms:Channel.room", "from": "s1", "to": "room-1" },
             { "op": "link", "reference": "dms:Channel.readers", "from": "s1", "to": "g1" },
             { "op": "link", "reference": "dms:Channel.readers", "from": "s1", "to": "a2" },
@@ -1168,23 +1170,17 @@ fn module_declares_channels() {
     }
     assert!(flat.contains(r#"{ name: "upgradeChannels", hookOnly: true },"#));
     assert!(flat.contains(r#"{ name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms"] },"#));
-    for on in [
-        r#"on: "create", phase: "before""#,
-        r#"on: "update", phase: "before""#,
-        r#"on: "link", end: "room", phase: "before""#,
-        r#"on: "unlink", end: "room", phase: "before""#,
-    ] {
+    for on in [r#"on: "create", phase: "before""#, r#"on: "update", phase: "before""#] {
         assert!(
             flat.contains(&format!(r#"{{ type: "dms:Channel", {on}, op: "guardChannel" }}"#)),
             "{on}"
         );
     }
     assert!(include_str!("../../../component/src/lib.rs").contains("\"guardChannel\" =>"));
-    for on in ["link", "unlink"] {
-        assert!(flat.contains(&format!(
-            r#"{{ type: "dms:ScanSource", on: "{on}", end: "room", phase: "before", op: "guardChannel" }}"#
-        )));
-    }
+    // no hook on links of `room` or `readers`: the kernel names a link hook's end by its bare name,
+    // which a scan source shares with its channel, and refuses such a hook as ambiguous
+    assert!(!flat.contains(r#"on: "link""#) && !flat.contains(r#"on: "unlink""#));
+    assert!(flat.contains(r#"{ sign: "+", art: ["read"], types: ["base:Registered"], room: "root" }"#));
     assert!(flat.contains(r#"{ on: "activate", op: "upgradeChannels" },"#));
     assert!(flat.contains(r#"{ on: "upgrade", op: "upgradeChannels" },"#));
     let component = include_str!("../../../component/src/lib.rs");
@@ -1296,6 +1292,13 @@ fn the_hook_checks_before_it_writes_and_names_what_fails() {
     system.views.insert(
         "room-2".into(),
         json!({ "id": "room-2", "types": [{ "type": "base:Room" }], "references": { "channel": ["other"] } }),
+    );
+    system.views.insert(
+        "other".into(),
+        with_attrs(
+            channel("other", "Other", "folder", "active", Some("room-2")),
+            json!({ "roomId": "room-2" }),
+        ),
     );
     let out = upgrade_channels(&system, &json!({})).unwrap();
     assert_eq!(out["channels"]["attached"], 2);
@@ -1417,8 +1420,7 @@ fn the_guard_tells_nothing_to_writers_without_the_right() {
     for p in [
         update(json!({ "kind": "folder" })),
         update(json!({ "kind": "upload" })),
-        json!({ "phase": "before", "on": "link", "type": "dms:Channel", "id": CH, "end": "room", "reference": "dms:Channel.room", "op": {} }),
-        json!({ "phase": "before", "on": "unlink", "type": "dms:ScanSource", "id": CH, "end": "room", "reference": "dms:ScanSource.room", "op": {} }),
+        update(json!({ "roomId": "room-x" })),
     ] {
         assert_eq!(guard_channel(&blind, &system, &carriers, &p).unwrap(), json!({}), "{p}");
     }
@@ -1479,9 +1481,57 @@ fn a_writer_of_channels_only_is_still_guarded() {
             e.contains("\"dms.channel_managed\"") && e.contains("\"what\":\"ingestRooms\""),
             "{other}: {e}"
         );
-        let unlink = json!({ "phase": "before", "on": "unlink", "type": "dms:Channel", "id": CH, "end": "room",
-            "other": "room-mb", "reference": "dms:Channel.room", "op": {} });
-        let e = guard_channel(&writer, &system, &carriers, &unlink).unwrap_err();
-        assert!(e.contains("\"what\":\"room\""), "{other}: {e}");
+        let pin = json!({ "phase": "before", "on": "update", "type": "dms:Channel", "id": CH,
+            "op": { "op": "update", "id": CH, "types": { "dms:Channel": { "roomId": "room-x" } } } });
+        let e = guard_channel(&writer, &system, &carriers, &pin).unwrap_err();
+        assert!(e.contains("\"what\":\"roomId\""), "{other}: {e}");
     }
+}
+
+/// A channel takes documents only while `room` links the room the module pinned in `roomId`: a
+/// writer of channels who relinks it (no hook can stop the link) makes it a channel without a
+/// room, which takes nothing, instead of redirecting it; nor does the other room become a
+/// channel's room for `file` and `import`.
+#[test]
+fn a_relinked_room_redirects_nothing() {
+    use crate::channel::{Channel, channels_at, pinned_room};
+    let pinned = with_attrs(channel(CH, "C", "folder", "active", Some(ROOM)), json!({ "roomId": ROOM }));
+    assert_eq!(pinned_room(&pinned).as_deref(), Some(ROOM));
+    let relinked = with_attrs(channel(CH, "C", "folder", "active", Some("room-x")), json!({ "roomId": ROOM }));
+    assert_eq!(pinned_room(&relinked), None);
+    assert_eq!(Channel::of(&relinked).unwrap().room, None);
+    // 0.6.0-alpha.1 channels without the pin keep their linked room
+    assert_eq!(
+        pinned_room(&channel(CH, "C", "folder", "active", Some(ROOM))).as_deref(),
+        Some(ROOM)
+    );
+    let system = system_with(vec![relinked]);
+    let importer_x = importer(&["room-x"]);
+    assert_eq!(
+        may_ingest(&importer_x, &system, &json!({ "channel": CH })).unwrap(),
+        json!({ "ok": false })
+    );
+    let e = report_channel(&importer_x, &system, &json!({ "channel": CH, "ok": true }), NOW).unwrap_err();
+    assert!(e.contains("dms.bad_channel"), "{e}");
+    let room_x = json!({ "id": "room-x", "types": [{ "type": "base:Room" }], "references": { "channel": [CH] } });
+    assert!(channels_at(&system, "room-x", &room_x).is_empty());
+}
+
+/// The carrier of dms reads a carrier account only with `read` on `base:Registered` as well: the
+/// kernel's rights hold per part, so `base:AgentAccount` alone shows no `key`, and no carrier
+/// could adopt a channel.
+#[test]
+fn the_carrier_reads_the_registration_of_carrier_accounts() {
+    let blind = Fake {
+        rights: Some(keeper().into_iter().filter(|r| r != "read@base:Registered").collect()),
+        ..mail_tenant()
+    };
+    let e = adopt_channel(&mail_carrier(), &blind, &adopt_params()).unwrap_err();
+    assert!(e.contains("\"rights.denied\""), "{e}");
+    let seeing = Fake {
+        rights: Some(keeper()),
+        ..mail_tenant()
+    };
+    assert!(crate::channel::is_module_carrier(&seeing, MAIL_CARRIER));
+    assert!(!crate::channel::is_module_carrier(&blind, MAIL_CARRIER));
 }

@@ -438,9 +438,9 @@ their parameters, answers and errors in the client contract
   so that two reports at once lose no count.
 - `myChannels` `{kind?}` → `{items, truncated?}`, `mayIngest` `{channel}` → `{ok}`.
 - `adoptChannel` `{id, kind, name, room, ingestTypes?, ingestRooms?}` →
-  `{id, room, adopted}`. First, before any parameter: the caller is a module
+  `{id, room, adopted}`; the attach sets `roomId`. First, before any parameter: the caller is a module
   carrier (its account is a `base:AgentAccount` with `base:Registered`, read by
-  the carrier of `dms`) and may write the object, else `rights.denied`. Then:
+  the carrier of `dms`, which reads both parts) and may write the object, else `rights.denied`. Then:
   no type of `dms` at the object, `room` a room the object lies in and no other
   channel's. The carrier of `dms` attaches `dms:Channel`.
 - `import` takes `channel` (alias `source`): a channel whose `ingestTypes` lack
@@ -448,21 +448,30 @@ their parameters, answers and errors in the client contract
   the state; it links `dms:Document.channel` and sets `lastImportAt` of the
   channel.
 - The hook `guardChannel` (phase `before`, on `create` and `update` of
-  `dms:Channel` and on links of the end `room` of `dms:Channel` and
-  `dms:ScanSource`) refuses writers other than the module's carriers that
-  change `kind`, `ingestTypes` or `ingestRooms` of an existing channel (a
-  repeat of the current value passes), give a new one ingest lists or other
-  types than `dms:ScanSource` or the kind `mailbox` (`scanner` only with
-  `dms:ScanSource`), attach `dms:Channel` to an existing object, or link or
-  unlink `dms:Channel.room` or `dms:ScanSource.room` (`dms.channel_managed`,
-  409). The kernel matches link hooks by end name; links of other references
-  named `room` (a mailbox's own) pass. A writer without the right to write the changed
-  type (`write@dms:Channel` for an update or a channel's room,
-  `write@dms:ScanSource` for a scan source's room; asked for that one type,
-  not for every type of the object) passes the guard, so the kernel's rights
-  check refuses it like any other write and no answer tells a matching guess
-  from a wrong one. An attach compares nothing and is refused for every writer
-  but the carriers.
+  `dms:Channel`) refuses writers other than the module's carriers that change
+  `kind`, `roomId`, `ingestTypes` or `ingestRooms` of an existing channel (a
+  repeat of the current value passes), give a new one ingest lists, `roomId`,
+  other types than `dms:ScanSource` or the kind `mailbox` (`scanner` only
+  with `dms:ScanSource`), or attach `dms:Channel` to an existing object
+  (`dms.channel_managed`, 409). A writer without `write@dms:Channel` on the
+  object (asked for that one type, not for every type of the object) passes
+  the guard, so the kernel's rights check refuses it like any other write and
+  no answer tells a matching guess from a wrong one. An attach compares
+  nothing and is refused for every writer but the carriers.
+- The room link has no hook. The kernel names a link hook's end by its bare
+  name and refuses a hook whose end several references share
+  (`path.ambiguous`); `room` is the end of both `dms:Channel` and
+  `dms:ScanSource`, which one object carries together. Instead the carriers
+  pin the room in `roomId` when they link it (`createChannel`,
+  `createScanSource`, `adoptChannel`, `upgradeChannels`), and a channel's
+  room is its linked room only when it is the pinned one. A writer of
+  channels (`channelAdmin`, `intakeResponsible`) who links another room gets
+  a channel without a room: `mayIngest` is false, `import` and
+  `reportChannel` answer `dms.bad_channel`, and the other room is not
+  treated as a channel's room by `file` and `import`. What remains: such a
+  writer can stop a channel until a carrier or administrator restores the
+  link; they cannot redirect it. A channel without `roomId` (made by an
+  earlier pre-release) takes its linked room as before.
 - The lifecycle hook `upgradeChannels` (on `activate` and `upgrade`, in
   sections of 100) attaches `dms:Channel` to every scan source and copies its
   name (the id if empty), location, description, last import, room (not when
@@ -1096,7 +1105,7 @@ next step) and `status` (the HTTP status).
 | `dms.too_many_images` | 422 | `render`: more than 500 images of an earlier `md` to replace |
 | `dms.concern_not_readable` | 422 | `import`: the caller cannot read an object named in `concerns` (`params.concern`) |
 | `dms.too_many_duplicates` | 422 | `addParts`: too many documents with the paths of the call to check (`import` answered it up to 0.5.4 for more than 10,000 documents with the same content; since 0.6.0-alpha.1 it stores the document without `duplicateOf`) |
-| `dms.channel_managed` | 409 | a write of a channel's room, `kind`, `ingestTypes` or `ingestRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
+| `dms.channel_managed` | 409 | a write of a channel's `kind`, `roomId`, `ingestTypes` or `ingestRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |
 | `dms.channel_retired` | 409 | `import`: the channel is retired |
 | `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel) |

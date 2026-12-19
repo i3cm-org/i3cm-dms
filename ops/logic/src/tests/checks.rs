@@ -24,6 +24,10 @@ fn carrier(view: Value) -> Fake {
         .with("r-c", room("r-c", json!({})))
         .with("r-src", room("r-src", json!({ "scanSource": ["s1"] })))
         .with("r-ch", room("r-ch", json!({ "channel": ["c1"] })))
+        .with(
+            "c1",
+            json!({ "id": "c1", "types": [{ "type": "dms:Channel" }], "parts": [{ "type": "dms:Channel", "attributes": { "roomId": "r-ch" } }], "references": { "room": ["r-ch"] } }),
+        )
         .with("r-work", room("r-work", json!({})))
         .with("r-nobody", room("r-nobody", json!({})))
         .with("img", json!({ "id": "img", "types": [{ "type": "dms:Image" }] }));
