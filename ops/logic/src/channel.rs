@@ -766,7 +766,20 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
     let types = op["types"].as_object();
     let values = &op["types"][CHANNEL];
     let ok = Ok(json!({}));
-    match params.get("on").and_then(Value::as_str).unwrap_or("") {
+    let on = params.get("on").and_then(Value::as_str).unwrap_or("");
+    // a before hook runs ahead of the kernel's rights check: a writer without the right to write
+    // the object passes here, so that the kernel refuses every such write alike and no answer
+    // tells whether a guessed value is the current one
+    let existing = on != "create" || op["op"] == "attach";
+    let id = params
+        .get("id")
+        .and_then(Value::as_str)
+        .or_else(|| op.get("id").and_then(Value::as_str))
+        .unwrap_or("");
+    if existing && !caller.may(id, "write").unwrap_or(false) {
+        return ok;
+    }
+    match on {
         "create" if op["op"] == "attach" => Err(managed("attach")),
         "create" => {
             if let Some(t) = types
@@ -790,7 +803,11 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
             ok
         }
         "update" => {
-            let id = params.get("id").and_then(Value::as_str).unwrap_or("");
+            let given: Vec<&str> = MANAGED.into_iter().filter(|k| values.get(*k).is_some()).collect();
+            if given.is_empty() {
+                return ok;
+            }
+            // read only when the update carries a managed attribute
             let current = system.get(id).ok();
             let now = |k: &str| {
                 current
@@ -799,7 +816,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
                     .cloned()
                     .unwrap_or(Value::Null)
             };
-            match MANAGED.into_iter().find(|k| values.get(*k).is_some_and(|v| *v != now(k))) {
+            match given.into_iter().find(|k| values[*k] != now(k)) {
                 Some(k) => Err(managed(k)),
                 None => ok,
             }

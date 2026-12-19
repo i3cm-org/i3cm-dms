@@ -456,7 +456,9 @@ their parameters, answers and errors in the client contract
   `dms:ScanSource`), attach `dms:Channel` to an existing object, or link or
   unlink `dms:Channel.room` or `dms:ScanSource.room` (`dms.channel_managed`,
   409). The kernel matches link hooks by end name; links of other references
-  named `room` (a mailbox's own) pass.
+  named `room` (a mailbox's own) pass. A writer without the right to write the object
+  passes the guard, so the kernel's rights check refuses it like any other write
+  and no answer tells a matching guess from a wrong one.
 - The lifecycle hook `upgradeChannels` (on `activate` and `upgrade`, in
   sections of 100) attaches `dms:Channel` to every scan source and copies its
   name (the id if empty), location, description, last import, room (not when

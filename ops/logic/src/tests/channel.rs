@@ -986,8 +986,10 @@ fn objects_of_dms_are_never_adopted() {
 // guardChannel, the hook that keeps room, kind and ingest lists to the module's carriers
 
 fn guard(me: &str, p: Value) -> Result<Value, String> {
+    // a writer who may write the channel: only such writes reach the guard's checks
     let writer = Fake {
         me: me.into(),
+        may: vec!["write".into()],
         ..Fake::default()
     };
     // the channel as it is: a folder without ingest lists
@@ -1398,4 +1400,42 @@ fn adopt_channel_sees_dms_types_the_caller_cannot() {
     let e = adopt_channel(&mail_carrier(), &system, &adopt_params()).unwrap_err();
     assert!(e.contains("dms.bad_params") && e.contains("\"param\":\"id\""), "{e}");
     assert!(system.ops().is_empty());
+}
+
+/// A writer who may not write the channel passes the guard, so that the kernel's rights check
+/// refuses every such write alike (no `dms.channel_managed` that tells a matching guess from a
+/// wrong one); an update without a managed attribute reads nothing.
+#[test]
+fn the_guard_tells_nothing_to_writers_without_the_right() {
+    let blind = Fake {
+        me: "acct-stranger".into(),
+        ..Fake::default()
+    };
+    let system = system_with(vec![channel(CH, "C", "folder", "active", Some(ROOM))]);
+    let carriers = ["acct-dms-system".to_string()];
+    let update = |values: Value| json!({ "phase": "before", "on": "update", "type": "dms:Channel", "id": CH, "op": { "op": "update", "id": CH, "types": { "dms:Channel": values } } });
+    for p in [
+        update(json!({ "kind": "folder" })),
+        update(json!({ "kind": "upload" })),
+        json!({ "phase": "before", "on": "link", "type": "dms:Channel", "id": CH, "end": "room", "reference": "dms:Channel.room", "op": {} }),
+        json!({ "phase": "before", "on": "create", "type": "dms:Channel", "id": CH, "op": { "op": "attach", "id": CH, "types": { "dms:Channel": {} } } }),
+    ] {
+        assert_eq!(guard_channel(&blind, &system, &carriers, &p).unwrap(), json!({}), "{p}");
+    }
+    // lazy: no managed attribute, no read
+    struct NoReads;
+    impl Host for NoReads {
+        fn get(&self, _id: &str) -> Result<Value, String> {
+            panic!("the guard read the channel")
+        }
+        fn order(&self, _ops: &Value) -> Result<Value, String> {
+            unreachable!()
+        }
+    }
+    let writer = Fake {
+        me: "acct-intake".into(),
+        may: vec!["write".into()],
+        ..Fake::default()
+    };
+    assert!(guard_channel(&writer, &NoReads, &carriers, &update(json!({ "name": "N", "state": "paused" }))).is_ok());
 }
