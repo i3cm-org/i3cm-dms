@@ -148,6 +148,8 @@ struct Existing {
     sha256: Option<String>,
     run: Option<i64>,
     frozen: bool,
+    /// The stored size of the part's content.
+    size: Option<i64>,
 }
 
 pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
@@ -173,6 +175,9 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     }
     archive_check(view, id)?;
     content_check(&state, view, id, params)?;
+    if let Some(a) = caught_up_waiting(caller, system, &state)? {
+        return Ok(a);
+    }
     stale_check(&state)?;
     open_check(&state)?;
     waiting_check(&state, view)?;
@@ -239,15 +244,26 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     // (or a frozen one) already counted
     let run = state.attribute("unpackRun").and_then(Value::as_i64);
     let existing = existing(system, id, view, &parts)?;
-    let confirms = |p: &NewPart| {
+    let confirmed = |p: &NewPart| {
         existing
             .iter()
-            .any(|e| e.path == p.path && run.is_some() && e.run != run && !e.frozen && p.sha256.is_some() && p.sha256 == e.sha256)
+            .find(|e| e.path == p.path && run.is_some() && e.run != run && !e.frozen && p.sha256.is_some() && p.sha256 == e.sha256)
     };
-    let counted: Vec<&NewPart> = parts.iter().filter(|p| p.ticket.is_some() || confirms(p)).collect();
+    // an upload counts with the size it gives, a confirmed part with its stored size (the query's
+    // `size` is checked, not compared)
+    let counted: Vec<i64> = parts
+        .iter()
+        .filter_map(|p| {
+            if p.ticket.is_some() {
+                Some(p.size)
+            } else {
+                confirmed(p).map(|e| e.size.unwrap_or(p.size).clamp(0, MAX_TREE_BYTES))
+            }
+        })
+        .collect();
     let new_parts = counted.len() as i64;
     // each size is at most MAX_TREE_BYTES and there are at most 50: no overflow
-    let new_bytes: i64 = counted.iter().map(|p| p.size).sum();
+    let new_bytes: i64 = counted.iter().sum();
     let tree_parts = top_view.map_or(0, |v| count(v, "unpackTreeParts")) + new_parts;
     let tree_bytes = top_view.map_or(0, |v| count(v, "unpackTreeBytes")).saturating_add(new_bytes);
     let top_id = top.map(|(i, _)| i.as_str()).unwrap_or(id);
@@ -451,6 +467,9 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     }
     archive_check(view, id)?;
     content_check(&state, view, id, params)?;
+    if let Some(a) = caught_up_waiting(caller, system, &state)? {
+        return Ok(a);
+    }
     stale_check(&state)?;
     open_check(&state)?;
     waiting_check(&state, view)?;
@@ -519,6 +538,21 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     crate::task::answer(&mut out, task);
     Ok(out)
 }
+
+/// A stale record (new content) of an archive inside one that is not finished: read as reset with
+/// `waiting`, it is caught up as such (the reset written alone, nothing of the call stored) and
+/// answered `done: "archive_waiting"`: the archive comes back when the archive around it is
+/// finished, which ends `waiting`.
+fn caught_up_waiting(caller: &dyn Host, system: &dyn Host, state: &RecordState) -> Result<Option<Value>, String> {
+    if state.reset.get("unpackState").and_then(Value::as_str) != Some("waiting") {
+        return Ok(None);
+    }
+    state.write_first(caller, system, Map::new())?;
+    Ok(Some(done(&state.id, DONE_ARCHIVE_WAITING)))
+}
+
+/// The answer of `addParts` and `finishUnpack` for a stale record that is caught up as `waiting`.
+pub const DONE_ARCHIVE_WAITING: &str = "archive_waiting";
 
 /// Whether the media type is one the unpackers take (parameters after `;` and case ignored).
 pub fn is_archive(media_type: Option<&str>) -> bool {
@@ -815,6 +849,7 @@ fn existing(system: &dyn Host, id: &str, view: &Value, parts: &[NewPart]) -> Res
                     sha256: crate::view::content_sha(item).map(String::from),
                     run: attribute(item, DOCUMENT, "archiveRun").and_then(Value::as_i64),
                     frozen: is_frozen(item),
+                    size: item.get("content").and_then(|c| c.get("size")).and_then(Value::as_i64),
                 });
             }
         }

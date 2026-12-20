@@ -296,3 +296,27 @@ fn md_written_after_giving_up_takes_the_task_off() {
     on_gone(&f, &json!({ "id": ID, "deleted": true })).unwrap();
     assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": RREC })]);
 }
+
+/// A marked document (new content): a record still on earlier content is left alone, one that
+/// caught up (`caughtUp`) is kept in step as without the mark.
+#[test]
+fn a_marked_document_keeps_only_a_caught_up_record_in_step() {
+    let marked = |attrs: Value| {
+        let mut f = carrier("application/pdf", &[("dms:md", MD)], vec![record(RR, RREC, attrs)]);
+        let mut d = f.views[ID].clone();
+        d["parts"][0]["attributes"]["contentPending"] = json!("application/pdf");
+        f.views.insert(ID.into(), d);
+        f
+    };
+    let f = marked(json!({ "mediaType": "application/pdf", "hasMd": false, "inputSha256": "old" }));
+    on_text(&f, &hook()).unwrap();
+    assert!(f.ops().iter().all(|o| o["id"] != RREC), "{:?}", f.ops());
+    let f = marked(json!({ "mediaType": "application/pdf", "hasMd": false, "inputSha256": "abc", "caughtUp": true }));
+    on_text(&f, &hook()).unwrap();
+    assert!(
+        f.ops()
+            .contains(&json!({ "op": "update", "id": RREC, "types": { RR: { "hasMd": true } } })),
+        "{:?}",
+        f.ops()
+    );
+}

@@ -25,7 +25,10 @@
 //!   ([`records`](crate::records)); `md` present at a record in step is `dms.md_present`,
 //!   except for docling after an earlier stage (below);
 //! * the stage must be a tool family that handles the document's media type, for every outcome
-//!   (`dms.stage_mismatch`); the former family `ocr` is refused (`dms.bad_stage`): docling renders
+//!   (`dms.stage_mismatch`). A stale record of a document with the mark `contentPending`, taken
+//!   by the mark while the media type changed, is caught up instead, as the carrier, and the call
+//!   is answered with success and `done: "content_changed"`, nothing of it stored; the former
+//!   family `ocr` is refused (`dms.bad_stage`): docling renders
 //!   every PDF and image and does its own OCR. Records of that family stay readable; a clerk's
 //!   `retry` resets them, and the document runs through docling.
 //!
@@ -204,6 +207,11 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     }
     let media = media_type(view);
     if !handles(stage, media) {
+        // taken by the mark of new content of another media type: the record catches up, and the
+        // drone drops the work
+        if let Some(a) = state.catch_up_instead(caller, system)? {
+            return Ok(a);
+        }
         return Err(error(
             "dms.stage_mismatch",
             "the tool family does not handle the document's media type",

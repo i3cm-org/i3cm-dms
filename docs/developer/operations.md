@@ -832,7 +832,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 
 ### `sweepRecords`
 
-`{after?}` → `{deleted, kept?, next?}`
+`{after?}` → `{deleted, kept?, staled?, marksCleared?, next?}`
 
 Deletes records whose document is gone, and loose images and parts whose whole
 is gone: ways that run no hooks (redacting, restoring, purging an object) can
@@ -850,6 +850,14 @@ is never deleted here, however unbound. A frozen loose object
 whose whole is gone stays and is counted in `kept` (deleting it would take back
 the whole call). A record under an agent's
 lock fails the call with `lock.held` and a hint; try again later.
+
+Last (`next: "pending:"`, since 0.6.0-alpha.5) it settles documents with the
+mark `contentPending`: a record of a kind the document's current media type
+no longer has is deleted (counted in `deleted`; an unpacking record whose
+archive still has parts is set `stale` instead, `staled`), and the mark is
+emptied, with `caughtUp` at the records, once every record left caught up
+(`marksCleared`). A document whose records still wait for a drone is not
+written.
 
 The records are found by a query for an empty end `document`. A kernel that
 does not take that query (`path.bad_filter`, `query.path_not_allowed`,
@@ -1247,9 +1255,24 @@ records only:
    write; then, as the carrier, it deletes the record of a kind the new media
    type no longer has (an unpacking record whose archive still has parts is
    set `stale` instead) and empties the mark, once no record of the document
-   is on other content. `retry` does the same. A document frozen in between
-   keeps the mark; the record says `caughtUp` and the lists go by its own
-   fields again.
+   is on other content. `retry` does the same. While the mark stays (another
+   record is still on earlier content), the record caught up says `caughtUp`,
+   and the lists go by its own fields; emptying the mark empties `caughtUp`
+   too. What the caller's own record gets goes into its first write, in the
+   caller's identity (it holds the lock); the other records and the document
+   are written as the carrier, after a fresh read, bound to the document's
+   version. Another drone's lock on the record of the other kind fails the
+   call with `lock.held` (the kernel has no write that passes a locked object
+   by); `sweepRecords` and the step `contentPending` of `upgradeStock` settle
+   the document later. A document frozen in between keeps the mark; its
+   records say `caughtUp`. A mark that stands follows the current media type
+   on every content write, also when the content is the records' again; a
+   mark without records is emptied. `render` for a family that does not
+   handle the current media type, on a record taken by the mark, catches it up
+   and answers `done: "content_changed"`; a stale archive inside one that is
+   not finished is reset with `waiting` and answered `done: "archive_waiting"`.
+   Only the module's carriers set or empty `contentPending`: the hook
+   `guardDocument` refuses it to anyone else (`dms.document_managed`).
 4. **Parts are not deleted in the hook.** They stay readable until the next
    unpacking reconciles them, or until a clerk acts (`stale`, or an unpacking
    given up): catching up counts the record's
@@ -1369,6 +1392,7 @@ next step) and `status` (the HTTP status).
 | `dms.too_many_images` | 422 | `render`: more than 500 images of an earlier `md` to replace |
 | `dms.concern_not_readable` | 422 | `import`: the caller cannot read an object named in `concerns` (`params.concern`) |
 | `dms.too_many_duplicates` | 422 | `addParts`: too many documents with the paths of the call to check (`import` answered it up to 0.5.4 for more than 10,000 documents with the same content; since 0.6.0-alpha.1 it stores the document without `duplicateOf`) |
+| `dms.document_managed` | 409 | since 0.6.0-alpha.5: a create or update of a document that sets or empties `contentPending`, by anyone but the module's carriers (hook `guardDocument`) |
 | `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes` or `ingestRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |
 | `dms.channel_retired` | 409 | `import`: the channel is retired |

@@ -263,7 +263,8 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
     }
     system.order(&Value::Array(ops)).map_err(locked)?;
     // the record is on the current content now: new content it had not caught up with is settled
-    crate::records::catch_up(system, id, view, RENDER_RECORD, records.first().map(|(r, _)| r.as_str())).map_err(locked)?;
+    let caught: Vec<&str> = records.first().map(|(r, _)| r.as_str()).into_iter().collect();
+    crate::records::settle(system, id, &caught).map_err(locked)?;
     // starting again ends the task of a rendering given up: from a fresh read after the reset and
     // the hooks it ran (ending `md` runs the hook on `md`)
     let mut out = json!({ "id": id, "kept": kept });
@@ -289,7 +290,7 @@ fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
     if !unpackable(media_type(view)) && !parts.more {
         ops.extend(records.iter().map(|(r, _)| json!({ "op": "delete", "id": r })));
         system.order(&Value::Array(ops)).map_err(locked)?;
-        crate::records::catch_up(system, id, view, UNPACK_RECORD, None).map_err(locked)?;
+        crate::records::settle(system, id, &[]).map_err(locked)?;
         return Ok(json!({ "id": id, "kept": parts.kept }));
     }
     let values = if parts.more {
@@ -328,7 +329,8 @@ fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
     system.order(&Value::Array(ops)).map_err(locked)?;
     // the record is on the current content once the leftover parts are cleared
     if !parts.more {
-        crate::records::catch_up(system, id, view, UNPACK_RECORD, records.first().map(|(r, _)| r.as_str())).map_err(locked)?;
+        let caught: Vec<&str> = records.first().map(|(r, _)| r.as_str()).into_iter().collect();
+        crate::records::settle(system, id, &caught).map_err(locked)?;
     }
     let mut out = json!({ "id": id, "kept": parts.kept });
     // starting again ends the task of an unpacking given up, from a fresh read
@@ -445,19 +447,24 @@ fn locked(e: String) -> String {
 pub const SWEEP_PER_CALL: usize = 50;
 
 /// What `sweepRecords` goes through, in this order, with the name in its cursor.
-const SWEEP_KINDS: [(&str, &str); 4] = [
+const SWEEP_KINDS: [(&str, &str); 5] = [
     (RENDER_RECORD, "render"),
     (UNPACK_RECORD, "unpack"),
     (IMAGE, "image"),
     (DOCUMENT, "part"),
+    (DOCUMENT, "pending"),
 ];
 
 /// `sweepRecords {after?} -> {deleted, kept?, next?}`: deletes, as the carrier `system`, for a
 /// clerk in the module room ([`check_sweep`]), records whose document is gone and loose objects
 /// whose whole is gone. One page of at most [`SWEEP_PER_CALL`] objects per call, first of
 /// `dms:RenderRecord`, then of `dms:UnpackRecord`, then loose images, then loose parts; `next` is
-/// the cursor for the next call (`render:<id>`, `unpack:<id>`, `image:<id>`, `part:<id>`, or the
-/// name with nothing after the colon to start that kind), absent at the end.
+/// the cursor for the next call (`render:<id>`, `unpack:<id>`, `image:<id>`, `part:<id>`,
+/// `pending:<id>`, or the name with nothing after the colon to start that kind), absent at the
+/// end. Last, documents with the mark `contentPending` are settled
+/// ([`settle`](crate::records::settle)): records of a kind the current media type no longer has
+/// are deleted (an unpacking record whose archive has parts is set `stale` instead), and the mark
+/// is emptied once no record is left on earlier content (`marksCleared`).
 ///
 /// * A record is deleted only when its document cannot be read by the carrier
 ///   (`object.not_found`). The records are found by a query for an empty end `document`; a kernel
@@ -480,7 +487,25 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     let (type_, name) = SWEEP_KINDS[kind];
     let mut ops = vec![];
     let mut kept = 0;
-    let next_page = if kind < 2 {
+    let mut cleared = 0;
+    let mut staled = 0;
+    let mut bound = vec![];
+    let next_page = if name == "pending" {
+        let page = query_page(
+            system,
+            DOCUMENT,
+            &format!("{}.exists()", crate::records::CONTENT_PENDING),
+            cursor.as_deref(),
+        )?;
+        for (d, _) in &page.records {
+            let (o, done) = crate::records::settle_ops(system, d, &[])?;
+            cleared += u64::from(done.cleared);
+            staled += done.staled;
+            ops.extend(o);
+            bound.push((d.clone(), done));
+        }
+        page.next
+    } else if kind < 2 {
         let page = sweep_page(system, type_, cursor.as_deref())?;
         for (record, document) in &page.records {
             let orphan = match document {
@@ -517,16 +542,24 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         }
         page.next
     };
+    let deleted = ops.iter().filter(|o| o["op"] == "delete").count();
     if !ops.is_empty() {
-        system.order(&Value::Array(ops.clone())).map_err(locked)?;
+        let bound: Vec<(&str, &crate::records::Settled)> = bound.iter().map(|(d, s)| (d.as_str(), s)).collect();
+        system.order(&crate::records::settle_order(ops, &bound)).map_err(locked)?;
     }
     let next = match next_page {
         Some(n) => Some(format!("{name}:{n}")),
         None => SWEEP_KINDS.get(kind + 1).map(|(_, n)| format!("{n}:")),
     };
-    let mut out = json!({ "deleted": ops.len() });
+    let mut out = json!({ "deleted": deleted });
     if kept > 0 {
         out["kept"] = json!(kept);
+    }
+    if staled > 0 {
+        out["staled"] = json!(staled);
+    }
+    if cleared > 0 {
+        out["marksCleared"] = json!(cleared);
     }
     if let Some(n) = next {
         out["next"] = json!(n);

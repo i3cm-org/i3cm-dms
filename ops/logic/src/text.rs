@@ -10,9 +10,11 @@
 //!   whose media type a tool family handles gets one.
 //!
 //! A document with the mark `contentPending` (new content its records have not caught up with):
-//! the records are left alone, `md` ended or not; the operation that next works on the record
-//! resets it ([`catch_up_values`](crate::records::catch_up_values)). The content hook ends `md` so,
-//! and never meets a drone's lock.
+//! a record still on earlier content is left alone, `md` ended or not; the operation that next
+//! works on the record resets it ([`catch_up_values`](crate::records::catch_up_values)). The
+//! content hook ends `md` so, and never meets a drone's lock. A record that caught up
+//! (`caughtUp = true`, as at a frozen document that keeps the mark) is kept in step as without the
+//! mark.
 //!
 //! It writes only what differs, which ends the hook chain. While a drone holds the lock on the
 //! record, writing it fails with the kernel's `lock.held`; the module adds a hint.
@@ -20,7 +22,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::mdplain::{Current, mdplain_ops, note_change};
-use crate::records::{find_records, new_render_record, pending_media, record_media_type, renderable, reset_render_values};
+use crate::records::{CAUGHT_UP, find_records, new_render_record, pending_media, record_media_type, renderable, reset_render_values};
 use crate::view::{attribute, has_text, is_mail};
 use crate::{Host, RENDER_RECORD, TEXT_MD, TEXT_MDPLAIN, error, is_not_found, with_hint};
 
@@ -56,12 +58,13 @@ pub fn on_text(system: &dyn Host, params: &Value) -> Result<Value, String> {
     };
     let mut ops = mdplain_ops(id, md.as_deref(), current, None);
 
+    // a marked document: a record that caught up (`caughtUp`, as the work lists read it) is kept
+    // in step as any other; one still on earlier content is left alone
     let pending = pending_media(&view).is_some();
-    let records = if pending {
-        vec![]
-    } else {
-        find_records(system, RENDER_RECORD, id)?
-    };
+    let mut records = find_records(system, RENDER_RECORD, id)?;
+    if pending {
+        records.retain(|(_, rv)| attribute(rv, RENDER_RECORD, CAUGHT_UP).and_then(Value::as_bool) == Some(true));
+    }
     let media = if is_mail(&view) { None } else { record_media_type(&view) };
     match (records.first(), &md) {
         (Some((r, rv)), Some(md)) => {

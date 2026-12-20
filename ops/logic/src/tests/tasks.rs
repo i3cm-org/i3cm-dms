@@ -442,3 +442,27 @@ fn accepted_marks_have_a_named_filter() {
         assert!(rest[..end].contains(right), "{profile}");
     }
 }
+
+/// A record given up whose document's new content is of a media type without its kind (a PDF's
+/// rendering record, and the document is a ZIP now) waits for no one: its task comes off, also
+/// before the sweep removes the record. The same record of a PDF keeps it.
+#[test]
+fn a_given_up_record_of_a_kind_the_new_content_has_not_loses_its_task() {
+    const RR: &str = "dms:RenderRecord";
+    let rec = json!({ "id": "rr1", "types": [{ "type": RR }, { "type": TASK }], "parts": [
+        { "type": RR, "attributes": { "documentId": "d9", "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3, "inputSha256": "old" } },
+        { "type": TASK, "attributes": { "subject": "s", "status": "open", "role": ROLE_PREPARATION } } ], "references": {} });
+    let document = |media: &str| {
+        json!({ "id": "d9", "types": [{ "type": "dms:Document" }],
+        "parts": [{ "type": "dms:Document", "attributes": { "contentPending": media } }],
+        "content": { "sha256": "new", "mediaType": media }, "references": {} })
+    };
+    let mut host = Fake::default();
+    host.views.insert("d9".into(), document("application/zip"));
+    assert_eq!(
+        plan(&host, Kind::Render, "rr1", &rec),
+        (crate::task::detach_ops("rr1"), Outcome::Detached)
+    );
+    host.views.insert("d9".into(), document("application/pdf"));
+    assert_eq!(plan(&host, Kind::Render, "rr1", &rec).1, Outcome::Updated);
+}

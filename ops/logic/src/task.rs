@@ -154,7 +154,8 @@ impl Outcome {
 
 /// The subject the object's task should have: `Some` while the object is open, `None` when it is
 /// not. A channel is open only when its room is one the module made: an adopted channel's process
-/// belongs to its module.
+/// belongs to its module. A record given up is not open once its document's new content is of a
+/// media type without its kind ([`unwanted`](crate::records::unwanted)).
 pub fn wanted(system: &dyn Host, kind: Kind, view: &Value) -> Option<String> {
     let t = kind.type_();
     let attr = |n: &str| attribute(view, t, n);
@@ -164,7 +165,9 @@ pub fn wanted(system: &dyn Host, kind: Kind, view: &Value) -> Option<String> {
             let room = listed(view, crate::END_CHANNEL_ROOM).into_iter().next();
             (failing && room.is_some_and(|r| crate::channel::is_dms_room(system, &r))).then(|| channel_subject_of(view, &Map::new()))
         }
-        Kind::Render | Kind::Unpack => given_up(t, attr).then(|| record_subject(t, attr)),
+        // a record of a kind the document's new media type no longer has waits for no one: it goes
+        // with the next sweep, and its task comes off now
+        Kind::Render | Kind::Unpack => (given_up(t, attr) && !crate::records::unwanted(system, t, view)).then(|| record_subject(t, attr)),
         Kind::Mark => {
             let tries = attr("tries").and_then(Value::as_i64).unwrap_or(0);
             // a mark someone accepted (`acceptFailure`) needs no one any more

@@ -109,6 +109,8 @@ the call was stored; the item is `done`:
 | `document_gone` | the document was deleted; the module deleted its records |
 | `md_present` | `render`: the document had `md` although its record said otherwise; the record was corrected |
 | `no_content` | `render`: the document's content was removed; its rendering record was deleted. From 0.5.4 also `addParts` and `finishUnpack`: the archive's content was removed; its unpacking record was deleted, parts already stored stay |
+| `content_changed` | since 0.6.0-alpha.5, `render`: the record was taken by the mark of new content (section 6) for a tool family that does not handle the document's current media type (a PDF's text layer for what is a DOCX now); the record was reset for the current content, and it comes back in the list of the right family |
+| `archive_waiting` | since 0.6.0-alpha.5, `addParts` and `finishUnpack`: a stale record (new content, section 6) of an archive inside an archive that is not finished; the record was reset with `waiting`, and the archive comes back when the outer one is finished |
 
 A gone document **whose records are already deleted** (for example the repeat of a call that
 answered `document_gone`) answers `object.not_found` (404) instead: read it as `done` when the call
@@ -142,7 +144,7 @@ one more try. Send an `Idempotency-Key` so that a lost answer is replayed instea
 |---|---|---|---|
 | 200 | `{id, tries}` | `done` | — |
 | 200 | `{id, done}` | `done` | — |
-| 409 | `dms.content_changed` | `skip`, `content_changed` | — |
+| 409 | `dms.content_changed` | `skip`, `content_changed`: release the lock and read the document again before any new work on it | — |
 | 409 | `dms.md_present` | `skip`, `md_present` (also: another renderer was faster, or docling is not due); `done` if it repeats a call of this client that stored `md` | — |
 | 409 | `dms.not_renderable` | `skip`, `not_renderable` | — |
 | 409 | `dms.bad_binding` | `skip`, `bad_binding` | — |
@@ -150,7 +152,7 @@ one more try. Send an `Idempotency-Key` so that a lost answer is replayed instea
 | 409 | `version.changed` | adapter override: `skip`, `record_changed` (section 6) | — |
 | 422 | `dms.render_mail` | `skip`, `mail` | — |
 | 422 | `dms.too_many_images` | `skip`, `too_many_images` | — |
-| 422 | `dms.stage_mismatch` | `stop` (the client's list-to-stage mapping is wrong) | — |
+| 422 | `dms.stage_mismatch` | `stop` (the client's list-to-stage mapping is wrong). Since 0.6.0-alpha.5 a record taken by the mark of new content is answered `done: "content_changed"` instead, so a stale mark never stops a drone | — |
 | 422 | `dms.bad_stage` | `stop` (`stage: "ocr"` is no longer taken) | — |
 | 400 | `dms.render_ok_without_texts`, `dms.render_payload_without_ok`, `dms.md_inline_image`, `dms.image_name_taken`, `dms.bad_params` | `stop` | — |
 | 404 | `object.not_found` | see [`done` answers](#done-answers) | — |
@@ -179,13 +181,15 @@ new run before it stores anything. `path` uses `/`, is unique in the call, has n
 uploads and queries together.
 
 Answer: `{"parts": [{"path", "id", "kept"?: true} | {"path", "needsUpload": true}], "replaced"?: n}`,
-`{"id", "partsDeleted", "partsMore": true, "hint"}` or `{"id", "done"}`. Entries of `parts` come in
-the order of the call.
+`{"id", "partsDeleted", "partsMore": true, "hint"}` or `{"id", "done"}`. Entries of `parts` keep
+the order of the call's `parts`, one per entry.
 
 **Upload only what is missing** (since 0.6.0-alpha.5). An entry **without `ticket`** is a query:
 `path`, `sha256` (64 hex digits of the file's bytes; required, else `dms.bad_params` with `param`
-`parts.sha256`), `size` and `mediaType` as for an upload, `filename` optional. A query creates and
-deletes nothing. Its answer:
+`parts.sha256`), `size` and `mediaType` as for an upload, `filename` optional. `size` and
+`mediaType` of a query are checked as for an upload, but not compared with the part found: the
+`sha256` decides, and a part confirmed counts with its own stored size in `unpackBytes`. A query
+creates and deletes no part. Its answer:
 
 | The archive has at `path` | Answer | Effect |
 |---|---|---|
@@ -202,6 +206,13 @@ confirmed or uploaded in this run stays, every other part of an earlier run is a
 deleted (in batches, `partsMore`). A confirmation of an older run has no effect: new content of the
 archive (a new run) needs a new confirmation, and a drone that takes the archive over after another
 one's lock expired starts with a query of its own. One call may mix queries and uploads.
+
+A call of queries only is a first write like any other: on a record that is still on earlier
+content (section 6) it resets the record and starts a new run, and on a record without an attempt
+it opens one (`partial`), as an upload does. **Never close with `finishUnpack` `ok` while an entry
+answered `needsUpload` is not uploaded**: the closing call deletes every part of an earlier run
+that this run did not confirm or upload, so a file still to be uploaded would be missing from the
+archive's parts.
 
 **Telling an older `dms` apart.** Before 0.6.0-alpha.5 an entry without `ticket` is refused with
 `dms.bad_params`, `param` `ticket` (and nothing is written). A drone that gets this answer to a call
@@ -375,7 +386,8 @@ the document carries the mark. Then:
 
 - the drone still working on the earlier content gets `dms.content_changed` (409) from `render`,
   `addParts` or `finishUnpack`; nothing is written (the answer is an error, so the call can write
-  nothing: the record is reset by the next call instead). It releases the record's lock at once;
+  nothing: the record is reset by the next call instead). It releases the record's lock at once
+  and reads the document again before it takes it up anew;
 - while the mark stands, the work lists offer the record by the mark, in the list of the family
   that starts the new media type (a PDF in `needsMdTextLayer`, an image or an Office file in
   `needsMdDocling`, an archive in `needsUnpack`), whatever the record's own outcome and tries say,
@@ -383,13 +395,26 @@ the document carries the mark. Then:
   drone takes the record by filter;
 - the next call with the current `contentHash` works on the record as on a reset one: its first
   write resets the record (tries counted from 0, `unpackRun` counted up, the new hash) together
-  with the result, deletes the record of a kind the new media type no longer has, and empties the
-  mark. `retry` does the same for a clerk. A document frozen before that keeps the mark; its record
-  then says `caughtUp` and goes by its own fields again.
+  with the result and marks it `caughtUp`; then the module deletes the record of a kind the new
+  media type no longer has and empties the mark (and `caughtUp` with it) once no record is left on
+  earlier content. `retry` does the same for a clerk. A document frozen before that keeps the mark;
+  its records then say `caughtUp` and go by their own fields again;
+- a call for a tool family that does not handle the current media type (the record was taken by
+  the mark of an earlier media type) is answered `done: "content_changed"`: the record is reset for
+  the current content, nothing of the call is stored, and the record comes back in the right list.
+  No drone stops on a stale mark;
+- a stale archive inside an archive that is not finished is reset with `waiting` and answered
+  `done: "archive_waiting"`;
+- the mark is the module's: only its carriers set or empty `contentPending`
+  (`dms.document_managed` for anyone else).
 
 Drones need no change for this: they read the document's content hash when they take a record, as
-before. A call that deletes the record of the other kind can still meet `lock.held` when another
-drone holds that record; it is a rare race, answered like any `lock.held`.
+before. Known limit: settling the document writes the record of the other kind (deletes it, or sets
+it `stale`) as the module's carrier, in the same order as the drone's result. When another drone
+holds the lock on that record, the call fails with `lock.held` and nothing of it is stored; it is a
+rare race (both kinds of record exist only while the media type changes between an archive and a
+renderable type), answered like any `lock.held`, and `dms:sweepRecords` or `dms:upgradeStock` settle
+the document once the lock is gone.
 
 ## 7. Conformance cases
 
@@ -461,4 +486,4 @@ The other cases, in short:
 |---|---|
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
-| 0.6.0-alpha.5 | Section 4, `addParts`: an entry without `ticket` is a query (`path`, `sha256`, `size`, `mediaType`, `filename`?), answered `kept: true` (confirmed for the current run) or `needsUpload: true`; nothing created or deleted for it; uploads and queries mix in one call of at most 50 entries; an older `dms` refuses a query with `dms.bad_params`, `param` `ticket`. Section 6: new content no longer waits for a drone's lock (the known limit of 0.6.0-alpha.4 is gone): the record is stale, the drone on the earlier content gets `dms.content_changed`, the work lists offer the record by the document's mark `contentPending`, and the next call with the current content resets it. |
+| 0.6.0-alpha.5 | Section 4, `addParts`: an entry without `ticket` is a query (`path`, `sha256`, `size`, `mediaType`, `filename`?), answered `kept: true` (confirmed for the current run) or `needsUpload: true`; nothing created or deleted for it; uploads and queries mix in one call of at most 50 entries; an older `dms` refuses a query with `dms.bad_params`, `param` `ticket`. Section 6: new content no longer waits for a drone's lock (the known limit of 0.6.0-alpha.4 is gone): the record is stale, the drone on the earlier content gets `dms.content_changed`, the work lists offer the record by the document's mark `contentPending`, and the next call with the current content resets it. The mark is set and emptied by the module only (`dms.document_managed`). A record taken by the mark for a tool family that does not handle the current media type is answered `done: "content_changed"` (reset, nothing stored), a stale archive inside an unfinished one `done: "archive_waiting"`. Answers of `addParts` keep the order of `parts`; a query's `size` and `mediaType` are checked but not compared, a confirmed part counts with its stored size; a call of queries only resets a stale record and opens an attempt; `finishUnpack` `ok` only after every `needsUpload` entry is uploaded. |

@@ -113,6 +113,16 @@ clerk's `retry`) catches them up. Renderers and unpackers need no change. Unpack
 only the others (drone contract, section 4); on an older `dms` they get `dms.bad_params` for such a
 call and upload everything.
 
+The mark is the module's: a hook `guardDocument` refuses `contentPending` from anyone but the
+module's carriers (`dms.document_managed`). Records of a kind a document's new media type no
+longer has (a PDF's rendering record after the PDF was replaced by a ZIP) are removed by
+`sweepRecords` (its last part, `next: "pending:"`, counted in `deleted`, marks emptied in
+`marksCleared`) and by the new step `contentPending` of `upgradeStock`, which reports
+`contentPending: {documents, removed, staled, cleared}`; `documents` counts marked documents
+looked at, `removed` records deleted, `staled` unpacking records set `stale` (the archive is none
+any more and still has parts), `cleared` marks emptied. A document whose records still wait for a
+drone is left and stays marked. Running the step on a stock without marks writes nothing.
+
 ## Upgrading to 0.6.0-alpha.4
 
 0. **Install `tasks` 0.7.0-alpha.11 or later first.** It adds an upgrade step that ends `series`,

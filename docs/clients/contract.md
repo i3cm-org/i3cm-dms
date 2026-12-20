@@ -243,6 +243,7 @@ In the tables "attempt" says whether the outcome consumes an attempt; `—` wher
 | `dms.bad_params` (400), `dms.unknown_operation` (400) | `stop` | a client fault; `params.param` names the parameter |
 | `dms.order_result` (400) | `retry` | the kernel did not report what the module expected |
 | `dms.no_module_room` (404) | `stop` | the tenant lacks the module room |
+| `dms.document_managed` (409) | `stop` | since 0.6.0-alpha.5: a create or update of a document that sets or empties `contentPending`, the mark of new content the module keeps; leave the attribute out |
 
 ### 3.3 Channels
 
@@ -979,8 +980,11 @@ of the next call until `more` is absent.
 
 #### `sweepRecords`
 
-`{"after"?: "<cursor>"}` → `{"deleted", "kept"?, "next"?}`. Needs a clerk in the module room.
-Call again with `after = next` until `next` is absent. Idempotent.
+`{"after"?: "<cursor>"}` → `{"deleted", "kept"?, "staled"?, "marksCleared"?, "next"?}`. Needs a
+clerk in the module room. Call again with `after = next` until `next` is absent. Idempotent. Since
+0.6.0-alpha.5 its last part (`pending:`) settles documents marked `contentPending`: records of a
+kind the new media type no longer has are deleted, and the mark is emptied once no record is left
+on earlier content.
 
 | Status | Error id or answer | Class | Attempt |
 |---|---|---|---|
@@ -1233,4 +1237,5 @@ each case's name:
 | 0.6.0-alpha.2 | New objects of a facet type: another module's carrier creates them with `dms:Channel` (plain attributes only), and `adoptChannel` links the room of a channel that has none (`adopted: true`). Readers as assignments the module makes and ends (`channelReader`, `sourceReader` at a scan source) at the channel's room, on every change of `channelReaders` and of the room, and in the lifecycle hook for the existing channels. The filing rule `documentsAtChannel`: a document lies in its channel's room; `channelRoom` is a room end of the kernel. `deleteScanSource`; the admin profiles no longer delete scan sources directly. Steps `readers` and `rooms` of `upgradeStock`. `retry` for `dms:preparationResponsible`, `upgradeStock` for `dms:stockResponsible`. |
 | 0.6.0-alpha.3 | Duplicates by `_content.sha256` (the search reads every document the carrier reads, other modules' documents with a type of `dms` included); `contentHash` deprecated and no longer written; steps `contentHash` and `inputSha256` of `upgradeStock`. `inputSha256` at records: the same bytes written again start nothing; new content no longer deletes images or parts in the hook (parts reconciled by `addParts` with `sha256` and `finishUnpack`, see the drone contract). Requires the module `tasks` 0.7.0-alpha.9 or later. `addParts` and `finishUnpack` require `contentHash`; replaced parts are deleted in batches (`partsMore`); new content deletes the earlier `md`'s images; a record of an earlier version is compared through the deprecated `contentHash`. Review round: each task write is its own order from a fresh read; only the role of its kind is the module's; nobody closes a task with a role (`tasks` 0.7.0-alpha.8 refuses it), and one closed under an earlier `tasks` stays closed while the object is open; subjects carry ids, no titles; a task the carrier may not write is skipped; `deleteChannel` refuses a foreign task part (`dms.foreign_task`); `adoptChannel` answers a room of another channel the object does not lie in like any other such room. Tasks (`tasks:Task`) for the three roles: failing channels made by `dms` (`failingSince` new), renderings and unpackings given up (at the record), final failure marks; detached when the object is no longer open, never before a delete; task parts of other roles untouched. Named filters `intakeTasks`, `preparationTasks`, `stockTasks`. Step `tasks` of `upgradeStock`. A task part does not make a channel another module's. `adoptChannel` reads the object with both identities and, when neither lists `room`, attaches first and checks again. Differences from the design: channels without readers and refused items alone open no task, an unpacking left `partial` opens none, and a mark's task ends with the mark. |
 | 0.6.0-alpha.4 | A task with a role ends only by its detach: a task of the module closed under an earlier `tasks` is opened again while its object is open (`leftClosed` is gone from the answers and counts). New operations `dismiss` (a rendering or unpacking given up is closed as `skipped`, its task comes off) and `acceptFailure` (a final failure mark gets `acceptedAt`, its task comes off). The view `dms:inbox` is now `dms:unfiled` ("To file"); `#a=dms:inbox` links and paths under the old name break. Profiles carry `assign` hints. Requires `tasks` 0.7.0-alpha.11 or later. |
+| 0.6.0-alpha.5 | The mark `contentPending` of new content on documents, set and emptied by the module only (`dms.document_managed`, 409, for anyone else). `sweepRecords` settles marked documents last (`pending:`; `staled`, `marksCleared`). Drone operations: see the drone contract. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

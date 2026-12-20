@@ -68,7 +68,14 @@
 //!     is removed from documents that are not frozen; duplicates are found by the kernel's
 //!     `_content.sha256`. Only the current version changes. A hash of another method is left and
 //!     counted (`otherMethod`), not as unmigratable.
-//! 11. **Tasks** (the step `tasks`, since 0.6.0-alpha.3, in four parts: [`Step::TaskChannels`],
+//! 11. **New content settled** ([`Step::ContentPending`], since 0.6.0-alpha.5): each document with
+//!     the mark `contentPending` is settled as `dms:sweepRecords` does it: records of a kind the
+//!     current media type no longer has are deleted (an unpacking record whose archive has parts
+//!     is set `stale`), and the mark is emptied once no record is left on earlier content. A
+//!     document whose records still wait for a drone writes nothing. Counted as `contentPending`
+//!     (`documents`, `removed`, `staled`, `cleared`). Before the step `tasks`, so that a record
+//!     removed takes its task along.
+//! 12. **Tasks** (the step `tasks`, since 0.6.0-alpha.3, in four parts: [`Step::TaskChannels`],
 //!     [`Step::TaskRenderRecords`], [`Step::TaskUnpackRecords`], [`Step::TaskMarks`]): each failing
 //!     channel whose room the module made, each rendering or unpacking record whose work is given
 //!     up and each final failure mark gets the task (`tasks:Task`) of its responsible role, or its
@@ -261,6 +268,7 @@ pub enum Step {
     InputRenderRecords,
     InputUnpackRecords,
     ContentHash,
+    ContentPending,
     TaskChannels,
     TaskRenderRecords,
     TaskUnpackRecords,
@@ -269,7 +277,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 18] = [
+    pub const ALL: [Step; 19] = [
         Step::ClearFailures,
         Step::RenderRecords,
         Step::UnpackAttempts,
@@ -283,6 +291,7 @@ impl Step {
         Step::InputRenderRecords,
         Step::InputUnpackRecords,
         Step::ContentHash,
+        Step::ContentPending,
         Step::TaskChannels,
         Step::TaskRenderRecords,
         Step::TaskUnpackRecords,
@@ -303,6 +312,7 @@ impl Step {
             Step::Readers => "readers",
             Step::Rooms => "rooms",
             Step::ContentHash => "contentHash",
+            Step::ContentPending => "contentPending",
             Step::InputRenderRecords => "inputRenderRecords",
             Step::InputUnpackRecords => "inputUnpackRecords",
             Step::TaskChannels => "taskChannels",
@@ -340,6 +350,7 @@ impl Step {
             Step::Readers => (CHANNEL, Some("@dms:upgradeReaders")),
             Step::Rooms => (DOCUMENT, Some("@dms:upgradeRoom")),
             Step::ContentHash => (DOCUMENT, Some("@dms:upgradeContentHash")),
+            Step::ContentPending => (DOCUMENT, Some("@dms:upgradeContentPending")),
             Step::InputRenderRecords => (RENDER_RECORD, Some("@dms:upgradeInputRender")),
             Step::InputUnpackRecords => (UNPACK_RECORD, Some("@dms:upgradeInputUnpack")),
             Step::TaskChannels => (CHANNEL, Some("@dms:upgradeTaskChannels")),
@@ -885,6 +896,14 @@ pub struct Report {
     pub content_hash_cleared: u64,
     /// Documents whose `contentHash` has another method (kept by the module that owns them): left.
     pub content_hash_other_method: u64,
+    /// Documents with the mark `contentPending` looked at in the step `contentPending`.
+    pub pending_documents: u64,
+    /// Records deleted there: of a kind the document's current media type no longer has.
+    pub pending_removed: u64,
+    /// Unpacking records set `stale` there (the archive is none any more and has parts).
+    pub pending_staled: u64,
+    /// Marks emptied there.
+    pub pending_cleared: u64,
     /// Rendering and unpacking records looked at in the step `inputSha256`.
     pub input_render_records: u64,
     pub input_unpack_records: u64,
@@ -974,6 +993,8 @@ impl Report {
             "contentHash": { "cleared": self.content_hash_cleared, "otherMethod": self.content_hash_other_method },
             "inputSha256": { "renderRecords": self.input_render_records, "unpackRecords": self.input_unpack_records,
                              "filled": self.input_filled, "replaced": self.input_replaced, "withoutContent": self.input_without_content },
+            "contentPending": { "documents": self.pending_documents, "removed": self.pending_removed,
+                                "staled": self.pending_staled, "cleared": self.pending_cleared },
             "tasks": {
                 "channels": self.tasks_channels, "renderRecords": self.tasks_render_records,
                 "unpackRecords": self.tasks_unpack_records, "marks": self.tasks_marks,
@@ -1633,6 +1654,7 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usi
         Step::Readers => readers_step(system, run, id, &view).map(|s| (0, s)),
         Step::Rooms => room_step(system, run, id, &view).map(|s| (0, s)),
         Step::ContentHash => content_hash_step(system, run, id, &view).map(|s| (0, s)),
+        Step::ContentPending => pending_step(system, run, id).map(|s| (0, s)),
         Step::InputRenderRecords => input_step(system, run, RENDER_RECORD, id, &view).map(|s| (0, s)),
         Step::InputUnpackRecords => input_step(system, run, UNPACK_RECORD, id, &view).map(|s| (0, s)),
         Step::TaskChannels | Step::TaskRenderRecords | Step::TaskUnpackRecords | Step::TaskMarks => {
@@ -1796,6 +1818,24 @@ fn content_hash_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -
         }
         _ => {}
     }
+    Ok(false)
+}
+
+/// The step `contentPending` (since 0.6.0-alpha.5): a document with the mark of new content is
+/// settled ([`crate::records::settle`]): records of a kind its current media type no longer has
+/// are deleted (an unpacking record whose archive has parts is set `stale`), and the mark is
+/// emptied once no record is left on earlier content. A document whose records still wait for a
+/// drone writes nothing and stays in the step's search, not as unmigratable.
+fn pending_step(system: &dyn Host, run: &mut Run, id: &str) -> Result<bool, String> {
+    run.report.pending_documents += 1;
+    let (ops, done) = crate::records::settle_ops(system, id, &[])?;
+    if !ops.is_empty() {
+        system.order(&crate::records::settle_order(ops, &[(id, &done)]))?;
+        run.moved += 1;
+    }
+    run.report.pending_removed += done.removed;
+    run.report.pending_staled += done.staled;
+    run.report.pending_cleared += u64::from(done.cleared);
     Ok(false)
 }
 

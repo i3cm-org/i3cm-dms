@@ -319,6 +319,7 @@ export const operations: OperationDef[] = [
   { name: "deleteScanSource", impersonates: ["system"] },
   { name: "deleteChannel", impersonates: ["system"] },
   { name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms"] },
+  { name: "guardDocument", hookOnly: true, impersonates: ["system", "rooms"] },
 ];
 export const hooks: HookDef[] = [
   /** New content of a document (also of subtypes): records, derived results discarded when it replaces earlier content. */
@@ -371,6 +372,13 @@ export const hooks: HookDef[] = [
    */
   { type: "dms:Document", on: "link", end: "channel", phase: "before", op: "guardChannel" },
   { type: "dms:Document", on: "unlink", end: "channel", phase: "before", op: "guardChannel" },
+  /**
+   * The mark of new content (`contentPending`) is set and emptied by the module's carriers only: a
+   * forged mark would put the records back in the work lists, an emptied one would leave them on
+   * earlier content.
+   */
+  { type: "dms:Document", on: "create", phase: "before", op: "guardDocument" },
+  { type: "dms:Document", on: "update", phase: "before", op: "guardDocument" },
 ];
 
 /**
@@ -403,8 +411,9 @@ export const placements = [
  * by the mark, not by its own fields, which are of the earlier content: in the list of the family
  * that starts the new media type (a PDF with its text layer), whatever its outcome and tries, also
  * while another drone's lock on it has not expired yet (a lock by filter skips it until then). The
- * operation that next works on it with the current content resets it and empties the mark; a
- * frozen document keeps the mark and its record says `caughtUp`.
+ * operation that next works on it with the current content resets it; the mark is emptied once no
+ * record is left on earlier content. A record that caught up while the mark stays (a frozen
+ * document keeps it) says `caughtUp`, and the lists go by its own fields again.
  */
 export const filters: Record<string, FilterDef> = {
   /**
@@ -515,8 +524,10 @@ export const filters: Record<string, FilterDef> = {
   upgradeInputUnpack: { type: "dms:UnpackRecord", where: "inputSha256.empty()" },
   /** Documents that still carry the deprecated `contentHash`, not frozen (step 10, `contentHash`, after step 9 read it). */
   upgradeContentHash: { type: "dms:Document", where: "contentHash.exists() and not(_frozen = true)" },
+  /** Documents with the mark of new content (step 11, `contentPending`): settled, records of a kind the media type no longer has removed. */
+  upgradeContentPending: { type: "dms:Document", where: "contentPending.exists()" },
   /**
-   * The step `tasks` of `upgradeStock` (step 11): failing channels with a room (the code passes over
+   * The step `tasks` of `upgradeStock` (step 12): failing channels with a room (the code passes over
    * adopted ones), rendering records given up (no `md`, failed three times at the last stage of
    * their media type: not a PDF's text layer, not the former family `ocr`), unpacking records
    * given up, final failure marks.

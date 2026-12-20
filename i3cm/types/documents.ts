@@ -76,8 +76,10 @@ export class Document {
    * document's rendering or unpacking records have not caught up with yet. The content hook sets it
    * instead of writing the records (a renderer or unpacker may hold the lock on one); the work
    * lists offer the records by it; the operation that next works on a record with the current
-   * content resets the record and empties the mark, as does a clerk's `dms:retry`. A document
-   * frozen before that keeps it; its records then say `caughtUp`.
+   * content resets the record, and the mark is emptied once no record is left on earlier content
+   * (also by a clerk's `dms:retry`, `dms:sweepRecords` and `dms:upgradeStock`). Only the module's
+   * carriers set or empty it. A document frozen before that keeps it; its records then say
+   * `caughtUp`.
    */
   @indexed contentPending?: string;
 }
@@ -126,9 +128,10 @@ export class Document {
  *   trying again; the outcome is then `skipped`. Set only by `dms:dismiss`, so a dismissal is told
  *   from a tool's `skipped`; who and when is in the record's version list. Emptied by every reset
  *   and every later result.
- * - `caughtUp`: true when the record caught up with new content of a document that was frozen
- *   before its mark `contentPending` could be emptied (a frozen document cannot be written); the
- *   work lists then go by the record's own fields again. Only ever `true` or empty.
+ * - `caughtUp`: true when the record caught up with new content while its document still carries
+ *   the mark `contentPending` (another record is still on earlier content, or the document was
+ *   frozen before the mark could be emptied: a frozen document cannot be written); the work lists
+ *   then go by the record's own fields again. Emptied with the mark. Only ever `true` or empty.
  *
  * Every way of starting again (new content, `md` ended, `dms:retry`) empties all fields of an
  * attempt, the docling fields, the backlog mark and the dismissal included.

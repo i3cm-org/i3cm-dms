@@ -759,3 +759,41 @@ fn a_new_result_empties_the_dismissal() {
     let order = state.first_update(attempt).unwrap();
     assert!(order["ops"][0]["types"][UR].get("dismissed").is_some_and(Value::is_null), "{order}");
 }
+
+/// Last, `sweepRecords` settles documents with the mark of new content: a record of a kind the new
+/// media type no longer has goes (a rendering record of what is a ZIP now, given up, with its task
+/// part), and the mark is emptied when no record is left on earlier content; a record that waits
+/// for a drone keeps the mark and is not written.
+#[test]
+fn sweep_records_settles_marked_documents() {
+    let caller = clerk("r-dms");
+    let mut zip = doc("application/zip", &[], json!({}));
+    zip["parts"][0]["attributes"]["contentPending"] = json!("application/zip");
+    let given_up = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3, "inputSha256": "old" });
+    let marked = |v: Value, given_up: Value| {
+        let mut f = carrier(v.clone(), vec![record(RR, RREC, ID, given_up)]);
+        f.query_items.push(v);
+        f
+    };
+    let system = marked(zip, given_up.clone());
+    let out = sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 1, "marksCleared": 1 }));
+    assert_eq!(
+        system.ops(),
+        vec![
+            json!({ "op": "delete", "id": RREC }),
+            json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentPending": null } } }),
+        ]
+    );
+    // the part sweep goes on to the marked documents
+    let system = sweep_carrier();
+    let out = sweep_records(&caller, &system, &json!({ "after": "part:" })).unwrap();
+    assert_eq!(out["next"], "pending:");
+    // a PDF whose record is still on earlier content: nothing written, the mark stays
+    let mut pdf = doc("application/pdf", &[], json!({}));
+    pdf["parts"][0]["attributes"]["contentPending"] = json!("application/pdf");
+    let system = marked(pdf, given_up);
+    let out = sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 0 }));
+    assert!(system.ops().is_empty());
+}

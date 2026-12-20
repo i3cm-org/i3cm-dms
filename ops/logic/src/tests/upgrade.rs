@@ -469,6 +469,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "rooms": { "placed": 1, "withoutRoom": 0 },
             "contentHash": { "cleared": 1, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
+            "contentPending": { "documents": 0, "removed": 0, "staled": 0, "cleared": 0 },
             "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0 },
             "frozenSkipped": 4,
             "doclingBacklog": 5,
@@ -585,6 +586,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "rooms": { "placed": 0, "withoutRoom": 0 },
             "contentHash": { "cleared": 0, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
+            "contentPending": { "documents": 0, "removed": 0, "staled": 0, "cleared": 0 },
             "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0 },
             "frozenSkipped": 2,
             "doclingBacklog": 0,
@@ -602,7 +604,9 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
 fn every_step_is_repeatable_on_its_own() {
     // the report only reads
     for step in Step::ALL.into_iter().filter(|s| *s != Step::Report) {
-        let mut f = if step.name().starts_with("task") {
+        let mut f = if step == Step::ContentPending {
+            pending_stock()
+        } else if step.name().starts_with("task") {
             task_stock()
         } else if step.name().starts_with("input") {
             input_stock()
@@ -2157,6 +2161,72 @@ fn failing(mut v: Value) -> Value {
 
 fn record(id: &str, type_: &str, attrs: Value) -> Value {
     json!({ "id": id, "rooms": ["dms-work"], "types": [{ "type": type_ }], "parts": [{ "type": type_, "attributes": attrs }], "references": {} })
+}
+
+/// Documents with the mark of new content: a ZIP that was a PDF, with the PDF's rendering record
+/// given up (a kind the ZIP has not), and a PDF whose record is still on earlier content.
+fn pending_stock() -> Fake {
+    let marked = |id: &str, media: &str| {
+        let mut v = doc(id, Some(media));
+        v["parts"][0]["attributes"]["contentPending"] = json!(media);
+        v
+    };
+    tenant(
+        vec![
+            marked("p1", ZIP),
+            record(
+                "rp1",
+                "dms:RenderRecord",
+                json!({ "documentId": "p1", "mediaType": PDF, "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3, "inputSha256": "old" }),
+            ),
+            // the ZIP's own record caught up already
+            record(
+                "up1",
+                "dms:UnpackRecord",
+                json!({ "documentId": "p1", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0, "inputSha256": "sha-p1", "caughtUp": true }),
+            ),
+            marked("p2", PDF),
+            record(
+                "rp2",
+                "dms:RenderRecord",
+                json!({ "documentId": "p2", "mediaType": PDF, "hasMd": false, "mdTries": 0, "inputSha256": "old" }),
+            ),
+        ],
+        &[],
+    )
+}
+
+/// The step `contentPending` removes the record of a kind the new media type has not and empties
+/// that mark; a record waiting for a drone keeps its mark; the task of the record removed is not
+/// wanted any more; a second run writes nothing.
+#[test]
+fn the_step_content_pending_settles_marked_documents() {
+    let mut f = pending_stock();
+    let out = up_to_report(&f);
+    assert_eq!(
+        out["contentPending"],
+        json!({ "documents": 2, "removed": 1, "staled": 0, "cleared": 1 }),
+        "{out}"
+    );
+    assert_eq!(out["tasks"]["attached"], 0, "{out}");
+    let ops: Vec<Value> = f
+        .orders
+        .borrow()
+        .iter()
+        .flat_map(|o| o.get("ops").unwrap_or(o).as_array().unwrap().clone())
+        .collect();
+    assert_eq!(
+        ops,
+        vec![
+            json!({ "op": "delete", "id": "rp1" }),
+            json!({ "op": "update", "id": "up1", "types": { "dms:UnpackRecord": { "caughtUp": null } } }),
+            json!({ "op": "update", "id": "p1", "types": { "dms:Document": { "contentPending": null } } }),
+        ]
+    );
+    apply(&mut f);
+    let out = up_to_report(&f);
+    assert_eq!(out["contentPending"]["documents"], 1, "{out}");
+    assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
 }
 
 /// What the step `tasks` finds: failing channels (with a room dms made, adopted, with a task of

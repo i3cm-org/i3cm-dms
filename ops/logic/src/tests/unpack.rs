@@ -1829,3 +1829,50 @@ fn a_crashed_unpacking_is_picked_up_again_with_the_new_content() {
     assert!(!crate::records::is_stale(&rv, UR, &system.get(ID).unwrap()));
     assert!(!super::filters::unpack_in(&rv["parts"][0]["attributes"]), "partial again, taken");
 }
+
+/// A stale record of an archive inside one that is not finished catches up as `waiting`, as a new
+/// one would (`waiting` is not lost with the reset): the reset is written alone, and the call is
+/// answered `done: "archive_waiting"`; the archive comes back when the outer one is finished.
+#[test]
+fn a_stale_archive_inside_an_unfinished_one_catches_up_as_waiting() {
+    let mut view = archive(
+        "application/zip",
+        Some(TOP),
+        &[],
+        Some(json!({ "inputSha256": "old", "unpackOutcome": "failed", "unpackTries": 1 })),
+    );
+    view["parts"][0]["attributes"]["contentPending"] = json!("application/zip");
+    let (mut caller, system) = hosts(view);
+    let mut system = container(system, TOP, None, Some((TOP_REC, Some(9), json!({}))));
+    system.share_live(&mut caller);
+    let out = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert_eq!(out, json!({ "id": ID, "done": "archive_waiting" }));
+    let first = &caller.ops()[0]["types"][UR];
+    assert_eq!(
+        (
+            first["unpackState"].clone(),
+            first["inputSha256"].clone(),
+            first["unpackOutcome"].clone()
+        ),
+        (json!("waiting"), json!("abc"), Value::Null)
+    );
+    assert!(caller.ops().iter().all(|o| o["op"] != "create"), "{:?}", caller.ops());
+}
+
+/// A confirmed part counts with its stored size, not with the query's `size`, which is checked but
+/// not compared.
+#[test]
+fn a_confirmed_part_counts_with_its_stored_size() {
+    let same = "1".repeat(64);
+    let mut stored = stored_part("k1", "keep.pdf", &same, Some(1), false);
+    stored["content"]["size"] = json!(700);
+    let (caller, system) = reconciling(vec![stored], json!({ "unpackRun": 2 }));
+    let out = add_parts(&caller, &system, &params(vec![query("keep.pdf", 4, &same), part("up.pdf", 6)]), NOW).unwrap();
+    assert_eq!(out["parts"][0]["kept"], true, "{out}");
+    let first = &caller.ops()[0]["types"][UR];
+    assert_eq!(
+        (first["unpackParts"].clone(), first["unpackBytes"].clone()),
+        (json!(2), json!(706)),
+        "{first}"
+    );
+}

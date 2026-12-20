@@ -52,8 +52,11 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   confirms one too). `contentPending` (since 0.6.0-alpha.5), set by the module,
   is the media type of new content the document's records have not caught up
   with: the content hook sets it instead of writing a record, the work lists
-  offer the records by it, and the next operation on a record (or `retry`)
-  empties it.
+  offer the records by it, and the module empties it once no record is left
+  on earlier content (after the next operation on a record, `retry`,
+  `sweepRecords` or the step `contentPending` of `upgradeStock`). Only the
+  module's carriers set or empty it (hook `guardDocument`,
+  `dms.document_managed`).
 - `dms:RenderRecord`: the rendering record of a document, an object of its own
   in the work room `dms-work` (see [Records](#records)). `documentId` and the
   end `document` name the document; `mediaType` (lower case, without
@@ -82,8 +85,10 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `upgradeStock`). A record on other content than its document's is stale
   and is reset by the next operation on it (since 0.6.0-alpha.5). `caughtUp`
   (since 0.6.0-alpha.5, `true` or empty, on both record types) says that the
-  record caught up with new content of a document that was frozen before its
-  mark `contentPending` could be emptied.
+  record caught up with new content while its document still carries the mark
+  `contentPending` (another record is still on earlier content, or the
+  document was frozen before the mark could be emptied); the work lists then
+  go by its own fields. Emptying the mark empties it too.
 - `dms:UnpackRecord`: the unpacking record of an archive, in the work room.
   `documentId` and `document` as above. `unpackState` is `waiting` while the
   archive lies in another that is not finished, and `stale` while parts of

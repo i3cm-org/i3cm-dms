@@ -259,6 +259,7 @@ impl Fake {
             // a channel of the test host links at `channelRoom`
             "InputRender" => crate::view::attribute(v, crate::RENDER_RECORD, "inputSha256").is_none(),
             "InputUnpack" => crate::view::attribute(v, crate::UNPACK_RECORD, "inputSha256").is_none(),
+            "ContentPending" => crate::view::attribute(v, crate::DOCUMENT, "contentPending").is_some_and(|x| !x.is_null()),
             "ContentHash" => !frozen && crate::view::attribute(v, crate::DOCUMENT, "contentHash").is_some_and(|x| !x.is_null()),
             "Room" => {
                 let rooms = self.moved.borrow().get(id).cloned().unwrap_or_else(|| crate::view::rooms_of(v));

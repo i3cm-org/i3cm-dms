@@ -57,7 +57,7 @@ pub mod view;
 use serde_json::{Value, json};
 
 pub use channel::{adopt_channel, guard_channel, may_ingest, my_channels, report_channel, set_channel_state, upgrade_channels};
-pub use content::on_content;
+pub use content::{guard_document, on_content};
 pub use gone::on_gone;
 pub use import::import;
 pub use loose::align_rooms;
@@ -333,6 +333,7 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.not_a_document"
         | "dms.channel_paused"
         | "dms.channel_managed"
+        | "dms.document_managed"
         | "dms.channel_retired" => 409,
         // `dms.bad_source` is raised by no operation since 0.6.0 (`dms.bad_channel`); kept for older callers
         "dms.bad_source" | "dms.bad_channel" | "dms.no_module_room" | "dms.no_record" | "rights.denied" => 404,

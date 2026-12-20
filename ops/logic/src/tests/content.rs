@@ -460,7 +460,7 @@ fn replaced_content_empties_the_docling_fields() {
         json!({ "mediaType": "application/pdf", "hasMd": true, "mdStage": "ocr", "mdOutcome": "ok",
                 "doclingOutcome": "failed", "doclingTries": 2, "doclingBacklog": true, "doclingNote": "docling 2.1: timeout" }),
     );
-    let reset = crate::records::catch_up_values(&rec, RR, &view(None, "application/pdf", &[], &[], false));
+    let reset = crate::records::catch_up_values(&rec, RR, &view(None, "application/pdf", &[], &[], false), false);
     for field in ["doclingOutcome", "doclingTries", "doclingBacklog", "doclingNote"] {
         assert!(reset.get(field).is_some_and(Value::is_null), "{field}: {reset:?}");
     }
@@ -639,4 +639,97 @@ fn a_frozen_image_is_kept_when_the_content_is_replaced() {
     );
     let ops = f.ops();
     assert!(ops.contains(&json!({ "op": "delete", "id": "i2" })) && !ops.contains(&json!({ "op": "delete", "id": "i1" })));
+}
+
+/// `guardDocument`: the mark of new content is the module's. Anyone else who gives it, set or
+/// emptied, on `update` or `create`, is refused; other attributes pass; the carriers pass; a
+/// caller who may neither read nor write the document is left to the kernel.
+#[test]
+fn only_the_carriers_set_or_empty_the_mark() {
+    use crate::guard_document;
+    let carriers = ["acct-dms-system".to_string(), "acct-dms-rooms".to_string()];
+    let writer = Fake {
+        me: "acct-clerk".into(),
+        may: vec!["read@dms:Document".into(), "write@dms:Document".into()],
+        ..Fake::default()
+    };
+    let system = Fake::new(view(None, "application/pdf", &[], &[], false));
+    let update = |values: Value| json!({ "phase": "before", "on": "update", "type": "dms:Document", "id": ID, "op": { "op": "update", "id": ID, "types": { "dms:Document": values } } });
+    for v in [json!("application/pdf"), Value::Null] {
+        let e = guard_document(&writer, &system, &carriers, &update(json!({ "contentPending": v }))).unwrap_err();
+        assert!(
+            e.contains("\"dms.document_managed\"") && e.contains("\"what\":\"contentPending\"") && e.contains("\"status\":409"),
+            "{e}"
+        );
+    }
+    assert!(guard_document(&writer, &system, &carriers, &update(json!({ "title": "T" }))).is_ok());
+    let create = json!({ "phase": "before", "on": "create", "type": "dms:Document",
+        "op": { "op": "create", "ref": "d", "room": "r", "types": { "dms:Document": { "title": "T", "contentPending": "x" } } } });
+    assert!(guard_document(&writer, &system, &carriers, &create).is_err());
+    for me in carriers.iter() {
+        let carrier = Fake {
+            me: me.clone(),
+            ..Fake::default()
+        };
+        assert!(guard_document(&carrier, &system, &carriers, &update(json!({ "contentPending": null }))).is_ok());
+        assert!(guard_document(&carrier, &system, &carriers, &create).is_ok());
+    }
+    let blind = Fake {
+        me: "acct-x".into(),
+        ..Fake::default()
+    };
+    assert!(guard_document(&blind, &system, &carriers, &update(json!({ "contentPending": null }))).is_ok());
+    // declared as a before hook on create and update, dispatched by the component
+    let flat = super::module_flat();
+    assert!(flat.contains(r#"{ name: "guardDocument", hookOnly: true, impersonates: ["system", "rooms"] },"#));
+    for on in ["create", "update"] {
+        assert!(flat.contains(&format!(
+            r#"{{ type: "dms:Document", on: "{on}", phase: "before", op: "guardDocument" }}"#
+        )));
+    }
+    assert!(include_str!("../../../component/src/lib.rs").contains("\"guardDocument\" =>"));
+}
+
+/// A mark that stands follows the current media type, also when the content is that of the records
+/// again (earlier content back before they caught up: what was derived from them is ended, so they
+/// are reset all the same); a mark without records is emptied.
+#[test]
+fn a_standing_mark_follows_the_current_content() {
+    let _off = super::fake::without_read_model();
+    let mut v = view(None, "application/pdf", &[], &[], false);
+    v["parts"][0]["attributes"]["contentPending"] = json!("image/png");
+    let f = with_records(
+        Fake::new(v.clone()),
+        vec![record(
+            RR,
+            RREC,
+            ID,
+            json!({ "inputSha256": "bbbb", "mediaType": "application/pdf", "hasMd": true, "mdOutcome": "ok", "mdTries": 1 }),
+        )],
+    );
+    let out = run(&f);
+    assert_eq!(out["pending"], "application/pdf", "{out}");
+    assert_eq!(f.ops(), vec![mark("application/pdf")]);
+    no_record_written(&f.ops());
+    // the mark of the current media type already: nothing written
+    v["parts"][0]["attributes"]["contentPending"] = json!("application/pdf");
+    let f = with_records(
+        Fake::new(v.clone()),
+        vec![record(
+            RR,
+            RREC,
+            ID,
+            json!({ "inputSha256": "bbbb", "mediaType": "application/pdf" }),
+        )],
+    );
+    assert_eq!(run(&f)["changed"], false);
+    // a mark without records (content no tool family handles): emptied
+    let mut v = view(None, "application/x-unknown", &[], &[], false);
+    v["parts"][0]["attributes"]["contentPending"] = json!("application/pdf");
+    let f = Fake::new(v);
+    run(&f);
+    assert_eq!(
+        f.ops(),
+        vec![json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentPending": null } } })]
+    );
 }

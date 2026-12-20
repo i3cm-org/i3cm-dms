@@ -35,7 +35,7 @@
 //!    on the earlier content leaves it to the next one once its lock expires. The operation that
 //!    next works on a stale record with the current content resets it first, in its first write
 //!    ([`catch_up_values`](crate::records::catch_up_values)), deletes the records of a kind the new
-//!    media type no longer has, and empties the mark ([`catch_up`](crate::records::catch_up)). A
+//!    media type no longer has, and empties the mark ([`settle`](crate::records::settle)). A
 //!    drone still working on the earlier content gets `dms.content_changed` and releases its
 //!    lock. Then, on the document: end `md` and `mdplain` (the text hook leaves the records of a
 //!    marked document alone), delete the images of the earlier `md` (derived from the earlier
@@ -55,8 +55,8 @@
 use serde_json::{Value, json};
 
 use crate::records::{
-    CONTENT_PENDING, Input, compared_hash, find_records, judge, new_render_record, new_unpack_record, record_media_type, renderable,
-    unpackable,
+    CONTENT_PENDING, Input, compared_hash, find_records, judge, new_render_record, new_unpack_record, pending_media, record_media_type,
+    renderable, unpackable,
 };
 use crate::view::{all_ends, attribute, container_of, content_sha, has_text, has_type, is_frozen, is_mail, listed};
 use crate::{
@@ -99,12 +99,19 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut ops = vec![];
     // the mark first: the text hook, which ending `md` runs within this order, finds it and leaves
     // the records alone
-    let pending = (replaced || media_changed) && (!renders.is_empty() || !unpacks.is_empty());
+    // a mark that stands follows the current media type, also when the content is the same as the
+    // records' again (earlier content back before they caught up): what was derived from them is
+    // ended, so they are stale all the same; without records the mark has nothing to wait for
+    let had = !renders.is_empty() || !unpacks.is_empty();
+    let marked = pending_media(&view).is_some();
+    let pending = had && (replaced || media_changed || marked);
     if pending {
         let mark = media.as_deref().unwrap_or(UNKNOWN_MEDIA);
-        if attribute(&view, DOCUMENT, CONTENT_PENDING).and_then(Value::as_str) != Some(mark) {
+        if pending_media(&view) != Some(mark) {
             ops.push(json!({ "op": "update", "id": id, "types": { DOCUMENT: { CONTENT_PENDING: mark } } }));
         }
+    } else if marked {
+        ops.push(json!({ "op": "update", "id": id, "types": { DOCUMENT: { CONTENT_PENDING: null } } }));
     }
 
     // a missing rendering record, before `md` is ended: ending `md` runs the hook on `md` within
@@ -222,4 +229,52 @@ pub(crate) fn waits(host: &dyn Host, view: &Value) -> Result<bool, String> {
 
 fn unchanged(reason: &str) -> Value {
     json!({ "changed": false, "reason": reason })
+}
+
+/// `guardDocument`, a `before` hook on `create` and `update` of a `dms:Document`, in the writer's
+/// identity: the mark `contentPending` is set and emptied by the module's carriers only (`carriers`
+/// pass). Anyone else who gives it, also as `null`, is refused (`dms.document_managed`): a forged
+/// mark would put the document's records back in the work lists, an emptied one would leave them
+/// on earlier content. As in `guardChannel`, a caller who may neither read nor write documents
+/// there and could not have created the document either is left to the kernel's own refusal.
+pub fn guard_document(caller: &dyn Host, system: &dyn Host, carriers: &[String], params: &Value) -> Result<Value, String> {
+    let me = caller.me()?;
+    if carriers.contains(&me) {
+        return Ok(json!({}));
+    }
+    let op = &params["op"];
+    let given = op["types"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .any(|v| v.get(CONTENT_PENDING).is_some());
+    if !given {
+        return Ok(json!({}));
+    }
+    let id = params
+        .get("id")
+        .and_then(Value::as_str)
+        .or_else(|| op.get("id").and_then(Value::as_str))
+        .unwrap_or("");
+    let on = params.get("on").and_then(Value::as_str).unwrap_or("");
+    let blind =
+        !caller.may(id, &format!("read@{DOCUMENT}")).unwrap_or(false) && !caller.may(id, &format!("write@{DOCUMENT}")).unwrap_or(false);
+    let for_the_kernel = on == "update"
+        && blind
+        && system.get(id).is_ok_and(|v| {
+            !v.get("rooms")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(|r| caller.may(r, &format!("create@{DOCUMENT}")).unwrap_or(false))
+        });
+    if for_the_kernel {
+        return Ok(json!({}));
+    }
+    Err(error(
+        "dms.document_managed",
+        "this part of a document is set by the module only",
+        json!({ "what": CONTENT_PENDING, "hint": "contentPending marks new content until the records caught up; the module sets and empties it" }),
+    ))
 }

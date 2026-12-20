@@ -389,7 +389,7 @@ fn sweep_records_deletes_loose_orphans_by_their_mark() {
     let out = sweep_records(&clerk, &system, &json!({ "after": "image:" })).unwrap();
     assert_eq!(out, json!({ "deleted": 1, "kept": 1, "next": "part:" }));
     let out = sweep_records(&clerk, &system, &json!({ "after": "part:" })).unwrap();
-    assert_eq!(out, json!({ "deleted": 1 }));
+    assert_eq!(out, json!({ "deleted": 1, "next": "pending:" }));
     assert_eq!(
         system.ops(),
         vec![json!({ "op": "delete", "id": "li" }), json!({ "op": "delete", "id": "lp" })]

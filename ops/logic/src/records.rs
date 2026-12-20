@@ -26,7 +26,8 @@
 //! the content hook marks the document (`contentPending`). A record whose `inputSha256` differs
 //! from the document's content, or whose document carries the mark, is stale ([`is_stale`]). Step 1
 //! reads it as reset ([`catch_up_values`]); the first write of the operation writes that reset with
-//! its result, and [`catch_up`] then deletes the record of the other kind and empties the mark.
+//! its result, and [`settle`] then deletes the records of a kind the media type no longer has and
+//! empties the mark once every record caught up.
 
 use serde_json::{Map, Value, json};
 
@@ -328,12 +329,6 @@ impl RecordState {
         let mut values = self.reset.clone();
         values.extend(self.copies());
         values.extend(attempt);
-        // a frozen document keeps its mark `contentPending`: the record says it caught up
-        if self.document.as_ref().is_some_and(|d| is_frozen(d) && pending_media(d).is_some())
-            && self.attribute(CAUGHT_UP).and_then(Value::as_bool) != Some(true)
-        {
-            values.insert(CAUGHT_UP.into(), json!(true));
-        }
         // a new result is no dismissal any more: no `dismissed` beside `ok` or `failed`
         if self.attribute("dismissed").is_some_and(|v| !v.is_null()) {
             values.insert("dismissed".into(), Value::Null);
@@ -355,15 +350,52 @@ impl RecordState {
 
 impl RecordState {
     /// The first write ([`RecordState::first_update`]) in the caller's identity, then, when the
-    /// record caught up with new content, [`catch_up`] as the carrier.
+    /// record caught up with new content, [`settle`] as the carrier.
+    ///
+    /// What [`settle_ops`] writes at the record itself (`caughtUp`) goes into the first write: the
+    /// caller holds the record's lock, which a write of the carrier would meet.
     pub fn write_first(&self, caller: &dyn Host, system: &dyn Host, attempt: Map<String, Value>) -> Result<(), String> {
+        let (record, _) = self.record().expect("a record to proceed with");
+        let (mut ops, done) = if self.document.is_some() {
+            settle_ops(system, &self.id, &[record.as_str()])?
+        } else {
+            (vec![], Settled::default())
+        };
+        let mut attempt = attempt;
+        ops.retain(|o| {
+            if o["id"] != record.as_str() {
+                return true;
+            }
+            if let Some(m) = o["types"][self.type_].as_object() {
+                attempt.extend(m.clone());
+            }
+            false
+        });
         caller.order(&self.first_update(attempt).expect("a record to proceed with"))?;
-        if let Some(d) = &self.document {
-            catch_up(system, &self.id, d, self.type_, None)?;
+        if !ops.is_empty() {
+            system
+                .order(&settle_order(ops, &[(self.id.as_str(), &done)]))
+                .map_err(|e| crate::with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;
         }
         Ok(())
     }
+
+    /// A stale record taken by the mark of new content for work the current content does not
+    /// take (a tool family that does not handle its media type): the record is caught up as the
+    /// caller, with nothing of the call stored, the mark settled, and the call answered
+    /// `done: "content_changed"`, so that the drone drops the work without stopping. `None` when
+    /// the record is not stale (a real mismatch of the drone).
+    pub fn catch_up_instead(&self, caller: &dyn Host, system: &dyn Host) -> Result<Option<Value>, String> {
+        if self.reset.is_empty() || self.document.as_ref().is_none_or(|d| pending_media(d).is_none()) {
+            return Ok(None);
+        }
+        self.write_first(caller, system, Map::new())?;
+        Ok(Some(done(&self.id, DONE_CONTENT_CHANGED)))
+    }
 }
+
+/// The answer to work taken by the mark of new content that the current content does not take.
+pub const DONE_CONTENT_CHANGED: &str = "content_changed";
 
 /// Step 1: reads the records of `type_` for document `id` and the document, as `system`; a stale
 /// kept record is read as reset ([`catch_up_values`]).
@@ -377,7 +409,9 @@ pub fn read_record_state(system: &dyn Host, type_: &'static str, id: &str) -> Re
     let mut records = records;
     let mut reset = Map::new();
     if let (Some(doc), Some((_, view))) = (&document, records.first_mut()) {
-        reset = catch_up_values(view, type_, doc);
+        // an archive inside another that is not finished waits, as a new one would
+        let waiting = type_ == UNPACK_RECORD && is_stale(view, type_, doc) && crate::content::waits(system, doc)?;
+        reset = catch_up_values(view, type_, doc, waiting);
         apply(view, type_, &reset);
     }
     Ok(RecordState {
@@ -465,9 +499,10 @@ pub fn is_stale(record: &Value, type_: &str, document: &Value) -> bool {
 
 /// The values that put a stale record back to "not tried yet" for the document's current content
 /// ([`reset_render_values`] with the current media type; [`reset_unpack_values`] with `unpackRun`
-/// counted up, so that the parts of earlier content are reconciled by this unpacking); empty for a
-/// record in step.
-pub fn catch_up_values(record: &Value, type_: &str, document: &Value) -> Map<String, Value> {
+/// counted up, so that the parts of earlier content are reconciled by this unpacking, and
+/// `unpackState = waiting` when `waiting`: the archive lies in one that is not finished); empty for
+/// a record in step.
+pub fn catch_up_values(record: &Value, type_: &str, document: &Value, waiting: bool) -> Map<String, Value> {
     if !is_stale(record, type_, document) {
         return Map::new();
     }
@@ -475,7 +510,7 @@ pub fn catch_up_values(record: &Value, type_: &str, document: &Value) -> Map<Str
     if type_ == RENDER_RECORD {
         reset_render_values(record_media_type(document).as_deref().unwrap_or(""), hash)
     } else {
-        let mut v = reset_unpack_values(None, hash);
+        let mut v = reset_unpack_values(waiting.then_some("waiting"), hash);
         let run = attribute(record, type_, "unpackRun").and_then(Value::as_i64).unwrap_or(0);
         v.insert("unpackRun".into(), json!(run + 1));
         v
@@ -502,65 +537,169 @@ fn apply(view: &mut Value, type_: &str, values: &Map<String, Value>) {
     }
 }
 
-/// After a record of `kind` caught up with the document's content (the first write of an
-/// operation, or a clerk's `retry`), as the carrier in one order: the records of the other kind
-/// that the current media type no longer has are deleted (an unpacking record whose archive still
-/// has parts is set `stale` instead, for a clerk's `retry`), and the mark `contentPending` is
-/// emptied once no record the document keeps is on other content (at a frozen document the record
-/// says `caughtUp` instead). Nothing to do without the mark. `record`, when given, is the record
-/// that caught up, written `caughtUp` here at a frozen document (the first write of a drone's
-/// operation writes it itself).
-pub fn catch_up(system: &dyn Host, id: &str, document: &Value, kind: &str, record: Option<&str>) -> Result<(), String> {
-    if pending_media(document).is_none() {
-        return Ok(());
+/// What [`settle`] did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Settled {
+    /// Records deleted: of a kind the current media type no longer has.
+    pub removed: u64,
+    /// Records set `stale` (an unpacking record whose archive is none any more and has parts).
+    pub staled: u64,
+    /// The mark `contentPending` was emptied.
+    pub cleared: bool,
+    /// The document's version as read, when the operations write the document.
+    pub version: Option<Value>,
+}
+
+/// Whether a record of a marked document caught up with its current content: it says `caughtUp`,
+/// or it is one this call has just brought onto the current content (`caught`).
+fn caught_up(record: &str, view: &Value, type_: &str, caught: &[&str]) -> bool {
+    caught.contains(&record) || attribute(view, type_, CAUGHT_UP).and_then(Value::as_bool) == Some(true)
+}
+
+/// The operations that settle a marked document (`contentPending`), from a fresh read of it and
+/// its records; empty without the mark:
+///
+/// * a record of a kind the current media type no longer has goes (an unpacking record whose
+///   archive still has parts is set `stale` instead, for a clerk's `retry`, and caught up);
+/// * once every record left caught up (`caughtUp`, or in `caught`), the mark is emptied and so is
+///   `caughtUp` at the records; at a frozen document, which cannot be written, the records say
+///   `caughtUp` instead;
+/// * while a record is still on earlier content, the mark stays, and the records in `caught` say
+///   `caughtUp`, so that the work lists go by their own fields again.
+///
+/// Every write meets a lock someone holds on that record (`lock.held`, the whole call fails); the
+/// kernel offers no write that passes a locked object by.
+pub fn settle_ops(system: &dyn Host, id: &str, caught: &[&str]) -> Result<(Vec<Value>, Settled), String> {
+    let mut done = Settled::default();
+    let document = match system.get(id) {
+        Ok(d) => d,
+        Err(e) if is_not_found(&e) => return Ok((vec![], done)),
+        Err(e) => return Err(e),
+    };
+    if pending_media(&document).is_none() {
+        return Ok((vec![], done));
     }
-    let mut in_step = true;
-    let media = record_media_type(document);
-    let hash = compared_hash(document);
+    let media = record_media_type(&document);
+    let hash = compared_hash(&document);
+    let has_parts =
+        !crate::view::listed(&document, crate::END_PARTS).is_empty() || !crate::view::listed(&document, crate::END_LOOSE_PARTS).is_empty();
+    let frozen = is_frozen(&document);
     let mut ops = vec![];
-    let other = if kind == RENDER_RECORD { UNPACK_RECORD } else { RENDER_RECORD };
-    let wanted = if other == RENDER_RECORD {
+    let mut kept: Vec<(String, &'static str, bool)> = vec![];
+    let mut in_step = true;
+    for (kind, wanted) in [
+        (RENDER_RECORD, renderable(media.as_deref())),
+        (UNPACK_RECORD, unpackable(media.as_deref())),
+    ] {
+        for (r, rv) in find_records(system, kind, id)? {
+            if wanted {
+                let up = caught_up(&r, &rv, kind, caught);
+                in_step &= up;
+                let flagged = attribute(&rv, kind, CAUGHT_UP).and_then(Value::as_bool) == Some(true);
+                kept.push((r, kind, if up { flagged } else { true }));
+            } else if kind == UNPACK_RECORD && has_parts {
+                let already = attribute(&rv, UNPACK_RECORD, "unpackState").and_then(Value::as_str) == Some("stale");
+                if already && !caught_up(&r, &rv, kind, caught) {
+                    // set `stale` for this content already (by the content hook): only caught up
+                    ops.push(json!({ "op": "update", "id": r, "types": { UNPACK_RECORD: { CAUGHT_UP: true } } }));
+                    kept.push((r, kind, true));
+                } else if !caught_up(&r, &rv, kind, caught) {
+                    let mut v = reset_unpack_values(Some("stale"), hash);
+                    let run = attribute(&rv, UNPACK_RECORD, "unpackRun").and_then(Value::as_i64).unwrap_or(0);
+                    v.insert("unpackRun".into(), json!(run + 1));
+                    v.insert(CAUGHT_UP.into(), json!(true));
+                    ops.push(json!({ "op": "update", "id": r, "types": { UNPACK_RECORD: v } }));
+                    done.staled += 1;
+                    kept.push((r, kind, true));
+                } else {
+                    let flagged = attribute(&rv, kind, CAUGHT_UP).and_then(Value::as_bool) == Some(true);
+                    kept.push((r, kind, flagged));
+                }
+            } else if caught.contains(&r.as_str()) {
+                // the caller's own record, whose lock it holds: caught up (reset, `caughtUp`), and
+                // the mark stays until a carrier without that lock removes it
+                in_step = false;
+                if attribute(&rv, kind, CAUGHT_UP).and_then(Value::as_bool) != Some(true) {
+                    ops.push(json!({ "op": "update", "id": r, "types": { kind: { CAUGHT_UP: true } } }));
+                }
+            } else {
+                ops.push(json!({ "op": "delete", "id": r }));
+                done.removed += 1;
+            }
+        }
+    }
+    // `kept`: the records left, with whether they say `caughtUp` (or will, by the ops above); a
+    // record still on earlier content is listed as flagged, so it is never written here
+    if in_step && !frozen {
+        for (r, kind, flagged) in &kept {
+            if *flagged {
+                // an update of the record just reset above carries `caughtUp` itself: take it out
+                if let Some(op) = ops.iter_mut().find(|o| o["id"] == r.as_str() && o["op"] == "update") {
+                    op["types"][*kind][CAUGHT_UP] = Value::Null;
+                } else {
+                    ops.push(json!({ "op": "update", "id": r, "types": { *kind: { CAUGHT_UP: null } } }));
+                }
+            }
+        }
+        ops.push(json!({ "op": "update", "id": id, "types": { crate::DOCUMENT: { CONTENT_PENDING: null } } }));
+        done.cleared = true;
+    } else {
+        for (r, kind, flagged) in &kept {
+            if !flagged {
+                ops.push(json!({ "op": "update", "id": r, "types": { *kind: { CAUGHT_UP: true } } }));
+            }
+        }
+    }
+    // bound to the document as read here: new content since makes the kernel refuse the order
+    // (`version.changed`) instead of emptying the mark of content no record caught up with
+    if ops.iter().any(|o| o["id"] == id) {
+        done.version = document.get("_version").filter(|v| !v.is_null()).cloned();
+    }
+    Ok((ops, done))
+}
+
+/// One order of the operations of [`settle_ops`] for one or more documents, bound to the
+/// versions of the documents it writes.
+pub fn settle_order(ops: Vec<Value>, bound: &[(&str, &Settled)]) -> Value {
+    let versions: Map<String, Value> = bound
+        .iter()
+        .filter_map(|(id, s)| s.version.clone().map(|v| (id.to_string(), v)))
+        .collect();
+    if versions.is_empty() {
+        Value::Array(ops)
+    } else {
+        json!({ "ops": ops, "expectVersions": versions })
+    }
+}
+
+/// [`settle_ops`] in one order as the carrier.
+pub fn settle(system: &dyn Host, id: &str, caught: &[&str]) -> Result<Settled, String> {
+    let (ops, done) = settle_ops(system, id, caught)?;
+    if !ops.is_empty() {
+        system
+            .order(&settle_order(ops, &[(id, &done)]))
+            .map_err(|e| crate::with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;
+    }
+    Ok(done)
+}
+
+/// Whether a record is stale and of a kind its document's current media type no longer has: no
+/// drone will take it; [`settle`] removes it (in `sweepRecords` and `upgradeStock`), and its task
+/// is not wanted any more. `false` when the document is gone or cannot be read.
+pub fn unwanted(system: &dyn Host, type_: &str, record: &Value) -> bool {
+    let Some(doc) = attribute(record, type_, "documentId").and_then(Value::as_str) else {
+        return false;
+    };
+    let Ok(document) = system.get(doc) else {
+        return false;
+    };
+    let media = record_media_type(&document);
+    let wanted = if type_ == RENDER_RECORD {
         renderable(media.as_deref())
     } else {
         unpackable(media.as_deref())
     };
-    if !wanted {
-        let has_parts = !crate::view::listed(document, crate::END_PARTS).is_empty()
-            || !crate::view::listed(document, crate::END_LOOSE_PARTS).is_empty();
-        for (r, rv) in find_records(system, other, id)? {
-            if other == UNPACK_RECORD && has_parts {
-                if attribute(&rv, UNPACK_RECORD, "unpackState").and_then(Value::as_str) != Some("stale") {
-                    let mut v = reset_unpack_values(Some("stale"), hash);
-                    let run = attribute(&rv, UNPACK_RECORD, "unpackRun").and_then(Value::as_i64).unwrap_or(0);
-                    v.insert("unpackRun".into(), json!(run + 1));
-                    ops.push(json!({ "op": "update", "id": r, "types": { UNPACK_RECORD: v } }));
-                }
-            } else {
-                ops.push(json!({ "op": "delete", "id": r }));
-            }
-        }
-    } else {
-        // a record of the other kind that is still on earlier content keeps the mark: the work
-        // lists offer it by the mark until it catches up too
-        in_step = find_records(system, other, id)?.iter().all(|(_, rv)| {
-            judge(rv, other, document) == Input::Same
-                && (other != RENDER_RECORD || attribute(rv, other, "mediaType").and_then(Value::as_str) == media.as_deref())
-        });
-    }
-    if !in_step {
-    } else if is_frozen(document) {
-        if let Some(r) = record {
-            ops.push(json!({ "op": "update", "id": r, "types": { kind: { CAUGHT_UP: true } } }));
-        }
-    } else {
-        ops.push(json!({ "op": "update", "id": id, "types": { crate::DOCUMENT: { CONTENT_PENDING: null } } }));
-    }
-    if !ops.is_empty() {
-        system
-            .order(&Value::Array(ops))
-            .map_err(|e| crate::with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;
-    }
-    Ok(())
+    !wanted && is_stale(record, type_, &document)
 }
 
 /// Step 2: the caller reads the document (unless it is gone), may write every record found and
@@ -688,8 +827,9 @@ pub fn heal(system: &dyn Host, state: &RecordState, healing: Healing) -> Result<
                 }
             }
             order(system, ops)?;
-            if let Some(d) = &state.document {
-                catch_up(system, &state.id, d, state.type_, state.record().map(|(r, _)| r.as_str()))?;
+            if state.document.is_some() {
+                let caught: Vec<&str> = state.record().map(|(r, _)| r.as_str()).into_iter().collect();
+                settle(system, &state.id, &caught)?;
             }
             // `md` is there: a task of a rendering given up goes
             let task = state.sync_task(system)?;

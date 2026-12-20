@@ -1401,3 +1401,45 @@ fn catching_up_deletes_the_record_of_the_other_kind() {
         system.ops()
     );
 }
+
+const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+/// A stale record taken by the mark of new content of another media type, for a tool family that
+/// does not handle it (the PDF's text layer for what is a DOCX now): no refusal that would stop the
+/// drone; the record catches up in the renderer's own write (nothing of the call stored), the mark
+/// is emptied, and the call answers `done: "content_changed"`. A record in step is refused as
+/// before.
+#[test]
+fn a_stage_of_earlier_content_catches_the_record_up_instead_of_stopping() {
+    let mut v = stale(true, false);
+    v["content"]["mediaType"] = json!(DOCX);
+    v["parts"][0]["attributes"]["contentPending"] = json!(DOCX);
+    let (mut caller, mut system) = hosts(v);
+    system.share_live(&mut caller);
+    let out = render(&caller, &system, &bare("text", "failed"), NOW).unwrap();
+    assert_eq!(out, json!({ "id": ID, "done": "content_changed" }));
+    let first = &caller.ops()[0]["types"][RR];
+    for (k, v) in [
+        ("inputSha256", json!("abc")),
+        ("mediaType", json!(DOCX)),
+        ("mdStage", Value::Null),
+        ("mdTries", json!(0)),
+    ] {
+        assert_eq!(first.get(k), Some(&v), "{k}: {first}");
+    }
+    assert!(first.get("mdOutcome").is_none_or(Value::is_null), "{first}");
+    assert!(
+        system
+            .ops()
+            .contains(&json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentPending": null } } })),
+        "{:?}",
+        system.ops()
+    );
+    assert!(system.ops().iter().all(|o| o["op"] != "text"), "nothing stored: {:?}", system.ops());
+    // the same call at a record in step: the drone's own mismatch
+    let mut v = doc(DOCX, &[], None, &[]);
+    v["_record"] = json!({ "inputSha256": "abc" });
+    let (caller, system) = hosts(v);
+    let e = render(&caller, &system, &bare("text", "failed"), NOW).unwrap_err();
+    assert!(e.contains("\"dms.stage_mismatch\""), "{e}");
+}

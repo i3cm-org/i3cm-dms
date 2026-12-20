@@ -22,6 +22,16 @@ A pre-release on the way to 0.6.0.
   `ticket`: that is how a drone tells the versions apart. See the drone contract, section 4.
 - `contentPending` on `dms:Document` (the media type of new content its records have not caught
   up with) and `caughtUp` on `dms:RenderRecord` and `dms:UnpackRecord`, both set by the module.
+  A hook `guardDocument` (phase `before`, on `create` and `update` of a document) keeps
+  `contentPending` to the module's carriers: anyone else who sets or empties it gets
+  `dms.document_managed` (409).
+- `sweepRecords` settles documents with the mark last (`next: "pending:"`): records of a kind the
+  new media type no longer has are deleted (an unpacking record whose archive has parts is set
+  `stale`), and the mark is emptied once no record is left on earlier content (`marksCleared`).
+  `upgradeStock` has the same as the step `contentPending` (counts `documents`, `removed`,
+  `staled`, `cleared`), before the step `tasks`.
+- `done: "content_changed"` from `render` and `done: "archive_waiting"` from `addParts` and
+  `finishUnpack` (see Changed).
 
 ### Changed
 
@@ -34,8 +44,26 @@ A pre-release on the way to 0.6.0.
   `addParts` or `finishUnpack`, as before; the next call with the current content resets the
   record in its first write (with its result), deletes the record of a kind the new media type no
   longer has (an unpacking record whose archive still has parts is set `stale` for a clerk), and
-  empties the mark; `retry` does the same. A document frozen before that keeps the mark, and its
-  record says `caughtUp`. The text hook leaves the records of a marked document alone.
+  empties the mark once no record is left on earlier content; `retry` does the same. A record
+  that caught up while the mark stays says `caughtUp`, and the work lists go by its own fields
+  again; emptying the mark empties `caughtUp` too. A document frozen before that keeps the mark,
+  and its records say `caughtUp`. The text hook leaves a record of a marked document alone unless
+  it says `caughtUp`.
+- A mark that stands follows the current media type on every content write, also when the content
+  is the records' again (earlier content back before they caught up: what was derived from it is
+  ended, so they are reset all the same); a mark without records is emptied.
+- A stale record taken by the mark for a tool family that does not handle the current media type is
+  caught up instead of refused: `render` answers `done: "content_changed"` (nothing stored), not
+  `dms.stage_mismatch`, so no drone stops on a stale mark. A stale archive inside an archive that
+  is not finished is reset with `unpackState = waiting` (as a new one would be) and answered
+  `done: "archive_waiting"`.
+- A rendering or unpacking given up whose document's new content is of a media type without that
+  kind loses its task (`dms:preparationResponsible`); the record goes with the next sweep.
+- Catching up re-reads the document and binds the order that empties the mark to the document's
+  version. What the caller's own record gets (`caughtUp`) goes into the caller's first write; only
+  the other records and the document are written as the carrier.
+- A part confirmed by an `addParts` query counts with its stored size in `unpackBytes`, not with
+  the query's `size`.
 - **Work lists.** A filter cannot compare the record's `inputSha256` with the document's content
   hash, so the lists read the mark: while it stands, a record is offered by the mark's media type
   in the list of the family that starts it (`needsMdTextLayer` for a PDF, `needsMdDocling`,

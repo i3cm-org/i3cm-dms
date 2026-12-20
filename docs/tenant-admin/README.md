@@ -94,8 +94,12 @@ document's content goes through also while a renderer or unpacker works on the d
 document then carries `contentPending` (the new media type) until its records caught up: the drone
 on the earlier version stops, and the next drone takes the document with the new content, also
 when the earlier one crashed (once its lock expires). A clerk's `retry` catches the records up at
-once. A document whose new media type no tool family handles keeps the mark until a clerk runs
-`retry` (`what: "render"` or `"unpack"`), which also clears the leftovers of the earlier content.
+once. Records of a kind the new media type no longer has go with `sweepRecords` (its last part)
+or the step `contentPending` of `upgradeStock`, which also empty the mark once no record is left
+on earlier content; a rendering or unpacking of such a record that was given up loses its task
+(`dms:preparationResponsible`) at once. An unpacking record whose archive is none any more but
+still has parts is set `stale` for a clerk's `retry` (`what: "unpack"`), which clears the parts.
+Only the module sets or empties `contentPending` (`dms.document_managed` for anyone else).
 
 **Known limit:** when an archive's unpacking record is gone (deleted, or never made) and content
 that is not an archive replaces the archive's, the parts of the earlier content stay and nothing
