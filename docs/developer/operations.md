@@ -909,7 +909,7 @@ The steps, in this order:
    `foreign` (an open object whose task part has another role: left),
    `blocked` (a task of the module with a parent, subtasks or a recurrence:
    left), `denied` (the carrier may not write the task: skipped) and
-   `leftClosed` (closed by a person while the object is open: left). Adopted
+   `leftClosed` (closed under an earlier `tasks` while the object is open: left). Adopted
    channels are looked at and get none. The lifecycle hook writes no tasks.
 12. **Report** (`report`). Counts the final failure marks (below) for the last
    answer. It only reads, in a call of its own: a call that handled objects

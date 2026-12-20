@@ -144,8 +144,8 @@ given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock`
       `marks` (objects looked at), `attached`, `updated` (subject brought up to date), `detached`,
       `foreign` (an open object whose task part has another role: left as it is, no task of `dms`
       beside it), `blocked` (a task of the module with a parent, subtasks or a recurrence: left),
-      `denied` (the carrier may not write the task: skipped), `leftClosed` (a task a person closed
-      while the object is still open: left closed). A channel that turned failing before this
+      `denied` (the carrier may not write the task: skipped), `leftClosed` (a task closed under an
+      earlier `tasks` while the object is still open: left closed). A channel that turned failing before this
       version has no `failingSince`; its subject leaves out the "since". A write that fails is
       marked as in every other step.
 4. **Known limit until the kernel passes the earlier content hash to the hook `onContent`:** a

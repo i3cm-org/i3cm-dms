@@ -250,10 +250,12 @@ them; then repeat the call.
 
 **No assignee and no due date.** Until the kernel lets a view filter on the profiles a person
 holds, the module sets neither `assignees` nor a due date on these tasks; a holder of the role may
-assign one to a person through `tasks`. **A holder may close a task** (`done` or `cancelled`): it
-stays closed while its object is still open (the module does not reopen it), and the module takes
-it off once the object is settled; a later problem of the same object gets a fresh, open task.
-`in_progress` and `waiting` stay as a holder set them.
+assign one to a person through `tasks`. **Nobody closes these tasks**: from `tasks`
+0.7.0-alpha.8 on, `done` and `cancelled` on a task with a role are refused
+(`tasks.status_reserved`). A holder works on the task (`in_progress`, `waiting`, notes) and fixes
+the cause; the module takes the task off once the object is settled, and a later problem of the
+same object gets a fresh, open task. A task closed under an earlier `tasks` stays closed while its
+object is still open (the module does not reopen it) and comes off the same way.
 
 **After the upgrade** to 0.6.0-alpha.3, a run of `upgradeStock` gives what is already open its task
 (see [../operator/README.md](../operator/README.md#upgrading-to-060-alpha3)).

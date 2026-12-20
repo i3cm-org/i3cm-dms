@@ -41,9 +41,10 @@ A pre-release on the way to 0.6.0.
   role of its kind is the module's**: a task part with any other role (another module's, one
   attached by hand, or one whose role someone rewrote) is never changed or taken off, none is
   attached beside it, and it is counted (`foreign`). The same for a task with a parent, subtasks
-  or a recurrence (`blocked`). **A task closed by a person** (`done` or `cancelled`) while its
-  object is still open stays closed (`leftClosed`); it comes off when the object is settled, and
-  a later problem gets a fresh task. A task write the module's carrier may not make (no right on
+  or a recurrence (`blocked`). **Nobody closes a task with a role**: `tasks` 0.7.0-alpha.8 and
+  later refuse `done` and `cancelled` on it (`tasks.status_reserved`); it ends when the module
+  detaches it. A task closed under an earlier `tasks` while its object is still open stays closed
+  (`leftClosed`); it comes off when the object is settled, and a later problem gets a fresh task. A task write the module's carrier may not make (no right on
   `tasks:Task`, or the module `tasks` missing) is skipped and counted (`denied`): the module's own
   write is kept. **Decided:** a task write that `tasks` refuses all the same (unexpected after
   these checks) fails the operation, and with it the report or result that opened the task; the
