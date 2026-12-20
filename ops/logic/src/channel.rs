@@ -755,7 +755,11 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             return Ok(json!({ "id": id, "room": current, "adopted": false }));
         }
     }
-    check_adopt_room(system, &id, &room)?;
+    let lies_in = check_adopt_room(system, &object, &id, &room)?;
+    // an object that is a channel already is read by the carrier with every room it lies in
+    if existing.is_some() && lies_in != LiesIn::Yes {
+        return Err(not_its_room());
+    }
     // an adopted channel moving to another room (its object moved): the link follows, and the
     // documents linked at `channel` follow by the filing rule; one of them with a type of another
     // module could not be placed by the module's carrier, so the move is refused before
@@ -803,10 +807,27 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     values.insert("name".into(), json!(name));
     values.insert("kind".into(), json!(kind));
     values.insert("state".into(), json!(STATE_ACTIVE));
-    system.order(&json!([
-        { "op": "attach", "id": id, "type": CHANNEL, "values": values },
-        { "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room },
-    ]))?;
+    let attach = json!({ "op": "attach", "id": id, "type": CHANNEL, "values": values });
+    let link = json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room });
+    match lies_in {
+        LiesIn::Yes => {
+            system.order(&json!([attach, link]))?;
+        }
+        LiesIn::No => return Err(not_its_room()),
+        // neither identity sees the object in the room: an object of another module that carries
+        // no type of dms yet is invisible to the carrier, and its own carrier may not read rooms.
+        // The carrier attaches `dms:Channel` first and reads the object again, now with every room
+        // it lies in (reads see the open order); a room it does not lie in fails the call, and
+        // the kernel takes the attach back with it
+        LiesIn::Unknown => {
+            system.order(&json!([attach]))?;
+            let seen = system.get(&id).is_ok_and(|v| crate::view::rooms_of(&v).contains(&room));
+            if !seen {
+                return Err(not_its_room());
+            }
+            system.order(&json!([link]))?;
+        }
+    }
     Ok(json!({ "id": id, "room": room, "adopted": true }))
 }
 
@@ -851,18 +872,35 @@ pub fn has_foreign_type(view: &Value) -> bool {
         .any(|t| !t.starts_with("dms:") && !t.starts_with("base:"))
 }
 
-/// The checks of `room` in `adoptChannel`: a room the object lies in (read as `system`, which
-/// reads every room; the caller may not read rooms), not the root room nor a room of dms, and no
-/// other channel's room.
-fn check_adopt_room(system: &dyn Host, id: &str, room: &str) -> Result<(), String> {
-    let lies_in = system.get(id).is_ok_and(|v| crate::view::rooms_of(&v).iter().any(|r| r == room));
-    let room_view = system.get(room).ok().filter(|v| has_type(v, ROOM));
-    let Some(room_view) = room_view.filter(|_| lies_in) else {
-        return Err(bad_param(
-            "room",
-            "not a room the object lies in",
-            "give the id of the room the object lies in",
-        ));
+/// Whether the object lies in the room named to `adoptChannel`, as far as the two identities can
+/// tell before anything is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiesIn {
+    Yes,
+    No,
+    /// Neither identity sees the room among the object's rooms, and the carrier cannot read the
+    /// object at all: it is to be read again once it carries `dms:Channel`.
+    Unknown,
+}
+
+fn not_its_room() -> String {
+    bad_param(
+        "room",
+        "not a room the object lies in",
+        "give the id of the room the object lies in",
+    )
+}
+
+/// The checks of `room` in `adoptChannel`: a room (read as `system`), not the root room nor a room
+/// of dms, no other channel's room, and whether the object lies in it. The kernel lists in an
+/// object's `rooms` only the rooms the reader may read, and shows the object only to a reader of
+/// one of its types: the carrier `system` reads every room but no type of another module, the
+/// caller (`object`, its view) reads its object but perhaps no room. A room either lists counts;
+/// the carrier's view, when it can read the object, is the whole truth; otherwise the answer is
+/// [`LiesIn::Unknown`].
+fn check_adopt_room(system: &dyn Host, object: &Value, id: &str, room: &str) -> Result<LiesIn, String> {
+    let Some(room_view) = system.get(room).ok().filter(|v| has_type(v, ROOM)) else {
+        return Err(not_its_room());
     };
     let module_rooms: Vec<String> = system
         .rooms()
@@ -884,7 +922,13 @@ fn check_adopt_room(system: &dyn Host, id: &str, room: &str) -> Result<(), Strin
             "give the object's own room; a room is the room of one channel only",
         ));
     }
-    Ok(())
+    let listed_in = |v: &Value| crate::view::rooms_of(v).iter().any(|r| r == room);
+    Ok(match system.get(id) {
+        Ok(v) if listed_in(&v) => LiesIn::Yes,
+        _ if listed_in(object) => LiesIn::Yes,
+        Ok(_) => LiesIn::No,
+        Err(_) => LiesIn::Unknown,
+    })
 }
 
 /// The attributes of a channel only the module's carriers write: they decide who may deliver

@@ -1945,3 +1945,78 @@ fn adopt_channel_reads_the_rooms_as_the_carrier() {
     let out = adopt_channel(&blind_to_rooms, &mail_tenant(), &adopt_params()).unwrap();
     assert_eq!(out["adopted"], true);
 }
+
+/// The types the carrier `system` reads, as `module.ts` grants them to `dms:keeper`: every type of
+/// dms it touches and the base types of rooms and accounts; no type of another module.
+fn keeper_reads() -> Vec<String> {
+    [
+        "dms:Document",
+        "dms:Image",
+        "dms:Channel",
+        "dms:ScanSource",
+        "dms:Binder",
+        "dms:RenderRecord",
+        "dms:UnpackRecord",
+        "dms:UpgradeFailure",
+        "base:Room",
+        "base:Carrier",
+        "base:AgentAccount",
+        "base:Registered",
+        "base:Assignment",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// An existing object of another module that carries no type of dms yet is invisible to the
+/// carrier of dms (the kernel shows an object only to a reader of one of its types), and its own
+/// module's carrier may or may not read rooms (its view lists only the rooms it may read). Both
+/// ways the object is adopted at a room it lies in, and refused at a room it does not lie in,
+/// without anything written.
+#[test]
+fn adopt_channel_finds_the_room_of_an_object_only_its_module_reads() {
+    for reads_rooms in [false, true] {
+        let system = Fake {
+            reads: Some(keeper_reads()),
+            ..mail_tenant()
+        };
+        // as the kernel shows it: the carrier of dms cannot see the mailbox at all
+        assert!(system.get(MB).unwrap_err().contains("object.not_found"));
+        let mut reads = vec!["mail:Mailbox".to_string()];
+        if reads_rooms {
+            reads.push("base:Room".into());
+        }
+        let caller = Fake {
+            reads: Some(reads),
+            ..mail_carrier()
+        };
+        assert_eq!(
+            caller.get(MB).unwrap()["rooms"],
+            if reads_rooms { json!(["room-mb"]) } else { json!([]) }
+        );
+        let out = atomically(&[&caller, &system], || adopt_channel(&caller, &system, &adopt_params()))
+            .unwrap_or_else(|e| panic!("reads rooms {reads_rooms}: {e}"));
+        assert_eq!(out, json!({ "id": MB, "room": "room-mb", "adopted": true }));
+        let ops = system.ops();
+        assert_eq!(ops.len(), 2, "{ops:?}");
+        assert_eq!(ops[0]["op"], "attach");
+        assert_eq!(
+            ops[1],
+            json!({ "op": "link", "reference": "dms:Channel.channelRoom", "from": MB, "to": "room-mb" })
+        );
+
+        // a room the mailbox does not lie in: refused, and the attach goes with the call
+        let system = Fake {
+            reads: Some(keeper_reads()),
+            ..mail_tenant()
+        };
+        let mut p = adopt_params();
+        p["room"] = json!("room-other");
+        let e = atomically(&[&caller, &system], || adopt_channel(&caller, &system, &p)).unwrap_err();
+        assert!(
+            e.contains("not a room the object lies in") && e.contains("\"param\":\"room\""),
+            "{e}"
+        );
+        assert!(system.ops().is_empty(), "{:?}", system.ops());
+    }
+}

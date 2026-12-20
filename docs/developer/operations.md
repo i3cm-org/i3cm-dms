@@ -449,7 +449,11 @@ their parameters, answers and errors in the client contract
   no type of `dms` at the object, `room` a room the object lies in and no other
   channel's (another `dms:Channel` at `channelRoom`; objects of other types at
   the room's end `channel` do not count). The carrier of `dms` attaches
-  `dms:Channel` and links `channelRoom`.
+  `dms:Channel` and links `channelRoom`. "Lies in" counts a room listed in
+  the caller's view or the carrier's (each lists only rooms it may read, and
+  the carrier sees no object without a type of `dms`); when neither lists it,
+  the carrier attaches first, reads the object again and fails the call if
+  the room is not among its rooms (since 0.6.0-alpha.3).
 - `import` takes `channel` (alias `source`): a channel whose `ingestTypes` lack
   `dms:Document` is `dms.bad_channel`; the right to deliver is checked before
   the state; it links `dms:Document.channel` and sets `lastImportAt` of the

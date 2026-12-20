@@ -4,6 +4,21 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`) are steps towards the next version and are not tagged; release candidates (`-rc.N`) are
 tagged pre-releases.
 
+## 0.6.0-alpha.3
+
+Requires kernel 0.12.7 or later (`minKernel`) and the module interface `i3cm:module@0.11.0`.
+A pre-release on the way to 0.6.0.
+
+### Fixed
+
+- **`adoptChannel` of existing objects of another module.** The check that the object lies in
+  `room` read the object only as the carrier of `dms`, which does not see an object that carries
+  no type of `dms` yet: adopting an existing mailbox failed with `dms.bad_params` (`param`
+  `room`), and the calling module's upgrade stayed pending. The check now takes a room listed by
+  the caller's view or the carrier's; when neither lists it, the carrier attaches `dms:Channel`
+  first, reads the object again with all its rooms, and fails the call (taking the attach back)
+  when the object does not lie in the room. The calling carrier needs no right on rooms.
+
 ## 0.6.0-alpha.2
 
 Requires kernel 0.12.7 or later (`minKernel`) and the module interface `i3cm:module@0.11.0`.

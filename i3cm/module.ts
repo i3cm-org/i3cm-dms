@@ -4,7 +4,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * Requires kernel 0.12.7: a facet added to a type with objects (`dms:ScanSource` requires
  * `dms:Channel`) is checked only where an order changes the object's types.
  */
-export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.6.0-alpha.2", minKernel: "0.12.7" };
+export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.6.0-alpha.3", minKernel: "0.12.7" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
  * and the failure marks of `upgradeStock` lie there (a second room under the root room until the

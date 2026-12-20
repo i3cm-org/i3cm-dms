@@ -782,6 +782,14 @@ is a room the object lies in that is no other channel's room (no other `dms:Chan
 `dms.bad_params`, `param` `room`). The types are read as the carrier of `dms` reads them, so a part of
 `dms` the caller cannot see still counts. Answer: `{id, room, adopted}`, `adopted` false for a repeat.
 
+Whether the object lies in `room` is read by both identities (since 0.6.0-alpha.3): the caller's
+view lists only the rooms it may read, and the carrier of `dms` does not see an object that
+carries no type of `dms` yet. A room either view lists counts. When neither sees it (an existing
+object of another module whose carrier reads no rooms), the carrier of `dms` attaches
+`dms:Channel` first and reads the object again, now with all its rooms; a room the object does
+not lie in then fails the call, and the attach goes back with the order. The calling carrier needs
+no right on rooms.
+
 **New objects of a facet type (since 0.6.0-alpha.2).** A facet type that requires `dms:Channel`
 (`@requires`) cannot exist without it at the end of any order, so a new object of it is made in
 two steps of one operation of its module:

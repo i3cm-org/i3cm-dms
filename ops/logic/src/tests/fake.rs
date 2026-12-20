@@ -86,6 +86,11 @@ pub struct Fake {
     pub unknown_types: Vec<String>,
     /// Ids whose reading fails with an error other than "not found".
     pub fail_get: Vec<String>,
+    /// When set, the kernel's read rule for this identity (opt-in per test): it sees an object only
+    /// when it may read at least one of the object's types (those of its view and those attached
+    /// in the open call), sees only those types and parts, and its view's `rooms` lists rooms only
+    /// when `base:Room` is among the types (rights at the root room: all rooms or none).
+    pub reads: Option<Vec<String>>,
 }
 
 thread_local! {
@@ -102,6 +107,9 @@ thread_local! {
     static DELETED: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
     /// Texts written (`true`) or ended (`false`) in the open call, by `(id, text type)`.
     static TEXTS: RefCell<HashMap<(String, String), bool>> = RefCell::new(HashMap::new());
+    /// Types attached in the open call, by object: reads in the same call see them, as the kernel's
+    /// reads see the open order.
+    static ATTACHED: RefCell<HashMap<String, Vec<String>>> = RefCell::new(HashMap::new());
 }
 
 /// Starts a new call: forgets the objects, local names and ended texts of the call before, and
@@ -121,6 +129,7 @@ pub fn new_call() {
     REFS.with(|c| c.borrow_mut().clear());
     TEXTS.with(|c| c.borrow_mut().clear());
     DELETED.with(|c| c.borrow_mut().clear());
+    ATTACHED.with(|c| c.borrow_mut().clear());
     OPEN.with(|o| o.set(true));
 }
 
@@ -289,6 +298,35 @@ impl Host for Fake {
         })?;
         if let Some(rooms) = self.moved.borrow().get(id) {
             v["rooms"] = json!(rooms);
+        }
+        if let Some(reads) = &self.reads {
+            let attached = if OPEN.with(Cell::get) {
+                ATTACHED.with(|a| a.borrow().get(id).cloned()).unwrap_or_default()
+            } else {
+                vec![]
+            };
+            for t in attached {
+                if !crate::view::has_type(&v, &t) {
+                    if let Some(a) = v.get_mut("types").and_then(Value::as_array_mut) {
+                        a.push(json!({ "type": t }));
+                    } else {
+                        v["types"] = json!([{ "type": t }]);
+                    }
+                }
+            }
+            let readable = |x: &Value| x.get("type").and_then(Value::as_str).is_some_and(|t| reads.iter().any(|r| r == t));
+            let any = v.get("types").and_then(Value::as_array).is_some_and(|a| a.iter().any(readable));
+            if !any {
+                return Err(error("object.not_found", "no object under this id", json!({ "id": id })));
+            }
+            for key in ["types", "parts"] {
+                if let Some(a) = v.get_mut(key).and_then(Value::as_array_mut) {
+                    a.retain(readable);
+                }
+            }
+            if !reads.iter().any(|r| r == crate::ROOM) {
+                v["rooms"] = json!([]);
+            }
         }
         // the kernel's rights hold per part of an object, with no cover from a supertype: with
         // `rights` set, a type of accounts is shown (in `types` and `parts`) only to an identity
@@ -710,6 +748,10 @@ impl Fake {
                 // attaching a type needs create on it, as creating an object of it
                 "attach" => {
                     let t = op["type"].as_str().unwrap_or("");
+                    if open {
+                        let id = resolve(op["id"].as_str().unwrap_or(""));
+                        ATTACHED.with(|a| a.borrow_mut().entry(id).or_default().push(t.to_string()));
+                    }
                     if !has("create", t) {
                         return denied("create", t, i);
                     }

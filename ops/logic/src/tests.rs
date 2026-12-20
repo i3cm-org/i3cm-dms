@@ -319,9 +319,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.6.0-alpha.2", minKernel: "0.12.7""#));
+    assert!(flat.contains(r#"version: "0.6.0-alpha.3", minKernel: "0.12.7""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.6.0-alpha.2""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.6.0-alpha.3""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's
