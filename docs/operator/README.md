@@ -20,7 +20,7 @@ render and unpack documents.
 | 0.5.4 | 0.12.4 or later | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.1 (pre-release) | 0.12.7 or later (`minKernel`; checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.7`) | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.2 (pre-release) | 0.12.7 or later | `i3cm:module@0.11.0` |
-| 0.6.0-alpha.3 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.7 or later** | `i3cm:module@0.11.0` |
+| 0.6.0-alpha.3 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.8 or later** | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -107,12 +107,12 @@ The pre-release gives the three responsible roles their work as tasks of the mod
 given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock` to
 `dms:stockResponsible` (who gets which task: [../tenant-admin/README.md](../tenant-admin/README.md#tasks-since-060-alpha3)).
 
-1. **Install `tasks` 0.7.0-alpha.7 or later first.** `dms` now requires the module `tasks`
+1. **Install `tasks` 0.7.0-alpha.8 or later first.** `dms` now requires the module `tasks`
    (`requires: ["base", "tasks"]`); without it the tenant does not take the new version. The module
    declaration has no field for the smallest version of a required module: an older `tasks` lacks
    the attribute `role` and its rules (only the carrier of the module whose type the object
    carries sets it), the named filter `tasks:open` without `cancelled`, or the refusal of links
-   under tasks with a role. CI checks the module against the catalog of `tasks` 0.7.0-alpha.7.
+   under tasks with a role. CI checks the module against the catalog of `tasks` 0.7.0-alpha.8.
 2. **At the sync of the tenant** nothing is written: the lifecycle hook attaches no tasks. The
    carrier `system` gains the rights on `tasks:Task` in `dms` and `dms-work`, and the three role
    profiles read and write it there. The records gain `inputSha256`, unpacking records
@@ -152,7 +152,17 @@ given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock`
    document without any record whose content is replaced keeps its old `md`. Same bytes written
    again no longer restart any work. Parts of an archive's earlier content stay readable until
    the next unpacking reconciles them, or until a clerk acts (`unpackState = stale`, or an
-   unpacking given up).
+   unpacking given up). More known limits:
+   - The same bytes under a changed media type only reset the rendering record (and end `md`);
+     the unpacking record and the parts are not reconciled.
+   - After a reconciliation the tree counts of an outermost archive (`unpackTreeParts`,
+     `unpackTreeBytes`) may count too little, by at most the subtree that was kept.
+   - An archive whose content flips from one version to another and back while an unpacker that
+     holds no lock is at work can end `ok` with fewer parts. Unpackers hold the record's lock.
+   - The names the attach empties and the ends the detach ends follow `tasks:Task` of the pinned
+     `tasks` (0.7.0-alpha.8); CI compares them with the pinned catalog.
+   - A frozen image of an earlier `md` is kept, not deleted, when the content is replaced
+     (`imagesKept` in the hook's answer).
 5. **A task write refused by `tasks` fails the operation** (decided). The module writes a task
    right after the write that opens or settles its object, in the same call. Before it, the
    module checks what `tasks` checks: its right to create, write or delete `tasks:Task`, that the
@@ -362,7 +372,7 @@ to it in a background sync; until then the tenant answers `503 tenant.syncing`.
 ## What the module needs
 
 - **No configuration of its own.** It reads no settings and opens no connections.
-- **The module `tasks`, 0.7.0-alpha.7 or later** (since 0.6.0-alpha.3): the work of the responsible
+- **The module `tasks`, 0.7.0-alpha.8 or later** (since 0.6.0-alpha.3): the work of the responsible
   roles is attached as tasks.
 - **Its rooms.** The module room `dms`, the work room `dms-work` and the empty placeholder room
   `dms-nobody` are created by the kernel for the module in every tenant. If `dms` is missing, operations fail with `dms.no_module_room`. Nothing belongs in

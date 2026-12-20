@@ -27,7 +27,7 @@ jobs:
       # The required module tasks (the oldest release the module supports; the same package as in
       # kernel-model below): its types are in the catalog the module is checked against.
       module-deps: |
-        https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.7/tasks-0.7.0-alpha.7.tar.gz 3d6d86ada6b8e554d8daf14c89e5397e5bbfbfabab81ca3d1241e4f00a084e59
+        https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.8/tasks-0.7.0-alpha.8.tar.gz 89fe42f3d2de35976a94f519f77339457e8206b9a3805706c07cc0fb347358e1
 
   # Loads the module's part into the kernel's model, whose checks (hook ends, paths, profiles)
   # typecat leaves to the kernel. minKernel in i3cm/module.ts, kernel-ref above, the kernel tag
@@ -59,8 +59,8 @@ jobs:
       - name: Catalog with the module's part
         env:
           # the required module tasks, the same package as module-deps of the job ci
-          TASKS_URL: https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.7/tasks-0.7.0-alpha.7.tar.gz
-          TASKS_SHA256: 3d6d86ada6b8e554d8daf14c89e5397e5bbfbfabab81ca3d1241e4f00a084e59
+          TASKS_URL: https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.8/tasks-0.7.0-alpha.8.tar.gz
+          TASKS_SHA256: 89fe42f3d2de35976a94f519f77339457e8206b9a3805706c07cc0fb347358e1
         run: |
           (cd .i3cm-kernel/tools/typecat && npm ci --no-audit --no-fund)
           f="$RUNNER_TEMP/$(basename "$TASKS_URL")"
@@ -69,6 +69,8 @@ jobs:
           node .i3cm-kernel/tools/typecat/typecat.mjs .i3cm-kernel/types --module "$f" --module . --out "$RUNNER_TEMP/catalog.json"
       - name: Load into the kernel's model
         run: cargo run --locked --release --manifest-path tools/catalog-check/Cargo.toml -- "$RUNNER_TEMP/catalog.json"
+      - name: Task writes follow the pinned tasks
+        run: python3 -I tools/task-fields/check.py "$RUNNER_TEMP/catalog.json" ops/logic/src/task.rs
 
   release:
     needs: [ci, kernel-model]

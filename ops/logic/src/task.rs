@@ -220,15 +220,18 @@ pub fn plan(system: &dyn Host, kind: Kind, id: &str, view: &Value) -> (Vec<Value
             if !may(system, id, "delete") {
                 return (vec![], Outcome::Denied);
             }
-            (vec![json!({ "op": "detach", "id": id, "type": TASK })], Outcome::Detached)
+            (detach_ops(id), Outcome::Detached)
         }
     }
 }
 
-/// The attributes of `tasks:Task` (0.7.0-alpha.7) besides `subject`, `status` and `role` that a
-/// task may carry. Up to kernel 0.12.8 attaching a type again brings back the values of its
-/// earlier part (a task closed and detached would come back with its `doneAt`): the attach names
-/// each of them empty. `due` and `dueDate` are both empty, which `tasks` allows.
+/// The attributes of `tasks:Task` besides `subject`, `status` and `role` (0.7.0-alpha.8; CI compares
+/// this list with the pinned catalog). Up to kernel 0.12.8 attaching a type again brings back the
+/// values of its earlier part (a task closed and detached would come back with its `doneAt`): the
+/// attach names each of them empty. `tasks` 0.7.0-alpha.8 clears them itself after an attach;
+/// naming them empty as well does no harm. `due` and `dueDate` are both empty, which `tasks`
+/// allows. The module writes no `status` but `open`: `done` and `cancelled` on a task with a role
+/// are refused (`tasks.status_reserved`).
 pub const TASK_ATTRIBUTES_EMPTIED: [&str; 12] = [
     "description",
     "due",
@@ -244,12 +247,34 @@ pub const TASK_ATTRIBUTES_EMPTIED: [&str; 12] = [
     "escalatedAt",
 ];
 
-/// The ends of `tasks:Task` whose links an earlier part could bring back with the attach, ended in
-/// the same order: whom the task was assigned or would be escalated to.
-pub const TASK_ENDS_EMPTIED: [&str; 2] = ["assignees", "escalateTo"];
+/// The reference ends of `tasks:Task` (0.7.0-alpha.8), seen from the task. The kernel refuses to
+/// detach a type that still has links (`reference.type_lost`), and people link some of them on the
+/// module's task (assignees, escalation, related objects): the detach ends them all first, in the
+/// same order. A target-less unlink of an empty end is no error. From kernel 0.12.9 a detach ends
+/// its type's links itself, and these unlinks can go.
+pub const TASK_ENDS: [&str; 10] = [
+    "assignees",
+    "escalateTo",
+    "concerns",
+    "editor",
+    "parent",
+    "subtasks",
+    "series",
+    "occurrences",
+    "current",
+    "currentOf",
+];
+
+/// The detach of the module's task: every link of the task part ended, then the type.
+pub fn detach_ops(id: &str) -> Vec<Value> {
+    let mut ops: Vec<Value> = TASK_ENDS.iter().map(|e| json!({ "op": "unlink", "id": id, "end": e })).collect();
+    ops.push(json!({ "op": "detach", "id": id, "type": TASK }));
+    ops
+}
 
 /// The attach of the module's task: the type with its role in one operation (`tasks` checks right
-/// after each operation), every other attribute named empty, the links of an earlier part ended.
+/// after each operation), every other attribute named empty. A detached type has no links (the
+/// kernel refuses to detach one that has), so none come back.
 pub fn attach_ops(id: &str, subject: &str, role: &str) -> Vec<Value> {
     let mut values = Map::new();
     values.insert("subject".into(), json!(subject));
@@ -258,9 +283,7 @@ pub fn attach_ops(id: &str, subject: &str, role: &str) -> Vec<Value> {
     for a in TASK_ATTRIBUTES_EMPTIED {
         values.insert(a.into(), Value::Null);
     }
-    let mut ops = vec![json!({ "op": "attach", "id": id, "type": TASK, "values": values })];
-    ops.extend(TASK_ENDS_EMPTIED.iter().map(|e| json!({ "op": "unlink", "id": id, "end": e })));
-    ops
+    vec![json!({ "op": "attach", "id": id, "type": TASK, "values": values })]
 }
 
 /// Reads object `id` afresh as the carrier and brings its task in step in an order of its own

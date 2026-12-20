@@ -1149,7 +1149,8 @@ It writes only what changes:
    has another method (another prefix than `sha256:`) are left alone. The hook
    writes no `contentHash`.
 3. **New content.** The hook ends `md` and `mdplain`, deletes the images of
-   the earlier `md` (derived from the earlier content), ends the link
+   the earlier `md` (derived from the earlier content; a frozen one is kept),
+   ends the link
    `duplicateOf`, detaches what earlier versions attached (`dms:Rendition`,
    `dms:UnpackAttempt`, and `unpackState`), and resets the records (the
    docling fields and the backlog mark included) with the new media type and
@@ -1171,7 +1172,7 @@ It writes only what changes:
    (`what: "unpack"`).
 
 The hook's answer: `changed`, `replaced`, `records`, and where it applies
-`imagesDeleted`, `mediaTypeChanged` and `parts` (`stale` or
+`imagesDeleted`, `imagesKept` (frozen images, which stay), `mediaTypeChanged` and `parts` (`stale` or
 `reconciledByUnpacking`).
 
 ### Hook `onText`

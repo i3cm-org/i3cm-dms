@@ -259,7 +259,7 @@ The filters `upgrade*` serve the steps of `upgradeStock` only
 
 ## Tasks (since 0.6.0-alpha.3)
 
-The module requires `tasks` (0.7.0-alpha.7 or later) and attaches its type
+The module requires `tasks` (0.7.0-alpha.8 or later) and attaches its type
 `tasks:Task` as a part to objects of its own that need a person, with
 `subject` (one line, at most 200 characters, ids but no titles or file names),
 `status: "open"` and `role` (a profile of `dms`); never `assignees`, `due`, a
@@ -288,11 +288,17 @@ no `detach` before a delete. The document itself never carries a task of
 `dms`: it may be frozen, the records are `@noFreeze`.
 
 The attach writes `tasks:Task` with its `role` in one operation (`tasks`
-0.7.0-alpha.7 checks right after each operation, and only the carrier of the
-module whose type the object carries may write `role`), names every other
-attribute of the type empty (`due` and `dueDate` both empty) and ends
-`assignees` and `escalateTo` in the same order: up to kernel 0.12.8 a type
-attached again brings back the values of its earlier part. An update writes
+checks right after each operation, and only the carrier of the module whose
+type the object carries may write `role`), and names every other attribute of
+the type empty (`due` and `dueDate` both empty): up to kernel 0.12.8 a type attached again brings back the
+values of its earlier part (a detached type has no links: see the detach). The
+detach first ends every link of the task part, with a target-less `unlink` of
+each end of `tasks:Task` (`assignees`, `escalateTo`, `concerns`, `editor`,
+`parent`, `subtasks`, `series`, `occurrences`, `current`, `currentOf`): up to
+kernel 0.12.8 the kernel refuses to detach a type that still has links
+(`reference.type_lost`); from 0.12.9 a detach ends them itself. The module
+writes no `status` but `open` (`done` and `cancelled` on a task with a role are
+`tasks.status_reserved` since `tasks` 0.7.0-alpha.8). An update writes
 only `subject`, never `role`. A write `tasks` refuses after these checks fails
 the whole call, the module's own write included (the kernel has no sub-order a
 module could catch).

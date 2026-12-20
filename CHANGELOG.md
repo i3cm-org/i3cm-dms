@@ -7,12 +7,13 @@ tagged pre-releases.
 ## 0.6.0-alpha.3
 
 Requires kernel 0.12.7 or later (`minKernel`), the module interface `i3cm:module@0.11.0` and
-**the module `tasks` 0.7.0-alpha.7 or later** (`requires: ["base", "tasks"]`; the module
+**the module `tasks` 0.7.0-alpha.8 or later** (`requires: ["base", "tasks"]`; the module
 declaration has no field for the smallest version of a required module, so this note names it).
-The module relies on the attribute `role` of `tasks:Task`, which from 0.7.0-alpha.7 only the
+The module relies on the attribute `role` of `tasks:Task`, which since 0.7.0-alpha.7 only the
 carrier of the module whose type the object carries may write, checked right after each
-operation; on the named filter `tasks:open` (neither `done` nor `cancelled`); and on `tasks`
-refusing links under a task with a role.
+operation; on the named filter `tasks:open` (neither `done` nor `cancelled`); on `tasks`
+refusing links under a task with a role; and, since 0.7.0-alpha.8, on `tasks` refusing `done` and
+`cancelled` on tasks with a role (`tasks.status_reserved`): the module only ever writes `open`.
 A pre-release on the way to 0.6.0.
 
 ### Added
@@ -47,9 +48,12 @@ A pre-release on the way to 0.6.0.
   write is kept. **Decided:** a task write that `tasks` refuses all the same (unexpected after
   these checks) fails the operation, and with it the report or result that opened the task; the
   kernel has no sub-order a module could catch. The attach writes the task's type with its role in
-  one operation, names every other attribute of `tasks:Task` empty and ends the links `assignees`
-  and `escalateTo` in the same order: up to kernel 0.12.8 a task attached again brings back the
-  values of the earlier one (its `doneAt`, for example). An update writes only `subject`, never
+  one operation and names every other attribute of `tasks:Task` empty: up to kernel 0.12.8 a
+  task attached again brings back the values of the earlier one (its `doneAt`, for example). The
+  detach ends every link of the task part first (`assignees`, `escalateTo`, `concerns` and the
+  other ends of `tasks:Task`, which people may link): up to kernel 0.12.8 the kernel refuses to
+  detach a type that still has links (`reference.type_lost`). CI compares both lists with the
+  pinned catalog of `tasks`. An update writes only `subject`, never
   `role`. Answers of the operations that write a task name what happened (`task`: `attached`,
   `updated`, `detached`, `leftClosed`, `foreign`, `blocked`, `denied`).
 - **Named filters** `dms:intakeTasks`, `dms:preparationTasks` and `dms:stockTasks`: the open tasks
@@ -105,10 +109,14 @@ A pre-release on the way to 0.6.0.
   with a type of `dms` included. The module no longer writes `contentHash` (not in `import`, not
   in `onContent`); the attribute stays declared, is **deprecated** and goes in a later version.
 - **New content.** `onContent` no longer deletes parts. New bytes end `md` and `mdplain`, delete
-  the images of the earlier `md` (decided: they are derived), end `duplicateOf`, and reset the
+  the images of the earlier `md` (decided: they are derived; a frozen one is kept, `imagesKept`), end `duplicateOf`, and reset the
   records; parts are reconciled by the next unpacking (above) and stay readable until then, or
   until a clerk acts (`stale`, or an unpacking given up). An archive with parts whose new content
-  is no archive keeps its record, or gets one, with `unpackState = stale` for a clerk's `retry`. A media type that changes with the same bytes resets the rendering record and ends `md`.
+  is no archive keeps its record, or gets one (only when the content was replaced), with
+  `unpackState = stale` for a clerk's `retry`. Known limits: the same bytes under a changed media
+  type reconcile neither the unpacking record nor the parts; tree counts may count too little
+  after a reconciliation, by at most the kept subtree; an archive that flips and flips back while
+  an unpacker without the lock is at work can end `ok` with fewer parts. A media type that changes with the same bytes resets the rendering record and ends `md`.
   Known limit: a document without a record (none was ever made, or it was deleted) keeps its old
   `md` when its content is replaced, until the kernel passes the earlier hash to the hook.
 - **Which channel is adopted is decided by its room**: a channel whose room `dms` did not make is
@@ -131,6 +139,9 @@ A pre-release on the way to 0.6.0.
   when the object does not lie in the room. Only a missing object counts as not listed; other
   read errors fail the call. The calling carrier needs no right on rooms.
 - `write_mark` of `upgradeStock` counts a failure mark it could not read as failed.
+- The step `inputSha256` fills the record of a mail whose `contentHash` differs (the mail's content
+  is the mail module's), instead of counting it as replaced on every run. A version conflict while
+  filling is retried in the next pass, not counted as a failure.
 - A rendering record with `hasMd` unset is no longer taken for given up (the code now agrees with
   the filter the step `tasks` of `upgradeStock` reads).
 

@@ -318,7 +318,7 @@ fn unpacking_needs_derive_on_the_archive_and_write_on_its_record() {
 #[test]
 fn finishing_writes_the_record_and_the_table_of_contents() {
     // expectations of the operation's own ops, before the hooks they run
-    super::fake::without_read_model();
+    let _off = super::fake::without_read_model();
     let rec = json!({ "unpackOutcome": "partial", "unpackParts": 2, "unpackBytes": 9, "unpackTries": 1, "unpackNote": "old" });
     let (caller, system) = hosts(archive("application/zip", None, &["x1", "x2"], Some(rec)));
     let p = json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok", "tool": "unzip", "total": 2, "md": "| Path |\n|---|\n| [a](x1) |" });
@@ -339,7 +339,7 @@ fn finishing_writes_the_record_and_the_table_of_contents() {
 #[test]
 fn a_failed_attempt_carries_no_texts_and_mdplain_is_refused() {
     // expectations of the operation's own ops, before the hooks they run
-    super::fake::without_read_model();
+    let _off = super::fake::without_read_model();
     let (caller, system) = hosts(archive("application/gzip; x=1", None, &[], None));
     let long = "n".repeat(3000);
     let p = json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "failed", "note": long });
@@ -1083,7 +1083,7 @@ fn an_archive_without_content_loses_its_record_and_stores_nothing() {
 #[test]
 fn an_archive_without_content_loses_only_its_unpacking_records() {
     // expectations of the operation's own ops, before the hooks they run
-    super::fake::without_read_model();
+    let _off = super::fake::without_read_model();
     let (mut caller, system) = hosts(without_content());
     caller.may_on.push(("urec-2".into(), "write".into()));
     let second = record("urec-2", ID, Some(2), json!({}));
@@ -1260,7 +1260,7 @@ fn an_archive_without_content_gets_a_new_record_with_new_content() {
 #[test]
 fn a_waiting_archive_without_content_loses_its_record() {
     // expectations of the operation's own ops, before the hooks they run
-    super::fake::without_read_model();
+    let _off = super::fake::without_read_model();
     let mut view = archive("application/zip", Some(TOP), &[], Some(json!({ "unpackState": "waiting" })));
     view["content"] = Value::Null;
     let (caller, system) = hosts(view);
@@ -1337,7 +1337,7 @@ fn unpacking_given_up_carries_a_task_until_it_comes_through() {
         NOW,
     )
     .unwrap();
-    assert_eq!(system.ops(), vec![json!({ "op": "detach", "id": REC, "type": "tasks:Task" })]);
+    assert_eq!(system.ops(), crate::task::detach_ops(REC));
     assert_eq!(out["task"], "detached");
     // another module's task at the record, or another role of the module: neither changed nor
     // taken off, and none beside it

@@ -2466,3 +2466,55 @@ fn the_fill_of_input_sha256_is_bound_to_the_records_version() {
     let orders = f.orders.borrow();
     assert_eq!(orders[0]["expectVersions"], json!({ "rr1": 7 }), "{orders:?}");
 }
+
+/// A mail's record with a `contentHash` that differs from the content: the mail's content is the
+/// mail module's, so the record is filled, not counted as replaced on every run.
+#[test]
+fn the_step_input_sha256_fills_a_mails_record() {
+    let mut m = doc("m1", Some("message/rfc822"));
+    m["parts"][0]["attributes"]["contentHash"] = json!("sha256:old");
+    let mut f = tenant(
+        vec![
+            m,
+            record(
+                "rrm",
+                "dms:RenderRecord",
+                json!({ "documentId": "m1", "mediaType": "message/rfc822", "hasMd": false, "mdTries": 0 }),
+            ),
+        ],
+        &[],
+    );
+    let (out, _, _) = upgrade_all(&mut f);
+    assert_eq!(
+        (out["inputSha256"]["filled"].clone(), out["inputSha256"]["replaced"].clone()),
+        (json!(1), json!(0)),
+        "{out}"
+    );
+    let (again, _, _) = upgrade_all(&mut f);
+    assert_eq!(
+        (again["inputSha256"]["filled"].clone(), again["inputSha256"]["replaced"].clone()),
+        (json!(0), json!(0))
+    );
+}
+
+/// A record written meanwhile (its version changed) is no failure of the step `inputSha256`: no
+/// mark is counted, the record stays open for the next pass.
+#[test]
+fn a_version_conflict_in_the_step_input_sha256_is_no_failure() {
+    let mut r = record(
+        "rr1",
+        "dms:RenderRecord",
+        json!({ "documentId": "d1", "mediaType": PDF, "hasMd": false, "mdTries": 0 }),
+    );
+    r["_version"] = json!(7);
+    let mut f = tenant(vec![doc("d1", Some(PDF)), r], &[]);
+    f.fail_on = vec![(
+        "rr1".into(),
+        r#"{"error_id":"version.changed","description":"changed","params":{},"status":409}"#.into(),
+    )];
+    let mut run = Run::default();
+    let e = section(&f, &mut run, Cursor::start(Step::InputRenderRecords)).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["params"]["step"], "inputRenderRecords", "{v}");
+    assert!(v["params"]["next"].get("failure").is_none(), "{v}");
+}

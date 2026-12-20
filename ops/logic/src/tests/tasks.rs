@@ -4,6 +4,7 @@
 use serde_json::{Map, Value, json};
 
 use super::fake::{Fake, ID};
+use crate::Host;
 use crate::task::{
     Failing, Held, Kind, MAX_SUBJECT, Outcome, ROLE_INTAKE, ROLE_PREPARATION, ROLE_STOCK, TASK, channel_subject, held, mark_subject,
     one_line, plan, record_subject, sync,
@@ -182,7 +183,7 @@ fn the_modules_task_follows_the_object() {
         );
         assert_eq!(
             plan(&host, Kind::Mark, "m1", &settle(v)),
-            (vec![json!({ "op": "detach", "id": "m1", "type": TASK })], Outcome::Detached)
+            (crate::task::detach_ops("m1"), Outcome::Detached)
         );
     }
     for closed in ["done", "cancelled"] {
@@ -190,7 +191,7 @@ fn the_modules_task_follows_the_object() {
         assert_eq!(plan(&host, Kind::Mark, "m1", &v), (vec![], Outcome::LeftClosed), "{closed}");
         assert_eq!(
             plan(&host, Kind::Mark, "m1", &settle(v)),
-            (vec![json!({ "op": "detach", "id": "m1", "type": TASK })], Outcome::Detached)
+            (crate::task::detach_ops("m1"), Outcome::Detached)
         );
     }
     // a parent, subtasks or a recurrence: `tasks` refuses a role there; left as it is
@@ -300,7 +301,30 @@ fn a_task_attached_again_carries_nothing_of_the_earlier_one() {
         assert!(values.get(a).is_some_and(Value::is_null), "{a} named empty");
     }
     assert_eq!(values["status"], "open");
-    for e in crate::task::TASK_ENDS_EMPTIED {
-        assert!(ops.contains(&json!({ "op": "unlink", "id": ID, "end": e })), "{e}");
-    }
+    assert_eq!(ops.len(), 1, "the attach alone: a detached type has no links left");
+}
+
+/// People link assignees and escalation on the module's task: the detach ends every link of the
+/// task part first (the kernel refuses to detach a type that still has links,
+/// `reference.type_lost`, which the fake models), so the settled object loses its task without
+/// error.
+#[test]
+fn a_task_with_links_is_detached_without_error() {
+    let mut v = mark(Some(json!({ "subject": "s", "status": "open", "role": ROLE_STOCK })));
+    v["parts"][0]["attributes"]["tries"] = json!(1);
+    v["references"] = json!({ "assignees": ["acc-1"], "escalateTo": ["grp-1"], "concerns": ["d1"] });
+    let f = Fake {
+        live: true,
+        ..Fake::new(v.clone())
+    };
+    assert_eq!(sync(&f, Kind::Mark, ID).unwrap(), Outcome::Detached);
+    let after = f.state.borrow()[ID].clone();
+    assert!(!crate::view::has_type(&after, TASK), "{after}");
+    // the fake refuses a bare detach with links, as the kernel does
+    let f = Fake {
+        live: true,
+        ..Fake::new(v)
+    };
+    let e = f.order(&json!([{ "op": "detach", "id": ID, "type": TASK }])).unwrap_err();
+    assert!(e.contains("reference.type_lost"), "{e}");
 }

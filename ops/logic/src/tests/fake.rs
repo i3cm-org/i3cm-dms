@@ -119,9 +119,22 @@ pub fn read_model() -> bool {
     !READ_MODEL_OFF.with(Cell::get)
 }
 
-/// Opts the test on this thread out of the read model (see [`read_model`]).
-pub fn without_read_model() {
+/// Opts the test on this thread out of the read model (see [`read_model`]) while the guard lives;
+/// dropping it at the end of the test turns the read model on again, also where tests share a
+/// thread.
+#[must_use]
+pub fn without_read_model() -> ReadModelOff {
     READ_MODEL_OFF.with(|c| c.set(true));
+    ReadModelOff
+}
+
+/// The guard of [`without_read_model`].
+pub struct ReadModelOff;
+
+impl Drop for ReadModelOff {
+    fn drop(&mut self) {
+        READ_MODEL_OFF.with(|c| c.set(false));
+    }
 }
 
 /// Texts by `(id, text type)`, `None` when ended.
@@ -819,9 +832,34 @@ impl Fake {
                             json!({ "id": id, "type": t }),
                         ));
                     }
+                    // the kernel (up to 0.12.8) refuses to detach a type whose ends still hold links
+                    let ends: &[&str] = if t == crate::task::TASK { &crate::task::TASK_ENDS } else { &[] };
+                    if let Some(end) = ends.iter().find(|e| v["references"][**e].as_array().is_some_and(|a| !a.is_empty())) {
+                        return fail(error(
+                            "reference.type_lost",
+                            "the type still has links",
+                            json!({ "id": id, "type": t, "end": end }),
+                        ));
+                    }
                     for key in ["types", "parts"] {
                         if let Some(a) = v[key].as_array_mut() {
                             a.retain(|x| x["type"] != t);
+                        }
+                    }
+                }
+                "unlink" => {
+                    let end = op["end"].as_str().unwrap_or("");
+                    if let Some(refs) = v["references"].as_object_mut() {
+                        match op["target"].as_str() {
+                            // without a target: every link at that end, none is no error
+                            None => {
+                                refs.remove(end);
+                            }
+                            Some(target) => {
+                                if let Some(a) = refs.get_mut(end).and_then(Value::as_array_mut) {
+                                    a.retain(|x| x.as_str() != Some(target));
+                                }
+                            }
                         }
                     }
                 }

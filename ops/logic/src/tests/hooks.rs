@@ -286,8 +286,10 @@ fn md_written_after_giving_up_takes_the_task_off() {
         vec![
             json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": plain(MD) }),
             json!({ "op": "update", "id": RREC, "types": { RR: { "hasMd": true } } }),
-            json!({ "op": "detach", "id": RREC, "type": "tasks:Task" }),
         ]
+        .into_iter()
+        .chain(crate::task::detach_ops(RREC))
+        .collect::<Vec<_>>()
     );
     let mut f = carrier("application/pdf", &[], vec![rec]);
     f.views.remove(ID);

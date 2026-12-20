@@ -1791,13 +1791,15 @@ fn input_step(system: &dyn Host, run: &mut Run, type_: &str, id: &str, view: &Va
         .and_then(Value::as_str)
         .and_then(|h| h.strip_prefix(crate::HASH_PREFIX))
         .filter(|h| !h.is_empty());
-    if legacy.is_some_and(|l| !l.eq_ignore_ascii_case(sha)) && !is_frozen(&document) {
+    // a mail's content is the mail module's: its records are filled, never replaced here (the
+    // content hook leaves mails alone and would fill nothing, so the record would come back)
+    if legacy.is_some_and(|l| !l.eq_ignore_ascii_case(sha)) && !is_frozen(&document) && !crate::view::is_mail(&document) {
         let out = crate::content::on_content(system, &json!({ "id": doc }))?;
         if out["changed"] == true {
             run.moved += 1;
+            run.report.input_replaced += 1;
+            return Ok(false);
         }
-        run.report.input_replaced += 1;
-        return Ok(false);
     }
     let ops = json!([{ "op": "update", "id": id, "types": { type_: { "inputSha256": sha } } }]);
     let body = match view.get("_version") {

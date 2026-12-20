@@ -70,7 +70,7 @@ fn bare(stage: &str, outcome: &str) -> Value {
 #[test]
 fn ok_writes_the_record_as_the_renderer_and_images_and_texts_as_the_carrier() {
     // expectations of the operation's own ops, before the hooks they run
-    super::fake::without_read_model();
+    let _off = super::fake::without_read_model();
     let (caller, system) = hosts(doc("application/pdf", &[], None, &[]));
     let out = render(&caller, &system, &ok_params(), NOW).unwrap();
     assert_eq!(out, json!({ "id": ID, "tries": 1 }));
@@ -273,7 +273,7 @@ fn image_names_are_plain_and_unique_regardless_of_case() {
 #[test]
 fn ok_replaces_the_images_of_an_earlier_md() {
     // expectations of the operation's own ops, before the hooks they run
-    super::fake::without_read_model();
+    let _off = super::fake::without_read_model();
     let mut view = doc("application/pdf", &[], Some(("docling", 1)), &["i0"]);
     view["referencesTruncated"] = json!(["images"]);
     let (caller, mut system) = hosts(view);
@@ -345,7 +345,7 @@ fn the_renderers_order_expects_the_version_read() {
 #[test]
 fn ok_on_an_attached_record_updates_it() {
     // expectations of the operation's own ops, before the hooks they run
-    super::fake::without_read_model();
+    let _off = super::fake::without_read_model();
     let (caller, system) = hosts(doc("application/pdf", &[], Some(("text", 1)), &[]));
     let mut p = ok_params();
     p["stage"] = json!("text");
@@ -429,7 +429,7 @@ fn documents_without_content_and_wrong_types_are_refused() {
 #[test]
 fn poor_at_the_last_stage_stores_its_texts() {
     // expectations of the operation's own ops, before the hooks they run
-    super::fake::without_read_model();
+    let _off = super::fake::without_read_model();
     for (media, stage) in [
         ("application/pdf", "docling"),
         ("image/tiff", "docling"),
@@ -459,7 +459,7 @@ fn poor_at_the_last_stage_stores_its_texts() {
 #[test]
 fn poor_with_texts_at_the_text_layer_is_a_provisional_text() {
     // expectations of the operation's own ops, before the hooks they run
-    super::fake::without_read_model();
+    let _off = super::fake::without_read_model();
     let (caller, system) = hosts(doc("Application/PDF", &[], None, &[]));
     let p = json!({ "id": ID, "contentHash": HASH, "stage": "text", "outcome": "poor", "tool": "t", "md": "a" });
     render(&caller, &system, &p, NOW).unwrap();
@@ -536,7 +536,7 @@ fn the_stage_ocr_is_refused() {
 #[test]
 fn poor_at_the_last_stage_stores_its_images() {
     // expectations of the operation's own ops, before the hooks they run
-    super::fake::without_read_model();
+    let _off = super::fake::without_read_model();
     let (caller, system) = hosts(doc("application/pdf", &[], Some(("text", 1)), &["i1"]));
     let mut system = system;
     system.images = vec!["i1".into()];
@@ -673,7 +673,7 @@ fn a_document_without_a_record_is_not_renderable() {
 #[test]
 fn a_frozen_document_gets_loose_images() {
     // expectations of the operation's own ops, before the hooks they run
-    super::fake::without_read_model();
+    let _off = super::fake::without_read_model();
     let mut view = doc("application/pdf", &[], None, &["i1"]);
     view["frozen"] = json!(true);
     view["rooms"] = json!(["room-d", "room-e"]);
@@ -836,7 +836,7 @@ fn docling(outcome: &str) -> Value {
 #[test]
 fn docling_after_an_earlier_stage_replaces_md_with_ok() {
     // expectations of the operation's own ops, before the hooks they run
-    super::fake::without_read_model();
+    let _off = super::fake::without_read_model();
     let cases = [
         ("application/pdf", json!({ "mdStage": "text", "mdOutcome": "ok", "mdTries": 1 })),
         ("application/pdf", json!({ "mdStage": "text", "mdOutcome": "poor", "mdTries": 1 })),
@@ -1049,7 +1049,7 @@ fn images_go_to_docling_at_once() {
 #[test]
 fn docling_after_an_earlier_stage_at_a_frozen_document() {
     // expectations of the operation's own ops, before the hooks they run
-    super::fake::without_read_model();
+    let _off = super::fake::without_read_model();
     let mut view = with_md(
         "application/pdf",
         json!({ "mdStage": "text", "mdOutcome": "ok", "imagesPending": true }),
@@ -1103,7 +1103,7 @@ fn docling_after_an_earlier_stage_loses_a_race_without_writing() {
 #[test]
 fn ok_keeps_frozen_images_of_an_earlier_md() {
     // expectations of the operation's own ops, before the hooks they run
-    super::fake::without_read_model();
+    let _off = super::fake::without_read_model();
     let frozen_image = json!({ "id": "i1", "types": [{ "type": "dms:Image" }], "frozen": true });
     let (caller, system) = hosts(with_md(
         "application/pdf",

@@ -26,7 +26,7 @@
 //!    Without a hash, at a mail, or with a `contentHash` of another method than `sha256:` (an
 //!    object whose module keeps its own key): nothing more to do.
 //! 3. **New content:** end `md` and `mdplain`, delete the images of the earlier `md` (derived from
-//!    the earlier content), end the link `duplicateOf` (the content differs), detach what earlier
+//!    the earlier content; a frozen one is kept and counted in `imagesKept`), end the link `duplicateOf` (the content differs), detach what earlier
 //!    versions attached (`dms:Rendition`, `dms:UnpackAttempt`) and end their `unpackState`; reset
 //!    the records ([`reset_render_values`], [`reset_unpack_values`]) with the new media type and
 //!    hash, or delete a record whose kind the new media type no longer has. The reset always
@@ -35,7 +35,8 @@
 //!    `dms:finishUnpack`: a part whose path and content are unchanged is kept, the others go), and
 //!    stay readable until then. For that the reset counts `unpackRun` up; parts stored in a run
 //!    carry it as `archiveRun`. An archive with parts whose new content is no archive keeps its
-//!    record with `unpackState = stale` (one is created when it has none): a clerk clears the
+//!    record with `unpackState = stale` (one is created when it has none and the content was
+//!    replaced): a clerk clears the
 //!    parts with `dms:retry` (`what: "unpack"`).
 //!
 //! All in one order. A frozen document gets no new content, so step 3 meets no frozen document.
@@ -48,7 +49,7 @@ use serde_json::{Map, Value, json};
 use crate::records::{
     find_records, new_render_record, new_unpack_record, record_media_type, renderable, reset_render_values, reset_unpack_values, unpackable,
 };
-use crate::view::{all_ends, attribute, container_of, content_sha, has_text, has_type, is_mail, listed};
+use crate::view::{all_ends, attribute, container_of, content_sha, has_text, has_type, is_frozen, is_mail, listed};
 use crate::{
     DOCUMENT, END_DUPLICATE, END_IMAGES, END_LOOSE_PARTS, END_PARTS, HASH_PREFIX, Host, RENDER_RECORD, RENDITION, TEXT_MD, UNPACK,
     UNPACK_RECORD, error, with_hint,
@@ -154,9 +155,19 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
         ops.extend(crate::mdplain::end_md_texts(id, &view));
     }
     // the images of the earlier `md` are derived from the earlier content: they go with it
+    // a frozen image cannot be deleted: kept and counted, as in `render`, so that it never stops
+    // the content write
     let mut images = vec![];
+    let mut images_kept = 0;
     if replaced {
-        images = all_ends(host, id, &view, END_IMAGES)?;
+        for image in all_ends(host, id, &view, END_IMAGES)? {
+            match host.get(&image) {
+                Ok(iv) if is_frozen(&iv) => images_kept += 1,
+                Err(e) if crate::is_not_found(&e) => {}
+                Ok(_) => images.push(image),
+                Err(e) => return Err(e),
+            }
+        }
         for image in &images {
             ops.push(json!({ "op": "delete", "id": image }));
         }
@@ -191,7 +202,7 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
             ops.extend(new);
             created.push("unpack");
         }
-        (None, false) if has_parts && hash.is_some() => {
+        (None, false) if has_parts && replaced => {
             // parts without a record, and content that is no archive: the parts are of earlier
             // content and wait for a clerk
             stale = true;
@@ -236,6 +247,9 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut out = json!({ "changed": true, "replaced": replaced, "records": created });
     if !images.is_empty() {
         out["imagesDeleted"] = json!(images.len());
+    }
+    if images_kept > 0 {
+        out["imagesKept"] = json!(images_kept);
     }
     if media_changed {
         out["mediaTypeChanged"] = json!(true);

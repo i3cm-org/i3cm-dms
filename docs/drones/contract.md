@@ -236,7 +236,9 @@ Answer: `{"id", "tries"}` or `{"id", "done"}`; after new content also `partsDele
 new content deletes the parts of the earlier content this attempt neither kept nor replaced
 (frozen ones stay), at most 50 per call. With more, the answer is `{"id", "partsDeleted",
 "partsMore": true, "hint"}` and nothing else is written: send the same call again with a new
-`Idempotency-Key` until the answer has no `partsMore`. `failed` deletes nothing.
+`Idempotency-Key` until the answer has no `partsMore`. `failed` deletes nothing. Known limit: an
+archive whose content flips from one version to another and back while an unpacker without the
+record's lock is at work can end `ok` with fewer parts: hold the lock for the whole attempt.
 
 **Repeat behaviour.** After `ok`, `empty` or `skipped` a repeat answers `dms.unpack_closed`; after
 `failed` a repeat counts one more try. Send an `Idempotency-Key`.
