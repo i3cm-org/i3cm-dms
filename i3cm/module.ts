@@ -4,7 +4,8 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * Requires kernel 0.12.7: a facet added to a type with objects (`dms:ScanSource` requires
  * `dms:Channel`) is checked only where an order changes the object's types.
  * Requires the module `tasks` 0.7.0-alpha.2 or later (the attribute `role` of `tasks:Task` and its
- * check): the module attaches `tasks:Task` to failing channels, records given up and final failure
+ * check, the named filter `tasks:open`; with 0.7.0-alpha.3 that filter also leaves out `cancelled`):
+ * the module attaches `tasks:Task` to failing channels, records given up and final failure
  * marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
@@ -490,13 +491,13 @@ export const filters: Record<string, FilterDef> = {
   upgradeTaskUnpackRecords: { type: "dms:UnpackRecord", where: `unpackState.empty() and unpackOutcome = 'failed' and not(unpackTries < 3)` },
   upgradeTaskMarks: { type: "dms:UpgradeFailure", where: "tries.exists() and not(tries < 3)" },
   /**
-   * The tasks the module attached, open (not `done`), per responsible role, beside the views "Open"
-   * and "By role" of the module `tasks`. The module sets neither assignees nor a due date on them.
+   * The tasks the module attached, open (the named filter `tasks:open`: neither `done` nor
+   * `cancelled`), per responsible role, beside the views "Open" and "By role" of the module `tasks`. The module sets neither assignees nor a due date on them.
    * Each holder of the role reads the tasks in the rooms its profile names.
    */
-  intakeTasks: { type: "tasks:Task", where: "role = 'dms:intakeResponsible' and status in ('open', 'in_progress', 'waiting')" },
-  preparationTasks: { type: "tasks:Task", where: "role = 'dms:preparationResponsible' and status in ('open', 'in_progress', 'waiting')" },
-  stockTasks: { type: "tasks:Task", where: "role = 'dms:stockResponsible' and status in ('open', 'in_progress', 'waiting')" },
+  intakeTasks: { type: "tasks:Task", where: "role = 'dms:intakeResponsible' and @tasks:open" },
+  preparationTasks: { type: "tasks:Task", where: "role = 'dms:preparationResponsible' and @tasks:open" },
+  stockTasks: { type: "tasks:Task", where: "role = 'dms:stockResponsible' and @tasks:open" },
   /** Every document with content; only to learn when one is deleted (hook `onGone`). */
   stored: { type: "dms:Document", where: "_content.exists()" },
 };

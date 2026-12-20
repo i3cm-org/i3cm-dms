@@ -10,8 +10,9 @@
 //! | `dms:UpgradeFailure` | final: `tries` of three or more | `dms:stockResponsible` |
 //!
 //! The module attaches the task with `status: "open"` and the role, keeps `subject` current while
-//! the object stays open (and sets `status` back to `open` if someone set it otherwise), and
-//! detaches it once the object is no longer open. It sets no `assignees` and no `due`: holders of
+//! the object stays open (and sets `status` back to `open` if someone closed it, `done` or
+//! `cancelled`, while the object is still open; `in_progress` and `waiting` are left to the people
+//! working on it), and detaches it once the object is no longer open, closed or not. It sets no `assignees` and no `due`: holders of
 //! the role find the tasks through the named filters `dms:intakeTasks`, `dms:preparationTasks` and
 //! `dms:stockTasks`. A task part whose role is not one of this module's (`dms:…`), or that has no
 //! role, belongs to someone else: the module neither changes nor detaches it, and attaches none
@@ -33,6 +34,9 @@ pub const ROLE_PREPARATION: &str = "dms:preparationResponsible";
 pub const ROLE_STOCK: &str = "dms:stockResponsible";
 /// The status the module writes.
 pub const STATUS_OPEN: &str = "open";
+/// The statuses that close a task (`cancelled` since tasks 0.7.0-alpha.3): a task of the module
+/// closed while its object is still open is opened again.
+pub const STATUS_CLOSED: [&str; 2] = ["done", "cancelled"];
 /// The most characters of a subject the module writes.
 pub const MAX_SUBJECT: usize = 200;
 /// Tries after which a record's work is given up (as the named filters of the work lists).
@@ -92,7 +96,7 @@ pub fn task_ops(id: &str, view: &Value, role: &str, want: Option<&str>) -> Vec<V
             if subject != want {
                 values.insert("subject".into(), json!(want));
             }
-            if status != STATUS_OPEN {
+            if STATUS_CLOSED.contains(&status.as_str()) {
                 values.insert("status".into(), json!(STATUS_OPEN));
             }
             if values.is_empty() {

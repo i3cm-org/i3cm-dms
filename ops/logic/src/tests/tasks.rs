@@ -123,6 +123,29 @@ fn task_parts_of_others_are_never_touched() {
     );
     let v = with(json!({ "subject": "new", "status": "open", "role": "dms:intakeResponsible" }));
     assert!(task_ops("x", &v, ROLE_INTAKE, Some("new")).is_empty(), "in step: nothing written");
+    // closed by someone (`done`, or `cancelled` since tasks 0.7.0-alpha.3) while the object is still
+    // open: opened again with the current subject; closed and the object no longer open: detached.
+    // `in_progress` and `waiting` belong to the people working on it: left, only the subject follows
+    for closed in ["done", "cancelled"] {
+        let v = with(json!({ "subject": "new", "status": closed, "role": "dms:intakeResponsible" }));
+        assert_eq!(
+            task_ops("x", &v, ROLE_INTAKE, Some("new")),
+            vec![json!({ "op": "update", "id": "x", "types": { TASK: { "status": "open" } } })],
+            "{closed}"
+        );
+        assert_eq!(
+            task_ops("x", &v, ROLE_INTAKE, None),
+            vec![json!({ "op": "detach", "id": "x", "type": TASK })]
+        );
+    }
+    for working in ["in_progress", "waiting"] {
+        let v = with(json!({ "subject": "old", "status": working, "role": "dms:intakeResponsible" }));
+        assert_eq!(
+            task_ops("x", &v, ROLE_INTAKE, Some("new")),
+            vec![json!({ "op": "update", "id": "x", "types": { TASK: { "subject": "new" } } })],
+            "{working}"
+        );
+    }
 }
 
 /// `module.ts`: `tasks` is required; the carrier `system` (profile `keeper`) reads, creates, writes
@@ -167,7 +190,7 @@ fn module_declares_the_tasks_rights_and_filters() {
     ] {
         assert!(
             flat.contains(&format!(
-                r#"{filter}: {{ type: "tasks:Task", where: "role = '{role}' and status in ('open', 'in_progress', 'waiting')" }}"#
+                r#"{filter}: {{ type: "tasks:Task", where: "role = '{role}' and @tasks:open" }}"#
             )),
             "{filter}"
         );

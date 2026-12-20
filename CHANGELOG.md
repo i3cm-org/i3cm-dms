@@ -9,6 +9,8 @@ tagged pre-releases.
 Requires kernel 0.12.7 or later (`minKernel`), the module interface `i3cm:module@0.11.0` and
 **the module `tasks` 0.7.0-alpha.2 or later** (`requires: ["base", "tasks"]`; the module
 declaration has no field for the smallest version of a required module, so this note names it).
+The module relies on the attribute `role` with its check and on the named filter `tasks:open`; with
+`tasks` 0.7.0-alpha.3 a task set to `cancelled` counts as closed as well.
 A pre-release on the way to 0.6.0.
 
 ### Added
@@ -31,11 +33,12 @@ A pre-release on the way to 0.6.0.
     (`retryFailed`, the object came through, the object deleted) takes its task part with it.
 
   A task part whose role is not one of `dms` (another module's, or one attached by hand) is never
-  changed or taken off, and none is attached beside it. A task set to `done` while its object is
-  still open is set back to `open` the next time the module writes that object (a further error
-  report, a record update, a run of `upgradeStock`).
+  changed or taken off, and none is attached beside it. A task closed (`done`, or `cancelled` with
+  `tasks` 0.7.0-alpha.3 or later) while its object is still open is set back to `open` the next time
+  the module writes that object (a further error report, a record update, a run of
+  `upgradeStock`); `in_progress` and `waiting` are left as they are.
 - **Named filters** `dms:intakeTasks`, `dms:preparationTasks` and `dms:stockTasks`: the open tasks
-  (`open`, `in_progress`, `waiting`) of each role. The views "Open" and "By role" of `tasks` list
+  (by the named filter `@tasks:open` of `tasks`: neither `done` nor `cancelled`) of each role. The views "Open" and "By role" of `tasks` list
   them as well.
 - **Step `tasks` of `upgradeStock`** (parts `taskChannels`, `taskRenderRecords`,
   `taskUnpackRecords`, `taskMarks`): gives the stock's failing channels, records given up and final

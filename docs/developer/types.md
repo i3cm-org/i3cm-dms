@@ -231,7 +231,8 @@ has such an archive unpacked again with `retry`, or the archive gets new
 content.
 
 **Tasks of the module** (since 0.6.0-alpha.3): the open tasks the module
-attached, per responsible role, statuses `open`, `in_progress` and `waiting`.
+attached, per responsible role: `role = 'dms:…' and @tasks:open`, the named
+filter of `tasks` for tasks neither `done` nor `cancelled`.
 The views "Open" and "By role" of the module `tasks` list them as well.
 
 | Filter | Type | Tasks |
@@ -261,7 +262,9 @@ writer is the carrier `system`, which reads the `dms` type of each object, as
 
 Every write of the object brings its task in step in the same order: an
 attach when it turns open, the subject (and `status: "open"`) updated while
-it stays open, a `detach` when it is no longer open. An object deleted takes
+it stays open (a task someone closed, `done` or `cancelled`, back to
+`open`; `in_progress` and `waiting` are left), a `detach` when it is no longer
+open. An object deleted takes
 its task part with it; the module orders no `detach` before a delete. A task
 part whose role is not one of `dms` is never written, detached or doubled.
 The document itself never carries a task of `dms`: it may be frozen, the

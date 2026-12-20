@@ -411,8 +411,9 @@ and detaches it in the order that closes it:
   came through, the object deleted) takes the task part with it.
 
 A deleted object takes its task part with it; `dms` orders no `detach` before a delete. A task part
-whose role is not one of `dms` is never changed or taken off. A task set to `done` while its object
-is still open is set back to `open` the next time the module writes the object. Role holders find
+whose role is not one of `dms` is never changed or taken off. A task closed (`done`, or `cancelled`
+with `tasks` 0.7.0-alpha.3 or later) while its object is still open is set back to `open` the next
+time the module writes the object; `in_progress` and `waiting` are left. Role holders find
 the tasks in the views "Open" and "By role" of `tasks` and through the named filters
 `@dms:intakeTasks`, `@dms:preparationTasks` and `@dms:stockTasks`. A channel that carries a task
 part is still a channel of `dms`: `tasks:Task` does not count as another module's type in

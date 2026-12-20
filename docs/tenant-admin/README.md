@@ -217,14 +217,16 @@ is not one of `dms` (another module's, or one attached by hand) is left as it is
 its objects lie (`intakeResponsible` in `dms`, the rooms of channels included,
 `preparationResponsible` and `stockResponsible` in `dms-work`). Holders find their tasks in the
 views "Open" and "By role" of the module `tasks`, and through the named filters of `dms`:
-`@dms:intakeTasks`, `@dms:preparationTasks` and `@dms:stockTasks` (each lists the open tasks,
-statuses `open`, `in_progress` and `waiting`, of its role), for example
+`@dms:intakeTasks`, `@dms:preparationTasks` and `@dms:stockTasks` (each lists the open tasks of its
+role, as the named filter `@tasks:open` of `tasks` says: neither `done` nor `cancelled`), for example
 `GET /v1/types/tasks:Task/objects?where=@dms:intakeTasks`.
 
 **No assignee and no due date.** Until the kernel lets a view filter on the profiles a person
-holds, the module sets neither `assignees` nor `due` on these tasks; a holder of the role may
-assign one to a person through `tasks`. A holder may also set a task to `done`; while its object
-is still open the module sets it back to `open` the next time it writes that object.
+holds, the module sets neither `assignees` nor a due date on these tasks; a holder of the role may
+assign one to a person through `tasks`. A holder may also close a task (`done`, or `cancelled`
+with `tasks` 0.7.0-alpha.3 or later); while its object is still open the module sets it back to
+`open` the next time it writes that object, and takes it off once the object is settled.
+`in_progress` and `waiting` stay as a holder set them.
 
 **After the upgrade** to 0.6.0-alpha.3, a run of `upgradeStock` gives what is already open its task
 (see [../operator/README.md](../operator/README.md#upgrading-to-060-alpha3)).
