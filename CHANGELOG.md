@@ -28,7 +28,8 @@ A pre-release on the way to 0.6.0.
 - `sweepRecords` settles documents with the mark last (`next: "pending:"`): records of a kind the
   new media type no longer has are deleted (an unpacking record whose archive has parts is set
   `stale`), and the mark is emptied once no record is left on earlier content (`marksCleared`).
-  `upgradeStock` has the same as the step `contentPending` (counts `documents`, `removed`,
+  A record whose end `document` was ended, of a marked document, gets the link back
+  (`relinked`): the work lists see the mark only through it. `upgradeStock` has the settling as the step `contentPending` (counts `documents`, `removed`,
   `staled`, `cleared`), before the step `tasks`.
 - `done: "content_changed"` from `render` and `done: "archive_waiting"` from `addParts` and
   `finishUnpack` (see Changed).
@@ -63,7 +64,8 @@ A pre-release on the way to 0.6.0.
   version. What the caller's own record gets (`caughtUp`) goes into the caller's first write; only
   the other records and the document are written as the carrier.
 - A part confirmed by an `addParts` query counts with its stored size in `unpackBytes`, not with
-  the query's `size`.
+  the query's `size`. A call of queries that changes nothing (repeated, or only `needsUpload`
+  answers, on an open attempt) writes nothing, so the record keeps its version.
 - **Work lists.** A filter cannot compare the record's `inputSha256` with the document's content
   hash, so the lists read the mark: while it stands, a record is offered by the mark's media type
   in the list of the family that starts it (`needsMdTextLayer` for a PDF, `needsMdDocling`,

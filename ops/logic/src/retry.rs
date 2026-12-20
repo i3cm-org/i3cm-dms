@@ -464,7 +464,9 @@ const SWEEP_KINDS: [(&str, &str); 5] = [
 /// end. Last, documents with the mark `contentPending` are settled
 /// ([`settle`](crate::records::settle)): records of a kind the current media type no longer has
 /// are deleted (an unpacking record whose archive has parts is set `stale` instead), and the mark
-/// is emptied once no record is left on earlier content (`marksCleared`).
+/// is emptied once no record is left on earlier content (`marksCleared`). A record whose end
+/// `document` was ended while its document is there and carries the mark gets the link back
+/// (`relinked`): the work lists read the mark through that end only.
 ///
 /// * A record is deleted only when its document cannot be read by the carrier
 ///   (`object.not_found`). The records are found by a query for an empty end `document`; a kernel
@@ -489,6 +491,7 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     let mut kept = 0;
     let mut cleared = 0;
     let mut staled = 0;
+    let mut relinked = 0;
     let mut bound = vec![];
     let next_page = if name == "pending" {
         let page = query_page(
@@ -514,6 +517,15 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             };
             if orphan {
                 ops.push(json!({ "op": "delete", "id": record }));
+            } else if let Some(d) = document.as_ref().filter(|_| page.unlinked) {
+                // a record whose end `document` was ended while its document is there: the work
+                // lists cannot see the document's mark of new content through it, so a marked
+                // document gets the link back
+                let marked = system.get(d).is_ok_and(|v| crate::records::pending_media(&v).is_some());
+                if marked {
+                    ops.push(json!({ "op": "link", "reference": format!("{type_}.document"), "from": record, "to": d }));
+                    relinked += 1;
+                }
             }
         }
         page.next
@@ -561,6 +573,9 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     if cleared > 0 {
         out["marksCleared"] = json!(cleared);
     }
+    if relinked > 0 {
+        out["relinked"] = json!(relinked);
+    }
     if let Some(n) = next {
         out["next"] = json!(n);
     }
@@ -606,13 +621,15 @@ fn refused_filter(e: &str) -> bool {
 pub struct SweepPage {
     pub records: Vec<(String, Option<String>)>,
     pub next: Option<String>,
+    /// Every record of the page has an empty end `document` (the query for it was taken).
+    pub unlinked: bool,
 }
 
 /// The records of `type_` without document, after `after`: the query for an empty end
 /// `document`; if the kernel refuses that filter, every record by `documentId`.
 pub fn sweep_page(system: &dyn Host, type_: &str, after: Option<&str>) -> Result<SweepPage, String> {
     match query_page(system, type_, "document.empty()", after) {
-        Ok(p) => Ok(p),
+        Ok(p) => Ok(SweepPage { unlinked: true, ..p }),
         Err(e) if refused_filter(&e) => query_page(system, type_, "documentId.exists()", after),
         Err(e) => Err(e),
     }
@@ -634,5 +651,9 @@ fn query_page(system: &dyn Host, type_: &str, filter: &str, after: Option<&str>)
         })
         .collect();
     let next = page.get("next").and_then(Value::as_str).map(String::from);
-    Ok(SweepPage { records, next })
+    Ok(SweepPage {
+        records,
+        next,
+        unlinked: false,
+    })
 }

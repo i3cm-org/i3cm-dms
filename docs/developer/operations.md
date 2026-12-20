@@ -832,7 +832,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 
 ### `sweepRecords`
 
-`{after?}` → `{deleted, kept?, staled?, marksCleared?, next?}`
+`{after?}` → `{deleted, kept?, staled?, marksCleared?, relinked?, next?}`
 
 Deletes records whose document is gone, and loose images and parts whose whole
 is gone: ways that run no hooks (redacting, restoring, purging an object) can
@@ -857,7 +857,13 @@ no longer has is deleted (counted in `deleted`; an unpacking record whose
 archive still has parts is set `stale` instead, `staled`), and the mark is
 emptied, with `caughtUp` at the records, once every record left caught up
 (`marksCleared`). A document whose records still wait for a drone is not
-written.
+written. A record whose end `document` was ended while its document is
+there and carries the mark gets the link back in the record parts of the
+sweep (`relinked`): the work lists read the mark only through that end
+(`document.contentPending`), so such a record would otherwise be offered by
+its own fields alone, and one with outcome `ok` never again. A kernel that
+does not take the query for an empty end `document` (the fallback above)
+relinks nothing.
 
 The records are found by a query for an empty end `document`. A kernel that
 does not take that query (`path.bad_filter`, `query.path_not_allowed`,

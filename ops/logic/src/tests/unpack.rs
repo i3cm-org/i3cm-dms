@@ -1876,3 +1876,55 @@ fn a_confirmed_part_counts_with_its_stored_size() {
         "{first}"
     );
 }
+
+/// A call of queries that changes nothing (the part confirmed already, or only `needsUpload`
+/// answers) on an open attempt writes nothing: the record keeps its version. The first query of
+/// an attempt opens it (`partial`), as an upload does.
+#[test]
+fn a_repeated_query_writes_nothing() {
+    let same = "1".repeat(64);
+    let (caller, system) = reconciling(
+        vec![stored_part("k1", "keep.pdf", &same, Some(2), false)],
+        json!({ "unpackRun": 2, "unpackOutcome": "partial", "unpackParts": 1, "unpackBytes": 1 }),
+    );
+    let out = add_parts(
+        &caller,
+        &system,
+        &params(vec![query("keep.pdf", 1, &same), query("miss.pdf", 1, &same)]),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(out["parts"][0]["kept"], true, "{out}");
+    assert_eq!(out["parts"][1]["needsUpload"], true, "{out}");
+    assert!(caller.ops().is_empty(), "{:?}", caller.ops());
+    assert!(system.ops().is_empty(), "{:?}", system.ops());
+    // no attempt yet: the first query opens it
+    let (caller, system) = reconciling(vec![], json!({ "unpackRun": 1 }));
+    add_parts(&caller, &system, &params(vec![query("miss.pdf", 1, &same)]), NOW).unwrap();
+    assert_eq!(caller.ops()[0]["types"][UR]["unpackOutcome"], "partial");
+}
+
+/// A record whose end `document` was ended, of a document with the mark of new content: the
+/// sweep links it back, so that the work lists see the mark through it.
+#[test]
+fn sweep_links_back_a_record_of_a_marked_document() {
+    use crate::sweep_records;
+    let mut view = archive("application/zip", None, &[], None);
+    view.as_object_mut().unwrap().remove("_record");
+    view["parts"][0]["attributes"]["contentPending"] = json!("application/zip");
+    let mut system = Fake::new(view);
+    let rec = json!({ "id": REC, "types": [{ "type": UR }], "parts": [{ "type": UR, "attributes": { "documentId": ID, "inputSha256": "old", "unpackOutcome": "ok" } }], "references": {} });
+    system.views.insert(REC.into(), rec.clone());
+    system.query_items.push(rec);
+    system.rooms = json!({ "dms": "r-dms" });
+    let mut clerk = Fake::new(json!({ "id": ID }));
+    clerk.may_on = vec![("r-dms".into(), "create@dms:Binder".into())];
+    clerk.room_ids = ["r-a", "r-dms"].map(String::from).to_vec();
+    clerk.rooms = json!({ "dms": "r-dms" });
+    let out = sweep_records(&clerk, &system, &json!({ "after": "unpack:" })).unwrap();
+    assert_eq!(out["relinked"], 1, "{out}");
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "link", "reference": "dms:UnpackRecord.document", "from": REC, "to": ID })]
+    );
+}

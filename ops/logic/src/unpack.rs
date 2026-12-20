@@ -353,7 +353,17 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         values.insert("unpackTreeParts".into(), json!(tree_parts));
         values.insert("unpackTreeBytes".into(), json!(tree_bytes));
     }
-    state.write_first(caller, system, values)?;
+    // a call of queries that changes nothing (no confirmation, nothing to delete, the record in
+    // step and its attempt open already) writes nothing: no new version of the record, so a drone
+    // that repeats its queries meets no `version.changed`
+    let idle = parts.iter().all(|p| p.ticket.is_none())
+        && new_parts == 0
+        && replacing.ops.is_empty()
+        && state.reset.is_empty()
+        && state.attribute("unpackOutcome").and_then(Value::as_str) == Some("partial");
+    if !idle {
+        state.write_first(caller, system, values)?;
+    }
 
     // the parts and the counts of the tree, as the carrier; the link before the content, so that
     // the content hook finds an archive among them inside this one and lets it wait
@@ -390,7 +400,7 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         }
         None => Value::Array(ops),
     };
-    let result = system.order(&order)?;
+    let result = if idle { json!({}) } else { system.order(&order)? };
     let out = parts
         .iter()
         .enumerate()
