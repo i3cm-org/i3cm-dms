@@ -129,8 +129,7 @@ pub fn reset_render_values(media: &str, input: Option<&str>) -> Map<String, Valu
         "doclingTries",
         "doclingBacklog",
         "doclingNote",
-        "dismissedBy",
-        "dismissedAt",
+        "dismissed",
     ] {
         v.insert(f.into(), Value::Null);
     }
@@ -159,8 +158,7 @@ pub fn reset_unpack_values(state: Option<&str>, input: Option<&str>) -> Map<Stri
         "unpackToolVersion",
         "unpackTotal",
         "unpackNote",
-        "dismissedBy",
-        "dismissedAt",
+        "dismissed",
     ] {
         v.insert(f.into(), Value::Null);
     }
@@ -312,12 +310,17 @@ impl RecordState {
         };
         crate::task::sync(system, kind, record)
     }
-    /// The first write of `render`: one update of the kept record with the corrected copies and the
-    /// attempt, expecting the version read at the start. `None` without a record.
+    /// The first write of `render`, `addParts` and `finishUnpack`: one update of the kept record with
+    /// the corrected copies and the attempt (and `dismissed` emptied where set), expecting the
+    /// version read at the start. `None` without a record.
     pub fn first_update(&self, attempt: Map<String, Value>) -> Option<Value> {
         let (record, _) = self.record()?;
         let mut values = self.copies();
         values.extend(attempt);
+        // a new result is no dismissal any more: no `dismissed` beside `ok` or `failed`
+        if self.attribute("dismissed").is_some_and(|v| !v.is_null()) {
+            values.insert("dismissed".into(), Value::Null);
+        }
         // the content the work is on: the document's as read, which the record's version binds
         // (new content resets the record and so changes its version)
         if let Some(sha) = self.document.as_ref().and_then(crate::view::content_sha)

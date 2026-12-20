@@ -9,7 +9,6 @@ const UR: &str = "dms:UnpackRecord";
 const RREC: &str = "rrec-1";
 const UREC: &str = "urec-1";
 const CLERK: &str = "create@dms:Binder";
-const AT: &str = "2026-12-20T10:00:00Z";
 
 /// A document in room `r-a` as the carrier sees it.
 fn doc(media: &str, texts: &[&str], refs: Value) -> Value {
@@ -219,7 +218,7 @@ fn retry_unpack_with_frozen_parts_closes_the_record() {
     assert_eq!(
         ops[0],
         json!({ "op": "update", "id": UREC, "types": { UR: { "unpackState": null, "unpackOutcome": "skipped", "unpackNote": "frozen parts kept: 1",
-                "dismissedBy": null, "dismissedAt": null } } })
+                "dismissed": null } } })
     );
     assert!(ops.contains(&json!({ "op": "delete", "id": "p1" })));
     assert!(!ops.contains(&json!({ "op": "delete", "id": "p2" })));
@@ -557,13 +556,11 @@ fn dismiss_closes_a_record_given_up_and_takes_its_task_off() {
         vec![with_task(record(RR, RREC, ID, given_up.clone()), "dms:preparationResponsible")],
     );
     system.live = true;
-    let mut person = clerk("r-a");
-    person.me = "acc-clerk".into();
+    let person = clerk("r-a");
     let out = dismiss(
         &person,
         &system,
         &json!({ "id": ID, "what": "render", "note": "scan\n  unreadable" }),
-        AT,
     )
     .unwrap();
     assert_eq!(out, json!({ "id": ID, "dismissed": true, "task": "detached" }));
@@ -574,7 +571,7 @@ fn dismiss_closes_a_record_given_up_and_takes_its_task_off() {
         ops[0],
         json!({ "op": "update", "id": RREC, "types": { RR: { "mdOutcome": "skipped",
                 "mdNote": "dismissed: scan unreadable; earlier: docling: timeout",
-                "dismissedBy": "acc-clerk", "dismissedAt": AT } } })
+                "dismissed": true } } })
     );
     assert!(
         ops.contains(&json!({ "op": "detach", "id": RREC, "type": "tasks:Task" })),
@@ -602,13 +599,13 @@ fn dismiss_closes_a_record_given_up_and_takes_its_task_off() {
         )],
     );
     system.live = true;
-    let out = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "unpack" }), AT).unwrap();
+    let out = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "unpack" })).unwrap();
     assert_eq!(out["task"], "detached");
     let ops = system.ops();
     assert_eq!(
         ops[0],
         json!({ "op": "update", "id": UREC, "types": { UR: { "unpackOutcome": "skipped", "unpackNote": "dismissed",
-                "dismissedBy": super::fake::CARRIER_ACCOUNT, "dismissedAt": AT } } })
+                "dismissed": true } } })
     );
     assert!(
         ops.contains(&json!({ "op": "detach", "id": UREC, "type": "tasks:Task" })),
@@ -623,7 +620,7 @@ fn dismiss_closes_a_record_given_up_and_takes_its_task_off() {
         vec![with_task(record(RR, RREC, ID, given_up), "audit:reviewer")],
     );
     system.live = true;
-    let out = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" }), AT).unwrap();
+    let out = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" })).unwrap();
     assert!(out.get("task").is_none(), "{out}");
     assert!(!system.ops().iter().any(|o| o["type"] == "tasks:Task"), "{:?}", system.ops());
 }
@@ -634,19 +631,19 @@ fn dismiss_closes_a_record_given_up_and_takes_its_task_off() {
 fn dismiss_refusals() {
     let running = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 2 });
     let system = carrier(doc("application/pdf", &[], json!({})), vec![record(RR, RREC, ID, running)]);
-    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" }), AT).unwrap_err();
+    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" })).unwrap_err();
     assert!(e.contains("\"dms.not_given_up\""), "{e}");
     assert_eq!(status_of("dms.not_given_up"), 409);
     assert!(system.ops().is_empty());
     let system = carrier(doc("application/pdf", &[], json!({})), vec![]);
-    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "unpack" }), AT).unwrap_err();
+    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "unpack" })).unwrap_err();
     assert!(e.contains("\"dms.no_record\""), "{e}");
 
     let given_up = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3 });
     let system = carrier(doc("application/pdf", &[], json!({})), vec![record(RR, RREC, ID, given_up)]);
-    let e = dismiss(&clerk("r-elsewhere"), &system, &json!({ "id": ID, "what": "render" }), AT).unwrap_err();
+    let e = dismiss(&clerk("r-elsewhere"), &system, &json!({ "id": ID, "what": "render" })).unwrap_err();
     assert!(e.contains("\"rights.denied\""), "{e}");
-    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "both" }), AT).unwrap_err();
+    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "both" })).unwrap_err();
     assert!(e.contains("\"dms.bad_params\""), "{e}");
     assert!(system.ops().is_empty());
 }
@@ -664,7 +661,7 @@ fn dismiss_is_bound_to_the_record_version() {
         RREC.into(),
         r#"{"error_id":"version.changed","description":"changed","params":{},"status":409}"#.into(),
     ));
-    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" }), AT).unwrap_err();
+    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" })).unwrap_err();
     assert!(e.contains("\"version.changed\""), "{e}");
     assert!(e.contains(crate::retry::HINT_DISMISS_CHANGED), "{e}");
     let orders = system.orders.borrow().clone();
@@ -672,22 +669,22 @@ fn dismiss_is_bound_to_the_record_version() {
     assert_eq!(orders[0]["expectVersions"], json!({ RREC: 3 }));
 }
 
-/// A record dismissed already (`dismissedAt`, still `skipped`) is answered with success again and
-/// nothing is written; a tool's `skipped` without `dismissedAt` is not given up and is refused.
+/// A record dismissed already (`dismissed`, still `skipped`) is answered with success again and
+/// nothing is written; a tool's `skipped` without `dismissed` is not given up and is refused.
 #[test]
 fn dismiss_again_answers_the_same() {
     let dismissed = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "skipped",
-                            "mdTries": 3, "mdNote": "dismissed", "dismissedBy": "acc-clerk", "dismissedAt": AT });
+                            "mdTries": 3, "mdNote": "dismissed", "dismissed": true });
     let mut system = carrier(doc("application/pdf", &[], json!({})), vec![record(RR, RREC, ID, dismissed)]);
     system.live = true;
-    let out = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" }), AT).unwrap();
+    let out = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" })).unwrap();
     assert_eq!(out, json!({ "id": ID, "dismissed": true }));
     assert!(system.ops().is_empty(), "{:?}", system.ops());
 
     let tool_skipped =
         json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "skipped", "mdTries": 1 });
     let system = carrier(doc("application/pdf", &[], json!({})), vec![record(RR, RREC, ID, tool_skipped)]);
-    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" }), AT).unwrap_err();
+    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" })).unwrap_err();
     assert!(e.contains("\"dms.not_given_up\""), "{e}");
 }
 
@@ -698,7 +695,7 @@ fn dismiss_note_is_one_line_and_capped() {
                            "mdTries": 3, "mdNote": "old" });
     let system = carrier(doc("application/pdf", &[], json!({})), vec![record(RR, RREC, ID, given_up)]);
     let long = format!("a\nb {}", "x".repeat(900));
-    dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render", "note": long }), AT).unwrap();
+    dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render", "note": long })).unwrap();
     let note = system.ops()[0]["types"][RR]["mdNote"].as_str().unwrap().to_string();
     let caller = note.strip_prefix("dismissed: ").unwrap().strip_suffix("; earlier: old").unwrap();
     assert!(caller.starts_with("a b x"), "{caller}");
@@ -710,12 +707,8 @@ fn dismiss_note_is_one_line_and_capped() {
 #[test]
 fn a_reset_empties_the_dismissal() {
     let r = reset_render_record(RREC, "application/pdf", None);
-    for f in ["dismissedBy", "dismissedAt"] {
-        assert_eq!(r["types"][RR][f], Value::Null, "{f}");
-        assert!(r["types"][RR].get(f).is_some(), "{f}");
-        let u = reset_unpack_values(None, None);
-        assert!(u.get(f).is_some_and(Value::is_null), "{f}");
-    }
+    assert!(r["types"][RR].get("dismissed").is_some_and(Value::is_null));
+    assert!(reset_unpack_values(None, None).get("dismissed").is_some_and(Value::is_null));
 }
 
 /// A document without a record of the stage, for a caller who reads it but is no clerk in its
@@ -732,10 +725,37 @@ fn retry_and_dismiss_without_a_record_answer_no_record() {
     let system = carrier(doc("text/plain", &["dms:md"], json!({})), vec![]);
     let e = run(&responsible(), &system, "unpack").unwrap_err();
     assert!(e.contains("\"dms.no_record\""), "{e}");
-    let e = dismiss(&responsible(), &system, &json!({ "id": ID, "what": "unpack" }), AT).unwrap_err();
+    let e = dismiss(&responsible(), &system, &json!({ "id": ID, "what": "unpack" })).unwrap_err();
     assert!(e.contains("\"dms.no_record\""), "{e}");
-    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" }), AT).unwrap_err();
+    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" })).unwrap_err();
     assert!(e.contains("\"dms.no_record\""), "{e}");
     assert_eq!(status_of("dms.no_record"), 404);
     assert!(system.ops().is_empty(), "{:?}", system.ops());
+}
+
+/// A later result of a drone empties `dismissed` (no flag beside `ok` or `failed`); a record never
+/// dismissed gets no `dismissed` in its update.
+#[test]
+fn a_new_result_empties_the_dismissal() {
+    let dismissed = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "skipped",
+                            "mdTries": 3, "dismissed": true });
+    let system = carrier(doc("application/pdf", &[], json!({})), vec![record(RR, RREC, ID, dismissed)]);
+    let state = crate::records::read_record_state(&system, RR, ID).unwrap();
+    let attempt: serde_json::Map<String, Value> = [("mdOutcome".to_string(), json!("ok"))].into_iter().collect();
+    let order = state.first_update(attempt.clone()).unwrap();
+    let values = &order["ops"][0]["types"][RR];
+    assert_eq!(values["mdOutcome"], "ok");
+    assert!(values.get("dismissed").is_some_and(Value::is_null), "{order}");
+
+    let plain = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 1 });
+    let system = carrier(doc("application/pdf", &[], json!({})), vec![record(RR, RREC, ID, plain)]);
+    let state = crate::records::read_record_state(&system, RR, ID).unwrap();
+    let order = state.first_update(attempt).unwrap();
+    assert!(order["ops"][0]["types"][RR].get("dismissed").is_none(), "{order}");
+    let unpack = json!({ "unpackOutcome": "skipped", "unpackTries": 3, "unpackParts": 0, "unpackBytes": 0, "dismissed": true });
+    let system = carrier(doc("application/zip", &[], json!({})), vec![record(UR, UREC, ID, unpack)]);
+    let state = crate::records::read_record_state(&system, UR, ID).unwrap();
+    let attempt: serde_json::Map<String, Value> = [("unpackOutcome".to_string(), json!("failed"))].into_iter().collect();
+    let order = state.first_update(attempt).unwrap();
+    assert!(order["ops"][0]["types"][UR].get("dismissed").is_some_and(Value::is_null), "{order}");
 }

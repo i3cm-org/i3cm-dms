@@ -795,12 +795,15 @@ again. Same callers and checks as `retry`. As the module's carrier the record
 is closed with the outcome `skipped` (`mdOutcome` or `unpackOutcome`; the tries
 stay), and its note (`mdNote` or `unpackNote`) says `dismissed`, followed by the
 caller's `note` (on one line, at most 500 characters) and the earlier note (at
-most 2000 characters in all); `dismissedBy` (the caller's account id) and
-`dismissedAt` say who and when, which tells a dismissal from a tool's
-`skipped`. Every reset of the record (`retry`, new content, `md` ended) empties
-them. The update is bound to the record's version as read: a record written
+most 2000 characters in all), and `dismissed: true` tells a dismissal from a
+tool's `skipped`. Every reset of the record (`retry`, new content, `md`
+ended) and every later result (`render`, `addParts`, `finishUnpack`) empties
+`dismissed`. Who dismissed and when is in the record's version list
+(`GET /v1/objects/{id}/versions`: `at` and `account`, the calling person of the
+module operation); it needs `history` on the record, which
+`dms:preparationResponsible` holds, and cannot be filtered by account. The update is bound to the record's version as read: a record written
 meanwhile fails the call with `version.changed` and a hint to read it again. A
-second `dismiss` of a record dismissed already (`dismissedAt` set, still
+second `dismiss` of a record dismissed already (`dismissed` true, still
 `skipped`) answers `dismissed: true` again and writes nothing. No work list
 takes a record closed so; the record leaves the given-up condition and its task
 comes off (`task: "detached"`), from a fresh read. The document, its texts,
@@ -1161,8 +1164,9 @@ the result, see
 Accepts the final failure mark `id` (`dms:UpgradeFailure` with `tries` 3 or
 more) without trying the object again. Same callers as `upgradeStock` (a clerk
 in the module room or above, or `dms:stockResponsible`). As the module's
-carrier the mark gets `acceptedAt` and `acceptedBy`, the caller's account id
-(once: a mark accepted already is not written again), and its task comes off (`task: "detached"`), from a fresh read.
+carrier the mark gets `acceptedAt` (once: a mark accepted already is not
+written again; who accepted it is in the mark's version list, readable with
+`history`, which `dms:stockResponsible` and `dms:clerk` hold on the marks), and its task comes off (`task: "detached"`), from a fresh read.
 The mark stays: every step still passes the object over, and the report counts
 it in `failed`, until a run with `retryFailed` deletes the marks, accepted ones
 included, and tries the objects again. A mark below three tries is

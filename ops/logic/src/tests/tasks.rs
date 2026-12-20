@@ -362,7 +362,7 @@ fn accepting_a_final_mark_takes_its_task_off() {
     let orders = f.orders.borrow().clone();
     assert_eq!(
         orders[0],
-        json!([{ "op": "update", "id": ID, "types": { crate::UPGRADE_FAILURE: { "acceptedAt": "2026-12-20T10:00:00Z", "acceptedBy": "acc-stock" } } }])
+        json!([{ "op": "update", "id": ID, "types": { crate::UPGRADE_FAILURE: { "acceptedAt": "2026-12-20T10:00:00Z" } } }])
     );
     assert_eq!(orders[1], Value::Array(crate::task::detach_ops(ID)));
     assert!(
@@ -422,6 +422,23 @@ fn accepted_marks_have_a_named_filter() {
     let flat = super::module_flat();
     assert!(flat.contains(r#"acceptedFailures: { type: "dms:UpgradeFailure", where: "acceptedAt.exists()" }"#));
     let types = include_str!("../../../../i3cm/types/documents.ts");
-    assert!(types.contains("acceptedBy?: string;"));
-    assert_eq!(types.matches("dismissedBy?: string;").count(), 2);
+    assert!(!types.contains("acceptedBy") && !types.contains("dismissedBy") && !types.contains("dismissedAt"));
+    assert_eq!(types.matches("dismissed?: boolean;").count(), 2);
+    // who accepted or dismissed is read from the version list: `history` where the roles read them
+    for (profile, right) in [
+        ("clerk", r#"art: ["read", "history"], types: ["dms:UpgradeFailure"]"#),
+        (
+            "stockResponsible",
+            r#"art: ["read", "create", "history"], types: ["dms:UpgradeFailure"]"#,
+        ),
+        (
+            "preparationResponsible",
+            r#"art: ["read", "history"], types: ["dms:RenderRecord", "dms:UnpackRecord"]"#,
+        ),
+    ] {
+        let at = flat.find(&format!(r#"{{ name: "{profile}""#)).unwrap();
+        let rest = &flat[at..];
+        let end = rest[1..].find("{ name: ").map_or(rest.len(), |e| e + 1);
+        assert!(rest[..end].contains(right), "{profile}");
+    }
 }

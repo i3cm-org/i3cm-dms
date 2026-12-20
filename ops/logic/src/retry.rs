@@ -293,7 +293,7 @@ fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
         json!({ "unpackState": "stale" })
     } else if parts.kept > 0 {
         json!({ "unpackState": null, "unpackOutcome": "skipped", "unpackNote": format!("frozen parts kept: {}", parts.kept),
-                "dismissedBy": null, "dismissedAt": null })
+                "dismissed": null })
     } else {
         ops.extend(crate::mdplain::end_md_texts(id, view));
         Value::Object(reset_unpack_values(None, crate::view::content_sha(view)))
@@ -347,18 +347,20 @@ pub const HINT_DISMISS_CHANGED: &str =
 /// for the callers of `retry` ([`check_retry`]). As the carrier `system`, the document's record
 /// is closed with the outcome `skipped` (`mdOutcome` or `unpackOutcome`; the tries stay), its note
 /// says `dismissed`, with the caller's `note` (on one line, at most [`MAX_DISMISS_CALLER_NOTE`]
-/// characters) and the earlier note after it, and `dismissedBy` (the caller's account) and
-/// `dismissedAt` say who and when, which sets a dismissal apart from a tool's `skipped`. The
+/// characters) and the earlier note after it, and `dismissed: true` sets a dismissal apart from a
+/// tool's `skipped` (who and when: the record's version list, `GET /v1/objects/{id}/versions`,
+/// which names the calling account of a module operation). The
 /// update is bound to the record's version as read (`version.changed` with a hint when someone
 /// wrote it meanwhile: read it again). No work list takes a record closed so, and it leaves the
 /// given-up filter: its task comes off, from a fresh read. The document, its texts, images and
-/// parts stay as they are. `retry` and new content reset the record, the dismissal included.
+/// parts stay as they are. `retry`, new content and every later result of a drone empty
+/// `dismissed`.
 /// Dismissing a record dismissed already writes nothing and answers the same. A record that is
 /// not given up is `dms.not_given_up` (use `retry`, or wait for the work); a document without
 /// such a record is `dms.no_record` (404), as in `retry` for a caller who is no clerk there. A
 /// document that is gone is answered as `retry`
 /// answers it (its records go).
-pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
+pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let note = opt_str(params, "note")?;
     let (checked, answer) = start_retry(caller, system, params)?;
     if let Some(a) = answer {
@@ -377,7 +379,7 @@ pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) 
     }
     // dismissed already (and not reset since): the same answer, nothing written
     if let Some((r, rv)) = records.first()
-        && attribute(rv, type_, "dismissedAt").is_some_and(|v| !v.is_null())
+        && attribute(rv, type_, "dismissed").and_then(Value::as_bool) == Some(true)
         && attribute(rv, type_, outcome_attr).and_then(Value::as_str) == Some("skipped")
     {
         let mut out = json!({ "id": id, "dismissed": true });
@@ -411,9 +413,7 @@ pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) 
     let mut values = serde_json::Map::new();
     values.insert(outcome_attr.into(), json!("skipped"));
     values.insert(note_attr.into(), json!(text));
-    let me = caller.me()?;
-    values.insert("dismissedBy".into(), if me.is_empty() { Value::Null } else { json!(me) });
-    values.insert("dismissedAt".into(), json!(now));
+    values.insert("dismissed".into(), json!(true));
     let ops = json!([{ "op": "update", "id": r, "types": { type_: values } }]);
     // bound to the version read: a drone or person who wrote the record meanwhile wins
     let order = match rv.get("_version").filter(|v| v.is_number()) {

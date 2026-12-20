@@ -89,10 +89,10 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   archive lists) describe the last one. `inputSha256` as at the rendering
   record; `unpackRun` (since 0.6.0-alpha.3) counts the contents of the archive
   that replaced parts were stored for, empty before the first replacement.
-  Both records carry `dismissedBy` and `dismissedAt` (since 0.6.0-alpha.4):
-  the account id and the time of a `dismiss` that closed the work given up as
-  `skipped`; only `dismiss` sets them, and every reset of the record empties
-  them.
+  Both records carry `dismissed` (since 0.6.0-alpha.4): true when `dismiss`
+  closed the work given up as `skipped`; only `dismiss` sets it, and every
+  reset of the record and every later result empties it. Who and when is in
+  the record's version list (`history`).
 - `dms:UpgradeFailure`: the mark of an object whose writing failed in
   `upgradeStock` for a reason other than a lock or a version conflict, in the
   work room (`objectId`, `step`, `cause`, the kernel's `error_id`, and `tries`,
@@ -100,9 +100,9 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   by clerks. Below 3 the object is tried again in the next pass and the mark
   goes when it comes through; at 3 the mark is final, and every step passes the
   object over until a run with `retryFailed` deletes the marks, or the document
-  is deleted (hook `onGone`). `acceptedAt` and `acceptedBy` (since 0.6.0-alpha.4,
-  the account's id) say when and by whom a final mark was accepted with
-  `acceptFailure` (named filter `acceptedFailures`): the mark stays and the
+  is deleted (hook `onGone`). `acceptedAt` (since 0.6.0-alpha.4) says when a final
+  mark was accepted with `acceptFailure` (named filter `acceptedFailures`; who
+  accepted it is in the mark's version list): the mark stays and the
   object is still passed over, but the mark carries no task. A mark of 0.5.1 has no `tries` and counts none (see
   [operations.md](operations.md#upgradestock)).
 - `dms:Rendition` and `dms:UnpackAttempt`: the records of versions before

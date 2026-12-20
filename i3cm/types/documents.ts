@@ -112,9 +112,10 @@ export class Document {
  *   written when the record is created or reset and with each result; the content hook compares
  *   it with the document's to tell new content from the same bytes written again. Empty in records
  *   made before the content, and in records of earlier versions until `dms:upgradeStock` fills it.
- * - `dismissedBy`, `dismissedAt`: who (the account's id) and when accepted the rendering given up
- *   with `dms:dismiss` instead of trying again; the outcome is then `skipped`. Set only by
- *   `dms:dismiss`, so a dismissal is told from a tool's `skipped`.
+ * - `dismissed`: true when someone accepted the rendering given up with `dms:dismiss` instead of
+ *   trying again; the outcome is then `skipped`. Set only by `dms:dismiss`, so a dismissal is told
+ *   from a tool's `skipped`; who and when is in the record's version list. Emptied by every reset
+ *   and every later result.
  *
  * Every way of starting again (new content, `md` ended, `dms:retry`) empties all fields of an
  * attempt, the docling fields, the backlog mark and the dismissal included.
@@ -141,8 +142,7 @@ export class RenderRecord {
   @indexed doclingBacklog?: boolean;
   doclingNote?: string;
   inputSha256?: string;
-  dismissedBy?: string;
-  dismissedAt?: DateTime;
+  dismissed?: boolean;
 }
 
 /**
@@ -165,8 +165,7 @@ export class RenderRecord {
  * - `unpackRun`: counts the new contents of the archive; parts carry the run they were stored or
  *   confirmed in (`archiveRun`), so that the next unpacking keeps the unchanged parts of earlier
  *   content and deletes the others.
- * - `dismissedBy`, `dismissedAt`: as at `dms:RenderRecord`, for an unpacking given up; emptied
- *   when the record is reset.
+ * - `dismissed`: as at `dms:RenderRecord`, for an unpacking given up.
  */
 @ns("dms") @noFreeze
 export class UnpackRecord {
@@ -186,8 +185,7 @@ export class UnpackRecord {
   unpackNote?: string;
   inputSha256?: string;
   unpackRun?: Int;
-  dismissedBy?: string;
-  dismissedAt?: DateTime;
+  dismissed?: boolean;
 }
 
 /**
@@ -201,9 +199,9 @@ export class UnpackRecord {
  *   mark goes when it comes through in that step; at 3 the mark is final: every step passes the
  *   object over, also in later runs, until a run with `retryFailed` deletes the marks. A mark of
  *   0.5.1, without `tries`, counts none.
- * - `acceptedAt`, `acceptedBy`: when and by whom (the account's id) the final failure was accepted
- *   with the operation `acceptFailure` instead of trying again: the object is still passed over,
- *   and the mark carries no task.
+ * - `acceptedAt`: when the final failure was accepted with the operation `acceptFailure` instead
+ *   of trying again (who: the mark's version list): the object is still passed over, and the mark
+ *   carries no task.
  * When it was marked first is the object's own creation time.
  */
 @ns("dms") @noFreeze
@@ -213,7 +211,6 @@ export class UpgradeFailure {
   cause?: string;
   tries?: Int;
   acceptedAt?: DateTime;
-  acceptedBy?: string;
 }
 
 /**

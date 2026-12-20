@@ -283,13 +283,18 @@ settles its object and so takes the task off, without fixing the cause:
   channel is given up), for `intakeResponsible` or a channel admin;
 - a rendering or unpacking given up: `dismiss {id, what, note?}` (`id` the document's, `what`
   `render` or `unpack`), for `preparationResponsible` or a clerk in a room of the document. The
-  record is closed as `skipped` with the note `dismissed` and the caller's note, and
-  `dismissedBy`/`dismissedAt` name the account and the time; the document stays without text, or
-  without its parts, until someone runs `retry`;
+  record is closed as `skipped` with the note `dismissed`, the caller's note and the flag
+  `dismissed`; the document stays without text, or without its parts, until someone runs `retry`;
 - a final failure mark: `acceptFailure {id}` (`id` the mark's), for `stockResponsible` or a clerk
-  in the module room. The mark stays, with `acceptedAt` and `acceptedBy`, and the named filter
+  in the module room. The mark stays, with `acceptedAt`, and the named filter
   `@dms:acceptedFailures` lists such marks: the upgrade keeps passing the object over
   and counts it in `failed`, until a run with `retryFailed` deletes the marks and tries again.
+
+Who dismissed or accepted, and when, is in the object's version list
+(`GET /v1/objects/<record or mark id>/versions`: `at` and `account` of each version; for these
+operations `account` is the person who called them). Reading it needs `history`: on the records
+`preparationResponsible` has it, on the marks `stockResponsible` and `clerk` (since
+0.6.0-alpha.4). The list cannot be filtered by account.
 
 **After the upgrade** to 0.6.0-alpha.3, a run of `upgradeStock` gives what is already open its task
 (see [../operator/README.md](../operator/README.md#upgrading-to-060-alpha3)).

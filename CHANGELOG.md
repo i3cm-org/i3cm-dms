@@ -24,19 +24,26 @@ A pre-release on the way to 0.6.0.
 - `dismiss {id, what: "render" | "unpack", note?}` accepts a rendering or unpacking given up
   without trying again, for the callers of `retry`: the record is closed as `skipped` (tries kept)
   with the note `dismissed`, the caller's note (one line, at most 500 characters) and the earlier
-  note, so no work list takes it and its task comes off. `dismissedBy` (the caller's account id)
-  and `dismissedAt`, new on both records, say who and when, and set a dismissal apart from a
-  tool's `skipped`; every reset of the record (`retry`, new content, `md` ended) empties them. The
+  note, so no work list takes it and its task comes off. The flag `dismissed`, new on both records,
+  sets a dismissal apart from a tool's `skipped`; every reset (`retry`, new content, `md` ended)
+  and every later result of a drone (`render`, `addParts`, `finishUnpack`) empties it. Who
+  dismissed and when is in the record's version list (see below). The
   update is bound to the record's version (`version.changed` with a hint to read it again). A
   second `dismiss` of a record dismissed already answers the same and writes nothing. Work not
   given up is `dms.not_given_up` (409); a document without a record of that kind is
   `dms.no_record` (404).
 - `acceptFailure {id}` accepts a final failure mark of `upgradeStock` without trying again, for
-  the callers of `upgradeStock`: the mark gets the new attributes `acceptedAt` and `acceptedBy`
-  (the caller's account id), stays (the object is still passed over and counted in `failed`), and
-  its task comes off. The named filter `acceptedFailures` lists accepted marks. A mark below three tries is
+  the callers of `upgradeStock`: the mark gets the new attribute `acceptedAt`, stays (the object is
+  still passed over and counted in `failed`), and its task comes off. The named filter `acceptedFailures` lists accepted marks. A mark below three tries is
   `dms.not_final` (409). The step `tasks` and its named filter `upgradeTaskMarks` leave accepted
   marks out. `retryFailed` deletes accepted marks as well.
+- Who dismissed a record or accepted a mark, and when, is not stored twice: the kernel's version
+  list of the object (`GET /v1/objects/{id}/versions`) names `at` and `account` of each version,
+  and for a module operation `account` is the calling person, not the carrier. It needs `history`
+  on the object and cannot be filtered by account. `clerk` and `stockResponsible` gain `history` on
+  `dms:UpgradeFailure` (both read the marks already); `preparationResponsible` has `history` on the
+  records already. `clerk` gets no `history` on the records: the module recognises
+  `preparationResponsible` by that right in `retry` and `dismiss`.
 - Every task of `dms` now has a way to settle its object without fixing the cause: `setChannelState`
   with `paused` or `retired` for a failing channel (as before), `dismiss` for records, and
   `acceptFailure` for marks.

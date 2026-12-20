@@ -1273,7 +1273,8 @@ fn module_declares_channels() {
     // the marker by which `upgradeStock` recognises the stock role: create on the marks, which no
     // other profile shipped holds (granting the profile grants the operation)
     assert!(
-        profile("stockResponsible").contains(r#"{ sign: "+", art: ["read", "create"], types: ["dms:UpgradeFailure"], room: "dms-work" }"#)
+        profile("stockResponsible")
+            .contains(r#"{ sign: "+", art: ["read", "create", "history"], types: ["dms:UpgradeFailure"], room: "dms-work" }"#)
     );
     assert!(
         profile("preparationResponsible").contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" }"#)
@@ -1289,7 +1290,7 @@ fn module_declares_channels() {
     // no other profile shipped carries the markers of the two roles
     for (role, marker) in [
         ("preparationResponsible", r#""history"], types: ["dms:RenderRecord""#),
-        ("stockResponsible", r#""create"], types: ["dms:UpgradeFailure""#),
+        ("stockResponsible", r#""create", "history"], types: ["dms:UpgradeFailure""#),
     ] {
         let profiles = &flat[flat.find("export const profiles").unwrap()..flat.find("export const carriers").unwrap()];
         assert_eq!(profiles.matches(marker).count(), 1, "{role}: the marker {marker} once");

@@ -36,7 +36,8 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["write", "delete"], types: ["dms:Image"], room: "root" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     { sign: "+", art: ["read"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
-    { sign: "+", art: ["read"], types: ["dms:UpgradeFailure"], room: "dms-work" } ] },
+    /** `history`: who accepted a failure, and when, is in the mark's version list */
+    { sign: "+", art: ["read", "history"], types: ["dms:UpgradeFailure"], room: "dms-work" } ] },
   /**
    * Reads the documents (with their images) of one inbound channel and the channel itself. Assigned by an administrator at the room of the channel (`room` in the assignment);
    * an assignment without a room acts at the empty placeholder room `dms-nobody` and reads nothing.
@@ -119,7 +120,7 @@ export const profiles: ProfileDef[] = [
    * upgrade passes over every object that has a mark (until `retryFailed`).
    */
   { name: "stockResponsible", rights: [
-    { sign: "+", art: ["read", "create"], types: ["dms:UpgradeFailure"], room: "dms-work" },
+    { sign: "+", art: ["read", "create", "history"], types: ["dms:UpgradeFailure"], room: "dms-work" },
     /** the tasks at final failure marks (named filter `stockTasks`) */
     { sign: "+", art: ["read", "write"], types: ["tasks:Task"], room: "dms-work" } ] },
   /**
@@ -502,7 +503,7 @@ export const filters: Record<string, FilterDef> = {
     and mdStage in ('docling', 'convert', 'text') and not(mdStage = 'text' and mediaType = 'application/pdf')` },
   upgradeTaskUnpackRecords: { type: "dms:UnpackRecord", where: `unpackState.empty() and unpackOutcome = 'failed' and not(unpackTries < 3)` },
   upgradeTaskMarks: { type: "dms:UpgradeFailure", where: "tries.exists() and not(tries < 3) and acceptedAt.empty()" },
-  /** Failure marks accepted with `acceptFailure` (`acceptedAt`, `acceptedBy`): objects the upgrade passes over by decision, for the role responsible for the stock. */
+  /** Failure marks accepted with `acceptFailure` (`acceptedAt`): objects the upgrade passes over by decision, for the role responsible for the stock. */
   acceptedFailures: { type: "dms:UpgradeFailure", where: "acceptedAt.exists()" },
   /**
    * The tasks the module attached, open (the named filter `tasks:open`: neither `done` nor
