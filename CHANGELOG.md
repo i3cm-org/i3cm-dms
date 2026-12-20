@@ -6,7 +6,10 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 ## 0.6.0-alpha.4
 
-Requires kernel 0.12.7 or later and the module `tasks` 0.7.0-alpha.9 or later, as 0.6.0-alpha.3.
+Requires kernel 0.12.7 or later and **the module `tasks` 0.7.0-alpha.11 or later** (was 0.7.0-alpha.9):
+`tasks` 0.7.0-alpha.11 ends `series`, `occurrences`, `current` and `currentOf` links of tasks with
+a role in an upgrade step and refuses them from then on (`tasks.role_not_allowed`); `dms` never
+sets them and still ends every link of its task before the detach.
 A pre-release on the way to 0.6.0.
 
 ### Breaking
@@ -59,7 +62,6 @@ A pre-release on the way to 0.6.0.
 - `retry` by a caller who reads the document but is no clerk in its rooms (the role responsible for
   the preparation) answered `rights.denied` when the document has no record of that kind, because
   the role is recognised on the record. It now answers `dms.no_record` (404), as `dismiss` does.
-- CI checks the module against `tasks` 0.7.0-alpha.10; the stated minimum stays 0.7.0-alpha.9.
 
 ### Known limits
 

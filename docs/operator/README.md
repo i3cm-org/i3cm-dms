@@ -21,7 +21,7 @@ render and unpack documents.
 | 0.6.0-alpha.1 (pre-release) | 0.12.7 or later (`minKernel`; checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.7`) | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.2 (pre-release) | 0.12.7 or later | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.3 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.9 or later** | `i3cm:module@0.11.0` |
-| 0.6.0-alpha.4 (pre-release) | 0.12.7 or later; requires the module `tasks` 0.7.0-alpha.9 or later | `i3cm:module@0.11.0` |
+| 0.6.0-alpha.4 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.11 or later** | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -103,6 +103,10 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 
 ## Upgrading to 0.6.0-alpha.4
 
+0. **Install `tasks` 0.7.0-alpha.11 or later first.** It adds an upgrade step that ends `series`,
+   `occurrences`, `current` and `currentOf` links of tasks with a role, and refuses such links
+   from then on (`tasks.role_not_allowed`, 422). `dms` never sets them; it still ends every link of
+   its task before it takes the task off. CI checks the module against `tasks` 0.7.0-alpha.11.
 1. **The view `dms:inbox` is now `dms:unfiled`** ("To file", "Zu ordnen"): the same documents
    (without a document date, parts of archives left out) under a name that is not taken for the
    frame's inbox of tasks. **Breaking:** links with `#a=dms:inbox`, file-system paths under the old
@@ -133,8 +137,8 @@ given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock`
    declaration has no field for the smallest version of a required module: an older `tasks` lacks
    the attribute `role` and its rules (only the carrier of the module whose type the object
    carries sets it), the named filter `tasks:open` without `cancelled`, or the refusal of links
-   under tasks with a role. CI checks the module against the catalog of `tasks` 0.7.0-alpha.10
-   (the stated minimum stays 0.7.0-alpha.9).
+   under tasks with a role. CI checks the module against the catalog of `tasks` 0.7.0-alpha.9
+   (0.7.0-alpha.11 since 0.6.0-alpha.4).
 2. **At the sync of the tenant** nothing is written: the lifecycle hook attaches no tasks. The
    carrier `system` gains the rights on `tasks:Task` in `dms` and `dms-work`, and the three role
    profiles read and write it there. The records gain `inputSha256`, unpacking records
@@ -183,7 +187,7 @@ given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock`
    - An archive whose content flips from one version to another and back while an unpacker that
      holds no lock is at work can end `ok` with fewer parts. Unpackers hold the record's lock.
    - The names the attach empties and the ends the detach ends follow `tasks:Task` of the pinned
-     `tasks` (0.7.0-alpha.10); CI compares them with the pinned catalog.
+     `tasks` (0.7.0-alpha.11); CI compares them with the pinned catalog.
    - A frozen image of an earlier `md` is kept, not deleted, when the content is replaced
      (`imagesKept` in the hook's answer).
    - Parts left over from an archive that is no longer one (its unpacking record is gone and
@@ -407,7 +411,7 @@ to it in a background sync; until then the tenant answers `503 tenant.syncing`.
 ## What the module needs
 
 - **No configuration of its own.** It reads no settings and opens no connections.
-- **The module `tasks`, 0.7.0-alpha.9 or later** (since 0.6.0-alpha.3): the work of the responsible
+- **The module `tasks`, 0.7.0-alpha.11 or later** (since 0.6.0-alpha.4; 0.7.0-alpha.9 for 0.6.0-alpha.3): the work of the responsible
   roles is attached as tasks.
 - **Its rooms.** The module room `dms`, the work room `dms-work` and the empty placeholder room
   `dms-nobody` are created by the kernel for the module in every tenant. If `dms` is missing, operations fail with `dms.no_module_room`. Nothing belongs in
