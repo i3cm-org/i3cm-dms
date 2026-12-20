@@ -832,59 +832,117 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 
 ### `sweepRecords`
 
-`{after?, skip?}` → `{deleted, kept?, staled?, marksCleared?, relinked?, skipped?, fullScan?, next?}`
+`{after?, skip?}` → `{deleted, kept?, staled?, reset?, marksCleared?, relinked?, skipped?, fullScan?, next?}`
 
 Deletes records whose document is gone, and loose images and parts whose whole
 is gone: ways that run no hooks (redacting, restoring, purging an object) can
 leave them, and `onGone` deletes at most 50 loose objects per deleted document.
-For a clerk in the module room (`rights.denied` otherwise). One page of at most
-50 objects per call, first the rendering records, then the unpacking records,
-then loose images, then loose parts; `next` is the cursor for the next call
-(pass it unchanged as `after`; a value of another form is `dms.bad_params`),
-and it is absent at the end. A record is deleted only when its document cannot
-be found by the module's carrier. A loose object is deleted only by its own
-mark: `looseOf` set, created by the module's carrier, its end at the whole
-(`of`, `containerOf`) empty, and the whole named in `looseOf` not found by the
-carrier. An image or document without `looseOf`, or created by someone else,
-is never deleted here, however unbound. A frozen loose object
-whose whole is gone stays and is counted in `kept` (deleting it would take back
-the whole call). A record under an agent's
-lock fails the call with `lock.held` and a hint; try again later.
+It also links records back to their document and settles documents with the
+mark of new content (below). For a clerk in the module room (`rights.denied`
+otherwise). The module's schedule [`sweepSchedule`](#sweepschedule) runs the
+same steps on its own; a clerk's calls are for a sweep now.
 
-Last (`next: "pending:"`, since 0.6.0-alpha.5) it settles documents with the
-mark `contentPending`: a record of a kind the document's current media type
-no longer has is deleted (counted in `deleted`; an unpacking record whose
-archive still has parts is set `stale` instead, `staled`), and the mark is
-emptied, with `caughtUp` at the records, once every record left caught up
-(`marksCleared`). A record caught up counts only for the content it was
-caught up to (`caughtUp` and its `inputSha256` the document's current hash).
-A document whose records still wait for a drone is not written. At most one
-document is written per call, in an order bound to its version, and `next`
-points just past it. Known limit: the kernel has no savepoints, and a
-refused order fails the whole call even when module code goes on, and the
-module cannot see a lock before it writes. So a record under a drone's lock
-fails that call with `dms.sweep_locked` (409): the module's own error, since
-the kernel would put its own `lock.held` back in place of a passed-on one,
-with `params.skipped` and `params.next`, the cursor past the document. The
-next call with the same `after` tries the document again; a caller that has
-tried about three times goes on with `params.next`, or calls with the same
-`after` and `skip: true`, which passes over the first marked document that
-needs a write and names it in `skipped`. Documents before it that need
-nothing are passed over in the same call.
+**One write per call** (since 0.6.0-alpha.6; before, the record parts wrote a
+whole page in one order). Each call looks at one page of one part and writes
+at most one item: first the rendering records, then the unpacking records, then
+loose images, then loose parts, last the marked documents (pages of 50 objects,
+of the marked documents 10). `next` is the cursor for the next call: past the
+item written, else past the page, or the next part (`unpack:`, `image:`,
+`part:`, `pending:`); pass it unchanged as `after` (a value of another form is
+`dms.bad_params`). It is absent at the end of the pass. Calls that found
+nothing to write go on page by page.
+
+A record is deleted only when its document cannot be found by the module's
+carrier. A loose object is deleted only by its own mark: `looseOf` set,
+created by the module's carrier, its end at the whole (`of`, `containerOf`)
+empty, and the whole named in `looseOf` not found by the carrier. An image or
+document without `looseOf`, or created by someone else, is never deleted here,
+however unbound. A frozen loose object whose whole is gone stays and is
+counted in `kept`.
+
+**A lock.** The kernel has no savepoints: a refused order fails the whole call
+even when module code goes on, and the module cannot see a lock before it
+writes. An item under a drone's lock fails that call with `dms.sweep_locked`
+(409): the module's own error, since the kernel would put its own `lock.held`
+back in place of a passed-on one, with `params.id` and `params.skipped` (the
+item), `params.lock` (the kernel's lock) and `params.next`, the cursor past the
+item. The next call with the same `after` tries the item again; a caller that
+has tried about three times goes on with `params.next`, or calls with the same
+`after` and `skip: true`: that call passes over the first item that needs a
+write, in any part, writes nothing, names it in `skipped` and answers `next`
+past it (since 0.6.0-alpha.6; in 0.6.0-alpha.5 `skip` applied to the marked
+documents only and went on to write the next one). A skipped item comes back
+in the next full pass.
+
+**Marked documents** (`next: "pending:"`, since 0.6.0-alpha.5): a record of a
+kind the document's current media type no longer has is deleted (counted in
+`deleted`; an unpacking record whose archive still has parts is set `stale`
+instead, `staled`), and the mark is emptied, with `caughtUp` at the records,
+once every record left caught up (`marksCleared`). A record counts as caught
+up when its `inputSha256` is the document's current hash and it says
+`caughtUp`; since 0.6.0-alpha.6 also without the flag when its `mediaType` and
+`mdStage` fit the current media type (records from before the flag). A
+rendering record that says `hasMd` while the document has no `md` (the content
+was replaced and put back while the mark stood, and the `md` of the first
+content was ended in between) never counts as caught up: the sweep resets it
+for the current content (`reset`, since 0.6.0-alpha.6), so that the work lists
+take it again. A document whose records still wait for a drone is not written.
+The write is bound to the document's version.
 
 A record whose end `document` was ended while its document is there gets
 the link back in the record parts of the sweep (`relinked`), unless the
 document has another record of the kind: the work lists read the mark only
 through that end (`document.contentPending`), so such a record would
 otherwise be offered by its own fields alone, and one with outcome `ok`
-never again. A kernel that does not take the query for an empty end
-`document` is served by looking at every record with its references; the
-answer then says `fullScan: true`.
+never again.
 
 The records are found by a query for an empty end `document`. A kernel that
 does not take that query (`path.bad_filter`, `query.path_not_allowed`,
 `filter.bad`) is served by going through all records page by page, which takes
-more calls.
+more calls; the answer then says `fullScan: true`.
+
+### `sweepSchedule`
+
+`{scheduled}` → `{deleted, kept?, staled?, reset?, marksCleared?, relinked?, steps, writes, mode, skipped?, passEnded?, next?}`;
+the first run `{started: true}`
+
+The module's schedule (since 0.6.0-alpha.6), declared in `module.ts` as
+`{ op: "sweepSchedule", rrule: "FREQ=MINUTELY;INTERVAL=15" }`: the kernel runs
+it every 15 minutes in every tenant as the module's first carrier, `system`, in
+one order, with the time of the occurrence in `scheduled`. Any other caller is
+refused (`rights.denied`); a clerk calls `sweepRecords`. A tenant administrator
+of a development tenant runs it once with the kernel's on-demand route for
+schedules.
+
+It goes through the steps of `sweepRecords`, one write per item, from a cursor
+it keeps in the module's state object `dms:SweepState` in the work room
+(`cursor`, `ranAt`, `writes`, `passEndedAt`). The first run only creates that
+object. A run looks at most 40 pages, writes at most its budget of items (32 at
+most), ends after 4 s once it has made a step, and ends at the end of a pass
+(`passEnded`, `passEndedAt`); the next run starts a new pass.
+
+**Getting past a lock held for good.** A write refused for a lock fails the
+whole run, and the kernel takes it back: nothing is written, the state
+included, and the run is not counted as a failure (the module passes the
+kernel's `lock.held` on, a passing conflict for the scheduler, which tries the
+occurrence again while it is due). The run therefore tells failed occurrences
+by the gap between its `scheduled` time and `ranAt`, the time of the last run
+that came through:
+
+| gap since the last run that came through | `mode` |
+|---|---|
+| up to one and a half intervals (on time) | `{"writes": n}`, twice the budget of that run, at most 32 |
+| up to two and a half intervals (one occurrence failed) | `{"writes": 1}`: only the first item from the cursor; a run with many writes that failed at a later item comes through this way, one item at a time, and doubles again |
+| more (two or more failed) | `"skip"`: the first item from the cursor that needs a write (the one the earlier runs failed at) is passed over and named in `skipped`; nothing else is written, and the cursor moves past it |
+
+So a lock held for good costs about three occurrences (45 minutes) and never
+stops the sweep: the items after the locked one are reached, and the locked
+one comes back in the next full pass. A long pause of the scheduler reads like
+failed occurrences and costs one item passed over, which also comes back.
+Another refused write (not a passing conflict) counts as a failure of the
+generator; the next runs pass the item over the same way, so the schedule does
+not come to rest at three failures in a row unless the state object itself
+cannot be written.
 
 ### `upgradeStock`
 
@@ -1282,7 +1340,13 @@ records only:
    and the lists go by its own fields; emptying the mark empties `caughtUp`
    too; `caughtUp` counts only while the record's `inputSha256` is the
    current content's, and a record the content hook creates while it marks
-   the document says `caughtUp` at once (it is on the current content). A
+   the document says `caughtUp` at once (it is on the current content).
+   Since 0.6.0-alpha.6 a record without the flag on the current content
+   whose `mediaType` and `mdStage` fit the current media type counts as
+   caught up too (records from before the flag), and a rendering record that
+   says `hasMd` while the document has no `md` never does: it is stale, and
+   the sweep resets it (content A, then B, then A again while the mark stood
+   ended the `md` of A in between). A
    given-up task of a record whose kind the new media type has not comes off
    with the sweep or the step `contentPending` (they delete the record), or
    with the step `tasks` of `upgradeStock`; the content hook does not write
@@ -1333,6 +1397,12 @@ written through a view), as the module's carrier:
   is back in its work list, whoever ended `md`.
 - A document without a record whose media type a tool family handles gets
   one.
+- A document with the mark `contentPending`: only a record caught up with the
+  current content is kept in step when `md` is written; when `md` is ended
+  under the mark (a rewrite of the content ends the derived texts), no record
+  is written (since 0.6.0-alpha.6): a drone may hold the record's lock, and an
+  upload never waits for one. A record that then claims an `md` the document
+  no longer has is stale; the drone's next write or the sweep resets it.
 
 It writes only what differs, which ends the hook chain. While a renderer holds
 the lock on the record, the write fails with `lock.held` and a hint, and the
@@ -1420,7 +1490,7 @@ next step) and `status` (the HTTP status).
 | `dms.too_many_images` | 422 | `render`: more than 500 images of an earlier `md` to replace |
 | `dms.concern_not_readable` | 422 | `import`: the caller cannot read an object named in `concerns` (`params.concern`) |
 | `dms.too_many_duplicates` | 422 | `addParts`: too many documents with the paths of the call to check (`import` answered it up to 0.5.4 for more than 10,000 documents with the same content; since 0.6.0-alpha.1 it stores the document without `duplicateOf`) |
-| `dms.sweep_locked` | 409 | since 0.6.0-alpha.5: `sweepRecords` met a lock on a record of a marked document; `params.next` passes over it |
+| `dms.sweep_locked` | 409 | since 0.6.0-alpha.5: `sweepRecords` met a lock on an item it would write (since 0.6.0-alpha.6 in every part); `params.next` passes over it |
 | `dms.document_managed` | 409 | since 0.6.0-alpha.5: a create or update of a document that sets or empties `contentPending`, by anyone but the module's carriers (hook `guardDocument`) |
 | `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes` or `ingestRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |

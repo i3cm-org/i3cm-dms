@@ -23,6 +23,7 @@ render and unpack documents.
 | 0.6.0-alpha.3 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.9 or later** | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.4 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.11 or later** | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.5 (pre-release) | 0.12.7 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.6.0-alpha.6 (pre-release) | 0.12.7 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -102,6 +103,27 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
+## Upgrading to 0.6.0-alpha.6
+
+Nothing to run. At the sync of the tenant the module gains the type `dms:SweepState` (one object
+in the work room, written by the carrier `system`, which gets read, create and write on it there;
+clerks read it) and the schedule `sweepSchedule`, which the kernel creates on its next scheduler
+pass and runs every 15 minutes (see "The sweep runs on its own" below). Its first run creates the
+state object; later runs sweep. A periodic job of the operator's that calls `sweepRecords` is no
+longer needed and may stay; both sweeps write the same, one item per call.
+
+- `sweepRecords` writes at most one item per call in every part (the record parts wrote a page per
+  call before), and `skip: true` now applies to every part and writes nothing in that call. A
+  script that called it in a loop with `next` works unchanged; it takes more calls.
+- Marks `contentPending` left by alpha.5 on documents whose records were written before the flag
+  `caughtUp` are emptied by the next sweep or the step `contentPending` of `upgradeStock`, when the
+  records are on the current content and fit its media type.
+- A rendering record that says it has `md` while the document has none (content replaced and put
+  back while the mark stood) is reset by the sweep and rendered again; the step reports it in
+  `contentPending.reset`.
+- `md` ended under the mark (a rewrite of the content) no longer writes the rendering record, so an
+  upload no longer meets a drone's lock there.
+
 ## Upgrading to 0.6.0-alpha.5
 
 Nothing to run. At the sync of the tenant documents gain the optional attribute `contentPending`
@@ -118,30 +140,49 @@ module's carriers (`dms.document_managed`). Records of a kind a document's new m
 longer has (a PDF's rendering record after the PDF was replaced by a ZIP) are removed by
 `sweepRecords` (its last part, `next: "pending:"`, counted in `deleted`, marks emptied in
 `marksCleared`) and by the new step `contentPending` of `upgradeStock`, which reports
-`contentPending: {documents, removed, staled, cleared}`; `documents` counts marked documents
+`contentPending: {documents, removed, staled, reset, cleared}`; `documents` counts marked documents
 looked at (a document handled again after a failed call counts again), `removed` records deleted, `staled` unpacking records set `stale` (the archive is none
-any more and still has parts), `cleared` marks emptied. A document whose records still wait for a
-drone is left and stays marked. Running the step on a stock without marks writes nothing.
-`sweepRecords` writes at most one marked document per call.
+any more and still has parts), `reset` (since 0.6.0-alpha.6) rendering records reset because they
+claimed an `md` the document no longer has, `cleared` marks emptied. A document whose records still
+wait for a drone is left and stays marked. Running the step on a stock without marks writes nothing.
+`sweepRecords` writes at most one item per call. Since 0.6.0-alpha.6 a record from before the flag
+`caughtUp` that is on the current content and whose work fits the media type counts as caught up,
+so marks on such documents of alpha.5 are emptied by the sweep or the step.
 
 **Known limit, intake tasks.** A channel on another module's object (for example a mailbox) that
 lies in a room outside the module's rooms gets no intake task when it fails: the module's carrier
 may not attach `tasks:Task` there. Error counting, the state `failing` and the channel views work
 as usual. A kernel change is planned to lift this.
 
-**Who runs `sweepRecords` and `upgradeStock`, and how to get past a lock.** The module schedules
-neither. Today an operator or an agent account with `dms:clerk` in the module room
-(`upgradeStock` also `dms:stockResponsible`) calls them through the API, after an upgrade and then
-from time to time (a periodic job of the operator's, for example daily); an admin view may call
-them later. Each call is one page: call again with `next` until the answer has none. The kernel
-has no savepoints yet, so a drone's lock on a record a call means to write fails the whole call:
+**The sweep runs on its own** (since 0.6.0-alpha.6). The module declares a schedule,
+`sweepSchedule`, every 15 minutes: the kernel runs it in every tenant as the module's carrier
+`system`, without an operator's job or a person. It goes through the steps of `sweepRecords` from a
+cursor it keeps in one object of `dms:SweepState` in the work room, writes at most 32 items per run
+(doubling from 1 after a failure), looks at most 40 pages and stops after 4 s. A lock a drone holds
+on an item fails that run, which the kernel takes back without counting it (a passing conflict);
+the next run writes only the first item, and after two failed occurrences a run passes the locked
+item over (`skipped` in its result), so a lock held for good costs about 45 minutes and the items
+after it are reached; the skipped one comes back in the next pass. The runs and their results are
+in the kernel's generator list (`schedule:sweepSchedule`, `GET /v1/generators/{id}`: `result`
+with `deleted`, `marksCleared`, `skipped`, `passEnded`, `mode`); a failure that is not a lock gives
+a notice for the tenant administrators, and after three in a row the generator rests until
+`POST /v1/generators/{id}/resume`. In a development tenant an administrator runs it once with
+`POST /v1/modules/dms/schedules/sweepSchedule/run`. Nothing to configure; the module upgrade adds
+it on the kernel's next scheduler pass.
 
-- `sweepRecords` answers `dms.sweep_locked` (409) with `params.skipped` (the document) and
-  `params.next` (the cursor past it). Retry with the same `after` a few times (three is enough;
-  a drone's lock is short), then go on with `params.next`. If an answer lacks `params.next`, call
-  with the same `after` and `skip: true`: the first marked document that needs a write is passed
-  over and named in `skipped`. A skipped document is settled in the next full pass. `skip`
-  applies only to the last part (`pending:`) and is ignored in the others. Two records of the same
+**Who runs `upgradeStock`, and a clerk's `sweepRecords`; how to get past a lock.** The module does
+not schedule `upgradeStock`: an operator or an agent account with `dms:clerk` in the module room
+(or `dms:stockResponsible`) calls it through the API after an upgrade, until the answer has no
+`more`. A clerk may still call `sweepRecords` for a sweep now. Each call is one page: call again
+with `next` until the answer has none. The kernel has no savepoints yet, so a drone's lock on an
+item a call means to write fails the whole call:
+
+- `sweepRecords` writes at most one item per call (since 0.6.0-alpha.6, in every part) and answers
+  `dms.sweep_locked` (409) with `params.skipped` (the item) and `params.next` (the cursor past it).
+  Retry with the same `after` a few times (three is enough; a drone's lock is short), then go on
+  with `params.next`, or call with the same `after` and `skip: true`: the first item that needs a
+  write is passed over, nothing is written, and the answer names it in `skipped`. A skipped item is
+  handled in the next full pass. Two records of the same
   kind of one document whose end `document` was ended are not relinked and are looked at by every
   sweep; a clerk's `retry` on the document deletes the second, and the next sweep relinks the
   one left.

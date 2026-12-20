@@ -980,17 +980,20 @@ of the next call until `more` is absent.
 
 #### `sweepRecords`
 
-`{"after"?: "<cursor>"}` → `{"deleted", "kept"?, "staled"?, "marksCleared"?, "relinked"?, "fullScan"?, "next"?}`. Needs a
+`{"after"?: "<cursor>", "skip"?: true}` → `{"deleted", "kept"?, "staled"?, "reset"?, "marksCleared"?, "relinked"?, "skipped"?, "fullScan"?, "next"?}`. Needs a
 clerk in the module room. Call again with `after = next` until `next` is absent. Idempotent. Since
 0.6.0-alpha.5 its last part (`pending:`) settles documents marked `contentPending`: records of a
-kind the new media type no longer has are deleted, and the mark is emptied once no record is left
-on earlier content, one document written per call; a lock a drone holds on one of its records
-fails that call with `dms.sweep_locked` (409; `params.skipped`, `params.next` past the
-document, `params.lock` the kernel's lock details). Retry with the same `after` about three times,
-then go on with `params.next`; without `params.next`, call with the same `after` and `skip: true`,
-which passes over the first marked document that needs a write (`skipped` in the answer). The
-next full pass visits it again. Callers today: an operator's job or an agent with `dms:clerk` in
-the module room; nothing in the module schedules it.
+kind the new media type no longer has are deleted, a rendering record that claims an `md` the
+document no longer has is reset (`reset`, since 0.6.0-alpha.6), and the mark is emptied once no
+record is left on earlier content. Since 0.6.0-alpha.6 every call writes at most one item, in
+every part; a lock a drone holds on that item fails the call with `dms.sweep_locked` (409;
+`params.skipped` and `params.id` the item, `params.next` the cursor past it, `params.lock` the
+kernel's lock details). Retry with the same `after` about three times, then go on with
+`params.next`, or call with the same `after` and `skip: true`, which passes over the first item
+that needs a write, writes nothing and names it in `skipped`. The next full pass visits it again.
+Since 0.6.0-alpha.6 the module runs the same sweep every 15 minutes on its own (schedule
+`sweepSchedule`, as the module's carrier; not callable by clients); a client's call is for a sweep
+now.
 
 | Status | Error id or answer | Class | Attempt |
 |---|---|---|---|
@@ -1121,7 +1124,7 @@ operations have adapter overrides of their own, in the drone contract.)
 | `tenant.busy` | `wait` |
 
 Paged operations and their budgets per call: `alignRooms` 50 movements and 500 loose objects
-read; `sweepRecords` 50 objects; `retry` with `unpack` 50 parts deleted; `upgradeStock` 50 objects
+read; `sweepRecords` one page of 50 objects (10 marked documents) and one write; `retry` with `unpack` 50 parts deleted; `upgradeStock` 50 objects
 (10 documents and 2 MiB in the step for `mdplain`) and 4 s of wall time. A client never splits these
 itself: it follows `more`/`next`/`after`.
 
@@ -1245,4 +1248,5 @@ each case's name:
 | 0.6.0-alpha.3 | Duplicates by `_content.sha256` (the search reads every document the carrier reads, other modules' documents with a type of `dms` included); `contentHash` deprecated and no longer written; steps `contentHash` and `inputSha256` of `upgradeStock`. `inputSha256` at records: the same bytes written again start nothing; new content no longer deletes images or parts in the hook (parts reconciled by `addParts` with `sha256` and `finishUnpack`, see the drone contract). Requires the module `tasks` 0.7.0-alpha.9 or later. `addParts` and `finishUnpack` require `contentHash`; replaced parts are deleted in batches (`partsMore`); new content deletes the earlier `md`'s images; a record of an earlier version is compared through the deprecated `contentHash`. Review round: each task write is its own order from a fresh read; only the role of its kind is the module's; nobody closes a task with a role (`tasks` 0.7.0-alpha.8 refuses it), and one closed under an earlier `tasks` stays closed while the object is open; subjects carry ids, no titles; a task the carrier may not write is skipped; `deleteChannel` refuses a foreign task part (`dms.foreign_task`); `adoptChannel` answers a room of another channel the object does not lie in like any other such room. Tasks (`tasks:Task`) for the three roles: failing channels made by `dms` (`failingSince` new), renderings and unpackings given up (at the record), final failure marks; detached when the object is no longer open, never before a delete; task parts of other roles untouched. Named filters `intakeTasks`, `preparationTasks`, `stockTasks`. Step `tasks` of `upgradeStock`. A task part does not make a channel another module's. `adoptChannel` reads the object with both identities and, when neither lists `room`, attaches first and checks again. Differences from the design: channels without readers and refused items alone open no task, an unpacking left `partial` opens none, and a mark's task ends with the mark. |
 | 0.6.0-alpha.4 | A task with a role ends only by its detach: a task of the module closed under an earlier `tasks` is opened again while its object is open (`leftClosed` is gone from the answers and counts). New operations `dismiss` (a rendering or unpacking given up is closed as `skipped`, its task comes off) and `acceptFailure` (a final failure mark gets `acceptedAt`, its task comes off). The view `dms:inbox` is now `dms:unfiled` ("To file"); `#a=dms:inbox` links and paths under the old name break. Profiles carry `assign` hints. Requires `tasks` 0.7.0-alpha.11 or later. |
 | 0.6.0-alpha.5 | The mark `contentPending` of new content on documents, set and emptied by the module only (`dms.document_managed`, 409, for anyone else). `sweepRecords` settles marked documents last (`pending:`; `staled`, `marksCleared`). Drone operations: see the drone contract. |
+| 0.6.0-alpha.6 | `sweepRecords` writes one item per call in every part, and `skip: true` passes over the first item that needs a write in any part without writing (`reset` counts records reset for an `md` they claimed); the module sweeps on its own every 15 minutes (`sweepSchedule`). |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

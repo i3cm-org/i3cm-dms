@@ -488,13 +488,42 @@ pub fn judge(record: &Value, type_: &str, document: &Value) -> Input {
 
 /// Whether a record is stale: its work is on other content than the document's, or the document
 /// carries the mark `contentPending` (new content, or the same bytes under another media type)
-/// that the record has not caught up with.
+/// that the record has not caught up with, or under the mark it claims an `md` the document no
+/// longer has ([`says_what_is_there`]).
 pub fn is_stale(record: &Value, type_: &str, document: &Value) -> bool {
     if compared_hash(document).is_none() {
         return false;
     }
     judge(record, type_, document) == Input::Other
-        || (pending_media(document).is_some() && attribute(record, type_, CAUGHT_UP).and_then(Value::as_bool) != Some(true))
+        || (pending_media(document).is_some()
+            && (attribute(record, type_, CAUGHT_UP).and_then(Value::as_bool) != Some(true) || !says_what_is_there(record, type_, document)))
+}
+
+/// Whether a record's copy `hasMd` agrees with the document: a rendering record that says
+/// `hasMd = true` while the document has no `md` does not (content replaced and put back while the
+/// mark stood: the `md` of the first content was ended in between, the record still says it has
+/// it). Unpacking records: always.
+pub fn says_what_is_there(record: &Value, type_: &str, document: &Value) -> bool {
+    type_ != RENDER_RECORD || attribute(record, type_, "hasMd").and_then(Value::as_bool) != Some(true) || has_text(document, TEXT_MD)
+}
+
+/// Whether the work a rendering record names fits the document's current media type: the
+/// record's `mediaType` (if any) is the document's, and its tool family (`mdStage`, if any)
+/// handles that type. Unpacking records: always.
+fn stage_fits(record: &Value, type_: &str, document: &Value) -> bool {
+    if type_ != RENDER_RECORD {
+        return true;
+    }
+    let media = record_media_type(document);
+    let same_media = attribute(record, type_, "mediaType")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+        .is_none_or(|m| Some(normalize_media_type(m)) == media);
+    let stage = attribute(record, type_, "mdStage")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .is_none_or(|s| crate::render::handles(s, media.as_deref()));
+    same_media && stage
 }
 
 /// The values that put a stale record back to "not tried yet" for the document's current content
@@ -544,6 +573,9 @@ pub struct Settled {
     pub removed: u64,
     /// Records set `stale` (an unpacking record whose archive is none any more and has parts).
     pub staled: u64,
+    /// Rendering records reset for the current content: they claimed an `md` the document no
+    /// longer has ([`says_what_is_there`]).
+    pub reset: u64,
     /// The mark `contentPending` was emptied.
     pub cleared: bool,
     /// The document's version as read, when the operations write the document.
@@ -551,11 +583,23 @@ pub struct Settled {
 }
 
 /// Whether a record of a marked document caught up with its current content: it is one this call
-/// has just brought onto the current content (`caught`), or it says `caughtUp` and its
-/// `inputSha256` is the current content's (a `caughtUp` of earlier content counts for nothing).
+/// has just brought onto the current content (`caught`), or its `inputSha256` is the current
+/// content's, it says what the document has ([`says_what_is_there`]) and either it says `caughtUp`
+/// or, without the flag (a record from before the flag, or one whose flag went with an earlier
+/// mark), its work fits the current media type ([`stage_fits`]). A `caughtUp` of earlier content
+/// counts for nothing.
 fn caught_up(record: &str, view: &Value, type_: &str, caught: &[&str], document: &Value) -> bool {
-    caught.contains(&record)
-        || (attribute(view, type_, CAUGHT_UP).and_then(Value::as_bool) == Some(true) && judge(view, type_, document) == Input::Same)
+    if caught.contains(&record) {
+        return true;
+    }
+    if judge(view, type_, document) != Input::Same || !says_what_is_there(view, type_, document) {
+        return false;
+    }
+    match attribute(view, type_, CAUGHT_UP) {
+        Some(Value::Bool(b)) => *b,
+        None | Some(Value::Null) => stage_fits(view, type_, document),
+        Some(_) => false,
+    }
 }
 
 /// The operations that settle a marked document (`contentPending`), from a fresh read of it and
@@ -566,6 +610,8 @@ fn caught_up(record: &str, view: &Value, type_: &str, caught: &[&str], document:
 /// * once every record left caught up (`caughtUp`, or in `caught`), the mark is emptied and so is
 ///   `caughtUp` at the records; at a frozen document, which cannot be written, the records say
 ///   `caughtUp` instead;
+/// * a rendering record on the current content that claims an `md` the document no longer has is
+///   reset for the current content and caught up (`reset`): no work list takes it otherwise;
 /// * while a record is still on earlier content, the mark stays, and the records in `caught` say
 ///   `caughtUp`, so that the work lists go by their own fields again.
 ///
@@ -594,7 +640,16 @@ pub fn settle_ops(system: &dyn Host, id: &str, caught: &[&str]) -> Result<(Vec<V
         (UNPACK_RECORD, unpackable(media.as_deref())),
     ] {
         for (r, rv) in find_records(system, kind, id)? {
-            if wanted {
+            if wanted && !caught.contains(&r.as_str()) && !says_what_is_there(&rv, kind, &document) {
+                // it claims an `md` the document no longer has (the content was replaced and put
+                // back while the mark stood): no work list would take it, so it is reset for the
+                // current content here, caught up
+                let mut v = reset_render_values(media.as_deref().unwrap_or(""), hash);
+                v.insert(CAUGHT_UP.into(), json!(true));
+                ops.push(json!({ "op": "update", "id": r, "types": { kind: v } }));
+                done.reset += 1;
+                kept.push((r, kind, true));
+            } else if wanted {
                 let up = caught_up(&r, &rv, kind, caught, &document);
                 in_step &= up;
                 let flagged = attribute(&rv, kind, CAUGHT_UP).and_then(Value::as_bool) == Some(true);

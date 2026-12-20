@@ -83,11 +83,13 @@ archives they closed with the note `frozen`, are caught up the same way. After r
 `retry` as well: redacting runs no hooks of the module. Records of documents deleted without hooks
 are cleared with `sweepRecords` (`{}` first, then `{"after": "<next>"}` until the answer has no
 `next`), by a clerk in the module room; it also deletes loose images and parts whose whole is
-gone. Nothing schedules it: a clerk, an agent or the operator's periodic job calls it. When a call
-answers `dms.sweep_locked` (a drone works on that document), call again with the same `after` a
-few times, then go on with `params.next` (or the same `after` and `skip: true`); the document is
-settled in the next full pass. `skip` applies only to the last part (`pending:`) and is ignored
-elsewhere. Two records of the same kind of one document whose link to it was ended are not
+gone. Since 0.6.0-alpha.6 the module runs the same sweep on its own every 15 minutes (the schedule
+`sweepSchedule`, as the module's carrier; where it stands is in the one object of `dms:SweepState`
+in the work room, which clerks read); a clerk's call is for a sweep now. Each call writes at most
+one item. When a call answers `dms.sweep_locked` (a drone works on that item), call again with the
+same `after` a few times, then go on with `params.next` (or the same `after` and `skip: true`,
+which passes the item over without writing); the item is handled in the next full pass. The
+schedule gets past such a lock by itself. Two records of the same kind of one document whose link to it was ended are not
 relinked and come up in every sweep; `retry` on the document deletes the second, and the next
 sweep relinks the one left. Details:
 [../developer/operations.md](../developer/operations.md#retry).

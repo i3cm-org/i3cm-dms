@@ -319,4 +319,20 @@ fn a_marked_document_keeps_only_a_caught_up_record_in_step() {
         "{:?}",
         f.ops()
     );
+    // `md` ended under the mark (a rewrite of the content ends the derived texts): the caught-up
+    // record is not written, whatever it says (a drone may hold its lock; an upload never waits);
+    // it claims an `md` that is gone, which makes it stale for the next write or the sweep
+    let ended = |attrs: Value| {
+        let mut f = carrier("application/pdf", &[], vec![record(RR, RREC, attrs)]);
+        let mut d = f.views[ID].clone();
+        d["parts"][0]["attributes"]["contentPending"] = json!("application/pdf");
+        f.views.insert(ID.into(), d);
+        f
+    };
+    let caught = json!({ "mediaType": "application/pdf", "hasMd": true, "mdOutcome": "ok", "inputSha256": "abc", "caughtUp": true });
+    let f = ended(caught.clone());
+    on_text(&f, &hook()).unwrap();
+    assert!(f.ops().iter().all(|o| o["id"] != RREC), "{:?}", f.ops());
+    let rv = f.views[RREC].clone();
+    assert!(crate::records::is_stale(&rv, RR, &f.views[ID]));
 }

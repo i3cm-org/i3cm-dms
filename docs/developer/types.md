@@ -54,7 +54,8 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   with: the content hook sets it instead of writing a record, the work lists
   offer the records by it, and the module empties it once no record is left
   on earlier content (after the next operation on a record, `retry`,
-  `sweepRecords` or the step `contentPending` of `upgradeStock`). Only the
+  `sweepRecords`, the sweep's schedule or the step `contentPending` of
+  `upgradeStock`). Only the
   module's carriers set or empty it (hook `guardDocument`,
   `dms.document_managed`).
 - `dms:RenderRecord`: the rendering record of a document, an object of its own
@@ -88,7 +89,12 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   record caught up with new content while its document still carries the mark
   `contentPending` (another record is still on earlier content, or the
   document was frozen before the mark could be emptied); the work lists then
-  go by its own fields. Emptying the mark empties it too.
+  go by its own fields. Emptying the mark empties it too. Since 0.6.0-alpha.6
+  a record without it counts as caught up when its `inputSha256` is the
+  current content's and its `mediaType` and `mdStage` fit the current media
+  type (records from before the flag), and a rendering record that says
+  `hasMd` while the document has no `md` counts as stale, flag or not; the
+  sweep resets it.
 - `dms:UnpackRecord`: the unpacking record of an archive, in the work room.
   `documentId` and `document` as above. `unpackState` is `waiting` while the
   archive lies in another that is not finished, and `stale` while parts of
@@ -120,6 +126,14 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   accepted it is in the mark's version list): the mark stays and the
   object is still passed over, but the mark carries no task. A mark of 0.5.1 has no `tries` and counts none (see
   [operations.md](operations.md#upgradestock)).
+- `dms:SweepState` (since 0.6.0-alpha.6): where the module's schedule for the
+  sweep (`sweepSchedule`) stands, one object in the work room, created by its
+  first run and written only by the module's carrier; clerks read it.
+  `cursor` is where the next run goes on (empty at the start of a pass),
+  `ranAt` the time of the occurrence of the last run that came through,
+  `writes` the items that run might write, and `passEndedAt` the time of the
+  run that ended the last full pass (see
+  [operations.md](operations.md#sweepschedule)).
 - `dms:Rendition` and `dms:UnpackAttempt`: the records of versions before
   0.5.0-alpha.2, attached to documents. **Read only**: no filter reads them, no
   code writes them; `retry` and new content detach them from documents that
@@ -197,8 +211,8 @@ archive; mails get none) and, for new content, marks the document with
 `contentPending` (the new media type) instead of writing a record a drone may
 hold the lock on; the next operation on a record catches it up and empties the
 mark. `onText` keeps `hasMd` in step, `onGone` deletes them
-with their document, and `sweepRecords` clears records left by ways without
-hooks. A clerk reads them; the agents write them only through `render`,
+with their document, and the sweep (`sweepRecords`, and the module's schedule
+`sweepSchedule` every 15 minutes) clears records left by ways without hooks. A clerk reads them; the agents write them only through `render`,
 `addParts` and `finishUnpack`, and a clerk resets them through `retry`.
 
 Records carry copies of their document (`hasMd`, `mediaType`), because the
@@ -348,7 +362,7 @@ The icons lie in `i3cm/ui/icons/` (plain SVG in `currentColor`). The display nam
 `-name` message; the description is `dms-<Type>--view-description` in `en.ftl` and `de.ftl`, with
 the attributes as plain values outside any emphasis, so an empty value leaves no stray mark-up.
 None of them has an `iconRule`, an `@iconWeight` or a view provider. `dms:Image` (a part of its
-document), the records, `dms:UpgradeFailure`, `dms:Rendition` and `dms:UnpackAttempt` have no
+document), the records, `dms:UpgradeFailure`, `dms:SweepState`, `dms:Rendition` and `dms:UnpackAttempt` have no
 default view: they are left out of the default search and found with `all=true` only.
 
 ## Views

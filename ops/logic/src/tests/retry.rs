@@ -311,20 +311,24 @@ fn sweep_carrier() -> Fake {
     f
 }
 
-/// One kind per call: first the rendering records, then (`next: "unpack:"`) the unpacking
-/// records, then (`next: "image:"`) the loose objects.
+/// One write per call, one kind after the other: first the rendering records, then (`next:
+/// "unpack:"`) the unpacking records, then (`next: "image:"`) the loose objects.
 #[test]
 fn sweep_records_deletes_records_without_a_document_kind_by_kind() {
     let caller = clerk("r-dms");
     let system = sweep_carrier();
     let out = sweep_records(&caller, &system, &json!({})).unwrap();
-    assert_eq!(out, json!({ "deleted": 1, "next": "unpack:" }));
+    assert_eq!(out, json!({ "deleted": 1, "next": "render:rr-1" }));
     assert_eq!(
         system.queries.borrow()[0],
         json!({ "where": "document.empty()", "limit": 50, "references": true })
     );
+    let out = sweep_records(&caller, &system, &json!({ "after": "render:rr-1" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 0, "next": "unpack:" }));
     let out = sweep_records(&caller, &system, &json!({ "after": "unpack:" })).unwrap();
-    assert_eq!(out, json!({ "deleted": 1, "next": "image:" }));
+    assert_eq!(out, json!({ "deleted": 1, "next": "unpack:ur-1" }));
+    let out = sweep_records(&caller, &system, &json!({ "after": "unpack:ur-1" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 0, "next": "image:" }));
     assert_eq!(
         system.ops(),
         vec![json!({ "op": "delete", "id": "rr-1" }), json!({ "op": "delete", "id": "ur-1" })]
@@ -340,7 +344,7 @@ fn sweep_records_falls_back_to_all_records_and_checks_the_document() {
         let mut system = sweep_carrier();
         system.refuse_where = Some(("document.empty()".into(), error(id, "not this filter", json!({}))));
         let out = sweep_records(&caller, &system, &json!({})).unwrap();
-        assert_eq!(out, json!({ "deleted": 1, "fullScan": true, "next": "unpack:" }), "{id}");
+        assert_eq!(out, json!({ "deleted": 1, "fullScan": true, "next": "render:rr-1" }), "{id}");
         assert_eq!(
             system.ops(),
             vec![json!({ "op": "delete", "id": "rr-1" })],
@@ -369,26 +373,54 @@ fn sweep_records_pages_with_a_cursor() {
         })
         .collect();
     let out = sweep_records(&caller, &system, &json!({})).unwrap();
-    assert_eq!(out, json!({ "deleted": 50, "next": "render:rr-049" }));
+    assert_eq!(out, json!({ "deleted": 1, "next": "render:rr-000" }));
     let out = sweep_records(&caller, &system, &json!({ "after": "render:rr-049" })).unwrap();
-    assert_eq!(out, json!({ "deleted": 1, "next": "unpack:" }));
+    assert_eq!(out, json!({ "deleted": 1, "next": "render:rr-050" }));
     assert_eq!(system.queries.borrow()[1]["after"], "rr-049");
+    let out = sweep_records(&caller, &system, &json!({ "after": "render:rr-050" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 0, "next": "unpack:" }));
     for bad in ["rr-049", "images:x"] {
         let e = sweep_records(&caller, &system, &json!({ "after": bad })).unwrap_err();
         assert!(e.contains("\"param\":\"after\""), "{bad}: {e}");
     }
 }
 
-/// A record a drone holds the lock on: the kernel refuses the delete; the module adds a hint.
+/// A record a drone holds the lock on: the kernel refuses the delete, which fails the call; the
+/// module answers `dms.sweep_locked` with the cursor past the record, and `skip: true` passes it
+/// over without writing. The record parts go one write per call like the marked documents.
 #[test]
 fn sweep_records_explains_a_held_lock() {
     let caller = clerk("r-dms");
     let mut system = sweep_carrier();
-    system.fail_orders = Some(error("lock.held", "locked", json!({ "id": "rr-1" })));
-    let e = sweep_records(&caller, &system, &json!({})).unwrap_err();
+    system.fail_at = Some(("rr-1".into(), error("lock.held", "locked", json!({ "id": "rr-1" }))));
+    let e = super::fake::atomically(&[&caller, &system], || sweep_records(&caller, &system, &json!({}))).unwrap_err();
     let v: Value = serde_json::from_str(&e).unwrap();
-    assert_eq!(v["error_id"], "lock.held");
-    assert!(v["params"]["hint"].as_str().unwrap().contains("try again"), "{e}");
+    assert_eq!(v["error_id"], "dms.sweep_locked", "{e}");
+    assert_eq!(
+        (
+            v["params"]["id"].clone(),
+            v["params"]["next"].clone(),
+            v["params"]["lock"]["id"].clone()
+        ),
+        (json!("rr-1"), json!("render:rr-1"), json!("rr-1"))
+    );
+    assert!(v["params"]["hint"].as_str().unwrap().contains("skip"), "{e}");
+    assert!(system.orders.borrow().is_empty());
+    // passed over on request: nothing written, the cursor past it
+    let out = super::fake::atomically(&[&caller, &system], || sweep_records(&caller, &system, &json!({ "skip": true }))).unwrap();
+    assert_eq!(out, json!({ "deleted": 0, "skipped": "rr-1", "next": "render:rr-1" }));
+    assert!(system.orders.borrow().is_empty());
+    // the unpacking record after it is reached
+    let out = super::fake::atomically(&[&caller, &system], || {
+        sweep_records(&caller, &system, &json!({ "after": "unpack:" }))
+    })
+    .unwrap();
+    assert_eq!(out, json!({ "deleted": 1, "next": "unpack:ur-1" }));
+    // another refusal stays the kernel's
+    let mut system = sweep_carrier();
+    system.fail_at = Some(("rr-1".into(), error("rights.denied", "no", json!({}))));
+    let e = super::fake::atomically(&[&caller, &system], || sweep_records(&caller, &system, &json!({}))).unwrap_err();
+    assert!(e.contains("\"rights.denied\""), "{e}");
 }
 
 #[test]
@@ -898,13 +930,16 @@ fn sweep_records_settles_one_document_per_call() {
     }
     let out = sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap();
     assert_eq!(out, json!({ "deleted": 1, "marksCleared": 1, "next": "pending:d-a" }));
+    // the marked documents come in small pages: each costs a read of its records
+    assert_eq!(system.queries.borrow()[0]["limit"], json!(crate::retry::SWEEP_PENDING_PAGE));
+    assert_eq!(crate::retry::SWEEP_PENDING_PAGE, 10);
     let out = sweep_records(&caller, &system, &json!({ "after": "pending:d-a" })).unwrap();
     assert_eq!(out, json!({ "deleted": 1, "marksCleared": 1, "next": "pending:d-b" }));
 }
 
 /// `skip: true` passes over the first marked document that needs a write (a caller met a lock on
-/// it often enough, and the error's `next` did not reach it) and settles the next one; the answer
-/// names the document passed over, which writes nothing.
+/// it often enough) and writes nothing; the answer names the document passed over, and the next
+/// call settles the one after it.
 #[test]
 fn sweep_records_skips_a_document_on_request() {
     let caller = clerk("r-dms");
@@ -931,15 +966,90 @@ fn sweep_records_skips_a_document_on_request() {
         sweep_records(&caller, &system, &json!({ "after": "pending:", "skip": true }))
     })
     .unwrap();
-    assert_eq!(
-        out,
-        json!({ "deleted": 1, "marksCleared": 1, "skipped": "d-a", "next": "pending:d-b" })
-    );
-    assert!(
-        system.ops().iter().all(|o| o["id"] != "rr-a" && o["id"] != "d-a"),
-        "{:?}",
-        system.ops()
-    );
+    assert_eq!(out, json!({ "deleted": 0, "skipped": "d-a", "next": "pending:d-a" }));
+    assert!(system.ops().is_empty(), "{:?}", system.ops());
+    let out = super::fake::atomically(&[&caller, &system], || {
+        sweep_records(&caller, &system, &json!({ "after": out["next"] }))
+    })
+    .unwrap();
+    assert_eq!(out, json!({ "deleted": 1, "marksCleared": 1, "next": "pending:d-b" }));
     let e = sweep_records(&caller, &system, &json!({ "after": "pending:", "skip": "yes" })).unwrap_err();
     assert!(e.contains("\"dms.bad_params\""), "{e}");
+}
+
+/// A marked PDF with one rendering record with these values and these texts, found by the sweep.
+fn marked_pdf(texts: &[&str], attrs: Value) -> Fake {
+    let mut pdf = doc("application/pdf", texts, json!({}));
+    pdf["parts"][0]["attributes"]["contentPending"] = json!("application/pdf");
+    let mut f = carrier(pdf.clone(), vec![record(RR, RREC, ID, attrs)]);
+    f.query_items.push(pdf);
+    f
+}
+
+/// A record from before `caughtUp` (none set) on the current content, whose work fits the media
+/// type, counts as caught up: the sweep empties the mark. One whose media type or tool family
+/// does not fit the current media type keeps it.
+#[test]
+fn a_record_without_the_flag_on_the_current_content_counts_as_caught_up() {
+    let caller = clerk("r-dms");
+    let legacy = json!({ "mediaType": "application/pdf", "hasMd": true, "mdStage": "docling", "mdOutcome": "ok", "inputSha256": "abc" });
+    let system = marked_pdf(&["dms:md"], legacy.clone());
+    let out = sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 0, "marksCleared": 1, "next": format!("pending:{ID}") }));
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentPending": null } } })]
+    );
+    for (k, v) in [("mediaType", "image/png"), ("mdStage", "convert"), ("inputSha256", "old")] {
+        let mut other = legacy.clone();
+        other[k] = json!(v);
+        let system = marked_pdf(&["dms:md"], other);
+        let out = sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap();
+        assert_eq!(out, json!({ "deleted": 0 }), "{k}");
+        assert!(system.ops().is_empty(), "{k}: {:?}", system.ops());
+    }
+    // a flag set to false is no flag left by an earlier mark: not caught up
+    let mut unflagged = legacy;
+    unflagged["caughtUp"] = json!(false);
+    let system = marked_pdf(&["dms:md"], unflagged);
+    assert_eq!(
+        sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap(),
+        json!({ "deleted": 0 })
+    );
+}
+
+/// Content A, then B, then A again while the mark stood: the `md` of A was ended with B, and the
+/// record caught up to A still says `hasMd`. It does not count as caught up (it is stale), and the
+/// sweep resets it for the current content, so that the work lists take it; the mark goes with
+/// it. With its `md` there it counts as before.
+#[test]
+fn a_caught_up_record_that_claims_an_ended_md_is_reset() {
+    let caller = clerk("r-dms");
+    let claims = json!({ "mediaType": "application/pdf", "hasMd": true, "mdStage": "docling", "mdOutcome": "ok",
+                         "inputSha256": "abc", "caughtUp": true });
+    let system = marked_pdf(&[], claims.clone());
+    assert!(crate::records::is_stale(&system.views[RREC], RR, &system.views[ID]));
+    let out = sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "deleted": 0, "reset": 1, "marksCleared": 1, "next": format!("pending:{ID}") })
+    );
+    let mut reset = crate::records::reset_render_values("application/pdf", Some("abc"));
+    reset.insert("caughtUp".into(), Value::Null);
+    assert_eq!(
+        system.ops(),
+        vec![
+            json!({ "op": "update", "id": RREC, "types": { RR: reset } }),
+            json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentPending": null } } }),
+        ]
+    );
+    // with the md there: caught up, flag and mark emptied
+    let system = marked_pdf(&["dms:md"], claims);
+    assert!(!crate::records::is_stale(&system.views[RREC], RR, &system.views[ID]));
+    let out = sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 0, "marksCleared": 1, "next": format!("pending:{ID}") }));
+    assert_eq!(
+        system.ops()[0],
+        json!({ "op": "update", "id": RREC, "types": { RR: { "caughtUp": null } } })
+    );
 }

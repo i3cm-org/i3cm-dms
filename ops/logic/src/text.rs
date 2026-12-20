@@ -14,7 +14,11 @@
 //! works on the record resets it ([`catch_up_values`](crate::records::catch_up_values)). The
 //! content hook ends `md` so, and never meets a drone's lock. A record that caught up
 //! (`caughtUp = true`, as at a frozen document that keeps the mark) is kept in step as without the
-//! mark.
+//! mark when `md` is written; when `md` is ended under the mark (a rewrite of the content, whose
+//! derived texts end), the hook writes no record either: a drone may be working on it under its
+//! lock, and an upload never waits for one. Such a record claims an `md` the document no longer
+//! has, which makes it stale ([`is_stale`](crate::records::is_stale)): the drone's next write or
+//! [`settle`](crate::records::settle) resets it.
 //!
 //! It writes only what differs, which ends the hook chain. While a drone holds the lock on the
 //! record, writing it fails with the kernel's `lock.held`; the module adds a hint.
@@ -85,6 +89,8 @@ pub fn on_text(system: &dyn Host, params: &Value) -> Result<Value, String> {
                 ops.push(json!({ "op": "update", "id": r, "types": { RENDER_RECORD: values } }));
             }
         }
+        // under the mark nothing is reset here (see above)
+        (Some(_), None) if pending => {}
         (Some((r, rv)), None) => {
             let m = media
                 .clone()

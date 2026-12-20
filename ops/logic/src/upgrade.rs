@@ -71,10 +71,13 @@
 //! 11. **New content settled** ([`Step::ContentPending`], since 0.6.0-alpha.5): each document with
 //!     the mark `contentPending` is settled as `dms:sweepRecords` does it: records of a kind the
 //!     current media type no longer has are deleted (an unpacking record whose archive has parts
-//!     is set `stale`), and the mark is emptied once no record is left on earlier content. A
-//!     document whose records still wait for a drone writes nothing. Counted as `contentPending`
-//!     (`documents`, `removed`, `staled`, `cleared`). Before the step `tasks`, so that a record
-//!     removed takes its task along.
+//!     is set `stale`), a rendering record that claims an `md` the document no longer has is
+//!     reset (since 0.6.0-alpha.6), and the mark is emptied once no record is left on earlier
+//!     content; a record without `caughtUp` on the current content whose work fits the media
+//!     type counts as caught up (records from before the flag, since 0.6.0-alpha.6). A document
+//!     whose records still wait for a drone writes nothing. Counted as `contentPending`
+//!     (`documents`, `removed`, `staled`, `reset`, `cleared`). Before the step `tasks`, so that a
+//!     record removed takes its task along.
 //! 12. **Tasks** (the step `tasks`, since 0.6.0-alpha.3, in four parts: [`Step::TaskChannels`],
 //!     [`Step::TaskRenderRecords`], [`Step::TaskUnpackRecords`], [`Step::TaskMarks`]): each failing
 //!     channel whose room the module made, each rendering or unpacking record whose work is given
@@ -902,6 +905,8 @@ pub struct Report {
     pub pending_removed: u64,
     /// Unpacking records set `stale` there (the archive is none any more and has parts).
     pub pending_staled: u64,
+    /// Rendering records reset there: they claimed an `md` the document no longer has.
+    pub pending_reset: u64,
     /// Marks emptied there.
     pub pending_cleared: u64,
     /// Rendering and unpacking records looked at in the step `inputSha256`.
@@ -994,7 +999,7 @@ impl Report {
             "inputSha256": { "renderRecords": self.input_render_records, "unpackRecords": self.input_unpack_records,
                              "filled": self.input_filled, "replaced": self.input_replaced, "withoutContent": self.input_without_content },
             "contentPending": { "documents": self.pending_documents, "removed": self.pending_removed,
-                                "staled": self.pending_staled, "cleared": self.pending_cleared },
+                                "staled": self.pending_staled, "reset": self.pending_reset, "cleared": self.pending_cleared },
             "tasks": {
                 "channels": self.tasks_channels, "renderRecords": self.tasks_render_records,
                 "unpackRecords": self.tasks_unpack_records, "marks": self.tasks_marks,
@@ -1823,8 +1828,10 @@ fn content_hash_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -
 
 /// The step `contentPending` (since 0.6.0-alpha.5): a document with the mark of new content is
 /// settled ([`crate::records::settle`]): records of a kind its current media type no longer has
-/// are deleted (an unpacking record whose archive has parts is set `stale`), and the mark is
-/// emptied once no record is left on earlier content. A document whose records still wait for a
+/// are deleted (an unpacking record whose archive has parts is set `stale`), a rendering record
+/// that claims an `md` the document no longer has is reset (since 0.6.0-alpha.6), and the mark is
+/// emptied once no record is left on earlier content (a record without `caughtUp` on the current
+/// content whose work fits the media type counts as caught up, since 0.6.0-alpha.6). A document whose records still wait for a
 /// drone writes nothing and stays in the step's search, not as unmigratable.
 fn pending_step(system: &dyn Host, run: &mut Run, id: &str) -> Result<bool, String> {
     run.report.pending_documents += 1;
@@ -1835,6 +1842,7 @@ fn pending_step(system: &dyn Host, run: &mut Run, id: &str) -> Result<bool, Stri
     }
     run.report.pending_removed += done.removed;
     run.report.pending_staled += done.staled;
+    run.report.pending_reset += done.reset;
     run.report.pending_cleared += u64::from(done.cleared);
     Ok(false)
 }

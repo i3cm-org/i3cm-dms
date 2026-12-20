@@ -16,7 +16,9 @@
 //! * `file` places a document in a room, or moves it between rooms, for a clerk of both rooms;
 //!   the carrier `system` moves it.
 //! * `retry` starts rendering or unpacking of a document again; `sweepRecords` deletes records
-//!   whose document is gone, and loose images and parts whose whole is gone.
+//!   whose document is gone, and loose images and parts whose whole is gone, and settles documents
+//!   with the mark of new content; the schedule `sweepSchedule` does the same on its own
+//!   ([`schedule`]).
 //! * `alignRooms` puts the loose images and parts of documents into the rooms of their whole.
 //! * Hooks: `onContent` (new content: records, `contentHash`, derived results discarded), `onText`
 //!   (new or ended `md`: `mdplain` cut from it, record in step), `onGone` (a deleted document: its
@@ -46,6 +48,7 @@ pub mod readers;
 pub mod records;
 pub mod render;
 pub mod retry;
+pub mod schedule;
 pub mod source;
 pub mod task;
 pub mod text;
@@ -64,6 +67,7 @@ pub use loose::align_rooms;
 pub use readers::keep_readers;
 pub use render::render;
 pub use retry::{dismiss, retry, sweep_records};
+pub use schedule::sweep_schedule;
 pub use source::{create_channel, create_scan_source, delete_channel, delete_scan_source};
 pub use text::on_text;
 pub use unpack::{add_parts, finish_unpack};
@@ -90,6 +94,8 @@ pub const RENDER_RECORD: &str = "dms:RenderRecord";
 pub const UNPACK_RECORD: &str = "dms:UnpackRecord";
 /// The mark of an object that `upgradeStock` passed over because writing it failed.
 pub const UPGRADE_FAILURE: &str = "dms:UpgradeFailure";
+/// The state of the module's schedule for the sweep: one object in the work room.
+pub const SWEEP_STATE: &str = "dms:SweepState";
 
 pub const LINK_CONCERNS: &str = "dms:Document.concerns";
 pub const LINK_SOURCE: &str = "dms:Document.source";

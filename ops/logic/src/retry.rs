@@ -1,5 +1,5 @@
 //! Operations `retry {id, what: "render" | "unpack"}`, `dismiss {id, what, note?}` and
-//! `sweepRecords {after?}`, for clerks.
+//! `sweepRecords {after?, skip?}`, for clerks.
 //!
 //! `retry` starts the work on a document again: it resets the document's record so that the
 //! document is back in its work list, and clears what the earlier attempt stored. The caller reads
@@ -18,7 +18,10 @@
 //! as `skipped`, its task comes off, and the document stays as it is. Same callers as `retry`.
 //!
 //! `sweepRecords` deletes records whose document is gone and loose images and parts whose whole
-//! is gone (left by ways that run no hooks); the caller is a clerk in the module room.
+//! is gone (left by ways that run no hooks), links records back to their document and settles
+//! documents with the mark of new content, one write per call; the caller is a clerk in the
+//! module room. The module's schedule runs the same steps on its own
+//! ([`sweep_schedule`](crate::schedule::sweep_schedule)).
 
 use serde_json::{Value, json};
 
@@ -443,8 +446,11 @@ fn locked(e: String) -> String {
     with_hint(e, "lock.held", crate::gone::HINT_LOCKED)
 }
 
-/// Records deleted at most per call of `sweepRecords`, and records looked at per page.
+/// Objects looked at per page of `sweepRecords` (records, loose images, loose parts).
 pub const SWEEP_PER_CALL: usize = 50;
+/// Marked documents looked at per page of the part `pending`: each one costs a read of its
+/// records, so its pages are smaller.
+pub const SWEEP_PENDING_PAGE: usize = 10;
 
 /// What `sweepRecords` goes through, in this order, with the name in its cursor.
 const SWEEP_KINDS: [(&str, &str); 5] = [
@@ -455,33 +461,85 @@ const SWEEP_KINDS: [(&str, &str); 5] = [
     (DOCUMENT, "pending"),
 ];
 
-/// `sweepRecords {after?} -> {deleted, kept?, next?}`: deletes, as the carrier `system`, for a
-/// clerk in the module room ([`check_sweep`]), records whose document is gone and loose objects
-/// whose whole is gone. One page of at most [`SWEEP_PER_CALL`] objects per call, first of
-/// `dms:RenderRecord`, then of `dms:UnpackRecord`, then loose images, then loose parts; `next` is
-/// the cursor for the next call (`render:<id>`, `unpack:<id>`, `image:<id>`, `part:<id>`,
-/// `pending:<id>`, or the name with nothing after the colon to start that kind), absent at the
-/// end. Last, documents with the mark `contentPending` are settled, at most one written per call
-/// (a refused order fails the whole call: a lock someone holds fails that call with `lock.held`,
-/// and the next one from the same cursor tries the document again)
-/// ([`settle`](crate::records::settle)): records of a kind the current media type no longer has
-/// are deleted (an unpacking record whose archive has parts is set `stale` instead), and the mark
-/// is emptied once no record is left on earlier content (`marksCleared`). A record whose end
-/// `document` was ended while its document is there and carries the mark gets the link back
-/// (`relinked`): the work lists read the mark through that end only.
-///
-/// * A record is deleted only when its document cannot be read by the carrier
-///   (`object.not_found`). The records are found by a query for an empty end `document`; a kernel
-///   that does not take that query is served by going through all records page by page.
-/// * A loose object is deleted only by its own mark: `looseOf` set, created by the carrier, its
-///   end at the whole (`of`, `containerOf`) empty, and the whole named by `looseOf` gone for the
-///   carrier. An image or document without `looseOf`, or not created by the carrier, is never
-///   touched, whatever it lacks. A frozen loose object whose
-///   whole is gone stays and is counted in `kept` (deleting it would fail the whole batch).
+/// What one step of the sweep did ([`sweep_step`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SweepStep {
+    pub deleted: u64,
+    pub kept: u64,
+    pub staled: u64,
+    pub reset: u64,
+    pub cleared: u64,
+    pub relinked: u64,
+    /// The item passed over (`skip`), by its id.
+    pub skipped: Option<String>,
+    /// Whether the step wrote (at most one item).
+    pub wrote: bool,
+    /// The kernel did not take the query for an empty end `document`: every record was looked at.
+    pub full_scan: bool,
+    /// The cursor for the next step; `None` at the end of a pass.
+    pub next: Option<String>,
+}
+
+impl SweepStep {
+    /// Adds the counts of `other` to these.
+    pub fn add(&mut self, other: &SweepStep) {
+        self.deleted += other.deleted;
+        self.kept += other.kept;
+        self.staled += other.staled;
+        self.reset += other.reset;
+        self.cleared += other.cleared;
+        self.relinked += other.relinked;
+        self.full_scan |= other.full_scan;
+    }
+
+    /// The counts as an answer (only those above zero).
+    pub fn counts(&self) -> Value {
+        let mut out = json!({ "deleted": self.deleted });
+        for (k, v) in [
+            ("kept", self.kept),
+            ("staled", self.staled),
+            ("reset", self.reset),
+            ("marksCleared", self.cleared),
+            ("relinked", self.relinked),
+        ] {
+            if v > 0 {
+                out[k] = json!(v);
+            }
+        }
+        if self.full_scan {
+            out["fullScan"] = json!(true);
+        }
+        out
+    }
+}
+
+/// Why a step of the sweep failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SweepError {
+    /// Its one write was refused (a lock someone holds, a newer version, ...): `id` the item,
+    /// `past` the cursor past it.
+    Write { error: String, id: String, past: String },
+    /// Anything else (a bad cursor, a failed read).
+    Other(String),
+}
+
+impl From<String> for SweepError {
+    fn from(e: String) -> Self {
+        SweepError::Other(e)
+    }
+}
+
+/// `sweepRecords {after?, skip?} -> {deleted, kept?, staled?, reset?, marksCleared?, relinked?,
+/// skipped?, fullScan?, next?}`: one step of the sweep ([`sweep_step`]) as the carrier `system`,
+/// for a clerk in the module room ([`check_sweep`]). Each call writes at most one item: a refused
+/// order fails the whole call (the kernel has no savepoints), so a lock someone holds fails only
+/// the call that meets it, with `dms.sweep_locked` and the cursor past the item in `next`.
+/// `skip: true` passes over the first item after `after` that needs a write, writes nothing,
+/// names it in `skipped` and goes on after it: for a caller that met a lock on it often enough;
+/// the item comes back in the next full pass. The module's schedule `sweepSchedule` goes the same
+/// way on its own ([`sweep_schedule`](crate::schedule::sweep_schedule)).
 pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let after = check_sweep(caller, params)?;
-    // `skip: true`: the first marked document after `after` that needs a write is passed over (a
-    // caller that met a lock on it often enough); it comes back in the next full pass
     let skip = match params.get("skip") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
@@ -489,77 +547,117 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             return Err(bad_param(
                 "skip",
                 "expected true or false",
-                "pass skip: true to pass over the first marked document that needs a write",
+                "pass skip: true to pass over the first item that needs a write",
             ));
         }
     };
-    let mut skipped: Option<String> = None;
-    let (kind, cursor) = match after.as_deref().map(|a| a.split_once(':')) {
+    let step = match sweep_step(system, after.as_deref(), skip) {
+        Ok(s) => s,
+        Err(SweepError::Other(e)) => return Err(e),
+        Err(SweepError::Write { error, id, past }) => return Err(sweep_locked(error, &id, &past)),
+    };
+    let mut out = step.counts();
+    if let Some(s) = &step.skipped {
+        out["skipped"] = json!(s);
+    }
+    if let Some(n) = &step.next {
+        out["next"] = json!(n);
+    }
+    Ok(out)
+}
+
+/// One step of the sweep from the cursor `after` (`render:<id>`, `unpack:<id>`, `image:<id>`,
+/// `part:<id>`, `pending:<id>`, or a name with nothing after the colon to start that part; none
+/// to start a pass): it looks at one page of one part and writes at most one item, as the carrier
+/// `system`; `next` goes on after the item written (or passed over), else after the page, and is
+/// `None` at the end of the pass. The parts, in this order:
+///
+/// * `render`, `unpack`: records whose document is gone (the carrier cannot read it,
+///   `object.not_found`) are deleted. A record whose end `document` was ended while its document
+///   is there gets the link back (`relinked`), unless the document has another record of the kind:
+///   the work lists read the document's mark of new content through that end only. The records
+///   are found by a query for an empty end `document`; a kernel that does not take that query is
+///   served by going through all records page by page (`fullScan`).
+/// * `image`, `part`: a loose object is deleted only by its own mark: `looseOf` set, created by
+///   the carrier, its end at the whole (`of`, `containerOf`) empty, and the whole named by
+///   `looseOf` gone for the carrier. An image or document without `looseOf`, or not created by the
+///   carrier, is never touched, whatever it lacks. A frozen loose object whose whole is gone stays
+///   and is counted in `kept`.
+/// * `pending`: documents with the mark `contentPending` are settled
+///   ([`settle_ops`](crate::records::settle_ops)), [`SWEEP_PENDING_PAGE`] per page: records of a
+///   kind the current media type no longer has are deleted (an unpacking record whose archive has
+///   parts is set `stale` instead), a rendering record that claims an `md` the document no longer
+///   has is reset (`reset`), and the mark is emptied once no record is left on earlier content
+///   (`marksCleared`).
+///
+/// `skip`: the first item that needs a write is passed over instead (`skipped`), and the step ends
+/// there without writing.
+pub fn sweep_step(system: &dyn Host, after: Option<&str>, skip: bool) -> Result<SweepStep, SweepError> {
+    let (kind, cursor) = match after.map(|a| a.split_once(':')) {
         None => (0, None),
         Some(Some((name, c))) => match SWEEP_KINDS.iter().position(|(_, n)| *n == name) {
             Some(k) => (k, Some(c.to_string()).filter(|c| !c.is_empty())),
-            None => return Err(bad_cursor()),
+            None => return Err(bad_cursor().into()),
         },
-        Some(None) => return Err(bad_cursor()),
+        Some(None) => return Err(bad_cursor().into()),
     };
     let (type_, name) = SWEEP_KINDS[kind];
-    let mut ops = vec![];
-    let mut kept = 0;
-    let mut cleared = 0;
-    let mut staled = 0;
-    let mut relinked = 0;
-    let mut settled_deletes = 0;
-    let mut full_scan = false;
-    let next_page = if name == "pending" {
+    let mut step = SweepStep::default();
+    // the one write of the step, when an item needs one: `(item, operations, what it counts)`
+    let mut write: Option<(String, Value, SweepStep)> = None;
+    let page_next = if name == "pending" {
         let page = query_page(
             system,
             DOCUMENT,
             &format!("{}.exists()", crate::records::CONTENT_PENDING),
             cursor.as_deref(),
+            SWEEP_PENDING_PAGE,
         )?;
-        // at most one document written per call: a refused order fails the whole call (the kernel
-        // has no savepoints), so a record under a drone's lock fails only the call that meets it,
-        // and the next call, from the same cursor, tries that document again
-        let mut next = page.next.clone();
         for (d, _, _) in &page.records {
             let (o, done) = crate::records::settle_ops(system, d, &[])?;
             if o.is_empty() {
                 continue;
             }
-            if skip && skipped.is_none() {
-                skipped = Some(d.clone());
-                next = Some(d.clone());
-                continue;
-            }
-            let deletes = o.iter().filter(|x| x["op"] == "delete").count();
-            system
-                .order(&crate::records::settle_order(o, &[(d.as_str(), &done)]))
-                .map_err(|e| sweep_locked(e, d))?;
-            cleared += u64::from(done.cleared);
-            staled += done.staled;
-            settled_deletes += deletes;
-            next = Some(d.clone());
+            let counts = SweepStep {
+                deleted: o.iter().filter(|x| x["op"] == "delete").count() as u64,
+                staled: done.staled,
+                reset: done.reset,
+                cleared: u64::from(done.cleared),
+                ..Default::default()
+            };
+            write = Some((d.clone(), crate::records::settle_order(o, &[(d.as_str(), &done)]), counts));
             break;
         }
-        next
+        page.next
     } else if kind < 2 {
         let page = sweep_page(system, type_, cursor.as_deref())?;
-        full_scan = !page.unlinked;
+        step.full_scan = !page.unlinked;
         for (record, document, linked) in &page.records {
             let orphan = match document {
                 None => true,
                 Some(d) => gone(system, d)?,
             };
             if orphan {
-                ops.push(json!({ "op": "delete", "id": record }));
-            } else if let (Some(d), false) = (document, *linked) {
+                let counts = SweepStep {
+                    deleted: 1,
+                    ..Default::default()
+                };
+                write = Some((record.clone(), json!([{ "op": "delete", "id": record }]), counts));
+                break;
+            }
+            if let (Some(d), false) = (document, *linked) {
                 // a record whose end `document` was ended while its document is there: the work
                 // lists read the document's mark of new content only through that end, so it gets
                 // the link back, unless the document has another record of the kind
                 let other = crate::records::find_records(system, type_, d)?.iter().any(|(r, _)| r != record);
                 if !other {
-                    ops.push(json!({ "op": "link", "reference": format!("{type_}.document"), "from": record, "to": d }));
-                    relinked += 1;
+                    let counts = SweepStep {
+                        relinked: 1,
+                        ..Default::default()
+                    };
+                    let op = json!([{ "op": "link", "reference": format!("{type_}.document"), "from": record, "to": d }]);
+                    write = Some((record.clone(), op, counts));
+                    break;
                 }
             }
         }
@@ -572,7 +670,7 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             let view = match system.get(o) {
                 Ok(v) => v,
                 Err(e) if is_not_found(&e) => continue,
-                Err(e) => return Err(e),
+                Err(e) => return Err(e.into()),
             };
             // only by the module's own mark, never by a missing binding alone
             let Some(whole) = loose_of(&view).filter(|_| is_carriers(&view, &me)) else {
@@ -582,53 +680,48 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
                 continue;
             }
             if is_frozen(&view) {
-                kept += 1;
+                step.kept += 1;
             } else {
-                ops.push(json!({ "op": "delete", "id": o }));
+                let counts = SweepStep {
+                    deleted: 1,
+                    ..Default::default()
+                };
+                write = Some((o.clone(), json!([{ "op": "delete", "id": o }]), counts));
+                break;
             }
         }
         page.next
     };
-    let deleted = ops.iter().filter(|o| o["op"] == "delete").count() + settled_deletes;
-    if !ops.is_empty() {
-        system.order(&Value::Array(ops)).map_err(locked)?;
-    }
-    let next = match next_page {
+    let next = match &write {
+        Some((item, _, _)) => Some(item.clone()),
+        None => page_next,
+    };
+    step.next = match next {
         Some(n) => Some(format!("{name}:{n}")),
         None => SWEEP_KINDS.get(kind + 1).map(|(_, n)| format!("{n}:")),
     };
-    let mut out = json!({ "deleted": deleted });
-    if kept > 0 {
-        out["kept"] = json!(kept);
+    if let Some((item, order, counts)) = write {
+        if skip {
+            step.skipped = Some(item);
+        } else {
+            system.order(&order).map_err(|e| SweepError::Write {
+                error: e,
+                id: item.clone(),
+                past: format!("{name}:{item}"),
+            })?;
+            step.add(&counts);
+            step.wrote = true;
+        }
     }
-    if staled > 0 {
-        out["staled"] = json!(staled);
-    }
-    if cleared > 0 {
-        out["marksCleared"] = json!(cleared);
-    }
-    if relinked > 0 {
-        out["relinked"] = json!(relinked);
-    }
-    if let Some(s) = skipped {
-        out["skipped"] = json!(s);
-    }
-    if full_scan {
-        // the kernel did not take the query for an empty end `document`: every record was looked at
-        out["fullScan"] = json!(true);
-    }
-    if let Some(n) = next {
-        out["next"] = json!(n);
-    }
-    Ok(out)
+    Ok(step)
 }
 
-/// A lock someone holds on a record of the marked document `document`: the call fails (the kernel
-/// has no savepoints). It answers `dms.sweep_locked` rather than the kernel's `lock.held`, whose
-/// answer the kernel would put back in place of the module's: only an error of the module's own
-/// keeps `next`, the cursor past the document, for a caller that has tried it often enough. The
-/// next full pass visits the document again. Other errors stay as they are.
-fn sweep_locked(e: String, document: &str) -> String {
+/// A refused write of `sweepRecords`: the call fails (the kernel has no savepoints). A lock
+/// someone holds answers `dms.sweep_locked` rather than the kernel's `lock.held`, whose answer the
+/// kernel would put back in place of the module's: only an error of the module's own keeps `next`,
+/// the cursor past the item, for a caller that has tried it often enough. The next full pass
+/// visits the item again. Other errors stay as they are.
+fn sweep_locked(e: String, id: &str, past: &str) -> String {
     if crate::error_id(&e).as_deref() != Some("lock.held") {
         return e;
     }
@@ -638,10 +731,17 @@ fn sweep_locked(e: String, document: &str) -> String {
         .unwrap_or(Value::Null);
     error(
         "dms.sweep_locked",
-        "a record of a marked document is locked; nothing of this call was written",
-        json!({ "id": document, "skipped": document, "next": format!("pending:{document}"), "lock": lock,
-            "hint": "call again with the same after once the lock is gone; after about three tries go on with next: the document comes back in the next full pass" }),
+        "an object the sweep would write is locked; nothing of this call was written",
+        json!({ "id": id, "skipped": id, "next": past, "lock": lock,
+            "hint": "call again with the same after once the lock is gone; after about three tries go on with next (or call with skip: true): the object comes back in the next full pass" }),
     )
+}
+
+/// Whether `cursor` is one [`sweep_step`] takes (a part's name, a colon, an id or nothing).
+pub fn valid_cursor(cursor: &str) -> bool {
+    cursor
+        .split_once(':')
+        .is_some_and(|(name, _)| SWEEP_KINDS.iter().any(|(_, n)| *n == name))
 }
 
 fn bad_cursor() -> String {
@@ -665,9 +765,15 @@ fn gone(system: &dyn Host, id: &str) -> Result<bool, String> {
 /// end `end`; if the kernel refuses the test of the end, every object with `looseOf` (the end is
 /// checked on each one).
 fn loose_page(system: &dyn Host, type_: &str, end: &str, after: Option<&str>) -> Result<SweepPage, String> {
-    match query_page(system, type_, &format!("{LOOSE_OF}.exists() and {end}.empty()"), after) {
+    match query_page(
+        system,
+        type_,
+        &format!("{LOOSE_OF}.exists() and {end}.empty()"),
+        after,
+        SWEEP_PER_CALL,
+    ) {
         Ok(p) => Ok(p),
-        Err(e) if refused_filter(&e) => query_page(system, type_, &format!("{LOOSE_OF}.exists()"), after),
+        Err(e) if refused_filter(&e) => query_page(system, type_, &format!("{LOOSE_OF}.exists()"), after, SWEEP_PER_CALL),
         Err(e) => Err(e),
     }
 }
@@ -692,19 +798,19 @@ pub struct SweepPage {
 /// The records of `type_` without document, after `after`: the query for an empty end
 /// `document`; if the kernel refuses that filter, every record by `documentId`.
 pub fn sweep_page(system: &dyn Host, type_: &str, after: Option<&str>) -> Result<SweepPage, String> {
-    match query_page(system, type_, "document.empty()", after) {
+    match query_page(system, type_, "document.empty()", after, SWEEP_PER_CALL) {
         Ok(p) => Ok(SweepPage {
             unlinked: true,
             records: p.records.into_iter().map(|(r, d, _)| (r, d, false)).collect(),
             next: p.next,
         }),
-        Err(e) if refused_filter(&e) => query_page(system, type_, "documentId.exists()", after),
+        Err(e) if refused_filter(&e) => query_page(system, type_, "documentId.exists()", after, SWEEP_PER_CALL),
         Err(e) => Err(e),
     }
 }
 
-fn query_page(system: &dyn Host, type_: &str, filter: &str, after: Option<&str>) -> Result<SweepPage, String> {
-    let mut q = json!({ "where": filter, "limit": SWEEP_PER_CALL });
+fn query_page(system: &dyn Host, type_: &str, filter: &str, after: Option<&str>, limit: usize) -> Result<SweepPage, String> {
+    let mut q = json!({ "where": filter, "limit": limit });
     let records_of = type_ == RENDER_RECORD || type_ == UNPACK_RECORD;
     if records_of {
         // whether a record's end `document` is set

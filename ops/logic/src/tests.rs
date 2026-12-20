@@ -12,6 +12,7 @@ mod readers;
 mod records;
 mod render;
 mod retry;
+mod schedule;
 mod source;
 mod tasks;
 mod unpack;
@@ -237,6 +238,7 @@ fn searchable_types_have_a_default_view() {
         "RenderRecord",
         "UnpackRecord",
         "UpgradeFailure",
+        "SweepState",
         "Rendition",
         "UnpackAttempt",
     ] {
@@ -283,7 +285,7 @@ fn searchable_types_have_a_default_view() {
             assert!(line.contains("{ $"), "{line}");
             assert!(!line.contains('*') && !line.contains('_') && !line.contains('`'), "{line}");
         }
-        for class in ["Image", "RenderRecord", "UnpackRecord", "UpgradeFailure"] {
+        for class in ["Image", "RenderRecord", "UnpackRecord", "UpgradeFailure", "SweepState"] {
             assert!(!lang.contains(&format!("dms-{class}--view-description")), "{class}");
         }
     }
@@ -320,9 +322,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.6.0-alpha.5", minKernel: "0.12.7""#));
+    assert!(flat.contains(r#"version: "0.6.0-alpha.6", minKernel: "0.12.7""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.6.0-alpha.5""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.6.0-alpha.6""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's

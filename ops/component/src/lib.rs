@@ -106,6 +106,10 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::sweep_records(&caller, &Kernel(&system), &params)
             }
+            "sweepSchedule" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::sweep_schedule(&caller, &Kernel(&system), &params)
+            }
             "createScanSource" => {
                 let rooms = conn.impersonate(CARRIER_ROOMS)?;
                 let system = conn.impersonate(CARRIER_SYSTEM)?;

@@ -387,22 +387,26 @@ fn sweep_records_deletes_loose_orphans_by_their_mark() {
     let clerk = caller(&[("r-dms", CLERK)]);
     let system = sweeper();
     let out = sweep_records(&clerk, &system, &json!({ "after": "image:" })).unwrap();
-    assert_eq!(out, json!({ "deleted": 1, "kept": 1, "next": "part:" }));
+    assert_eq!(out, json!({ "deleted": 1, "next": "image:li" }));
+    let out = sweep_records(&clerk, &system, &json!({ "after": "image:li" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 0, "kept": 1, "next": "part:" }));
     let out = sweep_records(&clerk, &system, &json!({ "after": "part:" })).unwrap();
-    assert_eq!(out, json!({ "deleted": 1, "next": "pending:" }));
+    assert_eq!(out, json!({ "deleted": 1, "next": "part:lp" }));
     assert_eq!(
         system.ops(),
         vec![json!({ "op": "delete", "id": "li" }), json!({ "op": "delete", "id": "lp" })]
     );
     let queries = system.queries.borrow();
     assert_eq!(queries[0]["where"], "looseOf.exists() and of.empty()");
-    assert_eq!(queries[1]["where"], "looseOf.exists() and containerOf.empty()");
+    assert_eq!(queries[2]["where"], "looseOf.exists() and containerOf.empty()");
     drop(queries);
     // a kernel that does not take the test of the end: every object with looseOf, the end checked
     let mut system = sweeper();
     system.refuse_where = Some((".empty()".into(), error("filter.bad", "not this filter", json!({}))));
     let out = sweep_records(&clerk, &system, &json!({ "after": "image:" })).unwrap();
-    assert_eq!(out, json!({ "deleted": 1, "kept": 1, "next": "part:" }));
+    assert_eq!(out, json!({ "deleted": 1, "next": "image:li" }));
+    let out = sweep_records(&clerk, &system, &json!({ "after": "image:li" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 0, "kept": 1, "next": "part:" }));
     assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": "li" })]);
 }
 
@@ -669,7 +673,9 @@ fn objects_linked_by_others_are_never_deleted() {
     system.views.insert("lu".into(), forged.clone());
     system.query_items.push(forged);
     let out = sweep_records(&caller(&[("r-dms", CLERK)]), &system, &json!({ "after": "image:" })).unwrap();
-    assert_eq!(out, json!({ "deleted": 1, "kept": 1, "next": "part:" }));
+    assert_eq!(out, json!({ "deleted": 1, "next": "image:li" }));
+    let out = sweep_records(&caller(&[("r-dms", CLERK)]), &system, &json!({ "after": "image:li" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 0, "kept": 1, "next": "part:" }));
     assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": "li" })]);
 }
 

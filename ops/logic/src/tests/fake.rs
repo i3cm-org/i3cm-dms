@@ -499,7 +499,14 @@ impl Host for Fake {
                 .cloned()
                 .collect();
             &filtered
-        } else if [crate::RENDER_RECORD, crate::UNPACK_RECORD, crate::UPGRADE_FAILURE].contains(&type_) {
+        } else if [
+            crate::RENDER_RECORD,
+            crate::UNPACK_RECORD,
+            crate::UPGRADE_FAILURE,
+            crate::SWEEP_STATE,
+        ]
+        .contains(&type_)
+        {
             let w = filter.get("where").and_then(Value::as_str).unwrap_or("");
             if let Some((t, e)) = &self.refuse_where
                 && w.contains(t.as_str())
@@ -749,9 +756,14 @@ impl Fake {
             state.entry(id.clone()).or_insert_with(|| v.clone());
         }
         for v in &self.query_items {
-            let is_record = [crate::RENDER_RECORD, crate::UNPACK_RECORD, crate::UPGRADE_FAILURE]
-                .iter()
-                .any(|t| crate::view::has_type(v, t));
+            let is_record = [
+                crate::RENDER_RECORD,
+                crate::UNPACK_RECORD,
+                crate::UPGRADE_FAILURE,
+                crate::SWEEP_STATE,
+            ]
+            .iter()
+            .any(|t| crate::view::has_type(v, t));
             if let (true, Some(id)) = (is_record, v["id"].as_str()) {
                 state
                     .entry(id.to_string())

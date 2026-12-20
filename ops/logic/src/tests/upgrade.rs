@@ -469,7 +469,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "rooms": { "placed": 1, "withoutRoom": 0 },
             "contentHash": { "cleared": 1, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
-            "contentPending": { "documents": 0, "removed": 0, "staled": 0, "cleared": 0 },
+            "contentPending": { "documents": 0, "removed": 0, "staled": 0, "reset": 0, "cleared": 0 },
             "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0 },
             "frozenSkipped": 4,
             "doclingBacklog": 5,
@@ -586,7 +586,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "rooms": { "placed": 0, "withoutRoom": 0 },
             "contentHash": { "cleared": 0, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
-            "contentPending": { "documents": 0, "removed": 0, "staled": 0, "cleared": 0 },
+            "contentPending": { "documents": 0, "removed": 0, "staled": 0, "reset": 0, "cleared": 0 },
             "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0 },
             "frozenSkipped": 2,
             "doclingBacklog": 0,
@@ -2205,7 +2205,7 @@ fn the_step_content_pending_settles_marked_documents() {
     let out = up_to_report(&f);
     assert_eq!(
         out["contentPending"],
-        json!({ "documents": 2, "removed": 1, "staled": 0, "cleared": 1 }),
+        json!({ "documents": 2, "removed": 1, "staled": 0, "reset": 0, "cleared": 1 }),
         "{out}"
     );
     assert_eq!(out["tasks"]["attached"], 0, "{out}");

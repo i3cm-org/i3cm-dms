@@ -4,6 +4,53 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.6.0-alpha.6
+
+Requires kernel 0.12.7 or later and the module `tasks` 0.7.0-alpha.11 or later, as 0.6.0-alpha.5.
+A pre-release on the way to 0.6.0.
+
+### Added
+
+- **The sweep runs on its own.** A module schedule, `sweepSchedule` (`FREQ=MINUTELY;INTERVAL=15`),
+  runs the steps of `sweepRecords` in every tenant as the module's carrier `system`, without an
+  operator's job or a person. Its cursor lies in the new type `dms:SweepState` (one object in the
+  work room: `cursor`, `ranAt`, `writes`, `passEndedAt`; the carrier `system` reads, creates and
+  writes it, clerks read it); the first run only creates that object. A run looks at most 40
+  pages, writes at most 32 items, stops after 4 s once it has made a step, and ends at the end of
+  a pass. A lock on an item fails the run, which the kernel takes back without counting it
+  (`lock.held` is passed on, a passing conflict): a run cannot count its own failures, so it reads
+  them from the gap between its `scheduled` time and `ranAt` of the last run that came through.
+  On time it writes up to twice as many items as that run; after one failed occurrence one item;
+  after two or more it passes over the first item that needs a write (`skipped`), writes nothing
+  else and stores the cursor past it. A lock held for good costs about three occurrences, and the
+  items after it are reached; the skipped one comes back in the next pass. Any other caller of
+  `sweepSchedule` gets `rights.denied`. A clerk's `sweepRecords` stays.
+
+### Changed
+
+- **`sweepRecords` writes at most one item per call in every part** (the record parts wrote a whole
+  page in one order, which one locked record could stall): a lock on the item fails the call with
+  `dms.sweep_locked` and `params.next` past it, in the record and loose parts too.
+- **`skip: true` applies to every part** and passes over the first item that needs a write without
+  writing anything in that call (in 0.6.0-alpha.5 it applied to marked documents only and went on
+  to write the next one).
+- The part `pending:` of `sweepRecords` looks at 10 marked documents per page (was 50): each costs
+  a read of its records.
+- A record without `caughtUp` counts as caught up when its `inputSha256` is the current content's
+  and its `mediaType` and `mdStage` fit the current media type: marks of alpha.5 on documents whose
+  records were written before the flag are emptied by the sweep and the step `contentPending`.
+- `onText` writes no record when `md` is ended under the mark `contentPending` (a rewrite of the
+  content ends the derived texts): a drone may hold the record's lock, and an upload never waits
+  for one. A record that then claims an `md` the document no longer has is stale.
+
+### Fixed
+
+- Content A, then B, then A again while the mark stood left a record caught up to A that said
+  `hasMd` though the `md` of A was ended with B; no work list took it, and the sweep emptied the
+  mark. Such a record no longer counts as caught up: the sweep and the step `contentPending` reset
+  it for the current content (`reset` in the answer and in the report `contentPending`), and the
+  drone's next write catches it up as well.
+
 ## 0.6.0-alpha.5
 
 Requires kernel 0.12.7 or later and the module `tasks` 0.7.0-alpha.11 or later, as 0.6.0-alpha.4.

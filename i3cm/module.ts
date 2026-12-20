@@ -1,4 +1,4 @@
-import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
+import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef, ScheduleDef } from "@i3cm/lib";
 
 /**
  * Requires kernel 0.12.7: a facet added to a type with objects (`dms:ScanSource` requires
@@ -10,10 +10,10 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.6.0-alpha.5", minKernel: "0.12.7" };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.6.0-alpha.6", minKernel: "0.12.7" };
 /**
- * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
- * and the failure marks of `upgradeStock` lie there (a second room under the root room until the
+ * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking,
+ * the failure marks of `upgradeStock` and the state of the sweep's schedule lie there (a second room under the root room until the
  * kernel knows room paths such as `dms/work`). `dms-nobody`: an empty placeholder room, the fixed room of `channelReader` and `sourceReader`, so that
  * an assignment of that profile without a room reads nothing. No code of the module puts
  * documents into the work room or the placeholder room, and `file` and `import` refuse both.
@@ -37,7 +37,9 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     { sign: "+", art: ["read"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
     /** `history`: who accepted a failure, and when, is in the mark's version list */
-    { sign: "+", art: ["read", "history"], types: ["dms:UpgradeFailure"], room: "dms-work" } ] },
+    { sign: "+", art: ["read", "history"], types: ["dms:UpgradeFailure"], room: "dms-work" },
+    /** where the sweep's schedule stands */
+    { sign: "+", art: ["read"], types: ["dms:SweepState"], room: "dms-work" } ] },
   /**
    * Reads the documents (with their images) of one inbound channel and the channel itself. Assigned by an administrator at the room of the channel (`room` in the assignment);
    * an assignment without a room acts at the empty placeholder room `dms-nobody` and reads nothing.
@@ -166,6 +168,8 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:UpgradeFailure"], room: "dms-work" },
+    /** the cursor of the sweep's schedule (`sweepSchedule`) */
+    { sign: "+", art: ["read", "create", "write"], types: ["dms:SweepState"], room: "dms-work" },
     { sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" },
     /** the rooms of scan sources and channels (`get` shows their ends `room` and `channelRoom`) and every room a document lies in (`file`) */
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
@@ -265,8 +269,11 @@ export const carriers: CarrierDef[] = [
  * - `retry {id, what}` starts rendering (`render`) or unpacking (`unpack`) of a document again, for a
  *   clerk in a room of the document or the role responsible for the preparation; `dismiss {id, what, note?}`,
  *   for the same callers, accepts a rendering or unpacking given up without trying again: the record
- *   is closed as `skipped` with the note `dismissed`, and its task comes off; `sweepRecords {after?}` deletes records whose document is gone,
- *   and loose images and parts whose whole is gone, for a clerk in the module room;
+ *   is closed as `skipped` with the note `dismissed`, and its task comes off; `sweepRecords {after?, skip?}` deletes records whose document is gone,
+ *   and loose images and parts whose whole is gone, links records back to their document and settles documents with the mark of new
+ *   content, one write per call, for a clerk in the module room; `skip: true` passes over the first item that needs a write;
+ *   `sweepSchedule {scheduled}`, the module's schedule, runs the same steps every 15 minutes as the carrier `system` from a cursor of
+ *   its own (`dms:SweepState`), and gets past a lock held for good;
  * - `onContent`, `onText` and `onGone` are hooks: new content, a written or ended `md`, a deleted
  *   document (its records and its loose images and parts go);
  * - `upgradeStock {next?, retryFailed?, skipMdplain?, only?}` brings the stock of versions before
@@ -306,6 +313,8 @@ export const operations: OperationDef[] = [
   { name: "retry", impersonates: ["system"] },
   { name: "dismiss", impersonates: ["system"] },
   { name: "sweepRecords", impersonates: ["system"] },
+  /** the sweep's schedule (below): runs as the carrier `system` only, any other caller is refused */
+  { name: "sweepSchedule", impersonates: ["system"] },
   { name: "alignRooms", impersonates: ["system"] },
   { name: "onContent", impersonates: ["system"], hookOnly: true },
   { name: "onText", impersonates: ["system"], hookOnly: true },
@@ -321,6 +330,12 @@ export const operations: OperationDef[] = [
   { name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms"] },
   { name: "guardDocument", hookOnly: true, impersonates: ["system", "rooms"] },
 ];
+/**
+ * The sweep, every 15 minutes, as the first carrier `system`: the steps of `sweepRecords` from a
+ * cursor in the module's state object (`dms:SweepState`), one write per item, a lock held for good
+ * passed over after two failed occurrences (see `docs/developer/operations.md`).
+ */
+export const schedules: ScheduleDef[] = [ { op: "sweepSchedule", rrule: "FREQ=MINUTELY;INTERVAL=15" } ];
 export const hooks: HookDef[] = [
   /** New content of a document (also of subtypes): records, derived results discarded when it replaces earlier content. */
   { type: "dms:Document", on: "content", phase: "after", op: "onContent" },

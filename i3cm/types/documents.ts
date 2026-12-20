@@ -77,7 +77,7 @@ export class Document {
    * instead of writing the records (a renderer or unpacker may hold the lock on one); the work
    * lists offer the records by it; the operation that next works on a record with the current
    * content resets the record, and the mark is emptied once no record is left on earlier content
-   * (also by a clerk's `dms:retry`, `dms:sweepRecords` and `dms:upgradeStock`). Only the module's
+   * (also by a clerk's `dms:retry`, `dms:sweepRecords`, the sweep's schedule and `dms:upgradeStock`). Only the module's
    * carriers set or empty it. A document frozen before that keeps it; its records then say
    * `caughtUp`.
    */
@@ -132,6 +132,10 @@ export class Document {
  *   the mark `contentPending` (another record is still on earlier content, or the document was
  *   frozen before the mark could be emptied: a frozen document cannot be written); the work lists
  *   then go by the record's own fields again. Emptied with the mark. Only ever `true` or empty.
+ *   A record without it counts as caught up when its `inputSha256` is the current content's and
+ *   its `mediaType` and `mdStage` fit the current media type (records from before the flag). A
+ *   record that says `hasMd` while the document has no `md` counts as stale, flag or not (the
+ *   content was replaced and put back while the mark stood), and the sweep resets it.
  *
  * Every way of starting again (new content, `md` ended, `dms:retry`) empties all fields of an
  * attempt, the docling fields, the backlog mark and the dismissal included.
@@ -230,6 +234,26 @@ export class UpgradeFailure {
   cause?: string;
   tries?: Int;
   acceptedAt?: DateTime;
+}
+
+/**
+ * Where the sweep's schedule (`sweepSchedule`) stands: one object in the work room, created by its
+ * first run and written by every run that comes through, only by the module's carrier; clerks
+ * read it.
+ * - `cursor`: where the next run goes on (`render:<id>`, `pending:<id>`, ...); empty at the start
+ *   of a pass;
+ * - `ranAt`: the time of the occurrence of the last run that came through. A run that meets a lock
+ *   is taken back whole and writes nothing; the next one tells failed occurrences by the gap to
+ *   this time;
+ * - `writes`: the items the last run that came through might write, which the next one doubles;
+ * - `passEndedAt`: the time of the run that ended the last full pass.
+ */
+@ns("dms") @noFreeze
+export class SweepState {
+  cursor?: string;
+  ranAt?: DateTime;
+  writes?: Int;
+  passEndedAt?: DateTime;
 }
 
 /**
