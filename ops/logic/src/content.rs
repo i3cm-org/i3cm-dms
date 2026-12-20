@@ -7,10 +7,16 @@
 //!    exactly one unpacking record (`dms:UnpackRecord`), with `unpackState = waiting` when it lies
 //!    in an archive (as a part or a loose part) whose own record is not finished (no attempt yet,
 //!    or `partial`). Mails (`message/rfc822`) get none. A second record of a kind is deleted.
-//! 2. No content hash, a mail, or a `contentHash` with another prefix than `sha256:`: nothing more
-//!    to do, the owning module keeps that hash. `contentHash` equal to the content's hash: nothing
-//!    more (this also ends the hook chain). No `contentHash` yet (first content): set it.
-//! 3. Another `sha256:` hash (content replaced): set the new hash, end `md` and `mdplain`, delete
+//! 2. No content hash (the kernel's `_content.sha256`), a mail, or a `contentHash` with another
+//!    prefix than `sha256:` (an object whose module keeps its own key): nothing more to do. The
+//!    module no longer writes `contentHash` (since 0.6.0-alpha.3; duplicates are found by
+//!    `_content.sha256`, which a redaction rewrites) and so keeps no copy of the earlier hash: new
+//!    content counts as replacing earlier content when the document shows work on earlier content
+//!    (a record of either kind, images, parts, `duplicateOf`, a type or `unpackState` of an
+//!    earlier version; not `md` alone, which a module may write in the order that creates the
+//!    document, before its content). Otherwise it is the first content: nothing more. Content
+//!    written again with the same bytes counts as new: the work starts again.
+//! 3. Content replaced: end `md` and `mdplain`, delete
 //!    the images, end the link `duplicateOf` (the content differs now), detach the attached records
 //!    of earlier versions and end their `unpackState`; reset the records
 //!    ([`reset_render_values`], [`reset_unpack_values`]) with the new media type, or delete a
@@ -57,29 +63,18 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let renders = find_records(host, RENDER_RECORD, id)?;
     let unpacks = find_records(host, UNPACK_RECORD, id)?;
 
-    // the content's hash: does it replace earlier content?
+    // does the content replace earlier content? The kernel reports only the current hash, and the
+    // module keeps no copy of an earlier one: what was done on earlier content tells
     let new_hash = content
         .get("sha256")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty() && !is_mail(&view))
-        .map(|sha| format!("{HASH_PREFIX}{sha}"));
-    let old_hash = attribute(&view, DOCUMENT, "contentHash")
+        .filter(|s| !s.is_empty() && !is_mail(&view));
+    let other_method = attribute(&view, DOCUMENT, "contentHash")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    let replaced = match (&new_hash, old_hash) {
-        (Some(n), Some(o)) => o != n && o.starts_with(HASH_PREFIX),
-        _ => false,
-    };
-    let set_hash = match (&new_hash, old_hash) {
-        (Some(_), None) => true,
-        (Some(_), Some(_)) => replaced,
-        _ => false,
-    };
+        .is_some_and(|h| !h.is_empty() && !h.starts_with(HASH_PREFIX));
+    let replaced = new_hash.is_some() && !other_method && earlier_work(&view, &renders, &unpacks);
 
     let mut ops = vec![];
-    if set_hash {
-        ops.push(json!({ "op": "update", "id": id, "types": { DOCUMENT: { "contentHash": new_hash } } }));
-    }
 
     // the rendering record, before `md` is ended: ending `md` runs the hook on `md` within this
     // order, and the hook creates a missing record of a renderable document itself; created here
@@ -162,18 +157,31 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if ops.is_empty() {
         return Ok(unchanged(if new_hash.is_none() {
             if is_mail(&view) { "mail" } else { "no hash" }
-        } else if old_hash.is_some_and(|h| !h.starts_with(HASH_PREFIX)) {
+        } else if other_method {
             "hash of another method"
         } else {
-            "same content"
+            "in step"
         }));
     }
     host.order(&Value::Array(ops))
         .map_err(|e| with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;
     Ok(json!({
-        "changed": true, "replaced": replaced, "contentHash": if set_hash { new_hash.map_or(Value::Null, |h| json!(h)) } else { Value::Null },
+        "changed": true, "replaced": replaced,
         "records": created, "imagesDeleted": images.len(), "partsDeleted": parts.deleted, "partsKept": parts.kept, "partsMore": parts.more,
     }))
+}
+
+/// Whether the document shows work on earlier content: a record of either kind, images, parts,
+/// `duplicateOf`, or what earlier versions attached (`dms:Rendition`, `dms:UnpackAttempt`,
+/// `unpackState`). New content of such a document replaces the earlier one, also when its bytes
+/// are the same (the work starts again). `md` alone does not count: a module may write it in the
+/// order that creates the document, before the content.
+fn earlier_work(view: &Value, renders: &[(String, Value)], unpacks: &[(String, Value)]) -> bool {
+    !renders.is_empty()
+        || !unpacks.is_empty()
+        || [END_IMAGES, END_PARTS, END_DUPLICATE].iter().any(|e| !listed(view, e).is_empty())
+        || [RENDITION, UNPACK].iter().any(|t| has_type(view, t))
+        || attribute(view, DOCUMENT, "unpackState").is_some_and(|v| !v.is_null())
 }
 
 /// Whether a new archive waits for the archive it lies in: that one's record has no attempt yet

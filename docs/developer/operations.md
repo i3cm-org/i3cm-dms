@@ -40,7 +40,7 @@ correction back:
 | `document_gone` | the document was deleted | deleted its records of both kinds |
 | `md_present` | `render`: the document has `md`, but its record said `hasMd = false` (for example after `md` was written another way) | set `hasMd` and `mediaType` of the record from the document |
 | `no_content` | `render`, `retry` with `what: "render"`: the document's content was removed | deleted its rendering record, so that the document leaves the work lists; its texts stay |
-| `no_content` | `addParts`, `finishUnpack`: the archive's content was removed (since 0.5.4; before, `dms.no_content`) | deleted the archive's unpacking records (never a rendering record), so that the archive leaves `needsUnpack`; its parts and texts stay, no try is counted and none of the call's parts is stored. If the same content comes back, the parts stored before the removal stay: an unpacker gets `dms.duplicate_part` for them and leaves them out, and a clerk can clear them with `retry` (`what: "unpack"`) |
+| `no_content` | `addParts`, `finishUnpack`: the archive's content was removed (since 0.5.4; before, `dms.no_content`) | deleted the archive's unpacking records (never a rendering record), so that the archive leaves `needsUnpack`; its parts and texts stay, no try is counted and none of the call's parts is stored. When content comes back, also the same, it counts as new (since 0.6.0-alpha.3; before, the same content kept the parts and an unpacker met them as `dms.duplicate_part`): the parts stored before the removal are deleted as for any new content |
 
 **Tasks** (since 0.6.0-alpha.3). Every write of a record by the carrier
 brings the record's task in step in the same order (see
@@ -159,9 +159,11 @@ object ids, each of which the caller must be able to read.
 The document is created in the caller's identity, so the caller needs the
 right to create documents in that room. With a source, the document is linked
 to it and `lastImportAt` is set; imports into one source run one after the
-other. `contentHash` is set from the content's SHA-256.
+other. Since 0.6.0-alpha.3 no `contentHash` is written (the attribute is
+deprecated).
 
-Duplicates are found by `contentHash`. A file already imported from the same
+Duplicates are found by the kernel's content hash (`_content.sha256 = '<hex>'`,
+mails left out; before 0.6.0-alpha.3 by `contentHash`). A file already imported from the same
 source is refused with `dms.duplicate` (the ticket stays valid). No error of
 `import` names a content hash. Otherwise
 the new document points to the original with `duplicateOf`: the oldest
@@ -878,7 +880,13 @@ The steps, in this order:
    filing rule then holds it there and ends its placement in `dms`. Counted in
    `rooms.placed`; a document whose channel has no room stays and is counted in
    `rooms.withoutRoom`.
-9. **Tasks** (since 0.6.0-alpha.3), in four parts `taskChannels`,
+9. **Content hash** (since 0.6.0-alpha.3, `contentHash`). Removes the
+   deprecated `contentHash` (`sha256:…`) from each document that is not
+   frozen (`contentHash.cleared`); a key of another method is left
+   (`contentHash.otherMethod`). Only the current version changes: earlier
+   versions, and backups of them, keep the old value; only the kernel's
+   redaction removes it from the history.
+10. **Tasks** (since 0.6.0-alpha.3), in four parts `taskChannels`,
    `taskRenderRecords`, `taskUnpackRecords` and `taskMarks`: each failing
    channel whose room `dms` made, each record given up and each final failure
    mark gets its task (`tasks:Task`, see [types.md](types.md#tasks-since-060-alpha3)),
@@ -888,7 +896,7 @@ The steps, in this order:
    and `foreign` (an open object whose task part has a role outside `dms`:
    left). Adopted channels are looked at and get none. The lifecycle hook
    writes no tasks.
-10. **Report** (`report`). Counts the final failure marks (below) for the last
+11. **Report** (`report`). Counts the final failure marks (below) for the last
    answer. It only reads, in a call of its own: a call that handled objects
    ends before it (`next` names the step `report`), so that a slow report
    never takes the last section's work back with it. It reads at most 1000
@@ -909,7 +917,8 @@ over drops out of it:
 | 6 | `dms:upgradeChannel` | documents with `source`, without `channel`, not frozen |
 | 7 | `dms:upgradeReaders` | channels with a room, not frozen: whether a reader or an assignment is missing is no filter, so this step compares |
 | 8 | `dms:upgradeRoom` | documents with `channel` that lie in no channel's room (`not(_room.channel.exists())`), not frozen |
-| 9 | `dms:upgradeTaskChannels`, `dms:upgradeTaskRenderRecords`, `dms:upgradeTaskUnpackRecords`, `dms:upgradeTaskMarks` | failing channels with a room (the step passes over adopted ones), records given up, final marks; they stay in the search while open, and a pass ends when nothing is written |
+| 9 | `dms:upgradeContentHash` | documents with `contentHash`, not frozen |
+| 10 | `dms:upgradeTaskChannels`, `dms:upgradeTaskRenderRecords`, `dms:upgradeTaskUnpackRecords`, `dms:upgradeTaskMarks` | failing channels with a room (the step passes over adopted ones), records given up, final marks; they stay in the search while open, and a pass ends when nothing is written |
 
 A query may follow reference ends only through a named filter alone, so
 these are named filters, not expressions of the operation. Frozen
@@ -1103,12 +1112,19 @@ It writes only what changes:
    lies in another archive whose record is not finished (no attempt yet, or
    `partial`) gets `unpackState = waiting`. Mails get none. A second record of
    a kind is deleted.
-2. **`contentHash`.** On first content the hook sets it from the content's
-   SHA-256. Equal to the content's hash: nothing more (this also ends the hook
-   chain). Documents without content, content for which the kernel reports no
-   hash, mails and hashes of other methods (another prefix than `sha256:`) are
-   left alone; for those the owning module also keeps the parts of an archive.
-3. **Replaced content.** The hook sets the new hash, ends `md` and `mdplain`,
+2. **First or replaced content.** The hook writes no `contentHash` (since
+   0.6.0-alpha.3) and keeps no copy of the earlier hash: new content replaces
+   earlier content when the document shows work on earlier content (a record
+   of either kind, images, parts, `duplicateOf`, a type or `unpackState` of an
+   earlier version; `md` alone does not count, a module may write it before
+   the content in the order that creates the document). Otherwise it is the
+   first content: nothing more (this also ends the hook chain). Content written
+   again with the same bytes counts as replaced: the work starts again.
+   Documents without content, content for which the kernel reports no hash,
+   mails and documents whose `contentHash` has another method (another prefix
+   than `sha256:`) are left alone; for those the owning module also keeps the
+   parts of an archive.
+3. **Replaced content.** The hook ends `md` and `mdplain`,
    deletes the images, ends the link `duplicateOf`, and resets the records
    (the docling fields and the backlog mark included) with the new media type
    (or deletes a record of a kind the new media type no longer has), so that

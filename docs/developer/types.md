@@ -17,8 +17,14 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   and `@noGrep`; the mail texts `txt` and `html` stay in the full-text search). `md` and `mdplain` are **derived texts**
   (`@derivedTexts`): they stay writable with the right `derive` when the
   document is frozen; `txt` and `html` are content and freeze with it.
-  Attributes: `title`, `documentDate`, `sender`, `contentHash` (the duplicate
-  key with its method as prefix, `sha256:<hex>` for files). References:
+  Attributes: `title`, `documentDate`, `sender`, `contentHash` (**deprecated**
+  since 0.6.0-alpha.3: the duplicate key of earlier versions, `sha256:<hex>`
+  for files; the module no longer writes it and finds duplicates by the
+  kernel's `_content.sha256`, which a redaction rewrites; the step
+  `contentHash` of `upgradeStock` removes it from the current version of
+  documents that are not frozen, earlier versions keep it; it goes in a later
+  version; a value with another prefix belongs to the module that wrote it).
+  References:
   `concerns` (any objects; each shows its documents at the end `documents`),
   `source` (the scan source it was imported from), `duplicateOf` (the original
   with the same content). These three are data of the document: linking and

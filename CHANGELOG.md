@@ -43,16 +43,30 @@ A pre-release on the way to 0.6.0.
 - **Step `tasks` of `upgradeStock`** (parts `taskChannels`, `taskRenderRecords`,
   `taskUnpackRecords`, `taskMarks`): gives the stock's failing channels, records given up and final
   marks their task; counted in `tasks`. Repeatable; the lifecycle hook writes no tasks.
-- **Operator guide: redacting documents.** A redaction that replaces the content leaves
-  `dms:Document.contentHash` (the duplicate key) at the old hash in every version; pass it in the
-  redaction request (the replacement's hash, or `null`). The module recomputes it only on
-  `onContent`, which a redaction does not run.
+- **Step `contentHash` of `upgradeStock`**: removes the deprecated `contentHash` (`sha256:…`)
+  from documents that are not frozen, budgeted (50 per call) and counted in `contentHash.cleared`;
+  a key of another method is left (`contentHash.otherMethod`). Only the current version changes:
+  earlier versions and backups keep the old value until a redaction removes it.
+- **Operator guide: redacting documents.** What a redaction of a document must name at once (the
+  texts `md` and `mdplain`, `contentHash`, and the images and parts as objects of their own), and
+  that it freezes the document and its parts for good.
 - **Rights.** The carrier `system` (profile `keeper`) reads, creates, writes and deletes
   `tasks:Task` in `dms` and `dms-work`; `intakeResponsible` reads and writes it in `dms`,
   `preparationResponsible` and `stockResponsible` in `dms-work`.
 
 ### Changed
 
+- **Duplicates by the kernel's content hash.** `import` finds documents with the same content by
+  the kernel's field `_content.sha256` (hex), which a redaction that replaces the content rewrites,
+  instead of the attribute `contentHash`, a second copy that a redaction left in place. Mails are
+  left out as before. The module no longer writes `contentHash` (not in `import`, not in
+  `onContent`); the attribute stays declared, is **deprecated** and goes in a later version.
+- **New content is told from first content by earlier work.** Without its own copy of the earlier
+  hash, `onContent` treats new content of a document that has a record, images, parts or
+  `duplicateOf` as replacing earlier content, also when the bytes are the same: the work starts
+  again (records reset, `md` and `mdplain` ended, images and parts deleted). Content that comes
+  back to an archive whose record went with its content deletes the parts stored before (until
+  now the same content kept them).
 - A channel that carries a task part (`tasks:Task`) is not taken for one of another module:
   `deleteChannel`, `adoptChannel` and the step `readers` of `upgradeStock` look past that type.
 

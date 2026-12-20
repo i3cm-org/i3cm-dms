@@ -18,9 +18,10 @@
 //!    ticket and its links to `concerns`.
 //! 3. As the carrier: `lastImportAt` of the channel (the kernel holds the channel until the order
 //!    ends, so imports into one channel run one after the other and the duplicate check below sees
-//!    every import committed before), the link `channel`, and `contentHash` from the content's hash
-//!    as the kernel reports it.
-//! 4. Duplicates by `contentHash`, searched as the carrier page by page: one in the same channel
+//!    every import committed before) and the link `channel`. The module writes no `contentHash`
+//!    any more (since 0.6.0-alpha.3).
+//! 4. Duplicates by the kernel's content hash (`_content.sha256`, hex; the content of every
+//!    document, mails left out), searched as the carrier page by page: one in the same channel
 //!    (by `channel`, or by `source` for documents stored before 0.6.0) refuses the import
 //!    (`dms.duplicate`, the order is rolled back and the ticket stays valid); otherwise the document
 //!    points to the original with `duplicateOf`. Ids of other documents are reported only when the
@@ -32,10 +33,11 @@ use serde_json::{Map, Value, json};
 
 use crate::channel::{bad_channel, closed, may_deliver, not_for_documents, read_channel};
 use crate::time::{is_date, parse_rfc3339};
-use crate::view::{attribute, listed, strings};
+use crate::view::{listed, strings};
 use crate::{
-    CHANNEL, DOCUMENT, END_CHANNEL, END_DUPLICATE, END_SOURCE, HASH_PREFIX, Host, LINK_CHANNEL, LINK_CONCERNS, LINK_DUPLICATE, bad_param,
-    channel_room, created, error, id_list, is_channel_room, media_type_param, module_room, opt_str, reserved_room, reserved_rooms, ticket,
+    CHANNEL, DOCUMENT, END_CHANNEL, END_DUPLICATE, END_SOURCE, Host, LINK_CHANNEL, LINK_CONCERNS, LINK_DUPLICATE, MAIL_MEDIA_TYPE,
+    bad_param, channel_room, created, error, id_list, is_channel_room, media_type_param, module_room, opt_str, reserved_room,
+    reserved_rooms, ticket,
 };
 
 /// Documents with the same content read per page and at most this many pages.
@@ -199,13 +201,9 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_hexdigit()))
         .ok_or_else(|| error("dms.no_hash", "the kernel reported no hash for the content", json!({ "id": doc })))?;
-    let hash = format!("{HASH_PREFIX}{sha}");
-    if attribute(&view, DOCUMENT, "contentHash").and_then(Value::as_str) != Some(hash.as_str()) {
-        system.order(&json!([{ "op": "update", "id": doc, "types": { DOCUMENT: { "contentHash": hash } } }]))?;
-    }
 
     // 4: duplicates
-    let (others, complete) = duplicates(system, &hash, &doc)?;
+    let (others, complete) = duplicates(system, sha, &doc)?;
     if let Some(c) = channel
         && let Some(same) = others
             .iter()
@@ -228,13 +226,21 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     Ok(out)
 }
 
-/// The other documents with this `contentHash`, page by page, and whether these are all of them
-/// (at most [`DUPLICATE_PAGES`] pages are read).
-fn duplicates(system: &dyn Host, hash: &str, doc: &str) -> Result<(Vec<Value>, bool), String> {
+/// The condition of the duplicate search: the documents whose current content has the hash `sha`
+/// (hex, as the kernel reports it at `content.sha256`), mails left out (their module keeps its own
+/// key). The kernel's field, not a copy in an attribute: a redaction that replaces the content
+/// rewrites it.
+pub fn duplicate_where(sha: &str) -> String {
+    format!("_content.sha256 = '{sha}' and not(_content.mediaType = '{MAIL_MEDIA_TYPE}')")
+}
+
+/// The other documents with the content hash `sha`, page by page, and whether these are all of
+/// them (at most [`DUPLICATE_PAGES`] pages are read).
+fn duplicates(system: &dyn Host, sha: &str, doc: &str) -> Result<(Vec<Value>, bool), String> {
     let mut all = vec![];
     let mut after: Option<String> = None;
     for _ in 0..DUPLICATE_PAGES {
-        let mut filter = json!({ "where": format!("contentHash = '{hash}'"), "limit": DUPLICATE_PAGE, "references": true });
+        let mut filter = json!({ "where": duplicate_where(sha), "limit": DUPLICATE_PAGE, "references": true });
         if let Some(a) = &after {
             filter["after"] = json!(a);
         }

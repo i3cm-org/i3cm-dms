@@ -20,7 +20,7 @@ the middle of three layers:
    Until it is published, the kernel's API reference is the source
    ([api.md](https://github.com/i3cm-org/i3cm-base/blob/main/docs/developer/api.md)).
 2. **`dms` (this page)** covers storing documents: scans, file drops, archive files and their
-   parts, texts and renditions; duplicates by `contentHash`; the outcomes of each operation; the
+   parts, texts and renditions; duplicates by the content's hash; the outcomes of each operation; the
    skip reasons that `dms` owns; the conformance cases of `dms`. The work of drones on stored
    documents has a contract of its own ([../drones/contract.md](../drones/contract.md)).
 3. **Modules on top of `dms`** (a mail module, for example) have contracts of their own. Their
@@ -189,10 +189,12 @@ parts of an archive) happens later without the client and never blocks storing.
 - **The 10 s limit.** Each call runs in one order of module code, which the kernel stops after
   10 s (`module.timeout`). Operations with much work do it in budgeted parts and answer a cursor
   (`more`/`next`, `after`); see [section 6](#6-locks-conflicts-and-the-10-s-order-limit).
-- **Content hash.** `contentHash` is `sha256:` followed by the 64 lowercase hexadecimal digits of
-  the content's SHA-256. The kernel reports the digits without the prefix, in `content.sha256` of
-  the object view (and as `sha256` in the answer of an upload); the client adds `sha256:`. It is
-  compared as a string.
+- **Content hash.** The parameter `contentHash` (of the drone operations) is `sha256:` followed by
+  the 64 lowercase hexadecimal digits of the content's SHA-256. The kernel reports the digits
+  without the prefix, in `content.sha256` of the object view (and as `sha256` in the answer of an
+  upload); the client adds `sha256:`. It is compared as a string. The attribute
+  `dms:Document.contentHash` is deprecated since 0.6.0-alpha.3: the module no longer writes it,
+  and a client must not read it as the content's hash (use `content.sha256`).
 - **Uploads.** Always send `sha256` with `complete` of an upload session. Since kernel 0.12.7 each
   part is stored once: the same part sent again with the same bytes answers 200 and changes
   nothing (`done`); with other bytes it answers 409 `upload.part_conflict` and the first part stays
@@ -455,7 +457,10 @@ neither (then the module room). `concerns`: at most 100 ids the caller can read.
 
 Answer: `{"id": "<document id>", "duplicateOf"?: "<id>"}`.
 
-**Duplicates** are found by `contentHash` among all documents of the tenant:
+**Duplicates** are found by the kernel's content hash (`_content.sha256`, since 0.6.0-alpha.3;
+before, by the attribute `contentHash`) among all documents of the tenant, mails left out. A
+redaction that replaces a document's content rewrites that hash, so the redacted content no longer
+finds the document:
 
 - **Same scan source:** a document with the same content was already imported from `source`. The
   call fails with `dms.duplicate` (409); nothing is written, the ticket stays valid (and simply
@@ -1004,7 +1009,11 @@ Frozen channels and documents are left. The kernel's own run of the filing rule 
 does most of the moving; the step catches what it left. `dms:stockResponsible` may call the
 operation.
 
-**Since 0.6.0-alpha.3:** a further step, `tasks` (parts `taskChannels`, `taskRenderRecords`,
+**Since 0.6.0-alpha.3:** a step `contentHash` removes the deprecated attribute `contentHash`
+(`sha256:…`) from documents that are not frozen (`contentHash.cleared`; a key of another method is
+left, `contentHash.otherMethod`). It changes only the current version: earlier versions, and
+backups of them, keep the old value; only the kernel's redaction removes it from the history
+(see the operator guide). A further step, `tasks` (parts `taskChannels`, `taskRenderRecords`,
 `taskUnpackRecords`, `taskMarks`), gives the failing channels made by `dms`, the records given up
 and the final failure marks of the stock their task (section [3.3](#33-channels), Tasks), or brings
 its subject up to date. Counted in `tasks`: `channels`, `renderRecords`, `unpackRecords`, `marks`
@@ -1191,5 +1200,5 @@ each case's name:
 | 0.6.0-alpha.2, second review round | `createScanSource` no longer writes the scan source's former `readers`; the step `readers` moves them to the channel once, and a removed reader leaves the former list too. Readers left on adopted channels are unlinked (`readers.removedAdopted`); only a channel known to be adopted, a scan source in a moved room is passed over (`readers.roomMoved`), a room that cannot be read fails the step; rehoming refuses a channel with readers left. `adoptChannel` refuses rooms `dms` made; rehoming does not rewrite `ingestRooms`. Local names of `import` and `createChannel` are unique in the order. Types of the base do not count as another module's types. `deleteChannel` refuses objects with another module's type. |
 | 0.6.0-alpha.2, review round | Readers only on channels with a room made by `dms`, named only by channel admins (guard on `channelReaders`); adopted channels have none. The lifecycle hook links no readers; the upgrade grants in `upgradeStock` step `readers`. A channel with readers is deleted only through `deleteChannel` (new) or `deleteScanSource`; admins no longer delete channels directly. An adopted channel moves with its object (`rehomed`). Documents of other modules' types are never linked to a channel (`import` refuses `types`; `channels.foreignTypes`). The link `channel` of a document is the module's. `adoptChannel` refuses the root room and the rooms of `dms`. The roles are recognised by rights no other profile carries (`create@dms:UpgradeFailure` in the work room for `stockResponsible`). Step `channels` leaves documents of channels without a room. |
 | 0.6.0-alpha.2 | New objects of a facet type: another module's carrier creates them with `dms:Channel` (plain attributes only), and `adoptChannel` links the room of a channel that has none (`adopted: true`). Readers as assignments the module makes and ends (`channelReader`, `sourceReader` at a scan source) at the channel's room, on every change of `channelReaders` and of the room, and in the lifecycle hook for the existing channels. The filing rule `documentsAtChannel`: a document lies in its channel's room; `channelRoom` is a room end of the kernel. `deleteScanSource`; the admin profiles no longer delete scan sources directly. Steps `readers` and `rooms` of `upgradeStock`. `retry` for `dms:preparationResponsible`, `upgradeStock` for `dms:stockResponsible`. |
-| 0.6.0-alpha.3 | Requires the module `tasks` 0.7.0-alpha.2 or later. Tasks (`tasks:Task`) for the three roles: failing channels made by `dms` (`failingSince` new), renderings and unpackings given up (at the record), final failure marks; detached when the object is no longer open, never before a delete; task parts of other roles untouched. Named filters `intakeTasks`, `preparationTasks`, `stockTasks`. Step `tasks` of `upgradeStock`. A task part does not make a channel another module's. `adoptChannel` reads the object with both identities and, when neither lists `room`, attaches first and checks again. Differences from the design: channels without readers and refused items alone open no task, an unpacking left `partial` opens none, and a mark's task ends with the mark. |
+| 0.6.0-alpha.3 | Duplicates by `_content.sha256`; `contentHash` deprecated and no longer written; step `contentHash` of `upgradeStock`. Requires the module `tasks` 0.7.0-alpha.2 or later. Tasks (`tasks:Task`) for the three roles: failing channels made by `dms` (`failingSince` new), renderings and unpackings given up (at the record), final failure marks; detached when the object is no longer open, never before a delete; task parts of other roles untouched. Named filters `intakeTasks`, `preparationTasks`, `stockTasks`. Step `tasks` of `upgradeStock`. A task part does not make a channel another module's. `adoptChannel` reads the object with both identities and, when neither lists `room`, attaches first and checks again. Differences from the design: channels without readers and refused items alone open no task, an unpacking left `partial` opens none, and a mark's task ends with the mark. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

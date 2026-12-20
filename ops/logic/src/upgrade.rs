@@ -51,13 +51,17 @@
 //!    then holds it there and takes it out of the module room. A channel without a room leaves the
 //!    document where it is (counted as `withoutRoom`, not as a failure).
 //!
-//! 9. **Tasks** (the step `tasks`, since 0.6.0-alpha.3, in four parts: [`Step::TaskChannels`],
-//!    [`Step::TaskRenderRecords`], [`Step::TaskUnpackRecords`], [`Step::TaskMarks`]): each failing
-//!    channel whose room the module made, each rendering or unpacking record whose work is given
-//!    up and each final failure mark gets the task (`tasks:Task`) of its responsible role, or its
-//!    subject brought up to date (see [`crate::task`]). An object whose task part belongs to
-//!    someone else is left and counted (`foreign`). Objects stay in the step's search while they
-//!    are open; those whose task is in step write nothing.
+//! 9. **Content hash** ([`Step::ContentHash`], since 0.6.0-alpha.3): `contentHash` (`sha256:…`)
+//!    is removed from documents that are not frozen; duplicates are found by the kernel's
+//!    `_content.sha256`. Only the current version changes. A hash of another method is left.
+//!
+//! 10. **Tasks** (the step `tasks`, since 0.6.0-alpha.3, in four parts: [`Step::TaskChannels`],
+//!     [`Step::TaskRenderRecords`], [`Step::TaskUnpackRecords`], [`Step::TaskMarks`]): each failing
+//!     channel whose room the module made, each rendering or unpacking record whose work is given
+//!     up and each final failure mark gets the task (`tasks:Task`) of its responsible role, or its
+//!     subject brought up to date (see [`crate::task`]). An object whose task part belongs to
+//!     someone else is left and counted (`foreign`). Objects stay in the step's search while they
+//!     are open; those whose task is in step write nothing.
 //!
 //! **Work is found by a search.** Each step queries a named filter of the catalog
 //! ([`Step::query`]) that finds what is not brought over yet; an object brought over drops out of
@@ -240,6 +244,7 @@ pub enum Step {
     Channels,
     Readers,
     Rooms,
+    ContentHash,
     TaskChannels,
     TaskRenderRecords,
     TaskUnpackRecords,
@@ -248,7 +253,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 15] = [
+    pub const ALL: [Step; 16] = [
         Step::ClearFailures,
         Step::RenderRecords,
         Step::UnpackAttempts,
@@ -259,6 +264,7 @@ impl Step {
         Step::Channels,
         Step::Readers,
         Step::Rooms,
+        Step::ContentHash,
         Step::TaskChannels,
         Step::TaskRenderRecords,
         Step::TaskUnpackRecords,
@@ -278,6 +284,7 @@ impl Step {
             Step::Channels => "channels",
             Step::Readers => "readers",
             Step::Rooms => "rooms",
+            Step::ContentHash => "contentHash",
             Step::TaskChannels => "taskChannels",
             Step::TaskRenderRecords => "taskRenderRecords",
             Step::TaskUnpackRecords => "taskUnpackRecords",
@@ -312,6 +319,7 @@ impl Step {
             Step::Channels => (DOCUMENT, Some("@dms:upgradeChannel")),
             Step::Readers => (CHANNEL, Some("@dms:upgradeReaders")),
             Step::Rooms => (DOCUMENT, Some("@dms:upgradeRoom")),
+            Step::ContentHash => (DOCUMENT, Some("@dms:upgradeContentHash")),
             Step::TaskChannels => (CHANNEL, Some("@dms:upgradeTaskChannels")),
             Step::TaskRenderRecords => (RENDER_RECORD, Some("@dms:upgradeTaskRenderRecords")),
             Step::TaskUnpackRecords => (UNPACK_RECORD, Some("@dms:upgradeTaskUnpackRecords")),
@@ -853,6 +861,10 @@ pub struct Report {
     pub rooms_placed: u64,
     /// Documents whose channel has no room: left where they are.
     pub rooms_without_room: u64,
+    /// Documents whose `contentHash` (`sha256:…`, written by earlier versions) was removed.
+    pub content_hash_cleared: u64,
+    /// Documents whose `contentHash` has another method (kept by the module that owns them): left.
+    pub content_hash_other_method: u64,
     /// Objects looked at in the step `tasks`: failing channels, records given up, final marks.
     pub tasks_channels: u64,
     pub tasks_render_records: u64,
@@ -926,6 +938,7 @@ impl Report {
             "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel, "withoutRoom": self.channels_without_room, "foreignTypes": self.channels_foreign_types },
             "readers": { "channels": self.readers_channels, "granted": self.readers_granted, "removedAdopted": self.readers_removed_adopted, "roomMoved": self.readers_room_moved },
             "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room },
+            "contentHash": { "cleared": self.content_hash_cleared, "otherMethod": self.content_hash_other_method },
             "tasks": {
                 "channels": self.tasks_channels, "renderRecords": self.tasks_render_records,
                 "unpackRecords": self.tasks_unpack_records, "marks": self.tasks_marks,
@@ -1533,6 +1546,7 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usi
         Step::Channels => channel_link(system, run, id, &view).map(|s| (0, s)),
         Step::Readers => readers_step(system, run, id, &view).map(|s| (0, s)),
         Step::Rooms => room_step(system, run, id, &view).map(|s| (0, s)),
+        Step::ContentHash => content_hash_step(system, run, id, &view).map(|s| (0, s)),
         Step::TaskChannels | Step::TaskRenderRecords | Step::TaskUnpackRecords | Step::TaskMarks => {
             task_step(system, run, step, id, &view).map(|s| (0, s))
         }
@@ -1665,6 +1679,31 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
     }
     order(system, run, vec![json!({ "op": "place", "id": id, "room": room })])?;
     run.report.rooms_placed += 1;
+    Ok(false)
+}
+
+/// The step `contentHash` (since 0.6.0-alpha.3): removes `contentHash` (`sha256:…`) from a
+/// document that is not frozen. Earlier versions kept the duplicate key there, a copy of the
+/// kernel's content hash that a redaction does not rewrite; duplicates are now found by the
+/// kernel's `_content.sha256`. Only the current version changes: earlier versions keep the value
+/// until a redaction. A frozen document keeps it (returns that the step cannot bring it over); a
+/// hash of another method belongs to the module that wrote it and is left (counted).
+fn content_hash_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
+    if is_frozen(view) {
+        return Ok(true);
+    }
+    match attribute(view, DOCUMENT, "contentHash").and_then(Value::as_str) {
+        Some(h) if h.starts_with(crate::HASH_PREFIX) => {
+            order(
+                system,
+                run,
+                vec![json!({ "op": "update", "id": id, "types": { DOCUMENT: { "contentHash": null } } })],
+            )?;
+            run.report.content_hash_cleared += 1;
+        }
+        Some(h) if !h.is_empty() => run.report.content_hash_other_method += 1,
+        _ => {}
+    }
     Ok(false)
 }
 

@@ -1061,10 +1061,10 @@ fn an_error_answer_would_keep_the_record_of_an_archive_without_content() {
 }
 
 /// The way through: an archive loses its content, the unpacker's call deletes its record; new
-/// content of an archive media type gives it a new record (the content hook). The same content
-/// again keeps the parts stored before the removal (the record is not `stale`; an unpacker meets
-/// them as `dms.duplicate_part`); other content deletes them, and parts kept or left for later make
-/// the new record `stale`.
+/// content of an archive media type gives it a new record (the content hook). New content deletes
+/// the parts stored before the removal, also the same content again (the module keeps no copy of
+/// an earlier hash; the parts tell that there was earlier content), and parts kept or left for
+/// later make the new record `stale`.
 #[test]
 fn an_archive_without_content_gets_a_new_record_with_new_content() {
     let (caller, system) = hosts(without_content());
@@ -1101,11 +1101,12 @@ fn an_archive_without_content_gets_a_new_record_with_new_content() {
     };
     let one = vec!["p1".to_string()];
 
-    // the same content: not replaced, the parts stored before stay, the record is not stale
+    // the same content: replaced all the same (the old key equal to it says nothing any more), the
+    // parts go, the record is not stale
     let (out, ops, state) = hook_on("abc", &one, false);
-    assert_eq!(out["replaced"], false);
+    assert_eq!(out["replaced"], true);
     assert_eq!(state, None, "not stale");
-    assert!(!ops.iter().any(|o| o["op"] == "delete"), "the parts stay: {ops:?}");
+    assert!(ops.contains(&json!({ "op": "delete", "id": "p1" })), "{ops:?}");
 
     // other content: replaced, the parts go; the record is not stale
     let (out, ops, state) = hook_on("def", &one, false);

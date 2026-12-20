@@ -67,7 +67,7 @@ fn run(f: &Fake) -> Value {
 }
 
 #[test]
-fn first_content_sets_the_hash_and_creates_the_record() {
+fn first_content_creates_the_record_and_writes_no_hash() {
     let f = Fake::new(view(None, "Application/PDF; v=1", &[], &[], false));
     let out = run(&f);
     assert_eq!(out["changed"], true);
@@ -76,15 +76,31 @@ fn first_content_sets_the_hash_and_creates_the_record() {
     assert_eq!(
         f.ops(),
         vec![
-            json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentHash": "sha256:bbbb" } } }),
             json!({ "op": "create", "ref": "dms-rr-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { RR: { "documentId": ID, "mediaType": "application/pdf", "hasMd": false, "mdTries": 0 } } }),
             json!({ "op": "link", "reference": "dms:RenderRecord.document", "from": "dms-rr-00000000-0000-0000-0000-000000000001", "to": ID }),
         ]
     );
 }
 
+/// Content of a document without earlier work (no record, images, parts, `duplicateOf`; `md`
+/// alone does not count, a module may write it before the content) is its first content: only
+/// its record, nothing ended; where nothing is to do nothing is written (the hook chain ends).
+/// The module keeps no copy of an earlier hash (no `contentHash` since 0.6.0-alpha.3): content
+/// written again on a document with earlier work starts the work again, also with the same bytes.
 #[test]
-fn same_content_writes_nothing() {
+fn first_content_is_told_from_new_content_by_earlier_work() {
+    let f = Fake::new(view(None, "application/x-unknown", &["dms:md"], &[], false));
+    let out = run(&f);
+    assert_eq!(out["changed"], false);
+    assert!(f.orders.borrow().is_empty(), "the hook chain must end");
+
+    let f = Fake::new(view(None, "application/pdf", &["dms:md", "dms:mdplain"], &[], false));
+    let out = run(&f);
+    assert_eq!(out["replaced"], false);
+    assert!(f.ops().iter().all(|o| o["op"] != "text"), "md kept: {:?}", f.ops());
+
+    // the old key equal to the new hash says nothing any more: a record is there, so the work
+    // starts again
     let f = with_records(
         Fake::new(view(
             Some("sha256:bbbb"),
@@ -96,8 +112,19 @@ fn same_content_writes_nothing() {
         vec![rrec()],
     );
     let out = run(&f);
-    assert_eq!(out["changed"], false);
-    assert!(f.orders.borrow().is_empty(), "the hook chain must end");
+    assert_eq!(out["replaced"], true);
+    assert!(f.ops().contains(&reset_rr("application/pdf")));
+    // no hash is written on any way
+    assert!(!f.ops().iter().any(|o| o["types"]["dms:Document"].get("contentHash").is_some()));
+    for evidence in ["images", "parts", "duplicateOf"] {
+        let mut v = view(None, "application/x-unknown", &[], &[], false);
+        v["references"][evidence] = json!(["x1"]);
+        let f = Fake::new(v).with(
+            "x1",
+            json!({ "id": "x1", "types": [{ "type": "dms:Document" }], "references": { "container": [ID] } }),
+        );
+        assert_eq!(run(&f)["replaced"], true, "{evidence}");
+    }
 }
 
 /// The records come first, before any early exit: a document of a type a tool family handles
@@ -150,7 +177,6 @@ fn replaced_content_discards_texts_images_and_rendition_and_resets_the_record() 
     assert_eq!(
         f.ops(),
         vec![
-            json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentHash": "sha256:bbbb" } } }),
             reset_rr("application/pdf"),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null }),
             json!({ "op": "delete", "id": "i1" }),
@@ -169,10 +195,10 @@ fn replaced_content_ends_only_present_texts_and_keeps_mail_texts() {
     );
     run(&f);
     let ops = f.ops();
-    assert_eq!(ops.len(), 3);
-    assert_eq!(ops[1], reset_rr("text/plain"));
+    assert_eq!(ops.len(), 2);
+    assert_eq!(ops[0], reset_rr("text/plain"));
     assert_eq!(
-        ops[2],
+        ops[1],
         json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": null })
     );
 }
@@ -550,13 +576,13 @@ fn replaced_content_of_a_document_with_md_ends_only_md_in_the_call() {
     );
 }
 
-/// New content of a renderable document that has `md` but no rendering record (records were swept,
-/// or `md` came without one): ending `md` runs the hook on `md` within the order, which creates a
-/// missing record itself. The record is created before `md` is ended, so the hook finds it and
-/// the call does not create it twice.
+/// New content of a renderable document that has `md` and images but no rendering record (records
+/// were swept): ending `md` runs the hook on `md` within the order, which creates a missing record
+/// itself. The record is created before `md` is ended, so the hook finds it and the call does not
+/// create it twice.
 #[test]
 fn replaced_content_without_a_record_creates_it_before_md_is_ended() {
-    let f = Fake::new(view(Some("sha256:aaaa"), "application/pdf", &["dms:md", "dms:mdplain"], &[], false));
+    let f = Fake::new(view(None, "application/pdf", &["dms:md", "dms:mdplain"], &["i1"], false));
     super::fake::atomically(&[&f], || run_on(&f, ID)).unwrap();
     let ops = f.ops();
     let create = ops.iter().position(|o| o["op"] == "create").expect("a new record");

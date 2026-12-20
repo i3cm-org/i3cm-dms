@@ -15,8 +15,13 @@ import { Carrier, Room } from "@i3cm/base";
  * `md` and `mdplain` are derived texts: they stay writable with the right `derive` when the
  * document is frozen; `txt` and `html` are content and freeze with it.
  * A document can be attached to any object through `concerns`; every object then shows its
- * documents at the opposite end `documents`. `contentHash` is the duplicate key with its method as
- * prefix (`sha256:<hex>` for files); `duplicateOf` points to the original with the same content.
+ * documents at the opposite end `documents`. `duplicateOf` points to the original with the same
+ * content, found by the kernel's content hash (`_content.sha256`).
+ * `contentHash` is deprecated (since 0.6.0-alpha.3): the module no longer writes it, the step
+ * `contentHash` of `dms:upgradeStock` removes it from documents that are not frozen, and it goes in
+ * a later version. Earlier versions kept the duplicate key there (`sha256:<hex>` for files), a copy
+ * of the content's hash that a redaction of the content does not rewrite; a value with another
+ * prefix belongs to the module that wrote it.
  * `channel` is the inbound channel the document arrived through (`dms:Channel`, its end
  * `arrivals`); documents of a scan source stored before 0.6.0, and frozen ones, have only
  * `source`, which points to the same object, since a scan source is a channel with the same id.

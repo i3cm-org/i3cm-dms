@@ -19,10 +19,10 @@ fn source_view() -> Value {
     channel_view("active")
 }
 
-fn doc_view(hash: Option<&str>) -> Value {
+fn doc_view() -> Value {
     json!({
         "id": DOC,
-        "parts": [ { "type": "dms:Document", "attributes": { "title": "x", "contentHash": hash } } ],
+        "parts": [ { "type": "dms:Document", "attributes": { "title": "x" } } ],
         "content": { "sha256": "abc", "mediaType": "application/pdf" },
         "texts": [],
     })
@@ -36,7 +36,7 @@ fn other(id: &str, created: &str, source: Option<&str>, duplicate_of: Option<&st
     if let Some(d) = duplicate_of {
         refs["duplicateOf"] = json!([d]);
     }
-    json!({ "id": id, "created_at": created, "references": refs })
+    json!({ "id": id, "created_at": created, "content": { "sha256": "abc", "mediaType": "application/pdf" }, "references": refs })
 }
 
 fn hosts(others: Vec<Value>) -> (Fake, Fake) {
@@ -46,10 +46,12 @@ fn hosts(others: Vec<Value>) -> (Fake, Fake) {
         .with("c1", json!({ "id": "c1" }))
         .with("c2", json!({ "id": "c2" }));
     caller.may = vec!["create@dms:Document".into()];
-    let mut system = Fake::default().with(SRC, source_view()).with(DOC, doc_view(None));
-    system.query_items = std::iter::once(json!({ "id": DOC, "created_at": NOW, "references": {} }))
-        .chain(others)
-        .collect();
+    let mut system = Fake::default().with(SRC, source_view()).with(DOC, doc_view());
+    system.query_items = std::iter::once(
+        json!({ "id": DOC, "created_at": NOW, "content": { "sha256": "abc", "mediaType": "application/pdf" }, "references": {} }),
+    )
+    .chain(others)
+    .collect();
     (caller, system)
 }
 
@@ -80,12 +82,12 @@ fn the_callers_order_comes_before_any_write_of_the_carrier() {
         ]),
         "serialize per channel before the duplicate search"
     );
+    // no `contentHash` any more: duplicates by the kernel's content hash
+    assert_eq!(orders.len(), 1);
     assert_eq!(
-        orders[1],
-        json!([{ "op": "update", "id": DOC, "types": { "dms:Document": { "contentHash": "sha256:abc" } } }])
+        system.queries.borrow()[0]["where"],
+        "_content.sha256 = 'abc' and not(_content.mediaType = 'message/rfc822')"
     );
-    assert_eq!(orders.len(), 2);
-    assert_eq!(system.queries.borrow()[0]["where"], "contentHash = 'sha256:abc'");
 }
 
 #[test]
@@ -122,12 +124,40 @@ fn unknown_sources_and_sources_without_room_get_one_answer() {
     assert!(caller.ops().is_empty() && system.ops().is_empty());
 }
 
+/// Duplicates are found by the kernel's content hash (`_content.sha256`), which a redaction
+/// rewrites, never by the deprecated `contentHash`: a document whose content was replaced (or
+/// redacted) but still carries the old key is no duplicate, a mail with the same bytes neither;
+/// the module writes no `contentHash`.
 #[test]
-fn hash_already_set_by_the_hook_is_not_written_again() {
-    let (caller, mut system) = hosts(vec![]);
-    system.views.insert(DOC.into(), doc_view(Some("sha256:abc")));
+fn duplicates_are_found_by_the_kernels_content_hash() {
+    let mut redacted = other("redacted", "2025-01-01T00:00:00Z", None, None);
+    redacted["content"]["sha256"] = json!("0ther");
+    redacted["parts"] = json!([{ "type": "dms:Document", "attributes": { "contentHash": "sha256:abc" } }]);
+    let mut mail = other("mail", "2025-01-02T00:00:00Z", None, None);
+    mail["content"]["mediaType"] = json!("message/rfc822");
+    let (caller, system) = hosts(vec![redacted, mail, other("same", "2026-01-01T00:00:00Z", None, None)]);
+    let out = import(&caller, &system, &params(), NOW).unwrap();
+    assert_eq!(out, json!({ "id": DOC }), "the original is not readable for the importer");
+    let ops = system.ops();
+    assert!(
+        ops.contains(&json!({ "op": "link", "reference": "dms:Document.duplicateOf", "from": DOC, "to": "same" })),
+        "{ops:?}"
+    );
+    assert!(
+        !ops.iter().any(|o| o["types"]["dms:Document"].get("contentHash").is_some()),
+        "{ops:?}"
+    );
+    // a document of the same hash only in the old key: no duplicate
+    let mut stale = other("stale", "2025-01-01T00:00:00Z", None, None);
+    stale["content"]["sha256"] = json!("0ther");
+    stale["parts"] = json!([{ "type": "dms:Document", "attributes": { "contentHash": "sha256:abc" } }]);
+    let (caller, system) = hosts(vec![stale]);
     import(&caller, &system, &params(), NOW).unwrap();
-    assert!(!system.ops().iter().any(|o| o["types"]["dms:Document"]["contentHash"].is_string()));
+    assert!(
+        !system.ops().iter().any(|o| o["reference"] == "dms:Document.duplicateOf"),
+        "{:?}",
+        system.ops()
+    );
 }
 
 #[test]
@@ -514,7 +544,7 @@ fn channel_parameters_are_checked() {
 /// stored before 0.6.0, by `source` (conformance `import-duplicate-same-channel`).
 #[test]
 fn duplicates_in_the_same_channel_by_channel_or_source() {
-    let by_channel = json!({ "id": "old", "created_at": "2026-01-01T00:00:00Z", "references": { "channel": [SRC] } });
+    let by_channel = json!({ "id": "old", "created_at": "2026-01-01T00:00:00Z", "content": { "sha256": "abc", "mediaType": "application/pdf" }, "references": { "channel": [SRC] } });
     let by_source = other("old", "2026-01-01T00:00:00Z", Some(SRC), None);
     for o in [by_channel, by_source] {
         let (caller, system) = hosts(vec![o.clone()]);
@@ -527,7 +557,7 @@ fn duplicates_in_the_same_channel_by_channel_or_source() {
     }
     // another channel: stored, pointing to the original
     let (caller, system) = hosts(vec![
-        json!({ "id": "old", "created_at": "2026-01-01T00:00:00Z", "references": { "channel": ["other"] } }),
+        json!({ "id": "old", "created_at": "2026-01-01T00:00:00Z", "content": { "sha256": "abc", "mediaType": "application/pdf" }, "references": { "channel": ["other"] } }),
     ]);
     import(&caller, &system, &params(), NOW).unwrap();
     assert_eq!(system.ops().last().unwrap()["to"], "old");
@@ -666,4 +696,29 @@ fn two_imports_in_one_order_use_names_of_their_own() {
     assert_eq!(refs.len(), 2);
     let real = crate::local_ref(&caller, "dms-import", &["tk_1"]);
     assert!(real.starts_with("dms-import-") && real != crate::local_ref(&caller, "dms-import", &["tk_1"]));
+}
+
+/// No code of the module writes `contentHash` any more (deprecated since 0.6.0-alpha.3): the only
+/// write left is the step `contentHash` of `upgradeStock`, which removes it.
+#[test]
+fn nothing_writes_content_hash() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+    let mut writes = vec![];
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).unwrap();
+        for (n, line) in src.lines().enumerate() {
+            if line.contains("DOCUMENT: {") && line.contains("\"contentHash\"") {
+                writes.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
+            }
+        }
+    }
+    assert_eq!(writes.len(), 1, "{writes:#?}");
+    assert!(
+        writes[0].contains("upgrade.rs") && writes[0].contains("\"contentHash\": null"),
+        "{writes:#?}"
+    );
 }

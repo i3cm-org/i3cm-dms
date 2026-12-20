@@ -391,9 +391,19 @@ fn stock() -> Fake {
             json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": {} }),
             of_channel(doc("d18", None), "c1"),
             frozen(of_channel(doc("d19", None), "c1")),
+            // the deprecated duplicate key: of earlier versions, of another method, at a frozen one
+            keyed(doc("d20", None), "sha256:abc"),
+            keyed(doc("d21", None), "mailv2:x"),
+            frozen(keyed(doc("d22", None), "sha256:def")),
         ],
         &["d01", "d02", "d03", "d04", "d06", "d11", "d12"],
     )
+}
+
+/// A document with the deprecated `contentHash`.
+fn keyed(mut v: Value, hash: &str) -> Value {
+    v["parts"][0]["attributes"]["contentHash"] = json!(hash);
+    v
 }
 
 /// The record a create in the orders makes for `id`, as `(type, attributes)`.
@@ -444,6 +454,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0, "foreignTypes": 0 },
             "readers": { "channels": 2, "granted": 1, "removedAdopted": 0, "roomMoved": 0 },
             "rooms": { "placed": 1, "withoutRoom": 0 },
+            "contentHash": { "cleared": 1, "otherMethod": 1 },
             "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0 },
             "frozenSkipped": 4,
             "doclingBacklog": 5,
@@ -558,6 +569,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0, "foreignTypes": 0 },
             "readers": { "channels": 2, "granted": 0, "removedAdopted": 0, "roomMoved": 0 },
             "rooms": { "placed": 0, "withoutRoom": 0 },
+            "contentHash": { "cleared": 0, "otherMethod": 1 },
             "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0 },
             "frozenSkipped": 2,
             "doclingBacklog": 0,

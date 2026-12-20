@@ -208,6 +208,7 @@ impl Fake {
             }
             // `channel.exists() and not(_room.channel.exists()) and not(_frozen = true)`: in no room
             // a channel of the test host links at `channelRoom`
+            "ContentHash" => !frozen && crate::view::attribute(v, crate::DOCUMENT, "contentHash").is_some_and(|x| !x.is_null()),
             "Room" => {
                 let rooms = self.moved.borrow().get(id).cloned().unwrap_or_else(|| crate::view::rooms_of(v));
                 let channel_room = |r: &String| {
@@ -444,6 +445,15 @@ impl Host for Fake {
                 .filter(|v| crate::view::has_type(v, type_) && matches_where(v, type_, w))
                 .cloned()
                 .collect();
+            &filtered
+        } else if filter
+            .get("where")
+            .and_then(Value::as_str)
+            .is_some_and(|w| w.contains("_content.sha256"))
+        {
+            // the duplicate search: by the kernel's fields of the content
+            let w = filter.get("where").and_then(Value::as_str).unwrap_or("");
+            filtered = self.query_items.iter().filter(|v| matches_where(v, type_, w)).cloned().collect();
             &filtered
         } else if self.typed_queries {
             let w = filter.get("where").and_then(Value::as_str).unwrap_or("");
@@ -826,7 +836,15 @@ impl Fake {
 /// term fails the test. A null attribute counts as empty.
 pub fn matches_where(item: &Value, type_: &str, filter: &str) -> bool {
     filter.split(" and ").map(str::trim).filter(|t| !t.is_empty()).all(|term| {
+        // `not(term)`
+        if let Some(inner) = term.strip_prefix("not(").and_then(|t| t.strip_suffix(')')) {
+            return !matches_where(item, type_, inner);
+        }
         let value = |name: &str| -> Option<Value> {
+            // the kernel's fields of the content: `_content.sha256`, `_content.mediaType`
+            if let Some(field) = name.strip_prefix("_content.") {
+                return item.get("content").and_then(|c| c.get(field)).filter(|v| !v.is_null()).cloned();
+            }
             crate::view::attribute(item, type_, name)
                 .filter(|v| !v.is_null())
                 .cloned()

@@ -125,6 +125,12 @@ given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock`
    `dms` beside it). A second run writes nothing. A channel that turned failing before this version
    has no `failingSince`; its subject leaves out the "since". A write that fails is marked as in
    every other step.
+4. **The same run removes the deprecated `contentHash`** (step `contentHash`, before `tasks`, at
+   most 50 documents per call) from documents that are not frozen; `import` now finds duplicates
+   by the kernel's own content hash. Counts in `contentHash`: `cleared`, and `otherMethod` (a key
+   another module wrote, left). **Only the current version changes**: earlier versions, and
+   backups of them, keep the old value; only the kernel's redaction removes it from the history
+   (see [Redacting documents](#redacting-documents)). A second run clears nothing.
 
 ## Upgrading from 0.4
 
@@ -281,19 +287,28 @@ offers `skipMdplain`. With `skipMdplain`, a paused run on that stock finished in
 ## Redacting documents
 
 The kernel's redaction (`i3cm-server redact` or `POST /v1/operator/tenants/{id}/redact`) replaces
-values of one object in every version and runs no hook of the module. For a document of `dms`:
+values of one object in every version. For a document of `dms`:
 
-- **Replacing the content does not rewrite `dms:Document.contentHash`** (the duplicate key,
-  `sha256:<hex>`). The kernel leaves the attribute as it is, so every version keeps the hash of the
-  removed content, and `import` would still answer `duplicateOf` for an upload of the old bytes.
-  Name the attribute in the same request: `"attributes": {"dms:Document.contentHash":
-  "sha256:<hex of the replacement>"}`, or `null` to remove it.
-- The module computes `contentHash` only when the kernel reports new content to its hook
-  `onContent` (an upload or a content change in an order); a redaction is not reported, so the
-  module never corrects the hash afterwards.
-- Name the derived texts as well (`dms:md`, `dms:mdplain`), as the kernel's documentation says, and
-  then have the document rendered again with `retry` if it should have a text of the replacement
-  (see [../tenant-admin/README.md](../tenant-admin/README.md#starting-work-again)).
+- **It runs no hook of the module** and **freezes the document and its parts afterwards** (the
+  parts of an archive, bound by `container`, are frozen with it). From then on nothing can change
+  or delete them, `dms` included: no new rendering, no new records, no deletion. Name everything
+  that must go in the redaction request (or requests) at once.
+- **Name the derived texts** `dms:md` and `dms:mdplain` in `texts` (`null` removes them): they are
+  taken from the content and keep the old wording otherwise, readable and searchable.
+- **Name `dms:Document.contentHash`** in `attributes` (`null`, or `sha256:<hex>` of the
+  replacement) for every document stored before 0.6.0-alpha.3. Earlier versions kept the duplicate
+  key there, a copy of the content's hash that the redaction does not rewrite. Since 0.6.0-alpha.3
+  the module writes it no more and finds duplicates by the kernel's own content hash
+  (`_content.sha256`), which the redaction rewrites. The step `contentHash` of `upgradeStock`
+  removes the attribute from the current version of documents that are not frozen; **earlier
+  versions, and backups of them, keep the old value**, and only the redaction removes it from the
+  history. Until that step has run, and always for frozen documents, the current version carries
+  it as well.
+- **Images and archive parts are objects of their own.** The images rendered from the document,
+  the parts taken out of an archive, and the loose images and parts of a frozen document each carry
+  content or text taken from the document: redact or delete them separately. Find them at the
+  document's ends `images`, `parts`, `looseImages` and `looseParts`. Delete them before the
+  redaction freezes the document: a part of a frozen archive cannot be deleted afterwards.
 
 ## Installing
 

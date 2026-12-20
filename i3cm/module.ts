@@ -124,7 +124,7 @@ export const profiles: ProfileDef[] = [
   /**
    * Only for the module's carrier `system`: acts inside the module's operations and hooks, which
    * check what callers may do: duplicate search, `lastImportAt`, links to sources and originals,
-   * `contentHash`, the texts and images of renderers (`derive` for the texts of frozen documents),
+   * removing the deprecated `contentHash` (`dms:upgradeStock`), the texts and images of renderers (`derive` for the texts of frozen documents),
    * deleting the images of an earlier `md` when a document is rendered again, and discarding
    * derived results when the content is replaced; creates the parts of archives and deletes them
    * with new content of their archive or with `retry` (the code deletes only documents bound to
@@ -313,7 +313,7 @@ export const operations: OperationDef[] = [
   { name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms"] },
 ];
 export const hooks: HookDef[] = [
-  /** New content of a document (also of subtypes): records, new `contentHash`, derived results discarded. */
+  /** New content of a document (also of subtypes): records, derived results discarded when it replaces earlier content. */
   { type: "dms:Document", on: "content", phase: "after", op: "onContent" },
   /** `md` written or ended, on every way: `mdplain` cut from it, the rendering record in step. */
   { type: "dms:Document", on: "text", textType: "dms:md", phase: "after", op: "onText" },
@@ -479,6 +479,8 @@ export const filters: Record<string, FilterDef> = {
   upgradeReaders: { type: "dms:Channel", where: "channelRoom.exists() and not(_frozen = true)" },
   /** Documents of a channel that lie in no channel's room, not frozen (step 8). */
   upgradeRoom: { type: "dms:Document", where: "channel.exists() and not(_room.channel.exists()) and not(_frozen = true)" },
+  /** Documents that still carry the deprecated `contentHash`, not frozen (step `contentHash`). */
+  upgradeContentHash: { type: "dms:Document", where: "contentHash.exists() and not(_frozen = true)" },
   /**
    * The step `tasks` of `upgradeStock` (step 9): failing channels with a room (the code passes over
    * adopted ones), rendering records given up (no `md`, failed three times at the last stage of
