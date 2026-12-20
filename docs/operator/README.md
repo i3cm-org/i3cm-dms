@@ -20,7 +20,7 @@ render and unpack documents.
 | 0.5.4 | 0.12.4 or later | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.1 (pre-release) | 0.12.7 or later (`minKernel`; checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.7`) | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.2 (pre-release) | 0.12.7 or later | `i3cm:module@0.11.0` |
-| 0.6.0-alpha.3 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.2 or later** | `i3cm:module@0.11.0` |
+| 0.6.0-alpha.3 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.5 or later** | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -91,8 +91,9 @@ room.
    `readers.granted` and `rooms.placed`; `rooms.withoutRoom` counts documents of a channel that has
    no room, which stay where they are, `readers.removedAdopted` counts readers unlinked from
    channels of other modules, `readers.roomMoved` scan sources whose room no longer lies
-   directly under `dms` (passed over, readers kept), and `channels.withoutRoom` and `channels.foreignTypes` count
-   documents left without `channel`. Assignments an administrator made by hand stay and are not
+   directly under `dms` (passed over, readers kept), and `channels.withoutRoom` counts
+   documents left without `channel` (since 0.6.0-alpha.3 a document the filing rule cannot place
+   is refused by the kernel and marked like any other failure; `channels.foreignTypes` is gone). Assignments an administrator made by hand stay and are not
    made twice. `dms:stockResponsible` may now call it as well as a clerk.
    Measure the duration of the calls as for 0.5; the two steps take at most 50 objects per call.
 4. Frozen channels and frozen documents are left as they are.
@@ -106,31 +107,45 @@ The pre-release gives the three responsible roles their work as tasks of the mod
 given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock` to
 `dms:stockResponsible` (who gets which task: [../tenant-admin/README.md](../tenant-admin/README.md#tasks-since-060-alpha3)).
 
-1. **Install `tasks` 0.7.0-alpha.2 or later first.** `dms` now requires the module `tasks`
+1. **Install `tasks` 0.7.0-alpha.5 or later first.** `dms` now requires the module `tasks`
    (`requires: ["base", "tasks"]`); without it the tenant does not take the new version. The module
    declaration has no field for the smallest version of a required module: an older `tasks` lacks
-   the attribute `role` and its check, and attaching a task fails there. CI checks the module
-   against the catalog of `tasks` 0.7.0-alpha.2.
+   the attribute `role` and its check, the named filter `tasks:open` without `cancelled`, or the
+   refusal of links under tasks with a role. CI checks the module against the catalog of `tasks`
+   0.7.0-alpha.5.
 2. **At the sync of the tenant** nothing is written: the lifecycle hook attaches no tasks. The
    carrier `system` gains the rights on `tasks:Task` in `dms` and `dms-work`, and the three role
-   profiles read and write it there.
+   profiles read and write it there. The records gain `inputSha256`, unpacking records
+   `unpackRun` and documents `archiveRun` (all optional).
 3. **Run `upgradeStock` once more** (a clerk in the module room, or a holder of
-   `dms:stockResponsible`). Its step `tasks`, in four parts (`taskChannels`, `taskRenderRecords`,
-   `taskUnpackRecords`, `taskMarks`, at most 50 objects per call each), gives what is open in the
-   stock its task: failing channels whose room `dms` made, records given up (no `md`, failed three
-   times at the last stage; an unpacking failed three times) and final failure marks. Counts in
-   `tasks` of the answer: `channels`, `renderRecords`, `unpackRecords`, `marks` (objects looked at),
-   `attached`, `updated` (subject brought up to date or set back to `open`), `detached` and
-   `foreign` (an open object whose task part belongs to someone else: left as it is, no task of
-   `dms` beside it). A second run writes nothing. A channel that turned failing before this version
-   has no `failingSince`; its subject leaves out the "since". A write that fails is marked as in
-   every other step.
-4. **The same run removes the deprecated `contentHash`** (step `contentHash`, before `tasks`, at
-   most 50 documents per call) from documents that are not frozen; `import` now finds duplicates
-   by the kernel's own content hash. Counts in `contentHash`: `cleared`, and `otherMethod` (a key
-   another module wrote, left). **Only the current version changes**: earlier versions, and
-   backups of them, keep the old value; only the kernel's redaction removes it from the history
-   (see [Redacting documents](#redacting-documents)). A second run clears nothing.
+   `dms:stockResponsible`). Its new steps run in this order, each at most 50 objects per call,
+   each repeatable (a second run writes nothing):
+   1. **`contentHash`** removes the deprecated `contentHash` from documents that are not frozen;
+      `import` now finds duplicates by the kernel's own content hash. Counts in `contentHash`:
+      `cleared`, and `otherMethod` (a key another module wrote: left, and the document is listed as
+      not brought over). **Only the current version changes**: earlier versions, and backups of
+      them, keep the old value; only the kernel's redaction removes it from the history (see
+      [Redacting documents](#redacting-documents)).
+   2. **`inputSha256`** (parts `inputRenderRecords`, `inputUnpackRecords`) writes into each
+      rendering and unpacking record the hash of its document's current content. **It takes the
+      work of every record to be on the current content**: a document whose content was replaced
+      before this version without its records being reset keeps that work. Counts in
+      `inputSha256`: `renderRecords`, `unpackRecords` (looked at), `filled`, `withoutContent`
+      (document gone or without content: left).
+   3. **`tasks`** (parts `taskChannels`, `taskRenderRecords`, `taskUnpackRecords`, `taskMarks`)
+      gives what is open in the stock its task: failing channels whose room `dms` made, records
+      given up (no `md`, failed three times at the last stage; an unpacking failed three times)
+      and final failure marks. Counts in `tasks`: `channels`, `renderRecords`, `unpackRecords`,
+      `marks` (objects looked at), `attached`, `updated` (subject brought up to date), `detached`,
+      `foreign` (an open object whose task part has another role: left as it is, no task of `dms`
+      beside it), `blocked` (a task of the module with a parent, subtasks or a recurrence: left),
+      `denied` (the carrier may not write the task: skipped), `leftClosed` (a task a person closed
+      while the object is still open: left closed). A channel that turned failing before this
+      version has no `failingSince`; its subject leaves out the "since". A write that fails is
+      marked as in every other step.
+4. **Known limit until the kernel passes the earlier content hash to the hook `onContent`:** a
+   document without a rendering record whose content is replaced keeps its old `md`. Same bytes
+   written again no longer restart any work.
 
 ## Upgrading from 0.4
 
@@ -325,7 +340,7 @@ to it in a background sync; until then the tenant answers `503 tenant.syncing`.
 ## What the module needs
 
 - **No configuration of its own.** It reads no settings and opens no connections.
-- **The module `tasks`, 0.7.0-alpha.2 or later** (since 0.6.0-alpha.3): the work of the responsible
+- **The module `tasks`, 0.7.0-alpha.5 or later** (since 0.6.0-alpha.3): the work of the responsible
   roles is attached as tasks.
 - **Its rooms.** The module room `dms`, the work room `dms-work` and the empty placeholder room
   `dms-nobody` are created by the kernel for the module in every tenant. If `dms` is missing, operations fail with `dms.no_module_room`. Nothing belongs in

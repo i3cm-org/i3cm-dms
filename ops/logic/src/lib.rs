@@ -311,6 +311,8 @@ pub fn status_of(error_id: &str) -> u16 {
     match error_id {
         "dms.duplicate"
         | "dms.duplicate_part"
+        | "dms.too_many_replaced"
+        | "dms.foreign_task"
         | "dms.unpack_closed"
         | "dms.outermost_in_progress"
         | "dms.container_in_progress"

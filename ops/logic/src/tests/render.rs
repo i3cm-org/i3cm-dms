@@ -27,6 +27,10 @@ fn doc(media: &str, texts: &[&str], rendition: Option<(&str, i64)>, images: &[&s
 fn record_of(view: &Value) -> Value {
     let media = crate::normalize_media_type(view["content"]["mediaType"].as_str().unwrap_or(""));
     let mut attrs = json!({ "documentId": ID, "mediaType": media, "hasMd": crate::view::has_text(view, "dms:md"), "mdTries": 0 });
+    // the record's work is on the document's current content
+    if let Some(sha) = view["content"]["sha256"].as_str() {
+        attrs["inputSha256"] = json!(sha);
+    }
     if let Some(r) = view.get("_record").and_then(Value::as_object) {
         for (k, v) in r {
             attrs[k] = v.clone();
@@ -89,7 +93,8 @@ fn ok_writes_the_record_as_the_renderer_and_images_and_texts_as_the_carrier() {
 /// values of an earlier attempt are cleared.
 #[test]
 fn tries_count_per_family_and_old_optional_values_are_cleared() {
-    let (caller, system) = hosts(doc("application/pdf", &[], Some(("docling", 2)), &[]));
+    let (mut caller, mut system) = hosts(doc("application/pdf", &[], Some(("docling", 2)), &[]));
+    system.share_live(&mut caller);
     assert_eq!(render(&caller, &system, &bare("docling", "failed"), NOW).unwrap()["tries"], 3);
     let op = &caller.ops()[0];
     assert_eq!(op["op"], "update");
@@ -101,7 +106,7 @@ fn tries_count_per_family_and_old_optional_values_are_cleared() {
     assert_eq!(
         system.ops(),
         vec![json!({ "op": "attach", "id": REC, "type": "tasks:Task", "values": {
-            "subject": "Rendering of \"x\" given up: stage docling failed 3 times", "status": "open",
+            "subject": format!("Rendering of document {ID} given up: stage docling failed 3 times"), "status": "open",
             "role": "dms:preparationResponsible" } })]
     );
 
@@ -1212,6 +1217,11 @@ fn poor_without_md_at_other_last_stages_is_empty_and_in_no_list() {
 /// A rendering given up gets its task (above, `tries_count_per_family_and_old_optional_values_are_cleared`);
 /// a later success takes it off; a PDF's text layer failing three times hands on to docling and
 /// gets none; a task part of another module is left as it is.
+///
+/// One owner per write: storing `md` runs the hook on `md` within the order, and the hook takes the
+/// task off; `render` plans its own task write from a fresh read afterwards and finds nothing left
+/// to do. A second `detach` would fail the whole call (`type.not_attached`), as the live test host
+/// answers like the kernel.
 #[test]
 fn rendering_given_up_carries_a_task_until_it_comes_through() {
     let with_task = |system: Fake, role: &str| {
@@ -1226,22 +1236,27 @@ fn rendering_given_up_carries_a_task_until_it_comes_through() {
     };
     let mut d = doc("application/pdf", &[], Some(("docling", 3)), &[]);
     d["_record"]["mdOutcome"] = json!("failed");
-    let (caller, system) = hosts(d.clone());
-    let system = with_task(system, "dms:preparationResponsible");
-    render(&caller, &system, &ok_params(), NOW).unwrap();
+    let (mut caller, system) = hosts(d.clone());
+    let mut system = with_task(system, "dms:preparationResponsible");
+    system.share_live(&mut caller);
+    let out = super::fake::atomically(&[&caller, &system], || render(&caller, &system, &ok_params(), NOW)).unwrap();
     let ops = system.ops();
+    let detaches: Vec<&Value> = ops.iter().filter(|o| o["op"] == "detach").collect();
     assert_eq!(
-        ops.last().unwrap(),
-        &json!({ "op": "detach", "id": REC, "type": "tasks:Task" }),
+        detaches,
+        vec![&json!({ "op": "detach", "id": REC, "type": "tasks:Task" })],
         "{ops:?}"
     );
+    assert_eq!(out.get("task"), None, "the hook on md took it off: {out}");
     // the text layer of a PDF failing a third time: docling comes next, nothing is given up
     let (caller, system) = hosts(doc("application/pdf", &[], Some(("text", 2)), &[]));
     render(&caller, &system, &bare("text", "failed"), NOW).unwrap();
     assert!(system.ops().is_empty(), "{:?}", system.ops());
     // another module's task: untouched, also when the rendering is given up
-    let (caller, system) = hosts(doc("application/pdf", &[], Some(("docling", 2)), &[]));
-    let system = with_task(system, "audit:reviewer");
-    render(&caller, &system, &bare("docling", "failed"), NOW).unwrap();
+    let (mut caller, system) = hosts(doc("application/pdf", &[], Some(("docling", 2)), &[]));
+    let mut system = with_task(system, "audit:reviewer");
+    system.share_live(&mut caller);
+    let out = render(&caller, &system, &bare("docling", "failed"), NOW).unwrap();
     assert!(system.ops().is_empty(), "{:?}", system.ops());
+    assert_eq!(out["task"], "foreign");
 }

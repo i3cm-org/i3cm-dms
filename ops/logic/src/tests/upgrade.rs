@@ -451,17 +451,19 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "missingRecords": { "render": 2, "unpack": 0, "stageUnknown": 1 },
             "mdplain": { "checked": 7, "written": 7 },
             "binders": { "linked": 2, "present": 0, "unlinked": 1, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
-            "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0, "foreignTypes": 0 },
+            "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0 },
             "readers": { "channels": 2, "granted": 1, "removedAdopted": 0, "roomMoved": 0 },
             "rooms": { "placed": 1, "withoutRoom": 0 },
             "contentHash": { "cleared": 1, "otherMethod": 1 },
-            "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0 },
+            "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "withoutContent": 0 },
+            "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0, "leftClosed": 0 },
             "frozenSkipped": 4,
             "doclingBacklog": 5,
             "failed": 0,
             "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
             "more": true,
-            "next": { "step": "report", "after": null, "pass": 1 },
+            // a hash of another method: left, not brought over
+            "next": { "step": "report", "after": null, "pass": 1, "unmigratable": { "count": 1, "ids": ["d21"] } },
         })
     );
     // the old record comes over: created, linked and detached in one order
@@ -471,7 +473,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
         json!([
             { "op": "create", "ref": "dms-rr-d01", "room": crate::WORK_ROOM, "types": { "dms:RenderRecord": {
                 "mdStage": "ocr", "mdOutcome": "ok", "mdTries": 1, "mdTriedAt": TRIED, "mdTool": "tool",
-                "documentId": "d01", "mediaType": PDF, "hasMd": true, "doclingBacklog": true } } },
+                "documentId": "d01", "inputSha256": "sha-d01", "mediaType": PDF, "hasMd": true, "doclingBacklog": true } } },
             { "op": "link", "reference": "dms:RenderRecord.document", "from": "dms-rr-d01", "to": "d01" },
             { "op": "detach", "id": "d01", "type": "dms:Rendition" },
         ])
@@ -566,17 +568,18 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "missingRecords": { "render": 0, "unpack": 0, "stageUnknown": 0 },
             "mdplain": { "checked": 7, "written": 0 },
             "binders": { "linked": 0, "present": 1, "unlinked": 0, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
-            "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0, "foreignTypes": 0 },
+            "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0 },
             "readers": { "channels": 2, "granted": 0, "removedAdopted": 0, "roomMoved": 0 },
             "rooms": { "placed": 0, "withoutRoom": 0 },
             "contentHash": { "cleared": 0, "otherMethod": 1 },
-            "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0 },
+            "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "withoutContent": 0 },
+            "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0, "leftClosed": 0 },
             "frozenSkipped": 2,
             "doclingBacklog": 0,
             "failed": 0,
             "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
             "more": true,
-            "next": { "step": "report", "after": null, "pass": 1 },
+            "next": { "step": "report", "after": null, "pass": 1, "unmigratable": { "count": 1, "ids": ["d21"] } },
         })
     );
 }
@@ -587,7 +590,13 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
 fn every_step_is_repeatable_on_its_own() {
     // the report only reads
     for step in Step::ALL.into_iter().filter(|s| *s != Step::Report) {
-        let mut f = if step.name().starts_with("task") { task_stock() } else { stock() };
+        let mut f = if step.name().starts_with("task") {
+            task_stock()
+        } else if step.name().starts_with("input") {
+            input_stock()
+        } else {
+            stock()
+        };
         let mut run = Run::default();
         let mut cursor = Some(Cursor::start(step));
         while let Some(c) = cursor.filter(|c| c.step != Step::Report) {
@@ -649,7 +658,7 @@ fn unpack_states_come_over() {
     let v = carried_unpack_values(&doc("d07", Some(ZIP)), "d07", Some("stale"));
     assert_eq!(
         Value::Object(v),
-        json!({ "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0, "documentId": "d07", "unpackState": "stale" })
+        json!({ "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0, "documentId": "d07", "inputSha256": "sha-d07", "unpackState": "stale" })
     );
 }
 
@@ -1342,7 +1351,7 @@ fn the_report_reads_the_marks_in_calls_of_their_own() {
                 "parts": [{ "type": "dms:UpgradeFailure", "attributes": a }], "references": {} });
         // a final mark carries its task already (the step tasks writes nothing for it)
         if tries == Some(3) {
-            let subject = crate::task::mark_subject(&format!("o{i:04}"), None, "mdplain", 3, None);
+            let subject = crate::task::mark_subject(&format!("o{i:04}"), "mdplain", 3, None);
             m["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
             m["parts"]
                 .as_array_mut()
@@ -1975,8 +1984,6 @@ fn a_source_that_is_no_channel_leaves_its_documents_unmigratable() {
             sourced(doc("d01", None), "s1"),
             sourced(doc("d02", None), "s9"),
             sourced(doc("d03", None), "s2"),
-            // a document of another module's type: the filing rule's carrier could not place it
-            sourced(attached(doc("d04", None), "mail:MailAttachment", json!({})), "s1"),
             with_room(scan_source("s1", true), "r-s1"),
             json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
             frozen(scan_source("s9", false)),
@@ -1986,13 +1993,9 @@ fn a_source_that_is_no_channel_leaves_its_documents_unmigratable() {
     );
     let (out, _, _) = upgrade_all(&mut f);
     // a channel without a room: the filing rule would refuse the link (no room to place into)
-    assert_eq!(
-        out["channels"],
-        json!({ "linked": 1, "sourceNotChannel": 1, "withoutRoom": 1, "foreignTypes": 1 })
-    );
-    assert_eq!(out["unmigratable"], 3);
-    assert_eq!(out["unmigratableIds"], json!(["d02", "d03", "d04"]));
-    assert!(f.views["d04"]["references"].get("channel").is_none());
+    assert_eq!(out["channels"], json!({ "linked": 1, "sourceNotChannel": 1, "withoutRoom": 1 }));
+    assert_eq!(out["unmigratable"], 2);
+    assert_eq!(out["unmigratableIds"], json!(["d02", "d03"]));
     assert!(f.views["d03"]["references"].get("channel").is_none());
     assert_eq!(f.views["d01"]["references"]["channel"], json!(["s1"]));
     assert!(f.views["d02"]["references"].get("channel").is_none());
@@ -2100,9 +2103,11 @@ fn a_scan_source_in_a_moved_room_keeps_its_readers() {
     assert_eq!(f.views["s1"]["references"]["channelReaders"], json!(["g1"]));
 }
 
-/// A channel that carries another module's type is adopted, wherever its room lies: its readers go.
+/// The room decides whether a channel is adopted: the carrier never sees another module's type on
+/// a channel (it reads only the module's own types), so a channel whose room the module made keeps
+/// its readers even if such a type were visible here.
 #[test]
-fn a_channel_of_another_modules_type_loses_its_readers() {
+fn the_room_decides_whether_a_channel_is_adopted() {
     let mut f = tenant(
         vec![
             attached(channel_with("m1", "r-mb", &["g1"]), "mail:Mailbox", json!({})),
@@ -2112,8 +2117,8 @@ fn a_channel_of_another_modules_type_loses_its_readers() {
         &[],
     );
     let (out, _, _) = upgrade_all(&mut f);
-    assert_eq!(out["readers"]["removedAdopted"], 1);
-    assert_eq!(f.views["m1"]["references"]["channelReaders"], json!([]));
+    assert_eq!(out["readers"]["removedAdopted"], 0);
+    assert_eq!(f.views["m1"]["references"]["channelReaders"], json!(["g1"]));
 }
 
 /// A task part on a view.
@@ -2188,6 +2193,62 @@ fn task_stock() -> Fake {
     )
 }
 
+/// Records without `inputSha256`: of documents with content, of one without, of one gone.
+fn input_stock() -> Fake {
+    tenant(
+        vec![
+            doc("d1", Some(PDF)),
+            doc("d2", None),
+            doc("z1", Some(ZIP)),
+            record(
+                "rr1",
+                "dms:RenderRecord",
+                json!({ "documentId": "d1", "mediaType": PDF, "hasMd": false, "mdTries": 0 }),
+            ),
+            record(
+                "rr2",
+                "dms:RenderRecord",
+                json!({ "documentId": "d2", "mediaType": PDF, "hasMd": false, "mdTries": 0 }),
+            ),
+            record(
+                "rr3",
+                "dms:RenderRecord",
+                json!({ "documentId": "gone", "mediaType": PDF, "hasMd": false, "mdTries": 0, "inputSha256": "known" }),
+            ),
+            record(
+                "ur1",
+                "dms:UnpackRecord",
+                json!({ "documentId": "z1", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 }),
+            ),
+            record(
+                "ur2",
+                "dms:UnpackRecord",
+                json!({ "documentId": "gone", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 }),
+            ),
+        ],
+        &[],
+    )
+}
+
+/// The step `inputSha256` gives each record the hash of its document's current content (records
+/// of earlier versions are taken to be on it); records whose document has no content or is gone
+/// are left and counted; a second run writes nothing.
+#[test]
+fn the_step_input_sha256_fills_records_once() {
+    let mut f = input_stock();
+    let (out, _, _) = upgrade_all(&mut f);
+    assert_eq!(
+        out["inputSha256"],
+        json!({ "renderRecords": 2, "unpackRecords": 2, "filled": 2, "withoutContent": 2 })
+    );
+    assert_eq!(f.views["rr1"]["parts"][0]["attributes"]["inputSha256"], "sha-d1");
+    assert_eq!(f.views["ur1"]["parts"][0]["attributes"]["inputSha256"], "sha-z1");
+    assert!(f.views["rr2"]["parts"][0]["attributes"].get("inputSha256").is_none());
+    assert_eq!(f.views["rr3"]["parts"][0]["attributes"]["inputSha256"], "known");
+    let (again, _, _) = upgrade_all(&mut f);
+    assert_eq!(again["inputSha256"]["filled"], 0);
+}
+
 /// The step `tasks` gives each open object of a dms process its task, brings an outdated subject
 /// up to date, leaves adopted channels and task parts of other modules alone, and writes nothing
 /// on a second run.
@@ -2198,7 +2259,7 @@ fn the_step_tasks_gives_open_objects_their_task_once() {
     assert_eq!(
         out["tasks"],
         json!({ "channels": 4, "renderRecords": 1, "unpackRecords": 1, "marks": 1,
-                "attached": 4, "updated": 1, "detached": 0, "foreign": 1 })
+                "attached": 4, "updated": 1, "detached": 0, "foreign": 1, "blocked": 0, "denied": 0, "leftClosed": 0 })
     );
     let task = |id: &str| {
         f.views[id]["parts"]
@@ -2227,20 +2288,20 @@ fn the_step_tasks_gives_open_objects_their_task_once() {
     assert_eq!(
         task("rr1"),
         Some(
-            json!({ "subject": "Rendering of \"Invoice\" given up: stage docling failed 3 times", "status": "open", "role": "dms:preparationResponsible" })
+            json!({ "subject": "Rendering of document d1 given up: stage docling failed 3 times", "status": "open", "role": "dms:preparationResponsible" })
         )
     );
     assert_eq!(task("rr2"), None, "a PDF's text layer hands on to docling");
     assert_eq!(
         task("ur1"),
         Some(
-            json!({ "subject": "Unpacking of \"gone\" given up: failed 3 times", "status": "open", "role": "dms:preparationResponsible" })
+            json!({ "subject": "Unpacking of document gone given up: failed 3 times", "status": "open", "role": "dms:preparationResponsible" })
         )
     );
     assert_eq!(
         task("uf1"),
         Some(
-            json!({ "subject": "Stock upgrade passes over \"Invoice\" (d1) in step binders after 3 failures: rights.denied",
+            json!({ "subject": "Stock upgrade passes over d1 in step binders after 3 failures: rights.denied",
                      "status": "open", "role": "dms:stockResponsible" })
         )
     );
@@ -2251,7 +2312,7 @@ fn the_step_tasks_gives_open_objects_their_task_once() {
     assert_eq!(
         again["tasks"],
         json!({ "channels": 4, "renderRecords": 1, "unpackRecords": 1, "marks": 1,
-                "attached": 0, "updated": 0, "detached": 0, "foreign": 1 })
+                "attached": 0, "updated": 0, "detached": 0, "foreign": 1, "blocked": 0, "denied": 0, "leftClosed": 0 })
     );
 }
 
@@ -2270,6 +2331,7 @@ fn a_final_mark_carries_its_task_and_goes_with_it() {
         ],
         &[],
     );
+    f.live = true;
     let failure = crate::upgrade::Failure {
         step: Step::Binders,
         id: "d1".into(),
@@ -2281,12 +2343,14 @@ fn a_final_mark_carries_its_task_and_goes_with_it() {
     let mut run = Run::default();
     section(&f, &mut run, cursor).unwrap();
     let ops = f.ops();
+    // the mark's update, then its task in an order of its own, from a fresh read
     assert_eq!(ops.len(), 2, "{ops:?}");
+    assert_eq!(f.orders.borrow().len(), 2);
     assert_eq!(ops[0]["op"], "update");
     assert_eq!(
         ops[1],
         json!({ "op": "attach", "id": "uf1", "type": "tasks:Task", "values": {
-            "subject": "Stock upgrade passes over \"Invoice\" (d1) in step binders after 3 failures: rights.denied",
+            "subject": "Stock upgrade passes over d1 in step binders after 3 failures: rights.denied",
             "status": "open", "role": "dms:stockResponsible" } })
     );
     assert_eq!(run.report.tasks_attached, 1);
@@ -2296,4 +2360,35 @@ fn a_final_mark_carries_its_task_and_goes_with_it() {
     let ops = f.ops();
     assert!(ops.iter().any(|o| *o == json!({ "op": "delete", "id": "uf1" })));
     assert!(!ops.iter().any(|o| o["op"] == "detach"), "{ops:?}");
+}
+
+/// A final mark whose task the carrier may not write (no right, no module `tasks`) is written all
+/// the same; the task is skipped and counted as `denied`.
+#[test]
+fn a_final_mark_is_written_when_its_task_cannot_be() {
+    let mut f = tenant(
+        vec![
+            doc("d1", None),
+            record(
+                "uf1",
+                "dms:UpgradeFailure",
+                json!({ "objectId": "d1", "step": "binders", "tries": 2 }),
+            ),
+        ],
+        &[],
+    );
+    f.live = true;
+    f.tasks_denied = true;
+    let mut cursor = Cursor::start(Step::Binders);
+    cursor.failure = Some(crate::upgrade::Failure {
+        step: Step::Binders,
+        id: "d1".into(),
+        cause: "rights.denied".into(),
+        tries: 3,
+    });
+    let mut run = Run::default();
+    section(&f, &mut run, cursor).unwrap();
+    assert_eq!(f.ops().len(), 1, "{:?}", f.ops());
+    assert_eq!(f.ops()[0]["types"]["dms:UpgradeFailure"]["tries"], 3);
+    assert_eq!((run.report.failures_marked, run.report.tasks_denied), (1, 1));
 }

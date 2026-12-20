@@ -225,8 +225,8 @@ fn delete(caller: &dyn Host, system: &dyn Host, params: &Value, scan: bool) -> R
     if !scan && is_source {
         return Err(bad_param("id", "a scan source", "delete a scan source with deleteScanSource"));
     }
-    if !scan && (channel.room.as_deref().is_some_and(|r| !crate::channel::is_dms_room(system, r)) || crate::channel::has_owner_type(&view))
-    {
+    // adopted channels lie in rooms of other modules (the carrier cannot see their module's type)
+    if !scan && channel.room.as_deref().is_some_and(|r| !crate::channel::is_dms_room(system, r)) {
         return Err(bad_param(
             "id",
             "a channel adopted from another module",
@@ -235,6 +235,18 @@ fn delete(caller: &dyn Host, system: &dyn Host, params: &Value, scan: bool) -> R
     }
     if is_frozen(&view) {
         return Err(error("object.frozen", &format!("the {what} is frozen"), json!({ "id": id })));
+    }
+    // a task part of someone else (another role, or none) would go with the channel: refused; the
+    // module's own task of a failing channel goes with it
+    if matches!(
+        crate::task::held(&view, crate::task::ROLE_INTAKE),
+        crate::task::Held::Foreign | crate::task::Held::Blocked
+    ) {
+        return Err(error(
+            "dms.foreign_task",
+            &format!("the {what} carries a task that is not the module's"),
+            json!({ "id": id, "hint": "whoever attached the task takes it off (detach tasks:Task), then delete the channel" }),
+        ));
     }
     let documents = all_ends(system, id, &view, END_IMPORTS)?.len() + all_ends(system, id, &view, END_ARRIVALS)?.len();
     if documents > 0 {

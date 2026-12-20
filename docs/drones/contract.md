@@ -164,14 +164,22 @@ Stores up to 50 files of an archive as its parts.
 ```json
 {"id": "<archive id>", "contentHash": "sha256:<hex>", "tool"?: "…", "toolVersion"?: "…",
  "parts": [{"ticket": "tk_…", "mediaType": "text/plain", "path": "dir/a.txt",
-            "size": 1234, "filename"?: "a.txt"}]}
+            "size": 1234, "filename"?: "a.txt", "sha256"?: "<hex>"}]}
 ```
 
 `contentHash` is optional on the server; **this contract requires it**: without it a replaced
 archive is not detected. `path` uses `/`, is unique in the call, has no empty, `.` or `..`
 segment, no leading `/`, no backslash, at most 1024 bytes. `parts` holds 1 to 50 entries.
 
-Answer: `{"parts": [{"path", "id"}]}` or `{"id", "done"}`.
+Answer: `{"parts": [{"path", "id", "kept"?: true}], "replaced"?: n}` or `{"id", "done"}`.
+
+**New content of an archive** (since 0.6.0-alpha.3). When the archive's content was replaced, its
+parts stay until the next unpacking reconciles them. `sha256` (64 hex digits, the part's bytes) is
+optional; send it. A part of the earlier content with the same path and the same `sha256` is kept
+(`kept: true`, its id, no new part, its ticket is not used); one with other bytes or without a hash
+is replaced: deleted and stored anew (`replaced` counts them, at most 50 per call, else
+`dms.too_many_replaced`, 409: send smaller groups). A frozen part of the earlier content cannot be
+replaced and answers `dms.duplicate_part`.
 
 **Repeat behaviour.** A part is identified by its path. Sending a path the archive has already
 refuses the whole call with `dms.duplicate_part`, listing `params.existing: [{path, id}]`. The
@@ -184,6 +192,7 @@ creates a part twice.
 | 200 | `{parts}` | `done` for each part | — |
 | 200 | `{id, done}` | `done` | — |
 | 409 | `dms.duplicate_part` (`params.existing`) | per listed part `duplicate`; resend the rest | no |
+| 409 | `dms.too_many_replaced` | `retry` with smaller groups | no |
 | 409 | `dms.content_changed` | `skip`, `content_changed` | — |
 | 409 | `dms.unpack_stale` | `skip`, `unpack_stale` | — |
 | 409 | `dms.unpack_closed` | `skip`, `unpack_closed` | — |
@@ -212,7 +221,14 @@ Closes the attempt on an archive.
 for example `archive.encrypted` or `archive.limit`), `failed`. `md`, a table of contents, only with
 `ok` or `skipped`. `contentHash` is required by this contract, as for `addParts`.
 
-Answer: `{"id", "tries"}` or `{"id", "done"}`.
+Answer: `{"id", "tries"}` or `{"id", "done"}`; after new content also `partsDeleted` and
+`partsKept`.
+
+**Parts of earlier content** (since 0.6.0-alpha.3). Closing with `ok`, `empty` or `skipped` after
+new content deletes the parts of the earlier content this attempt neither kept nor replaced
+(frozen ones stay), at most 50 per call. With more, the answer is `{"id", "partsDeleted",
+"partsMore": true, "hint"}` and nothing else is written: send the same call again with a new
+`Idempotency-Key` until the answer has no `partsMore`. `failed` deletes nothing.
 
 **Repeat behaviour.** After `ok`, `empty` or `skipped` a repeat answers `dms.unpack_closed`; after
 `failed` a repeat counts one more try. Send an `Idempotency-Key`.
@@ -220,6 +236,7 @@ Answer: `{"id", "tries"}` or `{"id", "done"}`.
 | Status | Error id or answer | Class | Attempt |
 |---|---|---|---|
 | 200 | `{id, tries}` | `done` | — |
+| 200 | `{id, partsDeleted, partsMore}` | `retry` at once with a new key, same body | no |
 | 200 | `{id, done}` | `done` | — |
 | 409 | `dms.unpack_closed` | `skip`, `unpack_closed`; `done` if it repeats this client's own closing call | — |
 | 409 | `dms.content_changed`, `dms.unpack_stale`, `dms.archive_waiting` | `skip` with the reason as for `addParts` | — |

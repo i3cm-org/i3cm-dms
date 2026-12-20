@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use serde_json::{Value, json};
 
@@ -89,9 +90,31 @@ pub struct Fake {
     /// When set, the kernel's read rule for this identity (opt-in per test): it sees an object only
     /// when it may read at least one of the object's types (those of its view and those attached
     /// in the open call), sees only those types and parts, and its view's `rooms` lists rooms only
-    /// when `base:Room` is among the types (rights at the root room: all rooms or none).
+    /// when `base:Room` is among the types (rights at the root room: all rooms), else only the rooms
+    /// of `room_reads`.
     pub reads: Option<Vec<String>>,
+    /// With `reads` and without `base:Room` among them: the rooms this identity may read `base:Room`
+    /// in or has an assignment in, decided per room, as the kernel lists an object's rooms.
+    pub room_reads: Vec<String>,
+    /// When set, orders change what this identity reads afterwards, as the kernel's reads see the
+    /// open order ([`Fake::apply`]): `update`, `attach`, `detach` (of a type the object does not
+    /// carry: `type.not_attached`, which fails the call), `delete` and `text`; and the module's
+    /// after-hooks run per operation inside the order, as the kernel runs them: `onText` after a
+    /// write or end of `dms:md`, `onContent` after `content`. Objects are read from `views`, then
+    /// from `query_items`.
+    pub live: bool,
+    /// The objects as changed by orders, when `live` is set; shared by the identities of one call
+    /// ([`Fake::share_live`]), whose reads all see the open order.
+    pub state: Rc<RefCell<HashMap<String, Value>>>,
+    /// Texts written by orders, when `live` is set (`None`: ended).
+    pub live_texts: Rc<RefCell<LiveTexts>>,
+    /// `may` answers `false` for every art on `tasks:Task` (a tenant without the module `tasks`, or
+    /// a carrier without the rights); otherwise `true`, unless `rights` decides.
+    pub tasks_denied: bool,
 }
+
+/// Texts by `(id, text type)`, `None` when ended.
+pub type LiveTexts = HashMap<(String, String), Option<String>>;
 
 thread_local! {
     /// The objects created in the current call, with their types: one order of the call, whatever
@@ -208,6 +231,8 @@ impl Fake {
             }
             // `channel.exists() and not(_room.channel.exists()) and not(_frozen = true)`: in no room
             // a channel of the test host links at `channelRoom`
+            "InputRender" => crate::view::attribute(v, crate::RENDER_RECORD, "inputSha256").is_none(),
+            "InputUnpack" => crate::view::attribute(v, crate::UNPACK_RECORD, "inputSha256").is_none(),
             "ContentHash" => !frozen && crate::view::attribute(v, crate::DOCUMENT, "contentHash").is_some_and(|x| !x.is_null()),
             "Room" => {
                 let rooms = self.moved.borrow().get(id).cloned().unwrap_or_else(|| crate::view::rooms_of(v));
@@ -301,7 +326,16 @@ impl Host for Fake {
                     .any(|v| crate::view::listed(v, "images").iter().any(|i| i == id));
             listed.then(|| json!({ "id": id, "types": [{ "type": "dms:Image" }] }))
         };
-        let mut v = self.views.get(id).cloned().or_else(plain_image).ok_or_else(|| {
+        if self.live && self.state.borrow().get(id).is_some_and(Value::is_null) {
+            return Err(error("object.not_found", "no object under this id", json!({ "id": id })));
+        }
+        let live = self.live.then(|| self.state.borrow().get(id).cloned()).flatten().or_else(|| {
+            self.live
+                .then(|| self.query_items.iter().find(|v| v["id"] == id).cloned())
+                .flatten()
+                .filter(|_| !self.views.contains_key(id))
+        });
+        let mut v = live.or_else(|| self.views.get(id).cloned()).or_else(plain_image).ok_or_else(|| {
             error(
                 "object.not_found",
                 "no object under this id",
@@ -337,7 +371,12 @@ impl Host for Fake {
                 }
             }
             if !reads.iter().any(|r| r == crate::ROOM) {
-                v["rooms"] = json!([]);
+                let listed: Vec<Value> = crate::view::rooms_of(&v)
+                    .into_iter()
+                    .filter(|r| self.room_reads.contains(r))
+                    .map(Value::from)
+                    .collect();
+                v["rooms"] = Value::Array(listed);
             }
         }
         // the kernel's rights hold per part of an object, with no cover from a supertype: with
@@ -404,14 +443,27 @@ impl Host for Fake {
             return Err(error("type.unknown", "no such type", json!({ "type": type_ })));
         }
         let filtered: Vec<Value>;
+        // with `live`, the items as orders changed them; deleted ones are gone
+        let base: Vec<Value> = if self.live {
+            let state = self.state.borrow();
+            self.query_items
+                .iter()
+                .filter_map(|v| match v["id"].as_str().and_then(|i| state.get(i)) {
+                    Some(x) if x.is_null() => None,
+                    Some(x) => Some(x.clone()),
+                    None => Some(v.clone()),
+                })
+                .collect()
+        } else {
+            self.query_items.clone()
+        };
         let named = filter
             .get("where")
             .and_then(Value::as_str)
             .and_then(|w| w.strip_prefix("@dms:upgrade"));
         let items: &[Value] = if let Some(name) = named {
             // the named filters of `upgradeStock`, evaluated as the catalog states them
-            filtered = self
-                .query_items
+            filtered = base
                 .iter()
                 .filter(|v| crate::view::has_type(v, type_) && self.upgrade_filter(name, v))
                 .cloned()
@@ -424,8 +476,7 @@ impl Host for Fake {
             {
                 return Err(e.clone());
             }
-            filtered = self
-                .query_items
+            filtered = base
                 .iter()
                 .filter(|v| crate::view::has_type(v, type_) && matches_where(v, type_, w))
                 .cloned()
@@ -439,8 +490,7 @@ impl Host for Fake {
             {
                 return Err(e.clone());
             }
-            filtered = self
-                .query_items
+            filtered = base
                 .iter()
                 .filter(|v| crate::view::has_type(v, type_) && matches_where(v, type_, w))
                 .cloned()
@@ -453,12 +503,11 @@ impl Host for Fake {
         {
             // the duplicate search: by the kernel's fields of the content
             let w = filter.get("where").and_then(Value::as_str).unwrap_or("");
-            filtered = self.query_items.iter().filter(|v| matches_where(v, type_, w)).cloned().collect();
+            filtered = base.iter().filter(|v| matches_where(v, type_, w)).cloned().collect();
             &filtered
         } else if self.typed_queries {
             let w = filter.get("where").and_then(Value::as_str).unwrap_or("");
-            filtered = self
-                .query_items
+            filtered = base
                 .iter()
                 .filter(|v| crate::view::has_type(v, type_) && (w.is_empty() || matches_where(v, type_, w)))
                 .cloned()
@@ -466,8 +515,7 @@ impl Host for Fake {
             &filtered
         } else {
             // the records are found by their own type only
-            filtered = self
-                .query_items
+            filtered = base
                 .iter()
                 .filter(|v| {
                     ![crate::RENDER_RECORD, crate::UNPACK_RECORD]
@@ -505,6 +553,12 @@ impl Host for Fake {
         if listed(art) {
             return Ok(true);
         }
+        if art.ends_with(&format!("@{}", crate::task::TASK)) {
+            return Ok(match &self.rights {
+                Some(r) => r.iter().any(|x| x == art),
+                None => !self.tasks_denied,
+            });
+        }
         // as the kernel: `write` asks for each explicit type of the object, `write@ns:Type` for one
         // type the object carries
         let types: Vec<String> = self
@@ -529,6 +583,11 @@ impl Host for Fake {
         Some(t)
     }
     fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
+        if let Some(t) = self.live_texts.borrow().get(&(id.to_string(), text_type.to_string())) {
+            return t
+                .clone()
+                .ok_or_else(|| error("object.not_found", "no such text", json!({ "id": id, "textType": text_type })));
+        }
         self.texts
             .get(&(id.to_string(), text_type.to_string()))
             .cloned()
@@ -630,6 +689,9 @@ impl Host for Fake {
             }
         }
         self.check_rights(real)?;
+        if self.live {
+            self.apply(real)?;
+        }
         let mut answer = if self.created.is_null() { json!({}) } else { self.created.clone() };
         for op in real.get("ops").unwrap_or(real).as_array().into_iter().flatten() {
             if let Some(local) = op["ref"].as_str()
@@ -644,6 +706,156 @@ impl Host for Fake {
 }
 
 impl Fake {
+    /// Makes this identity and `other` live with one shared state, as two identities of one call:
+    /// what one orders, the other reads. This identity's objects (`views`, and the records among its
+    /// `query_items`) are known to both.
+    pub fn share_live(&mut self, other: &mut Fake) {
+        self.live = true;
+        other.live = true;
+        other.state = self.state.clone();
+        other.live_texts = self.live_texts.clone();
+        let mut state = self.state.borrow_mut();
+        for (id, v) in &self.views {
+            state.entry(id.clone()).or_insert_with(|| v.clone());
+        }
+        for v in &self.query_items {
+            let is_record = [crate::RENDER_RECORD, crate::UNPACK_RECORD, crate::UPGRADE_FAILURE]
+                .iter()
+                .any(|t| crate::view::has_type(v, t));
+            if let (true, Some(id)) = (is_record, v["id"].as_str()) {
+                state
+                    .entry(id.to_string())
+                    .or_insert_with(|| self.views.get(id).cloned().unwrap_or_else(|| v.clone()));
+            }
+        }
+    }
+
+    /// The object as this identity reads it now, for [`Fake::apply`]; `None` when unknown or deleted.
+    fn current(&self, id: &str) -> Option<Value> {
+        if let Some(v) = self.state.borrow().get(id) {
+            return (!v.is_null()).then(|| v.clone());
+        }
+        self.views
+            .get(id)
+            .cloned()
+            .or_else(|| self.query_items.iter().find(|v| v["id"] == id).cloned())
+    }
+
+    /// Applies an order operation by operation (`live`), and runs the module's after-hooks per
+    /// operation, as the kernel does.
+    fn apply(&self, real: &Value) -> Result<(), String> {
+        let fail = |e: String| {
+            self.poisoned.set(true);
+            Err(e)
+        };
+        for op in real.get("ops").unwrap_or(real).as_array().cloned().unwrap_or_default() {
+            let kind = op["op"].as_str().unwrap_or("");
+            let Some(id) = op["id"].as_str() else { continue };
+            let Some(mut v) = self.current(id) else { continue };
+            let mut hook: Option<&str> = None;
+            match kind {
+                "update" => {
+                    for (t, values) in op["types"].as_object().into_iter().flatten() {
+                        let parts = v["parts"].as_array_mut();
+                        let Some(part) = parts.and_then(|p| p.iter_mut().find(|x| x["type"] == t.as_str())) else {
+                            return fail(error(
+                                "type.not_attached",
+                                "the object does not carry the type",
+                                json!({ "id": id, "type": t }),
+                            ));
+                        };
+                        if !part["attributes"].is_object() {
+                            part["attributes"] = json!({});
+                        }
+                        for (k, x) in values.as_object().into_iter().flatten() {
+                            if x.is_null() {
+                                part["attributes"].as_object_mut().unwrap().remove(k);
+                            } else {
+                                part["attributes"][k] = x.clone();
+                            }
+                        }
+                    }
+                }
+                "attach" => {
+                    let t = op["type"].as_str().unwrap_or("");
+                    if crate::view::has_type(&v, t) {
+                        return fail(error(
+                            "type.attached",
+                            "the object carries the type already",
+                            json!({ "id": id, "type": t }),
+                        ));
+                    }
+                    if !v["types"].is_array() {
+                        v["types"] = json!([]);
+                    }
+                    if !v["parts"].is_array() {
+                        v["parts"] = json!([]);
+                    }
+                    v["types"].as_array_mut().unwrap().push(json!({ "type": t }));
+                    v["parts"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({ "type": t, "attributes": op["values"].clone() }));
+                }
+                "detach" => {
+                    let t = op["type"].as_str().unwrap_or("");
+                    if !crate::view::has_type(&v, t) {
+                        return fail(error(
+                            "type.not_attached",
+                            "the object does not carry the type",
+                            json!({ "id": id, "type": t }),
+                        ));
+                    }
+                    for key in ["types", "parts"] {
+                        if let Some(a) = v[key].as_array_mut() {
+                            a.retain(|x| x["type"] != t);
+                        }
+                    }
+                }
+                "delete" => {
+                    self.state.borrow_mut().insert(id.to_string(), Value::Null);
+                    continue;
+                }
+                "text" => {
+                    let t = op["textType"].as_str().unwrap_or("").to_string();
+                    let content = op["content"].as_str().map(String::from);
+                    if !v["texts"].is_array() {
+                        v["texts"] = json!([]);
+                    }
+                    let texts = v["texts"].as_array_mut().unwrap();
+                    texts.retain(|x| x.as_str() != Some(t.as_str()));
+                    if content.is_some() {
+                        texts.push(json!(t));
+                    }
+                    self.live_texts.borrow_mut().insert((id.to_string(), t.clone()), content);
+                    if t == crate::TEXT_MD {
+                        hook = Some("onText");
+                    }
+                }
+                "content" => {
+                    let mut c = json!({ "mediaType": op["mediaType"], "filename": op["filename"] });
+                    if let Some(sha) = op["sha256"].as_str() {
+                        c["sha256"] = json!(sha);
+                    }
+                    v["content"] = c;
+                    hook = Some("onContent");
+                }
+                _ => {}
+            }
+            self.state.borrow_mut().insert(id.to_string(), v);
+            let params = json!({ "id": id });
+            let out = match hook {
+                Some("onText") => crate::text::on_text(self, &params),
+                Some("onContent") => crate::content::on_content(self, &params),
+                _ => Ok(Value::Null),
+            };
+            if let Err(e) = out {
+                return fail(e);
+            }
+        }
+        Ok(())
+    }
+
     /// The types of an object: from the call when it was created in it, else from its view.
     fn types_of(&self, id: &str) -> (bool, Vec<String>) {
         if let Some(t) = CALL.with(|c| c.borrow().get(id).cloned()) {

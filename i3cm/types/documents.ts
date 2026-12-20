@@ -56,6 +56,11 @@ export class Document {
   @indexed archivePath?: string;
   /** Id of the archive (`container`), kept by the module so that the parts of an archive can be searched. */
   @indexed archiveId?: string;
+  /**
+   * Of a part: the unpacking run of its archive it was stored or confirmed in (the archive's
+   * `unpackRun`), set by the module; parts of an earlier run are reconciled by the next unpacking.
+   */
+  archiveRun?: Int;
   /** Loose part of a frozen archive: the archive. */
   containerOf?: Ref<Document, "looseParts", "0..n">;
   /** Of a loose part: the id of its archive, set by the module; never changed. */
@@ -103,6 +108,11 @@ export class Document {
  *   `ok` (`<tool> <toolVersion>: <note>`), which `mdTool` and `mdNote` (of the stage the `md` is
  *   from) do not take. Each try overwrites it; `ok` empties it, as does every reset of the record.
  *
+ * - `inputSha256`: the hex hash of the content the work is on (the kernel's `_content.sha256`),
+ *   written when the record is created or reset and with each result; the content hook compares
+ *   it with the document's to tell new content from the same bytes written again. Empty in records
+ *   made before the content, and in records of earlier versions until `dms:upgradeStock` fills it.
+ *
  * Every way of starting again (new content, `md` ended, `dms:retry`) empties all fields of an
  * attempt, the docling fields and the backlog mark included.
  */
@@ -127,6 +137,7 @@ export class RenderRecord {
   doclingTries?: Int;
   @indexed doclingBacklog?: boolean;
   doclingNote?: string;
+  inputSha256?: string;
 }
 
 /**
@@ -135,7 +146,7 @@ export class RenderRecord {
  * filter `needsUnpack` and stores parts with `dms:addParts` and `dms:finishUnpack`. Never frozen.
  * - `document`, `documentId`: as at `dms:RenderRecord`.
  * - `unpackState`: `waiting` while the archive it lies in is not finished; `stale` while parts of
- *   earlier content are still to be cleared (`dms:retry`).
+ *   earlier content are still to be cleared (`dms:retry`): the new content is no archive.
  * - `unpackOutcome`: `partial` while parts are being added; `ok`, `empty` and `skipped` (reason in
  *   `unpackNote`; `frozen` for a frozen archive that a version before the loose form did not
  *   unpack, which `dms:retry` unpacks now) close it; `failed` keeps an archive without parts
@@ -145,6 +156,10 @@ export class RenderRecord {
  * - `unpackTreeParts`, `unpackTreeBytes`: only at the record of an outermost archive, the same for
  *   the whole tree of archives inside it, which the module limits.
  * - `unpackTries`: finished attempts; `unpackTotal`: entries the archive lists, if reported.
+ * - `inputSha256`: as at `dms:RenderRecord`.
+ * - `unpackRun`: counts the new contents of the archive; parts carry the run they were stored or
+ *   confirmed in (`archiveRun`), so that the next unpacking keeps the unchanged parts of earlier
+ *   content and deletes the others.
  */
 @ns("dms") @noFreeze
 export class UnpackRecord {
@@ -162,6 +177,8 @@ export class UnpackRecord {
   unpackToolVersion?: string;
   unpackTotal?: Int;
   unpackNote?: string;
+  inputSha256?: string;
+  unpackRun?: Int;
 }
 
 /**

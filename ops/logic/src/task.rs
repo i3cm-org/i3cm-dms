@@ -1,28 +1,39 @@
 //! Tasks of the module's processes: `tasks:Task` attached to the object that is still unfinished,
-//! with a role of this module as the responsible role. One state: the object's own attributes say
-//! what is open, the task part says who should act and carries the message (`subject`).
+//! with the responsible role of its kind. One state: the object's own attributes say what is open,
+//! the task part says who should act and carries the message (`subject`).
 //!
-//! | object | open when | role |
-//! |---|---|---|
-//! | `dms:Channel` whose room the module made | `state = failing` | `dms:intakeResponsible` |
-//! | `dms:RenderRecord` | given up: no `md`, the last stage of its media type failed three times | `dms:preparationResponsible` |
-//! | `dms:UnpackRecord` | given up: `failed` three times, no `unpackState` | `dms:preparationResponsible` |
-//! | `dms:UpgradeFailure` | final: `tries` of three or more | `dms:stockResponsible` |
+//! | kind | object | open when | role |
+//! |---|---|---|---|
+//! | [`Kind::Channel`] | `dms:Channel` whose room the module made | `state = failing` | `dms:intakeResponsible` |
+//! | [`Kind::Render`] | `dms:RenderRecord` | given up: no `md`, the last stage of its media type failed three times | `dms:preparationResponsible` |
+//! | [`Kind::Unpack`] | `dms:UnpackRecord` | given up: `failed` three times, no `unpackState` | `dms:preparationResponsible` |
+//! | [`Kind::Mark`] | `dms:UpgradeFailure` | final: `tries` of three or more | `dms:stockResponsible` |
 //!
-//! The module attaches the task with `status: "open"` and the role, keeps `subject` current while
-//! the object stays open (and sets `status` back to `open` if someone closed it, `done` or
-//! `cancelled`, while the object is still open; `in_progress` and `waiting` are left to the people
-//! working on it), and detaches it once the object is no longer open, closed or not. It sets no `assignees` and no `due`: holders of
-//! the role find the tasks through the named filters `dms:intakeTasks`, `dms:preparationTasks` and
-//! `dms:stockTasks`. A task part whose role is not one of this module's (`dms:…`), or that has no
-//! role, belongs to someone else: the module neither changes nor detaches it, and attaches none
-//! beside it (an object has one task part). Deleting an object deletes its task part with it; the
+//! **One write, from a fresh read.** Every change of a task part is planned from the object as it
+//! is read immediately before its own order ([`sync`]), after the order that changed the object
+//! and after the hooks that order ran: whoever comes last finds the part as the hooks left it, so
+//! no attach or detach is ever ordered twice (a second `detach` would abort the whole call).
+//!
+//! **What the module writes.** It attaches the task (`status: "open"`, the role, a subject without
+//! titles or file names: the channel's name, the document's id and the stage, the step and the
+//! object's id), keeps `subject` current while the object stays open, and detaches the task once
+//! the object is no longer open. A task someone closed (`done` or `cancelled`) while the object is
+//! still open stays closed and is not updated; it is detached when the object is settled, and a
+//! new problem after that gets a fresh task. The module sets no `assignees` and no due date.
+//!
+//! **What the module leaves.** Only a part with the role of the object's kind is the module's. Any
+//! other part (another role, also another role of `dms`, or none) is someone else's: never changed
+//! or detached, and none is attached beside it (an object has one task part); counted as
+//! `foreign`. A part of the module that has a `parent`, subtasks or a `recurrence` would be refused
+//! by the rules of `tasks`: left as it is, counted as `blocked`. A write the carrier may not make
+//! (no right, or no module `tasks`) is skipped and counted as `denied`: the task never stops the
+//! state of the object from being written. Deleting an object deletes its task part with it; the
 //! module does not detach before a delete. All writes go as the carrier `system`.
 
 use serde_json::{Map, Value, json};
 
-use crate::view::{attribute, has_type};
-use crate::{DOCUMENT, RENDER_RECORD, UNPACK_RECORD};
+use crate::view::{attribute, has_type, listed};
+use crate::{CHANNEL, Host, RENDER_RECORD, UNPACK_RECORD, UPGRADE_FAILURE};
 
 /// The type of a task part, of the module `tasks`.
 pub const TASK: &str = "tasks:Task";
@@ -44,26 +55,51 @@ pub const GIVE_UP_TRIES: i64 = 3;
 /// Tries after which a failure mark of the stock upgrade is final.
 pub const FINAL_MARK_TRIES: i64 = 3;
 
+/// The kinds of objects that carry a task of the module, each with its one role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Channel,
+    Render,
+    Unpack,
+    Mark,
+}
+
+impl Kind {
+    /// The role of the kind's tasks: the only role whose task part the module writes there.
+    pub fn role(self) -> &'static str {
+        match self {
+            Kind::Channel => ROLE_INTAKE,
+            Kind::Render | Kind::Unpack => ROLE_PREPARATION,
+            Kind::Mark => ROLE_STOCK,
+        }
+    }
+    /// The type of the objects of the kind.
+    pub fn type_(self) -> &'static str {
+        match self {
+            Kind::Channel => CHANNEL,
+            Kind::Render => RENDER_RECORD,
+            Kind::Unpack => UNPACK_RECORD,
+            Kind::Mark => UPGRADE_FAILURE,
+        }
+    }
+}
+
 /// The task part of an object as the module sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
     /// No task part.
     None,
-    /// A task part with a role of this module.
+    /// The module's part: the role of the object's kind.
     Ours { subject: String, status: String },
-    /// A task part of someone else (a role outside `dms:`, or none): never touched.
+    /// A part of someone else (another role, also another role of `dms`, or none): never touched.
     Foreign,
+    /// The module's part, but with a `parent`, subtasks or a `recurrence`, which the rules of `tasks`
+    /// refuse for a task with a role: left as it is.
+    Blocked,
 }
 
-/// Whether `role` is one of this module's roles (`dms:<name>`).
-pub fn is_our_role(role: &str) -> bool {
-    role.trim()
-        .strip_prefix("dms:")
-        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-}
-
-/// The task part of an object view.
-pub fn held(view: &Value) -> Held {
+/// The task part of an object view, for the role of its kind.
+pub fn held(view: &Value, role: &str) -> Held {
     let part = view
         .get("parts")
         .and_then(Value::as_array)
@@ -72,8 +108,12 @@ pub fn held(view: &Value) -> Held {
         return Held::None;
     }
     let s = |n: &str| attribute(view, TASK, n).and_then(Value::as_str).unwrap_or("").to_string();
-    if !is_our_role(&s("role")) {
+    if s("role").trim() != role {
         return Held::Foreign;
+    }
+    let recurrence = attribute(view, TASK, "recurrence").is_some_and(|v| !v.is_null());
+    if recurrence || ["parent", "subtasks"].iter().any(|e| !listed(view, e).is_empty()) {
+        return Held::Blocked;
     }
     Held::Ours {
         subject: s("subject"),
@@ -81,49 +121,131 @@ pub fn held(view: &Value) -> Held {
     }
 }
 
-/// The operations that bring the task part of object `id` (read as `view`) to what is wanted:
-/// `Some(subject)` an open task of `role` with that subject, `None` no task of this module. Empty
-/// when it is so already, and always for a task part of someone else.
-pub fn task_ops(id: &str, view: &Value, role: &str, want: Option<&str>) -> Vec<Value> {
-    match (held(view), want) {
-        (Held::Foreign, _) | (Held::None, None) => vec![],
-        (Held::None, Some(subject)) => vec![json!({
-            "op": "attach", "id": id, "type": TASK,
-            "values": { "subject": subject, "status": STATUS_OPEN, "role": role },
-        })],
-        (Held::Ours { subject, status }, Some(want)) => {
-            let mut values = Map::new();
-            if subject != want {
-                values.insert("subject".into(), json!(want));
-            }
-            if STATUS_CLOSED.contains(&status.as_str()) {
-                values.insert("status".into(), json!(STATUS_OPEN));
-            }
-            if values.is_empty() {
-                vec![]
-            } else {
-                vec![json!({ "op": "update", "id": id, "types": { TASK: values } })]
-            }
+/// What a task write did, for counts and answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Nothing to do: in step, or nothing open and no task.
+    None,
+    Attached,
+    Updated,
+    Detached,
+    /// The module's task, closed by someone (`done`, `cancelled`) while the object is still open:
+    /// left closed.
+    LeftClosed,
+    /// Someone else's task part at an open object: left, none attached beside it.
+    Foreign,
+    /// The module's part with a `parent`, subtasks or a `recurrence`: left.
+    Blocked,
+    /// A write the carrier may not make (no right, no module `tasks`): skipped.
+    Denied,
+}
+
+impl Outcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Outcome::None => "none",
+            Outcome::Attached => "attached",
+            Outcome::Updated => "updated",
+            Outcome::Detached => "detached",
+            Outcome::LeftClosed => "leftClosed",
+            Outcome::Foreign => "foreign",
+            Outcome::Blocked => "blocked",
+            Outcome::Denied => "denied",
         }
-        (Held::Ours { .. }, None) => vec![json!({ "op": "detach", "id": id, "type": TASK })],
     }
 }
 
-/// The operations of a new object created under the local name `local` that is open from the
-/// start: the attach (the object has no task part yet).
-pub fn attach_new(local: &str, role: &str, subject: &str) -> Value {
-    json!({ "op": "attach", "id": local, "type": TASK, "values": { "subject": subject, "status": STATUS_OPEN, "role": role } })
+/// The subject the object's task should have: `Some` while the object is open, `None` when it is
+/// not. A channel is open only when its room is one the module made: an adopted channel's process
+/// belongs to its module.
+pub fn wanted(system: &dyn Host, kind: Kind, view: &Value) -> Option<String> {
+    let t = kind.type_();
+    let attr = |n: &str| attribute(view, t, n);
+    match kind {
+        Kind::Channel => {
+            let failing = attr("state").and_then(Value::as_str) == Some(crate::channel::STATE_FAILING);
+            let room = listed(view, crate::END_CHANNEL_ROOM).into_iter().next();
+            (failing && room.is_some_and(|r| crate::channel::is_dms_room(system, &r))).then(|| channel_subject_of(view, &Map::new()))
+        }
+        Kind::Render | Kind::Unpack => given_up(t, attr).then(|| record_subject(t, attr)),
+        Kind::Mark => {
+            let tries = attr("tries").and_then(Value::as_i64).unwrap_or(0);
+            (tries >= FINAL_MARK_TRIES).then(|| {
+                let s = |n: &str| attr(n).and_then(Value::as_str);
+                mark_subject(s("objectId").unwrap_or(""), s("step").unwrap_or("?"), tries, s("cause"))
+            })
+        }
+    }
 }
 
-/// What [`task_ops`] did, for counts: `attached`, `updated` or `detached`.
-pub fn kind(ops: &[Value]) -> Option<&'static str> {
-    let on_task = |o: &&Value| o["type"] == TASK || o["types"].get(TASK).is_some();
-    ops.iter().filter(on_task).find_map(|o| match o["op"].as_str() {
-        Some("attach") => Some("attached"),
-        Some("update") => Some("updated"),
-        Some("detach") => Some("detached"),
-        _ => None,
-    })
+/// Whether the carrier may make this task write; a refusal or a type unknown to the kernel (no
+/// module `tasks`) is "no".
+fn may(system: &dyn Host, id: &str, art: &str) -> bool {
+    system.may(id, &format!("{art}@{TASK}")).unwrap_or(false)
+}
+
+/// The operations that bring the task of object `id` (read as `view` immediately before) in step,
+/// and what they do. Empty when it is in step, and for parts the module leaves.
+pub fn plan(system: &dyn Host, kind: Kind, id: &str, view: &Value) -> (Vec<Value>, Outcome) {
+    let want = wanted(system, kind, view);
+    match (held(view, kind.role()), want) {
+        (Held::None, None) => (vec![], Outcome::None),
+        (Held::Foreign, w) => (vec![], if w.is_some() { Outcome::Foreign } else { Outcome::None }),
+        (Held::Blocked, _) => (vec![], Outcome::Blocked),
+        (Held::None, Some(subject)) => {
+            if !may(system, id, "create") {
+                return (vec![], Outcome::Denied);
+            }
+            (
+                vec![
+                    json!({ "op": "attach", "id": id, "type": TASK, "values": { "subject": subject, "status": STATUS_OPEN, "role": kind.role() } }),
+                ],
+                Outcome::Attached,
+            )
+        }
+        (Held::Ours { status, .. }, Some(_)) if STATUS_CLOSED.contains(&status.as_str()) => (vec![], Outcome::LeftClosed),
+        (Held::Ours { subject, .. }, Some(want)) => {
+            if subject == want {
+                return (vec![], Outcome::None);
+            }
+            if !may(system, id, "write") {
+                return (vec![], Outcome::Denied);
+            }
+            (
+                vec![json!({ "op": "update", "id": id, "types": { TASK: { "subject": want } } })],
+                Outcome::Updated,
+            )
+        }
+        (Held::Ours { .. }, None) => {
+            if !may(system, id, "delete") {
+                return (vec![], Outcome::Denied);
+            }
+            (vec![json!({ "op": "detach", "id": id, "type": TASK })], Outcome::Detached)
+        }
+    }
+}
+
+/// Reads object `id` afresh as the carrier and brings its task in step in an order of its own
+/// ([`plan`]). An object that is gone has nothing to do. Call it after the order that changed the
+/// object: the read sees that order and what its hooks wrote.
+pub fn sync(system: &dyn Host, kind: Kind, id: &str) -> Result<Outcome, String> {
+    let view = match system.get(id) {
+        Ok(v) => v,
+        Err(e) if crate::is_not_found(&e) => return Ok(Outcome::None),
+        Err(e) => return Err(e),
+    };
+    let (ops, outcome) = plan(system, kind, id, &view);
+    if !ops.is_empty() {
+        system.order(&Value::Array(ops))?;
+    }
+    Ok(outcome)
+}
+
+/// Puts the outcome of a task write into an operation's answer as `task`, unless nothing was to do.
+pub fn answer(out: &mut Value, outcome: Outcome) {
+    if outcome != Outcome::None {
+        out["task"] = json!(outcome.as_str());
+    }
 }
 
 /// One line of at most [`MAX_SUBJECT`] characters: control characters and runs of white space
@@ -223,27 +345,6 @@ pub fn channel_subject_of(view: &Value, values: &Map<String, Value>) -> String {
     })
 }
 
-/// The title of a document for a subject: `title`, else the file name of its content, else its id.
-pub fn document_name(document: Option<&Value>, id: &str) -> String {
-    let Some(d) = document else {
-        return id.to_string();
-    };
-    attribute(d, DOCUMENT, "title")
-        .and_then(Value::as_str)
-        .filter(|t| !t.trim().is_empty())
-        .or_else(|| d.get("content").and_then(|c| c.get("filename")).and_then(Value::as_str))
-        .filter(|t| !t.trim().is_empty())
-        .map_or_else(|| id.to_string(), String::from)
-}
-
-/// An attribute of a record as it will be after `values` are written over `view`.
-fn after<'a>(view: &'a Value, values: &'a Map<String, Value>, type_: &str, name: &str) -> Option<&'a Value> {
-    match values.get(name) {
-        Some(v) => (!v.is_null()).then_some(v),
-        None => attribute(view, type_, name),
-    }
-}
-
 /// Whether the work of a record is given up, read through `attr`. A rendering record: no `md`,
 /// `failed` three times at the last stage of its media type (a PDF's text layer hands on to
 /// docling, and records of the former family `ocr` go to docling: neither is given up). Docling
@@ -255,7 +356,8 @@ pub fn given_up<'a>(type_: &str, attr: impl Fn(&str) -> Option<&'a Value>) -> bo
     match type_ {
         RENDER_RECORD => {
             let stage = s("mdStage");
-            attr("hasMd").and_then(Value::as_bool) != Some(true)
+            // as the step's named filter (`hasMd = false`): a record without `hasMd` is not given up
+            attr("hasMd").and_then(Value::as_bool) == Some(false)
                 && s("mdOutcome") == Some("failed")
                 && i("mdTries") >= GIVE_UP_TRIES
                 && matches!(stage, Some("docling" | "convert" | "text"))
@@ -266,52 +368,27 @@ pub fn given_up<'a>(type_: &str, attr: impl Fn(&str) -> Option<&'a Value>) -> bo
     }
 }
 
-/// The subject of a record given up: `Rendering of "Invoice 4711" given up: stage docling failed 3
-/// times` or `Unpacking of "backup.zip" given up: failed 3 times`.
-pub fn record_subject<'a>(type_: &str, title: &str, attr: impl Fn(&str) -> Option<&'a Value>) -> String {
+/// The subject of a record given up, with the document's id, never its title: `Rendering of
+/// document <id> given up: stage docling failed 3 times` or `Unpacking of document <id> given up:
+/// failed 3 times`.
+pub fn record_subject<'a>(type_: &str, attr: impl Fn(&str) -> Option<&'a Value>) -> String {
     let n = |k: &str| attr(k).and_then(Value::as_i64).unwrap_or(0);
+    let doc = attr("documentId").and_then(Value::as_str).unwrap_or("?");
     let s = if type_ == RENDER_RECORD {
         let stage = attr("mdStage").and_then(Value::as_str).unwrap_or("?");
-        format!(
-            "Rendering of {} given up: stage {stage} failed {} times",
-            quoted(title),
-            n("mdTries")
-        )
+        format!("Rendering of document {doc} given up: stage {stage} failed {} times", n("mdTries"))
     } else {
-        format!("Unpacking of {} given up: failed {} times", quoted(title), n("unpackTries"))
+        format!("Unpacking of document {doc} given up: failed {} times", n("unpackTries"))
     };
     one_line(&s)
 }
 
-/// The task operations at record `record` (read as `view`, of `type_`) once `values` are written
-/// over it in the same order; `document` is the record's document as read, for its title.
-pub fn record_task_ops(type_: &str, record: &str, view: &Value, values: &Map<String, Value>, document: Option<&Value>) -> Vec<Value> {
-    let attr = |n: &str| after(view, values, type_, n);
-    let want = given_up(type_, attr).then(|| {
-        let doc_id = attr("documentId").and_then(Value::as_str).unwrap_or("");
-        record_subject(type_, &document_name(document, doc_id), attr)
-    });
-    task_ops(record, view, ROLE_PREPARATION, want.as_deref())
-}
-
-/// The subject of a final failure mark: `Stock upgrade passes over "Invoice 4711" (<id>) in step
-/// binders after 3 failures: rights.denied`.
-pub fn mark_subject(object: &str, name: Option<&str>, step: &str, tries: i64, cause: Option<&str>) -> String {
-    let what = match name.filter(|n| !n.trim().is_empty() && *n != object) {
-        Some(n) => format!("{} ({object})", quoted(n)),
-        None => object.to_string(),
-    };
-    let mut s = format!("Stock upgrade passes over {what} in step {step} after {tries} failures");
+/// The subject of a final failure mark, with the object's id, never its name: `Stock upgrade passes
+/// over <id> in step binders after 3 failures: rights.denied`.
+pub fn mark_subject(object: &str, step: &str, tries: i64, cause: Option<&str>) -> String {
+    let mut s = format!("Stock upgrade passes over {object} in step {step} after {tries} failures");
     if let Some(c) = cause.filter(|c| !c.is_empty()) {
         s.push_str(&format!(": {c}"));
     }
     one_line(&s)
-}
-
-/// The name of an object for a subject: a document's title, a binder's or a channel's name.
-pub fn object_name(view: &Value) -> Option<String> {
-    [(DOCUMENT, "title"), (crate::BINDER, "name"), (crate::CHANNEL, "name")]
-        .iter()
-        .find_map(|(t, a)| attribute(view, t, a).and_then(Value::as_str).filter(|s| !s.trim().is_empty()))
-        .map(String::from)
 }

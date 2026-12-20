@@ -372,7 +372,7 @@ answers with the same error ids, `dms.channel_paused` and `dms.channel_retired`,
 reads the same classes whichever operation stores into the channel. Retiring is not deleting:
 removing a channel with its room stays a separate, planned step ([../planned.md](../planned.md)).
 
-**Tasks** (since 0.6.0-alpha.3, which requires the module `tasks` 0.7.0-alpha.2 or later; the
+**Tasks** (since 0.6.0-alpha.3, which requires the module `tasks` 0.7.0-alpha.5 or later; the
 table below is the design, the paragraph after it what is built). `dms` creates no task objects of
 its own:
 an object that needs a person gets the task module's facet and so appears in the central task
@@ -393,33 +393,39 @@ archive over the limit) is a documented end, not a task. Clients do nothing for 
 reporting.
 
 **Built in 0.6.0-alpha.3.** The module attaches `tasks:Task` with a one-line `subject`, `status:
-"open"` and `role`, and no assignees or due date, in the same order as the change that opens it,
-and detaches it in the order that closes it:
+"open"` and `role`, and no assignees or due date. Each task write is an order of its own, right
+after the module's write that opens or settles the object, computed from the object as it is then:
 
 - a channel whose room `dms` made turns `failing`: role `dms:intakeResponsible`, subject with the
   channel's name, since when it fails (`failingSince`, new), the errors in a row, the last error
-  and the refused items open; kept current by `reportChannel`; detached when the channel leaves
-  `failing` (`reportChannel` with `ok`, `setChannelState` to `active`, `paused` or `retired`: a
-  channel retired while failing loses its task). Adopted channels get no task of `dms`: the module
-  that owns the object runs its process and may attach its own. Channels without readers and
-  refused items alone open no task yet;
+  code and the refused items open; kept current by `reportChannel`; detached when the channel
+  leaves `failing` (`reportChannel` with `ok`, `setChannelState` to `active`, `paused` or
+  `retired`: a channel retired while failing loses its task). Adopted channels get no task of
+  `dms`: the module that owns the object runs its process and may attach its own. Channels
+  without readers and refused items alone open no task yet;
 - a rendering or unpacking given up (the third failed try at the last stage; a PDF's text layer
   hands on to docling, and a failure of docling after an earlier stage keeps the earlier `md`):
   role `dms:preparationResponsible`, at the record (never at the document, which may be frozen),
-  subject with the document's title and the stage; detached by `retry`, a later success or `md`
+  subject with the document's id and the stage; detached by `retry`, a later success or `md`
   written another way; an unpacking left `partial` opens no task;
 - a failure mark of `upgradeStock` turning final (three failures): role `dms:stockResponsible`, at
-  the mark, subject with the step and the object; the mark's delete (`retryFailed`, the object
-  came through, the object deleted) takes the task part with it.
+  the mark, subject with the step and the object's id; the mark's delete (`retryFailed`, the
+  object came through, the object deleted) takes the task part with it.
 
-A deleted object takes its task part with it; `dms` orders no `detach` before a delete. A task part
-whose role is not one of `dms` is never changed or taken off. A task closed (`done`, or `cancelled`
-with `tasks` 0.7.0-alpha.3 or later) while its object is still open is set back to `open` the next
-time the module writes the object; `in_progress` and `waiting` are left. Role holders find
-the tasks in the views "Open" and "By role" of `tasks` and through the named filters
-`@dms:intakeTasks`, `@dms:preparationTasks` and `@dms:stockTasks`. A channel that carries a task
-part is still a channel of `dms`: `tasks:Task` does not count as another module's type in
-`deleteChannel` or `adoptChannel`.
+Subjects carry ids, never titles or file names. A deleted object takes its task part with it;
+`dms` orders no `detach` before a delete (deleting an object with a task part needs `delete` on
+`tasks:Task`). **Only the role of its kind is the module's**: a task part with any other role is
+never changed or taken off, and none is attached beside it; nor is a task of the module that got a
+parent, subtasks or a recurrence. A task closed by a person (`done` or `cancelled`) while its
+object is still open stays closed; it is detached when the object is settled, and a later problem
+gets a fresh task. A task write the carrier may not make is skipped; the module's own write
+stands. The answers of `reportChannel`, `setChannelState`, `render`, `addParts`, `finishUnpack`,
+`retry` and of the text hook carry `task` when a task was looked at: `attached`, `updated`,
+`detached`, `leftClosed`, `foreign`, `blocked` or `denied`. Role holders find the tasks in the
+views "Open" and "By role" of `tasks` and through the named filters `@dms:intakeTasks`,
+`@dms:preparationTasks` and `@dms:stockTasks`. A channel that carries a task part is still a
+channel of `dms` (whether a channel is adopted is decided by its room); `deleteChannel` refuses a
+channel whose task part is not the module's (`dms.foreign_task`, 409).
 
 **Views.** The view `dms:channels` lists the channels by kind, with their state and their
 documents; it replaces the view `dms:sources` in time. A kind may have a specialist view through
@@ -460,7 +466,9 @@ Answer: `{"id": "<document id>", "duplicateOf"?: "<id>"}`.
 **Duplicates** are found by the kernel's content hash (`_content.sha256`, since 0.6.0-alpha.3;
 before, by the attribute `contentHash`) among all documents of the tenant, mails left out. A
 redaction that replaces a document's content rewrites that hash, so the redacted content no longer
-finds the document:
+finds the document. "All documents" means every object with `dms:Document` the module's carrier
+reads, so a document of another module that carries a type of `dms` (a mail attachment, for
+example) can be the original that `duplicateOf` points to:
 
 - **Same scan source:** a document with the same content was already imported from `source`. The
   call fails with `dms.duplicate` (409); nothing is written, the ticket stays valid (and simply
@@ -734,6 +742,7 @@ after a lost answer means done.
 |---|---|---|---|
 | 200 | `{id, room, readers}` | `done` | — |
 | 409 | `dms.source_in_use` (`params.documents`) | `stop` | — |
+| 409 | `dms.foreign_task` (since 0.6.0-alpha.3: a task part that is not the module's; whoever attached it takes it off) | `stop` | — |
 | 409 | `object.frozen` | `stop` | — |
 | 400 | `dms.bad_params` (no scan source; other channels go with `deleteChannel`) | `stop` | — |
 | 404 | `object.not_found` (unknown, or not readable) | `stop` | — |
@@ -874,8 +883,8 @@ made by `dms` keeps its room: another `room` answers `dms.bad_params`.
 themselves; `channel` on a document is set only for documents of `dms`'s own types. Their objects
 lie in the channel's room because the module puts them there. The filing rule's carrier has no
 right to place objects of other modules' types, so linking one would be refused for the whole
-order: `import` refuses a `types` parameter (`dms.bad_params`), and `upgradeStock` leaves such
-documents with `source` only (`channels.foreignTypes`).
+order: `import` refuses a `types` parameter (`dms.bad_params`); in `upgradeStock` the kernel refuses
+such a link and the document is marked like any other failure.
 
 The adopting module's own references stay its own. The ends of `dms:Channel` are named
 `channelRoom` and `channelReaders` so that they never clash with the ends of a facet type the same
@@ -1200,5 +1209,5 @@ each case's name:
 | 0.6.0-alpha.2, second review round | `createScanSource` no longer writes the scan source's former `readers`; the step `readers` moves them to the channel once, and a removed reader leaves the former list too. Readers left on adopted channels are unlinked (`readers.removedAdopted`); only a channel known to be adopted, a scan source in a moved room is passed over (`readers.roomMoved`), a room that cannot be read fails the step; rehoming refuses a channel with readers left. `adoptChannel` refuses rooms `dms` made; rehoming does not rewrite `ingestRooms`. Local names of `import` and `createChannel` are unique in the order. Types of the base do not count as another module's types. `deleteChannel` refuses objects with another module's type. |
 | 0.6.0-alpha.2, review round | Readers only on channels with a room made by `dms`, named only by channel admins (guard on `channelReaders`); adopted channels have none. The lifecycle hook links no readers; the upgrade grants in `upgradeStock` step `readers`. A channel with readers is deleted only through `deleteChannel` (new) or `deleteScanSource`; admins no longer delete channels directly. An adopted channel moves with its object (`rehomed`). Documents of other modules' types are never linked to a channel (`import` refuses `types`; `channels.foreignTypes`). The link `channel` of a document is the module's. `adoptChannel` refuses the root room and the rooms of `dms`. The roles are recognised by rights no other profile carries (`create@dms:UpgradeFailure` in the work room for `stockResponsible`). Step `channels` leaves documents of channels without a room. |
 | 0.6.0-alpha.2 | New objects of a facet type: another module's carrier creates them with `dms:Channel` (plain attributes only), and `adoptChannel` links the room of a channel that has none (`adopted: true`). Readers as assignments the module makes and ends (`channelReader`, `sourceReader` at a scan source) at the channel's room, on every change of `channelReaders` and of the room, and in the lifecycle hook for the existing channels. The filing rule `documentsAtChannel`: a document lies in its channel's room; `channelRoom` is a room end of the kernel. `deleteScanSource`; the admin profiles no longer delete scan sources directly. Steps `readers` and `rooms` of `upgradeStock`. `retry` for `dms:preparationResponsible`, `upgradeStock` for `dms:stockResponsible`. |
-| 0.6.0-alpha.3 | Duplicates by `_content.sha256`; `contentHash` deprecated and no longer written; step `contentHash` of `upgradeStock`. Requires the module `tasks` 0.7.0-alpha.2 or later. Tasks (`tasks:Task`) for the three roles: failing channels made by `dms` (`failingSince` new), renderings and unpackings given up (at the record), final failure marks; detached when the object is no longer open, never before a delete; task parts of other roles untouched. Named filters `intakeTasks`, `preparationTasks`, `stockTasks`. Step `tasks` of `upgradeStock`. A task part does not make a channel another module's. `adoptChannel` reads the object with both identities and, when neither lists `room`, attaches first and checks again. Differences from the design: channels without readers and refused items alone open no task, an unpacking left `partial` opens none, and a mark's task ends with the mark. |
+| 0.6.0-alpha.3 | Duplicates by `_content.sha256` (the search reads every document the carrier reads, other modules' documents with a type of `dms` included); `contentHash` deprecated and no longer written; steps `contentHash` and `inputSha256` of `upgradeStock`. `inputSha256` at records: the same bytes written again start nothing; new content no longer deletes images or parts in the hook (parts reconciled by `addParts` with `sha256` and `finishUnpack`, see the drone contract). Requires the module `tasks` 0.7.0-alpha.5 or later. Review round: each task write is its own order from a fresh read; only the role of its kind is the module's; a task closed by a person stays closed while the object is open; subjects carry ids, no titles; a task the carrier may not write is skipped; `deleteChannel` refuses a foreign task part (`dms.foreign_task`); `adoptChannel` answers a room of another channel the object does not lie in like any other such room. Tasks (`tasks:Task`) for the three roles: failing channels made by `dms` (`failingSince` new), renderings and unpackings given up (at the record), final failure marks; detached when the object is no longer open, never before a delete; task parts of other roles untouched. Named filters `intakeTasks`, `preparationTasks`, `stockTasks`. Step `tasks` of `upgradeStock`. A task part does not make a channel another module's. `adoptChannel` reads the object with both identities and, when neither lists `room`, attaches first and checks again. Differences from the design: channels without readers and refused items alone open no task, an unpacking left `partial` opens none, and a mark's task ends with the mark. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

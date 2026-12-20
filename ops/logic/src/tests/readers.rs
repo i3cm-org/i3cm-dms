@@ -447,3 +447,22 @@ fn a_removed_reader_leaves_the_former_list_of_the_scan_source() {
     keep_readers(&f, &f, &hook("link", "g1")).unwrap();
     assert!(!f.ops().iter().any(|o| o["end"] == "readers"));
 }
+
+/// `deleteChannel` refuses a channel that carries a task part of another role (the kernel would
+/// delete it with the channel); the module's own task goes with the channel.
+#[test]
+fn delete_channel_refuses_a_task_that_is_not_the_modules() {
+    let with_task = |role: &str| {
+        let mut v = channel(&[], Some(ROOM), false);
+        v["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+        v["parts"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task",
+            "attributes": { "subject": "s", "status": "open", "role": role } }));
+        v
+    };
+    let system = host(vec![with_task("mail:owner")]);
+    let e = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap_err();
+    assert!(e.contains("\"dms.foreign_task\""), "{e}");
+    assert!(system.orders.borrow().is_empty());
+    let system = host(vec![with_task("dms:intakeResponsible")]);
+    delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap();
+}

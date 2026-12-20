@@ -27,7 +27,7 @@ jobs:
       # The required module tasks (the oldest release the module supports; the same package as in
       # kernel-model below): its types are in the catalog the module is checked against.
       module-deps: |
-        https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.2/tasks-0.7.0-alpha.2.tar.gz 5bde1e5d039d561bfb415b4164bfa0ec39be9207ca9f1dd070a19638a9c7de2d
+        https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.5/tasks-0.7.0-alpha.5.tar.gz ed4a2586e9afa15b905e7392e314f6557c895c98836db350de88ebe6266c61c1
 
   # Loads the module's part into the kernel's model, whose checks (hook ends, paths, profiles)
   # typecat leaves to the kernel. minKernel in i3cm/module.ts, kernel-ref above, the kernel tag
@@ -59,8 +59,8 @@ jobs:
       - name: Catalog with the module's part
         env:
           # the required module tasks, the same package as module-deps of the job ci
-          TASKS_URL: https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.2/tasks-0.7.0-alpha.2.tar.gz
-          TASKS_SHA256: 5bde1e5d039d561bfb415b4164bfa0ec39be9207ca9f1dd070a19638a9c7de2d
+          TASKS_URL: https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.5/tasks-0.7.0-alpha.5.tar.gz
+          TASKS_SHA256: ed4a2586e9afa15b905e7392e314f6557c895c98836db350de88ebe6266c61c1
         run: |
           (cd .i3cm-kernel/tools/typecat && npm ci --no-audit --no-fund)
           f="$RUNNER_TEMP/$(basename "$TASKS_URL")"

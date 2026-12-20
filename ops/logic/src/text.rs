@@ -63,38 +63,53 @@ pub fn on_text(system: &dyn Host, params: &Value) -> Result<Value, String> {
             if let Some(change) = note_change(Some(md.as_str()), note) {
                 values.insert("mdNote".into(), change);
             }
-            // `md` written on any way: a rendering given up is no longer, and its task goes
-            let task = crate::task::record_task_ops(RENDER_RECORD, r, rv, &values, Some(&view));
             if !values.is_empty() {
                 ops.push(json!({ "op": "update", "id": r, "types": { RENDER_RECORD: values } }));
             }
-            ops.extend(task);
         }
         (Some((r, rv)), None) => {
             let m = media
                 .clone()
                 .or_else(|| attribute(rv, RENDER_RECORD, "mediaType").and_then(Value::as_str).map(String::from))
                 .unwrap_or_default();
-            let reset = reset_render_values(&m);
+            let reset = reset_render_values(&m, crate::view::content_sha(&view));
+            // the hash alone is no reason to write: it follows with the next reset or result
             let differs = reset
                 .iter()
+                .filter(|(k, _)| k.as_str() != "inputSha256")
                 .any(|(k, want)| attribute(rv, RENDER_RECORD, k).unwrap_or(&Value::Null) != want);
-            let task = crate::task::record_task_ops(RENDER_RECORD, r, rv, &reset, Some(&view));
             if differs {
                 ops.push(json!({ "op": "update", "id": r, "types": { RENDER_RECORD: reset } }));
             }
-            ops.extend(task);
         }
         (None, md) if renderable(media.as_deref()) => {
-            ops.extend(new_render_record(id, media.as_deref().unwrap_or(""), md.is_some()));
+            ops.extend(new_render_record(
+                id,
+                media.as_deref().unwrap_or(""),
+                md.is_some(),
+                crate::view::content_sha(&view),
+            ));
         }
         (None, _) => {}
     }
+    // `md` written on any way: a rendering given up is no longer, and its task goes; this hook
+    // owns that write for every way `md` is stored. From a fresh read, in an order of its own
+    let record = records.first().map(|(r, _)| r.clone());
+    let sync = |out: &mut Value| -> Result<(), String> {
+        if let Some(r) = &record {
+            crate::task::answer(out, crate::task::sync(system, crate::task::Kind::Render, r)?);
+        }
+        Ok(())
+    };
     if ops.is_empty() {
-        return Ok(json!({ "changed": false }));
+        let mut out = json!({ "changed": false });
+        sync(&mut out)?;
+        return Ok(out);
     }
     system
         .order(&Value::Array(ops))
         .map_err(|e| with_hint(e, "lock.held", HINT_RENDERING))?;
-    Ok(json!({ "changed": true, "md": md.is_some() }))
+    let mut out = json!({ "changed": true, "md": md.is_some() });
+    sync(&mut out)?;
+    Ok(out)
 }

@@ -264,12 +264,8 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         values.insert("doclingTries".into(), json!(docling_tries));
         // tool and note of the try, which mdTool and mdNote (of the earlier stage) do not take
         values.insert("doclingNote".into(), json!(docling_note(tool, tool_version, note)));
-        let task = state.task_ops(&values);
         let first = state.first_update(values).expect("a record to proceed with");
         caller.order(&first)?;
-        if !task.is_empty() {
-            system.order(&Value::Array(task))?;
-        }
         return Ok(json!({ "id": id, "tries": docling_tries }));
     }
     // first write: the record in the renderer's identity, bound to the version read
@@ -313,9 +309,6 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         values.insert("doclingTries".into(), json!(docling_tries));
         values.insert("doclingNote".into(), Value::Null);
     }
-    // the task of the role responsible for the preparation: attached when this try gives the work
-    // up, detached when a try succeeds after it was given up
-    let task = state.task_ops(&values);
     let first = state.first_update(values).expect("a record to proceed with");
     caller.order(&first)?;
 
@@ -352,7 +345,6 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         };
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
     }
-    ops.extend(task);
     if !ops.is_empty() {
         system.order(&Value::Array(ops))?;
     }
@@ -360,6 +352,11 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     if kept > 0 {
         out["imagesKept"] = json!(kept);
     }
+    // the task of the role responsible for the preparation, from a fresh read after the writes and
+    // the hooks they ran: attached when this try gives the work up; detached when a try succeeds
+    // after it was given up, unless the hook on `md` took it off already (then nothing is left)
+    let task = state.sync_task(system)?;
+    crate::task::answer(&mut out, task);
     Ok(out)
 }
 

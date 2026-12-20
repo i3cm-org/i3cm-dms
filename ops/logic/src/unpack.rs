@@ -3,8 +3,8 @@
 //! group, and closes the attempt with `finishUnpack`. `id` is the archive; its record is found by
 //! `documentId`.
 //!
-//! `addParts {id, parts: [{ticket, mediaType, path, size, filename?}], contentHash?, tool?, toolVersion?} ->
-//! {parts: [{path, id}]}`
+//! `addParts {id, parts: [{ticket, mediaType, path, size, filename?, sha256?}], contentHash?, tool?, toolVersion?} ->
+//! {parts: [{path, id, kept?}], replaced?}`
 //!
 //! Checked in this order, before anything is written:
 //!
@@ -29,7 +29,13 @@
 //!    archive between is finished (`dms.container_in_progress`);
 //! 6. the whole tree of an outermost archive holds at most 10 000 parts and 4 GiB
 //!    (`dms.too_many_parts`); a path the archive has a part for already refuses the call
-//!    (`dms.duplicate_part`, with `params.existing: [{path, id}]`).
+//!    (`dms.duplicate_part`, with `params.existing: [{path, id}]`), except a part of earlier
+//!    content: after new content of the archive the record counts `unpackRun` up, and a part of an
+//!    earlier run (`archiveRun`) at the same path is kept and confirmed for this run when `sha256`
+//!    (the hex hash the upload answered) equals its `_content.sha256` (answered with `kept: true`,
+//!    no new part), and otherwise deleted with its own parts and replaced (`replaced` counts them;
+//!    more than 50 to delete refuse the call, `dms.too_many_replaced`). A frozen part of an earlier
+//!    run with other bytes refuses as a duplicate.
 //!
 //! Then the first write: one update of the record in the caller's identity (`partial`, the
 //! counts; on an outermost archive also the counts of the tree), bound to the record's version
@@ -51,6 +57,10 @@
 //!   third try);
 //! * `md` (the table of contents) only with `ok` or `skipped`; `mdplain` is cut by the module and
 //!   refused as a parameter; an earlier table of contents is replaced; no `data:` URI;
+//! * after new content of the archive (`unpackRun`), the parts of earlier content this run neither
+//!   kept nor replaced are deleted before the attempt closes (not with `failed`), at most 50 per
+//!   call: an answer `{id, partsDeleted, partsMore: true}` wrote nothing else and asks for the same
+//!   call again; frozen ones stay (`partsKept`);
 //! * the same checks 2, 4 and 5 as `addParts`, at frozen archives as at others (without content:
 //!   `done: "no_content"`, deletes the archive's unpacking records (never a rendering record), no
 //!   try counted, nothing else written); writes the record in
@@ -63,6 +73,8 @@
 //!
 //! The counts of the tree (`unpackTreeParts`, `unpackTreeBytes`) stand only at the record of the
 //! outermost archive; the records of archives inside carry `unpackParts` and `unpackBytes` only.
+
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
@@ -109,6 +121,18 @@ struct NewPart<'a> {
     path: &'a str,
     size: i64,
     filename: String,
+    /// The hex SHA-256 of the file, as the upload answered it; lets a part of earlier content with
+    /// the same path and bytes be kept.
+    sha256: Option<String>,
+}
+
+/// A part the archive has for a path already.
+struct Existing {
+    path: String,
+    id: String,
+    sha256: Option<String>,
+    run: Option<i64>,
+    frozen: bool,
 }
 
 pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
@@ -211,16 +235,47 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         ));
     }
 
-    // paths the archive has parts for already
+    // paths the archive has parts for already: a part of an earlier run (new content of the
+    // archive) with the same bytes is kept and confirmed for this run, one with other bytes is
+    // replaced; a part of this run (or of an archive whose content never changed) refuses the call
+    let run = state.attribute("unpackRun").and_then(Value::as_i64);
     let existing = existing(system, id, view, &parts)?;
-    if !existing.is_empty() {
+    let mut kept: HashMap<&str, &Existing> = HashMap::new();
+    let mut replaced: HashSet<String> = HashSet::new();
+    let mut conflicts = vec![];
+    for e in &existing {
+        let Some(p) = parts.iter().find(|p| p.path == e.path) else {
+            continue;
+        };
+        let earlier = run.is_some() && e.run != run;
+        if earlier && p.sha256.is_some() && p.sha256 == e.sha256 {
+            kept.insert(p.path, e);
+        } else if earlier && !e.frozen {
+            replaced.insert(e.id.clone());
+        } else {
+            conflicts.push(json!({ "path": e.path, "id": e.id }));
+        }
+    }
+    if !conflicts.is_empty() {
         return Err(error(
             "dms.duplicate_part",
             "the archive has parts for some of these paths already",
-            json!({ "id": id, "existing": existing.iter().map(|(p, i)| json!({ "path": p, "id": i })).collect::<Vec<_>>(),
-                    "hint": "leave these parts out and send the rest again" }),
+            json!({ "id": id, "existing": conflicts, "hint": "leave these parts out and send the rest again" }),
         ));
     }
+    let replacing = if replaced.is_empty() {
+        crate::parts::Parts::default()
+    } else {
+        let p = crate::parts::plan_delete_some(system, id, crate::parts::PARTS_PER_CALL, &|i, _| replaced.contains(i))?;
+        if p.more {
+            return Err(error(
+                "dms.too_many_replaced",
+                "the parts of earlier content these parts replace are too many to delete in one call",
+                json!({ "id": id, "hint": "send fewer parts per call" }),
+            ));
+        }
+        p
+    };
 
     // first write: the record in the caller's identity, bound to the version read
     let record_view = &state.record().expect("a record to proceed with").1;
@@ -242,16 +297,23 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         values.insert("unpackTreeParts".into(), json!(tree_parts));
         values.insert("unpackTreeBytes".into(), json!(tree_bytes));
     }
-    // a record given up that gets parts after all is no longer given up: its task goes
-    let task = state.task_ops(&values);
     caller.order(&state.first_update(values).expect("a record to proceed with"))?;
 
     // the parts and the counts of the tree, as the carrier; the link before the content, so that
     // the content hook finds an archive among them inside this one and lets it wait
-    let mut ops = task;
+    let mut ops = replacing.ops.clone();
     for (i, p) in parts.iter().enumerate() {
+        if let Some(e) = kept.get(p.path) {
+            if !e.frozen && e.run != run {
+                ops.push(json!({ "op": "update", "id": e.id, "types": { DOCUMENT: { "archiveRun": run } } }));
+            }
+            continue;
+        }
         let r = part_ref(id, i);
         let mut attrs = json!({ "title": p.filename, "archivePath": p.path, "archiveId": id });
+        if let Some(n) = run {
+            attrs["archiveRun"] = json!(n);
+        }
         if form.loose {
             attrs[LOOSE_OF] = json!(id);
         }
@@ -273,9 +335,20 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     let out = parts
         .iter()
         .enumerate()
-        .map(|(i, p)| Ok(json!({ "path": p.path, "id": created(&result, &part_ref(id, i))? })))
+        .map(|(i, p)| match kept.get(p.path) {
+            Some(e) => Ok(json!({ "path": p.path, "id": e.id, "kept": true })),
+            None => Ok(json!({ "path": p.path, "id": created(&result, &part_ref(id, i))? })),
+        })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok(json!({ "parts": out }))
+    // a record given up that gets parts after all is no longer given up: its task goes (from a
+    // fresh read, in an order of its own)
+    let task = state.sync_task(system)?;
+    let mut out = json!({ "parts": out });
+    if replacing.deleted > 0 {
+        out["replaced"] = json!(replacing.deleted);
+    }
+    crate::task::answer(&mut out, task);
+    Ok(out)
 }
 
 /// The local name of the `i`-th new part of archive `id`: unique in the call, whose orders and
@@ -338,6 +411,22 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     open_check(&state)?;
     waiting_check(&state, view)?;
 
+    // parts of earlier content this run neither kept nor replaced go before the attempt closes,
+    // in batches: an answer with `partsMore` asks for the same call again
+    let mut leftovers = crate::parts::Parts::default();
+    if outcome != "failed"
+        && let Some(n) = state.attribute("unpackRun").and_then(Value::as_i64)
+    {
+        let select = |_: &str, pv: &Value| attribute(pv, DOCUMENT, "archiveRun").and_then(Value::as_i64) != Some(n);
+        leftovers = crate::parts::plan_delete_some(system, id, crate::parts::PARTS_PER_CALL, &select)?;
+        if !leftovers.ops.is_empty() {
+            system.order(&Value::Array(leftovers.ops.clone()))?;
+        }
+        if leftovers.more {
+            return Ok(json!({ "id": id, "partsDeleted": leftovers.deleted, "partsMore": true,
+                              "hint": "parts of earlier content are being deleted; call finishUnpack again with the same parameters" }));
+        }
+    }
     let record_view = &state.record().expect("a record to proceed with").1;
     if outcome == "empty" && count(record_view, "unpackParts") > 0 {
         return Err(error(
@@ -359,13 +448,10 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     );
     values.insert("unpackTotal".into(), total.map_or(Value::Null, |v| json!(v)));
     values.insert("unpackTool".into(), tool.map_or(Value::Null, |v| json!(v)));
-    // the task of the role responsible for the preparation: attached when this try gives the work
-    // up (the third failure), detached when a try succeeds after it was given up
-    let task = state.task_ops(&values);
     caller.order(&state.first_update(values).expect("a record to proceed with"))?;
 
     // as the carrier: the table of contents, and the archives inside go to the work list
-    let mut ops = task;
+    let mut ops = vec![];
     if let Some(md) = md {
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
     }
@@ -375,7 +461,19 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     if !ops.is_empty() {
         system.order(&Value::Array(ops))?;
     }
-    Ok(json!({ "id": id, "tries": tries }))
+    // the task of the role responsible for the preparation, from a fresh read after the writes
+    // and their hooks: attached when this try gives the work up (the third failure), detached
+    // when a try succeeds after it was given up
+    let task = state.sync_task(system)?;
+    let mut out = json!({ "id": id, "tries": tries });
+    if leftovers.deleted > 0 {
+        out["partsDeleted"] = json!(leftovers.deleted);
+    }
+    if leftovers.kept > 0 {
+        out["partsKept"] = json!(leftovers.kept);
+    }
+    crate::task::answer(&mut out, task);
+    Ok(out)
 }
 
 /// Whether the media type is one the unpackers take (parameters after `;` and case ignored).
@@ -553,12 +651,28 @@ fn parts(params: &Value) -> Result<Vec<NewPart<'_>>, String> {
             }
             None => file_name(path),
         };
+        let sha256 = match p.get("sha256") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_str()
+                    .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .map(str::to_ascii_lowercase)
+                    .ok_or_else(|| {
+                        bad_param(
+                            "parts.sha256",
+                            "a part's sha256 is the hex SHA-256 of its file",
+                            "give the sha256 the upload answered, or leave it out",
+                        )
+                    })?,
+            ),
+        };
         out.push(NewPart {
             ticket: ticket(p, "ticket", "upload the file (POST /v1/upload-tokens, then POST to the upload url with Authorization: Upload <token>) and pass the pickup ticket it answers")?,
             media_type: media_type_param(p, "mediaType")?,
             path,
             size,
             filename,
+            sha256,
         });
     }
     Ok(out)
@@ -589,7 +703,7 @@ fn chain(system: &dyn Host, id: &str, view: &Value) -> Result<Chain, String> {
 
 /// Parts the archive has for paths of the call, as `(path, id)`. A query does not follow
 /// references, so the parts carry the archive's id in `archiveId`; the link `container` decides.
-fn existing(system: &dyn Host, id: &str, view: &Value, parts: &[NewPart]) -> Result<Vec<(String, String)>, String> {
+fn existing(system: &dyn Host, id: &str, view: &Value, parts: &[NewPart]) -> Result<Vec<Existing>, String> {
     // an archive whose view lists no parts and no loose parts (and is not cut short there) has none
     let truncated = view
         .get("referencesTruncated")
@@ -618,7 +732,13 @@ fn existing(system: &dyn Host, id: &str, view: &Value, parts: &[NewPart]) -> Res
                     item.get("id").and_then(Value::as_str),
                 )
             {
-                found.push((p.to_string(), i.to_string()));
+                found.push(Existing {
+                    path: p.to_string(),
+                    id: i.to_string(),
+                    sha256: crate::view::content_sha(item).map(String::from),
+                    run: attribute(item, DOCUMENT, "archiveRun").and_then(Value::as_i64),
+                    frozen: is_frozen(item),
+                });
             }
         }
         match page.get("next").and_then(Value::as_str) {

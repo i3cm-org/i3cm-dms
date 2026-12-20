@@ -7,10 +7,11 @@ tagged pre-releases.
 ## 0.6.0-alpha.3
 
 Requires kernel 0.12.7 or later (`minKernel`), the module interface `i3cm:module@0.11.0` and
-**the module `tasks` 0.7.0-alpha.2 or later** (`requires: ["base", "tasks"]`; the module
+**the module `tasks` 0.7.0-alpha.5 or later** (`requires: ["base", "tasks"]`; the module
 declaration has no field for the smallest version of a required module, so this note names it).
-The module relies on the attribute `role` with its check and on the named filter `tasks:open`; with
-`tasks` 0.7.0-alpha.3 a task set to `cancelled` counts as closed as well.
+The module relies on the attribute `role` of `tasks:Task` with its check, on the named filter
+`tasks:open` (neither `done` nor `cancelled`), and on `tasks` refusing links under a task with a
+role and under the task part of another module's object.
 A pre-release on the way to 0.6.0.
 
 ### Added
@@ -19,56 +20,86 @@ A pre-release on the way to 0.6.0.
   `open`, a one-line `subject`, a `role`, no assignees, no due date) where its process needs a
   person, and takes it off (`detach`) when the need is gone:
   - a **failing channel** whose room `dms` made: role `dms:intakeResponsible`; the subject names
-    the channel, since when it fails (`failingSince`, new), the errors in a row, the last error and
-    the items refused; `reportChannel` keeps it current. It comes off when the channel leaves
-    `failing` (`reportChannel` with `ok`, or `setChannelState` to `active`, `paused` or `retired`).
-    Adopted channels get none: the module that owns them runs their process;
+    the channel, since when it fails (`failingSince`, new), the errors in a row, the last error
+    code and the items refused; `reportChannel` keeps it current. It comes off when the channel
+    leaves `failing` (`reportChannel` with `ok`, or `setChannelState` to `active`, `paused` or
+    `retired`). Adopted channels get none: the module that owns them runs their process;
   - a **rendering or unpacking given up** (the third failed try at the last stage): role
     `dms:preparationResponsible`, at the `dms:RenderRecord` or `dms:UnpackRecord`, never at the
-    document; the subject names the document's title and the stage. It comes off with `retry`, a
+    document; the subject names the document's id and the stage. It comes off with `retry`, a
     later success, or `md` written another way; a record deleted (`sweepRecords`, `onGone`) takes
     its task part with it;
   - a **final failure mark** of `upgradeStock` (`dms:UpgradeFailure`, three failures): role
-    `dms:stockResponsible`, at the mark; the subject names the step and the object. A mark deleted
-    (`retryFailed`, the object came through, the object deleted) takes its task part with it.
+    `dms:stockResponsible`, at the mark; the subject names the step and the object's id. A mark
+    deleted (`retryFailed`, the object came through, the object deleted) takes its task part with
+    it.
 
-  A task part whose role is not one of `dms` (another module's, or one attached by hand) is never
-  changed or taken off, and none is attached beside it. A task closed (`done`, or `cancelled` with
-  `tasks` 0.7.0-alpha.3 or later) while its object is still open is set back to `open` the next time
-  the module writes that object (a further error report, a record update, a run of
-  `upgradeStock`); `in_progress` and `waiting` are left as they are.
+  Subjects carry ids, never document titles or file names. Each task write is its own order,
+  computed from the object as it is right before it, after the module's own write. **Only the
+  role of its kind is the module's**: a task part with any other role (another module's, one
+  attached by hand, or one whose role someone rewrote) is never changed or taken off, none is
+  attached beside it, and it is counted (`foreign`). The same for a task with a parent, subtasks
+  or a recurrence (`blocked`). **A task closed by a person** (`done` or `cancelled`) while its
+  object is still open stays closed (`leftClosed`); it comes off when the object is settled, and
+  a later problem gets a fresh task. A task write the module's carrier may not make (no right on
+  `tasks:Task`, or the module `tasks` missing) is skipped and counted (`denied`): the module's own
+  write is kept. Answers of the operations that write a task name what happened (`task`:
+  `attached`, `updated`, `detached`, `leftClosed`, `foreign`, `blocked`, `denied`).
 - **Named filters** `dms:intakeTasks`, `dms:preparationTasks` and `dms:stockTasks`: the open tasks
-  (by the named filter `@tasks:open` of `tasks`: neither `done` nor `cancelled`) of each role. The views "Open" and "By role" of `tasks` list
-  them as well.
-- **Step `tasks` of `upgradeStock`** (parts `taskChannels`, `taskRenderRecords`,
-  `taskUnpackRecords`, `taskMarks`): gives the stock's failing channels, records given up and final
-  marks their task; counted in `tasks`. Repeatable; the lifecycle hook writes no tasks.
-- **Step `contentHash` of `upgradeStock`**: removes the deprecated `contentHash` (`sha256:…`)
-  from documents that are not frozen, budgeted (50 per call) and counted in `contentHash.cleared`;
-  a key of another method is left (`contentHash.otherMethod`). Only the current version changes:
-  earlier versions and backups keep the old value until a redaction removes it.
+  (by `@tasks:open`) of each role. The views "Open" and "By role" of `tasks` list them as well.
+- **The hash of the content a record's work is on** (`inputSha256` at `dms:RenderRecord` and
+  `dms:UnpackRecord`), written when the record is created, reset and with each result.
+  `onContent` compares it with the kernel's hash: the same bytes written again start nothing.
+- **Parts reconciled by the next unpacking.** New content of an archive counts the unpacking
+  record's `unpackRun` up; parts stored in a run carry it as `archiveRun`. `addParts` takes an
+  optional `sha256` per part: a part of an earlier run with the same path and hash is kept
+  (`kept: true`, no new part), one with other bytes is replaced (`replaced`, at most 50 per call,
+  else `dms.too_many_replaced`). `finishUnpack` (not `failed`) deletes the parts of earlier runs
+  the attempt neither kept nor replaced, 50 per call (`partsDeleted`, `partsKept`; `partsMore`
+  asks for the same call again, the record waits for the last one).
+- **Steps of `upgradeStock`:**
+  - `contentHash`: removes the deprecated `contentHash` (`sha256:…`) from documents that are not
+    frozen, budgeted (50 per call) and counted in `contentHash.cleared`; a key of another method
+    is left (`contentHash.otherMethod`, and the document is not brought over). Only the current
+    version changes: earlier versions and backups keep the old value until a redaction removes it;
+  - `inputSha256` (parts `inputRenderRecords`, `inputUnpackRecords`): fills `inputSha256` of the
+    records from their document's current content, **taking the work of each record to be on its
+    current content**; records of documents without content or gone are counted
+    (`inputSha256.withoutContent`);
+  - `tasks` (parts `taskChannels`, `taskRenderRecords`, `taskUnpackRecords`, `taskMarks`): gives
+    the stock's failing channels, records given up and final marks their task; counted in
+    `tasks`. Every step is repeatable; the lifecycle hook writes no tasks.
 - **Operator guide: redacting documents.** What a redaction of a document must name at once (the
   texts `md` and `mdplain`, `contentHash`, and the images and parts as objects of their own), and
   that it freezes the document and its parts for good.
 - **Rights.** The carrier `system` (profile `keeper`) reads, creates, writes and deletes
   `tasks:Task` in `dms` and `dms-work`; `intakeResponsible` reads and writes it in `dms`,
-  `preparationResponsible` and `stockResponsible` in `dms-work`.
+  `preparationResponsible` and `stockResponsible` in `dms-work`. Deleting an object that carries a
+  task part needs `delete` on `tasks:Task` as well.
 
 ### Changed
 
 - **Duplicates by the kernel's content hash.** `import` finds documents with the same content by
   the kernel's field `_content.sha256` (hex), which a redaction that replaces the content rewrites,
   instead of the attribute `contentHash`, a second copy that a redaction left in place. Mails are
-  left out as before. The module no longer writes `contentHash` (not in `import`, not in
-  `onContent`); the attribute stays declared, is **deprecated** and goes in a later version.
-- **New content is told from first content by earlier work.** Without its own copy of the earlier
-  hash, `onContent` treats new content of a document that has a record, images, parts or
-  `duplicateOf` as replacing earlier content, also when the bytes are the same: the work starts
-  again (records reset, `md` and `mdplain` ended, images and parts deleted). Content that comes
-  back to an archive whose record went with its content deletes the parts stored before (until
-  now the same content kept them).
-- A channel that carries a task part (`tasks:Task`) is not taken for one of another module:
-  `deleteChannel`, `adoptChannel` and the step `readers` of `upgradeStock` look past that type.
+  left out as before. The search reads every document the carrier reads, those of other modules
+  with a type of `dms` included. The module no longer writes `contentHash` (not in `import`, not
+  in `onContent`); the attribute stays declared, is **deprecated** and goes in a later version.
+- **New content.** `onContent` no longer deletes images or parts. New bytes end `md` and
+  `mdplain`, end `duplicateOf`, and reset the records; the images of the earlier `md` go when new
+  `md` is stored, and parts are reconciled by the next unpacking (above). An archive with parts
+  whose new content is no archive keeps its record with `unpackState = stale` for a clerk's
+  `retry`. A media type that changes with the same bytes resets the rendering record and ends `md`.
+  Known limit: a document without a record (none was ever made, or it was deleted) keeps its old
+  `md` when its content is replaced, until the kernel passes the earlier hash to the hook.
+- **Which channel is adopted is decided by its room**: a channel whose room `dms` did not make is
+  adopted. `adoptChannel` checks the documents at a channel being moved as the calling carrier
+  sees them, and answers a room of another channel the object does not lie in like any room it
+  does not lie in. A task part does not make a channel another module's.
+- **`deleteChannel`** refuses a channel that carries a task part that is not the module's
+  (`dms.foreign_task`, 409).
+- The step `channels` of `upgradeStock` no longer counts `foreignTypes`: a document the filing rule
+  cannot place is refused by the kernel and marked, like any other failure.
 
 ### Fixed
 
@@ -78,7 +109,11 @@ A pre-release on the way to 0.6.0.
   `room`), and the calling module's upgrade stayed pending. The check now takes a room listed by
   the caller's view or the carrier's; when neither lists it, the carrier attaches `dms:Channel`
   first, reads the object again with all its rooms, and fails the call (taking the attach back)
-  when the object does not lie in the room. The calling carrier needs no right on rooms.
+  when the object does not lie in the room. Only a missing object counts as not listed; other
+  read errors fail the call. The calling carrier needs no right on rooms.
+- `write_mark` of `upgradeStock` counts a failure mark it could not read as failed.
+- A rendering record with `hasMd` unset is no longer taken for given up (the code now agrees with
+  the filter the step `tasks` of `upgradeStock` reads).
 
 ## 0.6.0-alpha.2
 

@@ -228,7 +228,7 @@ fn drifted_copies_go_into_the_first_update() {
     attempt.insert("mdStage".into(), json!("text"));
     assert_eq!(
         state.first_update(attempt).unwrap(),
-        json!({ "ops": [{ "op": "update", "id": REC, "types": { RENDER_RECORD: { "hasMd": false, "mediaType": "application/pdf", "mdStage": "text" } } }],
+        json!({ "ops": [{ "op": "update", "id": REC, "types": { RENDER_RECORD: { "hasMd": false, "mediaType": "application/pdf", "mdStage": "text", "inputSha256": "ab" } } }],
                 "expectVersions": { REC: 7 } })
     );
     let sys = system(
@@ -351,7 +351,7 @@ fn the_guard_needs_derive_on_the_document() {
 #[test]
 fn reset_values_clear_every_attempt_field() {
     use crate::records::{reset_render_values, reset_unpack_values};
-    let r = reset_render_values("application/pdf");
+    let r = reset_render_values("application/pdf", None);
     for f in [
         "mdStage",
         "mdOutcome",
@@ -374,7 +374,7 @@ fn reset_values_clear_every_attempt_field() {
         (r["mdTries"].clone(), r["hasMd"].clone(), r["mediaType"].clone()),
         (json!(0), json!(false), json!("application/pdf"))
     );
-    let u = reset_unpack_values(Some("stale"));
+    let u = reset_unpack_values(Some("stale"), None);
     assert_eq!(u["unpackState"], "stale");
     assert_eq!(
         (u["unpackParts"].clone(), u["unpackTries"].clone(), u["unpackOutcome"].clone()),

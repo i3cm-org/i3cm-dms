@@ -72,7 +72,7 @@ fn retry_render_resets_the_record_and_clears_the_attempt() {
     assert_eq!(
         system.ops(),
         vec![
-            reset_render_record(RREC, "application/pdf"),
+            reset_render_record(RREC, "application/pdf", Some("abc")),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null }),
             json!({ "op": "delete", "id": "i1" }),
             json!({ "op": "detach", "id": ID, "type": "dms:Rendition" }),
@@ -85,7 +85,7 @@ fn retry_render_resets_the_record_and_clears_the_attempt() {
     view["frozen"] = json!(true);
     let system = carrier(view, vec![record(RR, RREC, ID, json!({ "mediaType": "application/pdf" }))]);
     run(&caller, &system, "render").unwrap();
-    assert_eq!(system.ops(), vec![reset_render_record(RREC, "application/pdf")]);
+    assert_eq!(system.ops(), vec![reset_render_record(RREC, "application/pdf", Some("abc"))]);
 }
 
 /// Records of the former tool family OCR stay readable; `retry` resets them like any other, and the
@@ -116,7 +116,7 @@ fn retry_sends_records_of_the_former_ocr_through_docling() {
         a["mediaType"] = json!(media);
         let system = carrier(doc(media, &texts, json!({})), vec![record(RR, RREC, ID, a.clone())]);
         run(&clerk("r-a"), &system, "render").unwrap_or_else(|e| panic!("{media}: {e}"));
-        let reset = reset_render_record(RREC, media);
+        let reset = reset_render_record(RREC, media, Some("abc"));
         assert_eq!(system.ops()[0], reset, "{media}");
         // the record as it is after the reset: in the list of its first stage, out of every other
         let mut after = a.as_object().unwrap().clone();
@@ -142,7 +142,7 @@ fn retry_render_creates_a_missing_record_or_refuses() {
     assert_eq!(
         system.ops(),
         vec![
-            json!({ "op": "create", "ref": "dms-rr-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { RR: { "documentId": ID, "mediaType": "application/pdf", "hasMd": false, "mdTries": 0 } } }),
+            json!({ "op": "create", "ref": "dms-rr-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { RR: { "inputSha256": "abc", "documentId": ID, "mediaType": "application/pdf", "hasMd": false, "mdTries": 0 } } }),
             json!({ "op": "link", "reference": "dms:RenderRecord.document", "from": "dms-rr-00000000-0000-0000-0000-000000000001", "to": ID }),
         ]
     );
@@ -194,7 +194,7 @@ fn retry_unpack_resets_the_record_once_the_parts_are_gone() {
     assert_eq!(
         system.ops(),
         vec![
-            json!({ "op": "update", "id": UREC, "types": { UR: reset_unpack_values(None) } }),
+            json!({ "op": "update", "id": UREC, "types": { UR: reset_unpack_values(None, Some("abc")) } }),
             json!({ "op": "delete", "id": "p1" }),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null }),
             json!({ "op": "detach", "id": ID, "type": "dms:UnpackAttempt" }),
@@ -232,7 +232,7 @@ fn retry_unpack_creates_a_missing_record_and_refuses_documents_that_are_no_archi
     assert_eq!(
         system.ops(),
         vec![
-            json!({ "op": "create", "ref": "dms-ur-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { UR: { "documentId": ID, "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 } } }),
+            json!({ "op": "create", "ref": "dms-ur-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { UR: { "inputSha256": "abc", "documentId": ID, "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 } } }),
             json!({ "op": "link", "reference": "dms:UnpackRecord.document", "from": "dms-ur-00000000-0000-0000-0000-000000000001", "to": ID }),
         ]
     );
@@ -500,10 +500,11 @@ fn with_task(mut v: Value, role: &str) -> Value {
 #[test]
 fn retry_takes_the_task_off_a_record_given_up() {
     let given_up = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3 });
-    let system = carrier(
+    let mut system = carrier(
         doc("application/pdf", &[], json!({})),
         vec![with_task(record(RR, RREC, ID, given_up.clone()), "dms:preparationResponsible")],
     );
+    system.live = true;
     run(&clerk("r-a"), &system, "render").unwrap();
     let ops = system.ops();
     assert_eq!(ops[0]["op"], "update");
@@ -511,14 +512,15 @@ fn retry_takes_the_task_off_a_record_given_up() {
         ops.contains(&json!({ "op": "detach", "id": RREC, "type": "tasks:Task" })),
         "{ops:?}"
     );
-    let system = carrier(
+    let mut system = carrier(
         doc("application/pdf", &[], json!({})),
         vec![with_task(record(RR, RREC, ID, given_up), "audit:reviewer")],
     );
+    system.live = true;
     run(&clerk("r-a"), &system, "render").unwrap();
     assert!(!system.ops().iter().any(|o| o["type"] == "tasks:Task"), "{:?}", system.ops());
 
-    let system = carrier(
+    let mut system = carrier(
         doc("application/zip", &[], json!({})),
         vec![with_task(
             record(
@@ -530,6 +532,7 @@ fn retry_takes_the_task_off_a_record_given_up() {
             "dms:preparationResponsible",
         )],
     );
+    system.live = true;
     run(&clerk("r-a"), &system, "unpack").unwrap();
     let ops = system.ops();
     assert_eq!(ops[0]["op"], "update");

@@ -197,35 +197,55 @@ directly, which get no room and take nothing. Readers may be named by every writ
 
 ## Tasks (since 0.6.0-alpha.3)
 
-The module hands the work of its three responsible roles to the module `tasks` (0.7.0-alpha.2 or
+The module hands the work of its three responsible roles to the module `tasks` (0.7.0-alpha.5 or
 later, which the tenant must have): it attaches a task (`tasks:Task`) to the object that needs a
 person and takes it off when the need is gone. A task names a **role**, not a person:
 
 | Task | Role | Attached to | Subject (example) | Taken off when |
 |---|---|---|---|---|
 | a channel made by `dms` is failing (three error reports in a row) | `dms:intakeResponsible` | the channel | `Channel "Scanner 2" failing since 2026-12-18T10:00:00Z; 4 errors in a row, last imap.auth at …` | the channel works again (`reportChannel` with `ok`) or is set to `active`, `paused` or `retired` |
-| a rendering given up (the last stage failed three times) | `dms:preparationResponsible` | the document's rendering record | `Rendering of "Invoice 4711" given up: stage docling failed 3 times` | `retry`, a later success, `md` written another way, or the record goes with its document |
-| an unpacking given up (failed three times) | `dms:preparationResponsible` | the archive's unpacking record | `Unpacking of "scans.zip" given up: failed 3 times` | `retry`, a later success, or the record goes with its archive |
-| an object `upgradeStock` passes over for good (failed three times) | `dms:stockResponsible` | the failure mark | `Stock upgrade passes over "Invoice 4711" (<id>) in step binders after 3 failures: rights.denied` | `retryFailed`, or the mark is deleted |
+| a rendering given up (the last stage failed three times) | `dms:preparationResponsible` | the document's rendering record | `Rendering of document <id> given up: stage docling failed 3 times` | `retry`, a later success, `md` written another way, or the record goes with its document |
+| an unpacking given up (failed three times) | `dms:preparationResponsible` | the archive's unpacking record | `Unpacking of document <id> given up: failed 3 times` | `retry`, a later success, or the record goes with its archive |
+| an object `upgradeStock` passes over for good (failed three times) | `dms:stockResponsible` | the failure mark | `Stock upgrade passes over <id> in step binders after 3 failures: rights.denied` | `retryFailed`, or the mark is deleted |
 
-The subject of a failing channel follows each error report. Retiring a channel while it fails takes
-its task off: a retired channel needs no one. A channel adopted from another module gets no task
-of `dms`: the module that owns it runs its process and may attach its own task. A task whose role
-is not one of `dms` (another module's, or one attached by hand) is left as it is.
+Subjects name ids, never a document's title or file name: a task may be read by people who may not
+read the document. The subject of a failing channel follows each error report. Retiring a channel
+while it fails takes its task off: a retired channel needs no one. A channel adopted from another
+module gets no task of `dms`: the module that owns it runs its process and may attach its own task.
 
-**Who sees them.** Assign the role profiles as before; each now reads and writes the tasks where
-its objects lie (`intakeResponsible` in `dms`, the rooms of channels included,
-`preparationResponsible` and `stockResponsible` in `dms-work`). Holders find their tasks in the
-views "Open" and "By role" of the module `tasks`, and through the named filters of `dms`:
-`@dms:intakeTasks`, `@dms:preparationTasks` and `@dms:stockTasks` (each lists the open tasks of its
-role, as the named filter `@tasks:open` of `tasks` says: neither `done` nor `cancelled`), for example
+**Only the module's own role is the module's.** A task part whose role is not the one of its kind
+(another module's, one attached by hand, or one whose role someone changed) is left as it is,
+nothing is attached beside it (an object has one task part), and `upgradeStock` counts it
+(`tasks.foreign`). The same for a task someone gave a parent, subtasks or a recurrence. A channel
+made by `dms` that carries such a task cannot be deleted with `deleteChannel`
+(`dms.foreign_task`): whoever attached the task takes it off first.
+
+**Who sees them, and how far the rights reach.** Assign the role profiles as before; each now
+reads and writes the tasks where its objects lie:
+
+- `intakeResponsible` in `dms`, which includes the rooms of channels below it. There it reads and
+  writes every task part, also one another module or a person attached to a document lying in a
+  channel's room, not only those of failing channels.
+- `preparationResponsible` and `stockResponsible` both in `dms-work`. Each reads and writes the
+  other's tasks as well: only the named filters below separate them, not the rights. Give both
+  roles to people who may see the other's work.
+
+Holders find their tasks in the views "Open" and "By role" of the module `tasks`, and through the
+named filters of `dms`: `@dms:intakeTasks`, `@dms:preparationTasks` and `@dms:stockTasks` (each
+lists the open tasks of its role, as the named filter `@tasks:open` of `tasks` says: neither
+`done` nor `cancelled`), for example
 `GET /v1/types/tasks:Task/objects?where=@dms:intakeTasks`.
+
+**Deleting an object with a task.** Deleting an object that carries a task part needs `delete` on
+`tasks:Task` too. The module's carrier has it; a person who may delete a record or a failure mark
+but holds no `delete` on `tasks:Task` there gets `rights.denied` for one that carries a task. Use
+`retry`, `retryFailed` or `sweepRecords`, which delete as the module.
 
 **No assignee and no due date.** Until the kernel lets a view filter on the profiles a person
 holds, the module sets neither `assignees` nor a due date on these tasks; a holder of the role may
-assign one to a person through `tasks`. A holder may also close a task (`done`, or `cancelled`
-with `tasks` 0.7.0-alpha.3 or later); while its object is still open the module sets it back to
-`open` the next time it writes that object, and takes it off once the object is settled.
+assign one to a person through `tasks`. **A holder may close a task** (`done` or `cancelled`): it
+stays closed while its object is still open (the module does not reopen it), and the module takes
+it off once the object is settled; a later problem of the same object gets a fresh, open task.
 `in_progress` and `waiting` stay as a holder set them.
 
 **After the upgrade** to 0.6.0-alpha.3, a run of `upgradeStock` gives what is already open its task

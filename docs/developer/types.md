@@ -46,7 +46,9 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `finishUnpack` the archives inside through `archiveId`: a clerk who changes it
   hides a part from both. The `md` of an archive is its table of contents.
   `unpackState` at the document is kept from earlier versions only; the module
-  ends it and no longer writes it.
+  ends it and no longer writes it. `archiveRun` (since 0.6.0-alpha.3) at a part
+  is the `unpackRun` of its archive's record when it was stored or kept: parts
+  of an earlier run are reconciled by the next unpacking.
 - `dms:RenderRecord`: the rendering record of a document, an object of its own
   in the work room `dms-work` (see [Records](#records)). `documentId` and the
   end `document` name the document; `mediaType` (lower case, without
@@ -68,7 +70,10 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `doclingBacklog` marks a record of the backlog (a document that already had
   `md` when the tenant was upgraded); it is `true` or empty. Every way of
   starting again (`retry`, new content, `md` ended) empties these four fields
-  with the rest of the attempt.
+  with the rest of the attempt. `inputSha256` (since 0.6.0-alpha.3) is the
+  kernel's hash of the content the record's work is on, written at create,
+  reset and with each result; `onContent` compares it to tell the same bytes
+  from new content (empty: unknown, filled by the hook or `upgradeStock`).
 - `dms:UnpackRecord`: the unpacking record of an archive, in the work room.
   `documentId` and `document` as above. `unpackState` is `waiting` while the
   archive lies in another that is not finished, and `stale` while parts of
@@ -81,7 +86,9 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   outermost archive, `unpackTreeParts` and `unpackTreeBytes` count the whole
   tree of archives inside it. `unpackTries` counts finished attempts;
   `unpackTriedAt`, `unpackTool`, `unpackToolVersion`, `unpackTotal` (entries the
-  archive lists) describe the last one.
+  archive lists) describe the last one. `inputSha256` as at the rendering
+  record; `unpackRun` (since 0.6.0-alpha.3) counts the contents of the archive
+  that replaced parts were stored for, empty before the first replacement.
 - `dms:UpgradeFailure`: the mark of an object whose writing failed in
   `upgradeStock` for a reason other than a lock or a version conflict, in the
   work room (`objectId`, `step`, `cause`, the kernel's `error_id`, and `tries`,
@@ -252,29 +259,33 @@ The filters `upgrade*` serve the steps of `upgradeStock` only
 
 ## Tasks (since 0.6.0-alpha.3)
 
-The module requires `tasks` (0.7.0-alpha.2 or later) and attaches its type
+The module requires `tasks` (0.7.0-alpha.5 or later) and attaches its type
 `tasks:Task` as a part to objects of its own that need a person, with
-`subject` (one line, at most 200 characters), `status: "open"` and `role` (a
-profile of `dms`); never `assignees`, `due`, a recurrence or a parent. The
-writer is the carrier `system`, which reads the `dms` type of each object, as
-`tasks` asks of whoever names a `role`.
+`subject` (one line, at most 200 characters, ids but no titles or file names),
+`status: "open"` and `role` (a profile of `dms`); never `assignees`, `due`, a
+recurrence or a parent. The writer is the carrier `system`, which reads the
+`dms` type of each object, as `tasks` asks of whoever names a `role`.
 
 | Object | Open while | Role |
 |---|---|---|
 | `dms:Channel` whose room lies directly under the module room | `state` is `failing` | `dms:intakeResponsible` |
-| `dms:RenderRecord` | no `md`, `mdOutcome` `failed` with `mdTries` 3 or more at the last stage of its media type (`docling`, `convert` or `text`; not a PDF's text layer, which hands on to docling); a failure of docling after an earlier stage leaves the earlier `md` and gives nothing up | `dms:preparationResponsible` |
+| `dms:RenderRecord` | `hasMd` false, `mdOutcome` `failed` with `mdTries` 3 or more at the last stage of its media type (`docling`, `convert` or `text`; not a PDF's text layer, which hands on to docling); a failure of docling after an earlier stage leaves the earlier `md` and gives nothing up | `dms:preparationResponsible` |
 | `dms:UnpackRecord` | no `unpackState`, `unpackOutcome` `failed` with `unpackTries` 3 or more | `dms:preparationResponsible` |
 | `dms:UpgradeFailure` | `tries` 3 or more (final) | `dms:stockResponsible` |
 
-Every write of the object brings its task in step in the same order: an
-attach when it turns open, the subject (and `status: "open"`) updated while
-it stays open (a task someone closed, `done` or `cancelled`, back to
-`open`; `in_progress` and `waiting` are left), a `detach` when it is no longer
-open. An object deleted takes
-its task part with it; the module orders no `detach` before a delete. A task
-part whose role is not one of `dms` is never written, detached or doubled.
-The document itself never carries a task of `dms`: it may be frozen, the
-records are `@noFreeze`.
+After each write of the object the module brings its task in step, in an
+order of its own computed from the object as it is then: an attach when it is
+open and has no task part, the subject updated while it stays open, a `detach`
+when it is no longer open. A task a person closed (`done` or `cancelled`) stays
+closed while the object is open and is detached when it is settled, so a later
+problem gets a fresh task; `in_progress` and `waiting` are left. Only the role
+of the object's kind is the module's: a task part with another role, or a task
+of the module with a parent, subtasks or a recurrence, is never written,
+detached or doubled. A write the carrier may not make (`may` refuses
+`create`, `write` or `delete` on `tasks:Task`) is skipped; the object's own
+write stands. An object deleted takes its task part with it; the module orders
+no `detach` before a delete. The document itself never carries a task of
+`dms`: it may be frozen, the records are `@noFreeze`.
 
 ## Default views
 

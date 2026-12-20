@@ -3,9 +3,10 @@
 
 use serde_json::{Map, Value, json};
 
+use super::fake::Fake;
 use crate::task::{
-    Failing, MAX_SUBJECT, ROLE_INTAKE, ROLE_PREPARATION, ROLE_STOCK, TASK, attach_new, channel_subject, mark_subject, one_line,
-    record_subject, task_ops,
+    Failing, Held, Kind, MAX_SUBJECT, Outcome, ROLE_INTAKE, ROLE_PREPARATION, ROLE_STOCK, TASK, channel_subject, held, mark_subject,
+    one_line, plan, record_subject,
 };
 
 /// A profile name as `tasks` takes it as a role: `<ns>:<name>`, the namespace in lower case letters,
@@ -46,13 +47,28 @@ fn passes_check_rule(op: &Value, object_types: &[&str]) {
     );
 }
 
+/// A mark of an object, final (three failures), with a task part `task` if given.
+fn mark(task: Option<Value>) -> Value {
+    let mut types = vec![json!({ "type": crate::UPGRADE_FAILURE })];
+    let mut parts = vec![json!({ "type": crate::UPGRADE_FAILURE,
+        "attributes": { "objectId": "d1", "step": "binders", "tries": 3, "cause": "rights.denied" } })];
+    if let Some(t) = task {
+        types.push(json!({ "type": TASK }));
+        parts.push(json!({ "type": TASK, "attributes": t }));
+    }
+    json!({ "id": "m1", "types": types, "parts": parts })
+}
+
 #[test]
 fn what_the_module_attaches_passes_check_rule() {
-    let view = json!({ "id": "x", "types": [{ "type": "dms:Channel" }], "parts": [] });
     let long = "n".repeat(500);
-    let rec: Map<String, Value> = [("mdStage".to_string(), json!("docling")), ("mdTries".to_string(), json!(3))]
-        .into_iter()
-        .collect();
+    let rec: Map<String, Value> = [
+        ("mdStage".to_string(), json!("docling")),
+        ("mdTries".to_string(), json!(3)),
+        ("documentId".to_string(), json!("d1")),
+    ]
+    .into_iter()
+    .collect();
     let subjects = [
         channel_subject(&Failing {
             name: &format!("Scanner\n2 {long}"),
@@ -63,24 +79,40 @@ fn what_the_module_attaches_passes_check_rule() {
             rejected_open: 2,
         }),
         channel_subject(&Failing::default()),
-        record_subject(crate::RENDER_RECORD, "Invoice\r\n4711", |n| rec.get(n)),
-        record_subject(crate::UNPACK_RECORD, &long, |_| None),
-        mark_subject("d1", Some("Invoice"), "binders", 3, Some("rights.denied")),
-        mark_subject("d1", None, "binders", 3, None),
+        record_subject(crate::RENDER_RECORD, |n| rec.get(n)),
+        record_subject(crate::UNPACK_RECORD, |_| None),
+        mark_subject("d1", "binders", 3, Some("rights.denied")),
+        mark_subject("d1", "binders", 3, None),
     ];
-    for (role, types, subject) in [
-        (ROLE_INTAKE, vec!["dms:Channel"], &subjects[0]),
-        (ROLE_INTAKE, vec!["dms:Channel", "dms:ScanSource"], &subjects[1]),
-        (ROLE_PREPARATION, vec!["dms:RenderRecord"], &subjects[2]),
-        (ROLE_PREPARATION, vec!["dms:UnpackRecord"], &subjects[3]),
-        (ROLE_STOCK, vec!["dms:UpgradeFailure"], &subjects[4]),
-        (ROLE_STOCK, vec!["dms:UpgradeFailure"], &subjects[5]),
+    for (types, subject) in [
+        (vec!["dms:Channel"], &subjects[0]),
+        (vec!["dms:Channel", "dms:ScanSource"], &subjects[1]),
+        (vec!["dms:RenderRecord"], &subjects[2]),
+        (vec!["dms:UnpackRecord"], &subjects[3]),
+        (vec!["dms:UpgradeFailure"], &subjects[4]),
+        (vec!["dms:UpgradeFailure"], &subjects[5]),
     ] {
-        let ops = task_ops("x", &view, role, Some(subject));
-        assert_eq!(ops.len(), 1);
-        passes_check_rule(&ops[0], &types);
-        passes_check_rule(&attach_new("dms-uf-x", role, subject), &types);
+        let role = if types[0] == "dms:Channel" {
+            ROLE_INTAKE
+        } else if types[0] == "dms:UpgradeFailure" {
+            ROLE_STOCK
+        } else {
+            ROLE_PREPARATION
+        };
+        let op = json!({ "op": "attach", "id": "x", "type": TASK, "values": { "subject": subject, "status": "open", "role": role } });
+        passes_check_rule(&op, &types);
     }
+    // subjects name ids, never titles or file names
+    assert_eq!(subjects[2], "Rendering of document d1 given up: stage docling failed 3 times");
+    assert_eq!(
+        subjects[4],
+        "Stock upgrade passes over d1 in step binders after 3 failures: rights.denied"
+    );
+    // what `plan` attaches at a final mark passes too
+    let host = Fake::default();
+    let (ops, outcome) = plan(&host, Kind::Mark, "m1", &mark(None));
+    assert_eq!(outcome, Outcome::Attached);
+    passes_check_rule(&ops[0], &["dms:UpgradeFailure"]);
     // the roles are profiles of the module
     let src = super::module_src();
     for role in [ROLE_INTAKE, ROLE_PREPARATION, ROLE_STOCK] {
@@ -92,60 +124,99 @@ fn what_the_module_attaches_passes_check_rule() {
     assert!(one_line(&long).ends_with('…'));
 }
 
-/// The module writes the task part only as long as its role is one of `dms:`; a part without a role
-/// (someone attached a task by hand) or with another module's role is never changed or detached,
-/// and none is attached beside it.
+/// Only a part with the role of the object's kind is the module's. A part without a role, with
+/// another module's role, or with another role of `dms` (also one rewritten by someone, which the
+/// kernel's commit hooks do not stop yet) is someone else's: never changed or detached, none is
+/// attached beside it, counted as `foreign` while the object is open.
 #[test]
 fn task_parts_of_others_are_never_touched() {
-    let with = |attrs: Value| {
-        json!({ "id": "x", "types": [{ "type": "dms:Channel" }, { "type": TASK }],
-                "parts": [{ "type": "dms:Channel", "attributes": {} }, { "type": TASK, "attributes": attrs }] })
-    };
+    let host = Fake::default();
     for attrs in [
         json!({ "subject": "s", "status": "open" }),
         json!({ "subject": "s", "status": "open", "role": " " }),
         json!({ "subject": "s", "status": "open", "role": "mail:owner" }),
         json!({ "subject": "s", "status": "done", "role": "dmsx:owner" }),
+        json!({ "subject": "s", "status": "open", "role": ROLE_INTAKE }),
+        json!({ "subject": "s", "status": "open", "role": ROLE_PREPARATION }),
     ] {
-        let v = with(attrs.clone());
-        assert!(task_ops("x", &v, ROLE_INTAKE, Some("new")).is_empty(), "{attrs}");
-        assert!(task_ops("x", &v, ROLE_INTAKE, None).is_empty(), "{attrs}");
+        let v = mark(Some(attrs.clone()));
+        assert_eq!(held(&v, ROLE_STOCK), Held::Foreign, "{attrs}");
+        assert_eq!(plan(&host, Kind::Mark, "m1", &v), (vec![], Outcome::Foreign), "{attrs}");
+        // the mark no longer final: still left
+        let mut settled = v.clone();
+        settled["parts"][0]["attributes"]["tries"] = json!(1);
+        assert_eq!(plan(&host, Kind::Mark, "m1", &settled), (vec![], Outcome::None), "{attrs}");
     }
-    // its own: updated (status back to open with the message), detached
-    let v = with(json!({ "subject": "old", "status": "done", "role": "dms:intakeResponsible" }));
-    assert_eq!(
-        task_ops("x", &v, ROLE_INTAKE, Some("new")),
-        vec![json!({ "op": "update", "id": "x", "types": { TASK: { "subject": "new", "status": "open" } } })]
-    );
-    assert_eq!(
-        task_ops("x", &v, ROLE_INTAKE, None),
-        vec![json!({ "op": "detach", "id": "x", "type": TASK })]
-    );
-    let v = with(json!({ "subject": "new", "status": "open", "role": "dms:intakeResponsible" }));
-    assert!(task_ops("x", &v, ROLE_INTAKE, Some("new")).is_empty(), "in step: nothing written");
-    // closed by someone (`done`, or `cancelled` since tasks 0.7.0-alpha.3) while the object is still
-    // open: opened again with the current subject; closed and the object no longer open: detached.
-    // `in_progress` and `waiting` belong to the people working on it: left, only the subject follows
-    for closed in ["done", "cancelled"] {
-        let v = with(json!({ "subject": "new", "status": closed, "role": "dms:intakeResponsible" }));
+}
+
+/// The module's own task: subject kept current, detached when the object is settled; closed by
+/// someone while the object is still open: left closed (not reopened, not updated), and detached
+/// once the object is settled; a part with a parent, subtasks or a recurrence: left (`blocked`).
+#[test]
+fn the_modules_task_follows_the_object() {
+    let host = Fake::default();
+    let want = "Stock upgrade passes over d1 in step binders after 3 failures: rights.denied";
+    let ours = |status: &str, subject: &str| json!({ "subject": subject, "status": status, "role": ROLE_STOCK });
+    let settle = |mut v: Value| {
+        v["parts"][0]["attributes"]["tries"] = json!(1);
+        v
+    };
+    for working in ["open", "in_progress", "waiting"] {
+        let v = mark(Some(ours(working, "old")));
         assert_eq!(
-            task_ops("x", &v, ROLE_INTAKE, Some("new")),
-            vec![json!({ "op": "update", "id": "x", "types": { TASK: { "status": "open" } } })],
-            "{closed}"
-        );
-        assert_eq!(
-            task_ops("x", &v, ROLE_INTAKE, None),
-            vec![json!({ "op": "detach", "id": "x", "type": TASK })]
-        );
-    }
-    for working in ["in_progress", "waiting"] {
-        let v = with(json!({ "subject": "old", "status": working, "role": "dms:intakeResponsible" }));
-        assert_eq!(
-            task_ops("x", &v, ROLE_INTAKE, Some("new")),
-            vec![json!({ "op": "update", "id": "x", "types": { TASK: { "subject": "new" } } })],
+            plan(&host, Kind::Mark, "m1", &v),
+            (
+                vec![json!({ "op": "update", "id": "m1", "types": { TASK: { "subject": want } } })],
+                Outcome::Updated
+            ),
             "{working}"
         );
+        assert_eq!(
+            plan(&host, Kind::Mark, "m1", &mark(Some(ours(working, want)))),
+            (vec![], Outcome::None)
+        );
+        assert_eq!(
+            plan(&host, Kind::Mark, "m1", &settle(v)),
+            (vec![json!({ "op": "detach", "id": "m1", "type": TASK })], Outcome::Detached)
+        );
     }
+    for closed in ["done", "cancelled"] {
+        let v = mark(Some(ours(closed, "old")));
+        assert_eq!(plan(&host, Kind::Mark, "m1", &v), (vec![], Outcome::LeftClosed), "{closed}");
+        assert_eq!(
+            plan(&host, Kind::Mark, "m1", &settle(v)),
+            (vec![json!({ "op": "detach", "id": "m1", "type": TASK })], Outcome::Detached)
+        );
+    }
+    // a parent, subtasks or a recurrence: `tasks` refuses a role there; left as it is
+    for (key, val) in [
+        ("recurrence", json!("FREQ=DAILY")),
+        ("parent", json!(null)),
+        ("subtasks", json!(null)),
+    ] {
+        let mut v = mark(Some(ours("open", "old")));
+        if key == "recurrence" {
+            v["parts"][1]["attributes"][key] = val;
+        } else {
+            v["references"] = json!({ key: ["t9"] });
+        }
+        assert_eq!(held(&v, ROLE_STOCK), Held::Blocked, "{key}");
+        assert_eq!(plan(&host, Kind::Mark, "m1", &v), (vec![], Outcome::Blocked));
+        assert_eq!(plan(&host, Kind::Mark, "m1", &settle(v)), (vec![], Outcome::Blocked));
+    }
+}
+
+/// A task write the carrier may not make (no right, no module `tasks`) is skipped and counted: the
+/// state of the object is written all the same.
+#[test]
+fn a_task_write_the_carrier_may_not_make_is_skipped() {
+    let host = Fake {
+        tasks_denied: true,
+        ..Fake::default()
+    };
+    assert_eq!(plan(&host, Kind::Mark, "m1", &mark(None)), (vec![], Outcome::Denied));
+    let v = mark(Some(json!({ "subject": "old", "status": "open", "role": ROLE_STOCK })));
+    assert_eq!(plan(&host, Kind::Mark, "m1", &v), (vec![], Outcome::Denied));
 }
 
 /// `module.ts`: `tasks` is required; the carrier `system` (profile `keeper`) reads, creates, writes

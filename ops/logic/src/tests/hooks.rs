@@ -74,7 +74,7 @@ fn nothing_is_written_when_everything_is_in_step() {
     assert_eq!(on_text(&f, &hook()).unwrap(), json!({ "changed": false }));
     assert!(f.orders.borrow().is_empty());
     // md ended, mdplain gone, the record reset already
-    let mut attrs = Value::Object(reset_render_values("application/pdf"));
+    let mut attrs = Value::Object(reset_render_values("application/pdf", Some("abc")));
     attrs.as_object_mut().unwrap().retain(|_, v| !v.is_null());
     let f = carrier("application/pdf", &[], vec![record(RR, RREC, attrs)]);
     assert_eq!(on_text(&f, &hook()).unwrap(), json!({ "changed": false }));
@@ -99,7 +99,7 @@ fn ended_md_ends_mdplain_and_resets_the_record() {
         f.ops(),
         vec![
             json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": null }),
-            json!({ "op": "update", "id": RREC, "types": { RR: reset_render_values("application/pdf") } }),
+            json!({ "op": "update", "id": RREC, "types": { RR: reset_render_values("application/pdf", Some("abc")) } }),
         ]
     );
 }
@@ -113,7 +113,7 @@ fn a_document_without_a_record_gets_one_when_it_is_renderable() {
     let ops = f.ops();
     assert_eq!(
         ops[1],
-        json!({ "op": "create", "ref": "dms-rr-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { RR: { "documentId": ID, "mediaType": "application/pdf", "hasMd": true, "mdTries": 0 } } })
+        json!({ "op": "create", "ref": "dms-rr-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { RR: { "inputSha256": "abc", "documentId": ID, "mediaType": "application/pdf", "hasMd": true, "mdTries": 0 } } })
     );
     assert_eq!(
         ops[2],
@@ -276,7 +276,8 @@ fn md_written_after_giving_up_takes_the_task_off() {
     rec["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
     rec["parts"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task",
         "attributes": { "subject": "s", "status": "open", "role": "dms:preparationResponsible" } }));
-    let f = carrier("application/pdf", &[("dms:md", MD)], vec![rec.clone()]);
+    let mut f = carrier("application/pdf", &[("dms:md", MD)], vec![rec.clone()]);
+    f.live = true;
     on_text(&f, &hook()).unwrap();
     assert_eq!(
         f.ops(),

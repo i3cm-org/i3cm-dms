@@ -53,15 +53,21 @@
 //!
 //! 9. **Content hash** ([`Step::ContentHash`], since 0.6.0-alpha.3): `contentHash` (`sha256:…`)
 //!    is removed from documents that are not frozen; duplicates are found by the kernel's
-//!    `_content.sha256`. Only the current version changes. A hash of another method is left.
-//!
-//! 10. **Tasks** (the step `tasks`, since 0.6.0-alpha.3, in four parts: [`Step::TaskChannels`],
+//!    `_content.sha256`. Only the current version changes. A hash of another method is left and
+//!    counted as not brought over.
+//! 10. **Input hash** (the step `inputSha256`, since 0.6.0-alpha.3, in two parts:
+//!     [`Step::InputRenderRecords`], [`Step::InputUnpackRecords`]): each rendering and unpacking
+//!     record without `inputSha256` gets the hash of its document's current content; records of
+//!     earlier versions are taken to be on the current content. Records whose document is gone or
+//!     has no hash are left (`withoutContent`).
+//! 11. **Tasks** (the step `tasks`, since 0.6.0-alpha.3, in four parts: [`Step::TaskChannels`],
 //!     [`Step::TaskRenderRecords`], [`Step::TaskUnpackRecords`], [`Step::TaskMarks`]): each failing
 //!     channel whose room the module made, each rendering or unpacking record whose work is given
 //!     up and each final failure mark gets the task (`tasks:Task`) of its responsible role, or its
-//!     subject brought up to date (see [`crate::task`]). An object whose task part belongs to
-//!     someone else is left and counted (`foreign`). Objects stay in the step's search while they
-//!     are open; those whose task is in step write nothing.
+//!     subject brought up to date (see [`crate::task`]). Parts of someone else (`foreign`), parts of the module
+//!     with a parent, subtasks or a recurrence (`blocked`), writes the carrier may not make
+//!     (`denied`) and closed tasks of open objects (`leftClosed`) are left and counted. Objects
+//!     stay in the step's search while they are open; those whose task is in step write nothing.
 //!
 //! **Work is found by a search.** Each step queries a named filter of the catalog
 //! ([`Step::query`]) that finds what is not brought over yet; an object brought over drops out of
@@ -245,6 +251,8 @@ pub enum Step {
     Readers,
     Rooms,
     ContentHash,
+    InputRenderRecords,
+    InputUnpackRecords,
     TaskChannels,
     TaskRenderRecords,
     TaskUnpackRecords,
@@ -253,7 +261,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 16] = [
+    pub const ALL: [Step; 18] = [
         Step::ClearFailures,
         Step::RenderRecords,
         Step::UnpackAttempts,
@@ -265,6 +273,8 @@ impl Step {
         Step::Readers,
         Step::Rooms,
         Step::ContentHash,
+        Step::InputRenderRecords,
+        Step::InputUnpackRecords,
         Step::TaskChannels,
         Step::TaskRenderRecords,
         Step::TaskUnpackRecords,
@@ -285,6 +295,8 @@ impl Step {
             Step::Readers => "readers",
             Step::Rooms => "rooms",
             Step::ContentHash => "contentHash",
+            Step::InputRenderRecords => "inputRenderRecords",
+            Step::InputUnpackRecords => "inputUnpackRecords",
             Step::TaskChannels => "taskChannels",
             Step::TaskRenderRecords => "taskRenderRecords",
             Step::TaskUnpackRecords => "taskUnpackRecords",
@@ -320,6 +332,8 @@ impl Step {
             Step::Readers => (CHANNEL, Some("@dms:upgradeReaders")),
             Step::Rooms => (DOCUMENT, Some("@dms:upgradeRoom")),
             Step::ContentHash => (DOCUMENT, Some("@dms:upgradeContentHash")),
+            Step::InputRenderRecords => (RENDER_RECORD, Some("@dms:upgradeInputRender")),
+            Step::InputUnpackRecords => (UNPACK_RECORD, Some("@dms:upgradeInputUnpack")),
             Step::TaskChannels => (CHANNEL, Some("@dms:upgradeTaskChannels")),
             Step::TaskRenderRecords => (RENDER_RECORD, Some("@dms:upgradeTaskRenderRecords")),
             Step::TaskUnpackRecords => (UNPACK_RECORD, Some("@dms:upgradeTaskUnpackRecords")),
@@ -851,8 +865,6 @@ pub struct Report {
     pub readers_room_moved: u64,
     /// Readers unlinked from adopted channels.
     pub readers_removed_adopted: u64,
-    /// Documents with a type of another module: never linked to a channel.
-    pub channels_foreign_types: u64,
     /// Channels looked at in the step for readers.
     pub readers_channels: u64,
     /// Readers whose missing assignment was made (through the hook on the link).
@@ -865,6 +877,13 @@ pub struct Report {
     pub content_hash_cleared: u64,
     /// Documents whose `contentHash` has another method (kept by the module that owns them): left.
     pub content_hash_other_method: u64,
+    /// Rendering and unpacking records looked at in the step `inputSha256`.
+    pub input_render_records: u64,
+    pub input_unpack_records: u64,
+    /// Records given the hash of their document's current content.
+    pub input_filled: u64,
+    /// Records whose document is gone or has no content hash: left.
+    pub input_without_content: u64,
     /// Objects looked at in the step `tasks`: failing channels, records given up, final marks.
     pub tasks_channels: u64,
     pub tasks_render_records: u64,
@@ -878,6 +897,12 @@ pub struct Report {
     /// Objects of the step whose task part belongs to someone else (a role outside `dms:`): left
     /// as they are, without a task of the module.
     pub tasks_foreign: u64,
+    /// The module's task parts with a `parent`, subtasks or a `recurrence`: left as they are.
+    pub tasks_blocked: u64,
+    /// Task writes the carrier may not make (no right, no module `tasks`): skipped.
+    pub tasks_denied: u64,
+    /// The module's tasks someone closed while the object is still open: left closed.
+    pub tasks_left_closed: u64,
     /// Objects passed over in this call because their mark is final (three real failures), in
     /// each step that passes them.
     pub failed: u64,
@@ -935,15 +960,18 @@ impl Report {
                 "frozenDocuments": self.binders_frozen_documents, "frozenBinders": self.binders_frozen,
                 "frozenBinderLinks": self.binders_frozen_links,
             },
-            "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel, "withoutRoom": self.channels_without_room, "foreignTypes": self.channels_foreign_types },
+            "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel, "withoutRoom": self.channels_without_room },
             "readers": { "channels": self.readers_channels, "granted": self.readers_granted, "removedAdopted": self.readers_removed_adopted, "roomMoved": self.readers_room_moved },
             "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room },
             "contentHash": { "cleared": self.content_hash_cleared, "otherMethod": self.content_hash_other_method },
+            "inputSha256": { "renderRecords": self.input_render_records, "unpackRecords": self.input_unpack_records,
+                             "filled": self.input_filled, "withoutContent": self.input_without_content },
             "tasks": {
                 "channels": self.tasks_channels, "renderRecords": self.tasks_render_records,
                 "unpackRecords": self.tasks_unpack_records, "marks": self.tasks_marks,
                 "attached": self.tasks_attached, "updated": self.tasks_updated, "detached": self.tasks_detached,
-                "foreign": self.tasks_foreign,
+                "foreign": self.tasks_foreign, "blocked": self.tasks_blocked, "denied": self.tasks_denied,
+                "leftClosed": self.tasks_left_closed,
             },
             "frozenSkipped": self.frozen_skipped(),
             "doclingBacklog": self.docling_backlog(),
@@ -1226,29 +1254,32 @@ fn write_mark(system: &dyn Host, run: &mut Run, cursor: &mut Cursor, f: &Failure
     values.insert("tries".into(), json!(f.tries));
     values.insert("cause".into(), if f.cause.is_empty() { Value::Null } else { json!(f.cause) });
     let existing = marks_among(system, std::slice::from_ref(&f.id))?;
-    // a final mark carries the task of the role responsible for the stock upgrade, in the same order
-    let subject = (f.tries >= MAX_TRIES).then(|| mark_subject_of(system, &f.id, f.step.name(), f.tries, &f.cause));
-    let ops = match existing.get(&f.id) {
+    let mark = match existing.get(&f.id) {
         Some(m) => {
-            let mut ops = vec![json!({ "op": "update", "id": m.id, "types": { UPGRADE_FAILURE: values } })];
-            if let Ok(mv) = system.get(&m.id) {
-                ops.extend(task::task_ops(&m.id, &mv, task::ROLE_STOCK, subject.as_deref()));
-            }
-            ops
+            system
+                .order(&json!([{ "op": "update", "id": m.id, "types": { UPGRADE_FAILURE: values } }]))
+                .map_err(|e| mark_failed(cursor, f, e))?;
+            m.id.clone()
         }
         None => {
             values.retain(|_, v| !v.is_null());
             let local = format!("dms-uf-{}", f.id);
-            let mut ops = vec![json!({ "op": "create", "ref": local, "room": WORK_ROOM, "types": { UPGRADE_FAILURE: values } })];
-            if let Some(s) = &subject {
-                ops.push(task::attach_new(&local, task::ROLE_STOCK, s));
-            }
-            ops
+            let result = system
+                .order(&json!([{ "op": "create", "ref": local, "room": WORK_ROOM, "types": { UPGRADE_FAILURE: values } }]))
+                .map_err(|e| mark_failed(cursor, f, e))?;
+            // the mark is written; without its id the step `tasks` gives it its task later
+            crate::created(&result, &local).unwrap_or_default()
         }
     };
-    let counted = task::kind(&ops);
-    system.order(&Value::Array(ops)).map_err(|e| mark_failed(cursor, f, e))?;
-    count_task(run, counted);
+    // a final mark carries the task of the role responsible for the stock upgrade: from a fresh
+    // read of the mark, in an order of its own (a read that fails fails the mark's call, counted
+    // as a mark not written, never passed over in silence)
+    let outcome = if mark.is_empty() {
+        task::Outcome::None
+    } else {
+        task::sync(system, task::Kind::Mark, &mark).map_err(|e| mark_failed(cursor, f, e))?
+    };
+    count_task(run, outcome);
     run.report.failures_marked += 1;
     // a mark below the final count is progress of the pass that reaches the object: it gets
     // another pass
@@ -1547,6 +1578,8 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usi
         Step::Readers => readers_step(system, run, id, &view).map(|s| (0, s)),
         Step::Rooms => room_step(system, run, id, &view).map(|s| (0, s)),
         Step::ContentHash => content_hash_step(system, run, id, &view).map(|s| (0, s)),
+        Step::InputRenderRecords => input_step(system, run, RENDER_RECORD, id, &view).map(|s| (0, s)),
+        Step::InputUnpackRecords => input_step(system, run, UNPACK_RECORD, id, &view).map(|s| (0, s)),
         Step::TaskChannels | Step::TaskRenderRecords | Step::TaskUnpackRecords | Step::TaskMarks => {
             task_step(system, run, step, id, &view).map(|s| (0, s))
         }
@@ -1563,12 +1596,9 @@ fn channel_link(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
     let Some(source) = listed(view, END_SOURCE).into_iter().next() else {
         return Ok(false);
     };
-    // a document with a type of another module is never linked to a channel: the filing rule's
-    // carrier may not place it, and the kernel would refuse the whole order
-    if crate::channel::has_foreign_type(view) {
-        run.report.channels_foreign_types += 1;
-        return Ok(true);
-    }
+    // a document with a type of another module cannot be told by its view here (the carrier reads
+    // only the module's own types): the filing rule's carrier may not place it, the kernel refuses
+    // the order, and the object is marked like any real failure (final after three)
     let Some(channel) = system.get(&source).ok().filter(|v| has_type(v, CHANNEL)) else {
         run.report.channels_source_not_channel += 1;
         return Ok(true);
@@ -1605,8 +1635,9 @@ fn readers_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
     // decided only on what was read: a read that fails fails the step for this channel (and marks
     // it), never makes it "adopted"
     let in_dms = crate::channel::dms_room_checked(system, &room)?;
-    // a task part (dms attaches one to its failing channels) makes no channel adopted
-    let adopted = crate::channel::has_owner_type(view) || (!has_type(view, crate::SCAN_SOURCE) && !in_dms);
+    // adopted channels lie in rooms of other modules; the carrier cannot see another module's type
+    // on the channel, so the room decides
+    let adopted = !has_type(view, crate::SCAN_SOURCE) && !in_dms;
     // an adopted channel has no readers here (its module answers who reads it): readers left from
     // before are unlinked, and the module's hook ends the assignments it made for them
     if adopted {
@@ -1658,8 +1689,9 @@ fn readers_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
 /// Step 8: a document of a channel outside its channel's room is placed there; returns whether
 /// the step cannot bring it over (frozen after all). A channel without a room leaves it in place.
 fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
-    // frozen, or with a type of another module the carrier may not place
-    if is_frozen(view) || crate::channel::has_foreign_type(view) {
+    // frozen; a document with a type of another module the carrier may not place is refused by
+    // the kernel and marked (its type is not in the carrier's view)
+    if is_frozen(view) {
         return Ok(true);
     }
     let Some(channel) = listed(view, END_CHANNEL).into_iter().next() else {
@@ -1687,7 +1719,8 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
 /// kernel's content hash that a redaction does not rewrite; duplicates are now found by the
 /// kernel's `_content.sha256`. Only the current version changes: earlier versions keep the value
 /// until a redaction. A frozen document keeps it (returns that the step cannot bring it over); a
-/// hash of another method belongs to the module that wrote it and is left (counted).
+/// hash of another method belongs to the module that wrote it and is left (counted, and returned
+/// as not brought over: it writes nothing and so never starts another pass).
 fn content_hash_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
     if is_frozen(view) {
         return Ok(true);
@@ -1701,25 +1734,71 @@ fn content_hash_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -
             )?;
             run.report.content_hash_cleared += 1;
         }
-        Some(h) if !h.is_empty() => run.report.content_hash_other_method += 1,
+        // left: no write, so no progress that would start another pass; it stays in the step's
+        // search and counts as found but not brought over
+        Some(h) if !h.is_empty() => {
+            run.report.content_hash_other_method += 1;
+            return Ok(true);
+        }
         _ => {}
     }
     Ok(false)
 }
 
-/// The subject of the task at a final mark of object `object`: its name where it can be read.
-fn mark_subject_of(system: &dyn Host, object: &str, step: &str, tries: u64, cause: &str) -> String {
-    let name = system.get(object).ok().and_then(|v| task::object_name(&v));
-    task::mark_subject(object, name.as_deref(), step, tries as i64, Some(cause))
+/// The step `inputSha256` (since 0.6.0-alpha.3): a rendering or unpacking record without
+/// `inputSha256` gets the hash of its document's current content (`_content.sha256`). Records of
+/// earlier versions are taken to be on the current content: the content hook compares new content
+/// with this value from then on. A record whose document is gone or has no hash is left (returned
+/// as not brought over).
+fn input_step(system: &dyn Host, run: &mut Run, type_: &str, id: &str, view: &Value) -> Result<bool, String> {
+    if type_ == RENDER_RECORD {
+        run.report.input_render_records += 1;
+    } else {
+        run.report.input_unpack_records += 1;
+    }
+    if attribute(view, type_, "inputSha256")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return Ok(false);
+    }
+    let Some(doc) = attribute(view, type_, "documentId").and_then(Value::as_str) else {
+        run.report.input_without_content += 1;
+        return Ok(true);
+    };
+    let document = match system.get(doc) {
+        Ok(d) => d,
+        Err(e) if is_not_found(&e) => {
+            run.report.input_without_content += 1;
+            return Ok(true);
+        }
+        Err(e) => return Err(e),
+    };
+    let Some(sha) = crate::view::content_sha(&document) else {
+        run.report.input_without_content += 1;
+        return Ok(true);
+    };
+    order(
+        system,
+        run,
+        vec![json!({ "op": "update", "id": id, "types": { type_: { "inputSha256": sha } } })],
+    )?;
+    run.report.input_filled += 1;
+    Ok(false)
 }
 
 /// Counts what a task operation did.
-fn count_task(run: &mut Run, kind: Option<&str>) {
-    match kind {
-        Some("attached") => run.report.tasks_attached += 1,
-        Some("updated") => run.report.tasks_updated += 1,
-        Some("detached") => run.report.tasks_detached += 1,
-        _ => {}
+fn count_task(run: &mut Run, outcome: task::Outcome) {
+    use task::Outcome as O;
+    match outcome {
+        O::Attached => run.report.tasks_attached += 1,
+        O::Updated => run.report.tasks_updated += 1,
+        O::Detached => run.report.tasks_detached += 1,
+        O::Foreign => run.report.tasks_foreign += 1,
+        O::Blocked => run.report.tasks_blocked += 1,
+        O::Denied => run.report.tasks_denied += 1,
+        O::LeftClosed => run.report.tasks_left_closed += 1,
+        O::None => {}
     }
 }
 
@@ -1729,60 +1808,28 @@ fn count_task(run: &mut Run, kind: Option<&str>) {
 /// part of someone else is left and counted (`foreign`). Returns whether the step cannot bring the
 /// object over (never: an object without a task of its own is no failure).
 fn task_step(system: &dyn Host, run: &mut Run, step: Step, id: &str, view: &Value) -> Result<bool, String> {
-    let none = Map::new();
-    let (open, ops) = match step {
+    let kind = match step {
         Step::TaskChannels => {
-            let Some(ch) = crate::channel::Channel::of(view) else {
-                return Ok(false);
-            };
             run.report.tasks_channels += 1;
-            let ops = crate::channel::channel_task_ops(system, id, view, ch.room.as_deref(), &ch.state, &none);
-            // an adopted channel's process belongs to its module: never open here
-            let open =
-                ch.state == crate::channel::STATE_FAILING && ch.room.as_deref().is_some_and(|r| crate::channel::is_dms_room(system, r));
-            (open, ops)
+            task::Kind::Channel
         }
-        Step::TaskRenderRecords | Step::TaskUnpackRecords => {
-            let type_ = if step == Step::TaskRenderRecords {
-                RENDER_RECORD
-            } else {
-                UNPACK_RECORD
-            };
-            if step == Step::TaskRenderRecords {
-                run.report.tasks_render_records += 1;
-            } else {
-                run.report.tasks_unpack_records += 1;
-            }
-            let document = attribute(view, type_, "documentId")
-                .and_then(Value::as_str)
-                .and_then(|d| system.get(d).ok());
-            let open = task::given_up(type_, |n| attribute(view, type_, n));
-            (open, task::record_task_ops(type_, id, view, &none, document.as_ref()))
+        Step::TaskRenderRecords => {
+            run.report.tasks_render_records += 1;
+            task::Kind::Render
+        }
+        Step::TaskUnpackRecords => {
+            run.report.tasks_unpack_records += 1;
+            task::Kind::Unpack
         }
         Step::TaskMarks => {
             run.report.tasks_marks += 1;
-            let tries = mark_tries(view);
-            let open = tries >= MAX_TRIES;
-            let subject = open.then(|| {
-                let s = |n: &str| {
-                    attribute(view, UPGRADE_FAILURE, n)
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string()
-                };
-                mark_subject_of(system, &s("objectId"), &s("step"), tries, &s("cause"))
-            });
-            (open, task::task_ops(id, view, task::ROLE_STOCK, subject.as_deref()))
+            task::Kind::Mark
         }
         _ => return Ok(false),
     };
-    if open && task::held(view) == task::Held::Foreign {
-        run.report.tasks_foreign += 1;
-    }
-    let kind = task::kind(&ops);
-    if !order(system, run, ops)? {
-        count_task(run, kind);
-    }
+    let (ops, outcome) = task::plan(system, kind, id, view);
+    order(system, run, ops)?;
+    count_task(run, outcome);
     Ok(false)
 }
 
@@ -1821,6 +1868,10 @@ pub fn carried_render_values(view: &Value, id: &str, media: &str) -> Map<String,
     }
     values.entry("mdTries").or_insert(json!(0));
     values.insert("documentId".into(), json!(id));
+    // the content as read: existing records are taken to be on the current content
+    if let Some(sha) = crate::view::content_sha(view) {
+        values.insert("inputSha256".into(), json!(sha));
+    }
     values.insert("mediaType".into(), json!(media));
     values.insert("hasMd".into(), json!(has_text(view, TEXT_MD)));
     let backlog = docling_after(|name| values.get(name).filter(|v| !v.is_null())) == Some(Queue::Current);
@@ -1886,6 +1937,9 @@ pub fn carried_unpack_values(view: &Value, id: &str, state: Option<&str>) -> Map
         values.entry(f).or_insert(json!(0));
     }
     values.insert("documentId".into(), json!(id));
+    if let Some(sha) = crate::view::content_sha(view) {
+        values.insert("inputSha256".into(), json!(sha));
+    }
     if let Some(s) = state {
         values.insert("unpackState".into(), json!(s));
     }
@@ -1957,12 +2011,15 @@ fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> 
         if has_type(view, RENDITION) {
             earlier = true;
         } else if !has_text(view, TEXT_MD) {
-            ops.extend(new_render_record(id, &media, false));
+            ops.extend(new_render_record(id, &media, false, crate::view::content_sha(view)));
             run.rendered.insert(id.to_string());
             run.report.missing_render += 1;
         } else if DOCLING_AFTER_TYPES.contains(&media.as_str()) {
             let mut values = Map::new();
             values.insert("documentId".into(), json!(id));
+            if let Some(sha) = crate::view::content_sha(view) {
+                values.insert("inputSha256".into(), json!(sha));
+            }
             values.insert("mediaType".into(), json!(media));
             values.insert("hasMd".into(), json!(true));
             values.insert("mdTries".into(), json!(0));
@@ -1978,7 +2035,7 @@ fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> 
             earlier = true;
         } else {
             let state = if waits(system, view)? { Some("waiting") } else { None };
-            ops.extend(new_unpack_record(id, state));
+            ops.extend(new_unpack_record(id, state, crate::view::content_sha(view)));
             run.unpacked.insert(id.to_string());
             run.report.missing_unpack += 1;
         }

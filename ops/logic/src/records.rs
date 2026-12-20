@@ -112,7 +112,7 @@ pub fn renderable(media: Option<&str>) -> bool {
 /// The values of a rendering record that was not tried yet: every field of an attempt empty (also
 /// those of docling after an earlier stage and the backlog mark), `mdTries = 0`, `hasMd = false`,
 /// `mediaType` as given. A document reset so runs like a new one.
-pub fn reset_render_values(media: &str) -> Map<String, Value> {
+pub fn reset_render_values(media: &str, input: Option<&str>) -> Map<String, Value> {
     let mut v = Map::new();
     for f in [
         "mdStage",
@@ -135,17 +135,18 @@ pub fn reset_render_values(media: &str) -> Map<String, Value> {
     v.insert("mdTries".into(), json!(0));
     v.insert("hasMd".into(), json!(false));
     v.insert("mediaType".into(), json!(media));
+    v.insert("inputSha256".into(), input.map_or(Value::Null, |s| json!(s)));
     v
 }
 
 /// The update that resets the rendering record `record` ([`reset_render_values`]).
-pub fn reset_render_record(record: &str, media: &str) -> Value {
-    json!({ "op": "update", "id": record, "types": { RENDER_RECORD: reset_render_values(media) } })
+pub fn reset_render_record(record: &str, media: &str, input: Option<&str>) -> Value {
+    json!({ "op": "update", "id": record, "types": { RENDER_RECORD: reset_render_values(media, input) } })
 }
 
 /// The values of an unpacking record that was not tried yet, with `unpackState` as given (`None`,
 /// `waiting`, `stale`).
-pub fn reset_unpack_values(state: Option<&str>) -> Map<String, Value> {
+pub fn reset_unpack_values(state: Option<&str>, input: Option<&str>) -> Map<String, Value> {
     let mut v = Map::new();
     for f in [
         "unpackOutcome",
@@ -163,6 +164,7 @@ pub fn reset_unpack_values(state: Option<&str>) -> Map<String, Value> {
     v.insert("unpackParts".into(), json!(0));
     v.insert("unpackBytes".into(), json!(0));
     v.insert("unpackTries".into(), json!(0));
+    v.insert("inputSha256".into(), input.map_or(Value::Null, |s| json!(s)));
     v
 }
 
@@ -180,9 +182,12 @@ pub fn unpack_ref(id: &str) -> String {
 
 /// The operations that create a rendering record for document `id` in the work room, linked to
 /// it, named [`render_ref`] in the order.
-pub fn new_render_record(id: &str, media: &str, has_md: bool) -> Vec<Value> {
+pub fn new_render_record(id: &str, media: &str, has_md: bool, input: Option<&str>) -> Vec<Value> {
     let local = render_ref(id);
     let mut values = Map::new();
+    if let Some(s) = input {
+        values.insert("inputSha256".into(), json!(s));
+    }
     values.insert("documentId".into(), json!(id));
     values.insert("mediaType".into(), json!(media));
     values.insert("hasMd".into(), json!(has_md));
@@ -195,9 +200,12 @@ pub fn new_render_record(id: &str, media: &str, has_md: bool) -> Vec<Value> {
 
 /// The operations that create an unpacking record for archive `id` in the work room, linked to
 /// it, with `unpackState` as given, named [`unpack_ref`] in the order.
-pub fn new_unpack_record(id: &str, state: Option<&str>) -> Vec<Value> {
+pub fn new_unpack_record(id: &str, state: Option<&str>, input: Option<&str>) -> Vec<Value> {
     let local = unpack_ref(id);
     let mut values = Map::new();
+    if let Some(s) = input {
+        values.insert("inputSha256".into(), json!(s));
+    }
     values.insert("documentId".into(), json!(id));
     if let Some(s) = state {
         values.insert("unpackState".into(), json!(s));
@@ -286,16 +294,19 @@ impl RecordState {
         }
         copies
     }
-    /// The task operations at the kept record once the corrected copies and `values` are written
-    /// over it ([`crate::task::record_task_ops`]): attached when its work is given up, detached
-    /// when it is no longer. Empty without a record.
-    pub fn task_ops(&self, values: &Map<String, Value>) -> Vec<Value> {
-        let Some((record, view)) = self.record() else {
-            return vec![];
+    /// Brings the task of the kept record in step from a fresh read, in an order of its own
+    /// ([`crate::task::sync`]); call it after the last order that changed the record. Nothing to do
+    /// without a record.
+    pub fn sync_task(&self, system: &dyn Host) -> Result<crate::task::Outcome, String> {
+        let Some((record, _)) = self.record() else {
+            return Ok(crate::task::Outcome::None);
         };
-        let mut merged = self.copies();
-        merged.extend(values.iter().map(|(k, v)| (k.clone(), v.clone())));
-        crate::task::record_task_ops(self.type_, record, view, &merged, self.document.as_ref())
+        let kind = if self.type_ == RENDER_RECORD {
+            crate::task::Kind::Render
+        } else {
+            crate::task::Kind::Unpack
+        };
+        crate::task::sync(system, kind, record)
     }
     /// The first write of `render`: one update of the kept record with the corrected copies and the
     /// attempt, expecting the version read at the start. `None` without a record.
@@ -303,6 +314,13 @@ impl RecordState {
         let (record, _) = self.record()?;
         let mut values = self.copies();
         values.extend(attempt);
+        // the content the work is on: the document's as read, which the record's version binds
+        // (new content resets the record and so changes its version)
+        if let Some(sha) = self.document.as_ref().and_then(crate::view::content_sha)
+            && self.attribute("inputSha256").and_then(Value::as_str) != Some(sha)
+        {
+            values.insert("inputSha256".into(), json!(sha));
+        }
         let ops = json!([{ "op": "update", "id": record, "types": { self.type_: values } }]);
         Some(match self.version() {
             Some(v) => json!({ "ops": ops, "expectVersions": { record.as_str(): v } }),
@@ -446,13 +464,16 @@ pub fn heal(system: &dyn Host, state: &RecordState, healing: Healing) -> Result<
             let mut ops = extra_record_ops(state);
             if let Some((record, _)) = state.record() {
                 let copies = state.copies();
-                ops.extend(state.task_ops(&Map::new()));
                 if !copies.is_empty() {
                     ops.push(json!({ "op": "update", "id": record, "types": { state.type_: copies } }));
                 }
             }
             order(system, ops)?;
-            Ok(done(&state.id, DONE_MD_PRESENT))
+            // `md` is there: a task of a rendering given up goes
+            let task = state.sync_task(system)?;
+            let mut out = done(&state.id, DONE_MD_PRESENT);
+            crate::task::answer(&mut out, task);
+            Ok(out)
         }
     }
 }

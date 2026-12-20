@@ -30,6 +30,15 @@ pub fn has_type(view: &Value, type_: &str) -> bool {
         .is_some_and(|t| t.iter().any(|x| x.get("type").and_then(Value::as_str) == Some(type_)))
 }
 
+/// The hex SHA-256 of the object's content as the kernel reports it (`_content.sha256`); `None`
+/// without content or hash.
+pub fn content_sha(view: &Value) -> Option<&str> {
+    view.get("content")
+        .and_then(|c| c.get("sha256"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
 /// Whether the object is a document: it carries `dms:Document`, or a subtype of it (a mail, a mail
 /// attachment). The kernel lists in `types` the types attached to the object; an object created
 /// as a subtype lists the subtype there, not `dms:Document`, but its part of `dms:Document` (the

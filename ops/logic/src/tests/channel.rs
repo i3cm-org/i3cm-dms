@@ -47,10 +47,14 @@ fn importer(rooms: &[&str]) -> Fake {
     }
 }
 
-/// The values of the carrier's update at the channel.
+/// The channel's attributes in the last order that wrote them (a task order may follow it).
 fn update_of(system: &Fake) -> Value {
     let orders = system.orders.borrow();
-    let o = orders.last().expect("an order");
+    let o = orders
+        .iter()
+        .rev()
+        .find(|o| o.get("ops").unwrap_or(o)[0]["types"].get("dms:Channel").is_some())
+        .expect("an order");
     let ops = o.get("ops").unwrap_or(o);
     ops[0]["types"]["dms:Channel"].clone()
 }
@@ -1898,16 +1902,21 @@ fn an_adopted_channel_moves_to_its_objects_new_room() {
             json!({ "op": "link", "reference": "dms:Channel.channelRoom", "from": MB, "to": "room-new" }),
         ]
     );
-    // a room the object does not lie in, a room of another channel
-    for (room, why) in [("room-other", "not a room the object lies in"), ("room-taken", "another channel")] {
+    // a room the object does not lie in, a room of another channel it lies in; a room of another
+    // channel it does not lie in gets the generic answer, which tells nothing about that room
+    for (room, lies_in, why) in [
+        ("room-other", false, "not a room the object lies in"),
+        ("room-taken", true, "another channel"),
+        ("room-taken", false, "not a room the object lies in"),
+    ] {
         let mut system = moved();
-        if room == "room-taken" {
+        if lies_in {
             system.views.get_mut(MB).unwrap()["rooms"] = json!(["room-mb", "room-taken"]);
         }
         let mut p = adopt_params();
         p["room"] = json!(room);
         let e = adopt_channel(&mail_carrier(), &system, &p).unwrap_err();
-        assert!(e.contains("\"dms.bad_params\"") && e.contains(why), "{room}: {e}");
+        assert!(e.contains("\"dms.bad_params\"") && e.contains(why), "{room} {lies_in}: {e}");
         assert!(system.orders.borrow().is_empty());
     }
     // readers left from an earlier version: the upgrade removes them first
@@ -1915,14 +1924,18 @@ fn an_adopted_channel_moves_to_its_objects_new_room() {
     system.views.get_mut(MB).unwrap()["references"]["channelReaders"] = json!(["g1"]);
     let e = adopt_channel(&mail_carrier(), &system, &p).unwrap_err();
     assert!(e.contains("upgradeStock"), "{e}");
-    // a document of another module's type at the channel
+    // a document of another module's type at the channel; the carrier reads as the kernel shows it
+    // (none of the other module's types), so the caller's view decides
     let mut system = moved();
+    system.reads = Some(keeper_reads());
     system.views.get_mut(MB).unwrap()["references"]["arrivals"] = json!(["m1"]);
     system.views.insert(
         "m1".into(),
         json!({ "id": "m1", "types": [{ "type": "mail:Mail" }], "references": {} }),
     );
-    let e = adopt_channel(&mail_carrier(), &system, &p).unwrap_err();
+    // the carrier cannot see the type of the other module: decided on what the caller reads
+    let caller = mail_carrier().with("m1", json!({ "id": "m1", "types": [{ "type": "mail:Mail" }], "references": {} }));
+    let e = adopt_channel(&caller, &system, &p).unwrap_err();
     assert!(e.contains("\"dms.channel_foreign_documents\""), "{e}");
     // a channel made by dms keeps its room
     let mut system = moved();
@@ -1968,6 +1981,7 @@ fn keeper_reads() -> Vec<String> {
         "base:AgentAccount",
         "base:Registered",
         "base:Assignment",
+        "tasks:Task",
     ]
     .map(String::from)
     .to_vec()
@@ -1987,12 +2001,10 @@ fn adopt_channel_finds_the_room_of_an_object_only_its_module_reads() {
         };
         // as the kernel shows it: the carrier of dms cannot see the mailbox at all
         assert!(system.get(MB).unwrap_err().contains("object.not_found"));
-        let mut reads = vec!["mail:Mailbox".to_string()];
-        if reads_rooms {
-            reads.push("base:Room".into());
-        }
+        // reading rooms is decided per room: the right on `base:Room` there, or an assignment
         let caller = Fake {
-            reads: Some(reads),
+            reads: Some(vec!["mail:Mailbox".to_string()]),
+            room_reads: if reads_rooms { vec!["room-mb".into()] } else { vec![] },
             ..mail_carrier()
         };
         assert_eq!(
@@ -2034,8 +2046,10 @@ const ADOPTED_ROOM: &str = "r-mail-box";
 
 /// The carrier with the channel `CH` in `room` (a room dms made under `r-dms`, or one of another
 /// module), its state and attributes as given.
+/// With the kernel's read rule for the carrier (it reads the module's types, rooms and tasks).
 fn tenant_with(channel_view: Value, room: &str) -> Fake {
     let mut f = system_with(vec![channel_view]);
+    f.reads = Some(keeper_reads());
     f.rooms = json!({ "dms": DMS_ROOM });
     let parent = if room == ADOPTED_ROOM { "r-mail" } else { DMS_ROOM };
     f.views.insert(
@@ -2078,7 +2092,8 @@ fn a_failing_channel_carries_the_task_of_the_intake_role() {
         .unwrap()
     };
     let v = with_attrs(channel(CH, "Scanner 2", "folder", "active", Some(room)), json!({ "errorRun": 2 }));
-    let system = tenant_with(v.clone(), room);
+    let mut system = tenant_with(v.clone(), room);
+    system.live = true;
     assert_eq!(report_error(&system)["state"], "failing");
     let subject = format!("Channel \"Scanner 2\" failing since {NOW}; 3 errors in a row, last imap.auth at {NOW}");
     assert_eq!(update_of(&system)["failingSince"], json!(NOW));
@@ -2087,22 +2102,25 @@ fn a_failing_channel_carries_the_task_of_the_intake_role() {
         vec![json!({ "op": "attach", "id": CH, "type": "tasks:Task",
                      "values": { "subject": subject, "status": "open", "role": "dms:intakeResponsible" } })]
     );
-    // one order, bound to the version read
-    assert_eq!(system.orders.borrow().len(), 1);
+    // the report's order, bound to the version read, then the task's own, planned from a fresh read
+    assert_eq!(system.orders.borrow().len(), 2);
+    assert_eq!(system.orders.borrow()[0]["expectVersions"][CH], json!(4));
 
     // the next error: the subject follows
     let failing = with_attrs(
         channel(CH, "Scanner 2", "folder", "failing", Some(room)),
         json!({ "errorRun": 3, "failingSince": NOW, "lastError": "imap.auth", "lastErrorAt": NOW }),
     );
-    let system = tenant_with(with_task(failing.clone(), "dms:intakeResponsible", &subject), room);
+    let mut system = tenant_with(with_task(failing.clone(), "dms:intakeResponsible", &subject), room);
+    system.live = true;
     report_error(&system);
     assert_eq!(
         task_ops(&system),
         vec![json!({ "op": "update", "id": CH, "types": { "tasks:Task": { "subject": subject.replace("3 errors", "4 errors") } } })]
     );
     // the stream works again: active, the task comes off, failingSince ends
-    let system = tenant_with(with_task(failing.clone(), "dms:intakeResponsible", &subject), room);
+    let mut system = tenant_with(with_task(failing.clone(), "dms:intakeResponsible", &subject), room);
+    system.live = true;
     report_channel(&importer(&[room]), &system, &json!({ "channel": CH, "ok": true }), NOW).unwrap();
     assert_eq!(update_of(&system)["failingSince"], Value::Null);
     assert!(update_of(&system).get("failingSince").is_some());
@@ -2110,12 +2128,13 @@ fn a_failing_channel_carries_the_task_of_the_intake_role() {
 
     // set back by hand (paused, retired, active) while failing: the task comes off as well
     for state in ["paused", "retired", "active"] {
-        let system = tenant_with(with_task(failing.clone(), "dms:intakeResponsible", &subject), room);
-        let caller = Fake {
+        let mut system = tenant_with(with_task(failing.clone(), "dms:intakeResponsible", &subject), room);
+        let mut caller = Fake {
             may_on: vec![(CH.into(), "write@dms:Channel".into())],
             ..Fake::default()
         }
         .with(CH, json!({ "id": CH }));
+        system.share_live(&mut caller);
         set_channel_state(&caller, &system, &json!({ "channel": CH, "state": state })).unwrap();
         assert_eq!(caller.ops()[0]["types"]["dms:Channel"]["failingSince"], Value::Null, "{state}");
         assert_eq!(
@@ -2157,4 +2176,70 @@ fn the_task_of_a_failing_channel_leaves_others_alone() {
         report_channel(&importer(&[room]), &system, &json!({ "channel": CH, "ok": true }), NOW).unwrap();
         assert!(task_ops(&system).is_empty(), "{state}: {:?}", system.ops());
     }
+}
+
+/// A task write the carrier may not make (no right on `tasks:Task`, or no module `tasks`) never
+/// stops the report: the channel turns failing all the same, and the answer says `denied`.
+#[test]
+fn a_report_is_kept_when_the_task_cannot_be_written() {
+    let room = "r-ch-own";
+    let v = with_attrs(channel(CH, "Scanner 2", "folder", "active", Some(room)), json!({ "errorRun": 2 }));
+    let mut system = tenant_with(v, room);
+    system.live = true;
+    system.tasks_denied = true;
+    let out = atomically(&[&system], || {
+        report_channel(
+            &importer(&[room]),
+            &system,
+            &json!({ "channel": CH, "error": { "code": "imap.auth" } }),
+            NOW,
+        )
+    })
+    .unwrap();
+    assert_eq!((out["state"].clone(), out["task"].clone()), (json!("failing"), json!("denied")));
+    assert_eq!(update_of(&system)["state"], "failing");
+    assert!(task_ops(&system).is_empty());
+}
+
+/// A task someone closed while the channel still fails stays closed (not reopened, its subject
+/// not touched); it goes when the channel works again; a new failure after that gets a fresh task.
+/// A task whose role someone rewrote (the kernel's commit hooks do not stop that yet) is not the
+/// module's any more: left and counted.
+#[test]
+fn a_closed_task_stays_closed_and_a_new_failure_gets_a_fresh_one() {
+    let room = "r-ch-own";
+    let failing = with_attrs(
+        channel(CH, "Scanner 2", "folder", "failing", Some(room)),
+        json!({ "errorRun": 3, "failingSince": NOW, "lastError": "imap.auth", "lastErrorAt": NOW }),
+    );
+    let report = |system: &Fake, body: Value| {
+        let mut b = body;
+        b["channel"] = json!(CH);
+        report_channel(&importer(&[room]), system, &b, NOW).unwrap()
+    };
+    for closed in ["done", "cancelled"] {
+        let mut v = with_task(failing.clone(), "dms:intakeResponsible", "old");
+        v["parts"][1]["attributes"]["status"] = json!(closed);
+        let mut system = tenant_with(v, room);
+        system.live = true;
+        let out = report(&system, json!({ "error": { "code": "imap.auth" } }));
+        assert_eq!(out["task"], "leftClosed", "{closed}");
+        assert!(task_ops(&system).is_empty(), "{closed}: {:?}", system.ops());
+        // working again: the closed task goes
+        let out = report(&system, json!({ "ok": true }));
+        assert_eq!(out["task"], "detached");
+        // failing again three times: a fresh open task
+        for _ in 0..3 {
+            report(&system, json!({ "error": { "code": "imap.auth" } }));
+        }
+        let attach: Vec<Value> = task_ops(&system).into_iter().filter(|o| o["op"] == "attach").collect();
+        assert_eq!(attach.len(), 1, "{:?}", system.ops());
+        assert_eq!(attach[0]["values"]["status"], "open");
+    }
+    let mut system = tenant_with(with_task(failing, "dms:preparationResponsible", "rewritten"), room);
+    system.live = true;
+    let out = report(&system, json!({ "error": { "code": "imap.auth" } }));
+    assert_eq!(out["task"], "foreign");
+    report(&system, json!({ "ok": true }));
+    assert!(task_ops(&system).is_empty(), "{:?}", system.ops());
 }

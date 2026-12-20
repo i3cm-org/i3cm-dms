@@ -49,6 +49,12 @@ pub struct Parts {
 /// Plans the deletion of the parts of `archive` within `limit`, read as `system`; writes nothing.
 /// A target that is not bound to its whole is refused with `dms.not_a_part`.
 pub fn plan_delete_parts(system: &dyn Host, archive: &str, limit: usize) -> Result<Parts, String> {
+    plan_delete_some(system, archive, limit, &|_, _| true)
+}
+
+/// As [`plan_delete_parts`], but only the direct parts of `archive` for which `select` (id, view)
+/// holds, each with all of its own parts; the others are passed over and not counted.
+pub fn plan_delete_some(system: &dyn Host, archive: &str, limit: usize, select: &dyn Fn(&str, &Value) -> bool) -> Result<Parts, String> {
     let view = system.get(archive)?;
     let mut walk = Walk {
         system,
@@ -58,6 +64,7 @@ pub fn plan_delete_parts(system: &dyn Host, archive: &str, limit: usize) -> Resu
         out: Parts::default(),
         seen: HashSet::from([archive.to_string()]),
         me: None,
+        select,
     };
     walk.empty(archive, &view, 0)?;
     walk.out.deleted = walk.out.ops.len();
@@ -84,6 +91,8 @@ struct Walk<'a> {
     seen: HashSet<String>,
     /// The carrier's account, read once when a loose part is met.
     me: Option<String>,
+    /// Which direct parts of the archive are deleted.
+    select: &'a dyn Fn(&str, &Value) -> bool,
 }
 
 impl Walk<'_> {
@@ -120,6 +129,9 @@ impl Walk<'_> {
                 ));
             }
             check_binding(&pv, &part)?;
+            if depth == 0 && !(self.select)(&part, &pv) {
+                continue;
+            }
             if is_frozen(&pv) {
                 self.out.kept += 1;
                 emptied = false;

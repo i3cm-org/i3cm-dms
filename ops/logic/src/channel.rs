@@ -302,12 +302,12 @@ pub fn set_channel_state(caller: &dyn Host, system: &dyn Host, params: &Value) -
         caller.order(&json!([{ "op": "update", "id": id, "types": { CHANNEL: values } }]))?;
     }
     // the task of a failing channel goes when it leaves `failing` (also when it is retired while
-    // failing); a task left over by a direct write of `state` goes here too
-    let task = channel_task_ops(system, &id, &view, ch.room.as_deref(), state, &Map::new());
-    if !task.is_empty() {
-        system.order(&Value::Array(task))?;
-    }
-    Ok(json!({ "channel": id, "state": state, "previous": ch.state }))
+    // failing); a task left over by a direct write of `state` goes here too. Planned from a fresh
+    // read after the caller's write, in an order of the carrier's own
+    let task = crate::task::sync(system, crate::task::Kind::Channel, &id)?;
+    let mut out = json!({ "channel": id, "state": state, "previous": ch.state });
+    crate::task::answer(&mut out, task);
+    Ok(out)
 }
 
 /// A refused item of a report.
@@ -518,17 +518,19 @@ pub fn report_channel(caller: &dyn Host, system: &dyn Host, params: &Value, now:
     let unchanged = values
         .iter()
         .all(|(k, v)| attribute(&view, CHANNEL, k).unwrap_or(&Value::Null) == v);
-    let mut ops = vec![];
     if !unchanged {
-        ops.push(json!({ "op": "update", "id": id, "types": { CHANNEL: values.clone() } }));
+        system.order(&at_version(
+            &view,
+            json!([{ "op": "update", "id": id, "types": { CHANNEL: values.clone() } }]),
+        ))?;
     }
-    // the task of a failing channel, in the same order: attached when it turns failing, its
-    // subject kept current while it fails, detached when it leaves `failing`
-    ops.extend(channel_task_ops(system, &id, &view, ch.room.as_deref(), &state, &values));
-    if !ops.is_empty() {
-        system.order(&at_version(&view, Value::Array(ops)))?;
-    }
-    Ok(json!({ "channel": id, "state": state, "errorRun": error_run }))
+    // the task of a failing channel, from a fresh read after the report's write: attached when it
+    // turns failing, its subject kept current while it fails, detached when it leaves `failing`;
+    // a task write the carrier may not make is skipped, the report is kept
+    let task = crate::task::sync(system, crate::task::Kind::Channel, &id)?;
+    let mut out = json!({ "channel": id, "state": state, "errorRun": error_run });
+    crate::task::answer(&mut out, task);
+    Ok(out)
 }
 
 /// `mayIngest {channel} -> {ok}`: unknown ids, objects that are no channel and channels without a
@@ -794,7 +796,7 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
                 "run dms:upgradeStock first (its step readers removes them), then move the channel",
             ));
         }
-        if let Some(d) = first_foreign_arrival(system, &id, view)? {
+        if let Some(d) = first_foreign_arrival(caller, system, &id, view)? {
             return Err(error(
                 "dms.channel_foreign_documents",
                 "a document of this channel carries a type of another module, which the module cannot move",
@@ -843,8 +845,13 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             system.order(&json!([attach]))?;
             let seen = system.get(&id).is_ok_and(|v| crate::view::rooms_of(&v).contains(&room));
             if !seen {
+                // as below: the error aborts the call, the attach with it
                 return Err(not_its_room());
             }
+            // the rules of the room, now that the object is known to lie in it. The attach is
+            // taken back only because the operation's error aborts the call's one order (the
+            // kernel keeps no savepoints): nothing may catch this error
+            room_rules(system, &id, &room)?;
             system.order(&json!([link]))?;
         }
     }
@@ -853,13 +860,15 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
 
 /// The first document at the channel's `arrivals` that carries a type of another module, read page
 /// by page (at most [`ARRIVALS_PAGE`] at a time) and stopping at the first.
-fn first_foreign_arrival(system: &dyn Host, id: &str, view: &Value) -> Result<Option<String>, String> {
+fn first_foreign_arrival(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value) -> Result<Option<String>, String> {
     let first = listed(view, crate::source::END_ARRIVALS);
     let truncated = view
         .get("referencesTruncated")
         .and_then(Value::as_array)
         .is_some_and(|t| t.iter().any(|x| x.as_str() == Some(crate::source::END_ARRIVALS)));
-    let foreign = |d: &String| system.get(d).is_ok_and(|v| has_foreign_type(&v));
+    // read as the caller: the module that adopted the channel reads its own types, which the
+    // carrier's view never shows; a document the caller cannot read counts as none
+    let foreign = |d: &String| caller.get(d).is_ok_and(|v| has_foreign_type(&v));
     if !truncated {
         return Ok(first.iter().find(|d| foreign(d)).cloned());
     }
@@ -885,14 +894,6 @@ const ARRIVALS_PAGE: u32 = 100;
 /// groups, records of the kernel; no document carries one).
 pub fn has_foreign_type(view: &Value) -> bool {
     foreign_types(view).next().is_some()
-}
-
-/// Whether a channel is owned by another module: it carries an explicit type of another module
-/// besides a task part (`tasks:Task`), which any module may attach to an object of its process
-/// and which says nothing about who owns the object; dms attaches one itself to its failing
-/// channels.
-pub fn has_owner_type(view: &Value) -> bool {
-    foreign_types(view).any(|t| t != crate::task::TASK)
 }
 
 fn foreign_types(view: &Value) -> impl Iterator<Item = &str> {
@@ -923,17 +924,41 @@ fn not_its_room() -> String {
     )
 }
 
-/// The checks of `room` in `adoptChannel`: a room (read as `system`), not the root room nor a room
-/// of dms, no other channel's room, and whether the object lies in it. The kernel lists in an
+/// The checks of `room` in `adoptChannel`: a room (read as `system`) the object lies in; only then
+/// the rules of the room ([`room_rules`]): before, every refusal is the generic "not a room the
+/// object lies in". The kernel lists in an
 /// object's `rooms` only the rooms the reader may read, and shows the object only to a reader of
 /// one of its types: the carrier `system` reads every room but no type of another module, the
 /// caller (`object`, its view) reads its object but perhaps no room. A room either lists counts;
 /// the carrier's view, when it can read the object, is the whole truth; otherwise the answer is
 /// [`LiesIn::Unknown`].
 fn check_adopt_room(system: &dyn Host, object: &Value, id: &str, room: &str) -> Result<LiesIn, String> {
-    let Some(room_view) = system.get(room).ok().filter(|v| has_type(v, ROOM)) else {
+    if !system.get(room).is_ok_and(|v| has_type(&v, ROOM)) {
         return Err(not_its_room());
+    }
+    // whether the object lies in it comes first: until that is known, every other refusal is the
+    // same generic one, so that the operation tells nothing about rooms the object is not in
+    let listed_in = |v: &Value| crate::view::rooms_of(v).iter().any(|r| r == room);
+    let lies_in = match system.get(id) {
+        Ok(v) if listed_in(&v) => LiesIn::Yes,
+        _ if listed_in(object) => LiesIn::Yes,
+        Ok(_) => LiesIn::No,
+        // only "not found" (the carrier reads no type of the object) is unknown; any other failed
+        // read fails the operation
+        Err(e) if crate::is_not_found(&e) => LiesIn::Unknown,
+        Err(e) => return Err(e),
     };
+    match lies_in {
+        LiesIn::No => Err(not_its_room()),
+        LiesIn::Yes => room_rules(system, id, room).map(|()| LiesIn::Yes),
+        LiesIn::Unknown => Ok(LiesIn::Unknown),
+    }
+}
+
+/// The rules of an adopted channel's room, checked once the object is known to lie in it: not the
+/// root room nor a room of dms, no other channel's room.
+fn room_rules(system: &dyn Host, id: &str, room: &str) -> Result<(), String> {
+    let room_view = system.get(room)?;
     let module_rooms: Vec<String> = system
         .rooms()
         .ok()
@@ -954,13 +979,7 @@ fn check_adopt_room(system: &dyn Host, object: &Value, id: &str, room: &str) -> 
             "give the object's own room; a room is the room of one channel only",
         ));
     }
-    let listed_in = |v: &Value| crate::view::rooms_of(v).iter().any(|r| r == room);
-    Ok(match system.get(id) {
-        Ok(v) if listed_in(&v) => LiesIn::Yes,
-        _ if listed_in(object) => LiesIn::Yes,
-        Ok(_) => LiesIn::No,
-        Err(_) => LiesIn::Unknown,
-    })
+    Ok(())
 }
 
 /// The attributes of a channel only the module's carriers write: they decide who may deliver
@@ -981,34 +1000,6 @@ fn readers_managed(why: &str) -> String {
         "this part of a channel is set by the module only",
         json!({ "what": "channelReaders", "hint": why }),
     )
-}
-
-/// The operations that bring the task of channel `id` (read as `view`, its room `room`) in step
-/// with `state`, once `values` are written over the channel in the same order: an open task of
-/// `dms:intakeResponsible` while it is `failing`, none otherwise. Only at a channel whose room the
-/// module made ([`is_dms_room`]): an adopted channel's process belongs to the module that owns it,
-/// which may attach its own task. A task part of someone else is never touched
-/// ([`crate::task::task_ops`]).
-pub fn channel_task_ops(
-    system: &dyn Host,
-    id: &str,
-    view: &Value,
-    room: Option<&str>,
-    state: &str,
-    values: &Map<String, Value>,
-) -> Vec<Value> {
-    let failing = state == STATE_FAILING;
-    if !failing && crate::task::held(view) == crate::task::Held::None {
-        return vec![];
-    }
-    let Some(room) = room else {
-        return vec![];
-    };
-    if !is_dms_room(system, room) {
-        return vec![];
-    }
-    let want = failing.then(|| crate::task::channel_subject_of(view, values));
-    crate::task::task_ops(id, view, crate::task::ROLE_INTAKE, want.as_deref())
 }
 
 /// Whether `room` is a room the module made for a channel: directly under the module room `dms`

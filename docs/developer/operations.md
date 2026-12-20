@@ -567,7 +567,9 @@ their parameters, answers and errors in the client contract
   takes a channel that is no scan source with a room `dms` made,
   `deleteScanSource` a scan source (`dms.bad_params`); not frozen
   (`object.frozen`), without documents at `imports` or `arrivals`
-  (`dms.source_in_use`, `documents`). One order: unlink every reader (the hook
+  (`dms.source_in_use`, `documents`), without a task part that is not the
+  module's (`dms.foreign_task`, since 0.6.0-alpha.3; the module's own task goes
+  with the channel). One order: unlink every reader (the hook
   revokes), delete the channel, delete its room. `keeper` deletes channels and
   scan sources everywhere and rooms in `dms`; `channelAdmin` and `sourceAdmin`
   no longer delete either directly.
@@ -862,13 +864,15 @@ The steps, in this order:
 6. **Channels** (since 0.6.0-alpha.1). Each document with `source` and without
    `channel` that is not frozen gets `channel` set to its source. Left with
    `source` only (unmigratable): documents whose channel has no room
-   (`channels.withoutRoom`; the filing rule could not place them) and documents
-   with a type of another module (`channels.foreignTypes`).
+   (`channels.withoutRoom`; the filing rule could not place them). A document
+   with a type of another module is refused by the kernel (the filing rule's
+   carrier may not place it) and marked as a failure (since 0.6.0-alpha.3;
+   `channels.foreignTypes` is gone).
 7. **Readers** (since 0.6.0-alpha.2). Each channel with a room `dms` made that
    is not frozen: the readers its scan source kept are linked at
    `channelReaders` and unlinked from `readers` (a move), and for each reader
    without its assignment at the room the link is ended and made again, in one
-   order; at a channel known to be adopted (another module's type, or no scan
+   order; at a channel known to be adopted (since 0.6.0-alpha.3: no scan
    source and a room not directly under `dms`) every reader left is unlinked
    (`readers.removedAdopted`); a room that cannot be read fails the step for the
    channel; a scan source in a moved room is passed over (`readers.roomMoved`); the module's hook `keepReaders`
@@ -886,17 +890,25 @@ The steps, in this order:
    (`contentHash.otherMethod`). Only the current version changes: earlier
    versions, and backups of them, keep the old value; only the kernel's
    redaction removes it from the history.
-10. **Tasks** (since 0.6.0-alpha.3), in four parts `taskChannels`,
+10. **Input hash** (since 0.6.0-alpha.3), in two parts `inputRenderRecords`
+   and `inputUnpackRecords`: each record without `inputSha256` gets the hash of
+   its document's current content (`_content.sha256`), taking its work to be on
+   that content. Counted in `inputSha256`: `renderRecords`, `unpackRecords`
+   (looked at), `filled`, `withoutContent` (the document is gone or has no
+   content: left, and not looked at again in the pass).
+11. **Tasks** (since 0.6.0-alpha.3), in four parts `taskChannels`,
    `taskRenderRecords`, `taskUnpackRecords` and `taskMarks`: each failing
    channel whose room `dms` made, each record given up and each final failure
    mark gets its task (`tasks:Task`, see [types.md](types.md#tasks-since-060-alpha3)),
    or its subject brought up to date; a task in step writes nothing, so a
    second run writes nothing. Counted in `tasks`: `channels`, `renderRecords`,
-   `unpackRecords`, `marks` (looked at), `attached`, `updated`, `detached`
-   and `foreign` (an open object whose task part has a role outside `dms`:
-   left). Adopted channels are looked at and get none. The lifecycle hook
-   writes no tasks.
-11. **Report** (`report`). Counts the final failure marks (below) for the last
+   `unpackRecords`, `marks` (looked at), `attached`, `updated`, `detached`,
+   `foreign` (an open object whose task part has another role: left),
+   `blocked` (a task of the module with a parent, subtasks or a recurrence:
+   left), `denied` (the carrier may not write the task: skipped) and
+   `leftClosed` (closed by a person while the object is open: left). Adopted
+   channels are looked at and get none. The lifecycle hook writes no tasks.
+12. **Report** (`report`). Counts the final failure marks (below) for the last
    answer. It only reads, in a call of its own: a call that handled objects
    ends before it (`next` names the step `report`), so that a slow report
    never takes the last section's work back with it. It reads at most 1000
@@ -918,7 +930,8 @@ over drops out of it:
 | 7 | `dms:upgradeReaders` | channels with a room, not frozen: whether a reader or an assignment is missing is no filter, so this step compares |
 | 8 | `dms:upgradeRoom` | documents with `channel` that lie in no channel's room (`not(_room.channel.exists())`), not frozen |
 | 9 | `dms:upgradeContentHash` | documents with `contentHash`, not frozen |
-| 10 | `dms:upgradeTaskChannels`, `dms:upgradeTaskRenderRecords`, `dms:upgradeTaskUnpackRecords`, `dms:upgradeTaskMarks` | failing channels with a room (the step passes over adopted ones), records given up, final marks; they stay in the search while open, and a pass ends when nothing is written |
+| 10 | `dms:upgradeInputRender`, `dms:upgradeInputUnpack` | records without `inputSha256` |
+| 11 | `dms:upgradeTaskChannels`, `dms:upgradeTaskRenderRecords`, `dms:upgradeTaskUnpackRecords`, `dms:upgradeTaskMarks` | failing channels with a room (the step passes over adopted ones), records given up, final marks; they stay in the search while open, and a pass ends when nothing is written |
 
 A query may follow reference ends only through a named filter alone, so
 these are named filters, not expressions of the operation. Frozen
@@ -1112,45 +1125,47 @@ It writes only what changes:
    lies in another archive whose record is not finished (no attempt yet, or
    `partial`) gets `unpackState = waiting`. Mails get none. A second record of
    a kind is deleted.
-2. **First or replaced content.** The hook writes no `contentHash` (since
-   0.6.0-alpha.3) and keeps no copy of the earlier hash: new content replaces
-   earlier content when the document shows work on earlier content (a record
-   of either kind, images, parts, `duplicateOf`, a type or `unpackState` of an
-   earlier version; `md` alone does not count, a module may write it before
-   the content in the order that creates the document). Otherwise it is the
-   first content: nothing more (this also ends the hook chain). Content written
-   again with the same bytes counts as replaced: the work starts again.
-   Documents without content, content for which the kernel reports no hash,
-   mails and documents whose `contentHash` has another method (another prefix
-   than `sha256:`) are left alone; for those the owning module also keeps the
-   parts of an archive.
-3. **Replaced content.** The hook ends `md` and `mdplain`,
-   deletes the images, ends the link `duplicateOf`, and resets the records
-   (the docling fields and the backlog mark included) with the new media type
-   (or deletes a record of a kind the new media type no longer has), so that
-   the document falls into its work list again. A
-   renderer or unpacker that holds the lock on a record makes the whole order
-   fail with `lock.held` (the module adds a hint): the new content is refused
-   until the lock is released. A renderer that works without a lock fails
-   later at the record's version.
-   Records attached by earlier versions are detached.
-4. **Parts of an archive** with replaced content are deleted, at most 50
-   documents per order and the innermost first (an archive inside goes only
-   once it is empty); frozen parts are kept. Parts left over (`partsMore` or
-   `partsKept` in the hook's answer) end the hook without an error; the
-   unpacking record is then marked `stale` (also for a document that is no
-   archive any more) and stays off the unpackers' list until a clerk clears it
-   with `retry` (`what: "unpack"`).
+2. **Same or new content?** The kernel runs the hook on every content write,
+   also of the same bytes, and passes no earlier hash. Each record keeps the
+   hash of the content its work is on (`inputSha256`, since 0.6.0-alpha.3,
+   written when the record is created, reset, and with each result); the hook
+   compares it with `_content.sha256`:
+   * equal at every record: the same bytes again, nothing starts again; only a
+     rendering record whose media type changed is reset, and `md` and
+     `mdplain` are ended;
+   * a record without `inputSha256` (made before this version and not yet
+     filled by `upgradeStock`): unknown, its hash is filled, nothing else;
+   * different at a record: new content (step 3).
 
-The carrier deletes only documents bound to the archive by `container`; any
-other target stops the hook with `dms.not_a_part`, nothing is written, and the
-new content is refused: a clerk unlinks `container` at the named document or
-deletes it, then writes the content again. A part the carrier may not delete
-refuses the new content as a whole: a part under someone else's lock, opened
-in an online office, or carrying a type of another module (deleting needs the
-right for every type). Release it, or a clerk unlinks it from the archive, then
-write the content again. Needs a core that ends a text with
-`"content": null`.
+   **Limit:** a document without any record is unknown and keeps its `md`;
+   until the kernel passes the earlier hash to the hook, a document without a
+   record keeps its old `md` when its content is replaced. Documents without
+   content, content without a hash, mails and documents whose `contentHash`
+   has another method (another prefix than `sha256:`) are left alone. The hook
+   writes no `contentHash`.
+3. **New content.** The hook ends `md` and `mdplain`, ends the link
+   `duplicateOf`, detaches what earlier versions attached (`dms:Rendition`,
+   `dms:UnpackAttempt`, and `unpackState`), and resets the records (the
+   docling fields and the backlog mark included) with the new media type and
+   hash (or deletes a record of a kind the new media type no longer has), so
+   that the document falls into its work list again. A renderer or unpacker
+   that holds the lock on a record makes the whole order fail with `lock.held`
+   (the module adds a hint): the new content is refused until the lock is
+   released. A renderer that works without a lock fails later at the record's
+   version.
+4. **Images and parts are not deleted in the hook.** The images of the
+   earlier `md` go when new `md` is stored (`render`). The parts of an archive
+   are reconciled by the next unpacking: the reset counts the record's
+   `unpackRun` up, parts stored in a run carry it as `archiveRun`, `addParts`
+   keeps a part with the same path and `sha256` and replaces the others it
+   is sent, and `finishUnpack` deletes the parts of earlier runs left over
+   (see the drone contract). An archive with parts whose new content is no
+   archive keeps its unpacking record with `unpackState = stale`; it stays off
+   the unpackers' list until a clerk clears the parts with `retry`
+   (`what: "unpack"`).
+
+The hook's answer: `changed`, `replaced`, `records`, and where it applies
+`mediaTypeChanged` and `parts` (`stale` or `reconciledByUnpacking`).
 
 ### Hook `onText`
 

@@ -35,6 +35,10 @@ fn archive(media: &str, container: Option<&str>, parts: &[&str], record: Option<
 fn record(id: &str, document: &str, version: Option<i64>, attrs: Value) -> Value {
     let mut a = attrs;
     a["documentId"] = json!(document);
+    // the record's work is on the archive's current content (`abc`) unless `attrs` names it
+    if a.get("inputSha256").is_none() {
+        a["inputSha256"] = json!("abc");
+    }
     let mut v = json!({ "id": id, "types": [ { "type": UR } ], "parts": [ { "type": UR, "attributes": a } ], "references": { "document": [document] } });
     if let Some(n) = version {
         v["_version"] = json!(n);
@@ -1061,10 +1065,8 @@ fn an_error_answer_would_keep_the_record_of_an_archive_without_content() {
 }
 
 /// The way through: an archive loses its content, the unpacker's call deletes its record; new
-/// content of an archive media type gives it a new record (the content hook). New content deletes
-/// the parts stored before the removal, also the same content again (the module keeps no copy of
-/// an earlier hash; the parts tell that there was earlier content), and parts kept or left for
-/// later make the new record `stale`.
+/// content of an archive media type gives it a new record (the content hook), which names a new
+/// run: the parts stored before are reconciled by the next unpacking, never deleted in the hook.
 #[test]
 fn an_archive_without_content_gets_a_new_record_with_new_content() {
     let (caller, system) = hosts(without_content());
@@ -1101,30 +1103,17 @@ fn an_archive_without_content_gets_a_new_record_with_new_content() {
     };
     let one = vec!["p1".to_string()];
 
-    // the same content: replaced all the same (the old key equal to it says nothing any more), the
-    // parts go, the record is not stale
-    let (out, ops, state) = hook_on("abc", &one, false);
-    assert_eq!(out["replaced"], true);
-    assert_eq!(state, None, "not stale");
-    assert!(ops.contains(&json!({ "op": "delete", "id": "p1" })), "{ops:?}");
-
-    // other content: replaced, the parts go; the record is not stale
-    let (out, ops, state) = hook_on("def", &one, false);
-    assert_eq!(out["replaced"], true);
-    assert_eq!(state, None, "not stale");
-    assert!(ops.contains(&json!({ "op": "delete", "id": "p1" })));
-
-    // other content with a frozen part: the part is kept, the record is stale
-    let (out, ops, state) = hook_on("def", &one, true);
-    assert_eq!((out["replaced"].clone(), out["partsKept"].clone()), (json!(true), json!(1)));
-    assert_eq!(state, Some(json!("stale")));
-    assert!(!ops.contains(&json!({ "op": "delete", "id": "p1" })));
-
-    // other content with more parts than one call deletes: the record is stale
-    let many: Vec<String> = (1..=60).map(|i| format!("p{i}")).collect();
-    let (out, _, state) = hook_on("def", &many, false);
-    assert_eq!((out["replaced"].clone(), out["partsMore"].clone()), (json!(true), json!(true)));
-    assert_eq!(state, Some(json!("stale")));
+    // the record is gone, so the earlier content is unknown: nothing is replaced, the parts stay
+    // and the new record names a new run, so that the next unpacking keeps the parts whose path
+    // and bytes are unchanged and deletes the others
+    for (sha, frozen) in [("abc", false), ("def", false), ("def", true)] {
+        let (out, ops, state) = hook_on(sha, &one, frozen);
+        assert_eq!(out["replaced"], false, "{sha}");
+        assert_eq!(state, None, "not stale");
+        assert!(ops.iter().all(|o| o["op"] != "delete"), "{ops:?}");
+        let created = ops.iter().find(|o| o["op"] == "create").unwrap();
+        assert_eq!(created["types"][UR]["unpackRun"], 1);
+    }
 }
 
 /// An archive inside another, `waiting`, without content: the record is deleted before the
@@ -1162,46 +1151,182 @@ fn tasked(mut system: Fake, role: &str, subject: &str) -> Fake {
 }
 
 /// The third failure gives the unpacking up: the carrier attaches the task of the role responsible
-/// for the preparation to the record (never to the archive), in the same call; a later success
-/// takes it off; a task part of another module is left as it is.
+/// for the preparation to the record (never to the archive), from a fresh read after the record is
+/// written, in the same call; a later success takes it off; a task part of another module is left
+/// as it is. The subject names the document's id, never its title or file name.
 #[test]
 fn unpacking_given_up_carries_a_task_until_it_comes_through() {
+    let subject = format!("Unpacking of document {ID} given up: failed 3 times");
     let given_up = json!({ "op": "attach", "id": REC, "type": "tasks:Task", "values": {
-        "subject": "Unpacking of \"a.zip\" given up: failed 3 times", "status": "open", "role": "dms:preparationResponsible" } });
+        "subject": subject, "status": "open", "role": "dms:preparationResponsible" } });
+    let live = |(mut caller, mut system): (Fake, Fake)| {
+        system.share_live(&mut caller);
+        (caller, system)
+    };
     for (tries, attached) in [(1, false), (2, true)] {
-        let (caller, system) = hosts(archive(
+        let (caller, system) = live(hosts(archive(
             "application/zip",
             None,
             &[],
             Some(json!({ "unpackOutcome": "failed", "unpackTries": tries })),
-        ));
-        finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "failed" }), NOW).unwrap();
+        )));
+        let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "failed" }), NOW).unwrap();
         assert_eq!(
             system.ops(),
             if attached { vec![given_up.clone()] } else { vec![] },
             "tries {tries}"
         );
+        assert_eq!(out.get("task").is_some(), attached);
     }
     // tried again after it was given up (an unpacker took it anyway): the task goes on success
     let rec = json!({ "unpackOutcome": "failed", "unpackTries": 3 });
-    let (caller, system) = hosts(archive("application/zip", None, &[], Some(rec.clone())));
-    let system = tasked(
-        system,
-        "dms:preparationResponsible",
-        "Unpacking of \"a.zip\" given up: failed 3 times",
-    );
-    finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "empty" }), NOW).unwrap();
+    let (mut caller, system) = hosts(archive("application/zip", None, &[], Some(rec.clone())));
+    let mut system = tasked(system, "dms:preparationResponsible", &subject);
+    system.share_live(&mut caller);
+    let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "empty" }), NOW).unwrap();
     assert_eq!(system.ops(), vec![json!({ "op": "detach", "id": REC, "type": "tasks:Task" })]);
-    // another module's task at the record: neither changed nor taken off, and none beside it
-    for outcome in ["failed", "empty"] {
-        let (caller, system) = hosts(archive(
-            "application/zip",
-            None,
-            &[],
-            Some(json!({ "unpackOutcome": "failed", "unpackTries": 2 })),
-        ));
-        let system = tasked(system, "audit:reviewer", "theirs");
-        finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": outcome }), NOW).unwrap();
-        assert!(system.ops().is_empty(), "{outcome}: {:?}", system.ops());
+    assert_eq!(out["task"], "detached");
+    // another module's task at the record, or another role of the module: neither changed nor
+    // taken off, and none beside it
+    for role in ["audit:reviewer", "dms:stockResponsible"] {
+        for outcome in ["failed", "empty"] {
+            let (mut caller, system) = hosts(archive(
+                "application/zip",
+                None,
+                &[],
+                Some(json!({ "unpackOutcome": "failed", "unpackTries": 2 })),
+            ));
+            let mut system = tasked(system, role, "theirs");
+            system.share_live(&mut caller);
+            let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": outcome }), NOW).unwrap();
+            assert!(system.ops().is_empty(), "{outcome}: {:?}", system.ops());
+            assert_eq!(
+                out.get("task").cloned(),
+                (outcome == "failed").then(|| json!("foreign")),
+                "{role} {outcome}"
+            );
+        }
     }
+}
+
+/// A part of the archive at `path`, with the content hash `sha`, stored in run `run` (if any).
+fn stored_part(id: &str, path: &str, sha: &str, run: Option<i64>, frozen: bool) -> Value {
+    let mut attrs = json!({ "archivePath": path, "archiveId": ID, "title": path });
+    if let Some(r) = run {
+        attrs["archiveRun"] = json!(r);
+    }
+    json!({ "id": id, "frozen": frozen, "types": [{ "type": "dms:Document" }], "parts": [{ "type": "dms:Document", "attributes": attrs }],
+            "content": { "sha256": sha, "mediaType": "application/pdf" }, "references": { "container": [ID], "parts": [] } })
+}
+
+/// An archive with new content (its record in run 2) and parts of the earlier content (run 1).
+fn reconciling(parts: Vec<Value>, record: Value) -> (Fake, Fake) {
+    let ids: Vec<&str> = parts.iter().map(|p| p["id"].as_str().unwrap()).collect();
+    let (caller, mut system) = hosts(archive("application/zip", None, &ids, Some(record)));
+    system.created["dms-part-00000000-0000-0000-0000-000000000001-2"] = json!("part-2");
+    for p in parts {
+        system.views.insert(p["id"].as_str().unwrap().into(), p.clone());
+        system.query_items.push(p);
+    }
+    (caller, system)
+}
+
+fn with_sha(mut p: Value, sha: &str) -> Value {
+    p["sha256"] = json!(sha);
+    p
+}
+
+/// New content of an archive: the next unpacking keeps a part of the earlier run whose path and
+/// bytes are unchanged (confirmed for this run, no new part), replaces one with other bytes or
+/// without a hash, and refuses a path stored in this run already, as before.
+#[test]
+fn adding_parts_after_new_content_keeps_the_unchanged_ones() {
+    let same = "1".repeat(64);
+    let other = "2".repeat(64);
+    let (caller, system) = reconciling(
+        vec![
+            stored_part("k1", "keep.pdf", &same, Some(1), false),
+            stored_part("r1", "change.pdf", &same, None, false),
+            stored_part("r2", "nohash.pdf", &same, Some(1), false),
+        ],
+        json!({ "unpackRun": 2 }),
+    );
+    let out = add_parts(
+        &caller,
+        &system,
+        &params(vec![
+            with_sha(part("keep.pdf", 1), &same.to_uppercase()),
+            with_sha(part("change.pdf", 2), &other),
+            part("nohash.pdf", 3),
+        ]),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(out["parts"][0], json!({ "path": "keep.pdf", "id": "k1", "kept": true }));
+    assert_eq!(out["replaced"], 2);
+    let ops = system.ops();
+    assert!(
+        ops.contains(&json!({ "op": "update", "id": "k1", "types": { "dms:Document": { "archiveRun": 2 } } })),
+        "{ops:?}"
+    );
+    assert!(ops.contains(&json!({ "op": "delete", "id": "r1" })) && ops.contains(&json!({ "op": "delete", "id": "r2" })));
+    let created: Vec<&Value> = ops.iter().filter(|o| o["op"] == "create").collect();
+    assert_eq!(created.len(), 2, "{ops:?}");
+    assert!(created.iter().all(|c| c["types"]["dms:Document"]["archiveRun"] == 2));
+    // the record counts every part of the call, kept ones included
+    assert_eq!(caller.ops()[0]["types"][UR]["unpackParts"], 3);
+
+    // a path stored in this run already: refused as before, also with the same bytes
+    let (caller, system) = reconciling(vec![stored_part("n1", "new.pdf", &same, Some(2), false)], json!({ "unpackRun": 2 }));
+    let e = add_parts(&caller, &system, &params(vec![with_sha(part("new.pdf", 1), &same)]), NOW).unwrap_err();
+    assert!(e.contains("\"dms.duplicate_part\""), "{e}");
+    // a frozen part of the earlier run with other bytes: refused, it cannot go
+    let (caller, system) = reconciling(vec![stored_part("f1", "f.pdf", &same, Some(1), true)], json!({ "unpackRun": 2 }));
+    let e = add_parts(&caller, &system, &params(vec![with_sha(part("f.pdf", 1), &other)]), NOW).unwrap_err();
+    assert!(e.contains("\"dms.duplicate_part\""), "{e}");
+    // an archive whose content never changed (no run): a stored path refuses, as before
+    let (caller, system) = reconciling(vec![stored_part("p1", "p.pdf", &same, None, false)], json!({}));
+    let e = add_parts(&caller, &system, &params(vec![with_sha(part("p.pdf", 1), &same)]), NOW).unwrap_err();
+    assert!(e.contains("\"dms.duplicate_part\""), "{e}");
+    // a malformed hash
+    let (caller, system) = reconciling(vec![], json!({ "unpackRun": 2 }));
+    let e = add_parts(&caller, &system, &params(vec![with_sha(part("x.pdf", 1), "xyz")]), NOW).unwrap_err();
+    assert!(e.contains("parts.sha256"), "{e}");
+}
+
+/// Closing the attempt after new content deletes the parts of the earlier run that this run
+/// neither kept nor replaced, at most 50 per call (an answer with `partsMore` wrote nothing else);
+/// frozen ones stay; `failed` leaves them for the next try.
+#[test]
+fn finishing_after_new_content_deletes_the_parts_left_from_earlier_content() {
+    let sha = "1".repeat(64);
+    let mut parts = vec![
+        stored_part("now", "now.pdf", &sha, Some(2), false),
+        stored_part("fz", "fz.pdf", &sha, Some(1), true),
+    ];
+    parts.extend((0..3).map(|i| stored_part(&format!("old{i}"), &format!("old{i}.pdf"), &sha, None, false)));
+    let rec = json!({ "unpackRun": 2, "unpackOutcome": "partial", "unpackParts": 1 });
+    let (caller, system) = reconciling(parts.clone(), rec.clone());
+    let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap();
+    assert_eq!((out["partsDeleted"].clone(), out["partsKept"].clone()), (json!(3), json!(1)));
+    let deleted: Vec<Value> = system
+        .ops()
+        .into_iter()
+        .filter(|o| o["op"] == "delete")
+        .map(|o| o["id"].clone())
+        .collect();
+    assert_eq!(deleted, vec![json!("old0"), json!("old1"), json!("old2")]);
+    assert_eq!(caller.ops()[0]["types"][UR]["unpackOutcome"], "ok");
+    // failed: nothing deleted
+    let (caller, system) = reconciling(parts, json!({ "unpackRun": 2, "unpackOutcome": "partial", "unpackParts": 0 }));
+    finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "failed" }), NOW).unwrap();
+    assert!(system.ops().iter().all(|o| o["op"] != "delete"));
+    // more than one call deletes: the answer asks for the same call again, the record waits
+    let many: Vec<Value> = (0..60)
+        .map(|i| stored_part(&format!("m{i:02}"), &format!("m{i:02}.pdf"), &sha, Some(1), false))
+        .collect();
+    let (caller, system) = reconciling(many, rec);
+    let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap();
+    assert_eq!((out["partsDeleted"].clone(), out["partsMore"].clone()), (json!(50), json!(true)));
+    assert!(caller.ops().is_empty(), "the record waits for the last call");
 }
