@@ -124,6 +124,11 @@ any more and still has parts), `cleared` marks emptied. A document whose records
 drone is left and stays marked. Running the step on a stock without marks writes nothing.
 `sweepRecords` writes at most one marked document per call.
 
+**Known limit, intake tasks.** A channel on another module's object (for example a mailbox) that
+lies in a room outside the module's rooms gets no intake task when it fails: the module's carrier
+may not attach `tasks:Task` there. Error counting, the state `failing` and the channel views work
+as usual. A kernel change is planned to lift this.
+
 **Who runs `sweepRecords` and `upgradeStock`, and how to get past a lock.** The module schedules
 neither. Today an operator or an agent account with `dms:clerk` in the module room
 (`upgradeStock` also `dms:stockResponsible`) calls them through the API, after an upgrade and then
@@ -135,7 +140,11 @@ has no savepoints yet, so a drone's lock on a record a call means to write fails
   `params.next` (the cursor past it). Retry with the same `after` a few times (three is enough;
   a drone's lock is short), then go on with `params.next`. If an answer lacks `params.next`, call
   with the same `after` and `skip: true`: the first marked document that needs a write is passed
-  over and named in `skipped`. A skipped document is settled in the next full pass.
+  over and named in `skipped`. A skipped document is settled in the next full pass. `skip`
+  applies only to the last part (`pending:`) and is ignored in the others. Two records of the same
+  kind of one document whose end `document` was ended are not relinked and are looked at by every
+  sweep; a clerk's `retry` on the document deletes the second, and the next sweep relinks the
+  one left.
 - `upgradeStock` answers `dms.upgrade_object_failed` with `params.next`: call again with it; it goes
   on after the object and a later pass tries the object again, so a lock never holds the run up.
   A lock or version conflict counts as open, not as a failure.

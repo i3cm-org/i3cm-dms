@@ -86,7 +86,10 @@ are cleared with `sweepRecords` (`{}` first, then `{"after": "<next>"}` until th
 gone. Nothing schedules it: a clerk, an agent or the operator's periodic job calls it. When a call
 answers `dms.sweep_locked` (a drone works on that document), call again with the same `after` a
 few times, then go on with `params.next` (or the same `after` and `skip: true`); the document is
-settled in the next full pass. Details:
+settled in the next full pass. `skip` applies only to the last part (`pending:`) and is ignored
+elsewhere. Two records of the same kind of one document whose link to it was ended are not
+relinked and come up in every sweep; `retry` on the document deletes the second, and the next
+sweep relinks the one left. Details:
 [../developer/operations.md](../developer/operations.md#retry).
 
 A rendering or unpacking given up can also be accepted as it is with `dismiss` (since
@@ -242,6 +245,11 @@ Subjects name ids, never a document's title or file name: a task may be read by 
 read the document. The subject of a failing channel follows each error report. Retiring a channel
 while it fails takes its task off: a retired channel needs no one. A channel adopted from another
 module gets no task of `dms`: the module that owns it runs its process and may attach its own task.
+
+**Known limit:** a channel on another module's object (for example a mailbox) that lies in a room
+outside the module's rooms gets no intake task when it fails, because the module's carrier may not
+attach `tasks:Task` there. Error counting, the state `failing` and the channel views work as usual;
+find such channels by their state. A kernel change is planned to lift this.
 
 **Only the module's own role is the module's.** A task part whose role is not the one of its kind
 (another module's, one attached by hand, or one whose role someone changed) is left as it is,

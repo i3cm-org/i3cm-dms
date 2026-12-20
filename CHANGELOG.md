@@ -93,6 +93,19 @@ A pre-release on the way to 0.6.0.
 - The known limit of 0.6.0-alpha.4 is gone: uploading new content while a renderer or unpacker
   holds the lock on the document's record no longer fails with `lock.held`.
 
+### Known limits
+
+- A channel on another module's object (for example a mailbox) that lies in a room outside the
+  module's rooms gets no intake task (`dms:intakeResponsible`) when it fails: the module's carrier
+  may not attach `tasks:Task` there. Error counting, the state `failing` and the channel views work
+  as usual; only the task is missing. A kernel change is planned to lift this.
+- `skip` of `sweepRecords` applies only to its last part (`pending:`); in the other parts it is
+  ignored.
+- Two records of the same kind of one document whose end `document` was ended are never relinked
+  (the sweep relinks only a document's single record of a kind) and are looked at again by every
+  sweep; a clerk's `retry` on the document deletes the second, and the next sweep relinks the
+  one left.
+
 ## 0.6.0-alpha.4
 
 Requires kernel 0.12.7 or later and **the module `tasks` 0.7.0-alpha.11 or later** (was 0.7.0-alpha.9):
