@@ -65,6 +65,15 @@ pub const SWEEP_SKIP_AFTER_SECONDS: i64 = 420;
 pub const SWEEP_WRITES_AFTER_SKIP: u64 = 4;
 /// Lateness from which a run passes over a page and writes nothing.
 pub const SWEEP_SKIP_PAGE_AFTER_SECONDS: i64 = 600;
+/// Seconds after the end of a full pass (every part) before the next one starts; runs in between
+/// look only at the documents with the mark of new content.
+pub const SWEEP_FULL_PASS_SECONDS: i64 = 86_400 - 15 * 60;
+/// The cursor of a pass that looks only at the documents with the mark of new content.
+const PENDING_START: &str = "pending:";
+/// The value of the state with the lateness handed on.
+const CARRIED: &str = "carriedLateness";
+/// The value of the state that tells a stored cursor belongs to a full pass.
+const FULL_PASS: &str = "fullPass";
 /// Pages looked at most per run.
 pub const SWEEP_MAX_STEPS: u64 = 40;
 /// The time budget of a run, in milliseconds, where the host has a clock.
@@ -116,16 +125,33 @@ pub fn sweep_schedule(caller: &dyn Host, system: &dyn Host, params: &Value, now:
             json!({ "param": "scheduled", "hint": "the kernel passes scheduled to every run of a schedule" }),
         ));
     };
-    let late = parse_rfc3339(now).map_or(0, |(n, _)| n - due);
-    let mode = mode(late);
+    let own_late = parse_rfc3339(now).map_or(0, |(n, _)| n - due).max(0);
     let state = read_state(system)?;
-    let start = state
-        .as_ref()
-        .and_then(|(_, v)| v.get("cursor"))
+    let value = |k: &str| state.as_ref().and_then(|(_, v)| v.get(k));
+    // the lateness an earlier occurrence reached before it came through by writing less: the item
+    // after its last write is the one its tries failed at, so this run goes on from there
+    let carry = value(CARRIED).and_then(Value::as_i64).unwrap_or(0).max(0);
+    let late = own_late + carry;
+    let mode = mode(late);
+    let stored = value("cursor")
         .and_then(Value::as_str)
         .filter(|c| valid_cursor(c))
         .map(String::from);
+    let now_secs = parse_rfc3339(now).map_or(due, |(n, _)| n);
+    // a full pass is due when none ended in the last day (or ever)
+    let full_due = value("passEndedAt")
+        .and_then(Value::as_str)
+        .and_then(parse_rfc3339)
+        .is_none_or(|(e, _)| now_secs - e >= SWEEP_FULL_PASS_SECONDS);
+    // a pass under way goes on where it stopped; otherwise a full pass when due, else only the
+    // documents with the mark of new content (one query)
+    let full = match &stored {
+        Some(_) => value(FULL_PASS).and_then(Value::as_bool) == Some(true),
+        None => full_due,
+    };
+    let start = stored.clone().or_else(|| (!full).then(|| PENDING_START.to_string()));
     let mut cursor = start.clone();
+    let mut held_up = false;
 
     let began = system.millis();
     let late_run = || began.is_some_and(|b| system.millis().is_some_and(|n| n.saturating_sub(b) >= SWEEP_RUN_MILLIS));
@@ -153,6 +179,7 @@ pub fn sweep_schedule(caller: &dyn Host, system: &dyn Host, params: &Value, now:
         steps += 1;
         if step.found.is_some() {
             // work for the next run: the cursor stays where this step began
+            held_up = writes >= budget && budget < SWEEP_MAX_WRITES;
             break;
         }
         total.add(&step);
@@ -167,11 +194,34 @@ pub fn sweep_schedule(caller: &dyn Host, system: &dyn Host, params: &Value, now:
         }
     }
 
-    // written only when something changed: an idle run writes nothing
-    if writes > 0 || !skipped.is_empty() || cursor != start {
-        let mut values = json!({ "cursor": cursor, "ranAt": scheduled });
-        if pass_ended {
-            values["passEndedAt"] = json!(scheduled);
+    // a run that came through by writing less while late (tries of this occurrence failed) hands
+    // its lateness on, so that the item it stopped before keeps its escalation
+    let new_carry = if own_late >= 60 && matches!(mode, Mode::Write(_)) && held_up {
+        late
+    } else {
+        0
+    };
+    // a pass of the marked documents that found work at its start stores no cursor: it starts
+    // there anyway
+    let cursor_after = cursor.clone().filter(|c| full || stored.is_some() || c != PENDING_START);
+    let full_ended = pass_ended && full;
+    // written only when something changed: an idle run writes nothing (a full pass records its
+    // end, once a day)
+    if writes > 0 || !skipped.is_empty() || cursor_after != stored || new_carry != carry || full_ended {
+        let mut values = json!({
+            "cursor": cursor_after,
+            "ranAt": now,
+            CARRIED: if new_carry > 0 { json!(new_carry) } else { Value::Null },
+            FULL_PASS: if full && cursor_after.is_some() { json!(true) } else { Value::Null },
+        });
+        if full_ended {
+            values["passEndedAt"] = json!(now);
+        }
+        if state.is_none() {
+            // a create names no empty values
+            if let Some(m) = values.as_object_mut() {
+                m.retain(|_, v| !v.is_null());
+            }
         }
         let op = match &state {
             Some((id, _)) => json!({ "op": "update", "id": id, "types": { SWEEP_STATE: values } }),
@@ -194,6 +244,10 @@ pub fn sweep_schedule(caller: &dyn Host, system: &dyn Host, params: &Value, now:
     if pass_ended {
         out["passEnded"] = json!(true);
     }
+    out["full"] = json!(full);
+    if new_carry > 0 {
+        out[CARRIED] = json!(new_carry);
+    }
     if let Some(c) = cursor {
         out["next"] = json!(c);
     }
@@ -213,7 +267,7 @@ fn read_state(system: &dyn Host) -> Result<Option<State>, String> {
     let Some(id) = item.get("id").and_then(Value::as_str) else {
         return Ok(None);
     };
-    let values = ["cursor", "ranAt", "passEndedAt"]
+    let values = ["cursor", "ranAt", "passEndedAt", CARRIED, FULL_PASS]
         .iter()
         .filter_map(|k| attribute(item, SWEEP_STATE, k).map(|v| (k.to_string(), v.clone())))
         .collect();

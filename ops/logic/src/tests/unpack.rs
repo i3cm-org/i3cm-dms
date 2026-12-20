@@ -1460,7 +1460,7 @@ fn adding_parts_after_new_content_keeps_the_unchanged_ones() {
 
 /// Closing the attempt after new content deletes the parts of the earlier run that this run
 /// neither kept nor replaced, at most 50 per call (an answer with `partsMore` wrote nothing else);
-/// frozen ones stay; `failed` leaves them for the next try.
+/// frozen ones stay. Only `ok` deletes: after `failed`, `skipped` or `empty` every part stays.
 #[test]
 fn finishing_after_new_content_deletes_the_parts_left_from_earlier_content() {
     let sha = "1".repeat(64);
@@ -1487,16 +1487,24 @@ fn finishing_after_new_content_deletes_the_parts_left_from_earlier_content() {
         .collect();
     assert_eq!(deleted, vec![json!("old0"), json!("old1"), json!("old2")]);
     assert_eq!(caller.ops()[0]["types"][UR]["unpackOutcome"], "ok");
-    // failed: nothing deleted
-    let (caller, system) = reconciling(parts, json!({ "unpackRun": 2, "unpackOutcome": "partial", "unpackParts": 0 }));
-    finish_unpack(
-        &caller,
-        &system,
-        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "failed" }),
-        NOW,
-    )
-    .unwrap();
-    assert!(system.ops().iter().all(|o| o["op"] != "delete"));
+    // any other outcome: nothing deleted, neither the parts of earlier content nor the one this
+    // run confirmed; the outcome is written
+    for outcome in ["failed", "skipped", "empty"] {
+        let (caller, system) = reconciling(
+            parts.clone(),
+            json!({ "unpackRun": 2, "unpackOutcome": "partial", "unpackParts": 0 }),
+        );
+        let out = finish_unpack(
+            &caller,
+            &system,
+            &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": outcome, "note": "drone.interrupted" }),
+            NOW,
+        )
+        .unwrap();
+        assert!(system.ops().iter().all(|o| o["op"] != "delete"), "{outcome}: {:?}", system.ops());
+        assert_eq!(out.get("partsDeleted"), None, "{outcome}: {out}");
+        assert_eq!(caller.ops()[0]["types"][UR]["unpackOutcome"], outcome);
+    }
     // more than one call deletes: the answer asks for the same call again, the record waits
     let many: Vec<Value> = (0..60)
         .map(|i| stored_part(&format!("m{i:02}"), &format!("m{i:02}.pdf"), &sha, Some(1), false))

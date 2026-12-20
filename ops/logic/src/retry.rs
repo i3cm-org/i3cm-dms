@@ -461,6 +461,10 @@ const SWEEP_KINDS: [(&str, &str); 5] = [
     (DOCUMENT, "pending"),
 ];
 
+/// The named filter of the documents with the mark of new content (the upgrade's step of the
+/// same name uses it as well).
+pub const PENDING_FILTER: &str = "@dms:upgradeContentPending";
+
 /// What one step of the sweep did ([`sweep_step`]).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SweepStep {
@@ -598,7 +602,8 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
 ///   `looseOf` gone for the carrier. An image or document without `looseOf`, or not created by the
 ///   carrier, is never touched, whatever it lacks. A frozen loose object whose whole is gone stays
 ///   and is counted in `kept`.
-/// * `pending`: documents with the mark `contentPending` are settled
+/// * `pending`: documents with the mark `contentPending` (found by the named filter
+///   [`PENDING_FILTER`]) are settled
 ///   ([`settle_ops`](crate::records::settle_ops)), [`SWEEP_PENDING_PAGE`] per page: records of a
 ///   kind the current media type no longer has are deleted (an unpacking record whose archive has
 ///   parts is set `stale` instead), a rendering record that claims an `md` the document no longer
@@ -631,7 +636,8 @@ pub fn sweep_step(system: &dyn Host, after: Option<&str>, how: StepHow, pass_fai
         "pending" => query_page(
             system,
             DOCUMENT,
-            &format!("{}.exists()", crate::records::CONTENT_PENDING),
+            // the named filter of the catalog, `contentPending.exists()`
+            PENDING_FILTER,
             cursor.as_deref(),
             SWEEP_PENDING_PAGE,
         )?,

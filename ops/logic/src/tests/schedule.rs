@@ -79,17 +79,53 @@ fn the_mode_follows_the_lateness_of_the_occurrence() {
     );
 }
 
-/// A run with nothing to do reads the state and one page per part, and writes nothing: neither
-/// with the state object nor without it.
+/// A run with nothing to do, a full pass having ended within the day, reads the state and the
+/// documents with the mark of new content (two queries, the second through the named filter), and
+/// writes nothing. Without a full pass in the last day (or the state object) a run looks at every
+/// part (one page each) and records the end of that pass, its only write.
 #[test]
 fn an_idle_run_writes_nothing() {
-    for objects in [vec![], vec![state(json!({ "ranAt": at(0) }))]] {
-        let f = sweeper(objects);
-        let out = run(&f, 15, 5).unwrap();
-        assert_eq!(out["passEnded"], true, "{out}");
+    let f = sweeper(vec![state(json!({ "ranAt": at(0), "passEndedAt": at(0) }))]);
+    for occurrence in [15, 30, 60 * 23] {
+        f.queries.borrow_mut().clear();
+        let out = run(&f, occurrence, 5).unwrap();
+        assert_eq!(
+            (out["passEnded"].clone(), out["full"].clone()),
+            (json!(true), json!(false)),
+            "{out}"
+        );
         assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
-        assert_eq!(f.queries.borrow().len(), 6, "{:?}", f.queries.borrow());
+        let queries = f.queries.borrow();
+        assert_eq!(queries.len(), 2, "{queries:?}");
+        assert_eq!(queries[1]["where"], crate::retry::PENDING_FILTER);
     }
+    // a day after the last full pass, and without the state object: a full pass, whose end is
+    // written once
+    for objects in [vec![state(json!({ "passEndedAt": at(0) }))], vec![]] {
+        let f = sweeper(objects);
+        let out = run(&f, 60 * 24, 5).unwrap();
+        assert_eq!((out["passEnded"].clone(), out["full"].clone()), (json!(true), json!(true)), "{out}");
+        assert_eq!(f.queries.borrow().len(), 6, "{:?}", f.queries.borrow());
+        let ops = f.ops();
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        assert_eq!(ops[0]["types"][SWEEP_STATE]["passEndedAt"], at(60 * 24 * 60 + 5), "{ops:?}");
+        // the next run looks at the marked documents only, and writes nothing
+        f.orders.borrow_mut().clear();
+        let out = run(&f, 60 * 24 + 15, 5).unwrap();
+        assert_eq!(out["full"], false, "{out}");
+        assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
+    }
+}
+
+/// Between two full passes a run looks only at the documents with the mark of new content: a
+/// record whose document is gone waits for the next full pass.
+#[test]
+fn records_wait_for_the_daily_full_pass() {
+    let f = sweeper(vec![state(json!({ "passEndedAt": at(0) })), orphan("r1")]);
+    run(&f, 15, 5).unwrap();
+    assert!(!gone(&f, "r1"));
+    run(&f, 60 * 24, 5).unwrap();
+    assert!(gone(&f, "r1"));
 }
 
 /// The first run with work after a long quiet stretch is on time: it writes, and passes nothing
@@ -112,8 +148,9 @@ fn work_after_a_quiet_stretch_is_written_in_full() {
 
 /// A record under a lock: the tries of the occurrence that meet it fail and are taken back (the
 /// kernel's `lock.held`, a passing conflict, not the module's error). Halved budgets bring the
-/// items before it through; a run of a later occurrence 7 minutes late passes it over and writes
-/// the record after it. The locked one comes back in the next pass.
+/// items before it through, and the lateness of that run is handed on: the next occurrence passes
+/// the locked record over once the lateness in all reaches 7 minutes, and writes the record after
+/// it. The locked one comes back in the next pass.
 #[test]
 fn the_schedule_gets_past_a_locked_record() {
     let mut f = sweeper(vec![orphan("r1"), orphan("r2"), orphan("r3"), orphan("r4")]);
@@ -123,28 +160,33 @@ fn the_schedule_gets_past_a_locked_record() {
         assert_eq!(error_id(&e), "lock.held", "{late}: {e}");
         assert!(!gone(&f, "r1"));
     }
-    // two writes: r1 and r2 come through; the cursor stays before r3
+    // two writes: r1 and r2 come through; the cursor stays before r3, and the run hands its
+    // lateness on
     let out = run(&f, 15, 250).unwrap();
     assert_eq!(
-        (out["deleted"].clone(), out["next"].clone()),
-        (json!(2), json!("render:r2")),
+        (out["deleted"].clone(), out["next"].clone(), out["carriedLateness"].clone()),
+        (json!(2), json!("render:r2"), json!(250)),
         "{out}"
     );
-    // the next occurrence: r3 first, each try fails, until the one 7 minutes late
-    for late in [5, 65, 250, 310] {
+    // the next occurrence goes on from that lateness: the writes before r3 did not reset it, and
+    // the try 170 seconds late (7 minutes in all) passes r3 over
+    for late in [5, 65, 110] {
         assert_eq!(error_id(&run(&f, 30, late).unwrap_err()), "lock.held", "{late}");
     }
-    let out = run(&f, 30, 430).unwrap();
+    let out = run(&f, 30, 170).unwrap();
     assert_eq!(
         (out["skipped"].clone(), out["deleted"].clone(), out["passEnded"].clone()),
         (json!(["r3"]), json!(1), json!(true)),
         "{out}"
     );
     assert!(gone(&f, "r4") && !gone(&f, "r3"));
-    // the next pass begins with r3 again; once the lock is gone, it goes
-    assert_eq!(error_id(&run(&f, 45, 5).unwrap_err()), "lock.held");
+    // the lateness handed on is used up
+    assert_eq!(out.get("carriedLateness"), None, "{out}");
+    // the next full pass, a day later, begins with r3 again; once the lock is gone, it goes
+    let next = 30 + 60 * 24;
+    assert_eq!(error_id(&run(&f, next, 5).unwrap_err()), "lock.held");
     f.fail_on.clear();
-    let out = run(&f, 45, 25).unwrap();
+    let out = run(&f, next, 25).unwrap();
     assert_eq!(out["deleted"], 1, "{out}");
     assert!(gone(&f, "r3"));
 }

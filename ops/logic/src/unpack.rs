@@ -71,9 +71,12 @@
 //! * `md` (the table of contents) only with `ok` or `skipped`; `mdplain` is cut by the module and
 //!   refused as a parameter; an earlier table of contents is replaced; no `data:` URI;
 //! * after new content of the archive (`unpackRun`), the parts of earlier content this run neither
-//!   kept nor replaced are deleted before the attempt closes (not with `failed`), at most 50 per
-//!   call: an answer `{id, partsDeleted, partsMore: true}` wrote nothing else and asks for the same
-//!   call again; frozen ones stay (`partsKept`);
+//!   kept nor replaced are deleted before the attempt closes, with `ok` only, at most 50 per call:
+//!   an answer `{id, partsDeleted, partsMore: true}` wrote nothing else and asks for the same call
+//!   again; frozen ones stay (`partsKept`). `empty`, `skipped` and `failed` delete no part: the
+//!   parts of earlier content stay as they are (their `archiveRun` is below the record's
+//!   `unpackRun`) until a later `ok` or a clerk's `retry`. An unpacker that cannot finish (stopped,
+//!   interrupted) releases its lock without `finishUnpack`; the record stays `partial`;
 //! * the same checks 2, 4 and 5 as `addParts`, at frozen archives as at others (without content:
 //!   `done: "no_content"`, deletes the archive's unpacking records (never a rendering record), no
 //!   try counted, nothing else written); writes the record in
@@ -485,9 +488,10 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     waiting_check(&state, view)?;
 
     // parts of earlier content this run neither kept nor replaced go before the attempt closes,
-    // in batches: an answer with `partsMore` asks for the same call again
+    // in batches: an answer with `partsMore` asks for the same call again. Only a complete run
+    // (`ok`) says which parts stay; after any other outcome the parts of earlier content stay
     let mut leftovers = crate::parts::Parts::default();
-    if outcome != "failed"
+    if outcome == "ok"
         && let Some(n) = state.attribute("unpackRun").and_then(Value::as_i64)
     {
         let select = |_: &str, pv: &Value| attribute(pv, DOCUMENT, "archiveRun").and_then(Value::as_i64) != Some(n);
