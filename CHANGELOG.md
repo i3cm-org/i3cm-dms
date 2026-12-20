@@ -1,8 +1,8 @@
 # Changelog
 
 All notable changes to the `dms` module. Versions follow semantic versioning; pre-releases
-(`-alpha.N`) are steps towards the next version and are not tagged; release candidates (`-rc.N`) are
-tagged pre-releases.
+(`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
+versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 ## 0.6.0-alpha.4
 
@@ -20,11 +20,18 @@ A pre-release on the way to 0.6.0.
 
 - `dismiss {id, what: "render" | "unpack", note?}` accepts a rendering or unpacking given up
   without trying again, for the callers of `retry`: the record is closed as `skipped` (tries kept)
-  with the note `dismissed`, the caller's note and the earlier note, so no work list takes it and
-  its task comes off. Work not given up is `dms.not_given_up` (409).
+  with the note `dismissed`, the caller's note (one line, at most 500 characters) and the earlier
+  note, so no work list takes it and its task comes off. `dismissedBy` (the caller's account id)
+  and `dismissedAt`, new on both records, say who and when, and set a dismissal apart from a
+  tool's `skipped`; every reset of the record (`retry`, new content, `md` ended) empties them. The
+  update is bound to the record's version (`version.changed` with a hint to read it again). A
+  second `dismiss` of a record dismissed already answers the same and writes nothing. Work not
+  given up is `dms.not_given_up` (409); a document without a record of that kind is
+  `dms.no_record` (404).
 - `acceptFailure {id}` accepts a final failure mark of `upgradeStock` without trying again, for
-  the callers of `upgradeStock`: the mark gets the new attribute `acceptedAt`, stays (the object is
-  still passed over and counted in `failed`), and its task comes off. A mark below three tries is
+  the callers of `upgradeStock`: the mark gets the new attributes `acceptedAt` and `acceptedBy`
+  (the caller's account id), stays (the object is still passed over and counted in `failed`), and
+  its task comes off. The named filter `acceptedFailures` lists accepted marks. A mark below three tries is
   `dms.not_final` (409). The step `tasks` and its named filter `upgradeTaskMarks` leave accepted
   marks out. `retryFailed` deletes accepted marks as well.
 - Every task of `dms` now has a way to settle its object without fixing the cause: `setChannelState`
@@ -47,10 +54,22 @@ A pre-release on the way to 0.6.0.
 - The carrier `system` holds `write` on `dms:UpgradeFailure` as well: it updates a mark's count of
   failures and writes `acceptedAt`.
 
+### Fixed
+
+- `retry` by a caller who reads the document but is no clerk in its rooms (the role responsible for
+  the preparation) answered `rights.denied` when the document has no record of that kind, because
+  the role is recognised on the record. It now answers `dms.no_record` (404), as `dismiss` does.
+- CI checks the module against `tasks` 0.7.0-alpha.10; the stated minimum stays 0.7.0-alpha.9.
+
 ### Known limits
 
 - Parts left over from an archive whose unpacking record was deleted are not marked `stale` when
   content that is not an archive arrives. A clerk runs `retry` on the document.
+- While a drone holds the lock on a document's rendering or unpacking record, uploading new content
+  for that document fails with `lock.held` (409): the content hook resets the locked record and the
+  kernel refuses the whole order. New content can be stored once the drone finishes or its lock
+  expires; drones rarely meet `dms.content_changed`. The drone contract asks drones to keep locks
+  short and to release them on `dms.content_changed`.
 
 ## 0.6.0-alpha.3
 

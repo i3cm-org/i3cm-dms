@@ -74,6 +74,11 @@ fn input(record: &Value, type_: &str, hash: &str) -> Input {
     }
 }
 
+/// Known limit: the hook writes (resets) the document's records in the order of the new content.
+/// While a drone holds the lock on one of them, the kernel refuses that whole order with
+/// `lock.held`, so new content cannot be stored until the drone finishes or its lock expires (and
+/// drones rarely meet `dms.content_changed`). Planned: pass a locked record by here and let
+/// `render` and `addParts` heal a record whose `inputSha256` differs from the current content.
 pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = params.get("id").and_then(Value::as_str).ok_or_else(|| {
         error(

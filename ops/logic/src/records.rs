@@ -129,6 +129,8 @@ pub fn reset_render_values(media: &str, input: Option<&str>) -> Map<String, Valu
         "doclingTries",
         "doclingBacklog",
         "doclingNote",
+        "dismissedBy",
+        "dismissedAt",
     ] {
         v.insert(f.into(), Value::Null);
     }
@@ -157,6 +159,8 @@ pub fn reset_unpack_values(state: Option<&str>, input: Option<&str>) -> Map<Stri
         "unpackToolVersion",
         "unpackTotal",
         "unpackNote",
+        "dismissedBy",
+        "dismissedAt",
     ] {
         v.insert(f.into(), Value::Null);
     }

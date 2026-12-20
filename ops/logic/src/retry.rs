@@ -79,6 +79,11 @@ pub fn check_retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
             });
         }
     }
+    // the role is recognised on the record: without one, say so rather than "denied" (the caller
+    // reads the document)
+    if crate::records::find_record_ids(system, record_type(what), id)?.is_empty() {
+        return Err(no_record(id, what));
+    }
     if is_responsible_for(caller, system, id, what)? {
         return Ok(Retry::Proceed {
             id: id.into(),
@@ -95,10 +100,7 @@ pub fn check_retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
 /// hold; renderers and unpackers read and write records but have no `history`). A document
 /// without such a record gives false: then only a clerk starts it again.
 pub fn is_responsible_for(caller: &dyn Host, system: &dyn Host, id: &str, what: What) -> Result<bool, String> {
-    let type_ = match what {
-        What::Render => RENDER_RECORD,
-        What::Unpack => UNPACK_RECORD,
-    };
+    let type_ = record_type(what);
     for r in crate::records::find_record_ids(system, type_, id)? {
         if caller.may(&r, &format!("history@{type_}")).unwrap_or(false) {
             return Ok(true);
@@ -130,6 +132,29 @@ pub fn check_sweep(caller: &dyn Host, params: &Value) -> Result<Option<String>, 
         ));
     }
     Ok(after)
+}
+
+/// The record type of a kind of work.
+fn record_type(what: What) -> &'static str {
+    match what {
+        What::Render => RENDER_RECORD,
+        What::Unpack => UNPACK_RECORD,
+    }
+}
+
+/// The document has no record of that kind of work (`dms.no_record`, 404): nothing was started or
+/// given up there; a clerk in a room of the document starts it with `retry`.
+fn no_record(id: &str, what: What) -> String {
+    let (what, label) = match what {
+        What::Render => ("render", "rendering"),
+        What::Unpack => ("unpack", "unpacking"),
+    };
+    error(
+        "dms.no_record",
+        &format!("the document has no {label} record"),
+        json!({ "id": id, "what": what,
+                "hint": "only documents with a record of that kind are started again or dismissed; a clerk in a room of the document starts new work with retry" }),
+    )
 }
 
 fn denied(id: &str) -> String {
@@ -267,7 +292,8 @@ fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
     let values = if parts.more {
         json!({ "unpackState": "stale" })
     } else if parts.kept > 0 {
-        json!({ "unpackState": null, "unpackOutcome": "skipped", "unpackNote": format!("frozen parts kept: {}", parts.kept) })
+        json!({ "unpackState": null, "unpackOutcome": "skipped", "unpackNote": format!("frozen parts kept: {}", parts.kept),
+                "dismissedBy": null, "dismissedAt": null })
     } else {
         ops.extend(crate::mdplain::end_md_texts(id, view));
         Value::Object(reset_unpack_values(None, crate::view::content_sha(view)))
@@ -310,18 +336,29 @@ fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
 
 /// The most characters of the note `dismiss` writes.
 pub const MAX_DISMISS_NOTE: usize = 2000;
+/// The most characters of the caller's part of that note.
+pub const MAX_DISMISS_CALLER_NOTE: usize = 500;
+/// The hint of `dismiss` when the record was written since it was read.
+pub const HINT_DISMISS_CHANGED: &str =
+    "the record changed while it was being dismissed; read it again and call dismiss again if it is still given up";
 
 /// `dismiss {id, what: "render" | "unpack", note?} -> {id, dismissed: true, task?} | {id, done}`:
 /// accepts a rendering or unpacking given up ([`crate::task::given_up`]) without trying again,
 /// for the callers of `retry` ([`check_retry`]). As the carrier `system`, the document's record
 /// is closed with the outcome `skipped` (`mdOutcome` or `unpackOutcome`; the tries stay), its note
-/// says `dismissed`, with the caller's `note` and the earlier note after it. No work list takes a
-/// record closed so, and it leaves the given-up filter: its task comes off, from a fresh read. The
-/// document, its texts, images and parts stay as they are. `retry` starts the work again later,
-/// as on any record. A record that is not given up is `dms.not_given_up` (use `retry`, or wait for
-/// the work); a document without such a record is `dms.not_given_up` as well. A document that is
-/// gone is answered as `retry` answers it (its records go).
-pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+/// says `dismissed`, with the caller's `note` (on one line, at most [`MAX_DISMISS_CALLER_NOTE`]
+/// characters) and the earlier note after it, and `dismissedBy` (the caller's account) and
+/// `dismissedAt` say who and when, which sets a dismissal apart from a tool's `skipped`. The
+/// update is bound to the record's version as read (`version.changed` with a hint when someone
+/// wrote it meanwhile: read it again). No work list takes a record closed so, and it leaves the
+/// given-up filter: its task comes off, from a fresh read. The document, its texts, images and
+/// parts stay as they are. `retry` and new content reset the record, the dismissal included.
+/// Dismissing a record dismissed already writes nothing and answers the same. A record that is
+/// not given up is `dms.not_given_up` (use `retry`, or wait for the work); a document without
+/// such a record is `dms.no_record` (404), as in `retry` for a caller who is no clerk there. A
+/// document that is gone is answered as `retry`
+/// answers it (its records go).
+pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
     let note = opt_str(params, "note")?;
     let (checked, answer) = start_retry(caller, system, params)?;
     if let Some(a) = answer {
@@ -335,6 +372,18 @@ pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
         What::Unpack => (UNPACK_RECORD, crate::task::Kind::Unpack, "unpackOutcome", "unpackNote", "unpacking"),
     };
     let records = find_records(system, type_, &id)?;
+    if records.is_empty() {
+        return Err(no_record(&id, what));
+    }
+    // dismissed already (and not reset since): the same answer, nothing written
+    if let Some((r, rv)) = records.first()
+        && attribute(rv, type_, "dismissedAt").is_some_and(|v| !v.is_null())
+        && attribute(rv, type_, outcome_attr).and_then(Value::as_str) == Some("skipped")
+    {
+        let mut out = json!({ "id": id, "dismissed": true });
+        crate::task::answer(&mut out, crate::task::sync(system, kind, r)?);
+        return Ok(out);
+    }
     let given_up = records
         .first()
         .filter(|(_, rv)| crate::task::given_up(type_, |n| attribute(rv, type_, n)));
@@ -347,9 +396,12 @@ pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
         ));
     };
     let mut text = String::from("dismissed");
-    if let Some(n) = note.map(str::trim).filter(|n| !n.is_empty()) {
+    if let Some(n) = note
+        .map(|n| crate::task::one_line_max(n, MAX_DISMISS_CALLER_NOTE))
+        .filter(|n| !n.is_empty())
+    {
         text.push_str(": ");
-        text.push_str(n);
+        text.push_str(&n);
     }
     if let Some(old) = attribute(rv, type_, note_attr).and_then(Value::as_str).filter(|o| !o.is_empty()) {
         text.push_str("; earlier: ");
@@ -359,9 +411,19 @@ pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
     let mut values = serde_json::Map::new();
     values.insert(outcome_attr.into(), json!("skipped"));
     values.insert(note_attr.into(), json!(text));
+    let me = caller.me()?;
+    values.insert("dismissedBy".into(), if me.is_empty() { Value::Null } else { json!(me) });
+    values.insert("dismissedAt".into(), json!(now));
+    let ops = json!([{ "op": "update", "id": r, "types": { type_: values } }]);
+    // bound to the version read: a drone or person who wrote the record meanwhile wins
+    let order = match rv.get("_version").filter(|v| v.is_number()) {
+        Some(v) => json!({ "ops": ops, "expectVersions": { r.as_str(): v } }),
+        None => ops,
+    };
     system
-        .order(&json!([{ "op": "update", "id": r, "types": { type_: values } }]))
-        .map_err(locked)?;
+        .order(&order)
+        .map_err(locked)
+        .map_err(|e| with_hint(e, "version.changed", HINT_DISMISS_CHANGED))?;
     let mut out = json!({ "id": id, "dismissed": true });
     crate::task::answer(&mut out, crate::task::sync(system, kind, r)?);
     Ok(out)

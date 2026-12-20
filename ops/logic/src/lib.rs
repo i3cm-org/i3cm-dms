@@ -335,7 +335,7 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.channel_managed"
         | "dms.channel_retired" => 409,
         // `dms.bad_source` is raised by no operation since 0.6.0 (`dms.bad_channel`); kept for older callers
-        "dms.bad_source" | "dms.bad_channel" | "dms.no_module_room" | "rights.denied" => 404,
+        "dms.bad_source" | "dms.bad_channel" | "dms.no_module_room" | "dms.no_record" | "rights.denied" => 404,
         "dms.render_mail"
         | "dms.bad_stage"
         | "dms.stage_mismatch"

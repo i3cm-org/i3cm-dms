@@ -339,6 +339,7 @@ fn a_task_with_links_is_detached_without_error() {
 /// A caller with the role responsible for the stock: `create` on the marks in the work room.
 fn stock_responsible() -> Fake {
     Fake {
+        me: "acc-stock".into(),
         rooms: json!({ "dms": "r-dms", "dms-work": "r-work" }),
         room_ids: vec!["r-dms".into(), "r-work".into()],
         may_on: vec![("r-work".into(), "create@dms:UpgradeFailure".into())],
@@ -361,7 +362,7 @@ fn accepting_a_final_mark_takes_its_task_off() {
     let orders = f.orders.borrow().clone();
     assert_eq!(
         orders[0],
-        json!([{ "op": "update", "id": ID, "types": { crate::UPGRADE_FAILURE: { "acceptedAt": "2026-12-20T10:00:00Z" } } }])
+        json!([{ "op": "update", "id": ID, "types": { crate::UPGRADE_FAILURE: { "acceptedAt": "2026-12-20T10:00:00Z", "acceptedBy": "acc-stock" } } }])
     );
     assert_eq!(orders[1], Value::Array(crate::task::detach_ops(ID)));
     assert!(
@@ -413,4 +414,14 @@ fn accept_failure_refusals() {
     let e = crate::accept_failure(&nobody, &f, &json!({ "id": ID }), "t").unwrap_err();
     assert!(e.contains("\"rights.denied\""), "{e}");
     assert!(f.orders.borrow().is_empty());
+}
+
+/// Accepted marks are listed for the role responsible for the stock (named filter `acceptedFailures`).
+#[test]
+fn accepted_marks_have_a_named_filter() {
+    let flat = super::module_flat();
+    assert!(flat.contains(r#"acceptedFailures: { type: "dms:UpgradeFailure", where: "acceptedAt.exists()" }"#));
+    let types = include_str!("../../../../i3cm/types/documents.ts");
+    assert!(types.contains("acceptedBy?: string;"));
+    assert_eq!(types.matches("dismissedBy?: string;").count(), 2);
 }

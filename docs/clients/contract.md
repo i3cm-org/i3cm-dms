@@ -417,9 +417,10 @@ after the module's write that opens or settles the object, computed from the obj
 **Accepting without fixing** (since 0.6.0-alpha.4). Each task has an operation that settles its
 object without fixing the cause: `setChannelState` with `paused` or `retired` for a channel;
 `dismiss {id, what: "render" | "unpack", note?}` for a rendering or unpacking given up (the
-record is closed as `skipped` with the note `dismissed`; same callers as `retry`; work that is not
-given up is `dms.not_given_up`, 409); `acceptFailure {id}` for a final failure mark (the mark gets
-`acceptedAt` and stays, so the object is still passed over; same callers as `upgradeStock`; a
+record is closed as `skipped` with the note `dismissed`, `dismissedBy` and `dismissedAt`, bound to
+the record's version; same callers as `retry`; a second call answers the same; work that is not
+given up is `dms.not_given_up`, 409, a document without such a record `dms.no_record`, 404); `acceptFailure {id}` for a final failure mark (the mark gets
+`acceptedAt` and `acceptedBy` and stays, listed by `@dms:acceptedFailures`, so the object is still passed over; same callers as `upgradeStock`; a
 mark below three tries is `dms.not_final`, 409). Both answer `task` as above.
 
 Subjects carry ids, never titles or file names. A deleted object takes its task part with it;

@@ -286,16 +286,31 @@ fn retry_needs_write_on_documents_in_a_room_of_the_document() {
             rooms: vec!["r-a".into(), "r-b".into()]
         }
     );
-    // a renderer: read and derive on the document, write on the record, no room right
+    // a renderer: read and derive on the document, write on the record, no room right (with a
+    // record, so that the role check runs: without one the answer is `dms.no_record`)
+    let with_record = |s: Fake| {
+        let rec = json!({ "id": "rec-1", "types": [{ "type": "dms:RenderRecord" }],
+                          "parts": [{ "type": "dms:RenderRecord", "attributes": { "documentId": ID } }] });
+        let mut s = s.with("rec-1", rec.clone());
+        s.query_items.push(rec);
+        s
+    };
     for frozen in [false, true] {
-        let s = carrier(doc(json!({ "frozen": frozen })));
+        let s = with_record(carrier(doc(json!({ "frozen": frozen }))));
         let renderer = caller(&[(ID, "read"), (ID, "derive"), ("rec-1", "write"), (ID, "write@dms:RenderRecord")]);
         let e = check_retry(&renderer, &s, &json!({ "id": ID, "what": "render" })).unwrap_err();
         assert!(e.contains("rights.denied"), "frozen {frozen}: {e}");
     }
     // the right in a room the document does not lie in counts for nothing
-    let e = check_retry(&caller(&[("r-c", WRITE_DOCS)]), &s, &json!({ "id": ID, "what": "render" })).unwrap_err();
+    let e = check_retry(
+        &caller(&[("r-c", WRITE_DOCS)]),
+        &with_record(carrier(doc(json!({})))),
+        &json!({ "id": ID, "what": "render" }),
+    )
+    .unwrap_err();
     assert!(e.contains("rights.denied"));
+    let e = check_retry(&caller(&[("r-c", WRITE_DOCS)]), &s, &json!({ "id": ID, "what": "render" })).unwrap_err();
+    assert!(e.contains("dms.no_record"), "{e}");
     assert!(
         check_retry(&clerk, &s, &json!({ "id": ID, "what": "both" }))
             .unwrap_err()

@@ -133,7 +133,8 @@ given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock`
    declaration has no field for the smallest version of a required module: an older `tasks` lacks
    the attribute `role` and its rules (only the carrier of the module whose type the object
    carries sets it), the named filter `tasks:open` without `cancelled`, or the refusal of links
-   under tasks with a role. CI checks the module against the catalog of `tasks` 0.7.0-alpha.9.
+   under tasks with a role. CI checks the module against the catalog of `tasks` 0.7.0-alpha.10
+   (the stated minimum stays 0.7.0-alpha.9).
 2. **At the sync of the tenant** nothing is written: the lifecycle hook attaches no tasks. The
    carrier `system` gains the rights on `tasks:Task` in `dms` and `dms-work`, and the three role
    profiles read and write it there. The records gain `inputSha256`, unpacking records
@@ -182,7 +183,7 @@ given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock`
    - An archive whose content flips from one version to another and back while an unpacker that
      holds no lock is at work can end `ok` with fewer parts. Unpackers hold the record's lock.
    - The names the attach empties and the ends the detach ends follow `tasks:Task` of the pinned
-     `tasks` (0.7.0-alpha.9); CI compares them with the pinned catalog.
+     `tasks` (0.7.0-alpha.10); CI compares them with the pinned catalog.
    - A frozen image of an earlier `md` is kept, not deleted, when the content is replaced
      (`imagesKept` in the hook's answer).
    - Parts left over from an archive that is no longer one (its unpacking record is gone and

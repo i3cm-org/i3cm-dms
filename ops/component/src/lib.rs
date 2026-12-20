@@ -100,7 +100,7 @@ impl Guest for Dms {
             }
             "dismiss" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::dismiss(&caller, &Kernel(&system), &params)
+                dms_logic::dismiss(&caller, &Kernel(&system), &params, &now())
             }
             "sweepRecords" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;

@@ -231,8 +231,8 @@ pub fn plan(system: &dyn Host, kind: Kind, id: &str, view: &Value) -> (Vec<Value
     }
 }
 
-/// The attributes of `tasks:Task` besides `subject`, `status` and `role` (0.7.0-alpha.9; CI compares
-/// this list with the pinned catalog). Up to kernel 0.12.8 attaching a type again brings back the
+/// The attributes of `tasks:Task` besides `subject`, `status` and `role` (0.7.0-alpha.10; CI
+/// compares this list with the pinned catalog). Up to kernel 0.12.8 attaching a type again brings back the
 /// values of its earlier part (a task closed and detached would come back with its `doneAt`): the
 /// attach names each of them empty. `tasks` clears them itself after an attach (`description` and
 /// `waitingFor` too since 0.7.0-alpha.9); naming them empty as well does no harm. `due` and
@@ -253,7 +253,7 @@ pub const TASK_ATTRIBUTES_EMPTIED: [&str; 12] = [
     "escalatedAt",
 ];
 
-/// The reference ends of `tasks:Task` (0.7.0-alpha.9), seen from the task. The kernel refuses to
+/// The reference ends of `tasks:Task` (0.7.0-alpha.10), seen from the task. The kernel refuses to
 /// detach a type that still has links (`reference.type_lost`), and people link some of them on the
 /// module's task (assignees, escalation, related objects): the detach ends them all first, in the
 /// same order. A target-less unlink of an empty end is no error. From kernel 0.12.9 a detach ends
@@ -318,6 +318,12 @@ pub fn answer(out: &mut Value, outcome: Outcome) {
 /// One line of at most [`MAX_SUBJECT`] characters: control characters and runs of white space
 /// become one space; a longer text is cut and ends with `…`.
 pub fn one_line(s: &str) -> String {
+    one_line_max(s, MAX_SUBJECT)
+}
+
+/// One line of at most `max` characters (at least 1), as [`one_line`].
+pub fn one_line_max(s: &str, max: usize) -> String {
+    let max = max.max(1);
     let mut out = String::new();
     for w in s.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()) {
         if !out.is_empty() {
@@ -325,8 +331,8 @@ pub fn one_line(s: &str) -> String {
         }
         out.push_str(w);
     }
-    if out.chars().count() > MAX_SUBJECT {
-        let mut cut: String = out.chars().take(MAX_SUBJECT - 1).collect();
+    if out.chars().count() > max {
+        let mut cut: String = out.chars().take(max - 1).collect();
         cut.push('…');
         return cut;
     }

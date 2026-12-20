@@ -332,6 +332,16 @@ the adapter overrides of `dms` for drone operations and why they keep to the bas
 A drone refreshes its lock during long work and keeps its locks few: deleting a document fails
 with `lock.held` while a drone holds the lock on one of its records.
 
+**Known limit: new content waits for the drone's lock.** While a drone holds the lock on a
+document's rendering or unpacking record, uploading new content for that document fails with
+`lock.held` (409): the module's content hook resets the locked record, and the kernel refuses the
+whole order. So a drone rarely meets `dms.content_changed`; people meet the refusal instead, until
+the drone finishes or its lock expires. A drone therefore keeps each lock as short as the work
+allows (lock a few records, release each right after its answer, do not hold a lock while it
+waits for something else), and releases the lock at once when a call answers
+`dms.content_changed`. A later version is to let the hook pass a locked record by and heal it at
+the drone's next call.
+
 ## 7. Conformance cases
 
 The cases below follow the format of the client contract's conformance cases
@@ -401,3 +411,4 @@ The other cases, in short:
 | Version | Changes |
 |---|---|
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
+| 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |

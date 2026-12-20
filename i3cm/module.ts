@@ -502,6 +502,8 @@ export const filters: Record<string, FilterDef> = {
     and mdStage in ('docling', 'convert', 'text') and not(mdStage = 'text' and mediaType = 'application/pdf')` },
   upgradeTaskUnpackRecords: { type: "dms:UnpackRecord", where: `unpackState.empty() and unpackOutcome = 'failed' and not(unpackTries < 3)` },
   upgradeTaskMarks: { type: "dms:UpgradeFailure", where: "tries.exists() and not(tries < 3) and acceptedAt.empty()" },
+  /** Failure marks accepted with `acceptFailure` (`acceptedAt`, `acceptedBy`): objects the upgrade passes over by decision, for the role responsible for the stock. */
+  acceptedFailures: { type: "dms:UpgradeFailure", where: "acceptedAt.exists()" },
   /**
    * The tasks the module attached, open (the named filter `tasks:open`: neither `done` nor
    * `cancelled`), per responsible role, beside the views "Open" and "By role" of the module `tasks`. The module sets neither assignees nor a due date on them.

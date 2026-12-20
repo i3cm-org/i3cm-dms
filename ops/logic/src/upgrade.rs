@@ -1042,7 +1042,7 @@ pub fn is_stock_responsible(caller: &dyn Host) -> bool {
 /// `acceptFailure {id} -> {id, accepted: true, task?}`: accepts a final failure mark (`tries` of
 /// three or more) without trying the object again, for the callers of `upgradeStock` (a clerk in
 /// the module room, or the role responsible for the stock). As the carrier `system` the mark gets
-/// `acceptedAt` (once; a mark accepted already is not written again), and its task comes off,
+/// `acceptedAt` and `acceptedBy`, the caller's account (once; a mark accepted already is not written again), and its task comes off,
 /// from a fresh read. The mark stays: the upgrade passes the object over as before and counts it
 /// in `failed`, until a run with `retryFailed` deletes the marks, accepted ones included. A mark
 /// below three tries is `dms.not_final` (the upgrade tries the object again); an id that is no
@@ -1079,7 +1079,9 @@ pub fn accept_failure(caller: &dyn Host, system: &dyn Host, params: &Value, now:
         ));
     }
     if attribute(&mark, UPGRADE_FAILURE, "acceptedAt").is_none_or(Value::is_null) {
-        system.order(&json!([{ "op": "update", "id": id, "types": { UPGRADE_FAILURE: { "acceptedAt": now } } }]))?;
+        let me = caller.me()?;
+        let by = if me.is_empty() { Value::Null } else { json!(me) };
+        system.order(&json!([{ "op": "update", "id": id, "types": { UPGRADE_FAILURE: { "acceptedAt": now, "acceptedBy": by } } }]))?;
     }
     let mut out = json!({ "id": id, "accepted": true });
     task::answer(&mut out, task::sync(system, task::Kind::Mark, id)?);

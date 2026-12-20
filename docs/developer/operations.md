@@ -734,7 +734,10 @@ attempt stored. The caller reads the document and is a clerk in at least one of
 its rooms (asked as `create@dms:Binder`, as for `file`), or, since
 0.6.0-alpha.2, holds `dms:preparationResponsible` (asked as
 `history@dms:RenderRecord` or `history@dms:UnpackRecord` on the document's record
-of that kind); renderers, unpackers and importers cannot call it (`rights.denied`). The same holds for frozen
+of that kind); renderers, unpackers and importers cannot call it (`rights.denied`).
+Since 0.6.0-alpha.4 a caller who reads the document but is no clerk in its
+rooms gets `dms.no_record` (404) when the document has no record of that kind
+(the role is recognised on the record), instead of `rights.denied`. The same holds for frozen
 documents. A document that is gone answers `done: "document_gone"` after its
 records are deleted; that needs the right of `sweepRecords` (a clerk in the
 module room). Everything as the module's carrier, in one order; since
@@ -791,12 +794,20 @@ same condition as the task of `dms:preparationResponsible`), without trying
 again. Same callers and checks as `retry`. As the module's carrier the record
 is closed with the outcome `skipped` (`mdOutcome` or `unpackOutcome`; the tries
 stay), and its note (`mdNote` or `unpackNote`) says `dismissed`, followed by the
-caller's `note` and the earlier note (at most 2000 characters). No work list
+caller's `note` (on one line, at most 500 characters) and the earlier note (at
+most 2000 characters in all); `dismissedBy` (the caller's account id) and
+`dismissedAt` say who and when, which tells a dismissal from a tool's
+`skipped`. Every reset of the record (`retry`, new content, `md` ended) empties
+them. The update is bound to the record's version as read: a record written
+meanwhile fails the call with `version.changed` and a hint to read it again. A
+second `dismiss` of a record dismissed already (`dismissedAt` set, still
+`skipped`) answers `dismissed: true` again and writes nothing. No work list
 takes a record closed so; the record leaves the given-up condition and its task
 comes off (`task: "detached"`), from a fresh read. The document, its texts,
 images and parts stay as they are; `retry` starts the work again later as on
-any record. Work that is not given up (also a document without a record of
-that kind) is `dms.not_given_up` (409): use `retry`, or wait for the drones. A
+any record. Work that is not given up is `dms.not_given_up` (409): use
+`retry`, or wait for the drones. A document without a record of that kind is
+`dms.no_record` (404). A
 document that is gone is answered as by `retry`. A held lock fails the call
 with `lock.held` and the module's hint.
 
@@ -1150,13 +1161,14 @@ the result, see
 Accepts the final failure mark `id` (`dms:UpgradeFailure` with `tries` 3 or
 more) without trying the object again. Same callers as `upgradeStock` (a clerk
 in the module room or above, or `dms:stockResponsible`). As the module's
-carrier the mark gets `acceptedAt` (once: a mark accepted already is not
-written again), and its task comes off (`task: "detached"`), from a fresh read.
+carrier the mark gets `acceptedAt` and `acceptedBy`, the caller's account id
+(once: a mark accepted already is not written again), and its task comes off (`task: "detached"`), from a fresh read.
 The mark stays: every step still passes the object over, and the report counts
 it in `failed`, until a run with `retryFailed` deletes the marks, accepted ones
 included, and tries the objects again. A mark below three tries is
 `dms.not_final` (409): the upgrade tries the object again. An id that is no
-failure mark is `dms.bad_params`.
+failure mark is `dms.bad_params`. The named filter `acceptedFailures`
+(`acceptedAt.exists()`) lists the accepted marks.
 
 ```sh
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -1295,6 +1307,7 @@ next step) and `status` (the HTTP status).
 | `dms.unknown_operation` | 400 | the component has no operation of that name |
 | `dms.image_name_taken` | 400 | `render`: two images of the call have the same name (`params.name`) |
 | `dms.bad_source` | 404 | `import`: no scan source with its own room under this id |
+| `dms.no_record` | 404 | `retry` (caller no clerk in the document's rooms), `dismiss`: the document has no record of that kind of work (`params.what`) |
 | `dms.no_module_room` | 404 | the module room `dms` is missing in this tenant |
 | `rights.denied` | 404 | `render`, `addParts`, `finishUnpack`: the caller may not write the document's record or lacks `derive` on the document; `retry`: the caller is no clerk in a room of the document (for a gone document: in the module room); `sweepRecords`: the caller is no clerk in the module room; `file`: the caller is no clerk in `room` or `from`, may not write a document that is not frozen, or may not write a loose image or part of the document (`params.at`) |
 | `dms.duplicate` | 409 | `import`: the file was already imported from this scan source (`params.existing`, if readable) |

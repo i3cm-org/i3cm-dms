@@ -89,6 +89,11 @@ gone. Details:
 A rendering or unpacking given up can also be accepted as it is with `dismiss` (since
 0.6.0-alpha.4, see [Tasks](#tasks-since-060-alpha3)).
 
+**Known limit: new content while a drone works.** While a renderer or unpacker holds the lock on a
+document's record, uploading a new version of the document's content fails with `lock.held`
+(409); nothing is stored. Upload again once the drone is done or its lock has expired (the error
+names when, `params.expires`).
+
 **Known limit:** when an archive's unpacking record is gone (deleted, or never made) and content
 that is not an archive replaces the archive's, the parts of the earlier content stay and nothing
 marks them `stale`. A clerk runs `retry` with `"what": "unpack"` on the document to clear them.
@@ -278,10 +283,12 @@ settles its object and so takes the task off, without fixing the cause:
   channel is given up), for `intakeResponsible` or a channel admin;
 - a rendering or unpacking given up: `dismiss {id, what, note?}` (`id` the document's, `what`
   `render` or `unpack`), for `preparationResponsible` or a clerk in a room of the document. The
-  record is closed as `skipped` with the note `dismissed` and the caller's note; the document
-  stays without text, or without its parts, until someone runs `retry`;
+  record is closed as `skipped` with the note `dismissed` and the caller's note, and
+  `dismissedBy`/`dismissedAt` name the account and the time; the document stays without text, or
+  without its parts, until someone runs `retry`;
 - a final failure mark: `acceptFailure {id}` (`id` the mark's), for `stockResponsible` or a clerk
-  in the module room. The mark stays, with `acceptedAt`: the upgrade keeps passing the object over
+  in the module room. The mark stays, with `acceptedAt` and `acceptedBy`, and the named filter
+  `@dms:acceptedFailures` lists such marks: the upgrade keeps passing the object over
   and counts it in `failed`, until a run with `retryFailed` deletes the marks and tries again.
 
 **After the upgrade** to 0.6.0-alpha.3, a run of `upgradeStock` gives what is already open its task
