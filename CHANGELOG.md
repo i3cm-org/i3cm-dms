@@ -14,17 +14,19 @@ A pre-release on the way to 0.6.0.
 - **The sweep runs on its own.** A module schedule, `sweepSchedule` (`FREQ=MINUTELY;INTERVAL=15`),
   runs the steps of `sweepRecords` in every tenant as the module's carrier `system`, without an
   operator's job or a person. Its cursor lies in the new type `dms:SweepState` (one object in the
-  work room: `cursor`, `ranAt`, `writes`, `passEndedAt`; the carrier `system` reads, creates and
-  writes it, clerks read it); the first run only creates that object. A run looks at most 40
-  pages, writes at most 32 items, stops after 4 s once it has made a step, and ends at the end of
-  a pass. A lock on an item fails the run, which the kernel takes back without counting it
-  (`lock.held` is passed on, a passing conflict): a run cannot count its own failures, so it reads
-  them from the gap between its `scheduled` time and `ranAt` of the last run that came through.
-  On time it writes up to twice as many items as that run; after one failed occurrence one item;
-  after two or more it passes over the first item that needs a write (`skipped`), writes nothing
-  else and stores the cursor past it. A lock held for good costs about three occurrences, and the
-  items after it are reached; the skipped one comes back in the next pass. Any other caller of
-  `sweepSchedule` gets `rights.denied`. A clerk's `sweepRecords` stays.
+  work room: `cursor`, `ranAt`, `passEndedAt`; the carrier `system` reads, creates and writes it,
+  clerks read it). A run looks at most 40 pages, writes at most 32 items and stops after 2 s once
+  it has made a step. A run with nothing to do reads six small pages and writes nothing, not even
+  its state: the state is written only by runs that write, pass over an item or move the cursor,
+  and the first of them creates it.
+- A lock on an item fails the run, which the kernel takes back without counting it (`lock.held` is
+  passed on, a passing conflict) and tries again on each scheduler pass while the occurrence is
+  due. The run reads its failed tries from its lateness (now less `scheduled`): the write budget
+  halves each minute, one write from minute 5, from minute 7 it passes over the item the tries
+  failed at and writes on, from minute 10 it passes over the items of one page that need a write.
+  A lock costs one occurrence at most; the items after it are reached, and what was passed over
+  (`skipped`) comes back in the next pass. An item whose read fails is passed over, not failed on.
+  Any other caller of `sweepSchedule` gets `rights.denied`. A clerk's `sweepRecords` stays.
 
 ### Changed
 

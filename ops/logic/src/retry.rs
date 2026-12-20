@@ -470,10 +470,13 @@ pub struct SweepStep {
     pub reset: u64,
     pub cleared: u64,
     pub relinked: u64,
-    /// The item passed over (`skip`), by its id.
-    pub skipped: Option<String>,
+    /// The items passed over (`skip`), by their ids.
+    pub skipped: Vec<String>,
     /// Whether the step wrote (at most one item).
     pub wrote: bool,
+    /// [`StepHow::Peek`]: an item on the page needs a write (by its id); `next` is then the
+    /// cursor the step began at, so that the page is looked at again.
+    pub found: Option<String>,
     /// The kernel did not take the query for an empty end `document`: every record was looked at.
     pub full_scan: bool,
     /// The cursor for the next step; `None` at the end of a pass.
@@ -511,6 +514,17 @@ impl SweepStep {
         }
         out
     }
+}
+
+/// What a step of the sweep does with the first item that needs a write ([`sweep_step`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepHow {
+    Write,
+    /// Pass over the first item that needs a write (or whose read fails).
+    Skip,
+    /// Pass over every item of the page that needs a write (or whose read fails).
+    SkipPage,
+    Peek,
 }
 
 /// Why a step of the sweep failed.
@@ -551,13 +565,14 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             ));
         }
     };
-    let step = match sweep_step(system, after.as_deref(), skip) {
+    let how = if skip { StepHow::Skip } else { StepHow::Write };
+    let step = match sweep_step(system, after.as_deref(), how, false) {
         Ok(s) => s,
         Err(SweepError::Other(e)) => return Err(e),
         Err(SweepError::Write { error, id, past }) => return Err(sweep_locked(error, &id, &past)),
     };
     let mut out = step.counts();
-    if let Some(s) = &step.skipped {
+    if let Some(s) = step.skipped.first() {
         out["skipped"] = json!(s);
     }
     if let Some(n) = &step.next {
@@ -590,9 +605,14 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
 ///   has is reset (`reset`), and the mark is emptied once no record is left on earlier content
 ///   (`marksCleared`).
 ///
-/// `skip`: the first item that needs a write is passed over instead (`skipped`), and the step ends
-/// there without writing.
-pub fn sweep_step(system: &dyn Host, after: Option<&str>, skip: bool) -> Result<SweepStep, SweepError> {
+/// `how`: [`StepHow::Write`] writes the first item that needs a write; [`StepHow::Skip`] passes it
+/// over instead (`skipped`) and the step ends there without writing; [`StepHow::SkipPage`] passes
+/// over every such item of the page and goes on after the page; [`StepHow::Peek`] writes nothing
+/// either, names the item in `found` and leaves the cursor where the step began. In both ways of
+/// passing over, an item whose read fails (other than not found) is passed over like one that
+/// needs a write, so that it stops no sweep; with `pass_failing_reads` (the schedule) such an item
+/// is passed over and named in `skipped` in every way.
+pub fn sweep_step(system: &dyn Host, after: Option<&str>, how: StepHow, pass_failing_reads: bool) -> Result<SweepStep, SweepError> {
     let (kind, cursor) = match after.map(|a| a.split_once(':')) {
         None => (0, None),
         Some(Some((name, c))) => match SWEEP_KINDS.iter().position(|(_, n)| *n == name) {
@@ -603,20 +623,34 @@ pub fn sweep_step(system: &dyn Host, after: Option<&str>, skip: bool) -> Result<
     };
     let (type_, name) = SWEEP_KINDS[kind];
     let mut step = SweepStep::default();
-    // the one write of the step, when an item needs one: `(item, operations, what it counts)`
-    let mut write: Option<(String, Value, SweepStep)> = None;
-    let page_next = if name == "pending" {
-        let page = query_page(
+    let skipping = matches!(how, StepHow::Skip | StepHow::SkipPage);
+    let pass_failing_reads = pass_failing_reads || skipping;
+    // the items of the page in order, each with what it needs: `Ok(None)` nothing, `Ok(Some(..))`
+    // a write (operations, what it counts), `Err` a read that failed
+    let page = match name {
+        "pending" => query_page(
             system,
             DOCUMENT,
             &format!("{}.exists()", crate::records::CONTENT_PENDING),
             cursor.as_deref(),
             SWEEP_PENDING_PAGE,
-        )?;
-        for (d, _, _) in &page.records {
-            let (o, done) = crate::records::settle_ops(system, d, &[])?;
+        )?,
+        _ if kind < 2 => sweep_page(system, type_, cursor.as_deref())?,
+        _ => {
+            let end = if type_ == IMAGE { END_OF } else { END_CONTAINER_OF };
+            loose_page(system, type_, end, cursor.as_deref())?
+        }
+    };
+    if kind < 2 {
+        step.full_scan = !page.unlinked;
+    }
+    let me = if kind >= 2 && name != "pending" { Some(system.me()?) } else { None };
+    let need = |item: &(String, Option<String>, bool), kept: &mut u64| -> Result<Option<(Value, SweepStep)>, String> {
+        let (id, document, linked) = item;
+        if name == "pending" {
+            let (o, done) = crate::records::settle_ops(system, id, &[])?;
             if o.is_empty() {
-                continue;
+                return Ok(None);
             }
             let counts = SweepStep {
                 deleted: o.iter().filter(|x| x["op"] == "delete").count() as u64,
@@ -625,84 +659,102 @@ pub fn sweep_step(system: &dyn Host, after: Option<&str>, skip: bool) -> Result<
                 cleared: u64::from(done.cleared),
                 ..Default::default()
             };
-            write = Some((d.clone(), crate::records::settle_order(o, &[(d.as_str(), &done)]), counts));
-            break;
+            return Ok(Some((crate::records::settle_order(o, &[(id.as_str(), &done)]), counts)));
         }
-        page.next
-    } else if kind < 2 {
-        let page = sweep_page(system, type_, cursor.as_deref())?;
-        step.full_scan = !page.unlinked;
-        for (record, document, linked) in &page.records {
+        if kind < 2 {
             let orphan = match document {
                 None => true,
                 Some(d) => gone(system, d)?,
             };
             if orphan {
-                let counts = SweepStep {
-                    deleted: 1,
-                    ..Default::default()
-                };
-                write = Some((record.clone(), json!([{ "op": "delete", "id": record }]), counts));
-                break;
+                return Ok(Some((
+                    json!([{ "op": "delete", "id": id }]),
+                    SweepStep {
+                        deleted: 1,
+                        ..Default::default()
+                    },
+                )));
             }
             if let (Some(d), false) = (document, *linked) {
                 // a record whose end `document` was ended while its document is there: the work
                 // lists read the document's mark of new content only through that end, so it gets
                 // the link back, unless the document has another record of the kind
-                let other = crate::records::find_records(system, type_, d)?.iter().any(|(r, _)| r != record);
+                let other = crate::records::find_records(system, type_, d)?.iter().any(|(r, _)| r != id);
                 if !other {
-                    let counts = SweepStep {
-                        relinked: 1,
-                        ..Default::default()
-                    };
-                    let op = json!([{ "op": "link", "reference": format!("{type_}.document"), "from": record, "to": d }]);
-                    write = Some((record.clone(), op, counts));
-                    break;
+                    let op = json!([{ "op": "link", "reference": format!("{type_}.document"), "from": id, "to": d }]);
+                    return Ok(Some((
+                        op,
+                        SweepStep {
+                            relinked: 1,
+                            ..Default::default()
+                        },
+                    )));
                 }
             }
+            return Ok(None);
         }
-        page.next
-    } else {
         let end = if type_ == IMAGE { END_OF } else { END_CONTAINER_OF };
-        let me = system.me()?;
-        let page = loose_page(system, type_, end, cursor.as_deref())?;
-        for (o, _, _) in &page.records {
-            let view = match system.get(o) {
-                Ok(v) => v,
-                Err(e) if is_not_found(&e) => continue,
-                Err(e) => return Err(e.into()),
-            };
-            // only by the module's own mark, never by a missing binding alone
-            let Some(whole) = loose_of(&view).filter(|_| is_carriers(&view, &me)) else {
-                continue;
-            };
-            if !listed(&view, end).is_empty() || !gone(system, whole)? {
-                continue;
-            }
-            if is_frozen(&view) {
-                step.kept += 1;
-            } else {
-                let counts = SweepStep {
-                    deleted: 1,
-                    ..Default::default()
-                };
-                write = Some((o.clone(), json!([{ "op": "delete", "id": o }]), counts));
-                break;
-            }
+        let view = match system.get(id) {
+            Ok(v) => v,
+            Err(e) if is_not_found(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        // only by the module's own mark, never by a missing binding alone
+        let Some(whole) = loose_of(&view).filter(|_| me.as_deref().is_some_and(|m| is_carriers(&view, m))) else {
+            return Ok(None);
+        };
+        if !listed(&view, end).is_empty() || !gone(system, whole)? {
+            return Ok(None);
         }
-        page.next
+        if is_frozen(&view) {
+            *kept += 1;
+            return Ok(None);
+        }
+        Ok(Some((
+            json!([{ "op": "delete", "id": id }]),
+            SweepStep {
+                deleted: 1,
+                ..Default::default()
+            },
+        )))
     };
+    // the one write of the step: `(item, operations, what it counts)`
+    let mut write: Option<(String, Value, SweepStep)> = None;
+    for item in &page.records {
+        let needed = match need(item, &mut step.kept) {
+            Ok(n) => n,
+            // passing over: a read that keeps failing on this item stops no sweep
+            Err(_) if skipping => Some((Value::Null, SweepStep::default())),
+            Err(_) if pass_failing_reads => {
+                step.skipped.push(item.0.clone());
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let Some((order, counts)) = needed else { continue };
+        if how == StepHow::SkipPage {
+            step.skipped.push(item.0.clone());
+            continue;
+        }
+        write = Some((item.0.clone(), order, counts));
+        break;
+    }
+    if let (StepHow::Peek, Some((item, _, _))) = (how, &write) {
+        step.found = Some(item.clone());
+        step.next = Some(after.map_or_else(|| format!("{name}:"), String::from));
+        return Ok(step);
+    }
     let next = match &write {
         Some((item, _, _)) => Some(item.clone()),
-        None => page_next,
+        None => page.next,
     };
     step.next = match next {
         Some(n) => Some(format!("{name}:{n}")),
         None => SWEEP_KINDS.get(kind + 1).map(|(_, n)| format!("{n}:")),
     };
     if let Some((item, order, counts)) = write {
-        if skip {
-            step.skipped = Some(item);
+        if how == StepHow::Skip {
+            step.skipped.push(item);
         } else {
             system.order(&order).map_err(|e| SweepError::Write {
                 error: e,

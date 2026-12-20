@@ -108,8 +108,8 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 Nothing to run. At the sync of the tenant the module gains the type `dms:SweepState` (one object
 in the work room, written by the carrier `system`, which gets read, create and write on it there;
 clerks read it) and the schedule `sweepSchedule`, which the kernel creates on its next scheduler
-pass and runs every 15 minutes (see "The sweep runs on its own" below). Its first run creates the
-state object; later runs sweep. A periodic job of the operator's that calls `sweepRecords` is no
+pass and runs every 15 minutes (see "The sweep runs on its own" below). The first run that writes
+creates the state object; idle runs write nothing. A periodic job of the operator's that calls `sweepRecords` is no
 longer needed and may stay; both sweeps write the same, one item per call.
 
 - `sweepRecords` writes at most one item per call in every part (the record parts wrote a page per
@@ -157,16 +157,27 @@ as usual. A kernel change is planned to lift this.
 **The sweep runs on its own** (since 0.6.0-alpha.6). The module declares a schedule,
 `sweepSchedule`, every 15 minutes: the kernel runs it in every tenant as the module's carrier
 `system`, without an operator's job or a person. It goes through the steps of `sweepRecords` from a
-cursor it keeps in one object of `dms:SweepState` in the work room, writes at most 32 items per run
-(doubling from 1 after a failure), looks at most 40 pages and stops after 4 s. A lock a drone holds
-on an item fails that run, which the kernel takes back without counting it (a passing conflict);
-the next run writes only the first item, and after two failed occurrences a run passes the locked
-item over (`skipped` in its result), so a lock held for good costs about 45 minutes and the items
-after it are reached; the skipped one comes back in the next pass. The runs and their results are
-in the kernel's generator list (`schedule:sweepSchedule`, `GET /v1/generators/{id}`: `result`
-with `deleted`, `marksCleared`, `skipped`, `passEnded`, `mode`); a failure that is not a lock gives
-a notice for the tenant administrators, and after three in a row the generator rests until
-`POST /v1/generators/{id}/resume`. In a development tenant an administrator runs it once with
+cursor it keeps in one object of `dms:SweepState` in the work room, writes at most 32 items per run,
+looks at most 40 pages and stops after 2 s. A run with nothing to do costs six small queries and
+writes nothing, not even its state, so idle tenants add no versions. A large backlog goes one
+item per write, at most about 3,000 items a day by the schedule (32 per run, 96 runs); a clerk's
+`sweepRecords` or the step `contentPending` of `upgradeStock` can go faster after an upgrade.
+
+A lock a drone holds on an item fails that run; the kernel takes it back without counting it (a
+passing conflict) and tries the occurrence again on each scheduler pass. The module reads how late
+its occurrence is: the budget halves each minute, from 5 minutes late it writes one item, from 7
+minutes it passes over the item it failed at and writes on, from 10 minutes it passes over the
+items of one page that need a write. A lock thus costs one occurrence at most, and the items after
+it are reached; what was passed over (`skipped` in the run's result) comes back in the next pass. A
+run that is late for another reason (the scheduler was down, or many tenants keep it busy: it runs
+at most 200 runs per pass) writes less or passes over one page, which also comes back.
+
+The runs and their results are in the kernel's generator list (`schedule:sweepSchedule`,
+`GET /v1/generators/{id}`: `result` with `deleted`, `marksCleared`, `skipped`, `passEnded`,
+`mode`). A failure that is not a lock gives a notice for the tenant administrators
+(`GET /v1/generators/notices`), and after three in a row the schedule rests until
+`POST /v1/generators/{id}/resume`. A `ranAt` of the state object far behind while records wait for
+the sweep means: look at the notices. In a development tenant an administrator runs it once with
 `POST /v1/modules/dms/schedules/sweepSchedule/run`. Nothing to configure; the module upgrade adds
 it on the kernel's next scheduler pass.
 

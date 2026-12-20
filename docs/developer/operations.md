@@ -903,8 +903,7 @@ more calls; the answer then says `fullScan: true`.
 
 ### `sweepSchedule`
 
-`{scheduled}` → `{deleted, kept?, staled?, reset?, marksCleared?, relinked?, steps, writes, mode, skipped?, passEnded?, next?}`;
-the first run `{started: true}`
+`{scheduled}` → `{deleted, kept?, staled?, reset?, marksCleared?, relinked?, steps, writes, mode, skipped?, passEnded?, next?}`
 
 The module's schedule (since 0.6.0-alpha.6), declared in `module.ts` as
 `{ op: "sweepSchedule", rrule: "FREQ=MINUTELY;INTERVAL=15" }`: the kernel runs
@@ -912,37 +911,52 @@ it every 15 minutes in every tenant as the module's first carrier, `system`, in
 one order, with the time of the occurrence in `scheduled`. Any other caller is
 refused (`rights.denied`); a clerk calls `sweepRecords`. A tenant administrator
 of a development tenant runs it once with the kernel's on-demand route for
-schedules.
+schedules (`scheduled` is then now: an on-time run).
 
 It goes through the steps of `sweepRecords`, one write per item, from a cursor
 it keeps in the module's state object `dms:SweepState` in the work room
-(`cursor`, `ranAt`, `writes`, `passEndedAt`). The first run only creates that
-object. A run looks at most 40 pages, writes at most its budget of items (32 at
-most), ends after 4 s once it has made a step, and ends at the end of a pass
-(`passEnded`, `passEndedAt`); the next run starts a new pass.
+(`cursor`, `ranAt`, `passEndedAt`). A run looks at most 40 pages, writes at
+most 32 items, and ends after 2 s once it has made a step. After its last
+write it looks on without writing until the next item that needs a write or
+the end of the pass, and stores the cursor there (empty at the end of a pass).
 
-**Getting past a lock held for good.** A write refused for a lock fails the
-whole run, and the kernel takes it back: nothing is written, the state
-included, and the run is not counted as a failure (the module passes the
-kernel's `lock.held` on, a passing conflict for the scheduler, which tries the
-occurrence again while it is due). The run therefore tells failed occurrences
-by the gap between its `scheduled` time and `ranAt`, the time of the last run
-that came through:
+**Idle runs write nothing.** A run with nothing to do reads the state object
+and one page of each of the five parts (six queries) and writes nothing, the
+state included. The state is written only by a run that writes or passes over
+an item, or whose cursor moved (a scan that ran out of its budget in a large
+stock); the first such run creates it. The version list of the state object
+therefore grows with work, not with time.
 
-| gap since the last run that came through | `mode` |
+**Getting past a lock.** A write refused for a lock fails the whole run, and
+the kernel takes it back: nothing is written, and the run is not counted as a
+failure. The module passes the kernel's own `lock.held` on, which the
+scheduler treats as a passing conflict: the occurrence stays open and every
+scheduler pass (about every 20 s) tries it again with the same `scheduled`,
+until the next occurrence is due. A run tells how often its occurrence was
+tried by its lateness, the time of the run less `scheduled` (a `scheduled` in
+the future counts as on time):
+
+| lateness | `mode` |
 |---|---|
-| up to one and a half intervals (on time) | `{"writes": n}`, twice the budget of that run, at most 32 |
-| up to two and a half intervals (one occurrence failed) | `{"writes": 1}`: only the first item from the cursor; a run with many writes that failed at a later item comes through this way, one item at a time, and doubles again |
-| more (two or more failed) | `"skip"`: the first item from the cursor that needs a write (the one the earlier runs failed at) is passed over and named in `skipped`; nothing else is written, and the cursor moves past it |
+| under 1 minute | `{"writes": 32}`; each further minute halves the budget (16, 8, 4, 2), so that a run that failed at a later item brings the items before it through within the occurrence |
+| 5 to 7 minutes | `{"writes": 1}`: only the first item from the cursor |
+| 7 to 10 minutes | `{"skipFirst": true, "writes": 4}`: the first item that needs a write (the one the tries before failed at) is passed over and named in `skipped`, then up to 4 items are written |
+| 10 minutes or more | `"skipPage"`: every item of the first page from the cursor that needs a write is passed over and named in `skipped`, nothing is written, and the cursor moves past that page; several locks in a row hold the sweep up for one occurrence at most |
 
-So a lock held for good costs about three occurrences (45 minutes) and never
-stops the sweep: the items after the locked one are reached, and the locked
-one comes back in the next full pass. A long pause of the scheduler reads like
-failed occurrences and costs one item passed over, which also comes back.
-Another refused write (not a passing conflict) counts as a failure of the
-generator; the next runs pass the item over the same way, so the schedule does
-not come to rest at three failures in a row unless the state object itself
-cannot be written.
+So a lock costs at most one occurrence (7 to 10 minutes) and never stops the
+sweep: the items after it are reached, and the items passed over come back in
+the next pass. A fresh occurrence after a quiet stretch is on time and writes
+in full. A run of an occurrence that is late without failed tries (the
+scheduler was down, or held up by many tenants: it takes at most 200 runs per
+pass) writes less or passes over one page, whose items come back in the next
+pass. An item whose read fails (other than not found) is passed over and named
+in `skipped` in every mode, so that it fails no run.
+
+A failure the kernel counts (a write refused for another reason than a
+passing conflict, a page that cannot be read) gives the tenant administrators
+a notice (`GET /v1/generators/notices`), and after three in a row the
+schedule rests until `POST /v1/generators/{id}/resume`. A `ranAt` far behind
+while documents wait for the sweep means: look there.
 
 ### `upgradeStock`
 

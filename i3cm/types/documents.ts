@@ -237,22 +237,21 @@ export class UpgradeFailure {
 }
 
 /**
- * Where the sweep's schedule (`sweepSchedule`) stands: one object in the work room, created by its
- * first run and written by every run that comes through, only by the module's carrier; clerks
- * read it.
+ * Where the sweep's schedule (`sweepSchedule`) stands: one object in the work room, created by the
+ * first run that writes and written only by runs that write, pass over an item or move the
+ * cursor, only by the module's carrier (a run with nothing to do writes nothing); clerks read it.
  * - `cursor`: where the next run goes on (`render:<id>`, `pending:<id>`, ...); empty at the start
  *   of a pass;
- * - `ranAt`: the time of the occurrence of the last run that came through. A run that meets a lock
- *   is taken back whole and writes nothing; the next one tells failed occurrences by the gap to
- *   this time;
- * - `writes`: the items the last run that came through might write, which the next one doubles;
- * - `passEndedAt`: the time of the run that ended the last full pass.
+ * - `ranAt`: the time of the occurrence of the last run that wrote it. A run that meets a lock is
+ *   taken back whole and the kernel tries the occurrence again: the run tells that by its own
+ *   lateness, not by this time. A `ranAt` far behind while documents wait for the sweep: look at
+ *   the kernel's generator notices, the schedule may rest after failures (resume it there);
+ * - `passEndedAt`: the time of the run that ended a pass with work in it.
  */
 @ns("dms") @noFreeze
 export class SweepState {
   cursor?: string;
   ranAt?: DateTime;
-  writes?: Int;
   passEndedAt?: DateTime;
 }
 

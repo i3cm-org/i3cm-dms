@@ -127,12 +127,12 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   object is still passed over, but the mark carries no task. A mark of 0.5.1 has no `tries` and counts none (see
   [operations.md](operations.md#upgradestock)).
 - `dms:SweepState` (since 0.6.0-alpha.6): where the module's schedule for the
-  sweep (`sweepSchedule`) stands, one object in the work room, created by its
-  first run and written only by the module's carrier; clerks read it.
-  `cursor` is where the next run goes on (empty at the start of a pass),
-  `ranAt` the time of the occurrence of the last run that came through,
-  `writes` the items that run might write, and `passEndedAt` the time of the
-  run that ended the last full pass (see
+  sweep (`sweepSchedule`) stands, one object in the work room, created by the
+  first run that writes and written only by the module's carrier, only by runs
+  that write, pass over an item or move the cursor (idle runs write nothing);
+  clerks read it. `cursor` is where the next run goes on (empty at the start of
+  a pass), `ranAt` the time of the occurrence of the last run that wrote it,
+  and `passEndedAt` the time of the run that ended a pass with work in it (see
   [operations.md](operations.md#sweepschedule)).
 - `dms:Rendition` and `dms:UnpackAttempt`: the records of versions before
   0.5.0-alpha.2, attached to documents. **Read only**: no filter reads them, no

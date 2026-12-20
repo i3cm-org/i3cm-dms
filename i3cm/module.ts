@@ -333,7 +333,8 @@ export const operations: OperationDef[] = [
 /**
  * The sweep, every 15 minutes, as the first carrier `system`: the steps of `sweepRecords` from a
  * cursor in the module's state object (`dms:SweepState`), one write per item, a lock held for good
- * passed over after two failed occurrences (see `docs/developer/operations.md`).
+ * passed over by the lateness of the occurrence's tries; a run with nothing to do writes nothing
+ * (see `docs/developer/operations.md`).
  */
 export const schedules: ScheduleDef[] = [ { op: "sweepSchedule", rrule: "FREQ=MINUTELY;INTERVAL=15" } ];
 export const hooks: HookDef[] = [

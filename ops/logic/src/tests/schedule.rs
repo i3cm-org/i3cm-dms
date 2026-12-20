@@ -1,14 +1,15 @@
 use serde_json::{Value, json};
 
 use super::fake::{Fake, ID, atomically};
-use crate::schedule::{Mode, SWEEP_EVERY_MINUTES, SWEEP_MAX_WRITES, SWEEP_RRULE, mode};
+use crate::schedule::{Mode, SWEEP_EVERY_MINUTES, SWEEP_MAX_WRITES, SWEEP_RRULE, SWEEP_WRITES_AFTER_SKIP, mode};
 use crate::{SWEEP_STATE, error, sweep_schedule};
 
 const RR: &str = "dms:RenderRecord";
 const STATE: &str = "sweep-state";
+const T0: u64 = 1_797_760_800;
 
-fn at(minutes: i64) -> String {
-    crate::time::rfc3339((1_797_760_800 + minutes * 60) as u64)
+fn at(seconds: i64) -> String {
+    crate::time::rfc3339((T0 as i64 + seconds) as u64)
 }
 
 /// A rendering record whose document is gone.
@@ -16,13 +17,14 @@ fn orphan(id: &str) -> Value {
     json!({ "id": id, "types": [{ "type": RR }], "parts": [{ "type": RR, "attributes": { "documentId": format!("gone-{id}") } }], "references": {} })
 }
 
-/// The carrier with three records whose documents are gone, the state of the sweep after a run at
-/// minute 0, and its orders applied (deleted records leave the answers).
-fn sweeper() -> Fake {
+fn state(attrs: Value) -> Value {
+    json!({ "id": STATE, "types": [{ "type": SWEEP_STATE }], "parts": [{ "type": SWEEP_STATE, "attributes": attrs }] })
+}
+
+/// The carrier with these objects, its orders applied (deleted records leave the answers).
+fn sweeper(objects: Vec<Value>) -> Fake {
     let mut f = Fake::new(json!({ "id": ID, "types": [{ "type": "dms:Document" }] }));
-    let state = json!({ "id": STATE, "types": [{ "type": SWEEP_STATE }],
-                        "parts": [{ "type": SWEEP_STATE, "attributes": { "ranAt": at(0), "writes": 1 } }] });
-    for v in [orphan("r1"), orphan("r2"), orphan("r3"), state] {
+    for v in objects {
         f.views.insert(v["id"].as_str().unwrap().into(), v.clone());
         f.query_items.push(v);
     }
@@ -32,10 +34,13 @@ fn sweeper() -> Fake {
     f
 }
 
-/// A run at `minute`, as the kernel runs it: one order, taken back whole when it fails.
-fn run(f: &Fake, minute: i64) -> Result<Value, String> {
+/// A run of the occurrence at minute `occurrence`, `late` seconds after it was due, as the kernel
+/// runs it: one order, taken back whole when it fails.
+fn run(f: &Fake, occurrence: i64, late: i64) -> Result<Value, String> {
     let before = f.state.borrow().clone();
-    let out = atomically(&[f], || sweep_schedule(f, f, &json!({ "scheduled": at(minute) })));
+    let scheduled = at(occurrence * 60);
+    let now = at(occurrence * 60 + late);
+    let out = atomically(&[f], || sweep_schedule(f, f, &json!({ "scheduled": scheduled }), &now));
     if out.is_err() {
         *f.state.borrow_mut() = before;
     }
@@ -50,19 +55,22 @@ fn error_id(e: &str) -> String {
     crate::error_id(e).unwrap_or_default()
 }
 
-/// The mode follows the gap since the last run that came through: on time up to twice the writes,
-/// one occurrence failed in between one write, two or more a pass over the first item.
+/// The mode follows the lateness of the occurrence: the kernel tries an occurrence again while it
+/// is due, so a late run is a try after failed ones. On time all writes, halved each minute, one
+/// write from minute 5, the first item passed over from minute 7, a page from minute 10; early
+/// counts as on time.
 #[test]
-fn the_mode_follows_the_failed_occurrences() {
-    let i = SWEEP_EVERY_MINUTES * 60;
-    assert_eq!(mode(i, 1), Mode::Write(2));
-    assert_eq!(mode(i + i / 2, 4), Mode::Write(8));
-    assert_eq!(mode(i, SWEEP_MAX_WRITES), Mode::Write(SWEEP_MAX_WRITES));
-    assert_eq!(mode(2 * i, 8), Mode::Write(1));
-    assert_eq!(mode(3 * i, 8), Mode::Skip);
-    assert_eq!(mode(48 * i, 8), Mode::Skip);
-    // an on-demand run between two occurrences
-    assert_eq!(mode(-60, 2), Mode::Write(4));
+fn the_mode_follows_the_lateness_of_the_occurrence() {
+    assert_eq!(mode(0), Mode::Write(SWEEP_MAX_WRITES));
+    assert_eq!(mode(-86_400), Mode::Write(SWEEP_MAX_WRITES));
+    assert_eq!(mode(59), Mode::Write(32));
+    assert_eq!(mode(60), Mode::Write(16));
+    assert_eq!(mode(250), Mode::Write(2));
+    assert_eq!(mode(300), Mode::Write(1));
+    assert_eq!(mode(419), Mode::Write(1));
+    assert_eq!(mode(420), Mode::SkipThen(SWEEP_WRITES_AFTER_SKIP));
+    assert_eq!(mode(600), Mode::SkipPage);
+    assert_eq!(mode(86_400), Mode::SkipPage);
     assert_eq!(SWEEP_RRULE, format!("FREQ=MINUTELY;INTERVAL={SWEEP_EVERY_MINUTES}"));
     let module = include_str!("../../../../i3cm/module.ts");
     assert!(
@@ -71,95 +79,128 @@ fn the_mode_follows_the_failed_occurrences() {
     );
 }
 
-/// A record under a lock held for good: the runs that meet it fail and are taken back (the
-/// kernel's `lock.held`, a passing conflict, not the module's error), the next one writes one item
-/// and comes through, and after two failed occurrences a run passes over the locked record. The
-/// records after it are reached; the locked one comes back in the next pass.
+/// A run with nothing to do reads the state and one page per part, and writes nothing: neither
+/// with the state object nor without it.
 #[test]
-fn the_schedule_gets_past_a_locked_record() {
-    let mut f = sweeper();
-    f.fail_on = vec![("r2".into(), error("lock.held", "locked", json!({ "id": "r2" })))];
-    // up to two writes: r1, then r2 fails the run, r1 with it
-    let e = run(&f, 15).unwrap_err();
-    assert_eq!(error_id(&e), "lock.held", "{e}");
-    assert!(!gone(&f, "r1"));
-    // one occurrence failed: one write
-    let out = run(&f, 30).unwrap();
-    assert_eq!(
-        (out["deleted"].clone(), out["mode"].clone()),
-        (json!(1), json!({ "writes": 1 })),
-        "{out}"
-    );
-    assert!(gone(&f, "r1"));
-    assert_eq!(out["next"], "render:r1");
-    // twice: r2 first, the run fails
-    assert_eq!(error_id(&run(&f, 45).unwrap_err()), "lock.held");
-    assert_eq!(error_id(&run(&f, 60).unwrap_err()), "lock.held");
-    // two failed occurrences: r2 passed over, nothing written
-    let out = run(&f, 75).unwrap();
-    assert_eq!(
-        (
-            out["mode"].clone(),
-            out["skipped"].clone(),
-            out["deleted"].clone(),
-            out["next"].clone()
-        ),
-        (json!("skip"), json!("r2"), json!(0), json!("render:r2")),
-        "{out}"
-    );
-    assert!(!gone(&f, "r2"));
-    // on time again: r3 is reached, and the pass ends
-    let out = run(&f, 90).unwrap();
-    assert_eq!((out["deleted"].clone(), out["passEnded"].clone()), (json!(1), json!(true)), "{out}");
-    assert!(out.get("next").is_none(), "{out}");
-    assert!(gone(&f, "r3") && !gone(&f, "r2"));
-    // the next pass begins with r2 again; once the lock is gone, it goes
-    let e = run(&f, 105).unwrap_err();
-    assert_eq!(error_id(&e), "lock.held");
-    f.fail_on.clear();
-    let out = run(&f, 120).unwrap();
-    assert_eq!(out["deleted"], 1, "{out}");
-    assert!(gone(&f, "r2"));
-    // the state as the last run left it
-    let state = f.state.borrow().get(STATE).cloned().unwrap();
-    assert_eq!(crate::view::attribute(&state, SWEEP_STATE, "ranAt"), Some(&json!(at(120))));
-    assert_eq!(crate::view::attribute(&state, SWEEP_STATE, "cursor"), Some(&json!("render:r2")));
+fn an_idle_run_writes_nothing() {
+    for objects in [vec![], vec![state(json!({ "ranAt": at(0) }))]] {
+        let f = sweeper(objects);
+        let out = run(&f, 15, 5).unwrap();
+        assert_eq!(out["passEnded"], true, "{out}");
+        assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
+        assert_eq!(f.queries.borrow().len(), 6, "{:?}", f.queries.borrow());
+    }
 }
 
-/// The first run only creates the state object in the work room; a run without its time is
-/// refused, and only the module's carrier runs the schedule.
+/// The first run with work after a long quiet stretch is on time: it writes, and passes nothing
+/// over; the state object is created with that write.
 #[test]
-fn the_first_run_creates_the_state_and_only_the_carrier_runs() {
-    let mut f = sweeper();
-    f.query_items.retain(|v| v["id"] != STATE);
-    f.views.remove(STATE);
-    f.live = false;
-    let out = sweep_schedule(&f, &f, &json!({ "scheduled": at(0) })).unwrap();
-    assert_eq!(out, json!({ "started": true }));
-    assert_eq!(
-        f.ops(),
-        vec![json!({ "op": "create", "ref": "state", "room": "dms-work",
-                     "types": { SWEEP_STATE: { "ranAt": at(0), "writes": 1 } } })]
+fn work_after_a_quiet_stretch_is_written_in_full() {
+    let f = sweeper(vec![state(json!({ "ranAt": at(0) })), orphan("r1"), orphan("r2")]);
+    let out = run(&f, 60 * 24 * 7, 3).unwrap();
+    assert_eq!((out["deleted"].clone(), out.get("skipped")), (json!(2), None), "{out}");
+    assert!(gone(&f, "r1") && gone(&f, "r2"));
+    let f = sweeper(vec![orphan("r1")]);
+    run(&f, 15, 3).unwrap();
+    assert!(gone(&f, "r1"));
+    assert!(
+        f.ops().iter().any(|o| o["op"] == "create" && o["room"] == "dms-work"),
+        "{:?}",
+        f.ops()
     );
-    let e = sweep_schedule(&f, &f, &json!({})).unwrap_err();
+}
+
+/// A record under a lock: the tries of the occurrence that meet it fail and are taken back (the
+/// kernel's `lock.held`, a passing conflict, not the module's error). Halved budgets bring the
+/// items before it through; a run of a later occurrence 7 minutes late passes it over and writes
+/// the record after it. The locked one comes back in the next pass.
+#[test]
+fn the_schedule_gets_past_a_locked_record() {
+    let mut f = sweeper(vec![orphan("r1"), orphan("r2"), orphan("r3"), orphan("r4")]);
+    f.fail_on = vec![("r3".into(), error("lock.held", "locked", json!({ "id": "r3" })))];
+    for late in [10, 70, 130, 190] {
+        let e = run(&f, 15, late).unwrap_err();
+        assert_eq!(error_id(&e), "lock.held", "{late}: {e}");
+        assert!(!gone(&f, "r1"));
+    }
+    // two writes: r1 and r2 come through; the cursor stays before r3
+    let out = run(&f, 15, 250).unwrap();
+    assert_eq!(
+        (out["deleted"].clone(), out["next"].clone()),
+        (json!(2), json!("render:r2")),
+        "{out}"
+    );
+    // the next occurrence: r3 first, each try fails, until the one 7 minutes late
+    for late in [5, 65, 250, 310] {
+        assert_eq!(error_id(&run(&f, 30, late).unwrap_err()), "lock.held", "{late}");
+    }
+    let out = run(&f, 30, 430).unwrap();
+    assert_eq!(
+        (out["skipped"].clone(), out["deleted"].clone(), out["passEnded"].clone()),
+        (json!(["r3"]), json!(1), json!(true)),
+        "{out}"
+    );
+    assert!(gone(&f, "r4") && !gone(&f, "r3"));
+    // the next pass begins with r3 again; once the lock is gone, it goes
+    assert_eq!(error_id(&run(&f, 45, 5).unwrap_err()), "lock.held");
+    f.fail_on.clear();
+    let out = run(&f, 45, 25).unwrap();
+    assert_eq!(out["deleted"], 1, "{out}");
+    assert!(gone(&f, "r3"));
+}
+
+/// Several locks in a row: passing over the first is not enough (the next write fails too); from
+/// minute 10 the run passes over every item of the page that needs a write and writes nothing.
+#[test]
+fn several_locks_in_a_row_cost_one_occurrence() {
+    let mut f = sweeper(vec![orphan("r1"), orphan("r2"), orphan("r3")]);
+    f.fail_on = vec![
+        ("r1".into(), error("lock.held", "locked", json!({ "id": "r1" }))),
+        ("r2".into(), error("lock.held", "locked", json!({ "id": "r2" }))),
+    ];
+    assert_eq!(error_id(&run(&f, 15, 430).unwrap_err()), "lock.held");
+    let out = run(&f, 15, 610).unwrap();
+    assert_eq!(
+        (out["skipped"].clone(), out["deleted"].clone()),
+        (json!(["r1", "r2", "r3"]), json!(0)),
+        "{out}"
+    );
+    assert!(f.ops().iter().all(|o| o["op"] != "delete"), "{:?}", f.ops());
+}
+
+/// A read that keeps failing on an item (other than not found) fails no run: the item is passed
+/// over and named; the others are written.
+#[test]
+fn a_failing_read_is_passed_over() {
+    let mut f = sweeper(vec![orphan("r1"), orphan("r2")]);
+    f.fail_get = vec!["gone-r1".into()];
+    let out = run(&f, 15, 5).unwrap();
+    assert_eq!((out["skipped"].clone(), out["deleted"].clone()), (json!(["r1"]), json!(1)), "{out}");
+    assert!(gone(&f, "r2") && !gone(&f, "r1"));
+}
+
+/// A run without its time is refused, and only the module's carrier runs the schedule.
+#[test]
+fn only_the_carrier_runs_the_schedule() {
+    let f = sweeper(vec![orphan("r1")]);
+    let e = sweep_schedule(&f, &f, &json!({}), &at(0)).unwrap_err();
     assert_eq!(error_id(&e), "dms.bad_params", "{e}");
     let mut person = Fake::new(json!({ "id": ID }));
     person.me = "acct-user".into();
-    let e = sweep_schedule(&person, &f, &json!({ "scheduled": at(0) })).unwrap_err();
+    let e = sweep_schedule(&person, &f, &json!({ "scheduled": at(0) }), &at(0)).unwrap_err();
     assert_eq!(error_id(&e), "rights.denied", "{e}");
-    assert_eq!(f.ops().len(), 1);
+    assert!(f.ops().is_empty());
 }
 
 /// A stored cursor the code does not know (left by another version) starts a new pass.
 #[test]
 fn an_unknown_cursor_starts_a_new_pass() {
-    let f = sweeper();
-    f.state.borrow_mut().insert(
-        STATE.into(),
-        json!({ "id": STATE, "types": [{ "type": SWEEP_STATE }],
-                "parts": [{ "type": SWEEP_STATE, "attributes": { "ranAt": at(0), "writes": 1, "cursor": "records:x" } }] }),
-    );
-    let out = run(&f, 15).unwrap();
+    let f = sweeper(vec![
+        state(json!({ "ranAt": at(0), "cursor": "records:x" })),
+        orphan("r1"),
+        orphan("r2"),
+    ]);
+    let out = run(&f, 15, 5).unwrap();
     assert_eq!(out["deleted"], 2, "{out}");
     assert!(gone(&f, "r1") && gone(&f, "r2"));
 }
