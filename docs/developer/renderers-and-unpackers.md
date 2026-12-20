@@ -164,7 +164,9 @@ there; when `md` came another way and the record did not know it yet, the answer
 "md_present"` with success. On `version.changed` someone wrote the record since you read it (new
 content, a `retry`, another renderer): release the lock and store nothing; if the document still
 needs work, its record comes back in the list. Other content than `contentHash` names gives
-`dms.content_changed`: release the lock, the new content comes back in the list. While someone else
+`dms.content_changed`: release the lock, the new content comes back in the list (by the
+document's mark `contentPending`, since 0.6.0-alpha.5; the next call with the current content
+resets the record with its result). While someone else
 holds a lock on the **document** itself (a clerk editing it), the module's writes fail with
 `lock.held`; release the record's lock and try again later. In every error case nothing is written.
 

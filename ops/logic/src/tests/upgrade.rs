@@ -2408,8 +2408,9 @@ fn a_final_mark_is_written_when_its_task_cannot_be() {
 
 /// Content replaced before the upgrade, while the record had no `inputSha256` yet: the step
 /// `inputSha256` reads the document's deprecated `contentHash` (the content the earlier version
-/// worked on), finds other bytes, and does the content hook's work for new content (record reset,
-/// `md` ended) instead of filling; equal bytes fill, bound to the record's version.
+/// worked on), finds other bytes, does the content hook's work for new content (the document
+/// marked, `md` ended) and fills the record with that earlier hash, so that it is stale; equal
+/// bytes fill with the current one, bound to the record's version.
 #[test]
 fn the_step_input_sha256_catches_content_replaced_before_the_upgrade() {
     let mut dx = doc("dx", Some(PDF));
@@ -2439,7 +2440,9 @@ fn the_step_input_sha256_catches_content_replaced_before_the_upgrade() {
     assert_eq!(out["inputSha256"]["replaced"], 1, "{out}");
     assert_eq!(out["inputSha256"]["filled"], 1, "{out}");
     let rx = &f.views["rrx"]["parts"][0]["attributes"];
-    assert_eq!((rx["inputSha256"].clone(), rx["hasMd"].clone()), (json!("sha-dx"), json!(false)));
+    assert_eq!(rx["inputSha256"], "old");
+    assert_eq!(f.views["dx"]["parts"][0]["attributes"]["contentPending"], PDF);
+    assert!(crate::records::is_stale(&f.views["rrx"], "dms:RenderRecord", &f.views["dx"]));
     assert!(!f.views["dx"]["texts"].as_array().unwrap().contains(&json!("dms:md")));
     assert_eq!(f.views["rry"]["parts"][0]["attributes"]["inputSha256"], "sha-dy");
     // the contentHash step runs after and clears both

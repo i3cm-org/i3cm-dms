@@ -7,7 +7,9 @@
 //! anything is written:
 //!
 //! * `contentHash` (`sha256:<hex>` of the content the renderer worked on) is required; other
-//!   content of the document refuses the call (`dms.content_changed`);
+//!   content of the document refuses the call (`dms.content_changed`); a record on earlier content
+//!   (stale: new content arrived, see [`catch_up_values`](crate::records::catch_up_values)) is read
+//!   as reset, and the first write catches it up;
 //! * `ok` needs `md`, not empty; an empty result is reported as `empty`; `mdplain` is cut by the
 //!   module and refused as a parameter (`dms.bad_params`);
 //! * `poor` may carry `md` (and images) too: at the last stage of the document's media type it is
@@ -264,8 +266,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         values.insert("doclingTries".into(), json!(docling_tries));
         // tool and note of the try, which mdTool and mdNote (of the earlier stage) do not take
         values.insert("doclingNote".into(), json!(docling_note(tool, tool_version, note)));
-        let first = state.first_update(values).expect("a record to proceed with");
-        caller.order(&first)?;
+        state.write_first(caller, system, values)?;
         return Ok(json!({ "id": id, "tries": docling_tries }));
     }
     // first write: the record in the renderer's identity, bound to the version read
@@ -309,8 +310,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         values.insert("doclingTries".into(), json!(docling_tries));
         values.insert("doclingNote".into(), Value::Null);
     }
-    let first = state.first_update(values).expect("a record to proceed with");
-    caller.order(&first)?;
+    state.write_first(caller, system, values)?;
 
     // as the carrier: the images of the earlier md, the new images, then md
     let mut ops: Vec<Value> = stale.iter().map(|i| json!({ "op": "delete", "id": i })).collect();

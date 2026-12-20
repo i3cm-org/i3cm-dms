@@ -4,6 +4,56 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.6.0-alpha.5
+
+Requires kernel 0.12.7 or later and the module `tasks` 0.7.0-alpha.11 or later, as 0.6.0-alpha.4.
+A pre-release on the way to 0.6.0.
+
+### Added
+
+- **Upload only missing parts.** An entry of `addParts` without `ticket` is a query: `path`,
+  `sha256` (required), `size`, `mediaType`, `filename?`. It is answered `{path, id, kept: true}`
+  when the archive has a part at that path with those bytes (a part of an earlier run, after new
+  content, is confirmed for the current run and counted; a part of this run or a frozen one is
+  only reported), else `{path, needsUpload: true}`; nothing is created or deleted for it. A call
+  may mix queries and uploads, at most 50 entries in all. At `finishUnpack` every part confirmed
+  or uploaded in the current run stays, the rest of earlier runs goes as before. A confirmation
+  of an older run does not count. An older `dms` refuses a query with `dms.bad_params`, `param`
+  `ticket`: that is how a drone tells the versions apart. See the drone contract, section 4.
+- `contentPending` on `dms:Document` (the media type of new content its records have not caught
+  up with) and `caughtUp` on `dms:RenderRecord` and `dms:UnpackRecord`, both set by the module.
+
+### Changed
+
+- **New content no longer waits for a drone's lock.** The content hook writes no record that
+  exists: it creates missing records, marks the document with `contentPending` and does the rest
+  on the document as before (`md` ended, images of the earlier `md` deleted, `duplicateOf` ended).
+  A record whose `inputSha256` (or, for a record of an earlier version, the document's deprecated
+  `contentHash`) differs from the document's current content, or whose document carries the mark,
+  is stale. A drone still on the earlier content gets `dms.content_changed` from `render`,
+  `addParts` or `finishUnpack`, as before; the next call with the current content resets the
+  record in its first write (with its result), deletes the record of a kind the new media type no
+  longer has (an unpacking record whose archive still has parts is set `stale` for a clerk), and
+  empties the mark; `retry` does the same. A document frozen before that keeps the mark, and its
+  record says `caughtUp`. The text hook leaves the records of a marked document alone.
+- **Work lists.** A filter cannot compare the record's `inputSha256` with the document's content
+  hash, so the lists read the mark: while it stands, a record is offered by the mark's media type
+  in the list of the family that starts it (`needsMdTextLayer` for a PDF, `needsMdDocling`,
+  `needsMdConvert`, `needsMdText`, `needsUnpack` for an archive; `needsMd` for all), whatever its
+  own fields say, and by no list on its own fields; `needsMdDoclingAfter` and
+  `needsMdDoclingBacklog` leave it out. So a drone that crashed on the earlier content is replaced
+  once its lock expires.
+- The step `inputSha256` of `upgradeStock`, for content replaced before 0.6.0-alpha.3: it marks the
+  document as the content hook does and fills the record with the earlier hash, instead of
+  resetting the record.
+- `addParts` checks `contentHash` against the archive's current content; a record on other content
+  is no longer a refusal but caught up.
+
+### Fixed
+
+- The known limit of 0.6.0-alpha.4 is gone: uploading new content while a renderer or unpacker
+  holds the lock on the document's record no longer fails with `lock.held`.
+
 ## 0.6.0-alpha.4
 
 Requires kernel 0.12.7 or later and **the module `tasks` 0.7.0-alpha.11 or later** (was 0.7.0-alpha.9):

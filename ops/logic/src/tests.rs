@@ -320,9 +320,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.6.0-alpha.4", minKernel: "0.12.7""#));
+    assert!(flat.contains(r#"version: "0.6.0-alpha.5", minKernel: "0.12.7""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.6.0-alpha.4""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.6.0-alpha.5""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's
@@ -358,7 +358,7 @@ fn pdf_ladder_runs_text_layer_then_docling() {
         "records of the former OCR to docling"
     );
     // fresh PDFs: text layer only; fresh images and Office files: docling
-    let fresh = docling.split(" or ").next().unwrap();
+    let fresh = docling.split(" or ").find(|p| p.contains("mdStage.empty()")).unwrap();
     assert!(!fresh.contains("application/pdf") && fresh.contains("image/jpeg") && fresh.contains("mdStage.empty()"));
     // a failure retries its own family and moves nothing up the ladder
     assert!(layer.contains("(mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3)") && !layer.contains("image/"));
@@ -393,8 +393,8 @@ fn pdf_ladder_runs_text_layer_then_docling() {
         assert!(filter("needsMdText").contains(&format!("'{media}'")), "needsMdText {media}");
         assert_eq!(
             overview.matches(&format!("'{media}'")).count(),
-            2,
-            "needsMd {media}: listed and retried"
+            3,
+            "needsMd {media}: listed, retried and by the mark of new content"
         );
         for other in ["needsMdTextLayer", "needsMdDocling", "needsMdConvert"] {
             assert!(!filter(other).contains(&format!("'{media}'")), "{other} {media}");
@@ -527,7 +527,9 @@ fn work_lists_leave_out_no_frozen_document() {
     let flat = module_flat();
     for name in ["needsMdDocling", "needsMdTextLayer", "needsMdConvert", "needsMdText", "needsMd"] {
         assert!(
-            flat.contains(&format!(r#"{name}: {{ type: "dms:RenderRecord", where: `hasMd = false"#)),
+            flat.contains(&format!(
+                r#"{name}: {{ type: "dms:RenderRecord", where: `((document.contentPending.empty() or caughtUp = true) and hasMd = false"#
+            )),
             "{name}"
         );
     }

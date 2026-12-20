@@ -1283,3 +1283,121 @@ fn rendering_given_up_carries_a_task_until_it_comes_through() {
     assert!(system.ops().is_empty(), "{:?}", system.ops());
     assert_eq!(out["task"], "foreign");
 }
+
+/// A PDF whose rendering record's work is on earlier content (`inputSha256` `old`, given up after
+/// three docling failures): the content hook marked the document (`contentPending`) and left the
+/// record, on which a renderer may hold the lock.
+fn stale(marked: bool, frozen: bool) -> Value {
+    let mut v = doc("application/pdf", &[], None, &[]);
+    v["_record"] = json!({ "inputSha256": "old", "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3, "doclingOutcome": "failed", "doclingTries": 1 });
+    if marked {
+        v["parts"][0]["attributes"]["contentPending"] = json!("application/pdf");
+    }
+    v["frozen"] = json!(frozen);
+    v
+}
+
+/// The next renderer that names the current content works on the stale record as on a reset one:
+/// its first write resets the record with the attempt (tries counted from 0, the new hash), the
+/// carrier empties the mark. A renderer still on the earlier content gets `dms.content_changed`
+/// and writes nothing.
+#[test]
+fn a_stale_record_is_reset_by_the_next_call_with_the_current_content() {
+    use crate::Host;
+    let (caller, system) = hosts(stale(true, false));
+    let e = render(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:old", "stage": "text", "outcome": "failed", "tool": "t" }),
+        NOW,
+    )
+    .unwrap_err();
+    assert!(e.contains("\"dms.content_changed\""), "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+
+    let (mut caller, mut system) = hosts(stale(true, false));
+    system.share_live(&mut caller);
+    let out = render(&caller, &system, &bare("text", "failed"), NOW).unwrap();
+    assert_eq!(out["tries"], 1, "{out}");
+    let first = &caller.ops()[0]["types"][RR];
+    for (k, v) in [
+        ("inputSha256", json!("abc")),
+        ("mdStage", json!("text")),
+        ("mdTries", json!(1)),
+        ("doclingOutcome", Value::Null),
+        ("doclingTries", Value::Null),
+    ] {
+        assert_eq!(first.get(k), Some(&v), "{k}: {first}");
+    }
+    assert!(
+        system
+            .ops()
+            .contains(&json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentPending": null } } }))
+    );
+    let rec = system.get(REC).unwrap();
+    assert!(!crate::records::is_stale(&rec, RR, &system.get(ID).unwrap()), "caught up");
+    // back in the list of its family by its own fields: a first failure of the text layer
+    assert!(super::filters::record_in("needsMdTextLayer", &rec["parts"][0]["attributes"]));
+}
+
+/// A renderer that crashed on the earlier content never reports: once its lock expires, the work
+/// lists offer the record by the document's mark, in the family that starts the new media type,
+/// whatever the record's own fields say (here: given up); a record that caught up goes by its own
+/// fields again.
+#[test]
+fn a_marked_record_is_in_the_work_list_until_it_caught_up() {
+    let mut attrs = record_of(&stale(true, false))["parts"][0]["attributes"].clone();
+    assert!(!super::filters::record_in("needsMdTextLayer", &attrs), "given up, unmarked");
+    attrs["document.contentPending"] = json!("application/pdf");
+    assert!(super::filters::record_in("needsMdTextLayer", &attrs));
+    assert!(super::filters::record_in("needsMd", &attrs));
+    for list in [
+        "needsMdDocling",
+        "needsMdConvert",
+        "needsMdText",
+        "needsMdDoclingAfter",
+        "needsMdDoclingBacklog",
+    ] {
+        assert!(!super::filters::record_in(list, &attrs), "{list}");
+    }
+    // new content of another media type: the family of the new type, not of the record's copy
+    attrs["document.contentPending"] = json!("image/png");
+    assert!(super::filters::record_in("needsMdDocling", &attrs) && !super::filters::record_in("needsMdTextLayer", &attrs));
+    attrs["caughtUp"] = json!(true);
+    assert!(
+        !super::filters::record_in("needsMdDocling", &attrs),
+        "caught up: its own fields again"
+    );
+}
+
+/// A document frozen after its new content cannot lose the mark: the record says `caughtUp` in
+/// the renderer's first write, and the carrier writes nothing at the document.
+#[test]
+fn a_frozen_document_keeps_the_mark_and_its_record_says_caught_up() {
+    let (mut caller, mut system) = hosts(stale(true, true));
+    system.share_live(&mut caller);
+    render(&caller, &system, &bare("text", "failed"), NOW).unwrap();
+    assert_eq!(caller.ops()[0]["types"][RR]["caughtUp"], true);
+    assert!(
+        system.ops().iter().all(|o| o["id"] != ID || o["op"] == "text"),
+        "{:?}",
+        system.ops()
+    );
+}
+
+/// The record of a kind the new media type no longer has (an unpacking record of a PDF that was a
+/// ZIP, without parts) goes when the rendering record catches up.
+#[test]
+fn catching_up_deletes_the_record_of_the_other_kind() {
+    let (caller, mut system) = hosts(stale(true, false));
+    let ur = json!({ "id": "urec-9", "_version": 2, "types": [{ "type": "dms:UnpackRecord" }],
+        "parts": [{ "type": "dms:UnpackRecord", "attributes": { "documentId": ID, "inputSha256": "old", "unpackOutcome": "ok", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 1 } }] });
+    system.views.insert("urec-9".into(), ur.clone());
+    system.query_items.push(ur);
+    render(&caller, &system, &bare("text", "failed"), NOW).unwrap();
+    assert!(
+        system.ops().contains(&json!({ "op": "delete", "id": "urec-9" })),
+        "{:?}",
+        system.ops()
+    );
+}

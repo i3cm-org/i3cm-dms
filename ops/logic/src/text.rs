@@ -9,13 +9,18 @@
 //!   that the document is back in its work list, whoever ended `md`. A document without a record
 //!   whose media type a tool family handles gets one.
 //!
+//! A document with the mark `contentPending` (new content its records have not caught up with):
+//! the records are left alone, `md` ended or not; the operation that next works on the record
+//! resets it ([`catch_up_values`](crate::records::catch_up_values)). The content hook ends `md` so,
+//! and never meets a drone's lock.
+//!
 //! It writes only what differs, which ends the hook chain. While a drone holds the lock on the
 //! record, writing it fails with the kernel's `lock.held`; the module adds a hint.
 
 use serde_json::{Map, Value, json};
 
 use crate::mdplain::{Current, mdplain_ops, note_change};
-use crate::records::{find_records, new_render_record, record_media_type, renderable, reset_render_values};
+use crate::records::{find_records, new_render_record, pending_media, record_media_type, renderable, reset_render_values};
 use crate::view::{attribute, has_text, is_mail};
 use crate::{Host, RENDER_RECORD, TEXT_MD, TEXT_MDPLAIN, error, is_not_found, with_hint};
 
@@ -51,7 +56,12 @@ pub fn on_text(system: &dyn Host, params: &Value) -> Result<Value, String> {
     };
     let mut ops = mdplain_ops(id, md.as_deref(), current, None);
 
-    let records = find_records(system, RENDER_RECORD, id)?;
+    let pending = pending_media(&view).is_some();
+    let records = if pending {
+        vec![]
+    } else {
+        find_records(system, RENDER_RECORD, id)?
+    };
     let media = if is_mail(&view) { None } else { record_media_type(&view) };
     match (records.first(), &md) {
         (Some((r, rv)), Some(md)) => {
@@ -82,7 +92,7 @@ pub fn on_text(system: &dyn Host, params: &Value) -> Result<Value, String> {
                 ops.push(json!({ "op": "update", "id": r, "types": { RENDER_RECORD: reset } }));
             }
         }
-        (None, md) if renderable(media.as_deref()) => {
+        (None, md) if !pending && renderable(media.as_deref()) => {
             ops.extend(new_render_record(
                 id,
                 media.as_deref().unwrap_or(""),

@@ -10,7 +10,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.6.0-alpha.4", minKernel: "0.12.7" };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.6.0-alpha.5", minKernel: "0.12.7" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
  * and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -396,6 +396,15 @@ export const placements = [
  * family `ocr` go to docling as well. Media types are copies of the document's, lower case without
  * parameters. Mails have no record. Frozen documents are in the lists like any other: their
  * derived texts are written with `derive`.
+ *
+ * New content: a filter cannot compare the record's `inputSha256` with the document's content, so
+ * the content hook marks the document instead (`contentPending`, the new media type) and leaves
+ * the records alone (a drone may hold the lock on one). While the mark stands, a record is offered
+ * by the mark, not by its own fields, which are of the earlier content: in the list of the family
+ * that starts the new media type (a PDF with its text layer), whatever its outcome and tries, also
+ * while another drone's lock on it has not expired yet (a lock by filter skips it until then). The
+ * operation that next works on it with the current content resets it and empties the mark; a
+ * frozen document keeps the mark and its record says `caughtUp`.
  */
 export const filters: Record<string, FilterDef> = {
   /**
@@ -403,28 +412,37 @@ export const filters: Record<string, FilterDef> = {
    * outcome but a failure below three tries); records of the former family `ocr` without `md`
    * (any outcome); docling failed fewer than three times.
    */
-  needsMdDocling: { type: "dms:RenderRecord", where: `hasMd = false
+  needsMdDocling: { type: "dms:RenderRecord", where: `((document.contentPending.empty() or caughtUp = true)
+    and hasMd = false
     and ((mediaType in ('application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage.empty())
       or (mediaType = 'application/pdf' and mdStage = 'text' and not(mdOutcome = 'failed' and mdTries < 3))
       or (mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage = 'ocr')
-      or (mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage = 'docling' and mdOutcome = 'failed' and mdTries < 3))` },
+      or (mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage = 'docling' and mdOutcome = 'failed' and mdTries < 3)))
+    or (document.contentPending in ('application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and caughtUp.empty())` },
   /** The text layer of PDFs not tried yet; recorded as family `text`. */
-  needsMdTextLayer: { type: "dms:RenderRecord", where: `hasMd = false
+  needsMdTextLayer: { type: "dms:RenderRecord", where: `((document.contentPending.empty() or caughtUp = true)
+    and hasMd = false
     and mediaType = 'application/pdf'
-    and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3))` },
+    and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3)))
+    or (document.contentPending in ('application/pdf') and caughtUp.empty())` },
   /** ODT, ODS, ODP, DOC, XLS, PPT, RTF. */
-  needsMdConvert: { type: "dms:RenderRecord", where: `hasMd = false
+  needsMdConvert: { type: "dms:RenderRecord", where: `((document.contentPending.empty() or caughtUp = true)
+    and hasMd = false
     and mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf')
-    and (mdStage.empty() or (mdStage = 'convert' and mdOutcome = 'failed' and mdTries < 3))` },
+    and (mdStage.empty() or (mdStage = 'convert' and mdOutcome = 'failed' and mdTries < 3)))
+    or (document.contentPending in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf') and caughtUp.empty())` },
   /** Plain text, HTML, CSV, Markdown, and text parts of mails: delivery reports, headers, calendar entries, AMP. */
-  needsMdText: { type: "dms:RenderRecord", where: `hasMd = false
+  needsMdText: { type: "dms:RenderRecord", where: `((document.contentPending.empty() or caughtUp = true)
+    and hasMd = false
     and mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')
-    and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3))` },
+    and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3)))
+    or (document.contentPending in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html') and caughtUp.empty())` },
   /**
    * The documents of the first four lists in one condition (their union would exceed the kernel's
    * limit of terms): overview and figures, not meant for locking.
    */
-  needsMd: { type: "dms:RenderRecord", where: `hasMd = false
+  needsMd: { type: "dms:RenderRecord", where: `((document.contentPending.empty() or caughtUp = true)
+    and hasMd = false
     and mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')
     and (mdStage.empty()
       or (mediaType = 'application/pdf' and mdStage = 'text')
@@ -432,7 +450,8 @@ export const filters: Record<string, FilterDef> = {
       or (mdOutcome = 'failed' and mdTries < 3
         and ((mdStage = 'docling' and mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif'))
           or (mdStage = 'convert' and mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf'))
-          or (mdStage = 'text' and mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')))))` },
+          or (mdStage = 'text' and mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html'))))))
+    or (document.contentPending in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html') and caughtUp.empty())` },
   /**
    * docling after an earlier stage, current work: PDFs with `md` from their text layer (a
    * provisional text, whatever the outcome that left it), and PDFs and images with `md` from OCR
@@ -445,7 +464,8 @@ export const filters: Record<string, FilterDef> = {
     and ((mediaType = 'application/pdf' and mdStage = 'text')
       or (mdStage = 'ocr' and mdOutcome in ('ok', 'poor')))
     and (doclingOutcome.empty() or (doclingOutcome = 'failed' and doclingTries < 3))
-    and doclingBacklog.empty()` },
+    and doclingBacklog.empty()
+    and (document.contentPending.empty() or caughtUp = true)` },
   /**
    * docling after an earlier stage, backlog: records marked `doclingBacklog` (documents that had
    * `md` already when the module was upgraded), whatever their stage; not yet tried by docling, or
@@ -455,7 +475,8 @@ export const filters: Record<string, FilterDef> = {
   needsMdDoclingBacklog: { type: "dms:RenderRecord", where: `hasMd = true
     and mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif')
     and doclingBacklog = true
-    and (doclingOutcome.empty() or (doclingOutcome = 'failed' and doclingTries < 3))` },
+    and (doclingOutcome.empty() or (doclingOutcome = 'failed' and doclingTries < 3))
+    and (document.contentPending.empty() or caughtUp = true)` },
   /**
    * Work list of the unpackers, on the unpacking records (`dms:UnpackRecord`; only archives have
    * one: ZIP, tar, gzip): not unpacked yet, or failed fewer than three times. While parts are added
@@ -463,8 +484,10 @@ export const filters: Record<string, FilterDef> = {
    * that one is finished; leftover parts of earlier content keep it out (`stale`) until a clerk
    * clears them with `retry`.
    */
-  needsUnpack: { type: "dms:UnpackRecord", where: `unpackState.empty()
-    and (unpackOutcome.empty() or (unpackOutcome = 'failed' and unpackTries < 3))` },
+  needsUnpack: { type: "dms:UnpackRecord", where: `((document.contentPending.empty() or caughtUp = true)
+    and unpackState.empty()
+    and (unpackOutcome.empty() or (unpackOutcome = 'failed' and unpackTries < 3)))
+    or (document.contentPending in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar') and caughtUp.empty())` },
   /**
    * The steps of `upgradeStock`, each finding what is not brought over yet (an object brought over
    * drops out): documents with an attached `dms:Rendition` (step 1), with an attached

@@ -48,7 +48,12 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `unpackState` at the document is kept from earlier versions only; the module
   ends it and no longer writes it. `archiveRun` (since 0.6.0-alpha.3) at a part
   is the `unpackRun` of its archive's record when it was stored or kept: parts
-  of an earlier run are reconciled by the next unpacking.
+  of an earlier run are reconciled by the next unpacking (a query of `addParts`
+  confirms one too). `contentPending` (since 0.6.0-alpha.5), set by the module,
+  is the media type of new content the document's records have not caught up
+  with: the content hook sets it instead of writing a record, the work lists
+  offer the records by it, and the next operation on a record (or `retry`)
+  empties it.
 - `dms:RenderRecord`: the rendering record of a document, an object of its own
   in the work room `dms-work` (see [Records](#records)). `documentId` and the
   end `document` name the document; `mediaType` (lower case, without
@@ -73,7 +78,12 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   with the rest of the attempt. `inputSha256` (since 0.6.0-alpha.3) is the
   kernel's hash of the content the record's work is on, written at create,
   reset and with each result; `onContent` compares it to tell the same bytes
-  from new content (empty: unknown, filled by the hook or `upgradeStock`).
+  from new content (empty: unknown, filled by the next result or
+  `upgradeStock`). A record on other content than its document's is stale
+  and is reset by the next operation on it (since 0.6.0-alpha.5). `caughtUp`
+  (since 0.6.0-alpha.5, `true` or empty, on both record types) says that the
+  record caught up with new content of a document that was frozen before its
+  mark `contentPending` could be emptied.
 - `dms:UnpackRecord`: the unpacking record of an archive, in the work room.
   `documentId` and `document` as above. `unpackState` is `waiting` while the
   archive lies in another that is not finished, and `stale` while parts of
@@ -178,7 +188,10 @@ below the root room; the kernel has no room paths yet). They are marked
 written, so frozen documents are rendered like any other. The module keeps
 them: the hook `onContent` creates them with the content (a rendering record
 for every media type a tool family handles, an unpacking record for every
-archive; mails get none), `onText` keeps `hasMd` in step, `onGone` deletes them
+archive; mails get none) and, for new content, marks the document with
+`contentPending` (the new media type) instead of writing a record a drone may
+hold the lock on; the next operation on a record catches it up and empties the
+mark. `onText` keeps `hasMd` in step, `onGone` deletes them
 with their document, and `sweepRecords` clears records left by ways without
 hooks. A clerk reads them; the agents write them only through `render`,
 `addParts` and `finishUnpack`, and a clerk resets them through `retry`.

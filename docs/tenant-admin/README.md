@@ -89,10 +89,13 @@ gone. Details:
 A rendering or unpacking given up can also be accepted as it is with `dismiss` (since
 0.6.0-alpha.4, see [Tasks](#tasks-since-060-alpha3)).
 
-**Known limit: new content while a drone works.** While a renderer or unpacker holds the lock on a
-document's record, uploading a new version of the document's content fails with `lock.held`
-(409); nothing is stored. Upload again once the drone is done or its lock has expired (the error
-names when, `params.expires`).
+**New content while a drone works** (since 0.6.0-alpha.5). Uploading a new version of a
+document's content goes through also while a renderer or unpacker works on the document. The
+document then carries `contentPending` (the new media type) until its records caught up: the drone
+on the earlier version stops, and the next drone takes the document with the new content, also
+when the earlier one crashed (once its lock expires). A clerk's `retry` catches the records up at
+once. A document whose new media type no tool family handles keeps the mark until a clerk runs
+`retry` (`what: "render"` or `"unpack"`), which also clears the leftovers of the earlier content.
 
 **Known limit:** when an archive's unpacking record is gone (deleted, or never made) and content
 that is not an archive replaces the archive's, the parts of the earlier content stay and nothing

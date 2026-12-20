@@ -262,6 +262,8 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
         ops.push(json!({ "op": "detach", "id": id, "type": RENDITION }));
     }
     system.order(&Value::Array(ops)).map_err(locked)?;
+    // the record is on the current content now: new content it had not caught up with is settled
+    crate::records::catch_up(system, id, view, RENDER_RECORD, records.first().map(|(r, _)| r.as_str())).map_err(locked)?;
     // starting again ends the task of a rendering given up: from a fresh read after the reset and
     // the hooks it ran (ending `md` runs the hook on `md`)
     let mut out = json!({ "id": id, "kept": kept });
@@ -287,6 +289,7 @@ fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
     if !unpackable(media_type(view)) && !parts.more {
         ops.extend(records.iter().map(|(r, _)| json!({ "op": "delete", "id": r })));
         system.order(&Value::Array(ops)).map_err(locked)?;
+        crate::records::catch_up(system, id, view, UNPACK_RECORD, None).map_err(locked)?;
         return Ok(json!({ "id": id, "kept": parts.kept }));
     }
     let values = if parts.more {
@@ -323,6 +326,10 @@ fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
         }
     }
     system.order(&Value::Array(ops)).map_err(locked)?;
+    // the record is on the current content once the leftover parts are cleared
+    if !parts.more {
+        crate::records::catch_up(system, id, view, UNPACK_RECORD, records.first().map(|(r, _)| r.as_str())).map_err(locked)?;
+    }
     let mut out = json!({ "id": id, "kept": parts.kept });
     // starting again ends the task of an unpacking given up, from a fresh read
     if let Some((r, _)) = records.first() {

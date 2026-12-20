@@ -61,8 +61,16 @@ fn rrec() -> Value {
     )
 }
 
-fn reset_rr(media: &str) -> Value {
-    json!({ "op": "update", "id": RREC, "types": { RR: crate::records::reset_render_values(media, Some("bbbb")) } })
+/// The mark of new content its records have not caught up with, set on the document.
+fn mark(media: &str) -> Value {
+    json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentPending": media } } })
+}
+
+/// No operation of the hook writes or deletes a record that was there before.
+fn no_record_written(ops: &[Value]) {
+    for o in ops {
+        assert!(o["id"] != RREC && o["id"] != UREC && o["id"] != "rrec-2", "a record written: {o}");
+    }
 }
 
 fn run(f: &Fake) -> Value {
@@ -91,7 +99,8 @@ fn first_content_creates_the_record_and_writes_no_hash() {
 
 /// The kernel runs the hook on every content write, also of the same bytes: a record whose
 /// `inputSha256` is the content's hash starts nothing again, and nothing is written (the hook chain
-/// ends). Only another media type for the same bytes resets the rendering and ends `md`.
+/// ends). Only another media type for the same bytes starts the rendering again: `md` ends and the
+/// document is marked (the record catches up later).
 #[test]
 fn the_same_bytes_written_again_start_nothing() {
     // expectations of the operation's own ops, before the hooks they run
@@ -121,7 +130,7 @@ fn the_same_bytes_written_again_start_nothing() {
     assert_eq!(
         f.ops(),
         vec![
-            reset_rr("application/pdf"),
+            mark("application/pdf"),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null }),
         ]
     );
@@ -134,8 +143,9 @@ fn the_same_bytes_written_again_start_nothing() {
 }
 
 /// What the module cannot tell: a record without `inputSha256` (made before the content, or of an
-/// earlier version before the upgrade filled it) gets the hash, nothing else; a document without
-/// any record keeps its `md` (the kernel does not pass the earlier hash to the hook).
+/// earlier version before the upgrade filled it) is left as it is (the next result fills it); a
+/// document without any record keeps its `md` (the kernel does not pass the earlier hash to the
+/// hook).
 #[test]
 fn unknown_earlier_content_keeps_the_work() {
     let f = with_records(
@@ -148,20 +158,14 @@ fn unknown_earlier_content_keeps_the_work() {
         )],
     );
     let out = run(&f);
-    assert_eq!(out["replaced"], false);
-    assert_eq!(
-        f.ops(),
-        vec![json!({ "op": "update", "id": RREC, "types": { RR: { "inputSha256": "bbbb" } } })]
-    );
+    assert_eq!(out["changed"], false, "{out}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
     let f = with_records(
         Fake::new(view(None, "application/zip", &[], &[], false)),
         vec![record(UR, UREC, ID, json!({ "inputSha256": null }))],
     );
     run(&f);
-    assert_eq!(
-        f.ops(),
-        vec![json!({ "op": "update", "id": UREC, "types": { UR: { "inputSha256": "bbbb" } } })]
-    );
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
     // no record: md kept, the record created with md
     let f = Fake::new(view(None, "application/pdf", &["dms:md", "dms:mdplain"], &["i1"], false));
     super::fake::atomically(&[&f], || run_on(&f, ID)).unwrap();
@@ -172,9 +176,10 @@ fn unknown_earlier_content_keeps_the_work() {
 }
 
 /// The records come first, before any early exit: a document of a type a tool family handles
-/// has exactly one rendering record, an archive one unpacking record; a second one goes.
+/// gets a rendering record when it has none, an archive an unpacking record. A second one is left
+/// to the operations (a drone may hold its lock), which delete it.
 #[test]
-fn a_missing_record_is_created_and_a_second_one_deleted_whatever_the_hash() {
+fn a_missing_record_is_created_whatever_the_hash_and_a_second_one_left_alone() {
     let f = Fake::new(view(Some("sha256:bbbb"), "application/pdf", &["dms:md"], &[], false));
     let out = run(&f);
     assert_eq!(out["records"], json!(["render"]));
@@ -188,7 +193,7 @@ fn a_missing_record_is_created_and_a_second_one_deleted_whatever_the_hash() {
         vec![rrec(), second],
     );
     run(&f);
-    assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": "rrec-2" })]);
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
 
     // a mail gets no record; a type no family handles neither
     for media in ["message/rfc822", "application/x-unknown"] {
@@ -198,11 +203,12 @@ fn a_missing_record_is_created_and_a_second_one_deleted_whatever_the_hash() {
     }
 }
 
-/// New content (another hash than the record's): `md` ends, the record is reset with the new hash
-/// (`hasMd = false`, so a document that had `md` is rendered again), what earlier versions
-/// attached goes. The images of the earlier `md` go with it (derived from the earlier content).
+/// New content (another hash than the record's): `md` ends, the document is marked with the new
+/// media type (`contentPending`) and the record left as it is (the next operation on it resets it),
+/// what earlier versions attached goes. The images of the earlier `md` go with it (derived from the
+/// earlier content).
 #[test]
-fn replaced_content_ends_texts_and_rendition_and_resets_the_record() {
+fn replaced_content_ends_texts_and_rendition_and_marks_the_document() {
     // expectations of the operation's own ops, before the hooks they run
     let _off = super::fake::without_read_model();
     let f = with_records(
@@ -221,15 +227,17 @@ fn replaced_content_ends_texts_and_rendition_and_resets_the_record() {
     assert_eq!(
         f.ops(),
         vec![
-            reset_rr("application/pdf"),
+            mark("application/pdf"),
             json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null }),
             json!({ "op": "delete", "id": "i1" }),
             json!({ "op": "delete", "id": "i2" }),
             json!({ "op": "detach", "id": ID, "type": "dms:Rendition" }),
         ]
     );
-    assert_eq!(out["imagesDeleted"], 2);
-    assert_eq!(f.ops()[0]["types"][RR]["hasMd"], false);
+    assert_eq!(
+        (out["imagesDeleted"].clone(), out["pending"].clone()),
+        (json!(2), json!("application/pdf"))
+    );
     assert_eq!(f.orders.borrow().len(), 1, "one order call");
 }
 
@@ -242,22 +250,23 @@ fn replaced_content_ends_only_present_texts_and_keeps_mail_texts() {
     run(&f);
     let ops = f.ops();
     assert_eq!(ops.len(), 2);
-    assert_eq!(ops[0], reset_rr("text/plain"));
+    assert_eq!(ops[0], mark("text/plain"));
     assert_eq!(
         ops[1],
         json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": null })
     );
 }
 
-/// New content of another kind: the record of the kind the document no longer has goes, the one
-/// it now has is created.
+/// New content of another kind: the record of the kind it now has is created; the one of the kind
+/// the document no longer has stays until the new one catches up, which deletes it.
 #[test]
-fn replaced_content_of_another_kind_swaps_the_records() {
+fn replaced_content_of_another_kind_creates_the_new_record() {
     let f = with_records(Fake::new(view(None, "application/zip", &[], &[], false)), vec![rrec()]);
     let out = run(&f);
     assert_eq!(out["records"], json!(["unpack"]));
     let ops = f.ops();
-    assert!(ops.contains(&json!({ "op": "delete", "id": RREC })));
+    no_record_written(&ops);
+    assert!(ops.contains(&mark("application/zip")));
     assert!(ops.contains(
         &json!({ "op": "create", "ref": "dms-ur-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { UR: { "inputSha256": "bbbb", "documentId": ID, "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 } } })
     ));
@@ -314,8 +323,8 @@ fn replaced_content_ends_the_link_to_the_original() {
 }
 
 /// New content of an archive: its parts stay (the next unpacking keeps the unchanged ones and
-/// deletes the others), its record is reset with the new hash and the next run, so that the new
-/// archive is unpacked again; what earlier versions attached goes.
+/// deletes the others), its record is left to catch up (reset with the new hash and the next run by
+/// the next unpacking), the document is marked; what earlier versions attached goes.
 #[test]
 fn replaced_archive_keeps_its_parts_for_the_next_unpacking() {
     // expectations of the operation's own ops, before the hooks they run
@@ -342,14 +351,14 @@ fn replaced_archive_keeps_its_parts_for_the_next_unpacking() {
     assert!(ops.iter().all(|o| o["op"] != "delete"), "no part deleted in the hook: {ops:?}");
     assert!(ops.contains(&json!({ "op": "detach", "id": ID, "type": "dms:UnpackAttempt" })));
     assert!(ops.contains(&json!({ "op": "update", "id": ID, "types": { "dms:Document": { "unpackState": null } } })));
-    let mut reset = crate::records::reset_unpack_values(None, Some("bbbb"));
-    reset.insert("unpackRun".into(), json!(2));
-    assert_eq!(ops.last().unwrap(), &json!({ "op": "update", "id": UREC, "types": { UR: reset } }));
+    no_record_written(&ops);
+    assert_eq!(ops[0], mark("application/zip"));
     assert_eq!(f.orders.borrow().len(), 1, "one order");
 }
 
-/// An archive with parts whose new content is no archive: no unpacking will reconcile the parts, so
-/// its record stays with `stale` for a clerk (`dms:retry`); without parts the record goes.
+/// An archive with parts whose new content is no archive: no unpacking will reconcile the parts.
+/// The hook leaves the record alone and marks the document; the record catches up when the
+/// rendering does ([`crate::records::catch_up`]: `stale` with parts, deleted without).
 #[test]
 fn parts_of_an_archive_that_is_none_any_more_wait_for_a_clerk() {
     let mut v = view(None, "application/pdf", &[], &[], false);
@@ -360,15 +369,8 @@ fn parts_of_an_archive_that_is_none_any_more_wait_for_a_clerk() {
     );
     let out = run(&f);
     assert_eq!(out["parts"], "stale");
-    let mut reset = crate::records::reset_unpack_values(Some("stale"), Some("bbbb"));
-    reset.insert("unpackRun".into(), json!(1));
-    assert!(f.ops().contains(&json!({ "op": "update", "id": UREC, "types": { UR: reset } })));
-    let f = with_records(
-        Fake::new(view(None, "application/pdf", &[], &[], false)),
-        vec![record(UR, UREC, ID, json!({ "unpackOutcome": "ok" }))],
-    );
-    run(&f);
-    assert!(f.ops().contains(&json!({ "op": "delete", "id": UREC })));
+    no_record_written(&f.ops());
+    assert!(f.ops().contains(&mark("application/pdf")));
 }
 
 /// An archive inside another that is not finished waits: first content and new content alike.
@@ -396,12 +398,8 @@ fn an_archive_inside_an_unfinished_archive_waits() {
             ],
         );
         run(&f);
-        let reset = f.ops().into_iter().find(|o| o["id"] == UREC).unwrap();
-        assert_eq!(
-            reset["types"][UR]["unpackState"],
-            if waits { json!("waiting") } else { Value::Null },
-            "{outer:?}"
-        );
+        // an archive with a record keeps it: new content does not write it
+        no_record_written(&f.ops());
     }
     // in a container without a record (not an archive the module unpacks): no waiting
     let mut v = view(None, "application/zip", &[], &[], false);
@@ -416,45 +414,57 @@ fn part_view(id: &str, container: &str) -> Value {
     json!({ "id": id, "types": [{ "type": "dms:Document" }], "references": { "container": [container], "parts": [] } })
 }
 
-/// A renderer holding the lock on the record: the kernel refuses the order with `lock.held`; the
-/// new content is refused as a whole, and the module adds a hint.
+/// A renderer or unpacker holding the lock on the record (any write of the record fails with
+/// `lock.held`): the new content goes through, as the hook and the hooks it runs (ending `md` runs
+/// the text hook) write no record that was there before.
 #[test]
-fn a_held_lock_on_the_record_refuses_the_new_content_with_a_hint() {
-    let mut f = with_records(Fake::new(view(None, "application/pdf", &["dms:md"], &[], false)), vec![rrec()]);
-    f.fail_orders = Some(crate::error("lock.held", "locked", json!({ "id": RREC })));
-    let e = on_content(
-        &f,
-        &json!({ "phase": "after", "on": "content", "type": "dms:Document", "id": ID, "op": "onContent" }),
-    )
-    .unwrap_err();
-    let v: Value = serde_json::from_str(&e).unwrap();
-    assert_eq!(v["error_id"], "lock.held");
-    assert_eq!(v["hint"], crate::gone::HINT_LOCKED, "{e}");
-}
-
-/// New content at a record after docling: the docling fields and the backlog mark are emptied with
-/// the rest of the attempt.
-#[test]
-fn replaced_content_empties_the_docling_fields() {
-    let f = with_records(
-        Fake::new(view(None, "application/pdf", &["dms:md"], &[], false)),
+fn an_upload_while_a_lock_is_held_succeeds() {
+    let locked = || crate::error("lock.held", "locked", json!({ "id": RREC }));
+    let mut f = with_records(
+        Fake::new(view(None, "application/pdf", &["dms:md"], &[], true)),
         vec![record(
             RR,
             RREC,
             ID,
-            json!({ "mediaType": "application/pdf", "hasMd": true, "mdStage": "ocr", "mdOutcome": "ok",
-                    "doclingOutcome": "failed", "doclingTries": 2, "doclingBacklog": true, "doclingNote": "docling 2.1: timeout" }),
+            json!({ "mediaType": "application/pdf", "hasMd": true, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3 }),
         )],
     );
-    run(&f);
-    let ops = f.ops();
-    let reset = ops
-        .iter()
-        .find(|o| o["op"] == "update" && o["id"] == RREC)
-        .expect("the record is reset");
+    f.fail_at = Some((RREC.into(), locked()));
+    let out = super::fake::atomically(&[&f], || run_on(&f, ID)).unwrap();
+    assert_eq!(
+        (out["replaced"].clone(), out["pending"].clone()),
+        (json!(true), json!("application/pdf"))
+    );
+    no_record_written(&f.ops());
+    // the archive alike, with its parts
+    let mut v = view(None, "application/zip", &["dms:md"], &[], false);
+    v["references"]["parts"] = json!(["p1"]);
+    let mut f = with_records(
+        Fake::new(v).with("p1", part_view("p1", ID)),
+        vec![record(UR, UREC, ID, json!({ "unpackOutcome": "partial", "unpackRun": 1 }))],
+    );
+    f.fail_at = Some((UREC.into(), crate::error("lock.held", "locked", json!({ "id": UREC }))));
+    let out = super::fake::atomically(&[&f], || run_on(&f, ID)).unwrap();
+    assert_eq!(out["parts"], "reconciledByUnpacking");
+    no_record_written(&f.ops());
+}
+
+/// New content at a record after docling: the record, read by the next operation, is reset with the
+/// docling fields and the backlog mark emptied with the rest of the attempt.
+#[test]
+fn replaced_content_empties_the_docling_fields() {
+    let rec = record(
+        RR,
+        RREC,
+        ID,
+        json!({ "mediaType": "application/pdf", "hasMd": true, "mdStage": "ocr", "mdOutcome": "ok",
+                "doclingOutcome": "failed", "doclingTries": 2, "doclingBacklog": true, "doclingNote": "docling 2.1: timeout" }),
+    );
+    let reset = crate::records::catch_up_values(&rec, RR, &view(None, "application/pdf", &[], &[], false));
     for field in ["doclingOutcome", "doclingTries", "doclingBacklog", "doclingNote"] {
-        assert!(reset["types"][RR].get(field).is_some_and(Value::is_null), "{field}: {reset}");
+        assert!(reset.get(field).is_some_and(Value::is_null), "{field}: {reset:?}");
     }
+    assert_eq!(reset["inputSha256"], "bbbb");
 }
 
 fn run_on(f: &Fake, id: &str) -> Result<Value, String> {
@@ -510,8 +520,8 @@ fn replaced_content_of_a_document_with_md_ends_only_md_in_the_call() {
     );
 }
 
-/// A rendered document (`hasMd`) gets new content that can be rendered: its `md` ends, and its
-/// record is reset onto the work list for the new bytes, as for a document never rendered.
+/// A rendered document (`hasMd`) gets new content that can be rendered: its `md` ends, and the
+/// mark puts its record onto the work list for the new bytes, as for a document never rendered.
 #[test]
 fn a_rendered_document_with_new_renderable_content_is_rendered_again() {
     // expectations of the operation's own ops, before the hooks they run
@@ -528,14 +538,23 @@ fn a_rendered_document_with_new_renderable_content_is_rendered_again() {
     let out = super::fake::atomically(&[&f], || run_on(&f, ID)).unwrap();
     assert_eq!(out["replaced"], true, "{out}");
     let ops = f.ops();
-    assert!(ops.contains(&reset_rr("application/pdf")), "{ops:?}");
+    assert!(ops.contains(&mark("application/pdf")), "{ops:?}");
+    no_record_written(&ops);
     assert!(ops.contains(&json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null })));
-    assert_eq!(crate::records::reset_render_values("application/pdf", Some("bbbb"))["hasMd"], false);
+    let mut marked = record(
+        RR,
+        RREC,
+        ID,
+        json!({ "mediaType": "application/pdf", "hasMd": true, "mdStage": "docling", "mdOutcome": "ok", "mdTries": 1 }),
+    );
+    marked["parts"][0]["attributes"]["document.contentPending"] = json!("application/pdf");
+    assert!(super::filters::record_in("needsMdTextLayer", &marked["parts"][0]["attributes"]));
 }
 
 /// A record of an earlier version (no `inputSha256`) and new content before `upgradeStock` ran:
 /// the document's deprecated `contentHash` names the content that version worked on, so other
-/// bytes are new content; the same bytes, or no `contentHash`, only fill the record.
+/// bytes are new content; the same bytes, or no `contentHash`, leave the record to be filled by the
+/// next result.
 #[test]
 fn a_record_of_an_earlier_version_tells_new_content_by_the_old_content_hash() {
     let old = || {
@@ -553,18 +572,15 @@ fn a_record_of_an_earlier_version_tells_new_content_by_the_old_content_hash() {
     let out = run(&f);
     assert_eq!(out["replaced"], true, "{out}");
     let ops = f.ops();
-    assert!(ops.contains(&reset_rr("application/pdf")), "{ops:?}");
+    assert!(ops.contains(&mark("application/pdf")), "{ops:?}");
+    no_record_written(&ops);
     assert!(ops.contains(&json!({ "op": "delete", "id": "i1" })));
     assert!(ops.contains(&json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null })));
     for hash in [Some("sha256:BBBB"), None] {
         let f = with_records(Fake::new(view(hash, "application/pdf", &["dms:md"], &["i1"], false)), vec![old()]);
         let out = run(&f);
-        assert_eq!(out["replaced"], false, "{hash:?}");
-        assert_eq!(
-            f.ops(),
-            vec![json!({ "op": "update", "id": RREC, "types": { RR: { "inputSha256": "bbbb" } } })],
-            "{hash:?}"
-        );
+        assert!(out["replaced"] != true, "{hash:?}: {out}");
+        assert!(f.ops().is_empty(), "{hash:?}: {:?}", f.ops());
     }
 }
 

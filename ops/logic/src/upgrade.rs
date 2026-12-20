@@ -58,9 +58,11 @@
 //!    (`sha256:…`), which earlier versions wrote with the work, where the document has one, else
 //!    the current content. Where `contentHash` differs from the current content, the content was
 //!    replaced before this version and the records never heard of it: the step does what the
-//!    content hook does for new content ([`crate::content::on_content`]: records reset, `md`
-//!    ended, images deleted; counted as `replaced`). A frozen document's records are filled. The
-//!    fill is bound to the record's version. Records whose document is gone or has no hash are
+//!    content hook does for new content ([`crate::content::on_content`]: the document marked
+//!    `contentPending`, `md` ended, images deleted) and fills the record with `contentHash`, the
+//!    content its work is on, so that it is stale and catches up with the next operation on it
+//!    (counted as `replaced`). A frozen document's records are filled. The fill is bound to the
+//!    record's version. Records whose document is gone or has no hash are
 //!    left and counted (`withoutContent`), not as unmigratable.
 //! 10. **Content hash** ([`Step::ContentHash`], since 0.6.0-alpha.3): `contentHash` (`sha256:…`)
 //!     is removed from documents that are not frozen; duplicates are found by the kernel's
@@ -1802,7 +1804,8 @@ fn content_hash_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -
 /// `contentHash` when it has one (earlier versions wrote it with the work), else the current
 /// content. When `contentHash` differs from the current content, the content was replaced before
 /// this version: the content hook's work for new content is done now (it reads the record as
-/// unknown and the `contentHash` as the earlier content). Bound to the record's version. A record
+/// unknown and the `contentHash` as the earlier content), and the record is filled with
+/// `contentHash`, so that it is stale. Bound to the record's version. A record
 /// whose document is gone or has no hash is left and counted, not as unmigratable.
 fn input_step(system: &dyn Host, run: &mut Run, type_: &str, id: &str, view: &Value) -> Result<bool, String> {
     if type_ == RENDER_RECORD {
@@ -1838,22 +1841,28 @@ fn input_step(system: &dyn Host, run: &mut Run, type_: &str, id: &str, view: &Va
         .filter(|h| !h.is_empty());
     // a mail's content is the mail module's: its records are filled, never replaced here (the
     // content hook leaves mails alone and would fill nothing, so the record would come back)
-    if legacy.is_some_and(|l| !l.eq_ignore_ascii_case(sha)) && !is_frozen(&document) && !crate::view::is_mail(&document) {
-        let out = crate::content::on_content(system, &json!({ "id": doc }))?;
-        if out["changed"] == true {
-            run.moved += 1;
-            run.report.input_replaced += 1;
-            return Ok(false);
-        }
+    let mut fill = sha;
+    if let Some(l) = legacy.filter(|l| !l.eq_ignore_ascii_case(sha))
+        && !is_frozen(&document)
+        && !crate::view::is_mail(&document)
+    {
+        // the content hook's work for new content on the document (the mark, `md` ended), and the
+        // record names the content its work is on: stale, it catches up with the next operation
+        crate::content::on_content(system, &json!({ "id": doc }))?;
+        fill = l;
     }
-    let ops = json!([{ "op": "update", "id": id, "types": { type_: { "inputSha256": sha } } }]);
+    let ops = json!([{ "op": "update", "id": id, "types": { type_: { "inputSha256": fill } } }]);
     let body = match view.get("_version") {
         Some(v) => json!({ "ops": ops, "expectVersions": { id: v } }),
         None => ops,
     };
     system.order(&body)?;
     run.moved += 1;
-    run.report.input_filled += 1;
+    if fill == sha {
+        run.report.input_filled += 1;
+    } else {
+        run.report.input_replaced += 1;
+    }
     Ok(false)
 }
 

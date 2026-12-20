@@ -248,9 +248,9 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
   in the module room: brings the stock of versions before 0.5 over, one
   budgeted part per call, continued with `next` while the answer has
   `more: true` (see [Upgrading from 0.4](#upgrading-from-04)).
-- **Hooks:** `onContent` (new content: records created, `contentHash` set,
-  derived results of replaced content discarded; refused with `lock.held` while
-  a renderer or unpacker holds the lock on a record), `onText` (`md` written or
+- **Hooks:** `onContent` (new content: missing records created, the document
+  marked `contentPending` for its records to catch up, derived results of
+  replaced content discarded; never refused for a drone's lock on a record), `onText` (`md` written or
   ended: `mdplain` cut from it, the record in step), `onGone` (a deleted
   document: its records go, and its loose images and parts, at most 50;
   `sweepRecords` clears the rest of a large archive). Deleting a document fails with `lock.held` while

@@ -3,8 +3,16 @@
 //! group, and closes the attempt with `finishUnpack`. `id` is the archive; its record is found by
 //! `documentId`.
 //!
-//! `addParts {id, parts: [{ticket, mediaType, path, size, filename?, sha256?}], contentHash, tool?, toolVersion?} ->
-//! {parts: [{path, id, kept?}], replaced?}` or `{id, partsDeleted, partsMore: true}`
+//! `addParts {id, parts: [{ticket?, mediaType, path, size, filename?, sha256?}], contentHash, tool?, toolVersion?} ->
+//! {parts: [{path, id, kept?} | {path, needsUpload}], replaced?}` or `{id, partsDeleted, partsMore: true}`
+//!
+//! An entry without `ticket` is a query (`sha256` required): is a part of this path and these
+//! bytes there already? It creates and deletes nothing. Answered `kept: true` with the part's id
+//! when the archive has one (a part of an earlier run, not frozen, is confirmed for this run: its
+//! `archiveRun` becomes the record's `unpackRun`, and it counts; a part of this run, or a frozen
+//! one, is only reported), else `needsUpload: true`. A part of this run, or a frozen part of an
+//! earlier one, with other bytes refuses the call as for an upload (`dms.duplicate_part`). Queries
+//! and uploads mix in one call.
 //!
 //! Checked in this order, before anything is written:
 //!
@@ -12,7 +20,7 @@
 //!    `/`: not empty, no leading `/`, no empty, `.` or `..` segment, no backslash, no control
 //!    characters, at most 1024 bytes, unique in the call; `size` is the unpacked size in bytes;
 //!    `filename` defaults to the last segment of `path`, made a plain file name; `ticket` is a
-//!    pickup ticket (the former name `upload` is refused, `dms.bad_params`);
+//!    pickup ticket (the former name `upload` is refused, `dms.bad_params`), absent in a query;
 //! 2. the caller reads the archive, may write its record and has `derive` on it; a gone archive
 //!    is answered with `done: "document_gone"` (its records deleted), an archive without a record
 //!    is `dms.not_an_archive`;
@@ -21,8 +29,9 @@
 //!    `done: "no_content"`: the operation deletes the archive's unpacking records (never a
 //!    rendering record), so that it leaves the work list; its parts and texts stay, and none of the call's parts is stored;
 //! 5. content of an archive media type ([`ARCHIVES`]); `contentHash` is required (`dms.bad_params`)
-//!    and must be the archive's current content and the content its record's work is on
-//!    (`inputSha256`), else `dms.content_changed`; a record with `unpackState` `stale` (leftover parts of
+//!    and must be the archive's current content, else `dms.content_changed`; a record on earlier
+//!    content (stale, see [`catch_up_values`](crate::records::catch_up_values)) is read as reset,
+//!    with `unpackRun` counted up, and the first write catches it up; a record with `unpackState` `stale` (leftover parts of
 //!    earlier content wait to be cleared) refuses the call (`dms.unpack_stale`); a closed attempt
 //!    (`ok`, `empty`, `skipped`) is `dms.unpack_closed`; an archive inside another waits
 //!    (`unpackState` `waiting`: `dms.archive_waiting`) until the outermost archive has a record
@@ -120,13 +129,15 @@ const MAX_NOTE_CHARS: usize = 2000;
 const OUTCOMES: [&str; 4] = ["ok", "empty", "skipped", "failed"];
 
 struct NewPart<'a> {
-    ticket: &'a str,
+    /// The pickup ticket of the uploaded file; `None` for a query: is a part of this path and
+    /// these bytes there already, or is the file to be uploaded?
+    ticket: Option<&'a str>,
     media_type: String,
     path: &'a str,
     size: i64,
     filename: String,
-    /// The hex SHA-256 of the file, as the upload answered it; lets a part of earlier content with
-    /// the same path and bytes be kept.
+    /// The hex SHA-256 of the file, as the upload answered it (required for a query); lets a part
+    /// of earlier content with the same path and bytes be kept.
     sha256: Option<String>,
 }
 
@@ -223,9 +234,20 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         Some(r) => r.map(|(_, v)| v),
         None => state.record().map(|(_, v)| v),
     };
-    let new_parts = parts.len() as i64;
+    // the parts this call adds to this run: the uploads, and the parts of earlier content a query
+    // confirms; a query answered `needsUpload` adds nothing, nor one that finds a part of this run
+    // (or a frozen one) already counted
+    let run = state.attribute("unpackRun").and_then(Value::as_i64);
+    let existing = existing(system, id, view, &parts)?;
+    let confirms = |p: &NewPart| {
+        existing
+            .iter()
+            .any(|e| e.path == p.path && run.is_some() && e.run != run && !e.frozen && p.sha256.is_some() && p.sha256 == e.sha256)
+    };
+    let counted: Vec<&NewPart> = parts.iter().filter(|p| p.ticket.is_some() || confirms(p)).collect();
+    let new_parts = counted.len() as i64;
     // each size is at most MAX_TREE_BYTES and there are at most 50: no overflow
-    let new_bytes: i64 = parts.iter().map(|p| p.size).sum();
+    let new_bytes: i64 = counted.iter().map(|p| p.size).sum();
     let tree_parts = top_view.map_or(0, |v| count(v, "unpackTreeParts")) + new_parts;
     let tree_bytes = top_view.map_or(0, |v| count(v, "unpackTreeBytes")).saturating_add(new_bytes);
     let top_id = top.map(|(i, _)| i.as_str()).unwrap_or(id);
@@ -241,9 +263,9 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
 
     // paths the archive has parts for already: a part of an earlier run (new content of the
     // archive) with the same bytes is kept and confirmed for this run, one with other bytes is
-    // replaced; a part of this run (or of an archive whose content never changed) refuses the call
-    let run = state.attribute("unpackRun").and_then(Value::as_i64);
-    let existing = existing(system, id, view, &parts)?;
+    // replaced; a part of this run (or of an archive whose content never changed) refuses the call.
+    // A query (no ticket) creates and deletes nothing: `kept` when a part of these bytes is there
+    // (confirmed for this run when it is of an earlier one), else `needsUpload`
     let mut kept: HashMap<&str, &Existing> = HashMap::new();
     let mut replaced: HashSet<String> = HashSet::new();
     let mut conflicts = vec![];
@@ -252,14 +274,26 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
             continue;
         };
         let earlier = run.is_some() && e.run != run;
-        // a frozen part cannot be confirmed for this run (its `archiveRun` stays): it is there
-        // already, as before
-        if earlier && !e.frozen && p.sha256.is_some() && p.sha256 == e.sha256 {
-            kept.insert(p.path, e);
-        } else if earlier && !e.frozen {
-            replaced.insert(e.id.clone());
-        } else {
-            conflicts.push(json!({ "path": e.path, "id": e.id }));
+        let same = p.sha256.is_some() && p.sha256 == e.sha256;
+        match (p.ticket.is_some(), earlier, e.frozen, same) {
+            // a part of earlier content with the same bytes is kept and confirmed for this run
+            (_, true, false, true) => {
+                kept.insert(p.path, e);
+            }
+            // a query keeps what is there with the same bytes: a part of this run, or a frozen one
+            // (which cannot be confirmed, its `archiveRun` stays, and stays anyway)
+            (false, false, _, true) | (false, true, true, true) => {
+                kept.insert(p.path, e);
+            }
+            // other bytes: a query leaves the part of earlier content to the upload or to
+            // `finishUnpack`; an upload replaces it
+            (false, true, false, false) => {}
+            (true, true, false, false) => {
+                replaced.insert(e.id.clone());
+            }
+            // a part of this run, or a frozen part of an earlier one, with other bytes (or, for
+            // an upload, with any bytes): it is there already
+            _ => conflicts.push(json!({ "path": e.path, "id": e.id })),
         }
     }
     if !conflicts.is_empty() {
@@ -303,18 +337,21 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         values.insert("unpackTreeParts".into(), json!(tree_parts));
         values.insert("unpackTreeBytes".into(), json!(tree_bytes));
     }
-    caller.order(&state.first_update(values).expect("a record to proceed with"))?;
+    state.write_first(caller, system, values)?;
 
     // the parts and the counts of the tree, as the carrier; the link before the content, so that
     // the content hook finds an archive among them inside this one and lets it wait
     let mut ops = replacing.ops.clone();
     for (i, p) in parts.iter().enumerate() {
         if let Some(e) = kept.get(p.path) {
-            if e.run != run {
+            if e.run != run && !e.frozen {
                 ops.push(json!({ "op": "update", "id": e.id, "types": { DOCUMENT: { "archiveRun": run } } }));
             }
             continue;
         }
+        let Some(ticket) = p.ticket else {
+            continue;
+        };
         let r = part_ref(id, i);
         let mut attrs = json!({ "title": p.filename, "archivePath": p.path, "archiveId": id });
         if let Some(n) = run {
@@ -328,7 +365,7 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         if form.loose {
             ops.extend(place_in_rest(&r, &rooms));
         }
-        ops.push(json!({ "op": "content", "id": r, "mediaType": p.media_type, "filename": p.filename, "ticket": p.ticket }));
+        ops.push(json!({ "op": "content", "id": r, "mediaType": p.media_type, "filename": p.filename, "ticket": ticket }));
     }
     let order = match top_record.flatten() {
         Some((record, record_view)) => {
@@ -341,9 +378,10 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     let out = parts
         .iter()
         .enumerate()
-        .map(|(i, p)| match kept.get(p.path) {
-            Some(e) => Ok(json!({ "path": p.path, "id": e.id, "kept": true })),
-            None => Ok(json!({ "path": p.path, "id": created(&result, &part_ref(id, i))? })),
+        .map(|(i, p)| match (kept.get(p.path), p.ticket) {
+            (Some(e), _) => Ok(json!({ "path": p.path, "id": e.id, "kept": true })),
+            (None, Some(_)) => Ok(json!({ "path": p.path, "id": created(&result, &part_ref(id, i))? })),
+            (None, None) => Ok(json!({ "path": p.path, "needsUpload": true })),
         })
         .collect::<Result<Vec<_>, String>>()?;
     // a record given up that gets parts after all is no longer given up: its task goes (from a
@@ -454,7 +492,7 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     );
     values.insert("unpackTotal".into(), total.map_or(Value::Null, |v| json!(v)));
     values.insert("unpackTool".into(), tool.map_or(Value::Null, |v| json!(v)));
-    caller.order(&state.first_update(values).expect("a record to proceed with"))?;
+    state.write_first(caller, system, values)?;
 
     // as the carrier: the table of contents, and the archives inside go to the work list
     let mut ops = vec![];
@@ -688,8 +726,25 @@ fn parts(params: &Value) -> Result<Vec<NewPart<'_>>, String> {
                     })?,
             ),
         };
+        // without a ticket the part is a query; the former name `upload` is refused all the same
+        let ticket = if p.get("ticket").is_none_or(Value::is_null) && p.get("upload").is_none_or(Value::is_null) {
+            if sha256.is_none() {
+                return Err(bad_param(
+                    "parts.sha256",
+                    "a part without a ticket asks whether it is there already and needs its sha256",
+                    "give the hex sha256 of the file, or upload the file and pass its pickup ticket",
+                ));
+            }
+            None
+        } else {
+            Some(ticket(
+                p,
+                "ticket",
+                "upload the file (POST /v1/upload-tokens, then POST to the upload url with Authorization: Upload <token>) and pass the pickup ticket it answers",
+            )?)
+        };
         out.push(NewPart {
-            ticket: ticket(p, "ticket", "upload the file (POST /v1/upload-tokens, then POST to the upload url with Authorization: Upload <token>) and pass the pickup ticket it answers")?,
+            ticket,
             media_type: media_type_param(p, "mediaType")?,
             path,
             size,

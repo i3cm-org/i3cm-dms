@@ -22,6 +22,7 @@ render and unpack documents.
 | 0.6.0-alpha.2 (pre-release) | 0.12.7 or later | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.3 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.9 or later** | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.4 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.11 or later** | `i3cm:module@0.11.0` |
+| 0.6.0-alpha.5 (pre-release) | 0.12.7 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -101,6 +102,17 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
+## Upgrading to 0.6.0-alpha.5
+
+Nothing to run. At the sync of the tenant documents gain the optional attribute `contentPending`
+and both record types `caughtUp`; nothing is written. New content of a document no longer fails
+with `lock.held` while a renderer or unpacker works on it: the document is marked
+`contentPending`, and the work lists offer its records by the mark until the next drone (or a
+clerk's `retry`) catches them up. Renderers and unpackers need no change. Unpackers of
+0.6.0-alpha.5 or later can ask `addParts` which files of an archive are there already and upload
+only the others (drone contract, section 4); on an older `dms` they get `dms.bad_params` for such a
+call and upload everything.
+
 ## Upgrading to 0.6.0-alpha.4
 
 0. **Install `tasks` 0.7.0-alpha.11 or later first.** It adds an upgrade step that ends `series`,
@@ -152,8 +164,10 @@ given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock`
       rendering and unpacking record the hash of the content its work is on, bound to the
       record's version. Where the document's `contentHash` (written by the earlier version with
       the work) differs from its current content, the content was replaced before this version:
-      the step does what the content hook does for new content (records reset, `md` and `mdplain`
-      ended, images deleted). Otherwise it takes the work to be on the current content. Counts in
+      the step does what the content hook does for new content (`md` and `mdplain` ended, images
+      deleted; since 0.6.0-alpha.5 the document marked `contentPending` and the record filled with
+      the earlier hash, so that it catches up with its next drone, instead of the record reset).
+      Otherwise it takes the work to be on the current content. Counts in
       `inputSha256`: `renderRecords`, `unpackRecords` (looked at), `filled`, `replaced`,
       `withoutContent` (document gone or without content: left and counted, not as
       unmigratable).

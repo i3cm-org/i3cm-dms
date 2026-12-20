@@ -71,6 +71,15 @@ export class Document {
    * (`dms:UnpackRecord`) carries the state.
    */
   @indexed unpackState?: Enum<"waiting" | "started">;
+  /**
+   * Set by the module: the media type (lower case, without parameters) of new content the
+   * document's rendering or unpacking records have not caught up with yet. The content hook sets it
+   * instead of writing the records (a renderer or unpacker may hold the lock on one); the work
+   * lists offer the records by it; the operation that next works on a record with the current
+   * content resets the record and empties the mark, as does a clerk's `dms:retry`. A document
+   * frozen before that keeps it; its records then say `caughtUp`.
+   */
+  @indexed contentPending?: string;
 }
 
 /**
@@ -109,13 +118,17 @@ export class Document {
  *   from) do not take. Each try overwrites it; `ok` empties it, as does every reset of the record.
  *
  * - `inputSha256`: the hex hash of the content the work is on (the kernel's `_content.sha256`),
- *   written when the record is created or reset and with each result; the content hook compares
- *   it with the document's to tell new content from the same bytes written again. Empty in records
- *   made before the content, and in records of earlier versions until `dms:upgradeStock` fills it.
+ *   written when the record is created or reset and with each result. The content hook compares
+ *   it with the document's to tell new content from the same bytes written again; a record on
+ *   other content is stale, and the next operation on it resets it first. Empty in records made
+ *   before the content, and in records of earlier versions until `dms:upgradeStock` fills it.
  * - `dismissed`: true when someone accepted the rendering given up with `dms:dismiss` instead of
  *   trying again; the outcome is then `skipped`. Set only by `dms:dismiss`, so a dismissal is told
  *   from a tool's `skipped`; who and when is in the record's version list. Emptied by every reset
  *   and every later result.
+ * - `caughtUp`: true when the record caught up with new content of a document that was frozen
+ *   before its mark `contentPending` could be emptied (a frozen document cannot be written); the
+ *   work lists then go by the record's own fields again. Only ever `true` or empty.
  *
  * Every way of starting again (new content, `md` ended, `dms:retry`) empties all fields of an
  * attempt, the docling fields, the backlog mark and the dismissal included.
@@ -143,6 +156,7 @@ export class RenderRecord {
   doclingNote?: string;
   inputSha256?: string;
   dismissed?: boolean;
+  @indexed caughtUp?: boolean;
 }
 
 /**
@@ -166,6 +180,7 @@ export class RenderRecord {
  *   confirmed in (`archiveRun`), so that the next unpacking keeps the unchanged parts of earlier
  *   content and deletes the others.
  * - `dismissed`: as at `dms:RenderRecord`, for an unpacking given up.
+ * - `caughtUp`: as at `dms:RenderRecord`.
  */
 @ns("dms") @noFreeze
 export class UnpackRecord {
@@ -186,6 +201,7 @@ export class UnpackRecord {
   inputSha256?: string;
   unpackRun?: Int;
   dismissed?: boolean;
+  @indexed caughtUp?: boolean;
 }
 
 /**

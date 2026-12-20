@@ -1545,8 +1545,9 @@ fn the_unpacker_names_the_content_it_unpacked() {
         assert!(e.contains("\"dms.bad_params\"") && e.contains("contentHash"), "{call}: {e}");
         let e = go(json!({}), Some("sha256:old"));
         assert!(e.contains("\"dms.content_changed\""), "{call}: {e}");
-        let e = go(json!({ "inputSha256": "old" }), Some("sha256:abc"));
-        assert!(e.contains("\"dms.content_changed\""), "{call}: {e}");
+        // a record on other content than the archive's (new content it has not caught up with)
+        // is no refusal: the call names the current content, and the record catches up
+        // (`stale.rs`)
     }
 }
 
@@ -1576,4 +1577,255 @@ fn replacing_a_big_inner_archive_takes_several_calls() {
     );
     assert!(caller.ops().is_empty(), "the record waits");
     assert!(system.ops().iter().all(|o| o["op"] == "delete"));
+}
+
+/// A part without a ticket: a query whether the part is there already.
+fn query(path: &str, size: i64, sha: &str) -> Value {
+    json!({ "mediaType": "application/pdf", "path": path, "size": size, "sha256": sha })
+}
+
+/// Only queries: nothing is created or deleted; a part of an earlier run with the same path and
+/// bytes is `kept` (confirmed for this run, counted), every other path `needsUpload`; the record
+/// says `partial` as with any group, and counts the confirmed part.
+#[test]
+fn a_call_of_queries_only_creates_and_deletes_nothing() {
+    let same = "1".repeat(64);
+    let other = "2".repeat(64);
+    let (caller, system) = reconciling(
+        vec![
+            stored_part("k1", "keep.pdf", &same, Some(1), false),
+            stored_part("c1", "change.pdf", &same, Some(1), false),
+        ],
+        json!({ "unpackRun": 2 }),
+    );
+    let out = add_parts(
+        &caller,
+        &system,
+        &params(vec![
+            query("keep.pdf", 7, &same),
+            query("change.pdf", 2, &other),
+            query("new.pdf", 3, &other),
+        ]),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        json!({ "parts": [
+            { "path": "keep.pdf", "id": "k1", "kept": true },
+            { "path": "change.pdf", "needsUpload": true },
+            { "path": "new.pdf", "needsUpload": true },
+        ] })
+    );
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "update", "id": "k1", "types": { "dms:Document": { "archiveRun": 2 } } })],
+        "only the confirmation"
+    );
+    let first = &caller.ops()[0]["types"][UR];
+    assert_eq!(
+        (
+            first["unpackOutcome"].clone(),
+            first["unpackParts"].clone(),
+            first["unpackBytes"].clone()
+        ),
+        (json!("partial"), json!(1), json!(7))
+    );
+    // a query of a path this run stored already with the same bytes: kept, not counted again
+    let (caller, system) = reconciling(
+        vec![stored_part("n1", "n.pdf", &same, Some(2), false)],
+        json!({ "unpackRun": 2, "unpackParts": 1 }),
+    );
+    let out = add_parts(&caller, &system, &params(vec![query("n.pdf", 1, &same)]), NOW).unwrap();
+    assert_eq!(out["parts"][0], json!({ "path": "n.pdf", "id": "n1", "kept": true }));
+    assert!(system.ops().is_empty() && caller.ops()[0]["types"][UR]["unpackParts"] == 1);
+    // ... with other bytes: it is there already, as for an upload
+    let (caller, system) = reconciling(vec![stored_part("n1", "n.pdf", &same, Some(2), false)], json!({ "unpackRun": 2 }));
+    let e = add_parts(&caller, &system, &params(vec![query("n.pdf", 1, &other)]), NOW).unwrap_err();
+    assert!(e.contains("\"dms.duplicate_part\""), "{e}");
+    // a frozen part of an earlier run with the same bytes stays anyway: kept, nothing written
+    let (caller, system) = reconciling(vec![stored_part("f0", "f0.pdf", &same, Some(1), true)], json!({ "unpackRun": 2 }));
+    let out = add_parts(&caller, &system, &params(vec![query("f0.pdf", 1, &same)]), NOW).unwrap();
+    assert_eq!(out["parts"][0]["kept"], true);
+    assert!(system.ops().is_empty());
+    // a query needs the hash; at most 50 entries, queries and uploads together
+    let (caller, system) = reconciling(vec![], json!({ "unpackRun": 2 }));
+    let e = add_parts(
+        &caller,
+        &system,
+        &params(vec![json!({ "mediaType": "application/pdf", "path": "x.pdf", "size": 1 })]),
+        NOW,
+    )
+    .unwrap_err();
+    assert!(e.contains("\"dms.bad_params\"") && e.contains("parts.sha256"), "{e}");
+    let many: Vec<Value> = (0..51)
+        .map(|i| {
+            if i % 2 == 0 {
+                query(&format!("q{i}.pdf"), 1, &same)
+            } else {
+                part(&format!("t{i}.pdf"), 1)
+            }
+        })
+        .collect();
+    let e = add_parts(&caller, &system, &params(many), NOW).unwrap_err();
+    assert!(e.contains("\"dms.bad_params\""), "{e}");
+}
+
+/// One call may mix queries and uploads: the uploads are stored, the queries answered.
+#[test]
+fn a_mixed_call_stores_the_uploads_and_answers_the_queries() {
+    let same = "1".repeat(64);
+    let (caller, system) = reconciling(
+        vec![stored_part("k1", "keep.pdf", &same, Some(1), false)],
+        json!({ "unpackRun": 2 }),
+    );
+    let out = add_parts(
+        &caller,
+        &system,
+        &params(vec![query("keep.pdf", 4, &same), part("up.pdf", 6), query("miss.pdf", 1, &same)]),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(out["parts"][0], json!({ "path": "keep.pdf", "id": "k1", "kept": true }));
+    assert_eq!(out["parts"][1]["path"], "up.pdf");
+    assert!(out["parts"][1]["id"].is_string());
+    assert_eq!(out["parts"][2], json!({ "path": "miss.pdf", "needsUpload": true }));
+    let created: Vec<Value> = system.ops().into_iter().filter(|o| o["op"] == "create").collect();
+    assert_eq!(created.len(), 1, "only the upload");
+    assert_eq!(created[0]["types"]["dms:Document"]["archivePath"], "up.pdf");
+    assert_eq!(caller.ops()[0]["types"][UR]["unpackParts"], 2);
+}
+
+/// A part a query confirmed stays when the attempt closes; a part of the earlier run nobody
+/// confirmed goes as a leftover.
+#[test]
+fn a_part_confirmed_by_a_query_stays_at_finish_unpack() {
+    use crate::Host;
+    let same = "1".repeat(64);
+    let (mut caller, mut system) = reconciling(
+        vec![
+            stored_part("k1", "keep.pdf", &same, Some(1), false),
+            stored_part("l1", "left.pdf", &same, Some(1), false),
+        ],
+        json!({ "unpackRun": 2 }),
+    );
+    system.share_live(&mut caller);
+    add_parts(&caller, &system, &params(vec![query("keep.pdf", 1, &same)]), NOW).unwrap();
+    let out = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(out["partsDeleted"], 1, "{out}");
+    assert!(system.ops().contains(&json!({ "op": "delete", "id": "l1" })));
+    assert!(!system.ops().contains(&json!({ "op": "delete", "id": "k1" })));
+    assert!(system.get("k1").is_ok());
+}
+
+/// A confirmation counts only for the run it was made in: a part confirmed in an earlier run
+/// (`archiveRun` 2) and not again in this one (run 3) is a leftover.
+#[test]
+fn a_confirmation_of_an_older_run_does_not_count() {
+    let same = "1".repeat(64);
+    let (caller, system) = reconciling(
+        vec![stored_part("k1", "keep.pdf", &same, Some(2), false)],
+        json!({ "unpackRun": 3 }),
+    );
+    let out = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(out["partsDeleted"], 1, "{out}");
+    assert!(system.ops().contains(&json!({ "op": "delete", "id": "k1" })));
+}
+
+/// New content after a part was confirmed: the record is stale (`inputSha256` of the earlier
+/// content, the archive marked). The unpacker still on the earlier content gets
+/// `dms.content_changed`; the next call with the current content resets the record and counts the
+/// run up, so the confirmation of the earlier run no longer counts: unconfirmed again, the part is
+/// a leftover at the end.
+#[test]
+fn new_content_invalidates_the_confirmations() {
+    use crate::Host;
+    let same = "1".repeat(64);
+    let rec = json!({ "unpackRun": 2, "unpackOutcome": "partial", "unpackParts": 1, "unpackBytes": 1, "inputSha256": "old" });
+    let (caller, system) = reconciling(vec![stored_part("k1", "keep.pdf", &same, Some(2), false)], rec.clone());
+    let e = add_parts(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:old", "parts": [query("keep.pdf", 1, &same)] }),
+        NOW,
+    )
+    .unwrap_err();
+    assert!(e.contains("\"dms.content_changed\""), "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+
+    let (mut caller, mut system) = reconciling(vec![stored_part("k1", "keep.pdf", &same, Some(2), false)], rec);
+    let mut doc = system.views[ID].clone();
+    doc["parts"][0]["attributes"]["contentPending"] = json!("application/zip");
+    system.views.insert(ID.into(), doc);
+    system.share_live(&mut caller);
+    let out = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(out["partsDeleted"], 1, "{out}");
+    let first = &caller.ops()[0]["types"][UR];
+    assert_eq!(
+        (
+            first["unpackRun"].clone(),
+            first["inputSha256"].clone(),
+            first["unpackOutcome"].clone()
+        ),
+        (json!(3), json!("abc"), json!("ok"))
+    );
+    assert!(
+        system
+            .ops()
+            .contains(&json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentPending": null } } }))
+    );
+    assert!(system.get("k1").is_err(), "deleted");
+}
+
+/// An unpacker that crashed on the earlier content never reports: once its lock expires, the
+/// record (still `partial`, of the earlier content) is offered by the archive's mark, and the next
+/// unpacker's first call with the new content resets it (the parts of the earlier run are
+/// reconciled as after any new content).
+#[test]
+fn a_crashed_unpacking_is_picked_up_again_with_the_new_content() {
+    use crate::Host;
+    let same = "1".repeat(64);
+    let rec = json!({ "unpackRun": 1, "unpackOutcome": "partial", "unpackParts": 1, "unpackBytes": 1, "inputSha256": "old" });
+    let mut attrs = record(REC, ID, Some(7), rec.clone())["parts"][0]["attributes"].clone();
+    assert!(!super::filters::unpack_in(&attrs), "partial: out of the list");
+    attrs["document.contentPending"] = json!("application/zip");
+    assert!(super::filters::unpack_in(&attrs), "by the mark");
+
+    let (mut caller, mut system) = reconciling(vec![stored_part("p1", "a.pdf", &same, Some(1), false)], rec);
+    let mut doc = system.views[ID].clone();
+    doc["parts"][0]["attributes"]["contentPending"] = json!("application/zip");
+    system.views.insert(ID.into(), doc);
+    system.share_live(&mut caller);
+    let out = add_parts(&caller, &system, &params(vec![with_sha(part("a.pdf", 1), &same)]), NOW).unwrap();
+    assert_eq!(out["parts"][0]["kept"], true, "{out}");
+    let first = &caller.ops()[0]["types"][UR];
+    assert_eq!(
+        (
+            first["unpackRun"].clone(),
+            first["unpackParts"].clone(),
+            first["inputSha256"].clone()
+        ),
+        (json!(2), json!(1), json!("abc"))
+    );
+    let rv = system.get(REC).unwrap();
+    assert!(!crate::records::is_stale(&rv, UR, &system.get(ID).unwrap()));
+    assert!(!super::filters::unpack_in(&rv["parts"][0]["attributes"]), "partial again, taken");
 }

@@ -159,21 +159,53 @@ one more try. Send an `Idempotency-Key` so that a lost answer is replayed instea
 
 ### `addParts`
 
-Stores up to 50 files of an archive as its parts.
+Stores up to 50 files of an archive as its parts, and answers for files not uploaded whether
+the archive has them already (queries, since 0.6.0-alpha.5).
 
 ```json
 {"id": "<archive id>", "contentHash": "sha256:<hex>", "tool"?: "…", "toolVersion"?: "…",
  "parts": [{"ticket": "tk_…", "mediaType": "text/plain", "path": "dir/a.txt",
-            "size": 1234, "filename"?: "a.txt", "sha256"?: "<hex>"}]}
+            "size": 1234, "filename"?: "a.txt", "sha256"?: "<hex>"},
+           {"mediaType": "text/plain", "path": "dir/b.txt", "size": 99, "filename"?: "b.txt",
+            "sha256": "<hex>"}]}
 ```
 
 `contentHash` is required (since 0.6.0-alpha.3; `dms.bad_params` without it): it must be the
-archive's current content and the content its record's work is on, else `dms.content_changed`.
-Parts of an earlier and a new content never mix. `path` uses `/`, is unique in the call, has no empty, `.` or `..`
-segment, no leading `/`, no backslash, at most 1024 bytes. `parts` holds 1 to 50 entries.
+archive's current content, else `dms.content_changed`. Parts of an earlier and a new content never
+mix: when the archive's record is still on earlier content (new content arrived after the record
+was made, see section 6), the first call with the current content resets the record and starts a
+new run before it stores anything. `path` uses `/`, is unique in the call, has no empty, `.` or
+`..` segment, no leading `/`, no backslash, at most 1024 bytes. `parts` holds 1 to 50 entries,
+uploads and queries together.
 
-Answer: `{"parts": [{"path", "id", "kept"?: true}], "replaced"?: n}`, `{"id", "partsDeleted",
-"partsMore": true, "hint"}` or `{"id", "done"}`.
+Answer: `{"parts": [{"path", "id", "kept"?: true} | {"path", "needsUpload": true}], "replaced"?: n}`,
+`{"id", "partsDeleted", "partsMore": true, "hint"}` or `{"id", "done"}`. Entries of `parts` come in
+the order of the call.
+
+**Upload only what is missing** (since 0.6.0-alpha.5). An entry **without `ticket`** is a query:
+`path`, `sha256` (64 hex digits of the file's bytes; required, else `dms.bad_params` with `param`
+`parts.sha256`), `size` and `mediaType` as for an upload, `filename` optional. A query creates and
+deletes nothing. Its answer:
+
+| The archive has at `path` | Answer | Effect |
+|---|---|---|
+| a part of an earlier run (`unpackRun`, after new content) with the same `sha256`, not frozen | `{"path", "id", "kept": true}` | the part is confirmed for this run (its `archiveRun` becomes the record's `unpackRun`) and counted in `unpackParts` and `unpackBytes` |
+| a part of this run (or of an archive whose content never changed) with the same `sha256` | `{"path", "id", "kept": true}` | nothing: it is stored and counted already |
+| a frozen part of an earlier run with the same `sha256` | `{"path", "id", "kept": true}` | nothing: it cannot be confirmed, and stays anyway (`partsKept` at `finishUnpack`) |
+| a part of an earlier run with other bytes, not frozen | `{"path", "needsUpload": true}` | nothing: an upload of the path replaces the part; without one `finishUnpack` deletes it |
+| no part | `{"path", "needsUpload": true}` | nothing |
+| a part of this run, or a frozen part of an earlier run, with other bytes | the whole call is refused with `dms.duplicate_part`, as for an upload | nothing |
+
+Upload the files answered `needsUpload` in a later call (with their tickets). A part confirmed by a
+query counts for the current run only, under the same `contentHash`: at `finishUnpack` every part
+confirmed or uploaded in this run stays, every other part of an earlier run is a leftover and is
+deleted (in batches, `partsMore`). A confirmation of an older run has no effect: new content of the
+archive (a new run) needs a new confirmation, and a drone that takes the archive over after another
+one's lock expired starts with a query of its own. One call may mix queries and uploads.
+
+**Telling an older `dms` apart.** Before 0.6.0-alpha.5 an entry without `ticket` is refused with
+`dms.bad_params`, `param` `ticket` (and nothing is written). A drone that gets this answer to a call
+with queries talks to an older version: it uploads every file, as before.
 
 **New content of an archive** (since 0.6.0-alpha.3). When the archive's content was replaced, its
 parts stay until the next unpacking reconciles them. `sha256` (64 hex digits, the part's bytes) is
@@ -199,7 +231,9 @@ creates a part twice.
 | 200 | `{id, done}` | `done` | — |
 | 409 | `dms.duplicate_part` (`params.existing`) | per listed part `duplicate`; resend the rest | no |
 | 200 | `{id, partsDeleted, partsMore}` | `retry` at once with a new key, same body | no |
+| 200 | `{parts}` with `needsUpload` entries | upload those files in the next group | — |
 | 400 | `dms.bad_params` (`param` `contentHash`) | `stop` | — |
+| 400 | `dms.bad_params` (`param` `ticket`) to a call with queries | an older `dms`: send uploads only from now on | no |
 | 409 | `dms.content_changed` | `skip`, `content_changed` | — |
 | 409 | `dms.unpack_stale` | `skip`, `unpack_stale` | — |
 | 409 | `dms.unpack_closed` | `skip`, `unpack_closed` | — |
@@ -332,15 +366,30 @@ the adapter overrides of `dms` for drone operations and why they keep to the bas
 A drone refreshes its lock during long work and keeps its locks few: deleting a document fails
 with `lock.held` while a drone holds the lock on one of its records.
 
-**Known limit: new content waits for the drone's lock.** While a drone holds the lock on a
-document's rendering or unpacking record, uploading new content for that document fails with
-`lock.held` (409): the module's content hook resets the locked record, and the kernel refuses the
-whole order. So a drone rarely meets `dms.content_changed`; people meet the refusal instead, until
-the drone finishes or its lock expires. A drone therefore keeps each lock as short as the work
-allows (lock a few records, release each right after its answer, do not hold a lock while it
-waits for something else), and releases the lock at once when a call answers
-`dms.content_changed`. A later version is to let the hook pass a locked record by and heal it at
-the drone's next call.
+**New content while a drone works** (since 0.6.0-alpha.5). New content of a document never waits
+for a drone: the module's content hook writes no record that exists, so a drone's lock on the
+record does not stop the upload. The hook marks the document instead (`contentPending`, the new
+media type), and the record is **stale**: its `inputSha256` (or, for a record of an earlier version,
+the document's deprecated `contentHash`) differs from the document's current `content.sha256`, or
+the document carries the mark. Then:
+
+- the drone still working on the earlier content gets `dms.content_changed` (409) from `render`,
+  `addParts` or `finishUnpack`; nothing is written (the answer is an error, so the call can write
+  nothing: the record is reset by the next call instead). It releases the record's lock at once;
+- while the mark stands, the work lists offer the record by the mark, in the list of the family
+  that starts the new media type (a PDF in `needsMdTextLayer`, an image or an Office file in
+  `needsMdDocling`, an archive in `needsUnpack`), whatever the record's own outcome and tries say,
+  also a `partial` unpacking. A drone that crashed is replaced so: once its lock expires, the next
+  drone takes the record by filter;
+- the next call with the current `contentHash` works on the record as on a reset one: its first
+  write resets the record (tries counted from 0, `unpackRun` counted up, the new hash) together
+  with the result, deletes the record of a kind the new media type no longer has, and empties the
+  mark. `retry` does the same for a clerk. A document frozen before that keeps the mark; its record
+  then says `caughtUp` and goes by its own fields again.
+
+Drones need no change for this: they read the document's content hash when they take a record, as
+before. A call that deletes the record of the other kind can still meet `lock.held` when another
+drone holds that record; it is a rare race, answered like any `lock.held`.
 
 ## 7. Conformance cases
 
@@ -412,3 +461,4 @@ The other cases, in short:
 |---|---|
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
+| 0.6.0-alpha.5 | Section 4, `addParts`: an entry without `ticket` is a query (`path`, `sha256`, `size`, `mediaType`, `filename`?), answered `kept: true` (confirmed for the current run) or `needsUpload: true`; nothing created or deleted for it; uploads and queries mix in one call of at most 50 entries; an older `dms` refuses a query with `dms.bad_params`, `param` `ticket`. Section 6: new content no longer waits for a drone's lock (the known limit of 0.6.0-alpha.4 is gone): the record is stale, the drone on the earlier content gets `dms.content_changed`, the work lists offer the record by the document's mark `contentPending`, and the next call with the current content resets it. |

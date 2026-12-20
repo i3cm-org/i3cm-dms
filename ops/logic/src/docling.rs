@@ -50,13 +50,15 @@ pub const DOCLING_AFTER_WHERE: &str = "hasMd = true
     and ((mediaType = 'application/pdf' and mdStage = 'text')
       or (mdStage = 'ocr' and mdOutcome in ('ok', 'poor')))
     and (doclingOutcome.empty() or (doclingOutcome = 'failed' and doclingTries < 3))
-    and doclingBacklog.empty()";
+    and doclingBacklog.empty()
+    and (document.contentPending.empty() or caughtUp = true)";
 
 /// The condition of the named filter `needsMdDoclingBacklog` (backlog), white space aside.
 pub const DOCLING_BACKLOG_WHERE: &str = "hasMd = true
     and mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif')
     and doclingBacklog = true
-    and (doclingOutcome.empty() or (doclingOutcome = 'failed' and doclingTries < 3))";
+    and (doclingOutcome.empty() or (doclingOutcome = 'failed' and doclingTries < 3))
+    and (document.contentPending.empty() or caughtUp = true)";
 
 /// Which list of docling after a record belongs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

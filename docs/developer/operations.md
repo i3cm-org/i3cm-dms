@@ -302,11 +302,20 @@ try again later.
 
 ### `addParts`
 
-`{id, parts: [{ticket, mediaType, path, size, filename?}], contentHash?, tool?, toolVersion?}`
-→ `{parts: [{path, id}]}` or `{id, done}`
+`{id, parts: [{ticket?, mediaType, path, size, filename?, sha256?}], contentHash, tool?, toolVersion?}`
+→ `{parts: [{path, id, kept?} | {path, needsUpload}], replaced?}` or `{id, done}`
 
-`parts` holds 1 to 50 files: an empty list is `dms.bad_params` at every
-archive, frozen or not.
+`parts` holds 1 to 50 entries: an empty list is `dms.bad_params` at every
+archive, frozen or not. **An entry without `ticket` is a query** (since
+0.6.0-alpha.5; `sha256` required, else `dms.bad_params` with `parts.sha256`):
+it creates and deletes nothing and is answered `kept: true` with the id of the
+part the archive has at that path with those bytes (a part of an earlier run,
+not frozen, is confirmed for this run: its `archiveRun` becomes the record's
+`unpackRun`, and it counts in `unpackParts`), else `needsUpload: true`. A part
+of this run, or a frozen part of an earlier one, with other bytes refuses the
+call with `dms.duplicate_part`, as for an upload. Queries and uploads mix in
+one call. Before 0.6.0-alpha.5 an entry without `ticket` is `dms.bad_params`
+with `param` `ticket`; the drone contract (section 4) has the details.
 
 Stores up to 50 files an unpacker took out of the archive `id` (the archive,
 not its record; the record comes from the filter `needsUnpack`, profile
@@ -334,8 +343,9 @@ Checked in this order, before anything is written:
    `content.sha256` of the object view, read when the archive was taken) the
    archive must still have that content (`dms.content_changed`, 409).
    Unpackers send it with every call: content replaced between two calls
-   resets the record, and a call without the hash would take the new archive
-   for the old one;
+   makes the record stale, and a call without the hash would take the new
+   archive for the old one. A record still on earlier content is read as reset
+   (see `onContent`) and caught up by this call's first write;
 5. a record marked `stale` (parts of earlier content are still to be cleared)
    is `dms.unpack_stale` (409): release the lock; a clerk clears the archive
    with `retry`;
@@ -1184,26 +1194,30 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 
 Runs after new content of a document (also of subtypes), on every way of
 writing content, as the module's carrier, in the order that wrote the content.
-It writes only what changes:
+It writes only what changes, and never a record that exists (since
+0.6.0-alpha.5): a renderer or unpacker may hold the lock on it, and the kernel
+would refuse the new content with `lock.held`. It writes the document and new
+records only:
 
-1. **Records first.** A document whose media type a tool family handles gets
-   its rendering record (`mediaType` in lower case without parameters, `hasMd`
-   as the document has `md`), an archive its unpacking record; an archive that
-   lies in another archive whose record is not finished (no attempt yet, or
-   `partial`) gets `unpackState = waiting`. Mails get none. A second record of
-   a kind is deleted.
+1. **Missing records first.** A document whose media type a tool family
+   handles and that has no rendering record gets one (`mediaType` in lower
+   case without parameters, `hasMd` as the document has `md`), an archive
+   without an unpacking record one; an archive that lies in another archive
+   whose record is not finished (no attempt yet, or `partial`) gets
+   `unpackState = waiting`. Mails get none. A second record of a kind is left
+   to the operations, which delete it.
 2. **Same or new content?** The kernel runs the hook on every content write,
    also of the same bytes, and passes no earlier hash. Each record keeps the
    hash of the content its work is on (`inputSha256`, since 0.6.0-alpha.3,
    written when the record is created, reset, and with each result); the hook
    compares it with `_content.sha256`:
-   * equal at every record: the same bytes again, nothing starts again; only a
-     rendering record whose media type changed is reset, and `md` and
-     `mdplain` are ended;
+   * equal at every record: the same bytes again, nothing starts again; only
+     the same bytes under another media type than the rendering record's
+     starts the rendering again (as new content, step 3);
    * a record without `inputSha256` (made before this version and not yet
      filled by `upgradeStock`): the document's deprecated `contentHash`
-     stands in for it (different: new content); without one, its hash is
-     filled, nothing else;
+     stands in for it (different: new content); without one, it is left for
+     the next result to fill;
    * different at a record: new content (step 3).
 
    **Limit:** a document without any record is unknown and keeps its `md`;
@@ -1212,31 +1226,44 @@ It writes only what changes:
    content, content without a hash, mails and documents whose `contentHash`
    has another method (another prefix than `sha256:`) are left alone. The hook
    writes no `contentHash`.
-3. **New content.** The hook ends `md` and `mdplain`, deletes the images of
-   the earlier `md` (derived from the earlier content; a frozen one is kept),
-   ends the link
-   `duplicateOf`, detaches what earlier versions attached (`dms:Rendition`,
-   `dms:UnpackAttempt`, and `unpackState`), and resets the records (the
-   docling fields and the backlog mark included) with the new media type and
-   hash (or deletes a record of a kind the new media type no longer has), so
-   that the document falls into its work list again. A renderer or unpacker
-   that holds the lock on a record makes the whole order fail with `lock.held`
-   (the module adds a hint): the new content is refused until the lock is
-   released. A renderer that works without a lock fails later at the record's
-   version.
+3. **New content.** The hook marks the document with `contentPending` (the
+   new media type, `application/octet-stream` without one) when it has
+   records from before, ends `md` and `mdplain`, deletes the images of the
+   earlier `md` (derived from the earlier content; a frozen one is kept), ends
+   the link `duplicateOf`, and detaches what earlier versions attached
+   (`dms:Rendition`, `dms:UnpackAttempt`, and `unpackState`). The text hook,
+   which ending `md` runs in the same order, leaves the records of a marked
+   document alone. The records are now **stale**: their `inputSha256` differs
+   from the content, or the document carries the mark. A filter cannot compare
+   two attributes, so the work lists read the mark: while it stands, a record
+   is offered in the list of the family that starts the mark's media type
+   (also a `partial` unpacking, and whatever its outcome and tries), and by no
+   list on its own fields. A drone still on the earlier content gets
+   `dms.content_changed` (an error writes nothing, so the record is not reset
+   there). The next `render`, `addParts` or `finishUnpack` with the current
+   content reads the record as reset (`catch_up_values`: the docling fields
+   and the backlog mark emptied, tries 0, `unpackRun` counted up, the new
+   hash and media type) and writes that reset with its result in its first
+   write; then, as the carrier, it deletes the record of a kind the new media
+   type no longer has (an unpacking record whose archive still has parts is
+   set `stale` instead) and empties the mark, once no record of the document
+   is on other content. `retry` does the same. A document frozen in between
+   keeps the mark; the record says `caughtUp` and the lists go by its own
+   fields again.
 4. **Parts are not deleted in the hook.** They stay readable until the next
    unpacking reconciles them, or until a clerk acts (`stale`, or an unpacking
-   given up): the reset counts the record's
+   given up): catching up counts the record's
    `unpackRun` up, parts stored in a run carry it as `archiveRun`, `addParts`
    keeps a part with the same path and `sha256` and replaces the others it
    is sent, and `finishUnpack` deletes the parts of earlier runs left over
    (see the drone contract). An archive with parts whose new content is no
-   archive keeps its unpacking record (or gets one) with `unpackState = stale`; it stays off
+   archive gets an unpacking record with `unpackState = stale` when it has
+   none, and its record is set `stale` when the rendering catches up; it stays off
    the unpackers' list until a clerk clears the parts with `retry`
    (`what: "unpack"`).
 
 The hook's answer: `changed`, `replaced`, `records`, and where it applies
-`imagesDeleted`, `imagesKept` (frozen images, which stay), `mediaTypeChanged` and `parts` (`stale` or
+`pending` (the mark set), `imagesDeleted`, `imagesKept` (frozen images, which stay), `mediaTypeChanged` and `parts` (`stale` or
 `reconciledByUnpacking`).
 
 ### Hook `onText`

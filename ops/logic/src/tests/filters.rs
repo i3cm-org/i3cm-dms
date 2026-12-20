@@ -1,7 +1,8 @@
 //! The named filters of `module.ts` evaluated against sample records: every media type the tool
 //! families handle (and two they do not), fresh and after every recorded attempt. The filters read
-//! the records (`dms:RenderRecord`, `dms:UnpackRecord`), not the documents: a record exists only
-//! for a document with content, and it knows nothing of the document being frozen. A small
+//! the records (`dms:RenderRecord`, `dms:UnpackRecord`) and of the document only its mark
+//! `contentPending` (`document.contentPending`): a record exists only for a document with content,
+//! and it knows nothing of the document being frozen. A small
 //! evaluator reads the subset of the filter language the work lists use; a path it does not know
 //! (such as `_frozen` or `_content`) fails the test.
 
@@ -29,6 +30,10 @@ struct Doc<'a> {
     /// `doclingOutcome`, `doclingTries` (`None`: empty).
     docling: Option<(&'a str, Option<i64>)>,
     backlog: Option<bool>,
+    /// The document's mark `contentPending` (new content the record has not caught up with).
+    pending: Option<&'a str>,
+    /// `caughtUp` of the record.
+    caught: Option<bool>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -53,6 +58,8 @@ impl Doc<'_> {
             "doclingOutcome" => self.docling.map(|d| Val::Str(d.0.into())),
             "doclingTries" => self.docling.and_then(|d| d.1).map(Val::Num),
             "doclingBacklog" => self.backlog.map(Val::Bool),
+            "document.contentPending" => self.pending.map(|p| Val::Str(p.into())),
+            "caughtUp" => self.caught.map(Val::Bool),
             other => panic!("unknown path {other}"),
         }
     }
@@ -250,8 +257,34 @@ pub(super) fn record_in(name: &'static str, record: &Value) -> bool {
         state: None,
         docling: text("doclingOutcome").map(|o| (o, record.get("doclingTries").and_then(Value::as_i64))),
         backlog: record.get("doclingBacklog").and_then(Value::as_bool),
+        pending: text("document.contentPending"),
+        caught: record.get("caughtUp").and_then(Value::as_bool),
     };
     matches(&named(&[name])[0].1, &doc)
+}
+
+/// Whether an unpacking record (its attributes, with the document's mark as
+/// `document.contentPending`) is in `needsUnpack`.
+pub(super) fn unpack_in(record: &Value) -> bool {
+    let text = |k: &str| record.get(k).and_then(Value::as_str);
+    let doc = Doc {
+        md: false,
+        media: "application/zip",
+        rendition: None,
+        unpack: text("unpackOutcome").map(|o| {
+            (
+                o,
+                record.get("unpackTries").and_then(Value::as_i64).unwrap_or(0),
+                record.get("unpackParts").and_then(Value::as_i64).unwrap_or(0),
+            )
+        }),
+        state: text("unpackState"),
+        docling: None,
+        backlog: None,
+        pending: text("document.contentPending"),
+        caught: record.get("caughtUp").and_then(Value::as_bool),
+    };
+    matches(&named(&["needsUnpack"])[0].1, &doc)
 }
 
 /// The work lists a document belongs in, written out from the ladder: a fresh PDF goes to its text
@@ -337,6 +370,8 @@ fn work_lists_take_the_documents_of_the_ladder() {
                     state: None,
                     docling: None,
                     backlog: None,
+                    pending: None,
+                    caught: None,
                 };
                 let got: BTreeSet<&str> = filters.iter().filter(|(_, f)| matches(f, &doc)).map(|(n, _)| *n).collect();
                 assert_eq!(got, expected(&doc), "{m} md={md} {r:?}");
@@ -366,12 +401,13 @@ fn work_lists_take_the_documents_of_the_ladder() {
 
 /// The unpackers' work list, on the unpacking records (only archives have one): not unpacked yet or
 /// failed fewer than three times, without `unpackState` (`waiting`, `stale`). The filter names no
-/// media type and nothing of the document.
+/// media type of the record; only the document's mark `contentPending` (new content) names the
+/// archive types, see [`a_marked_document_is_offered_by_its_new_media_type`].
 #[test]
 fn needs_unpack_takes_archives_until_they_are_closed() {
     let (_, f) = named(&["needsUnpack"]).pop().unwrap();
     assert!(crate::tests::module_src().contains("  needsUnpack: { type: \"dms:UnpackRecord\", where: `"));
-    assert!(!f.contains('/') && !f.contains("_content"), "{f}");
+    assert!(!f.contains("_content") && !f.contains("mediaType"), "{f}");
     let mut states = vec![None];
     for outcome in ["partial", "ok", "empty", "skipped", "failed"] {
         for tries in 0..=3 {
@@ -391,6 +427,8 @@ fn needs_unpack_takes_archives_until_they_are_closed() {
                 state,
                 docling: None,
                 backlog: None,
+                pending: None,
+                caught: None,
             };
             // a record with parts being added (`partial`), waiting for its archive or with
             // leftover parts is never offered
@@ -520,6 +558,8 @@ fn docling_after_and_its_two_filters_agree() {
                             state: None,
                             docling: *d,
                             backlog: b,
+                            pending: None,
+                            caught: None,
                         };
                         let q = queue(&doc);
                         let (in_after, in_backlog) = (matches(after, &doc), matches(backlog, &doc));
@@ -553,6 +593,8 @@ fn at<'a>(
         state: None,
         docling,
         backlog,
+        pending: None,
+        caught: None,
     }
 }
 
@@ -701,6 +743,8 @@ fn records_given_up_are_those_the_step_tasks_finds() {
                     state: None,
                     docling: None,
                     backlog: None,
+                    pending: None,
+                    caught: None,
                 };
                 let a = attributes(&doc);
                 let code = crate::task::given_up(crate::RENDER_RECORD, |n| a.get(n));
@@ -734,6 +778,8 @@ fn records_given_up_are_those_the_step_tasks_finds() {
                     state,
                     docling: None,
                     backlog: None,
+                    pending: None,
+                    caught: None,
                 };
                 let mut a = Map::new();
                 a.insert("unpackOutcome".into(), json!(outcome));
@@ -746,5 +792,74 @@ fn records_given_up_are_those_the_step_tasks_finds() {
                 assert_eq!(code, state.is_none() && outcome == "failed" && tries >= 3);
             }
         }
+    }
+}
+
+/// New content: while the document carries the mark `contentPending`, every record of it is offered
+/// by the mark (the family that starts the new media type: a PDF with its text layer, any other
+/// type with its family; an archive to the unpackers), never by its own fields, which are of the
+/// earlier content; a record that says `caughtUp` goes by its own fields again.
+#[test]
+fn a_marked_document_is_offered_by_its_new_media_type() {
+    let mut media: Vec<&str> = FAMILIES.iter().flat_map(|(_, t)| t.iter().copied()).collect();
+    media.sort();
+    media.dedup();
+    for old in [
+        None,
+        Some(("docling", "ok", 1)),
+        Some(("docling", "failed", 3)),
+        Some(("text", "failed", 1)),
+    ] {
+        for m in &media {
+            let mut doc = at(PDF, old.is_some_and(|o| o.1 == "ok"), old, None, None);
+            doc.pending = Some(m);
+            let first = if *m == PDF {
+                "text"
+            } else {
+                FAMILIES.iter().find(|(_, t)| t.contains(m)).unwrap().0
+            };
+            let want: BTreeSet<&str> = [
+                "needsMd",
+                match first {
+                    "text" if *m == PDF => "needsMdTextLayer",
+                    "text" => "needsMdText",
+                    "docling" => "needsMdDocling",
+                    "convert" => "needsMdConvert",
+                    f => panic!("family {f}"),
+                },
+            ]
+            .into();
+            assert_eq!(lists(&doc), want, "{m} after {old:?}");
+            doc.caught = Some(true);
+            assert_eq!(
+                lists(&doc),
+                lists(&at(PDF, old.is_some_and(|o| o.1 == "ok"), old, None, None)),
+                "{m} caught up"
+            );
+        }
+        // a media type no family takes: in no list until a clerk's retry
+        let mut doc = at(PDF, false, old, None, None);
+        doc.pending = Some("application/octet-stream");
+        assert!(lists(&doc).is_empty(), "{old:?}");
+    }
+    // the unpackers: an archive's record by the mark, whatever its state and outcome
+    let given_up = json!({ "unpackOutcome": "failed", "unpackTries": 3, "unpackParts": 0 });
+    assert!(!unpack_in(&given_up));
+    for (state, outcome) in [
+        (None, Some("partial")),
+        (Some("waiting"), None),
+        (Some("stale"), Some("ok")),
+        (None, Some("failed")),
+    ] {
+        let mut r = json!({ "unpackTries": 3, "document.contentPending": "application/zip" });
+        if let Some(s) = state {
+            r["unpackState"] = json!(s);
+        }
+        if let Some(o) = outcome {
+            r["unpackOutcome"] = json!(o);
+        }
+        assert!(unpack_in(&r), "{r}");
+        r["document.contentPending"] = json!("application/pdf");
+        assert!(!unpack_in(&r), "not an archive any more: {r}");
     }
 }
