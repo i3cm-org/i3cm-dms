@@ -57,6 +57,7 @@ fn hosts(mut view: Value) -> (Fake, Fake) {
         json!({ "dms-part-00000000-0000-0000-0000-000000000001-0": "part-0", "dms-part-00000000-0000-0000-0000-000000000001-1": "part-1" }),
     );
     system.query_items.push(rec);
+    system.live = super::fake::read_model();
     (caller, system)
 }
 
@@ -92,7 +93,7 @@ fn part(path: &str, size: i64) -> Value {
 }
 
 fn params(parts: Vec<Value>) -> Value {
-    json!({ "id": ID, "tool": "unzip", "toolVersion": "1", "parts": parts })
+    json!({ "id": ID, "contentHash": "sha256:abc", "tool": "unzip", "toolVersion": "1", "parts": parts })
 }
 
 #[test]
@@ -251,13 +252,25 @@ fn bad_parts_and_documents_that_are_no_archives_are_refused() {
         let (caller, system) = hosts(archive("application/pdf", None, &[], None));
         let e = add_parts(&caller, &system, &params(vec![part("a", 1)]), NOW).unwrap_err();
         assert!(e.contains(expected), "{expected}: {e}");
-        let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap_err();
+        let e = finish_unpack(
+            &caller,
+            &system,
+            &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+            NOW,
+        )
+        .unwrap_err();
         assert!(e.contains(expected), "{expected}: {e}");
         assert!(caller.ops().is_empty() && system.ops().is_empty());
     }
     let e = add_parts(&caller, &system, &params(vec![part("a", 1)]), NOW).unwrap_err();
     assert!(e.contains("\"dms.not_an_archive\""), "{e}");
-    let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap_err();
+    let e = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+        NOW,
+    )
+    .unwrap_err();
     assert!(e.contains("\"dms.not_an_archive\""), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
     assert_eq!(status_of("dms.not_an_archive"), 422);
@@ -269,7 +282,15 @@ fn a_caller_that_cannot_read_the_archive_writes_nothing() {
     let (_, system) = hosts(archive("application/zip", None, &[], None));
     let caller = Fake::default();
     assert!(add_parts(&caller, &system, &params(vec![part("a", 1)]), NOW).is_err());
-    assert!(finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).is_err());
+    assert!(
+        finish_unpack(
+            &caller,
+            &system,
+            &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+            NOW
+        )
+        .is_err()
+    );
     assert!(caller.ops().is_empty() && system.ops().is_empty());
 }
 
@@ -282,7 +303,13 @@ fn unpacking_needs_derive_on_the_archive_and_write_on_its_record() {
         caller.may_on.remove(keep);
         let e = add_parts(&caller, &system, &params(vec![part("a", 1)]), NOW).unwrap_err();
         assert!(e.contains("\"rights.denied\""), "{e}");
-        let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap_err();
+        let e = finish_unpack(
+            &caller,
+            &system,
+            &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+            NOW,
+        )
+        .unwrap_err();
         assert!(e.contains("\"rights.denied\""), "{e}");
         assert!(caller.ops().is_empty() && system.ops().is_empty());
     }
@@ -290,9 +317,11 @@ fn unpacking_needs_derive_on_the_archive_and_write_on_its_record() {
 
 #[test]
 fn finishing_writes_the_record_and_the_table_of_contents() {
+    // expectations of the operation's own ops, before the hooks they run
+    super::fake::without_read_model();
     let rec = json!({ "unpackOutcome": "partial", "unpackParts": 2, "unpackBytes": 9, "unpackTries": 1, "unpackNote": "old" });
     let (caller, system) = hosts(archive("application/zip", None, &["x1", "x2"], Some(rec)));
-    let p = json!({ "id": ID, "outcome": "ok", "tool": "unzip", "total": 2, "md": "| Path |\n|---|\n| [a](x1) |" });
+    let p = json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok", "tool": "unzip", "total": 2, "md": "| Path |\n|---|\n| [a](x1) |" });
     assert_eq!(finish_unpack(&caller, &system, &p, NOW).unwrap(), json!({ "id": ID, "tries": 2 }));
     assert_eq!(
         *caller.orders.borrow(),
@@ -309,9 +338,11 @@ fn finishing_writes_the_record_and_the_table_of_contents() {
 
 #[test]
 fn a_failed_attempt_carries_no_texts_and_mdplain_is_refused() {
+    // expectations of the operation's own ops, before the hooks they run
+    super::fake::without_read_model();
     let (caller, system) = hosts(archive("application/gzip; x=1", None, &[], None));
     let long = "n".repeat(3000);
-    let p = json!({ "id": ID, "outcome": "failed", "note": long });
+    let p = json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "failed", "note": long });
     assert_eq!(finish_unpack(&caller, &system, &p, NOW).unwrap()["tries"], 1);
     let op = &caller.ops()[0];
     assert_eq!((op["op"].as_str(), op["id"].as_str()), (Some("update"), Some(REC)));
@@ -321,16 +352,28 @@ fn a_failed_attempt_carries_no_texts_and_mdplain_is_refused() {
     assert!(system.ops().is_empty());
 
     for (p, expected) in [
-        (json!({ "id": ID, "outcome": "failed", "md": "x" }), "\"dms.unpack_payload\""),
-        (json!({ "id": ID, "outcome": "empty", "md": "x" }), "\"dms.unpack_payload\""),
-        (json!({ "id": ID, "outcome": "partial" }), "\"param\":\"outcome\""),
         (
-            json!({ "id": ID, "outcome": "ok", "md": "x", "mdplain": "x" }),
+            json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "failed", "md": "x" }),
+            "\"dms.unpack_payload\"",
+        ),
+        (
+            json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "empty", "md": "x" }),
+            "\"dms.unpack_payload\"",
+        ),
+        (
+            json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "partial" }),
+            "\"param\":\"outcome\"",
+        ),
+        (
+            json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok", "md": "x", "mdplain": "x" }),
             "\"param\":\"mdplain\"",
         ),
-        (json!({ "id": ID, "outcome": "ok", "total": -1 }), "\"param\":\"total\""),
         (
-            json!({ "id": ID, "outcome": "ok", "md": "![](data:image/png;base64,AA)" }),
+            json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok", "total": -1 }),
+            "\"param\":\"total\"",
+        ),
+        (
+            json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok", "md": "![](data:image/png;base64,AA)" }),
             "\"dms.md_inline_image\"",
         ),
     ] {
@@ -341,7 +384,7 @@ fn a_failed_attempt_carries_no_texts_and_mdplain_is_refused() {
     }
     // skipped keeps what it read: the table of contents names the parts already stored
     let (caller, system) = hosts(archive("application/zip", None, &[], None));
-    let p = json!({ "id": ID, "outcome": "skipped", "note": "archive.limit", "md": "a" });
+    let p = json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "skipped", "note": "archive.limit", "md": "a" });
     finish_unpack(&caller, &system, &p, NOW).unwrap();
     assert_eq!(
         system.ops(),
@@ -386,7 +429,13 @@ fn a_closed_attempt_takes_no_more_parts_and_no_second_end() {
         let (caller, system) = hosts(archive("application/zip", None, &[], Some(json!({ "unpackOutcome": outcome }))));
         let e = add_parts(&caller, &system, &params(vec![part("a", 1)]), NOW).unwrap_err();
         assert!(e.contains("\"dms.unpack_closed\""), "{outcome}: {e}");
-        let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "failed" }), NOW).unwrap_err();
+        let e = finish_unpack(
+            &caller,
+            &system,
+            &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "failed" }),
+            NOW,
+        )
+        .unwrap_err();
         assert!(e.contains("\"dms.unpack_closed\""), "{outcome}: {e}");
         assert!(caller.ops().is_empty() && system.ops().is_empty());
     }
@@ -404,7 +453,13 @@ fn a_stale_record_takes_no_parts_and_no_end() {
     let (caller, system) = hosts(archive("application/zip", None, &[], Some(json!({ "unpackState": "stale" }))));
     let e = add_parts(&caller, &system, &params(vec![part("a", 1)]), NOW).unwrap_err();
     assert!(e.contains("\"dms.unpack_stale\"") && e.contains("dms:retry"), "{e}");
-    let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "failed" }), NOW).unwrap_err();
+    let e = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "failed" }),
+        NOW,
+    )
+    .unwrap_err();
     assert!(e.contains("\"dms.unpack_stale\""), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
     assert_eq!(status_of("dms.unpack_stale"), 409);
@@ -463,7 +518,13 @@ fn a_frozen_archive_is_finished_like_any_other() {
         );
         assert!(caller.ops().is_empty() && system.ops().is_empty());
         let (caller, system) = hosts(view);
-        let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok", "md": "x" }), NOW).unwrap();
+        let out = finish_unpack(
+            &caller,
+            &system,
+            &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok", "md": "x" }),
+            NOW,
+        )
+        .unwrap();
         assert_eq!(out, json!({ "id": ID, "tries": 1 }), "{frozen}");
         assert_eq!(caller.ops()[0]["types"][UR]["unpackOutcome"], "ok");
         assert_eq!(
@@ -537,7 +598,13 @@ fn paths_of_loose_parts_refuse_the_call() {
 fn a_gone_archive_deletes_its_records_with_done() {
     let (caller, mut system) = hosts(archive("application/zip", None, &[], None));
     system.views.remove(ID);
-    let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap();
+    let out = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+        NOW,
+    )
+    .unwrap();
     assert_eq!(out, json!({ "id": ID, "done": "document_gone" }));
     assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": REC })]);
     assert!(caller.ops().is_empty());
@@ -602,7 +669,13 @@ fn archives_inside_wait_and_are_released_when_the_outer_one_is_finished() {
         record("urec-in1", "in1", Some(2), json!({ "unpackState": "waiting" })),
         record("urec-x", "x", Some(2), json!({ "unpackState": "waiting" })),
     ]);
-    finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "failed" }), NOW).unwrap();
+    finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "failed" }),
+        NOW,
+    )
+    .unwrap();
     let queries = system.queries.borrow();
     assert!(
         queries[1]["where"]
@@ -627,7 +700,13 @@ fn an_archive_with_parts_is_not_empty() {
         &["x"],
         Some(json!({ "unpackOutcome": "partial", "unpackParts": 1 })),
     ));
-    let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "empty" }), NOW).unwrap_err();
+    let e = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "empty" }),
+        NOW,
+    )
+    .unwrap_err();
     assert!(e.contains("\"dms.unpack_outcome\""), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
     assert_eq!(status_of("dms.unpack_outcome"), 422);
@@ -685,7 +764,13 @@ fn a_refused_caller_order_leaves_the_carrier_idle() {
         let (mut caller, system) = hosts(archive("application/zip", None, &["x"], rec));
         caller.fail_orders = Some(r#"{"error_id":"rights.denied","description":"not allowed or not found"}"#.into());
         let e = if finish {
-            finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap_err()
+            finish_unpack(
+                &caller,
+                &system,
+                &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+                NOW,
+            )
+            .unwrap_err()
         } else {
             add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err()
         };
@@ -728,7 +813,13 @@ fn a_waiting_archive_is_refused() {
     for finish in [false, true] {
         let (caller, system) = hosts(view.clone());
         let e = if finish {
-            finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "failed" }), NOW).unwrap_err()
+            finish_unpack(
+                &caller,
+                &system,
+                &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "failed" }),
+                NOW,
+            )
+            .unwrap_err()
         } else {
             add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err()
         };
@@ -814,7 +905,13 @@ fn the_release_of_waiting_archives_pages_and_has_an_end() {
             json!({ "unpackState": "waiting" }),
         )
     }));
-    finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap();
+    finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+        NOW,
+    )
+    .unwrap();
     assert_eq!(system.ops().len(), 501);
     // the record, two pages of archives, eleven groups of records
     assert_eq!(system.queries.borrow().len(), 1 + 2 + 11);
@@ -823,7 +920,13 @@ fn the_release_of_waiting_archives_pages_and_has_an_end() {
     system
         .query_items
         .extend((0..20 * 500 + 1).map(|i| json!({ "id": format!("w{i:05}") })));
-    let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap_err();
+    let e = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+        NOW,
+    )
+    .unwrap_err();
     assert!(e.contains("\"dms.too_many_parts\""), "{e}");
     assert!(system.orders.borrow().is_empty());
 }
@@ -964,7 +1067,13 @@ fn an_archive_without_content_loses_its_record_and_stores_nothing() {
     }
     // a table of contents sent with the end is not stored either
     let (caller, system) = hosts(without_content());
-    let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok", "md": "# a.zip" }), NOW).unwrap();
+    let out = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok", "md": "# a.zip" }),
+        NOW,
+    )
+    .unwrap();
     assert_eq!(out["done"], "no_content");
     assert!(system.ops().iter().all(|o| o["op"] == "delete" && o["id"] == REC));
 }
@@ -973,6 +1082,8 @@ fn an_archive_without_content_loses_its_record_and_stores_nothing() {
 /// no rendering record is touched.
 #[test]
 fn an_archive_without_content_loses_only_its_unpacking_records() {
+    // expectations of the operation's own ops, before the hooks they run
+    super::fake::without_read_model();
     let (mut caller, system) = hosts(without_content());
     caller.may_on.push(("urec-2".into(), "write".into()));
     let second = record("urec-2", ID, Some(2), json!({}));
@@ -986,7 +1097,12 @@ fn an_archive_without_content_loses_only_its_unpacking_records() {
         let out = if call == "addParts" {
             add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW)
         } else {
-            finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "failed" }), NOW)
+            finish_unpack(
+                &caller,
+                &system,
+                &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "failed" }),
+                NOW,
+            )
         }
         .unwrap();
         assert_eq!(out, json!({ "id": ID, "done": "no_content" }), "{call}");
@@ -1006,7 +1122,13 @@ fn an_archive_without_content_is_checked_first() {
     let (caller, system) = hosts(without_content());
     let e = add_parts(&caller, &system, &params(vec![part("/abs.pdf", 1)]), NOW).unwrap_err();
     assert!(e.contains("\"param\":\"parts.path\""), "{e}");
-    let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "done" }), NOW).unwrap_err();
+    let e = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "done" }),
+        NOW,
+    )
+    .unwrap_err();
     assert!(e.contains("\"param\":\"outcome\""), "{e}");
     // an empty list of parts
     let e = add_parts(&caller, &system, &params(vec![]), NOW).unwrap_err();
@@ -1017,13 +1139,25 @@ fn an_archive_without_content_is_checked_first() {
     caller.may_on.retain(|(_, r)| r != "derive");
     let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
     assert!(e.contains("\"rights.denied\""), "{e}");
-    let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap_err();
+    let e = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+        NOW,
+    )
+    .unwrap_err();
     assert!(e.contains("\"rights.denied\""), "{e}");
     assert!(system.ops().is_empty());
     // a held lock: the order fails with the module's hint
     let (caller, mut system) = hosts(without_content());
     system.fail_orders = Some(crate::error("lock.held", "locked", json!({ "id": REC })));
-    let e = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap_err();
+    let e = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+        NOW,
+    )
+    .unwrap_err();
     let v: Value = serde_json::from_str(&e).unwrap();
     assert_eq!(v["error_id"], "lock.held");
     assert!(v["hint"].as_str().unwrap().contains("try again"), "{e}");
@@ -1052,7 +1186,12 @@ fn an_error_answer_would_keep_the_record_of_an_archive_without_content() {
             if call == "addParts" {
                 add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW)
             } else {
-                finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW)
+                finish_unpack(
+                    &caller,
+                    &system,
+                    &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+                    NOW,
+                )
             }
         });
         assert_eq!(new.unwrap(), json!({ "id": ID, "done": "no_content" }), "{call}");
@@ -1120,6 +1259,8 @@ fn an_archive_without_content_gets_a_new_record_with_new_content() {
 /// waiting check, so the archive does not stay waiting in the work list either.
 #[test]
 fn a_waiting_archive_without_content_loses_its_record() {
+    // expectations of the operation's own ops, before the hooks they run
+    super::fake::without_read_model();
     let mut view = archive("application/zip", Some(TOP), &[], Some(json!({ "unpackState": "waiting" })));
     view["content"] = Value::Null;
     let (caller, system) = hosts(view);
@@ -1129,7 +1270,12 @@ fn a_waiting_archive_without_content_loses_its_record() {
         let out = if call == "addParts" {
             add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW)
         } else {
-            finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW)
+            finish_unpack(
+                &caller,
+                &system,
+                &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+                NOW,
+            )
         }
         .unwrap();
         assert_eq!(out, json!({ "id": ID, "done": "no_content" }), "{call}");
@@ -1157,8 +1303,7 @@ fn tasked(mut system: Fake, role: &str, subject: &str) -> Fake {
 #[test]
 fn unpacking_given_up_carries_a_task_until_it_comes_through() {
     let subject = format!("Unpacking of document {ID} given up: failed 3 times");
-    let given_up = json!({ "op": "attach", "id": REC, "type": "tasks:Task", "values": {
-        "subject": subject, "status": "open", "role": "dms:preparationResponsible" } });
+    let given_up = crate::task::attach_ops(REC, &subject, "dms:preparationResponsible");
     let live = |(mut caller, mut system): (Fake, Fake)| {
         system.share_live(&mut caller);
         (caller, system)
@@ -1170,12 +1315,14 @@ fn unpacking_given_up_carries_a_task_until_it_comes_through() {
             &[],
             Some(json!({ "unpackOutcome": "failed", "unpackTries": tries })),
         )));
-        let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "failed" }), NOW).unwrap();
-        assert_eq!(
-            system.ops(),
-            if attached { vec![given_up.clone()] } else { vec![] },
-            "tries {tries}"
-        );
+        let out = finish_unpack(
+            &caller,
+            &system,
+            &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "failed" }),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(system.ops(), if attached { given_up.clone() } else { vec![] }, "tries {tries}");
         assert_eq!(out.get("task").is_some(), attached);
     }
     // tried again after it was given up (an unpacker took it anyway): the task goes on success
@@ -1183,7 +1330,13 @@ fn unpacking_given_up_carries_a_task_until_it_comes_through() {
     let (mut caller, system) = hosts(archive("application/zip", None, &[], Some(rec.clone())));
     let mut system = tasked(system, "dms:preparationResponsible", &subject);
     system.share_live(&mut caller);
-    let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "empty" }), NOW).unwrap();
+    let out = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "empty" }),
+        NOW,
+    )
+    .unwrap();
     assert_eq!(system.ops(), vec![json!({ "op": "detach", "id": REC, "type": "tasks:Task" })]);
     assert_eq!(out["task"], "detached");
     // another module's task at the record, or another role of the module: neither changed nor
@@ -1198,7 +1351,13 @@ fn unpacking_given_up_carries_a_task_until_it_comes_through() {
             ));
             let mut system = tasked(system, role, "theirs");
             system.share_live(&mut caller);
-            let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": outcome }), NOW).unwrap();
+            let out = finish_unpack(
+                &caller,
+                &system,
+                &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": outcome }),
+                NOW,
+            )
+            .unwrap();
             assert!(system.ops().is_empty(), "{outcome}: {:?}", system.ops());
             assert_eq!(
                 out.get("task").cloned(),
@@ -1280,6 +1439,11 @@ fn adding_parts_after_new_content_keeps_the_unchanged_ones() {
     let (caller, system) = reconciling(vec![stored_part("n1", "new.pdf", &same, Some(2), false)], json!({ "unpackRun": 2 }));
     let e = add_parts(&caller, &system, &params(vec![with_sha(part("new.pdf", 1), &same)]), NOW).unwrap_err();
     assert!(e.contains("\"dms.duplicate_part\""), "{e}");
+    // a frozen part of the earlier run with the same bytes: there already, as before (it cannot
+    // be confirmed for this run)
+    let (caller, system) = reconciling(vec![stored_part("f0", "f0.pdf", &same, Some(1), true)], json!({ "unpackRun": 2 }));
+    let e = add_parts(&caller, &system, &params(vec![with_sha(part("f0.pdf", 1), &same)]), NOW).unwrap_err();
+    assert!(e.contains("\"dms.duplicate_part\""), "{e}");
     // a frozen part of the earlier run with other bytes: refused, it cannot go
     let (caller, system) = reconciling(vec![stored_part("f1", "f.pdf", &same, Some(1), true)], json!({ "unpackRun": 2 }));
     let e = add_parts(&caller, &system, &params(vec![with_sha(part("f.pdf", 1), &other)]), NOW).unwrap_err();
@@ -1307,7 +1471,13 @@ fn finishing_after_new_content_deletes_the_parts_left_from_earlier_content() {
     parts.extend((0..3).map(|i| stored_part(&format!("old{i}"), &format!("old{i}.pdf"), &sha, None, false)));
     let rec = json!({ "unpackRun": 2, "unpackOutcome": "partial", "unpackParts": 1 });
     let (caller, system) = reconciling(parts.clone(), rec.clone());
-    let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap();
+    let out = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+        NOW,
+    )
+    .unwrap();
     assert_eq!((out["partsDeleted"].clone(), out["partsKept"].clone()), (json!(3), json!(1)));
     let deleted: Vec<Value> = system
         .ops()
@@ -1319,14 +1489,91 @@ fn finishing_after_new_content_deletes_the_parts_left_from_earlier_content() {
     assert_eq!(caller.ops()[0]["types"][UR]["unpackOutcome"], "ok");
     // failed: nothing deleted
     let (caller, system) = reconciling(parts, json!({ "unpackRun": 2, "unpackOutcome": "partial", "unpackParts": 0 }));
-    finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "failed" }), NOW).unwrap();
+    finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "failed" }),
+        NOW,
+    )
+    .unwrap();
     assert!(system.ops().iter().all(|o| o["op"] != "delete"));
     // more than one call deletes: the answer asks for the same call again, the record waits
     let many: Vec<Value> = (0..60)
         .map(|i| stored_part(&format!("m{i:02}"), &format!("m{i:02}.pdf"), &sha, Some(1), false))
         .collect();
     let (caller, system) = reconciling(many, rec);
-    let out = finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "ok" }), NOW).unwrap();
+    let out = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "ok" }),
+        NOW,
+    )
+    .unwrap();
     assert_eq!((out["partsDeleted"].clone(), out["partsMore"].clone()), (json!(50), json!(true)));
     assert!(caller.ops().is_empty(), "the record waits for the last call");
+}
+
+/// The unpacker names the content it unpacked: without `contentHash` the call is refused, and a
+/// hash other than the archive's current content, or than the content its record's work is on,
+/// is `dms.content_changed`; nothing is written. (Else parts of the earlier content would be kept
+/// as this run's, or the parts of the new one deleted as leftovers.)
+#[test]
+fn the_unpacker_names_the_content_it_unpacked() {
+    for call in ["add", "finish"] {
+        let go = |rec: Value, hash: Option<&str>| {
+            let (caller, system) = hosts(archive("application/zip", None, &[], Some(rec)));
+            let mut p = if call == "add" {
+                params(vec![part("a.pdf", 1)])
+            } else {
+                json!({ "id": ID, "outcome": "failed" })
+            };
+            match hash {
+                Some(h) => p["contentHash"] = json!(h),
+                None => {
+                    p.as_object_mut().unwrap().remove("contentHash");
+                }
+            }
+            let r = if call == "add" {
+                add_parts(&caller, &system, &p, NOW)
+            } else {
+                finish_unpack(&caller, &system, &p, NOW)
+            };
+            assert!(caller.ops().is_empty() && system.ops().is_empty(), "{call}: {r:?}");
+            r.unwrap_err()
+        };
+        let e = go(json!({}), None);
+        assert!(e.contains("\"dms.bad_params\"") && e.contains("contentHash"), "{call}: {e}");
+        let e = go(json!({}), Some("sha256:old"));
+        assert!(e.contains("\"dms.content_changed\""), "{call}: {e}");
+        let e = go(json!({ "inputSha256": "old" }), Some("sha256:abc"));
+        assert!(e.contains("\"dms.content_changed\""), "{call}: {e}");
+    }
+}
+
+/// Replacing a part that is an archive with more than 50 parts inside takes several calls: each
+/// deletes 50 as the carrier and answers `partsMore`, writing nothing else; then the call goes
+/// through.
+#[test]
+fn replacing_a_big_inner_archive_takes_several_calls() {
+    let same = "1".repeat(64);
+    let other = "2".repeat(64);
+    let kids: Vec<String> = (0..60).map(|i| format!("c{i:02}")).collect();
+    let mut big = stored_part("big", "big.zip", &same, Some(1), false);
+    big["references"]["parts"] = json!(kids);
+    let mut all = vec![big];
+    for k in &kids {
+        let mut c = stored_part(k, &format!("{k}.pdf"), &same, None, false);
+        c["references"]["container"] = json!(["big"]);
+        c["parts"][0]["attributes"]["archiveId"] = json!("big");
+        all.push(c);
+    }
+    let (caller, system) = reconciling(all, json!({ "unpackRun": 2 }));
+    let out = add_parts(&caller, &system, &params(vec![with_sha(part("big.zip", 1), &other)]), NOW).unwrap();
+    assert_eq!(
+        (out["partsDeleted"].clone(), out["partsMore"].clone()),
+        (json!(50), json!(true)),
+        "{out}"
+    );
+    assert!(caller.ops().is_empty(), "the record waits");
+    assert!(system.ops().iter().all(|o| o["op"] == "delete"));
 }

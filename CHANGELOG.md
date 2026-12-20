@@ -7,11 +7,12 @@ tagged pre-releases.
 ## 0.6.0-alpha.3
 
 Requires kernel 0.12.7 or later (`minKernel`), the module interface `i3cm:module@0.11.0` and
-**the module `tasks` 0.7.0-alpha.5 or later** (`requires: ["base", "tasks"]`; the module
+**the module `tasks` 0.7.0-alpha.7 or later** (`requires: ["base", "tasks"]`; the module
 declaration has no field for the smallest version of a required module, so this note names it).
-The module relies on the attribute `role` of `tasks:Task` with its check, on the named filter
-`tasks:open` (neither `done` nor `cancelled`), and on `tasks` refusing links under a task with a
-role and under the task part of another module's object.
+The module relies on the attribute `role` of `tasks:Task`, which from 0.7.0-alpha.7 only the
+carrier of the module whose type the object carries may write, checked right after each
+operation; on the named filter `tasks:open` (neither `done` nor `cancelled`); and on `tasks`
+refusing links under a task with a role.
 A pre-release on the way to 0.6.0.
 
 ### Added
@@ -43,35 +44,53 @@ A pre-release on the way to 0.6.0.
   object is still open stays closed (`leftClosed`); it comes off when the object is settled, and
   a later problem gets a fresh task. A task write the module's carrier may not make (no right on
   `tasks:Task`, or the module `tasks` missing) is skipped and counted (`denied`): the module's own
-  write is kept. Answers of the operations that write a task name what happened (`task`:
-  `attached`, `updated`, `detached`, `leftClosed`, `foreign`, `blocked`, `denied`).
+  write is kept. **Decided:** a task write that `tasks` refuses all the same (unexpected after
+  these checks) fails the operation, and with it the report or result that opened the task; the
+  kernel has no sub-order a module could catch. The attach writes the task's type with its role in
+  one operation, names every other attribute of `tasks:Task` empty and ends the links `assignees`
+  and `escalateTo` in the same order: up to kernel 0.12.8 a task attached again brings back the
+  values of the earlier one (its `doneAt`, for example). An update writes only `subject`, never
+  `role`. Answers of the operations that write a task name what happened (`task`: `attached`,
+  `updated`, `detached`, `leftClosed`, `foreign`, `blocked`, `denied`).
 - **Named filters** `dms:intakeTasks`, `dms:preparationTasks` and `dms:stockTasks`: the open tasks
   (by `@tasks:open`) of each role. The views "Open" and "By role" of `tasks` list them as well.
 - **The hash of the content a record's work is on** (`inputSha256` at `dms:RenderRecord` and
   `dms:UnpackRecord`), written when the record is created, reset and with each result.
-  `onContent` compares it with the kernel's hash: the same bytes written again start nothing.
+  `onContent` compares it with the kernel's hash: the same bytes written again start nothing. A
+  record of an earlier version (without `inputSha256`) is compared through the document's
+  deprecated `contentHash`, so that content replaced before `upgradeStock` ran is not missed.
+  **Decided, interim:** `inputSha256` holds the content hash, so a redaction names it too; it is
+  dropped once the kernel passes the earlier hash to the content hook (planned for kernel 0.12.9).
 - **Parts reconciled by the next unpacking.** New content of an archive counts the unpacking
   record's `unpackRun` up; parts stored in a run carry it as `archiveRun`. `addParts` takes an
   optional `sha256` per part: a part of an earlier run with the same path and hash is kept
-  (`kept: true`, no new part), one with other bytes is replaced (`replaced`, at most 50 per call,
-  else `dms.too_many_replaced`). `finishUnpack` (not `failed`) deletes the parts of earlier runs
-  the attempt neither kept nor replaced, 50 per call (`partsDeleted`, `partsKept`; `partsMore`
-  asks for the same call again, the record waits for the last one).
+  (`kept: true`, no new part), one with other bytes is replaced (`replaced`); more than 50 to
+  delete take several calls (`partsDeleted`, `partsMore`: the same call again). A frozen part of an
+  earlier run is a duplicate, also with the same bytes. `finishUnpack` (not `failed`) deletes the
+  parts of earlier runs the attempt neither kept nor replaced, 50 per call (`partsDeleted`,
+  `partsKept`; `partsMore` asks for the same call again, the record waits for the last one).
+  Until then the parts of the earlier content stay readable. Known limit: `sha256` is the
+  unpacker's word, not checked against the stored bytes (an unpacker can store any parts anyway).
+- **Unpackers name the content** (decided): `contentHash` is required in `addParts` and
+  `finishUnpack` (`dms.bad_params`), and must be the archive's current content and the content its
+  record's work is on (`dms.content_changed`), as in `render`.
 - **Steps of `upgradeStock`:**
+  - `inputSha256` (parts `inputRenderRecords`, `inputUnpackRecords`), before `contentHash`: fills
+    `inputSha256` of the records, bound to the record's version. Where the document's deprecated
+    `contentHash` differs from its current content, the content was replaced before this version:
+    the step does the content hook's work for new content instead (`inputSha256.replaced`);
+    otherwise it takes the work to be on the current content (`filled`). Records of documents
+    without content or gone are counted (`withoutContent`), not as unmigratable;
   - `contentHash`: removes the deprecated `contentHash` (`sha256:…`) from documents that are not
     frozen, budgeted (50 per call) and counted in `contentHash.cleared`; a key of another method
-    is left (`contentHash.otherMethod`, and the document is not brought over). Only the current
+    is left and counted (`contentHash.otherMethod`), not as unmigratable. Only the current
     version changes: earlier versions and backups keep the old value until a redaction removes it;
-  - `inputSha256` (parts `inputRenderRecords`, `inputUnpackRecords`): fills `inputSha256` of the
-    records from their document's current content, **taking the work of each record to be on its
-    current content**; records of documents without content or gone are counted
-    (`inputSha256.withoutContent`);
   - `tasks` (parts `taskChannels`, `taskRenderRecords`, `taskUnpackRecords`, `taskMarks`): gives
     the stock's failing channels, records given up and final marks their task; counted in
     `tasks`. Every step is repeatable; the lifecycle hook writes no tasks.
 - **Operator guide: redacting documents.** What a redaction of a document must name at once (the
-  texts `md` and `mdplain`, `contentHash`, and the images and parts as objects of their own), and
-  that it freezes the document and its parts for good.
+  texts `md` and `mdplain`, `contentHash`, `inputSha256` at its records, and the images and parts
+  as objects of their own), and that it freezes the document and its parts for good.
 - **Rights.** The carrier `system` (profile `keeper`) reads, creates, writes and deletes
   `tasks:Task` in `dms` and `dms-work`; `intakeResponsible` reads and writes it in `dms`,
   `preparationResponsible` and `stockResponsible` in `dms-work`. Deleting an object that carries a
@@ -85,11 +104,11 @@ A pre-release on the way to 0.6.0.
   left out as before. The search reads every document the carrier reads, those of other modules
   with a type of `dms` included. The module no longer writes `contentHash` (not in `import`, not
   in `onContent`); the attribute stays declared, is **deprecated** and goes in a later version.
-- **New content.** `onContent` no longer deletes images or parts. New bytes end `md` and
-  `mdplain`, end `duplicateOf`, and reset the records; the images of the earlier `md` go when new
-  `md` is stored, and parts are reconciled by the next unpacking (above). An archive with parts
-  whose new content is no archive keeps its record with `unpackState = stale` for a clerk's
-  `retry`. A media type that changes with the same bytes resets the rendering record and ends `md`.
+- **New content.** `onContent` no longer deletes parts. New bytes end `md` and `mdplain`, delete
+  the images of the earlier `md` (decided: they are derived), end `duplicateOf`, and reset the
+  records; parts are reconciled by the next unpacking (above) and stay readable until then, or
+  until a clerk acts (`stale`, or an unpacking given up). An archive with parts whose new content
+  is no archive keeps its record, or gets one, with `unpackState = stale` for a clerk's `retry`. A media type that changes with the same bytes resets the rendering record and ends `md`.
   Known limit: a document without a record (none was ever made, or it was deleted) keeps its old
   `md` when its content is replaced, until the kernel passes the earlier hash to the hook.
 - **Which channel is adopted is decided by its room**: a channel whose room `dms` did not make is
@@ -97,7 +116,7 @@ A pre-release on the way to 0.6.0.
   sees them, and answers a room of another channel the object does not lie in like any room it
   does not lie in. A task part does not make a channel another module's.
 - **`deleteChannel`** refuses a channel that carries a task part that is not the module's
-  (`dms.foreign_task`, 409).
+  (`dms.foreign_task`, 409), and a channel without a room (`dms.bad_params`).
 - The step `channels` of `upgradeStock` no longer counts `foreignTypes`: a document the filing rule
   cannot place is refused by the kernel and marked, like any other failure.
 

@@ -31,7 +31,11 @@ fn with_attrs(mut v: Value, attrs: Value) -> Value {
 }
 
 fn system_with(views: Vec<Value>) -> Fake {
-    let mut f = Fake::default();
+    // the read model: orders are applied, after-hooks run
+    let mut f = Fake {
+        live: true,
+        ..Fake::default()
+    };
     for v in views {
         f.views.insert(v["id"].as_str().unwrap().into(), v.clone());
         f.query_items.push(v);
@@ -2099,8 +2103,7 @@ fn a_failing_channel_carries_the_task_of_the_intake_role() {
     assert_eq!(update_of(&system)["failingSince"], json!(NOW));
     assert_eq!(
         task_ops(&system),
-        vec![json!({ "op": "attach", "id": CH, "type": "tasks:Task",
-                     "values": { "subject": subject, "status": "open", "role": "dms:intakeResponsible" } })]
+        vec![crate::task::attach_ops(CH, &subject, "dms:intakeResponsible")[0].clone()]
     );
     // the report's order, bound to the version read, then the task's own, planned from a fresh read
     assert_eq!(system.orders.borrow().len(), 2);

@@ -225,6 +225,14 @@ fn delete(caller: &dyn Host, system: &dyn Host, params: &Value, scan: bool) -> R
     if !scan && is_source {
         return Err(bad_param("id", "a scan source", "delete a scan source with deleteScanSource"));
     }
+    // a channel without a room was not made by createChannel: deleteChannel has no room to take
+    if !scan && channel.room.is_none() {
+        return Err(bad_param(
+            "id",
+            "a channel without a room made by dms",
+            "deleteChannel takes channels made by createChannel; this one has no room and so no readers: whoever may delete channels deletes it directly",
+        ));
+    }
     // adopted channels lie in rooms of other modules (the carrier cannot see their module's type)
     if !scan && channel.room.as_deref().is_some_and(|r| !crate::channel::is_dms_room(system, r)) {
         return Err(bad_param(

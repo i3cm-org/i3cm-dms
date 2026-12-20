@@ -884,18 +884,21 @@ The steps, in this order:
    filing rule then holds it there and ends its placement in `dms`. Counted in
    `rooms.placed`; a document whose channel has no room stays and is counted in
    `rooms.withoutRoom`.
-9. **Content hash** (since 0.6.0-alpha.3, `contentHash`). Removes the
+9. **Input hash** (since 0.6.0-alpha.3), in two parts `inputRenderRecords`
+   and `inputUnpackRecords`, before step 10 removes what it reads: each record
+   without `inputSha256` gets the hash of the content its work is on, bound to
+   the record's version. Where the document's deprecated `contentHash` differs
+   from `_content.sha256`, the content was replaced before this version: the
+   step runs the content hook's work for new content (`onContent`, below)
+   instead. Counted in `inputSha256`: `renderRecords`, `unpackRecords` (looked
+   at), `filled`, `replaced`, `withoutContent` (the document is gone or has no
+   content: left and counted, not as unmigratable).
+10. **Content hash** (since 0.6.0-alpha.3, `contentHash`). Removes the
    deprecated `contentHash` (`sha256:…`) from each document that is not
-   frozen (`contentHash.cleared`); a key of another method is left
-   (`contentHash.otherMethod`). Only the current version changes: earlier
-   versions, and backups of them, keep the old value; only the kernel's
-   redaction removes it from the history.
-10. **Input hash** (since 0.6.0-alpha.3), in two parts `inputRenderRecords`
-   and `inputUnpackRecords`: each record without `inputSha256` gets the hash of
-   its document's current content (`_content.sha256`), taking its work to be on
-   that content. Counted in `inputSha256`: `renderRecords`, `unpackRecords`
-   (looked at), `filled`, `withoutContent` (the document is gone or has no
-   content: left, and not looked at again in the pass).
+   frozen (`contentHash.cleared`); a key of another method is left and
+   counted (`contentHash.otherMethod`), not as unmigratable. Only the current
+   version changes: earlier versions, and backups of them, keep the old value;
+   only the kernel's redaction removes it from the history.
 11. **Tasks** (since 0.6.0-alpha.3), in four parts `taskChannels`,
    `taskRenderRecords`, `taskUnpackRecords` and `taskMarks`: each failing
    channel whose room `dms` made, each record given up and each final failure
@@ -929,8 +932,8 @@ over drops out of it:
 | 6 | `dms:upgradeChannel` | documents with `source`, without `channel`, not frozen |
 | 7 | `dms:upgradeReaders` | channels with a room, not frozen: whether a reader or an assignment is missing is no filter, so this step compares |
 | 8 | `dms:upgradeRoom` | documents with `channel` that lie in no channel's room (`not(_room.channel.exists())`), not frozen |
-| 9 | `dms:upgradeContentHash` | documents with `contentHash`, not frozen |
-| 10 | `dms:upgradeInputRender`, `dms:upgradeInputUnpack` | records without `inputSha256` |
+| 9 | `dms:upgradeInputRender`, `dms:upgradeInputUnpack` | records without `inputSha256` |
+| 10 | `dms:upgradeContentHash` | documents with `contentHash`, not frozen |
 | 11 | `dms:upgradeTaskChannels`, `dms:upgradeTaskRenderRecords`, `dms:upgradeTaskUnpackRecords`, `dms:upgradeTaskMarks` | failing channels with a room (the step passes over adopted ones), records given up, final marks; they stay in the search while open, and a pass ends when nothing is written |
 
 A query may follow reference ends only through a named filter alone, so
@@ -1134,7 +1137,9 @@ It writes only what changes:
      rendering record whose media type changed is reset, and `md` and
      `mdplain` are ended;
    * a record without `inputSha256` (made before this version and not yet
-     filled by `upgradeStock`): unknown, its hash is filled, nothing else;
+     filled by `upgradeStock`): the document's deprecated `contentHash`
+     stands in for it (different: new content); without one, its hash is
+     filled, nothing else;
    * different at a record: new content (step 3).
 
    **Limit:** a document without any record is unknown and keeps its `md`;
@@ -1143,7 +1148,8 @@ It writes only what changes:
    content, content without a hash, mails and documents whose `contentHash`
    has another method (another prefix than `sha256:`) are left alone. The hook
    writes no `contentHash`.
-3. **New content.** The hook ends `md` and `mdplain`, ends the link
+3. **New content.** The hook ends `md` and `mdplain`, deletes the images of
+   the earlier `md` (derived from the earlier content), ends the link
    `duplicateOf`, detaches what earlier versions attached (`dms:Rendition`,
    `dms:UnpackAttempt`, and `unpackState`), and resets the records (the
    docling fields and the backlog mark included) with the new media type and
@@ -1153,19 +1159,20 @@ It writes only what changes:
    (the module adds a hint): the new content is refused until the lock is
    released. A renderer that works without a lock fails later at the record's
    version.
-4. **Images and parts are not deleted in the hook.** The images of the
-   earlier `md` go when new `md` is stored (`render`). The parts of an archive
-   are reconciled by the next unpacking: the reset counts the record's
+4. **Parts are not deleted in the hook.** They stay readable until the next
+   unpacking reconciles them, or until a clerk acts (`stale`, or an unpacking
+   given up): the reset counts the record's
    `unpackRun` up, parts stored in a run carry it as `archiveRun`, `addParts`
    keeps a part with the same path and `sha256` and replaces the others it
    is sent, and `finishUnpack` deletes the parts of earlier runs left over
    (see the drone contract). An archive with parts whose new content is no
-   archive keeps its unpacking record with `unpackState = stale`; it stays off
+   archive keeps its unpacking record (or gets one) with `unpackState = stale`; it stays off
    the unpackers' list until a clerk clears the parts with `retry`
    (`what: "unpack"`).
 
 The hook's answer: `changed`, `replaced`, `records`, and where it applies
-`mediaTypeChanged` and `parts` (`stale` or `reconciledByUnpacking`).
+`imagesDeleted`, `mediaTypeChanged` and `parts` (`stale` or
+`reconciledByUnpacking`).
 
 ### Hook `onText`
 

@@ -3,10 +3,10 @@
 
 use serde_json::{Map, Value, json};
 
-use super::fake::Fake;
+use super::fake::{Fake, ID};
 use crate::task::{
     Failing, Held, Kind, MAX_SUBJECT, Outcome, ROLE_INTAKE, ROLE_PREPARATION, ROLE_STOCK, TASK, channel_subject, held, mark_subject,
-    one_line, plan, record_subject,
+    one_line, plan, record_subject, sync,
 };
 
 /// A profile name as `tasks` takes it as a role: `<ns>:<name>`, the namespace in lower case letters,
@@ -29,9 +29,14 @@ fn passes_check_rule(op: &Value, object_types: &[&str]) {
     assert_eq!(op["type"], TASK);
     let v = op["values"].as_object().unwrap();
     let keys: Vec<&str> = v.keys().map(String::as_str).collect();
+    // subject, status and role; every other attribute named empty (a part attached again brings
+    // back the values of the earlier one up to kernel 0.12.8); never both dates set
     for k in &keys {
-        assert!(["subject", "status", "role"].contains(k), "the module writes {k}");
+        if !["subject", "status", "role"].contains(k) {
+            assert!(v[*k].is_null(), "the module writes {k}");
+        }
     }
+    assert!(!(v.get("due").is_some_and(|d| !d.is_null()) && v.get("dueDate").is_some_and(|d| !d.is_null())));
     let role = v["role"].as_str().unwrap();
     assert!(valid_role(role) && !role.trim().is_empty(), "{role}");
     let ns = role.split_once(':').unwrap().0;
@@ -99,7 +104,7 @@ fn what_the_module_attaches_passes_check_rule() {
         } else {
             ROLE_PREPARATION
         };
-        let op = json!({ "op": "attach", "id": "x", "type": TASK, "values": { "subject": subject, "status": "open", "role": role } });
+        let op = crate::task::attach_ops("x", subject, role)[0].clone();
         passes_check_rule(&op, &types);
     }
     // subjects name ids, never titles or file names
@@ -265,5 +270,37 @@ fn module_declares_the_tasks_rights_and_filters() {
             )),
             "{filter}"
         );
+    }
+}
+
+/// A task detached and attached again: the attach names every other attribute of `tasks:Task`
+/// empty and ends the links of assignees and escalation in the same order, so that nothing of the
+/// earlier part comes back (kernels up to 0.12.8 bring it back).
+#[test]
+fn a_task_attached_again_carries_nothing_of_the_earlier_one() {
+    let closed = json!({ "subject": "s", "status": "done", "role": ROLE_STOCK, "doneAt": "2026-12-01T00:00:00Z" });
+    let f = Fake {
+        live: true,
+        ..Fake::new(mark(Some(closed)))
+    };
+    // the mark is settled: the closed task goes
+    let mut settled = f.views[ID].clone();
+    settled["parts"][0]["attributes"]["tries"] = json!(1);
+    f.state.borrow_mut().insert(ID.into(), settled);
+    assert_eq!(sync(&f, Kind::Mark, ID).unwrap(), Outcome::Detached);
+    // final again: a fresh task
+    let mut again = f.state.borrow()[ID].clone();
+    again["parts"][0]["attributes"]["tries"] = json!(3);
+    f.state.borrow_mut().insert(ID.into(), again);
+    assert_eq!(sync(&f, Kind::Mark, ID).unwrap(), Outcome::Attached);
+    let order = f.orders.borrow().last().unwrap().clone();
+    let ops = order.as_array().unwrap();
+    let values = ops[0]["values"].as_object().unwrap();
+    for a in crate::task::TASK_ATTRIBUTES_EMPTIED {
+        assert!(values.get(a).is_some_and(Value::is_null), "{a} named empty");
+    }
+    assert_eq!(values["status"], "open");
+    for e in crate::task::TASK_ENDS_EMPTIED {
+        assert!(ops.contains(&json!({ "op": "unlink", "id": ID, "end": e })), "{e}");
     }
 }

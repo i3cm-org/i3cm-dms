@@ -466,3 +466,13 @@ fn delete_channel_refuses_a_task_that_is_not_the_modules() {
     let system = host(vec![with_task("dms:intakeResponsible")]);
     delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap();
 }
+
+/// `deleteChannel` refuses a channel without a room with a module error: it was not made by
+/// `createChannel`, and there is no room to take.
+#[test]
+fn delete_channel_refuses_a_channel_without_a_room() {
+    let system = host(vec![channel(&[], None, false)]);
+    let e = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap_err();
+    assert!(e.contains("\"dms.bad_params\"") && e.contains("without a room"), "{e}");
+    assert!(system.orders.borrow().is_empty());
+}

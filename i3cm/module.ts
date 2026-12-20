@@ -3,10 +3,11 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
 /**
  * Requires kernel 0.12.7: a facet added to a type with objects (`dms:ScanSource` requires
  * `dms:Channel`) is checked only where an order changes the object's types.
- * Requires the module `tasks` 0.7.0-alpha.5 or later (the attribute `role` of `tasks:Task` and its
- * check, the named filter `tasks:open` without `done` and `cancelled`, and the refusal of links
- * under a task with a role and under the task part of another module's object): the module
- * attaches `tasks:Task` to failing channels, records given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
+ * Requires the module `tasks` 0.7.0-alpha.7 or later (the attribute `role` of `tasks:Task`, set
+ * only by the carrier of the module whose type the object carries, and its checks right after
+ * each operation; the named filter `tasks:open` without `done` and `cancelled`; the refusal of
+ * links under a task with a role): the module attaches `tasks:Task` to failing channels, records
+ * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
 export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.6.0-alpha.3", minKernel: "0.12.7" };
@@ -479,11 +480,11 @@ export const filters: Record<string, FilterDef> = {
   upgradeReaders: { type: "dms:Channel", where: "channelRoom.exists() and not(_frozen = true)" },
   /** Documents of a channel that lie in no channel's room, not frozen (step 8). */
   upgradeRoom: { type: "dms:Document", where: "channel.exists() and not(_room.channel.exists()) and not(_frozen = true)" },
-  /** Documents that still carry the deprecated `contentHash`, not frozen (step 9, `contentHash`). */
-  upgradeContentHash: { type: "dms:Document", where: "contentHash.exists() and not(_frozen = true)" },
-  /** Records without the hash of the content their work is on (step `inputSha256`). */
+  /** Records without the hash of the content their work is on (step 9, `inputSha256`). */
   upgradeInputRender: { type: "dms:RenderRecord", where: "inputSha256.empty()" },
   upgradeInputUnpack: { type: "dms:UnpackRecord", where: "inputSha256.empty()" },
+  /** Documents that still carry the deprecated `contentHash`, not frozen (step 10, `contentHash`, after step 9 read it). */
+  upgradeContentHash: { type: "dms:Document", where: "contentHash.exists() and not(_frozen = true)" },
   /**
    * The step `tasks` of `upgradeStock` (step 11): failing channels with a room (the code passes over
    * adopted ones), rendering records given up (no `md`, failed three times at the last stage of

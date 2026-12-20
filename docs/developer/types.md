@@ -259,7 +259,7 @@ The filters `upgrade*` serve the steps of `upgradeStock` only
 
 ## Tasks (since 0.6.0-alpha.3)
 
-The module requires `tasks` (0.7.0-alpha.5 or later) and attaches its type
+The module requires `tasks` (0.7.0-alpha.7 or later) and attaches its type
 `tasks:Task` as a part to objects of its own that need a person, with
 `subject` (one line, at most 200 characters, ids but no titles or file names),
 `status: "open"` and `role` (a profile of `dms`); never `assignees`, `due`, a
@@ -286,6 +286,16 @@ detached or doubled. A write the carrier may not make (`may` refuses
 write stands. An object deleted takes its task part with it; the module orders
 no `detach` before a delete. The document itself never carries a task of
 `dms`: it may be frozen, the records are `@noFreeze`.
+
+The attach writes `tasks:Task` with its `role` in one operation (`tasks`
+0.7.0-alpha.7 checks right after each operation, and only the carrier of the
+module whose type the object carries may write `role`), names every other
+attribute of the type empty (`due` and `dueDate` both empty) and ends
+`assignees` and `escalateTo` in the same order: up to kernel 0.12.8 a type
+attached again brings back the values of its earlier part. An update writes
+only `subject`, never `role`. A write `tasks` refuses after these checks fails
+the whole call, the module's own write included (the kernel has no sub-order a
+module could catch).
 
 ## Default views
 

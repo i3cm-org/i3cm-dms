@@ -167,19 +167,25 @@ Stores up to 50 files of an archive as its parts.
             "size": 1234, "filename"?: "a.txt", "sha256"?: "<hex>"}]}
 ```
 
-`contentHash` is optional on the server; **this contract requires it**: without it a replaced
-archive is not detected. `path` uses `/`, is unique in the call, has no empty, `.` or `..`
+`contentHash` is required (since 0.6.0-alpha.3; `dms.bad_params` without it): it must be the
+archive's current content and the content its record's work is on, else `dms.content_changed`.
+Parts of an earlier and a new content never mix. `path` uses `/`, is unique in the call, has no empty, `.` or `..`
 segment, no leading `/`, no backslash, at most 1024 bytes. `parts` holds 1 to 50 entries.
 
-Answer: `{"parts": [{"path", "id", "kept"?: true}], "replaced"?: n}` or `{"id", "done"}`.
+Answer: `{"parts": [{"path", "id", "kept"?: true}], "replaced"?: n}`, `{"id", "partsDeleted",
+"partsMore": true, "hint"}` or `{"id", "done"}`.
 
 **New content of an archive** (since 0.6.0-alpha.3). When the archive's content was replaced, its
 parts stay until the next unpacking reconciles them. `sha256` (64 hex digits, the part's bytes) is
-optional; send it. A part of the earlier content with the same path and the same `sha256` is kept
-(`kept: true`, its id, no new part, its ticket is not used); one with other bytes or without a hash
-is replaced: deleted and stored anew (`replaced` counts them, at most 50 per call, else
-`dms.too_many_replaced`, 409: send smaller groups). A frozen part of the earlier content cannot be
-replaced and answers `dms.duplicate_part`.
+optional, and **sending it is how an unchanged part survives**: a part of the earlier content with
+the same path and the same `sha256` is kept (`kept: true`, its id, no new part, its ticket is not
+used); one with other bytes or without a hash is replaced: deleted and stored anew (`replaced`
+counts them). When more than 50 parts are to be deleted (parts inside a replaced archive count),
+the call deletes 50 and answers `{id, partsDeleted, partsMore: true}` with nothing else written:
+send the same call again with a new `Idempotency-Key`. A frozen part of the earlier content cannot
+be confirmed or replaced and answers `dms.duplicate_part`, also with the same bytes. Known limit:
+`sha256` is taken on the unpacker's word and not compared with the stored bytes; an unpacker can
+store any parts anyway. The parts of the earlier content stay readable until the attempt closes.
 
 **Repeat behaviour.** A part is identified by its path. Sending a path the archive has already
 refuses the whole call with `dms.duplicate_part`, listing `params.existing: [{path, id}]`. The
@@ -192,7 +198,8 @@ creates a part twice.
 | 200 | `{parts}` | `done` for each part | — |
 | 200 | `{id, done}` | `done` | — |
 | 409 | `dms.duplicate_part` (`params.existing`) | per listed part `duplicate`; resend the rest | no |
-| 409 | `dms.too_many_replaced` | `retry` with smaller groups | no |
+| 200 | `{id, partsDeleted, partsMore}` | `retry` at once with a new key, same body | no |
+| 400 | `dms.bad_params` (`param` `contentHash`) | `stop` | — |
 | 409 | `dms.content_changed` | `skip`, `content_changed` | — |
 | 409 | `dms.unpack_stale` | `skip`, `unpack_stale` | — |
 | 409 | `dms.unpack_closed` | `skip`, `unpack_closed` | — |
@@ -219,7 +226,8 @@ Closes the attempt on an archive.
 
 `outcome`: `ok`, `empty` (no files; refused when parts were stored), `skipped` (reason in `note`,
 for example `archive.encrypted` or `archive.limit`), `failed`. `md`, a table of contents, only with
-`ok` or `skipped`. `contentHash` is required by this contract, as for `addParts`.
+`ok` or `skipped`. `contentHash` is required, as for `addParts` (since 0.6.0-alpha.3 also by the
+server).
 
 Answer: `{"id", "tries"}` or `{"id", "done"}`; after new content also `partsDeleted` and
 `partsKept`.

@@ -113,10 +113,23 @@ pub struct Fake {
     pub tasks_denied: bool,
 }
 
+/// Whether the test files' hosts run with the read model (orders applied, after-hooks run): the
+/// default. A test whose expectations predate it (each operation's own ops only) opts out first.
+pub fn read_model() -> bool {
+    !READ_MODEL_OFF.with(Cell::get)
+}
+
+/// Opts the test on this thread out of the read model (see [`read_model`]).
+pub fn without_read_model() {
+    READ_MODEL_OFF.with(|c| c.set(true));
+}
+
 /// Texts by `(id, text type)`, `None` when ended.
 pub type LiveTexts = HashMap<(String, String), Option<String>>;
 
 thread_local! {
+    /// Whether the test on this thread asked for the fake without its read model.
+    static READ_MODEL_OFF: Cell<bool> = const { Cell::new(false) };
     /// The objects created in the current call, with their types: one order of the call, whatever
     /// identity ordered them.
     static CALL: RefCell<HashMap<String, Vec<String>>> = RefCell::new(HashMap::new());

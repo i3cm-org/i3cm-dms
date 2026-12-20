@@ -20,7 +20,7 @@ render and unpack documents.
 | 0.5.4 | 0.12.4 or later | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.1 (pre-release) | 0.12.7 or later (`minKernel`; checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.7`) | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.2 (pre-release) | 0.12.7 or later | `i3cm:module@0.11.0` |
-| 0.6.0-alpha.3 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.5 or later** | `i3cm:module@0.11.0` |
+| 0.6.0-alpha.3 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.7 or later** | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -107,31 +107,36 @@ The pre-release gives the three responsible roles their work as tasks of the mod
 given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock` to
 `dms:stockResponsible` (who gets which task: [../tenant-admin/README.md](../tenant-admin/README.md#tasks-since-060-alpha3)).
 
-1. **Install `tasks` 0.7.0-alpha.5 or later first.** `dms` now requires the module `tasks`
+1. **Install `tasks` 0.7.0-alpha.7 or later first.** `dms` now requires the module `tasks`
    (`requires: ["base", "tasks"]`); without it the tenant does not take the new version. The module
    declaration has no field for the smallest version of a required module: an older `tasks` lacks
-   the attribute `role` and its check, the named filter `tasks:open` without `cancelled`, or the
-   refusal of links under tasks with a role. CI checks the module against the catalog of `tasks`
-   0.7.0-alpha.5.
+   the attribute `role` and its rules (only the carrier of the module whose type the object
+   carries sets it), the named filter `tasks:open` without `cancelled`, or the refusal of links
+   under tasks with a role. CI checks the module against the catalog of `tasks` 0.7.0-alpha.7.
 2. **At the sync of the tenant** nothing is written: the lifecycle hook attaches no tasks. The
    carrier `system` gains the rights on `tasks:Task` in `dms` and `dms-work`, and the three role
    profiles read and write it there. The records gain `inputSha256`, unpacking records
    `unpackRun` and documents `archiveRun` (all optional).
-3. **Run `upgradeStock` once more** (a clerk in the module room, or a holder of
-   `dms:stockResponsible`). Its new steps run in this order, each at most 50 objects per call,
-   each repeatable (a second run writes nothing):
-   1. **`contentHash`** removes the deprecated `contentHash` from documents that are not frozen;
+3. **Run `upgradeStock` soon** (a clerk in the module room, or a holder of
+   `dms:stockResponsible`). Until it has run, the content hook tells new content at a record of
+   an earlier version through the document's deprecated `contentHash`; that is why the step
+   `inputSha256` runs before the step that removes it. The new steps run in this order, each at
+   most 50 objects per call, each repeatable (a second run writes nothing):
+   1. **`inputSha256`** (parts `inputRenderRecords`, `inputUnpackRecords`) writes into each
+      rendering and unpacking record the hash of the content its work is on, bound to the
+      record's version. Where the document's `contentHash` (written by the earlier version with
+      the work) differs from its current content, the content was replaced before this version:
+      the step does what the content hook does for new content (records reset, `md` and `mdplain`
+      ended, images deleted). Otherwise it takes the work to be on the current content. Counts in
+      `inputSha256`: `renderRecords`, `unpackRecords` (looked at), `filled`, `replaced`,
+      `withoutContent` (document gone or without content: left and counted, not as
+      unmigratable).
+   2. **`contentHash`** removes the deprecated `contentHash` from documents that are not frozen;
       `import` now finds duplicates by the kernel's own content hash. Counts in `contentHash`:
-      `cleared`, and `otherMethod` (a key another module wrote: left, and the document is listed as
-      not brought over). **Only the current version changes**: earlier versions, and backups of
-      them, keep the old value; only the kernel's redaction removes it from the history (see
+      `cleared`, and `otherMethod` (a key another module wrote: left and counted, not as
+      unmigratable). **Only the current version changes**: earlier versions, and backups of them,
+      keep the old value; only the kernel's redaction removes it from the history (see
       [Redacting documents](#redacting-documents)).
-   2. **`inputSha256`** (parts `inputRenderRecords`, `inputUnpackRecords`) writes into each
-      rendering and unpacking record the hash of its document's current content. **It takes the
-      work of every record to be on the current content**: a document whose content was replaced
-      before this version without its records being reset keeps that work. Counts in
-      `inputSha256`: `renderRecords`, `unpackRecords` (looked at), `filled`, `withoutContent`
-      (document gone or without content: left).
    3. **`tasks`** (parts `taskChannels`, `taskRenderRecords`, `taskUnpackRecords`, `taskMarks`)
       gives what is open in the stock its task: failing channels whose room `dms` made, records
       given up (no `md`, failed three times at the last stage; an unpacking failed three times)
@@ -144,8 +149,21 @@ given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock`
       version has no `failingSince`; its subject leaves out the "since". A write that fails is
       marked as in every other step.
 4. **Known limit until the kernel passes the earlier content hash to the hook `onContent`:** a
-   document without a rendering record whose content is replaced keeps its old `md`. Same bytes
-   written again no longer restart any work.
+   document without any record whose content is replaced keeps its old `md`. Same bytes written
+   again no longer restart any work. Parts of an archive's earlier content stay readable until
+   the next unpacking reconciles them, or until a clerk acts (`unpackState = stale`, or an
+   unpacking given up).
+5. **A task write refused by `tasks` fails the operation** (decided). The module writes a task
+   right after the write that opens or settles its object, in the same call. Before it, the
+   module checks what `tasks` checks: its right to create, write or delete `tasks:Task`, that the
+   object carries the module's type, that the task part is its own role's, without a parent,
+   subtasks or a recurrence, and it writes `role` only when it attaches. A refusal after these
+   checks is unexpected; if it comes, the kernel takes back the whole call: the error report of
+   `reportChannel`, the result of `render`, `finishUnpack` or `addParts`, or the step of
+   `upgradeStock` is not stored, and the operation answers with the error of `tasks`. Repeat the
+   call once the cause is fixed. A kernel feature that lets a module run an order whose failure
+   it can catch (a sub-order) would let the module keep the result and skip the task; until
+   then, a detach is made the same way.
 
 ## Upgrading from 0.4
 
@@ -319,6 +337,10 @@ values of one object in every version. For a document of `dms`:
   versions, and backups of them, keep the old value**, and only the redaction removes it from the
   history. Until that step has run, and always for frozen documents, the current version carries
   it as well.
+- **Name `inputSha256` at the document's records** (`dms:RenderRecord` and `dms:UnpackRecord`,
+  found by `documentId`; objects of their own, redacted separately): since 0.6.0-alpha.3 it holds
+  the hash of the content their work is on. This is interim: once the kernel passes the earlier
+  hash to the content hook (planned for kernel 0.12.9), the module drops the field.
 - **Images and archive parts are objects of their own.** The images rendered from the document,
   the parts taken out of an archive, and the loose images and parts of a frozen document each carry
   content or text taken from the document: redact or delete them separately. Find them at the
@@ -340,7 +362,7 @@ to it in a background sync; until then the tenant answers `503 tenant.syncing`.
 ## What the module needs
 
 - **No configuration of its own.** It reads no settings and opens no connections.
-- **The module `tasks`, 0.7.0-alpha.5 or later** (since 0.6.0-alpha.3): the work of the responsible
+- **The module `tasks`, 0.7.0-alpha.7 or later** (since 0.6.0-alpha.3): the work of the responsible
   roles is attached as tasks.
 - **Its rooms.** The module room `dms`, the work room `dms-work` and the empty placeholder room
   `dms-nobody` are created by the kernel for the module in every tenant. If `dms` is missing, operations fail with `dms.no_module_room`. Nothing belongs in

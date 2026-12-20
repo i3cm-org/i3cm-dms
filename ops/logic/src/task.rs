@@ -193,15 +193,15 @@ pub fn plan(system: &dyn Host, kind: Kind, id: &str, view: &Value) -> (Vec<Value
         (Held::Foreign, w) => (vec![], if w.is_some() { Outcome::Foreign } else { Outcome::None }),
         (Held::Blocked, _) => (vec![], Outcome::Blocked),
         (Held::None, Some(subject)) => {
+            // the module's own type before the role: `tasks` lets only the module whose type the
+            // object carries set a role of its namespace (always so for the objects here)
+            if !has_type(view, kind.type_()) {
+                return (vec![], Outcome::Blocked);
+            }
             if !may(system, id, "create") {
                 return (vec![], Outcome::Denied);
             }
-            (
-                vec![
-                    json!({ "op": "attach", "id": id, "type": TASK, "values": { "subject": subject, "status": STATUS_OPEN, "role": kind.role() } }),
-                ],
-                Outcome::Attached,
-            )
+            (attach_ops(id, &subject, kind.role()), Outcome::Attached)
         }
         (Held::Ours { status, .. }, Some(_)) if STATUS_CLOSED.contains(&status.as_str()) => (vec![], Outcome::LeftClosed),
         (Held::Ours { subject, .. }, Some(want)) => {
@@ -223,6 +223,44 @@ pub fn plan(system: &dyn Host, kind: Kind, id: &str, view: &Value) -> (Vec<Value
             (vec![json!({ "op": "detach", "id": id, "type": TASK })], Outcome::Detached)
         }
     }
+}
+
+/// The attributes of `tasks:Task` (0.7.0-alpha.7) besides `subject`, `status` and `role` that a
+/// task may carry. Up to kernel 0.12.8 attaching a type again brings back the values of its
+/// earlier part (a task closed and detached would come back with its `doneAt`): the attach names
+/// each of them empty. `due` and `dueDate` are both empty, which `tasks` allows.
+pub const TASK_ATTRIBUTES_EMPTIED: [&str; 12] = [
+    "description",
+    "due",
+    "dueDate",
+    "deferredTo",
+    "followUpAt",
+    "plannedAt",
+    "doneAt",
+    "waitingFor",
+    "origin",
+    "recurrence",
+    "advancedAt",
+    "escalatedAt",
+];
+
+/// The ends of `tasks:Task` whose links an earlier part could bring back with the attach, ended in
+/// the same order: whom the task was assigned or would be escalated to.
+pub const TASK_ENDS_EMPTIED: [&str; 2] = ["assignees", "escalateTo"];
+
+/// The attach of the module's task: the type with its role in one operation (`tasks` checks right
+/// after each operation), every other attribute named empty, the links of an earlier part ended.
+pub fn attach_ops(id: &str, subject: &str, role: &str) -> Vec<Value> {
+    let mut values = Map::new();
+    values.insert("subject".into(), json!(subject));
+    values.insert("status".into(), json!(STATUS_OPEN));
+    values.insert("role".into(), json!(role));
+    for a in TASK_ATTRIBUTES_EMPTIED {
+        values.insert(a.into(), Value::Null);
+    }
+    let mut ops = vec![json!({ "op": "attach", "id": id, "type": TASK, "values": values })];
+    ops.extend(TASK_ENDS_EMPTIED.iter().map(|e| json!({ "op": "unlink", "id": id, "end": e })));
+    ops
 }
 
 /// Reads object `id` afresh as the carrier and brings its task in step in an order of its own

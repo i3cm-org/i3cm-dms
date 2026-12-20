@@ -3,8 +3,8 @@
 //! group, and closes the attempt with `finishUnpack`. `id` is the archive; its record is found by
 //! `documentId`.
 //!
-//! `addParts {id, parts: [{ticket, mediaType, path, size, filename?, sha256?}], contentHash?, tool?, toolVersion?} ->
-//! {parts: [{path, id, kept?}], replaced?}`
+//! `addParts {id, parts: [{ticket, mediaType, path, size, filename?, sha256?}], contentHash, tool?, toolVersion?} ->
+//! {parts: [{path, id, kept?}], replaced?}` or `{id, partsDeleted, partsMore: true}`
 //!
 //! Checked in this order, before anything is written:
 //!
@@ -20,8 +20,9 @@
 //! 4. an archive whose content was removed since its record was made is answered with
 //!    `done: "no_content"`: the operation deletes the archive's unpacking records (never a
 //!    rendering record), so that it leaves the work list; its parts and texts stay, and none of the call's parts is stored;
-//! 5. content of an archive media type ([`ARCHIVES`]); with `contentHash` the content must still
-//!    be that one (`dms.content_changed`); a record with `unpackState` `stale` (leftover parts of
+//! 5. content of an archive media type ([`ARCHIVES`]); `contentHash` is required (`dms.bad_params`)
+//!    and must be the archive's current content and the content its record's work is on
+//!    (`inputSha256`), else `dms.content_changed`; a record with `unpackState` `stale` (leftover parts of
 //!    earlier content wait to be cleared) refuses the call (`dms.unpack_stale`); a closed attempt
 //!    (`ok`, `empty`, `skipped`) is `dms.unpack_closed`; an archive inside another waits
 //!    (`unpackState` `waiting`: `dms.archive_waiting`) until the outermost archive has a record
@@ -33,9 +34,12 @@
 //!    content: after new content of the archive the record counts `unpackRun` up, and a part of an
 //!    earlier run (`archiveRun`) at the same path is kept and confirmed for this run when `sha256`
 //!    (the hex hash the upload answered) equals its `_content.sha256` (answered with `kept: true`,
-//!    no new part), and otherwise deleted with its own parts and replaced (`replaced` counts them;
-//!    more than 50 to delete refuse the call, `dms.too_many_replaced`). A frozen part of an earlier
-//!    run with other bytes refuses as a duplicate.
+//!    no new part), and otherwise deleted with its own parts and replaced (`replaced` counts them).
+//!    More than 50 to delete (parts inside replaced archives count): the call deletes 50 as the
+//!    carrier and answers `{id, partsDeleted, partsMore: true}`, nothing else written; the same
+//!    call again goes on. A frozen part of an earlier run refuses as a duplicate, also with the
+//!    same bytes (it cannot be confirmed for this run). `sha256` is the unpacker's word: an
+//!    unpacker can store any parts anyway.
 //!
 //! Then the first write: one update of the record in the caller's identity (`partial`, the
 //! counts; on an outermost archive also the counts of the tree), bound to the record's version
@@ -49,7 +53,7 @@
 //! ([`loose`](crate::loose)): linked as `containerOf`, marked with `looseOf`, and placed by the
 //! module in every room of the archive.
 //!
-//! `finishUnpack {id, outcome, contentHash?, tool?, toolVersion?, total?, note?, md?} -> {id, tries}`
+//! `finishUnpack {id, outcome, contentHash, tool?, toolVersion?, total?, note?, md?} -> {id, tries}`
 //!
 //! * `outcome`: `ok` (every readable file is a part), `empty` (no files; refused when parts were
 //!   stored, `dms.unpack_outcome`), `skipped` (not unpacked or not completely; the reason in
@@ -157,7 +161,7 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         return Ok(a);
     }
     archive_check(view, id)?;
-    content_check(view, id, params)?;
+    content_check(&state, view, id, params)?;
     stale_check(&state)?;
     open_check(&state)?;
     waiting_check(&state, view)?;
@@ -248,7 +252,9 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
             continue;
         };
         let earlier = run.is_some() && e.run != run;
-        if earlier && p.sha256.is_some() && p.sha256 == e.sha256 {
+        // a frozen part cannot be confirmed for this run (its `archiveRun` stays): it is there
+        // already, as before
+        if earlier && !e.frozen && p.sha256.is_some() && p.sha256 == e.sha256 {
             kept.insert(p.path, e);
         } else if earlier && !e.frozen {
             replaced.insert(e.id.clone());
@@ -268,11 +274,11 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     } else {
         let p = crate::parts::plan_delete_some(system, id, crate::parts::PARTS_PER_CALL, &|i, _| replaced.contains(i))?;
         if p.more {
-            return Err(error(
-                "dms.too_many_replaced",
-                "the parts of earlier content these parts replace are too many to delete in one call",
-                json!({ "id": id, "hint": "send fewer parts per call" }),
-            ));
+            // more than one call deletes (parts inside replaced archives count): this call only
+            // deletes, as the carrier; the same call again goes on
+            system.order(&Value::Array(p.ops.clone()))?;
+            return Ok(json!({ "id": id, "partsDeleted": p.deleted, "partsMore": true,
+                "hint": "parts of earlier content are being deleted: send the same call again (a new idempotency key)" }));
         }
         p
     };
@@ -304,7 +310,7 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     let mut ops = replacing.ops.clone();
     for (i, p) in parts.iter().enumerate() {
         if let Some(e) = kept.get(p.path) {
-            if !e.frozen && e.run != run {
+            if e.run != run {
                 ops.push(json!({ "op": "update", "id": e.id, "types": { DOCUMENT: { "archiveRun": run } } }));
             }
             continue;
@@ -406,7 +412,7 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
         return Ok(a);
     }
     archive_check(view, id)?;
-    content_check(view, id, params)?;
+    content_check(&state, view, id, params)?;
     stale_check(&state)?;
     open_check(&state)?;
     waiting_check(&state, view)?;
@@ -545,13 +551,29 @@ fn archive_check(view: &Value, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// With `contentHash` (`sha256:…`, as read when the archive was taken), the content must still be
-/// that one: parts of an old and a new archive never mix.
-fn content_check(view: &Value, id: &str, params: &Value) -> Result<(), String> {
-    match opt_str(params, "contentHash")? {
-        Some(want) => check_content(view, id, want),
-        None => Ok(()),
+/// `contentHash` (`sha256:…`, as read when the archive was taken) is required, and the content
+/// must still be that one, also the one the record's work is on (`inputSha256`): parts of an old
+/// and a new archive never mix.
+fn content_check(state: &RecordState, view: &Value, id: &str, params: &Value) -> Result<(), String> {
+    let Some(want) = opt_str(params, "contentHash")? else {
+        return Err(bad_param(
+            "contentHash",
+            "the hash of the content unpacked",
+            "send contentHash: sha256:<hex> of the archive as read when it was taken",
+        ));
+    };
+    check_content(view, id, want)?;
+    let input = state.attribute("inputSha256").and_then(Value::as_str).filter(|h| !h.is_empty());
+    if let Some(input) = input
+        && !want.strip_prefix(crate::HASH_PREFIX).is_some_and(|w| w.eq_ignore_ascii_case(input))
+    {
+        return Err(error(
+            "dms.content_changed",
+            "the archive's record is on other content than the one unpacked",
+            json!({ "id": id, "contentHash": format!("{}{input}", crate::HASH_PREFIX), "hint": "release the lock; the new content comes back in the work list" }),
+        ));
     }
+    Ok(())
 }
 
 /// Leftover parts of earlier content wait to be cleared (`stale`): no new parts until then.

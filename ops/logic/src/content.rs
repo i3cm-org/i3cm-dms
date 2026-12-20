@@ -15,25 +15,28 @@
 //!    * equal at every record: the same content written again; nothing is started again. Only a
 //!      rendering record whose media type changed is reset, and `md` and `mdplain` are ended (they
 //!      were made for the other media type);
-//!    * a record without `inputSha256` (made before the content, or before 0.6.0-alpha.3 and not
-//!      yet filled by `dms:upgradeStock`): unknown; its `inputSha256` is filled, nothing else;
-//!    * different at a record: new content. Also a document without any record is unknown and
-//!      keeps its `md`: until the kernel passes the earlier hash to the hook, a document without a
+//!    * a record without `inputSha256` (made before 0.6.0-alpha.3 and not yet filled by
+//!      `dms:upgradeStock`): the document's deprecated `contentHash` (`sha256:…`), which earlier
+//!      versions wrote with the work, stands in for it: different from the current hash is new
+//!      content. Without `contentHash` (or equal): its `inputSha256` is filled, nothing else;
+//!    * different at a record: new content. A document without any record is unknown and keeps
+//!      its `md`: until the kernel passes the earlier hash to the hook, a document without a
 //!      record keeps its old `md` when its content is replaced.
 //!
 //!    Without a hash, at a mail, or with a `contentHash` of another method than `sha256:` (an
 //!    object whose module keeps its own key): nothing more to do.
-//! 3. **New content:** end `md` and `mdplain`, end the link `duplicateOf` (the content differs),
-//!    detach what earlier versions attached (`dms:Rendition`, `dms:UnpackAttempt`) and end their
-//!    `unpackState`; reset the records ([`reset_render_values`], [`reset_unpack_values`]) with the
-//!    new media type and hash, or delete a record whose kind the new media type no longer has. The
-//!    reset always writes, so that a renderer still working on the old content fails at the
-//!    record's version. Images and parts are not deleted here: the images of the earlier `md` go
-//!    when new `md` is stored (`dms:render`), and the parts of an archive are reconciled by the next
-//!    unpacking (`dms:addParts`, `dms:finishUnpack`: a part whose path and content are unchanged is
-//!    kept, the others go). For that the reset counts `unpackRun` up; parts stored in a run carry it
-//!    as `archiveRun`. An archive with parts whose new content is no archive keeps its record with
-//!    `unpackState = stale`: a clerk clears the parts with `dms:retry` (`what: "unpack"`).
+//! 3. **New content:** end `md` and `mdplain`, delete the images of the earlier `md` (derived from
+//!    the earlier content), end the link `duplicateOf` (the content differs), detach what earlier
+//!    versions attached (`dms:Rendition`, `dms:UnpackAttempt`) and end their `unpackState`; reset
+//!    the records ([`reset_render_values`], [`reset_unpack_values`]) with the new media type and
+//!    hash, or delete a record whose kind the new media type no longer has. The reset always
+//!    writes, so that a renderer still working on the old content fails at the record's version.
+//!    Parts are not deleted here: they are reconciled by the next unpacking (`dms:addParts`,
+//!    `dms:finishUnpack`: a part whose path and content are unchanged is kept, the others go), and
+//!    stay readable until then. For that the reset counts `unpackRun` up; parts stored in a run
+//!    carry it as `archiveRun`. An archive with parts whose new content is no archive keeps its
+//!    record with `unpackState = stale` (one is created when it has none): a clerk clears the
+//!    parts with `dms:retry` (`what: "unpack"`).
 //!
 //! All in one order. A frozen document gets no new content, so step 3 meets no frozen document.
 //! A renderer or unpacker that holds the lock on a record makes the order fail with the kernel's
@@ -45,10 +48,10 @@ use serde_json::{Map, Value, json};
 use crate::records::{
     find_records, new_render_record, new_unpack_record, record_media_type, renderable, reset_render_values, reset_unpack_values, unpackable,
 };
-use crate::view::{attribute, container_of, content_sha, has_text, has_type, is_mail, listed};
+use crate::view::{all_ends, attribute, container_of, content_sha, has_text, has_type, is_mail, listed};
 use crate::{
-    DOCUMENT, END_DUPLICATE, END_LOOSE_PARTS, END_PARTS, HASH_PREFIX, Host, RENDER_RECORD, RENDITION, TEXT_MD, UNPACK, UNPACK_RECORD,
-    error, with_hint,
+    DOCUMENT, END_DUPLICATE, END_IMAGES, END_LOOSE_PARTS, END_PARTS, HASH_PREFIX, Host, RENDER_RECORD, RENDITION, TEXT_MD, UNPACK,
+    UNPACK_RECORD, error, with_hint,
 };
 
 /// What a record says about the content its work is on, compared with the document's.
@@ -94,8 +97,18 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
         .is_some_and(|h| !h.is_empty() && !h.starts_with(HASH_PREFIX));
     // the hash the records' work is on, compared with the content's
     let hash = new_hash.filter(|_| !other_method);
-    let render_input = hash.zip(renders.first()).map(|(h, (_, rv))| input(rv, RENDER_RECORD, h));
-    let unpack_input = hash.zip(unpacks.first()).map(|(h, (_, uv))| input(uv, UNPACK_RECORD, h));
+    // a record of an earlier version has no `inputSha256`: the deprecated `contentHash` the
+    // document still carries is the hash of the content that version worked on
+    let legacy = attribute(&view, DOCUMENT, "contentHash")
+        .and_then(Value::as_str)
+        .and_then(|h| h.strip_prefix(HASH_PREFIX))
+        .filter(|h| !h.is_empty());
+    let judge = |record: &Value, type_: &str, h: &str| match (input(record, type_, h), legacy) {
+        (Input::Unknown, Some(l)) if !l.eq_ignore_ascii_case(h) => Input::Other,
+        (i, _) => i,
+    };
+    let render_input = hash.zip(renders.first()).map(|(h, (_, rv))| judge(rv, RENDER_RECORD, h));
+    let unpack_input = hash.zip(unpacks.first()).map(|(h, (_, uv))| judge(uv, UNPACK_RECORD, h));
     let replaced = render_input == Some(Input::Other) || unpack_input == Some(Input::Other);
     // the same content under another media type: the rendering starts again
     let media_changed = !replaced
@@ -140,6 +153,14 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if replaced || media_changed {
         ops.extend(crate::mdplain::end_md_texts(id, &view));
     }
+    // the images of the earlier `md` are derived from the earlier content: they go with it
+    let mut images = vec![];
+    if replaced {
+        images = all_ends(host, id, &view, END_IMAGES)?;
+        for image in &images {
+            ops.push(json!({ "op": "delete", "id": image }));
+        }
+    }
     let has_parts = !listed(&view, END_PARTS).is_empty() || !listed(&view, END_LOOSE_PARTS).is_empty();
     if replaced {
         if !listed(&view, END_DUPLICATE).is_empty() {
@@ -167,6 +188,15 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
             if has_parts {
                 new[0]["types"][UNPACK_RECORD]["unpackRun"] = json!(1);
             }
+            ops.extend(new);
+            created.push("unpack");
+        }
+        (None, false) if has_parts && hash.is_some() => {
+            // parts without a record, and content that is no archive: the parts are of earlier
+            // content and wait for a clerk
+            stale = true;
+            let mut new = new_unpack_record(id, Some("stale"), new_hash);
+            new[0]["types"][UNPACK_RECORD]["unpackRun"] = json!(1);
             ops.extend(new);
             created.push("unpack");
         }
@@ -204,10 +234,13 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     host.order(&Value::Array(ops))
         .map_err(|e| with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;
     let mut out = json!({ "changed": true, "replaced": replaced, "records": created });
+    if !images.is_empty() {
+        out["imagesDeleted"] = json!(images.len());
+    }
     if media_changed {
         out["mediaTypeChanged"] = json!(true);
     }
-    if replaced && has_parts {
+    if (replaced || stale) && has_parts {
         out["parts"] = json!(if stale { "stale" } else { "reconciledByUnpacking" });
     }
     Ok(out)

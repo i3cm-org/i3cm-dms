@@ -176,6 +176,15 @@ fn sync(f: &mut Fake) {
 }
 
 /// Applies the orders to the views as the kernel would, then forgets them.
+/// Values as the kernel keeps them: an attribute named empty is not there.
+fn without_nulls(values: &Value) -> Value {
+    let mut v = values.clone();
+    if let Some(m) = v.as_object_mut() {
+        m.retain(|_, x| !x.is_null());
+    }
+    v
+}
+
 fn apply(f: &mut Fake) {
     let orders: Vec<Value> = f.orders.borrow_mut().drain(..).collect();
     // new ids never repeat, also after objects were deleted
@@ -254,11 +263,15 @@ fn apply(f: &mut Fake) {
                     rooms.push(op["room"].clone());
                 }
                 "unlink" => {
-                    let (id, end, target) = (
-                        resolve(&locals, &op["id"]),
-                        op["end"].as_str().unwrap(),
-                        op["target"].as_str().unwrap(),
-                    );
+                    let id = resolve(&locals, &op["id"]);
+                    let end = op["end"].as_str().unwrap();
+                    // without a target: every link at that end
+                    let Some(target) = op["target"].as_str() else {
+                        if let Some(refs) = f.views.get_mut(&id).unwrap()["references"].as_object_mut() {
+                            refs.remove(end);
+                        }
+                        continue;
+                    };
                     f.views.get_mut(&id).unwrap()["references"][end]
                         .as_array_mut()
                         .unwrap()
@@ -280,7 +293,7 @@ fn apply(f: &mut Fake) {
                     v["parts"]
                         .as_array_mut()
                         .unwrap()
-                        .push(json!({ "type": t, "attributes": op["values"] }));
+                        .push(json!({ "type": t, "attributes": without_nulls(&op["values"]) }));
                 }
                 "detach" => {
                     let v = f.views.get_mut(op["id"].as_str().unwrap()).unwrap();
@@ -455,15 +468,14 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "readers": { "channels": 2, "granted": 1, "removedAdopted": 0, "roomMoved": 0 },
             "rooms": { "placed": 1, "withoutRoom": 0 },
             "contentHash": { "cleared": 1, "otherMethod": 1 },
-            "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "withoutContent": 0 },
+            "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
             "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0, "leftClosed": 0 },
             "frozenSkipped": 4,
             "doclingBacklog": 5,
             "failed": 0,
             "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
             "more": true,
-            // a hash of another method: left, not brought over
-            "next": { "step": "report", "after": null, "pass": 1, "unmigratable": { "count": 1, "ids": ["d21"] } },
+            "next": { "step": "report", "after": null, "pass": 1 },
         })
     );
     // the old record comes over: created, linked and detached in one order
@@ -572,14 +584,14 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "readers": { "channels": 2, "granted": 0, "removedAdopted": 0, "roomMoved": 0 },
             "rooms": { "placed": 0, "withoutRoom": 0 },
             "contentHash": { "cleared": 0, "otherMethod": 1 },
-            "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "withoutContent": 0 },
+            "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
             "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0, "leftClosed": 0 },
             "frozenSkipped": 2,
             "doclingBacklog": 0,
             "failed": 0,
             "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
             "more": true,
-            "next": { "step": "report", "after": null, "pass": 1, "unmigratable": { "count": 1, "ids": ["d21"] } },
+            "next": { "step": "report", "after": null, "pass": 1 },
         })
     );
 }
@@ -2239,7 +2251,7 @@ fn the_step_input_sha256_fills_records_once() {
     let (out, _, _) = upgrade_all(&mut f);
     assert_eq!(
         out["inputSha256"],
-        json!({ "renderRecords": 2, "unpackRecords": 2, "filled": 2, "withoutContent": 2 })
+        json!({ "renderRecords": 2, "unpackRecords": 2, "filled": 2, "replaced": 0, "withoutContent": 2 })
     );
     assert_eq!(f.views["rr1"]["parts"][0]["attributes"]["inputSha256"], "sha-d1");
     assert_eq!(f.views["ur1"]["parts"][0]["attributes"]["inputSha256"], "sha-z1");
@@ -2344,14 +2356,15 @@ fn a_final_mark_carries_its_task_and_goes_with_it() {
     section(&f, &mut run, cursor).unwrap();
     let ops = f.ops();
     // the mark's update, then its task in an order of its own, from a fresh read
-    assert_eq!(ops.len(), 2, "{ops:?}");
     assert_eq!(f.orders.borrow().len(), 2);
     assert_eq!(ops[0]["op"], "update");
     assert_eq!(
-        ops[1],
-        json!({ "op": "attach", "id": "uf1", "type": "tasks:Task", "values": {
-            "subject": "Stock upgrade passes over d1 in step binders after 3 failures: rights.denied",
-            "status": "open", "role": "dms:stockResponsible" } })
+        ops[1..].to_vec(),
+        crate::task::attach_ops(
+            "uf1",
+            "Stock upgrade passes over d1 in step binders after 3 failures: rights.denied",
+            "dms:stockResponsible"
+        )
     );
     assert_eq!(run.report.tasks_attached, 1);
     apply(&mut f);
@@ -2391,4 +2404,65 @@ fn a_final_mark_is_written_when_its_task_cannot_be() {
     assert_eq!(f.ops().len(), 1, "{:?}", f.ops());
     assert_eq!(f.ops()[0]["types"]["dms:UpgradeFailure"]["tries"], 3);
     assert_eq!((run.report.failures_marked, run.report.tasks_denied), (1, 1));
+}
+
+/// Content replaced before the upgrade, while the record had no `inputSha256` yet: the step
+/// `inputSha256` reads the document's deprecated `contentHash` (the content the earlier version
+/// worked on), finds other bytes, and does the content hook's work for new content (record reset,
+/// `md` ended) instead of filling; equal bytes fill, bound to the record's version.
+#[test]
+fn the_step_input_sha256_catches_content_replaced_before_the_upgrade() {
+    let mut dx = doc("dx", Some(PDF));
+    dx["parts"][0]["attributes"]["contentHash"] = json!("sha256:old");
+    let mut dy = doc("dy", Some(PDF));
+    dy["parts"][0]["attributes"]["contentHash"] = json!("sha256:sha-dy");
+    let mut ry = record(
+        "rry",
+        "dms:RenderRecord",
+        json!({ "documentId": "dy", "mediaType": PDF, "hasMd": false, "mdTries": 0 }),
+    );
+    ry["_version"] = json!(7);
+    let mut f = tenant(
+        vec![
+            dx,
+            dy,
+            record(
+                "rrx",
+                "dms:RenderRecord",
+                json!({ "documentId": "dx", "mediaType": PDF, "hasMd": true, "mdStage": "docling", "mdOutcome": "ok", "mdTries": 1 }),
+            ),
+            ry,
+        ],
+        &["dx"],
+    );
+    let (out, _, _) = upgrade_all(&mut f);
+    assert_eq!(out["inputSha256"]["replaced"], 1, "{out}");
+    assert_eq!(out["inputSha256"]["filled"], 1, "{out}");
+    let rx = &f.views["rrx"]["parts"][0]["attributes"];
+    assert_eq!((rx["inputSha256"].clone(), rx["hasMd"].clone()), (json!("sha-dx"), json!(false)));
+    assert!(!f.views["dx"]["texts"].as_array().unwrap().contains(&json!("dms:md")));
+    assert_eq!(f.views["rry"]["parts"][0]["attributes"]["inputSha256"], "sha-dy");
+    // the contentHash step runs after and clears both
+    assert!(f.views["dx"]["parts"][0]["attributes"]["contentHash"].is_null());
+    let (again, _, _) = upgrade_all(&mut f);
+    assert_eq!(
+        (again["inputSha256"]["replaced"].clone(), again["inputSha256"]["filled"].clone()),
+        (json!(0), json!(0))
+    );
+}
+
+/// The fill of `inputSha256` is bound to the version of the record read.
+#[test]
+fn the_fill_of_input_sha256_is_bound_to_the_records_version() {
+    let mut r = record(
+        "rr1",
+        "dms:RenderRecord",
+        json!({ "documentId": "d1", "mediaType": PDF, "hasMd": false, "mdTries": 0 }),
+    );
+    r["_version"] = json!(7);
+    let f = tenant(vec![doc("d1", Some(PDF)), r], &[]);
+    let mut run = Run::default();
+    section(&f, &mut run, Cursor::start(Step::InputRenderRecords)).unwrap();
+    let orders = f.orders.borrow();
+    assert_eq!(orders[0]["expectVersions"], json!({ "rr1": 7 }), "{orders:?}");
 }

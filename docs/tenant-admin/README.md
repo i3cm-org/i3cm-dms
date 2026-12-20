@@ -197,7 +197,7 @@ directly, which get no room and take nothing. Readers may be named by every writ
 
 ## Tasks (since 0.6.0-alpha.3)
 
-The module hands the work of its three responsible roles to the module `tasks` (0.7.0-alpha.5 or
+The module hands the work of its three responsible roles to the module `tasks` (0.7.0-alpha.7 or
 later, which the tenant must have): it attaches a task (`tasks:Task`) to the object that needs a
 person and takes it off when the need is gone. A task names a **role**, not a person:
 

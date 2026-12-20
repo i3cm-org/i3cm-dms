@@ -51,15 +51,21 @@
 //!    then holds it there and takes it out of the module room. A channel without a room leaves the
 //!    document where it is (counted as `withoutRoom`, not as a failure).
 //!
-//! 9. **Content hash** ([`Step::ContentHash`], since 0.6.0-alpha.3): `contentHash` (`sha256:…`)
-//!    is removed from documents that are not frozen; duplicates are found by the kernel's
-//!    `_content.sha256`. Only the current version changes. A hash of another method is left and
-//!    counted as not brought over.
-//! 10. **Input hash** (the step `inputSha256`, since 0.6.0-alpha.3, in two parts:
-//!     [`Step::InputRenderRecords`], [`Step::InputUnpackRecords`]): each rendering and unpacking
-//!     record without `inputSha256` gets the hash of its document's current content; records of
-//!     earlier versions are taken to be on the current content. Records whose document is gone or
-//!     has no hash are left (`withoutContent`).
+//! 9. **Input hash** (the step `inputSha256`, since 0.6.0-alpha.3, in two parts:
+//!    [`Step::InputRenderRecords`], [`Step::InputUnpackRecords`]), before the step `contentHash`
+//!    removes what it reads: each rendering and unpacking record without `inputSha256` gets the
+//!    hash of the content its work is on. That is the document's deprecated `contentHash`
+//!    (`sha256:…`), which earlier versions wrote with the work, where the document has one, else
+//!    the current content. Where `contentHash` differs from the current content, the content was
+//!    replaced before this version and the records never heard of it: the step does what the
+//!    content hook does for new content ([`crate::content::on_content`]: records reset, `md`
+//!    ended, images deleted; counted as `replaced`). A frozen document's records are filled. The
+//!    fill is bound to the record's version. Records whose document is gone or has no hash are
+//!    left and counted (`withoutContent`), not as unmigratable.
+//! 10. **Content hash** ([`Step::ContentHash`], since 0.6.0-alpha.3): `contentHash` (`sha256:…`)
+//!     is removed from documents that are not frozen; duplicates are found by the kernel's
+//!     `_content.sha256`. Only the current version changes. A hash of another method is left and
+//!     counted (`otherMethod`), not as unmigratable.
 //! 11. **Tasks** (the step `tasks`, since 0.6.0-alpha.3, in four parts: [`Step::TaskChannels`],
 //!     [`Step::TaskRenderRecords`], [`Step::TaskUnpackRecords`], [`Step::TaskMarks`]): each failing
 //!     channel whose room the module made, each rendering or unpacking record whose work is given
@@ -250,9 +256,9 @@ pub enum Step {
     Channels,
     Readers,
     Rooms,
-    ContentHash,
     InputRenderRecords,
     InputUnpackRecords,
+    ContentHash,
     TaskChannels,
     TaskRenderRecords,
     TaskUnpackRecords,
@@ -272,9 +278,9 @@ impl Step {
         Step::Channels,
         Step::Readers,
         Step::Rooms,
-        Step::ContentHash,
         Step::InputRenderRecords,
         Step::InputUnpackRecords,
+        Step::ContentHash,
         Step::TaskChannels,
         Step::TaskRenderRecords,
         Step::TaskUnpackRecords,
@@ -882,6 +888,8 @@ pub struct Report {
     pub input_unpack_records: u64,
     /// Records given the hash of their document's current content.
     pub input_filled: u64,
+    /// Records whose document's `contentHash` showed content replaced before this version.
+    pub input_replaced: u64,
     /// Records whose document is gone or has no content hash: left.
     pub input_without_content: u64,
     /// Objects looked at in the step `tasks`: failing channels, records given up, final marks.
@@ -965,7 +973,7 @@ impl Report {
             "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room },
             "contentHash": { "cleared": self.content_hash_cleared, "otherMethod": self.content_hash_other_method },
             "inputSha256": { "renderRecords": self.input_render_records, "unpackRecords": self.input_unpack_records,
-                             "filled": self.input_filled, "withoutContent": self.input_without_content },
+                             "filled": self.input_filled, "replaced": self.input_replaced, "withoutContent": self.input_without_content },
             "tasks": {
                 "channels": self.tasks_channels, "renderRecords": self.tasks_render_records,
                 "unpackRecords": self.tasks_unpack_records, "marks": self.tasks_marks,
@@ -1719,8 +1727,8 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
 /// kernel's content hash that a redaction does not rewrite; duplicates are now found by the
 /// kernel's `_content.sha256`. Only the current version changes: earlier versions keep the value
 /// until a redaction. A frozen document keeps it (returns that the step cannot bring it over); a
-/// hash of another method belongs to the module that wrote it and is left (counted, and returned
-/// as not brought over: it writes nothing and so never starts another pass).
+/// hash of another method belongs to the module that wrote it and is left (counted as
+/// `otherMethod`, not as unmigratable: it writes nothing and so never starts another pass).
 fn content_hash_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
     if is_frozen(view) {
         return Ok(true);
@@ -1738,7 +1746,6 @@ fn content_hash_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -
         // search and counts as found but not brought over
         Some(h) if !h.is_empty() => {
             run.report.content_hash_other_method += 1;
-            return Ok(true);
         }
         _ => {}
     }
@@ -1746,10 +1753,12 @@ fn content_hash_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -
 }
 
 /// The step `inputSha256` (since 0.6.0-alpha.3): a rendering or unpacking record without
-/// `inputSha256` gets the hash of its document's current content (`_content.sha256`). Records of
-/// earlier versions are taken to be on the current content: the content hook compares new content
-/// with this value from then on. A record whose document is gone or has no hash is left (returned
-/// as not brought over).
+/// `inputSha256` gets the hash of the content its work is on: the document's deprecated
+/// `contentHash` when it has one (earlier versions wrote it with the work), else the current
+/// content. When `contentHash` differs from the current content, the content was replaced before
+/// this version: the content hook's work for new content is done now (it reads the record as
+/// unknown and the `contentHash` as the earlier content). Bound to the record's version. A record
+/// whose document is gone or has no hash is left and counted, not as unmigratable.
 fn input_step(system: &dyn Host, run: &mut Run, type_: &str, id: &str, view: &Value) -> Result<bool, String> {
     if type_ == RENDER_RECORD {
         run.report.input_render_records += 1;
@@ -1764,25 +1773,39 @@ fn input_step(system: &dyn Host, run: &mut Run, type_: &str, id: &str, view: &Va
     }
     let Some(doc) = attribute(view, type_, "documentId").and_then(Value::as_str) else {
         run.report.input_without_content += 1;
-        return Ok(true);
+        return Ok(false);
     };
     let document = match system.get(doc) {
         Ok(d) => d,
         Err(e) if is_not_found(&e) => {
             run.report.input_without_content += 1;
-            return Ok(true);
+            return Ok(false);
         }
         Err(e) => return Err(e),
     };
     let Some(sha) = crate::view::content_sha(&document) else {
         run.report.input_without_content += 1;
-        return Ok(true);
+        return Ok(false);
     };
-    order(
-        system,
-        run,
-        vec![json!({ "op": "update", "id": id, "types": { type_: { "inputSha256": sha } } })],
-    )?;
+    let legacy = attribute(&document, DOCUMENT, "contentHash")
+        .and_then(Value::as_str)
+        .and_then(|h| h.strip_prefix(crate::HASH_PREFIX))
+        .filter(|h| !h.is_empty());
+    if legacy.is_some_and(|l| !l.eq_ignore_ascii_case(sha)) && !is_frozen(&document) {
+        let out = crate::content::on_content(system, &json!({ "id": doc }))?;
+        if out["changed"] == true {
+            run.moved += 1;
+        }
+        run.report.input_replaced += 1;
+        return Ok(false);
+    }
+    let ops = json!([{ "op": "update", "id": id, "types": { type_: { "inputSha256": sha } } }]);
+    let body = match view.get("_version") {
+        Some(v) => json!({ "ops": ops, "expectVersions": { id: v } }),
+        None => ops,
+    };
+    system.order(&body)?;
+    run.moved += 1;
     run.report.input_filled += 1;
     Ok(false)
 }

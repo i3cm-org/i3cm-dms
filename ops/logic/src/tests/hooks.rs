@@ -33,6 +33,8 @@ fn carrier(media: &str, texts: &[(&str, &str)], records: Vec<Value>) -> Fake {
         f.views.insert(r["id"].as_str().unwrap().into(), r.clone());
         f.query_items.push(r);
     }
+    // the read model: orders are applied, after-hooks run
+    f.live = true;
     f
 }
 
