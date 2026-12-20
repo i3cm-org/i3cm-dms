@@ -985,13 +985,19 @@ clerk in the module room. Call again with `after = next` until `next` is absent.
 0.6.0-alpha.5 its last part (`pending:`) settles documents marked `contentPending`: records of a
 kind the new media type no longer has are deleted, and the mark is emptied once no record is left
 on earlier content, one document written per call; a lock a drone holds on one of its records
-fails that call with `lock.held` (base reading), and the same `after` tries it again.
+fails that call with `dms.sweep_locked` (409; `params.skipped`, `params.next` past the
+document, `params.lock` the kernel's lock details). Retry with the same `after` about three times,
+then go on with `params.next`; without `params.next`, call with the same `after` and `skip: true`,
+which passes over the first marked document that needs a write (`skipped` in the answer). The
+next full pass visits it again. Callers today: an operator's job or an agent with `dms:clerk` in
+the module room; nothing in the module schedules it.
 
 | Status | Error id or answer | Class | Attempt |
 |---|---|---|---|
 | 200 | with `next` | call again | no |
 | 200 | without `next` | `done` | — |
 | 409 | `lock.held` | base reading (section 6) | no |
+| 409 | `dms.sweep_locked` | `wait`, repeat with the same `after` up to 3 times, then go on with `params.next` (or the same `after` with `skip: true`) | no |
 | 404 | `rights.denied` | `stop` (names no object: an account-wide refusal) | — |
 
 #### `upgradeStock`

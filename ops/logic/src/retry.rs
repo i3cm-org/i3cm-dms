@@ -480,6 +480,20 @@ const SWEEP_KINDS: [(&str, &str); 5] = [
 ///   whole is gone stays and is counted in `kept` (deleting it would fail the whole batch).
 pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let after = check_sweep(caller, params)?;
+    // `skip: true`: the first marked document after `after` that needs a write is passed over (a
+    // caller that met a lock on it often enough); it comes back in the next full pass
+    let skip = match params.get("skip") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(bad_param(
+                "skip",
+                "expected true or false",
+                "pass skip: true to pass over the first marked document that needs a write",
+            ));
+        }
+    };
+    let mut skipped: Option<String> = None;
     let (kind, cursor) = match after.as_deref().map(|a| a.split_once(':')) {
         None => (0, None),
         Some(Some((name, c))) => match SWEEP_KINDS.iter().position(|(_, n)| *n == name) {
@@ -512,10 +526,15 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             if o.is_empty() {
                 continue;
             }
+            if skip && skipped.is_none() {
+                skipped = Some(d.clone());
+                next = Some(d.clone());
+                continue;
+            }
             let deletes = o.iter().filter(|x| x["op"] == "delete").count();
             system
                 .order(&crate::records::settle_order(o, &[(d.as_str(), &done)]))
-                .map_err(locked)?;
+                .map_err(|e| sweep_locked(e, d))?;
             cleared += u64::from(done.cleared);
             staled += done.staled;
             settled_deletes += deletes;
@@ -591,6 +610,9 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     if relinked > 0 {
         out["relinked"] = json!(relinked);
     }
+    if let Some(s) = skipped {
+        out["skipped"] = json!(s);
+    }
     if full_scan {
         // the kernel did not take the query for an empty end `document`: every record was looked at
         out["fullScan"] = json!(true);
@@ -599,6 +621,27 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         out["next"] = json!(n);
     }
     Ok(out)
+}
+
+/// A lock someone holds on a record of the marked document `document`: the call fails (the kernel
+/// has no savepoints). It answers `dms.sweep_locked` rather than the kernel's `lock.held`, whose
+/// answer the kernel would put back in place of the module's: only an error of the module's own
+/// keeps `next`, the cursor past the document, for a caller that has tried it often enough. The
+/// next full pass visits the document again. Other errors stay as they are.
+fn sweep_locked(e: String, document: &str) -> String {
+    if crate::error_id(&e).as_deref() != Some("lock.held") {
+        return e;
+    }
+    let lock = serde_json::from_str::<Value>(&e)
+        .ok()
+        .and_then(|v| v.get("params").cloned())
+        .unwrap_or(Value::Null);
+    error(
+        "dms.sweep_locked",
+        "a record of a marked document is locked; nothing of this call was written",
+        json!({ "id": document, "skipped": document, "next": format!("pending:{document}"), "lock": lock,
+            "hint": "call again with the same after once the lock is gone; after about three tries go on with next: the document comes back in the next full pass" }),
+    )
 }
 
 fn bad_cursor() -> String {

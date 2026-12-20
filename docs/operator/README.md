@@ -122,9 +122,23 @@ longer has (a PDF's rendering record after the PDF was replaced by a ZIP) are re
 looked at (a document handled again after a failed call counts again), `removed` records deleted, `staled` unpacking records set `stale` (the archive is none
 any more and still has parts), `cleared` marks emptied. A document whose records still wait for a
 drone is left and stays marked. Running the step on a stock without marks writes nothing.
-`sweepRecords` writes at most one marked document per call. The kernel has no savepoints yet, so
-a drone's lock on a record to be settled fails that call (and in `upgradeStock` that call) with
-`lock.held`; call again with the same `after` (or `next`) once the lock is gone.
+`sweepRecords` writes at most one marked document per call.
+
+**Who runs `sweepRecords` and `upgradeStock`, and how to get past a lock.** The module schedules
+neither. Today an operator or an agent account with `dms:clerk` in the module room
+(`upgradeStock` also `dms:stockResponsible`) calls them through the API, after an upgrade and then
+from time to time (a periodic job of the operator's, for example daily); an admin view may call
+them later. Each call is one page: call again with `next` until the answer has none. The kernel
+has no savepoints yet, so a drone's lock on a record a call means to write fails the whole call:
+
+- `sweepRecords` answers `dms.sweep_locked` (409) with `params.skipped` (the document) and
+  `params.next` (the cursor past it). Retry with the same `after` a few times (three is enough;
+  a drone's lock is short), then go on with `params.next`. If an answer lacks `params.next`, call
+  with the same `after` and `skip: true`: the first marked document that needs a write is passed
+  over and named in `skipped`. A skipped document is settled in the next full pass.
+- `upgradeStock` answers `dms.upgrade_object_failed` with `params.next`: call again with it; it goes
+  on after the object and a later pass tries the object again, so a lock never holds the run up.
+  A lock or version conflict counts as open, not as a failure.
 
 ## Upgrading to 0.6.0-alpha.4
 

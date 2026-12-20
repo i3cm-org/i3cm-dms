@@ -846,7 +846,25 @@ fn caught_up_counts_only_for_the_current_content() {
         sweep_records(&caller, &system, &json!({ "after": "pending:" }))
     })
     .unwrap_err();
-    assert!(e.contains("\"lock.held\""), "{e}");
+    // the module's own error, so that the kernel keeps its params: the cursor past the document
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "dms.sweep_locked", "{e}");
+    assert_eq!(status_of("dms.sweep_locked"), 409);
+    assert_eq!(
+        (
+            v["params"]["skipped"].clone(),
+            v["params"]["next"].clone(),
+            v["params"]["lock"]["id"].clone()
+        ),
+        (json!(ID), json!(format!("pending:{ID}")), json!(RREC))
+    );
+    assert!(system.orders.borrow().is_empty());
+    // a caller that tried often enough goes on with next: past the document, here to the end
+    let out = super::fake::atomically(&[&caller, &system], || {
+        sweep_records(&caller, &system, &json!({ "after": v["params"]["next"] }))
+    })
+    .unwrap();
+    assert_eq!(out, json!({ "deleted": 0 }));
     assert!(system.orders.borrow().is_empty());
     system.fail_at = None;
     let out = super::fake::atomically(&[&caller, &system], || {
@@ -882,4 +900,46 @@ fn sweep_records_settles_one_document_per_call() {
     assert_eq!(out, json!({ "deleted": 1, "marksCleared": 1, "next": "pending:d-a" }));
     let out = sweep_records(&caller, &system, &json!({ "after": "pending:d-a" })).unwrap();
     assert_eq!(out, json!({ "deleted": 1, "marksCleared": 1, "next": "pending:d-b" }));
+}
+
+/// `skip: true` passes over the first marked document that needs a write (a caller met a lock on
+/// it often enough, and the error's `next` did not reach it) and settles the next one; the answer
+/// names the document passed over, which writes nothing.
+#[test]
+fn sweep_records_skips_a_document_on_request() {
+    let caller = clerk("r-dms");
+    let marked = |id: &str| {
+        let mut d = doc("application/zip", &[], json!({}));
+        d["id"] = json!(id);
+        d["parts"][0]["attributes"]["contentPending"] = json!("application/zip");
+        d
+    };
+    let mut system = carrier(
+        doc("application/zip", &[], json!({})),
+        vec![
+            record(RR, "rr-a", "d-a", json!({ "mediaType": "application/pdf", "inputSha256": "old" })),
+            record(RR, "rr-b", "d-b", json!({ "mediaType": "application/pdf", "inputSha256": "old" })),
+        ],
+    );
+    for id in ["d-a", "d-b"] {
+        system.views.insert(id.into(), marked(id));
+        system.query_items.push(marked(id));
+    }
+    // the lock on d-a's record: only a skip gets past it
+    system.fail_at = Some(("rr-a".into(), error("lock.held", "locked", json!({ "id": "rr-a" }))));
+    let out = super::fake::atomically(&[&caller, &system], || {
+        sweep_records(&caller, &system, &json!({ "after": "pending:", "skip": true }))
+    })
+    .unwrap();
+    assert_eq!(
+        out,
+        json!({ "deleted": 1, "marksCleared": 1, "skipped": "d-a", "next": "pending:d-b" })
+    );
+    assert!(
+        system.ops().iter().all(|o| o["id"] != "rr-a" && o["id"] != "d-a"),
+        "{:?}",
+        system.ops()
+    );
+    let e = sweep_records(&caller, &system, &json!({ "after": "pending:", "skip": "yes" })).unwrap_err();
+    assert!(e.contains("\"dms.bad_params\""), "{e}");
 }

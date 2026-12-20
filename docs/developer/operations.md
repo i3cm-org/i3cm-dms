@@ -832,7 +832,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 
 ### `sweepRecords`
 
-`{after?}` → `{deleted, kept?, staled?, marksCleared?, relinked?, fullScan?, next?}`
+`{after?, skip?}` → `{deleted, kept?, staled?, marksCleared?, relinked?, skipped?, fullScan?, next?}`
 
 Deletes records whose document is gone, and loose images and parts whose whole
 is gone: ways that run no hooks (redacting, restoring, purging an object) can
@@ -863,9 +863,14 @@ document is written per call, in an order bound to its version, and `next`
 points just past it. Known limit: the kernel has no savepoints, and a
 refused order fails the whole call even when module code goes on, and the
 module cannot see a lock before it writes. So a record under a drone's lock
-fails that call with `lock.held` (and a hint); the next call with the same
-`after` tries the document again. Documents before it that need nothing are
-passed over in the same call.
+fails that call with `dms.sweep_locked` (409): the module's own error, since
+the kernel would put its own `lock.held` back in place of a passed-on one,
+with `params.skipped` and `params.next`, the cursor past the document. The
+next call with the same `after` tries the document again; a caller that has
+tried about three times goes on with `params.next`, or calls with the same
+`after` and `skip: true`, which passes over the first marked document that
+needs a write and names it in `skipped`. Documents before it that need
+nothing are passed over in the same call.
 
 A record whose end `document` was ended while its document is there gets
 the link back in the record parts of the sweep (`relinked`), unless the
@@ -1415,6 +1420,7 @@ next step) and `status` (the HTTP status).
 | `dms.too_many_images` | 422 | `render`: more than 500 images of an earlier `md` to replace |
 | `dms.concern_not_readable` | 422 | `import`: the caller cannot read an object named in `concerns` (`params.concern`) |
 | `dms.too_many_duplicates` | 422 | `addParts`: too many documents with the paths of the call to check (`import` answered it up to 0.5.4 for more than 10,000 documents with the same content; since 0.6.0-alpha.1 it stores the document without `duplicateOf`) |
+| `dms.sweep_locked` | 409 | since 0.6.0-alpha.5: `sweepRecords` met a lock on a record of a marked document; `params.next` passes over it |
 | `dms.document_managed` | 409 | since 0.6.0-alpha.5: a create or update of a document that sets or empties `contentPending`, by anyone but the module's carriers (hook `guardDocument`) |
 | `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes` or `ingestRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |

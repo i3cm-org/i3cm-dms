@@ -83,7 +83,10 @@ archives they closed with the note `frozen`, are caught up the same way. After r
 `retry` as well: redacting runs no hooks of the module. Records of documents deleted without hooks
 are cleared with `sweepRecords` (`{}` first, then `{"after": "<next>"}` until the answer has no
 `next`), by a clerk in the module room; it also deletes loose images and parts whose whole is
-gone. Details:
+gone. Nothing schedules it: a clerk, an agent or the operator's periodic job calls it. When a call
+answers `dms.sweep_locked` (a drone works on that document), call again with the same `after` a
+few times, then go on with `params.next` (or the same `after` and `skip: true`); the document is
+settled in the next full pass. Details:
 [../developer/operations.md](../developer/operations.md#retry).
 
 A rendering or unpacking given up can also be accepted as it is with `dismiss` (since
