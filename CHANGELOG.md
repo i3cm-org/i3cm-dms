@@ -28,8 +28,11 @@ A pre-release on the way to 0.6.0.
 - `sweepRecords` settles documents with the mark last (`next: "pending:"`): records of a kind the
   new media type no longer has are deleted (an unpacking record whose archive has parts is set
   `stale`), and the mark is emptied once no record is left on earlier content (`marksCleared`).
-  A record whose end `document` was ended, of a marked document, gets the link back
-  (`relinked`): the work lists see the mark only through it. `upgradeStock` has the settling as the step `contentPending` (counts `documents`, `removed`,
+  A record whose end `document` was ended while its document is there gets the link back
+  (`relinked`), unless the document has another record of the kind: the work lists see the mark
+  only through it. Each marked document is settled in its own order; one under a drone's lock is
+  left for the next sweep (`locked`). A kernel that refuses the query for an empty end is served
+  by a full scan (`fullScan: true`). `upgradeStock` has the settling as the step `contentPending` (counts `documents`, `removed`,
   `staled`, `cleared`), before the step `tasks`.
 - `done: "content_changed"` from `render` and `done: "archive_waiting"` from `addParts` and
   `finishUnpack` (see Changed).
@@ -59,7 +62,11 @@ A pre-release on the way to 0.6.0.
   is not finished is reset with `unpackState = waiting` (as a new one would be) and answered
   `done: "archive_waiting"`.
 - A rendering or unpacking given up whose document's new content is of a media type without that
-  kind loses its task (`dms:preparationResponsible`); the record goes with the next sweep.
+  kind loses its task (`dms:preparationResponsible`) with the record, at the next sweep or
+  `upgradeStock` run; the step `tasks` detaches it as well.
+- `caughtUp` counts only for the content it was caught up to (the record's `inputSha256` is the
+  current hash), and a record the content hook creates while marking says `caughtUp` at once, so
+  the sweep and the step `contentPending` can empty a mark.
 - Catching up re-reads the document and binds the order that empties the mark to the document's
   version. What the caller's own record gets (`caughtUp`) goes into the caller's first write; only
   the other records and the document are written as the carrier.

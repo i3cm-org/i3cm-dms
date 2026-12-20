@@ -119,7 +119,7 @@ longer has (a PDF's rendering record after the PDF was replaced by a ZIP) are re
 `sweepRecords` (its last part, `next: "pending:"`, counted in `deleted`, marks emptied in
 `marksCleared`) and by the new step `contentPending` of `upgradeStock`, which reports
 `contentPending: {documents, removed, staled, cleared}`; `documents` counts marked documents
-looked at, `removed` records deleted, `staled` unpacking records set `stale` (the archive is none
+looked at (a document handled again after a failed call counts again), `removed` records deleted, `staled` unpacking records set `stale` (the archive is none
 any more and still has parts), `cleared` marks emptied. A document whose records still wait for a
 drone is left and stays marked. Running the step on a stock without marks writes nothing.
 

@@ -63,7 +63,12 @@ pub fn on_text(system: &dyn Host, params: &Value) -> Result<Value, String> {
     let pending = pending_media(&view).is_some();
     let mut records = find_records(system, RENDER_RECORD, id)?;
     if pending {
-        records.retain(|(_, rv)| attribute(rv, RENDER_RECORD, CAUGHT_UP).and_then(Value::as_bool) == Some(true));
+        // only a record on the current content: one of earlier content may be under a drone's
+        // lock, and an upload never waits for one
+        records.retain(|(_, rv)| {
+            attribute(rv, RENDER_RECORD, CAUGHT_UP).and_then(Value::as_bool) == Some(true)
+                && crate::records::judge(rv, RENDER_RECORD, &view) == crate::records::Input::Same
+        });
     }
     let media = if is_mail(&view) { None } else { record_media_type(&view) };
     match (records.first(), &md) {

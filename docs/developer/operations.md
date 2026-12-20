@@ -832,7 +832,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 
 ### `sweepRecords`
 
-`{after?}` → `{deleted, kept?, staled?, marksCleared?, relinked?, next?}`
+`{after?}` → `{deleted, kept?, staled?, marksCleared?, relinked?, locked?, fullScan?, next?}`
 
 Deletes records whose document is gone, and loose images and parts whose whole
 is gone: ways that run no hooks (redacting, restoring, purging an object) can
@@ -856,14 +856,21 @@ mark `contentPending`: a record of a kind the document's current media type
 no longer has is deleted (counted in `deleted`; an unpacking record whose
 archive still has parts is set `stale` instead, `staled`), and the mark is
 emptied, with `caughtUp` at the records, once every record left caught up
-(`marksCleared`). A document whose records still wait for a drone is not
-written. A record whose end `document` was ended while its document is
-there and carries the mark gets the link back in the record parts of the
-sweep (`relinked`): the work lists read the mark only through that end
-(`document.contentPending`), so such a record would otherwise be offered by
-its own fields alone, and one with outcome `ok` never again. A kernel that
-does not take the query for an empty end `document` (the fallback above)
-relinks nothing.
+(`marksCleared`). A record caught up counts only for the content it was
+caught up to (`caughtUp` and its `inputSha256` the document's current hash).
+A document whose records still wait for a drone is not written. Each
+document is settled in an order of its own, bound to its version: one whose
+record is under a drone's lock (or that was written meanwhile) is left for
+the next sweep and counted in `locked`; the rest of the page goes on.
+
+A record whose end `document` was ended while its document is there gets
+the link back in the record parts of the sweep (`relinked`), unless the
+document has another record of the kind: the work lists read the mark only
+through that end (`document.contentPending`), so such a record would
+otherwise be offered by its own fields alone, and one with outcome `ok`
+never again. A kernel that does not take the query for an empty end
+`document` is served by looking at every record with its references; the
+answer then says `fullScan: true`.
 
 The records are found by a query for an empty end `document`. A kernel that
 does not take that query (`path.bad_filter`, `query.path_not_allowed`,
@@ -1264,7 +1271,13 @@ records only:
    is on other content. `retry` does the same. While the mark stays (another
    record is still on earlier content), the record caught up says `caughtUp`,
    and the lists go by its own fields; emptying the mark empties `caughtUp`
-   too. What the caller's own record gets goes into its first write, in the
+   too; `caughtUp` counts only while the record's `inputSha256` is the
+   current content's, and a record the content hook creates while it marks
+   the document says `caughtUp` at once (it is on the current content). A
+   given-up task of a record whose kind the new media type has not comes off
+   with the sweep or the step `contentPending` (they delete the record), or
+   with the step `tasks` of `upgradeStock`; the content hook does not write
+   records, so it does not detach it. What the caller's own record gets goes into its first write, in the
    caller's identity (it holds the lock); the other records and the document
    are written as the carrier, after a fresh read, bound to the document's
    version. Another drone's lock on the record of the other kind fails the

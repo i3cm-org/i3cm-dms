@@ -401,7 +401,8 @@ the document carries the mark. Then:
   with the result and marks it `caughtUp`; then the module deletes the record of a kind the new
   media type no longer has and empties the mark (and `caughtUp` with it) once no record is left on
   earlier content. `retry` does the same for a clerk. A document frozen before that keeps the mark;
-  its records then say `caughtUp` and go by their own fields again;
+  its records then say `caughtUp` and go by their own fields again. `caughtUp` counts only for the
+  content it was caught up to, and a record made for the new content says it at once;
 - a call for a tool family that does not handle the current media type (the record was taken by
   the mark of an earlier media type) is answered `done: "content_changed"`: the record is reset for
   the current content, nothing of the call is stored, and the record comes back in the right list.

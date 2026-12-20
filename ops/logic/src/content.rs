@@ -55,8 +55,8 @@
 use serde_json::{Value, json};
 
 use crate::records::{
-    CONTENT_PENDING, Input, compared_hash, find_records, judge, new_render_record, new_unpack_record, pending_media, record_media_type,
-    renderable, unpackable,
+    CAUGHT_UP, CONTENT_PENDING, Input, compared_hash, find_records, judge, new_render_record, new_unpack_record, pending_media,
+    record_media_type, renderable, unpackable,
 };
 use crate::view::{all_ends, attribute, container_of, content_sha, has_text, has_type, is_frozen, is_mail, listed};
 use crate::{
@@ -119,8 +119,19 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // here first, the hook finds it
     let has_md = has_text(&view, TEXT_MD) && !replaced && !media_changed;
     let mut created = vec![];
+    // a record made now is on the current content: while the mark stands it says so (`caughtUp`),
+    // so that it does not keep the mark for the records of earlier content
+    let caught = |mut new: Vec<Value>, type_: &str| {
+        if pending {
+            new[0]["types"][type_][CAUGHT_UP] = json!(true);
+        }
+        new
+    };
     if renders.is_empty() && wants_render {
-        ops.extend(new_render_record(id, media.as_deref().unwrap_or(""), has_md, new_hash));
+        ops.extend(caught(
+            new_render_record(id, media.as_deref().unwrap_or(""), has_md, new_hash),
+            RENDER_RECORD,
+        ));
         created.push("render");
     }
 
@@ -170,14 +181,14 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
             if has_parts {
                 new[0]["types"][UNPACK_RECORD]["unpackRun"] = json!(1);
             }
-            ops.extend(new);
+            ops.extend(caught(new, UNPACK_RECORD));
             created.push("unpack");
         } else if has_parts && replaced {
             // parts without a record, and content that is no archive: the parts are of earlier
             // content and wait for a clerk
             let mut new = new_unpack_record(id, Some("stale"), new_hash);
             new[0]["types"][UNPACK_RECORD]["unpackRun"] = json!(1);
-            ops.extend(new);
+            ops.extend(caught(new, UNPACK_RECORD));
             created.push("unpack");
         }
     }
@@ -231,6 +242,16 @@ fn unchanged(reason: &str) -> Value {
     json!({ "changed": false, "reason": reason })
 }
 
+/// Whether the write a `before` hook guards gives `contentPending` (also as `null`): only then
+/// does `guardDocument` need the module's carriers.
+pub fn gives_content_pending(params: &Value) -> bool {
+    params["op"]["types"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+        .any(|v| v.get(CONTENT_PENDING).is_some())
+}
+
 /// `guardDocument`, a `before` hook on `create` and `update` of a `dms:Document`, in the writer's
 /// identity: the mark `contentPending` is set and emptied by the module's carriers only (`carriers`
 /// pass). Anyone else who gives it, also as `null`, is refused (`dms.document_managed`): a forged
@@ -238,19 +259,14 @@ fn unchanged(reason: &str) -> Value {
 /// on earlier content. As in `guardChannel`, a caller who may neither read nor write documents
 /// there and could not have created the document either is left to the kernel's own refusal.
 pub fn guard_document(caller: &dyn Host, system: &dyn Host, carriers: &[String], params: &Value) -> Result<Value, String> {
+    if !gives_content_pending(params) {
+        return Ok(json!({}));
+    }
     let me = caller.me()?;
     if carriers.contains(&me) {
         return Ok(json!({}));
     }
     let op = &params["op"];
-    let given = op["types"]
-        .as_object()
-        .into_iter()
-        .flat_map(|m| m.values())
-        .any(|v| v.get(CONTENT_PENDING).is_some());
-    if !given {
-        return Ok(json!({}));
-    }
     let id = params
         .get("id")
         .and_then(Value::as_str)

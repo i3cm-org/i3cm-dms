@@ -550,10 +550,12 @@ pub struct Settled {
     pub version: Option<Value>,
 }
 
-/// Whether a record of a marked document caught up with its current content: it says `caughtUp`,
-/// or it is one this call has just brought onto the current content (`caught`).
-fn caught_up(record: &str, view: &Value, type_: &str, caught: &[&str]) -> bool {
-    caught.contains(&record) || attribute(view, type_, CAUGHT_UP).and_then(Value::as_bool) == Some(true)
+/// Whether a record of a marked document caught up with its current content: it is one this call
+/// has just brought onto the current content (`caught`), or it says `caughtUp` and its
+/// `inputSha256` is the current content's (a `caughtUp` of earlier content counts for nothing).
+fn caught_up(record: &str, view: &Value, type_: &str, caught: &[&str], document: &Value) -> bool {
+    caught.contains(&record)
+        || (attribute(view, type_, CAUGHT_UP).and_then(Value::as_bool) == Some(true) && judge(view, type_, document) == Input::Same)
 }
 
 /// The operations that settle a marked document (`contentPending`), from a fresh read of it and
@@ -593,17 +595,17 @@ pub fn settle_ops(system: &dyn Host, id: &str, caught: &[&str]) -> Result<(Vec<V
     ] {
         for (r, rv) in find_records(system, kind, id)? {
             if wanted {
-                let up = caught_up(&r, &rv, kind, caught);
+                let up = caught_up(&r, &rv, kind, caught, &document);
                 in_step &= up;
                 let flagged = attribute(&rv, kind, CAUGHT_UP).and_then(Value::as_bool) == Some(true);
                 kept.push((r, kind, if up { flagged } else { true }));
             } else if kind == UNPACK_RECORD && has_parts {
                 let already = attribute(&rv, UNPACK_RECORD, "unpackState").and_then(Value::as_str) == Some("stale");
-                if already && !caught_up(&r, &rv, kind, caught) {
+                if already && !caught_up(&r, &rv, kind, caught, &document) {
                     // set `stale` for this content already (by the content hook): only caught up
                     ops.push(json!({ "op": "update", "id": r, "types": { UNPACK_RECORD: { CAUGHT_UP: true } } }));
                     kept.push((r, kind, true));
-                } else if !caught_up(&r, &rv, kind, caught) {
+                } else if !caught_up(&r, &rv, kind, caught, &document) {
                     let mut v = reset_unpack_values(Some("stale"), hash);
                     let run = attribute(&rv, UNPACK_RECORD, "unpackRun").and_then(Value::as_i64).unwrap_or(0);
                     v.insert("unpackRun".into(), json!(run + 1));
@@ -650,9 +652,9 @@ pub fn settle_ops(system: &dyn Host, id: &str, caught: &[&str]) -> Result<(Vec<V
             }
         }
     }
-    // bound to the document as read here: new content since makes the kernel refuse the order
-    // (`version.changed`) instead of emptying the mark of content no record caught up with
-    if ops.iter().any(|o| o["id"] == id) {
+    // bound to the document as read here, also with deletes only: new content since makes the
+    // kernel refuse the order (`version.changed`) instead of settling by content no record is on
+    if !ops.is_empty() {
         done.version = document.get("_version").filter(|v| !v.is_null()).cloned();
     }
     Ok((ops, done))

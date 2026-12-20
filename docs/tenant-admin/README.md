@@ -97,7 +97,8 @@ when the earlier one crashed (once its lock expires). A clerk's `retry` catches 
 once. Records of a kind the new media type no longer has go with `sweepRecords` (its last part)
 or the step `contentPending` of `upgradeStock`, which also empty the mark once no record is left
 on earlier content; a rendering or unpacking of such a record that was given up loses its task
-(`dms:preparationResponsible`) at once. An unpacking record whose archive is none any more but
+(`dms:preparationResponsible`) with that record, at the next sweep or upgrade run (not at the
+upload itself: the upload never writes a record a drone may hold). An unpacking record whose archive is none any more but
 still has parts is set `stale` for a clerk's `retry` (`what: "unpack"`), which clears the parts.
 Only the module sets or empties `contentPending` (`dms.document_managed` for anyone else).
 

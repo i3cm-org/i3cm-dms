@@ -142,8 +142,11 @@ impl Guest for Dms {
                 let carriers = [system.me(), conn.impersonate(CARRIER_ROOMS)?.me()];
                 dms_logic::guard_channel(&caller, &Kernel(&system), &carriers, &params)
             }
+            // a `before` hook in the writer's identity on every document write: the carriers are
+            // looked up only for a write that gives `contentPending`
+            "guardDocument" if !dms_logic::content::gives_content_pending(&params) => Ok(json!({})),
             "guardDocument" => {
-                // a `before` hook in the writer's identity: the module's own carriers pass
+                // the module's own carriers pass
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 let carriers = [system.me(), conn.impersonate(CARRIER_ROOMS)?.me()];
                 dms_logic::guard_document(&caller, &Kernel(&system), &carriers, &params)

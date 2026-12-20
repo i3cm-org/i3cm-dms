@@ -492,7 +492,9 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     let mut cleared = 0;
     let mut staled = 0;
     let mut relinked = 0;
-    let mut bound = vec![];
+    let mut locked_docs = 0;
+    let mut settled_deletes = 0;
+    let mut full_scan = false;
     let next_page = if name == "pending" {
         let page = query_page(
             system,
@@ -500,29 +502,41 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             &format!("{}.exists()", crate::records::CONTENT_PENDING),
             cursor.as_deref(),
         )?;
-        for (d, _) in &page.records {
+        // one order per document: a record under a drone's lock (or a document written meanwhile)
+        // leaves that document for the next sweep, not the page
+        for (d, _, _) in &page.records {
             let (o, done) = crate::records::settle_ops(system, d, &[])?;
-            cleared += u64::from(done.cleared);
-            staled += done.staled;
-            ops.extend(o);
-            bound.push((d.clone(), done));
+            if o.is_empty() {
+                continue;
+            }
+            let deletes = o.iter().filter(|x| x["op"] == "delete").count();
+            match system.order(&crate::records::settle_order(o, &[(d.as_str(), &done)])) {
+                Ok(_) => {
+                    cleared += u64::from(done.cleared);
+                    staled += done.staled;
+                    settled_deletes += deletes;
+                }
+                Err(e) if matches!(crate::error_id(&e).as_deref(), Some("lock.held" | "version.changed")) => locked_docs += 1,
+                Err(e) => return Err(e),
+            }
         }
         page.next
     } else if kind < 2 {
         let page = sweep_page(system, type_, cursor.as_deref())?;
-        for (record, document) in &page.records {
+        full_scan = !page.unlinked;
+        for (record, document, linked) in &page.records {
             let orphan = match document {
                 None => true,
                 Some(d) => gone(system, d)?,
             };
             if orphan {
                 ops.push(json!({ "op": "delete", "id": record }));
-            } else if let Some(d) = document.as_ref().filter(|_| page.unlinked) {
+            } else if let (Some(d), false) = (document, *linked) {
                 // a record whose end `document` was ended while its document is there: the work
-                // lists cannot see the document's mark of new content through it, so a marked
-                // document gets the link back
-                let marked = system.get(d).is_ok_and(|v| crate::records::pending_media(&v).is_some());
-                if marked {
+                // lists read the document's mark of new content only through that end, so it gets
+                // the link back, unless the document has another record of the kind
+                let other = crate::records::find_records(system, type_, d)?.iter().any(|(r, _)| r != record);
+                if !other {
                     ops.push(json!({ "op": "link", "reference": format!("{type_}.document"), "from": record, "to": d }));
                     relinked += 1;
                 }
@@ -533,7 +547,7 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         let end = if type_ == IMAGE { END_OF } else { END_CONTAINER_OF };
         let me = system.me()?;
         let page = loose_page(system, type_, end, cursor.as_deref())?;
-        for (o, _) in &page.records {
+        for (o, _, _) in &page.records {
             let view = match system.get(o) {
                 Ok(v) => v,
                 Err(e) if is_not_found(&e) => continue,
@@ -554,10 +568,9 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         }
         page.next
     };
-    let deleted = ops.iter().filter(|o| o["op"] == "delete").count();
+    let deleted = ops.iter().filter(|o| o["op"] == "delete").count() + settled_deletes;
     if !ops.is_empty() {
-        let bound: Vec<(&str, &crate::records::Settled)> = bound.iter().map(|(d, s)| (d.as_str(), s)).collect();
-        system.order(&crate::records::settle_order(ops, &bound)).map_err(locked)?;
+        system.order(&Value::Array(ops)).map_err(locked)?;
     }
     let next = match next_page {
         Some(n) => Some(format!("{name}:{n}")),
@@ -575,6 +588,13 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     }
     if relinked > 0 {
         out["relinked"] = json!(relinked);
+    }
+    if locked_docs > 0 {
+        out["locked"] = json!(locked_docs);
+    }
+    if full_scan {
+        // the kernel did not take the query for an empty end `document`: every record was looked at
+        out["fullScan"] = json!(true);
     }
     if let Some(n) = next {
         out["next"] = json!(n);
@@ -619,7 +639,9 @@ fn refused_filter(e: &str) -> bool {
 
 /// One page of records to look at: `(record, documentId)`, and the id to go on after.
 pub struct SweepPage {
-    pub records: Vec<(String, Option<String>)>,
+    /// `(record, documentId, linked)`: `linked` whether its end `document` is set (from the query
+    /// for an empty end: never; else as the item's references say, set when they are not given).
+    pub records: Vec<(String, Option<String>, bool)>,
     pub next: Option<String>,
     /// Every record of the page has an empty end `document` (the query for it was taken).
     pub unlinked: bool,
@@ -629,7 +651,11 @@ pub struct SweepPage {
 /// `document`; if the kernel refuses that filter, every record by `documentId`.
 pub fn sweep_page(system: &dyn Host, type_: &str, after: Option<&str>) -> Result<SweepPage, String> {
     match query_page(system, type_, "document.empty()", after) {
-        Ok(p) => Ok(SweepPage { unlinked: true, ..p }),
+        Ok(p) => Ok(SweepPage {
+            unlinked: true,
+            records: p.records.into_iter().map(|(r, d, _)| (r, d, false)).collect(),
+            next: p.next,
+        }),
         Err(e) if refused_filter(&e) => query_page(system, type_, "documentId.exists()", after),
         Err(e) => Err(e),
     }
@@ -637,6 +663,11 @@ pub fn sweep_page(system: &dyn Host, type_: &str, after: Option<&str>) -> Result
 
 fn query_page(system: &dyn Host, type_: &str, filter: &str, after: Option<&str>) -> Result<SweepPage, String> {
     let mut q = json!({ "where": filter, "limit": SWEEP_PER_CALL });
+    let records_of = type_ == RENDER_RECORD || type_ == UNPACK_RECORD;
+    if records_of {
+        // whether a record's end `document` is set
+        q["references"] = json!(true);
+    }
     if let Some(a) = after {
         q["after"] = json!(a);
     }
@@ -647,7 +678,8 @@ fn query_page(system: &dyn Host, type_: &str, filter: &str, after: Option<&str>)
         .filter_map(|v| {
             let id = v.get("id").and_then(Value::as_str)?;
             let doc = attribute(v, type_, "documentId").and_then(Value::as_str).map(String::from);
-            Some((id.to_string(), doc))
+            let linked = !records_of || v.get("references").is_none_or(|r| !r.is_object()) || !listed(v, crate::END_DOCUMENT).is_empty();
+            Some((id.to_string(), doc, linked))
         })
         .collect();
     let next = page.get("next").and_then(Value::as_str).map(String::from);

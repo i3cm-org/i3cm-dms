@@ -1904,27 +1904,48 @@ fn a_repeated_query_writes_nothing() {
     assert_eq!(caller.ops()[0]["types"][UR]["unpackOutcome"], "partial");
 }
 
-/// A record whose end `document` was ended, of a document with the mark of new content: the
-/// sweep links it back, so that the work lists see the mark through it.
+/// A record whose end `document` was ended while its document is there gets the link back in the
+/// sweep, marked or not (the work lists read the mark only through that end), unless the document
+/// has another record of the kind. A kernel that refuses the query for an empty end is served by
+/// looking at every record (`fullScan`), which relinks as well.
 #[test]
-fn sweep_links_back_a_record_of_a_marked_document() {
+fn sweep_links_back_a_record_without_its_document() {
     use crate::sweep_records;
-    let mut view = archive("application/zip", None, &[], None);
-    view.as_object_mut().unwrap().remove("_record");
-    view["parts"][0]["attributes"]["contentPending"] = json!("application/zip");
-    let mut system = Fake::new(view);
-    let rec = json!({ "id": REC, "types": [{ "type": UR }], "parts": [{ "type": UR, "attributes": { "documentId": ID, "inputSha256": "old", "unpackOutcome": "ok" } }], "references": {} });
-    system.views.insert(REC.into(), rec.clone());
-    system.query_items.push(rec);
-    system.rooms = json!({ "dms": "r-dms" });
+    let setup = |other: bool| {
+        let mut view = archive("application/zip", None, &[], None);
+        view.as_object_mut().unwrap().remove("_record");
+        let mut system = Fake::new(view);
+        let mut recs = vec![
+            json!({ "id": REC, "types": [{ "type": UR }], "parts": [{ "type": UR, "attributes": { "documentId": ID, "inputSha256": "abc", "unpackOutcome": "ok" } }], "references": {} }),
+        ];
+        if other {
+            recs.push(record("urec-2", ID, Some(1), json!({})));
+        }
+        for r in recs {
+            system.views.insert(r["id"].as_str().unwrap().into(), r.clone());
+            system.query_items.push(r);
+        }
+        system.rooms = json!({ "dms": "r-dms" });
+        system
+    };
     let mut clerk = Fake::new(json!({ "id": ID }));
     clerk.may_on = vec![("r-dms".into(), "create@dms:Binder".into())];
     clerk.room_ids = ["r-a", "r-dms"].map(String::from).to_vec();
     clerk.rooms = json!({ "dms": "r-dms" });
+    let link = json!({ "op": "link", "reference": "dms:UnpackRecord.document", "from": REC, "to": ID });
+    let system = setup(false);
     let out = sweep_records(&clerk, &system, &json!({ "after": "unpack:" })).unwrap();
     assert_eq!(out["relinked"], 1, "{out}");
-    assert_eq!(
-        system.ops(),
-        vec![json!({ "op": "link", "reference": "dms:UnpackRecord.document", "from": REC, "to": ID })]
-    );
+    assert_eq!(system.ops(), vec![link.clone()]);
+    // another record of the kind is linked: left
+    let system = setup(true);
+    let out = sweep_records(&clerk, &system, &json!({ "after": "unpack:" })).unwrap();
+    assert!(out.get("relinked").is_none(), "{out}");
+    assert!(system.ops().is_empty(), "{:?}", system.ops());
+    // the query for an empty end refused: every record looked at, and relinked all the same
+    let mut system = setup(false);
+    system.refuse_where = Some(("document.empty()".into(), crate::error("query.path_not_allowed", "no", json!({}))));
+    let out = sweep_records(&clerk, &system, &json!({ "after": "unpack:" })).unwrap();
+    assert_eq!((out["relinked"].clone(), out["fullScan"].clone()), (json!(1), json!(true)), "{out}");
+    assert_eq!(system.ops(), vec![link]);
 }

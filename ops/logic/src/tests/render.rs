@@ -1436,6 +1436,20 @@ fn a_stage_of_earlier_content_catches_the_record_up_instead_of_stopping() {
         system.ops()
     );
     assert!(system.ops().iter().all(|o| o["op"] != "text"), "nothing stored: {:?}", system.ops());
+    // the renderer holds the lock on the record: a write of the carrier to it would meet that lock
+    // (the kernel hands the caller's locks on only through `impersonate`, and a hook gets none), so
+    // the record is written in the renderer's own order only
+    // (as probed: a PNG's record, the new content plain text, the call of docling)
+    let mut v = stale(true, false);
+    v["content"]["mediaType"] = json!("text/plain");
+    v["parts"][0]["attributes"]["contentPending"] = json!("text/plain");
+    v["_record"]["mediaType"] = json!("image/png");
+    let (mut caller, mut system) = hosts(v);
+    system.fail_at = Some((REC.into(), crate::error("lock.held", "the object is locked", json!({ "id": REC }))));
+    system.share_live(&mut caller);
+    let out = render(&caller, &system, &bare("docling", "failed"), NOW).unwrap();
+    assert_eq!(out, json!({ "id": ID, "done": "content_changed" }));
+    assert!(system.ops().iter().all(|o| o["id"] != REC), "{:?}", system.ops());
     // the same call at a record in step: the drone's own mismatch
     let mut v = doc(DOCX, &[], None, &[]);
     v["_record"] = json!({ "inputSha256": "abc" });

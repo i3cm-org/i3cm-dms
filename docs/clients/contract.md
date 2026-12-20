@@ -980,7 +980,7 @@ of the next call until `more` is absent.
 
 #### `sweepRecords`
 
-`{"after"?: "<cursor>"}` → `{"deleted", "kept"?, "staled"?, "marksCleared"?, "relinked"?, "next"?}`. Needs a
+`{"after"?: "<cursor>"}` → `{"deleted", "kept"?, "staled"?, "marksCleared"?, "relinked"?, "locked"?, "fullScan"?, "next"?}`. Needs a
 clerk in the module room. Call again with `after = next` until `next` is absent. Idempotent. Since
 0.6.0-alpha.5 its last part (`pending:`) settles documents marked `contentPending`: records of a
 kind the new media type no longer has are deleted, and the mark is emptied once no record is left

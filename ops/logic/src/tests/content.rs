@@ -268,7 +268,7 @@ fn replaced_content_of_another_kind_creates_the_new_record() {
     no_record_written(&ops);
     assert!(ops.contains(&mark("application/zip")));
     assert!(ops.contains(
-        &json!({ "op": "create", "ref": "dms-ur-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { UR: { "inputSha256": "bbbb", "documentId": ID, "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 } } })
+        &json!({ "op": "create", "ref": "dms-ur-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { UR: { "inputSha256": "bbbb", "documentId": ID, "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0, "caughtUp": true } } })
     ));
 }
 

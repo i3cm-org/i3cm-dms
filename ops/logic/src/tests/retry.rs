@@ -319,7 +319,10 @@ fn sweep_records_deletes_records_without_a_document_kind_by_kind() {
     let system = sweep_carrier();
     let out = sweep_records(&caller, &system, &json!({})).unwrap();
     assert_eq!(out, json!({ "deleted": 1, "next": "unpack:" }));
-    assert_eq!(system.queries.borrow()[0], json!({ "where": "document.empty()", "limit": 50 }));
+    assert_eq!(
+        system.queries.borrow()[0],
+        json!({ "where": "document.empty()", "limit": 50, "references": true })
+    );
     let out = sweep_records(&caller, &system, &json!({ "after": "unpack:" })).unwrap();
     assert_eq!(out, json!({ "deleted": 1, "next": "image:" }));
     assert_eq!(
@@ -337,7 +340,7 @@ fn sweep_records_falls_back_to_all_records_and_checks_the_document() {
         let mut system = sweep_carrier();
         system.refuse_where = Some(("document.empty()".into(), error(id, "not this filter", json!({}))));
         let out = sweep_records(&caller, &system, &json!({})).unwrap();
-        assert_eq!(out, json!({ "deleted": 1, "next": "unpack:" }), "{id}");
+        assert_eq!(out, json!({ "deleted": 1, "fullScan": true, "next": "unpack:" }), "{id}");
         assert_eq!(
             system.ops(),
             vec![json!({ "op": "delete", "id": "rr-1" })],
@@ -796,4 +799,47 @@ fn sweep_records_settles_marked_documents() {
     let out = sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap();
     assert_eq!(out, json!({ "deleted": 0 }));
     assert!(system.ops().is_empty());
+}
+
+/// `caughtUp` counts only for the content it was caught up to: a record that says `caughtUp` but
+/// is on earlier content keeps the mark; one on the current content lets the sweep empty it (and
+/// `caughtUp` with it). A record under a drone's lock leaves its document for the next sweep and
+/// is counted in `locked`; the others of the page are settled.
+#[test]
+fn caught_up_counts_only_for_the_current_content() {
+    let caller = clerk("r-dms");
+    let marked = |input: &str| {
+        let mut pdf = doc("application/pdf", &[], json!({}));
+        pdf["parts"][0]["attributes"]["contentPending"] = json!("application/pdf");
+        let mut f = carrier(
+            pdf.clone(),
+            vec![record(
+                RR,
+                RREC,
+                ID,
+                json!({ "mediaType": "application/pdf", "hasMd": false, "inputSha256": input, "caughtUp": true }),
+            )],
+        );
+        f.query_items.push(pdf);
+        f
+    };
+    let system = marked("old");
+    let out = sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 0 }));
+    assert!(system.ops().is_empty(), "{:?}", system.ops());
+    let system = marked("abc");
+    let out = sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 0, "marksCleared": 1 }));
+    assert_eq!(
+        system.ops(),
+        vec![
+            json!({ "op": "update", "id": RREC, "types": { RR: { "caughtUp": null } } }),
+            json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentPending": null } } }),
+        ]
+    );
+    // the record under a drone's lock: skipped and counted, nothing else fails
+    let mut system = marked("abc");
+    system.fail_at = Some((RREC.into(), error("lock.held", "locked", json!({ "id": RREC }))));
+    let out = sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 0, "locked": 1 }));
 }
