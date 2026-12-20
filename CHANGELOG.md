@@ -4,6 +4,54 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`) are steps towards the next version and are not tagged; release candidates (`-rc.N`) are
 tagged pre-releases.
 
+## 0.6.0-alpha.4
+
+Requires kernel 0.12.7 or later and the module `tasks` 0.7.0-alpha.9 or later, as 0.6.0-alpha.3.
+A pre-release on the way to 0.6.0.
+
+### Breaking
+
+- The view `dms:inbox` is now `dms:unfiled`, titled "To file" ("Zu ordnen"; was "Document inbox",
+  "Dokumenteneingang"), so that it is not taken for the frame's inbox of tasks. Links with
+  `#a=dms:inbox`, file-system paths under the old view name and agents that read `dms:inbox` must
+  use the new name. The view shows the same documents.
+
+### Added
+
+- `dismiss {id, what: "render" | "unpack", note?}` accepts a rendering or unpacking given up
+  without trying again, for the callers of `retry`: the record is closed as `skipped` (tries kept)
+  with the note `dismissed`, the caller's note and the earlier note, so no work list takes it and
+  its task comes off. Work not given up is `dms.not_given_up` (409).
+- `acceptFailure {id}` accepts a final failure mark of `upgradeStock` without trying again, for
+  the callers of `upgradeStock`: the mark gets the new attribute `acceptedAt`, stays (the object is
+  still passed over and counted in `failed`), and its task comes off. A mark below three tries is
+  `dms.not_final` (409). The step `tasks` and its named filter `upgradeTaskMarks` leave accepted
+  marks out. `retryFailed` deletes accepted marks as well.
+- Every task of `dms` now has a way to settle its object without fixing the cause: `setChannelState`
+  with `paused` or `retired` for a failing channel (as before), `dismiss` for records, and
+  `acceptFailure` for marks.
+- The text `dms-module-title` ("Document management", "Dokumentenverwaltung") names the module
+  beside its pages.
+- Profiles say who they are meant for (`assign`): `channelReader` and `sourceReader` are `data`
+  (assigned by the module from a channel's readers), `renderer`, `unpacker`, `importer` and the
+  carriers' profiles `keeper`, `roomMaker` and `readerGrantor` are `account`; the rest are for
+  persons (the default).
+
+### Changed
+
+- A task with a role ends only by its detach: `tasks` refuses `done` and `cancelled` on it. A task
+  of the module closed under an earlier `tasks` while its object is still open is no longer left
+  closed but opened again (`status: "open"`, with its subject brought up to date), and it is
+  detached once the object is settled. The outcome `leftClosed` is gone from the answers and from
+  the counts of the step `tasks` of `upgradeStock`; such tasks count as `updated`.
+- The carrier `system` holds `write` on `dms:UpgradeFailure` as well: it updates a mark's count of
+  failures and writes `acceptedAt`.
+
+### Known limits
+
+- Parts left over from an archive whose unpacking record was deleted are not marked `stale` when
+  content that is not an archive arrives. A clerk runs `retry` on the document.
+
 ## 0.6.0-alpha.3
 
 Requires kernel 0.12.7 or later (`minKernel`), the module interface `i3cm:module@0.11.0` and

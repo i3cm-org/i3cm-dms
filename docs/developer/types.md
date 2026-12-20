@@ -96,7 +96,9 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   by clerks. Below 3 the object is tried again in the next pass and the mark
   goes when it comes through; at 3 the mark is final, and every step passes the
   object over until a run with `retryFailed` deletes the marks, or the document
-  is deleted (hook `onGone`). A mark of 0.5.1 has no `tries` and counts none (see
+  is deleted (hook `onGone`). `acceptedAt` (since 0.6.0-alpha.4) says when
+  someone accepted a final mark with `acceptFailure`: the mark stays and the
+  object is still passed over, but the mark carries no task. A mark of 0.5.1 has no `tries` and counts none (see
   [operations.md](operations.md#upgradestock)).
 - `dms:Rendition` and `dms:UnpackAttempt`: the records of versions before
   0.5.0-alpha.2, attached to documents. **Read only**: no filter reads them, no
@@ -271,7 +273,7 @@ recurrence or a parent. The writer is the carrier `system`, which reads the
 | `dms:Channel` whose room lies directly under the module room | `state` is `failing` | `dms:intakeResponsible` |
 | `dms:RenderRecord` | `hasMd` false, `mdOutcome` `failed` with `mdTries` 3 or more at the last stage of its media type (`docling`, `convert` or `text`; not a PDF's text layer, which hands on to docling); a failure of docling after an earlier stage leaves the earlier `md` and gives nothing up | `dms:preparationResponsible` |
 | `dms:UnpackRecord` | no `unpackState`, `unpackOutcome` `failed` with `unpackTries` 3 or more | `dms:preparationResponsible` |
-| `dms:UpgradeFailure` | `tries` 3 or more (final) | `dms:stockResponsible` |
+| `dms:UpgradeFailure` | `tries` 3 or more (final), no `acceptedAt` | `dms:stockResponsible` |
 
 After each write of the object the module brings its task in step, in an
 order of its own computed from the object as it is then: an attach when it is
@@ -279,8 +281,10 @@ open and has no task part, the subject updated while it stays open, a `detach`
 when it is no longer open. A task with a role is never closed by anyone
 (`tasks` 0.7.0-alpha.8 refuses `done` and `cancelled` on it); it ends only by
 the detach, and a later problem gets a fresh task. A task closed under an
-earlier `tasks` stays closed while the object is open and is detached when it
-is settled; `in_progress` and `waiting` are left. Only the role
+earlier `tasks` is opened again while the object is open (since 0.6.0-alpha.4)
+and is detached when it is settled; `in_progress` and `waiting` are left.
+`dismiss` closes a record given up as `skipped`, and `acceptFailure` gives a
+final mark `acceptedAt`: both settle the object, so its task comes off. Only the role
 of the object's kind is the module's: a task part with another role, or a task
 of the module with a parent, subtasks or a recurrence, is never written,
 detached or doubled. A write the carrier may not make (`may` refuses
@@ -312,7 +316,7 @@ default view. `dms:Document`, `dms:Binder`, `dms:Channel` and `dms:ScanSource` h
 
 | Type | Icon | Views offered | Description (en) |
 |---|---|---|---|
-| `dms:Document` | `document.svg` | `filing`, `senders`, `inbox` | sender and document date |
+| `dms:Document` | `document.svg` | `filing`, `senders`, `unfiled` | sender and document date |
 | `dms:Binder` | `binder.svg` | `binders` | the binder's description |
 | `dms:Channel` | `channel.svg` | `channels` | the channel's kind and state |
 | `dms:ScanSource` | `scan-source.svg` | `sources` | the source's location |
@@ -330,7 +334,7 @@ default view: they are left out of the default search and found with `all=true` 
 |---|---|
 | `filing` | documents by document date: year, then month; undated ones in their own group |
 | `senders` | documents by sender |
-| `inbox` | documents without a document date, still to be filed; parts of archives are left out |
+| `unfiled` | documents without a document date, still to be filed; parts of archives are left out |
 | `binders` | binders by first letter with their documents (`items`: count, folder `documents` and tab `documents`); a file copied into a binder's folder becomes a document in it, linked at `items`: the drop needs the right to write the binder and to create documents (up to 0.4.3 it linked at the document's `concerns`, and reading the binder was enough) |
 | `sources` | scan sources by first letter with location, last import and their imported documents (since 0.6.0-alpha.1 no longer kept current: see `channels`) |
 | `channels` | channels by kind with state, location, last import, last report, last error, errors in a row, refused items and their documents (`arrivals`) |

@@ -277,9 +277,12 @@ impl Fake {
             }
             "TaskRenderRecords" => crate::task::given_up(crate::RENDER_RECORD, |n| crate::view::attribute(v, crate::RENDER_RECORD, n)),
             "TaskUnpackRecords" => crate::task::given_up(crate::UNPACK_RECORD, |n| crate::view::attribute(v, crate::UNPACK_RECORD, n)),
-            "TaskMarks" => crate::view::attribute(v, crate::UPGRADE_FAILURE, "tries")
-                .and_then(Value::as_i64)
-                .is_some_and(|t| t >= 3),
+            "TaskMarks" => {
+                crate::view::attribute(v, crate::UPGRADE_FAILURE, "tries")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|t| t >= 3)
+                    && crate::view::attribute(v, crate::UPGRADE_FAILURE, "acceptedAt").is_none_or(Value::is_null)
+            }
             other => panic!("the test host does not know the filter upgrade{other}"),
         }
     }

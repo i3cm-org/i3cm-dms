@@ -42,7 +42,7 @@ import { Carrier, Room } from "@i3cm/base";
 @derivedTexts("md", "mdplain")
 @noGrep("txt", "html", "md")
 @noSearch("md")
-@defaultView({ icon: "document.svg", views: ["dms:filing", "dms:senders", "dms:inbox"] })
+@defaultView({ icon: "document.svg", views: ["dms:filing", "dms:senders", "dms:unfiled"] })
 export class Document {
   @indexed title!: string;
   @indexed documentDate?: LocalDate;
@@ -192,6 +192,8 @@ export class UnpackRecord {
  *   mark goes when it comes through in that step; at 3 the mark is final: every step passes the
  *   object over, also in later runs, until a run with `retryFailed` deletes the marks. A mark of
  *   0.5.1, without `tries`, counts none.
+ * - `acceptedAt`: when someone accepted the final failure with the operation `acceptFailure`
+ *   instead of trying again: the object is still passed over, and the mark carries no task.
  * When it was marked first is the object's own creation time.
  */
 @ns("dms") @noFreeze
@@ -200,6 +202,7 @@ export class UpgradeFailure {
   step!: string;
   cause?: string;
   tries?: Int;
+  acceptedAt?: DateTime;
 }
 
 /**

@@ -98,6 +98,10 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::align_rooms(&caller, &Kernel(&system), &params)
             }
+            "dismiss" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::dismiss(&caller, &Kernel(&system), &params)
+            }
             "sweepRecords" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::sweep_records(&caller, &Kernel(&system), &params)
@@ -172,6 +176,10 @@ impl Guest for Dms {
             "upgradeStock" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::upgrade_stock(&caller, &Kernel(&system), &params)
+            }
+            "acceptFailure" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::accept_failure(&caller, &Kernel(&system), &params, &now())
             }
             other => Err(dms_logic::error(
                 "dms.unknown_operation",

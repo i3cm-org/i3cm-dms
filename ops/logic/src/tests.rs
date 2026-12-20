@@ -195,7 +195,7 @@ fn binders_hold_their_documents_in_items() {
         for aspect in [
             "filing",
             "senders",
-            "inbox",
+            "unfiled",
             "binders",
             "sources",
             "channels",
@@ -223,7 +223,7 @@ fn searchable_types_have_a_default_view() {
     let wanted = [
         (
             "Document",
-            r#"@defaultView({ icon: "document.svg", views: ["dms:filing", "dms:senders", "dms:inbox"] })"#,
+            r#"@defaultView({ icon: "document.svg", views: ["dms:filing", "dms:senders", "dms:unfiled"] })"#,
         ),
         ("Binder", r#"@defaultView({ icon: "binder.svg", views: ["dms:binders"] })"#),
         ("ScanSource", r#"@defaultView({ icon: "scan-source.svg", views: ["dms:sources"] })"#),
@@ -249,7 +249,7 @@ fn searchable_types_have_a_default_view() {
     for (aspect, entry) in [
         ("filing", "Document"),
         ("senders", "Document"),
-        ("inbox", "Document"),
+        ("unfiled", "Document"),
         ("binders", "Binder"),
         ("sources", "ScanSource"),
         ("channels", "Channel"),
@@ -306,23 +306,23 @@ fn profiles_have_no_conditions() {
     code.push_str(rest);
     assert!(!code.contains("when"), "a right with a condition");
     assert!(!code.contains(r#"sign: "-""#), "a right with the sign -");
-    assert_eq!(code.matches("sign:").count(), code.matches(r#"sign: "+""#).count());
+    assert_eq!(code.matches("{ sign:").count(), code.matches(r#"sign: "+""#).count());
     let reader = &code[code.find(r#"name: "sourceReader""#).unwrap()..code.find(r#"name: "renderer""#).unwrap()];
-    assert_eq!(reader.matches("sign:").count(), 1, "one right");
+    assert_eq!(reader.matches("{ sign:").count(), 1, "one right");
     assert!(reader.contains(
         r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ScanSource"], room: "dms-nobody" }"#
     ));
     let reader = &code[code.find(r#"name: "channelReader""#).unwrap()..code.find(r#"name: "sourceReader""#).unwrap()];
-    assert_eq!(reader.matches("sign:").count(), 1, "one right");
+    assert_eq!(reader.matches("{ sign:").count(), 1, "one right");
     assert!(reader.contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel"], room: "dms-nobody" }"#));
     assert!(flat.contains(&format!(
         r#"export const rooms: string[] = ["dms", "{}", "{}"];"#,
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.6.0-alpha.3", minKernel: "0.12.7""#));
+    assert!(flat.contains(r#"version: "0.6.0-alpha.4", minKernel: "0.12.7""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.6.0-alpha.3""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.6.0-alpha.4""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's
@@ -558,4 +558,50 @@ fn the_kernel_versions_agree() {
         ci.contains(&format!("{min} (commit {})", &rev[..7])),
         "ci.yml names the commit of {tag} that tools/catalog-check uses ({rev})"
     );
+}
+
+/// Who each profile is meant for (`assign`, a hint for user interfaces): the readers of channels
+/// are assigned by the module from `channelReaders`, never by hand; the profiles of drones and of
+/// the module's carriers are for accounts; every other profile is for persons (the default).
+#[test]
+fn profiles_say_who_they_are_meant_for() {
+    let flat = module_flat();
+    let profiles = &flat[flat.find("export const profiles").unwrap()..flat.find("export const carriers").unwrap()];
+    let names: Vec<&str> = profiles
+        .match_indices("{ name: \"")
+        .map(|(i, m)| {
+            let rest = &profiles[i + m.len()..];
+            &rest[..rest.find('"').unwrap()]
+        })
+        .collect();
+    assert_eq!(names.len(), 15, "{names:?}");
+    for name in names {
+        let assign = match name {
+            "channelReader" | "sourceReader" => Some("data"),
+            "renderer" | "unpacker" | "importer" | "keeper" | "roomMaker" | "readerGrantor" => Some("account"),
+            _ => None,
+        };
+        let head = format!("{{ name: \"{name}\",");
+        match assign {
+            Some(a) => assert!(profiles.contains(&format!("{head} assign: \"{a}\",")), "{name}"),
+            None => {
+                let at = profiles.find(&head).unwrap();
+                let decl = &profiles[at..];
+                let decl = &decl[..decl.find(" rights: [").or_else(|| decl.find(" includes:")).unwrap_or(decl.len())];
+                assert!(!decl.contains("assign:"), "{name}: {decl}");
+            }
+        }
+    }
+}
+
+/// The module names itself in its pages and the administration tree.
+#[test]
+fn module_title_in_both_languages() {
+    for lang in [include_str!("../../../i3cm/i18n/en.ftl"), include_str!("../../../i3cm/i18n/de.ftl")] {
+        assert!(
+            lang.lines()
+                .any(|l| l.starts_with("dms-module-title = ") && l.len() > "dms-module-title = ".len())
+        );
+        assert!(!lang.contains("dms-inbox--"));
+    }
 }

@@ -10,7 +10,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.6.0-alpha.3", minKernel: "0.12.7" };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.6.0-alpha.4", minKernel: "0.12.7" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
  * and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -41,13 +41,13 @@ export const profiles: ProfileDef[] = [
    * Reads the documents (with their images) of one inbound channel and the channel itself. Assigned by an administrator at the room of the channel (`room` in the assignment);
    * an assignment without a room acts at the empty placeholder room `dms-nobody` and reads nothing.
    */
-  { name: "channelReader", rights: [
+  { name: "channelReader", assign: "data", rights: [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel"], room: "dms-nobody" } ] },
   /**
    * The former name of `channelReader`, kept for one release: reads the documents (with their images) of one scan source and the source, as a channel and as a scan source.
    * Assigned at the room of the scan source; without a room it reads nothing.
    */
-  { name: "sourceReader", rights: [
+  { name: "sourceReader", assign: "data", rights: [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ScanSource"], room: "dms-nobody" } ] },
   /**
    * For renderers that produce `md` from the content: read documents and images everywhere (also
@@ -56,7 +56,7 @@ export const profiles: ProfileDef[] = [
    * frozen documents; they cannot change a document's attributes, content or other texts and
    * create no images. Results are stored through the module's operation `render`.
    */
-  { name: "renderer", rights: [
+  { name: "renderer", assign: "account", rights: [
     { sign: "+", art: ["read", "derive"], types: ["dms:Document"], room: "root" },
     { sign: "+", art: ["read"], types: ["dms:Image"], room: "root" },
     { sign: "+", art: ["read", "write"], types: ["dms:RenderRecord"], room: "dms-work" } ] },
@@ -66,11 +66,11 @@ export const profiles: ProfileDef[] = [
    * write; `derive` for the table of contents. Cannot create or change documents; the parts are
    * stored through the module's operations.
    */
-  { name: "unpacker", rights: [
+  { name: "unpacker", assign: "account", rights: [
     { sign: "+", art: ["read", "derive"], types: ["dms:Document"], room: "root" },
     { sign: "+", art: ["read", "write"], types: ["dms:UnpackRecord"], room: "dms-work" } ] },
   /** For importers: may create documents in the module room and the rooms of the channels below it, reads nothing. */
-  { name: "importer", rights: [
+  { name: "importer", assign: "account", rights: [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" } ] },
   /** Manages the inbound channels in the module room (also those of kind `scanner` with their scan source) and names their readers. */
   { name: "channelAdmin",
@@ -140,7 +140,7 @@ export const profiles: ProfileDef[] = [
    * binder through `concerns` into the binder's `items` (read and write on binders); marks the
    * objects it passes over because writing them failed, and deletes those marks for `retryFailed`.
    */
-  { name: "keeper",
+  { name: "keeper", assign: "account",
     selfService: "held only by the module's carrier, which writes only inside the module's operations and hooks",
     rights: [
     { sign: "+", art: ["read", "write"], types: ["dms:Document", "dms:ScanSource"], room: "root" },
@@ -164,7 +164,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Rendition", "dms:UnpackAttempt"], room: "root" },
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
-    { sign: "+", art: ["read", "create", "delete"], types: ["dms:UpgradeFailure"], room: "dms-work" },
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:UpgradeFailure"], room: "dms-work" },
     { sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" },
     /** the rooms of scan sources and channels (`get` shows their ends `room` and `channelRoom`) and every room a document lies in (`file`) */
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
@@ -187,7 +187,7 @@ export const profiles: ProfileDef[] = [
  * The caller creates the source directly in that room, and the carrier `system` links the source to
  * it, so this profile has no rights on scan sources. The same for the rooms of channels (`createChannel`).
  */
-  { name: "roomMaker", rights: [
+  { name: "roomMaker", assign: "account", rights: [
     { sign: "+", art: ["create"], types: ["base:Room"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" } ] },
   /**
@@ -197,7 +197,7 @@ export const profiles: ProfileDef[] = [
    * documents, images, channels and scan sources; it reads the accounts, groups and assignments
    * to find what it made before.
    */
-  { name: "readerGrantor",
+  { name: "readerGrantor", assign: "account",
     selfService: "held only by the module's carrier, which grants only the reader profiles of a channel to the readers the channel names",
     rights: [
     { sign: "+", art: ["grant", "read"], types: ["base:Assignment"], room: "root" },
@@ -262,7 +262,9 @@ export const carriers: CarrierDef[] = [
  *   of their whole, for any reader of the documents (50 movements and 500 reads per call, `next`
  *   to go on); a module that moves frozen documents of this module calls it afterwards;
  * - `retry {id, what}` starts rendering (`render`) or unpacking (`unpack`) of a document again, for a
- *   clerk in a room of the document or the role responsible for the preparation; `sweepRecords {after?}` deletes records whose document is gone,
+ *   clerk in a room of the document or the role responsible for the preparation; `dismiss {id, what, note?}`,
+ *   for the same callers, accepts a rendering or unpacking given up without trying again: the record
+ *   is closed as `skipped` with the note `dismissed`, and its task comes off; `sweepRecords {after?}` deletes records whose document is gone,
  *   and loose images and parts whose whole is gone, for a clerk in the module room;
  * - `onContent`, `onText` and `onGone` are hooks: new content, a written or ended `md`, a deleted
  *   document (its records and its loose images and parts go);
@@ -278,6 +280,8 @@ export const carriers: CarrierDef[] = [
  *   and ends after 4 s once it has handled one. A lock leaves the object open for the next pass,
  *   unmarked; any other failed write counts at the object's mark (`dms:UpgradeFailure`, `tries`),
  *   final after three, until a run with `retryFailed` clears the marks and tries again.
+ *   `acceptFailure {id}`, for the same callers, accepts a final mark without trying again
+ *   (`acceptedAt`): the object stays passed over, and the mark's task comes off.
  *   `skipMdplain: true` leaves the step for `mdplain` out, `only: "mdplain"` runs it alone; both
  *   travel in `next`, may switch a paused run, and a `next` of 0.5.2 is taken. A stored `mdplain`
  *   that differs from the new cut only in white space, line endings or a byte order mark is not
@@ -299,12 +303,14 @@ export const operations: OperationDef[] = [
   { name: "adoptChannel", impersonates: ["system"] },
   { name: "file", impersonates: ["system"] },
   { name: "retry", impersonates: ["system"] },
+  { name: "dismiss", impersonates: ["system"] },
   { name: "sweepRecords", impersonates: ["system"] },
   { name: "alignRooms", impersonates: ["system"] },
   { name: "onContent", impersonates: ["system"], hookOnly: true },
   { name: "onText", impersonates: ["system"], hookOnly: true },
   { name: "onGone", impersonates: ["system"], hookOnly: true },
   { name: "upgradeStock", impersonates: ["system"] },
+  { name: "acceptFailure", impersonates: ["system"] },
   /** lifecycle hook: runs as the first carrier, `system`; links no readers (the step `readers` of `upgradeStock` grants) */
   { name: "upgradeChannels", hookOnly: true },
   /** hook after a link of a channel's readers: the readers' assignments, as `readers`; a removed reader's former scan-source link, as `system` */
@@ -495,7 +501,7 @@ export const filters: Record<string, FilterDef> = {
   upgradeTaskRenderRecords: { type: "dms:RenderRecord", where: `hasMd = false and mdOutcome = 'failed' and not(mdTries < 3)
     and mdStage in ('docling', 'convert', 'text') and not(mdStage = 'text' and mediaType = 'application/pdf')` },
   upgradeTaskUnpackRecords: { type: "dms:UnpackRecord", where: `unpackState.empty() and unpackOutcome = 'failed' and not(unpackTries < 3)` },
-  upgradeTaskMarks: { type: "dms:UpgradeFailure", where: "tries.exists() and not(tries < 3)" },
+  upgradeTaskMarks: { type: "dms:UpgradeFailure", where: "tries.exists() and not(tries < 3) and acceptedAt.empty()" },
   /**
    * The tasks the module attached, open (the named filter `tasks:open`: neither `done` nor
    * `cancelled`), per responsible role, beside the views "Open" and "By role" of the module `tasks`. The module sets neither assignees nor a due date on them.

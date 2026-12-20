@@ -21,6 +21,7 @@ render and unpack documents.
 | 0.6.0-alpha.1 (pre-release) | 0.12.7 or later (`minKernel`; checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.7`) | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.2 (pre-release) | 0.12.7 or later | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.3 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.9 or later** | `i3cm:module@0.11.0` |
+| 0.6.0-alpha.4 (pre-release) | 0.12.7 or later; requires the module `tasks` 0.7.0-alpha.9 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -100,6 +101,26 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
+## Upgrading to 0.6.0-alpha.4
+
+1. **The view `dms:inbox` is now `dms:unfiled`** ("To file", "Zu ordnen"): the same documents
+   (without a document date, parts of archives left out) under a name that is not taken for the
+   frame's inbox of tasks. **Breaking:** links with `#a=dms:inbox`, file-system paths under the old
+   view name and agents that read `dms:inbox` must use `dms:unfiled`.
+2. **New operations** `dismiss` and `acceptFailure`, and the attribute `acceptedAt` of
+   `dms:UpgradeFailure`: who may call them and what they do is in
+   [../tenant-admin/README.md](../tenant-admin/README.md#tasks-since-060-alpha3). The carrier
+   `system` now holds `write` on the failure marks as well (it updates a mark's count and
+   `acceptedAt`).
+3. **Closed tasks are opened again.** `tasks` refuses `done` and `cancelled` on a task with a role;
+   a task of `dms` closed under an earlier `tasks` while its object is still open is opened again at
+   the next write of the object, or by the step `tasks` of `upgradeStock` (counted in `updated`).
+   Run `upgradeStock` once after the upgrade to bring them all in step.
+4. **Profiles say who they are for** (`assign`): `channelReader` and `sourceReader` are assigned by
+   the module, the drone and carrier profiles are for accounts. Nothing changes in existing
+   assignments.
+5. Nothing else is written at the sync of the tenant.
+
 ## Upgrading to 0.6.0-alpha.3
 
 The pre-release gives the three responsible roles their work as tasks of the module `tasks`
@@ -144,8 +165,9 @@ given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock`
       `marks` (objects looked at), `attached`, `updated` (subject brought up to date), `detached`,
       `foreign` (an open object whose task part has another role: left as it is, no task of `dms`
       beside it), `blocked` (a task of the module with a parent, subtasks or a recurrence: left),
-      `denied` (the carrier may not write the task: skipped), `leftClosed` (a task closed under an
-      earlier `tasks` while the object is still open: left closed). A channel that turned failing before this
+      `denied` (the carrier may not write the task: skipped). Since 0.6.0-alpha.4 a task closed
+      under an earlier `tasks` while the object is still open is opened again and counted in
+      `updated` (`leftClosed` is gone). A channel that turned failing before this
       version has no `failingSince`; its subject leaves out the "since". A write that fails is
       marked as in every other step.
 4. **Known limit until the kernel passes the earlier content hash to the hook `onContent`:** a

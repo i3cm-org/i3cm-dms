@@ -29,8 +29,8 @@ export const senders = aspect("senders", {
   nodes: { "dms:Document": documentNode, "dms:Image": imageNode },
 });
 
-/** Inbox: documents without a document date, still to be filed. */
-export const inbox = aspect("inbox", {
+/** To file: documents without a document date, still to be filed (until 0.6.0-alpha.3 named `inbox`). */
+export const unfiled = aspect("unfiled", {
   entry: { type: "dms:Document", where: "documentDate.empty() and archiveId.empty()" },
   nodes: { "dms:Document": documentNode, "dms:Image": imageNode },
 });

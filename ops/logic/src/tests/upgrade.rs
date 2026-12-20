@@ -469,7 +469,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "rooms": { "placed": 1, "withoutRoom": 0 },
             "contentHash": { "cleared": 1, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
-            "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0, "leftClosed": 0 },
+            "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0 },
             "frozenSkipped": 4,
             "doclingBacklog": 5,
             "failed": 0,
@@ -585,7 +585,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "rooms": { "placed": 0, "withoutRoom": 0 },
             "contentHash": { "cleared": 0, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
-            "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0, "leftClosed": 0 },
+            "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0 },
             "frozenSkipped": 2,
             "doclingBacklog": 0,
             "failed": 0,
@@ -2271,7 +2271,7 @@ fn the_step_tasks_gives_open_objects_their_task_once() {
     assert_eq!(
         out["tasks"],
         json!({ "channels": 4, "renderRecords": 1, "unpackRecords": 1, "marks": 1,
-                "attached": 4, "updated": 1, "detached": 0, "foreign": 1, "blocked": 0, "denied": 0, "leftClosed": 0 })
+                "attached": 4, "updated": 1, "detached": 0, "foreign": 1, "blocked": 0, "denied": 0 })
     );
     let task = |id: &str| {
         f.views[id]["parts"]
@@ -2324,7 +2324,7 @@ fn the_step_tasks_gives_open_objects_their_task_once() {
     assert_eq!(
         again["tasks"],
         json!({ "channels": 4, "renderRecords": 1, "unpackRecords": 1, "marks": 1,
-                "attached": 0, "updated": 0, "detached": 0, "foreign": 1, "blocked": 0, "denied": 0, "leftClosed": 0 })
+                "attached": 0, "updated": 0, "detached": 0, "foreign": 1, "blocked": 0, "denied": 0 })
     );
 }
 

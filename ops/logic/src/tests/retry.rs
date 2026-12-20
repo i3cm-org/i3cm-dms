@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use super::fake::{Fake, ID};
 use crate::records::{reset_render_record, reset_unpack_values};
-use crate::{error, retry, status_of, sweep_records};
+use crate::{dismiss, error, retry, status_of, sweep_records};
 
 const RR: &str = "dms:RenderRecord";
 const UR: &str = "dms:UnpackRecord";
@@ -540,4 +540,104 @@ fn retry_takes_the_task_off_a_record_given_up() {
         ops.contains(&json!({ "op": "detach", "id": UREC, "type": "tasks:Task" })),
         "{ops:?}"
     );
+}
+
+/// `dismiss` accepts a rendering or unpacking given up without trying again: the record is closed
+/// as `skipped` (its tries stay), its note says `dismissed` with the caller's note and the earlier
+/// note, and its task comes off from a fresh read; the document, its texts and parts stay. Another
+/// module's task part is left.
+#[test]
+fn dismiss_closes_a_record_given_up_and_takes_its_task_off() {
+    let given_up = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed",
+                           "mdTries": 3, "mdNote": "docling: timeout" });
+    let mut system = carrier(
+        doc("application/pdf", &[], json!({})),
+        vec![with_task(record(RR, RREC, ID, given_up.clone()), "dms:preparationResponsible")],
+    );
+    system.live = true;
+    let out = dismiss(
+        &clerk("r-a"),
+        &system,
+        &json!({ "id": ID, "what": "render", "note": "scan unreadable" }),
+    )
+    .unwrap();
+    assert_eq!(out, json!({ "id": ID, "dismissed": true, "task": "detached" }));
+    let ops = system.ops();
+    assert_eq!(
+        ops[0],
+        json!({ "op": "update", "id": RREC, "types": { RR: { "mdOutcome": "skipped",
+                "mdNote": "dismissed: scan unreadable; earlier: docling: timeout" } } })
+    );
+    assert!(
+        ops.contains(&json!({ "op": "detach", "id": RREC, "type": "tasks:Task" })),
+        "{ops:?}"
+    );
+    assert!(!ops.iter().any(|o| o["id"] == ID || o["op"] == "delete"), "{ops:?}");
+    // no longer given up: out of the step `tasks` and of every work list
+    let rv = system.state.borrow()[RREC].clone();
+    assert!(!crate::task::given_up(RR, |n| crate::view::attribute(&rv, RR, n)));
+    for list in ["needsMd", "needsMdDocling", "needsMdTextLayer"] {
+        assert!(!super::filters::record_in(list, &rv["parts"][0]["attributes"]), "{list}");
+    }
+
+    // unpacking, without a note
+    let mut system = carrier(
+        doc("application/zip", &[], json!({})),
+        vec![with_task(
+            record(
+                UR,
+                UREC,
+                ID,
+                json!({ "unpackOutcome": "failed", "unpackTries": 3, "unpackParts": 0, "unpackBytes": 0 }),
+            ),
+            "dms:preparationResponsible",
+        )],
+    );
+    system.live = true;
+    let out = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "unpack" })).unwrap();
+    assert_eq!(out["task"], "detached");
+    let ops = system.ops();
+    assert_eq!(
+        ops[0],
+        json!({ "op": "update", "id": UREC, "types": { UR: { "unpackOutcome": "skipped", "unpackNote": "dismissed" } } })
+    );
+    assert!(
+        ops.contains(&json!({ "op": "detach", "id": UREC, "type": "tasks:Task" })),
+        "{ops:?}"
+    );
+    let rv = system.state.borrow()[UREC].clone();
+    assert!(!crate::task::given_up(UR, |n| crate::view::attribute(&rv, UR, n)));
+
+    // another module's task part: the record is dismissed, the part stays
+    let mut system = carrier(
+        doc("application/pdf", &[], json!({})),
+        vec![with_task(record(RR, RREC, ID, given_up), "audit:reviewer")],
+    );
+    system.live = true;
+    let out = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" })).unwrap();
+    assert!(out.get("task").is_none(), "{out}");
+    assert!(!system.ops().iter().any(|o| o["type"] == "tasks:Task"), "{:?}", system.ops());
+}
+
+/// `dismiss` refuses work that is not given up (also a document without a record) and callers
+/// who may not start the work again.
+#[test]
+fn dismiss_refusals() {
+    let running = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 2 });
+    let system = carrier(doc("application/pdf", &[], json!({})), vec![record(RR, RREC, ID, running)]);
+    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" })).unwrap_err();
+    assert!(e.contains("\"dms.not_given_up\""), "{e}");
+    assert_eq!(status_of("dms.not_given_up"), 409);
+    assert!(system.ops().is_empty());
+    let system = carrier(doc("application/pdf", &[], json!({})), vec![]);
+    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "unpack" })).unwrap_err();
+    assert!(e.contains("\"dms.not_given_up\""), "{e}");
+
+    let given_up = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3 });
+    let system = carrier(doc("application/pdf", &[], json!({})), vec![record(RR, RREC, ID, given_up)]);
+    let e = dismiss(&clerk("r-elsewhere"), &system, &json!({ "id": ID, "what": "render" })).unwrap_err();
+    assert!(e.contains("\"rights.denied\""), "{e}");
+    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "both" })).unwrap_err();
+    assert!(e.contains("\"dms.bad_params\""), "{e}");
+    assert!(system.ops().is_empty());
 }

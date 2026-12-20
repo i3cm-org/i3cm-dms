@@ -347,7 +347,7 @@ its own parallelism. Details:
 
 ## Views
 
-`filing`, `senders`, `inbox`, `binders`, `sources` show documents, each with
+`filing`, `senders`, `unfiled`, `binders`, `sources` show documents, each with
 its images in the folder `images` and, at a frozen document, its loose images
 in the folder `loose-images` (the target of its `md` links); `binders`
 lists each binder's `items` (count, folder and tab `documents`), and a file

@@ -55,6 +55,13 @@ assignment names, and in the rooms below it.
 `keeper` and `roomMaker` belong to the module's own identities, the carriers `system` and `rooms`,
 which act only inside the module's operations and hooks. They are not meant for accounts.
 
+**Who a profile is meant for** (`assign`, since 0.6.0-alpha.4; a hint for user interfaces, the
+kernel does not enforce it): `channelReader` and `sourceReader` are `data`, assigned by the module
+from a channel's readers, never by hand (name readers at the channel instead); `renderer`,
+`unpacker` and `importer` (drones and importers) and `keeper`, `roomMaker` and `readerGrantor` (the
+module's carriers) are `account`; every other profile is for persons. A generic user administration
+offers only the profiles for persons.
+
 **Assignments at a room and the records.** An assignment that names a room lets all rights of the
 profile act there. The records lie in `dms-work`, directly below the root room: a `clerk`,
 `renderer` or `unpacker` assigned at another room (also at `dms`) does not reach them. Such a
@@ -78,6 +85,13 @@ are cleared with `sweepRecords` (`{}` first, then `{"after": "<next>"}` until th
 `next`), by a clerk in the module room; it also deletes loose images and parts whose whole is
 gone. Details:
 [../developer/operations.md](../developer/operations.md#retry).
+
+A rendering or unpacking given up can also be accepted as it is with `dismiss` (since
+0.6.0-alpha.4, see [Tasks](#tasks-since-060-alpha3)).
+
+**Known limit:** when an archive's unpacking record is gone (deleted, or never made) and content
+that is not an archive replaces the archive's, the parts of the earlier content stay and nothing
+marks them `stale`. A clerk runs `retry` with `"what": "unpack"` on the document to clear them.
 
 ### Filing documents into rooms
 
@@ -203,10 +217,10 @@ person and takes it off when the need is gone. A task names a **role**, not a pe
 
 | Task | Role | Attached to | Subject (example) | Taken off when |
 |---|---|---|---|---|
-| a channel made by `dms` is failing (three error reports in a row) | `dms:intakeResponsible` | the channel | `Channel "Scanner 2" failing since 2026-12-18T10:00:00Z; 4 errors in a row, last imap.auth at …` | the channel works again (`reportChannel` with `ok`) or is set to `active`, `paused` or `retired` |
-| a rendering given up (the last stage failed three times) | `dms:preparationResponsible` | the document's rendering record | `Rendering of document <id> given up: stage docling failed 3 times` | `retry`, a later success, `md` written another way, or the record goes with its document |
-| an unpacking given up (failed three times) | `dms:preparationResponsible` | the archive's unpacking record | `Unpacking of document <id> given up: failed 3 times` | `retry`, a later success, or the record goes with its archive |
-| an object `upgradeStock` passes over for good (failed three times) | `dms:stockResponsible` | the failure mark | `Stock upgrade passes over <id> in step binders after 3 failures: rights.denied` | `retryFailed`, or the mark is deleted |
+| a channel made by `dms` is failing (three error reports in a row) | `dms:intakeResponsible` | the channel | `Channel "Scanner 2" failing since 2026-12-18T10:00:00Z; 4 errors in a row, last imap.auth at …` | the channel works again (`reportChannel` with `ok`) or is set to `active`, `paused` or `retired` (`setChannelState`) |
+| a rendering given up (the last stage failed three times) | `dms:preparationResponsible` | the document's rendering record | `Rendering of document <id> given up: stage docling failed 3 times` | `retry`, `dismiss` (since 0.6.0-alpha.4), a later success, `md` written another way, or the record goes with its document |
+| an unpacking given up (failed three times) | `dms:preparationResponsible` | the archive's unpacking record | `Unpacking of document <id> given up: failed 3 times` | `retry`, `dismiss` (since 0.6.0-alpha.4), a later success, or the record goes with its archive |
+| an object `upgradeStock` passes over for good (failed three times) | `dms:stockResponsible` | the failure mark | `Stock upgrade passes over <id> in step binders after 3 failures: rights.denied` | `retryFailed`, `acceptFailure` (since 0.6.0-alpha.4), or the mark is deleted |
 
 Subjects name ids, never a document's title or file name: a task may be read by people who may not
 read the document. The subject of a failing channel follows each error report. Retiring a channel
@@ -254,8 +268,21 @@ assign one to a person through `tasks`. **Nobody closes these tasks**: from `tas
 0.7.0-alpha.8 on, `done` and `cancelled` on a task with a role are refused
 (`tasks.status_reserved`). A holder works on the task (`in_progress`, `waiting`, notes) and fixes
 the cause; the module takes the task off once the object is settled, and a later problem of the
-same object gets a fresh, open task. A task closed under an earlier `tasks` stays closed while its
-object is still open (the module does not reopen it) and comes off the same way.
+same object gets a fresh, open task. Since 0.6.0-alpha.4 a task closed under an earlier `tasks`
+while its object is still open is opened again (`open`), and comes off the same way.
+
+**Accepting a problem without fixing it** (since 0.6.0-alpha.4). Each task has an operation that
+settles its object and so takes the task off, without fixing the cause:
+
+- a failing channel: `setChannelState` with `paused` (to look at it later) or `retired` (the
+  channel is given up), for `intakeResponsible` or a channel admin;
+- a rendering or unpacking given up: `dismiss {id, what, note?}` (`id` the document's, `what`
+  `render` or `unpack`), for `preparationResponsible` or a clerk in a room of the document. The
+  record is closed as `skipped` with the note `dismissed` and the caller's note; the document
+  stays without text, or without its parts, until someone runs `retry`;
+- a final failure mark: `acceptFailure {id}` (`id` the mark's), for `stockResponsible` or a clerk
+  in the module room. The mark stays, with `acceptedAt`: the upgrade keeps passing the object over
+  and counts it in `failed`, until a run with `retryFailed` deletes the marks and tries again.
 
 **After the upgrade** to 0.6.0-alpha.3, a run of `upgradeStock` gives what is already open its task
 (see [../operator/README.md](../operator/README.md#upgrading-to-060-alpha3)).

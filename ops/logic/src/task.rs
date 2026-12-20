@@ -7,7 +7,7 @@
 //! | [`Kind::Channel`] | `dms:Channel` whose room the module made | `state = failing` | `dms:intakeResponsible` |
 //! | [`Kind::Render`] | `dms:RenderRecord` | given up: no `md`, the last stage of its media type failed three times | `dms:preparationResponsible` |
 //! | [`Kind::Unpack`] | `dms:UnpackRecord` | given up: `failed` three times, no `unpackState` | `dms:preparationResponsible` |
-//! | [`Kind::Mark`] | `dms:UpgradeFailure` | final: `tries` of three or more | `dms:stockResponsible` |
+//! | [`Kind::Mark`] | `dms:UpgradeFailure` | final: `tries` of three or more, not accepted | `dms:stockResponsible` |
 //!
 //! **One write, from a fresh read.** Every change of a task part is planned from the object as it
 //! is read immediately before its own order ([`sync`]), after the order that changed the object
@@ -17,9 +17,10 @@
 //! **What the module writes.** It attaches the task (`status: "open"`, the role, a subject without
 //! titles or file names: the channel's name, the document's id and the stage, the step and the
 //! object's id), keeps `subject` current while the object stays open, and detaches the task once
-//! the object is no longer open. A task someone closed (`done` or `cancelled`) while the object is
-//! still open stays closed and is not updated; it is detached when the object is settled, and a
-//! new problem after that gets a fresh task. The module sets no `assignees` and no due date.
+//! the object is no longer open. A task with a role ends only by its detach: `tasks` refuses `done`
+//! and `cancelled` on it. A part of the module that was closed under an earlier version of `tasks`
+//! is the module's as any other: opened again (`status: "open"`) while the object is open, detached
+//! once it is settled. The module sets no `assignees` and no due date.
 //!
 //! **What the module leaves.** Only a part with the role of the object's kind is the module's. Any
 //! other part (another role, also another role of `dms`, or none) is someone else's: never changed
@@ -45,8 +46,8 @@ pub const ROLE_PREPARATION: &str = "dms:preparationResponsible";
 pub const ROLE_STOCK: &str = "dms:stockResponsible";
 /// The status the module writes.
 pub const STATUS_OPEN: &str = "open";
-/// The statuses that close a task (`cancelled` since tasks 0.7.0-alpha.3): a task of the module
-/// closed while its object is still open is opened again.
+/// The statuses that close a task. `tasks` refuses them on a task with a role; a part of the module
+/// closed under an earlier version of `tasks` is opened again while its object is open.
 pub const STATUS_CLOSED: [&str; 2] = ["done", "cancelled"];
 /// The most characters of a subject the module writes.
 pub const MAX_SUBJECT: usize = 200;
@@ -129,9 +130,6 @@ pub enum Outcome {
     Attached,
     Updated,
     Detached,
-    /// The module's task, closed by someone (`done`, `cancelled`) while the object is still open:
-    /// left closed.
-    LeftClosed,
     /// Someone else's task part at an open object: left, none attached beside it.
     Foreign,
     /// The module's part with a `parent`, subtasks or a `recurrence`: left.
@@ -147,7 +145,6 @@ impl Outcome {
             Outcome::Attached => "attached",
             Outcome::Updated => "updated",
             Outcome::Detached => "detached",
-            Outcome::LeftClosed => "leftClosed",
             Outcome::Foreign => "foreign",
             Outcome::Blocked => "blocked",
             Outcome::Denied => "denied",
@@ -170,7 +167,9 @@ pub fn wanted(system: &dyn Host, kind: Kind, view: &Value) -> Option<String> {
         Kind::Render | Kind::Unpack => given_up(t, attr).then(|| record_subject(t, attr)),
         Kind::Mark => {
             let tries = attr("tries").and_then(Value::as_i64).unwrap_or(0);
-            (tries >= FINAL_MARK_TRIES).then(|| {
+            // a mark someone accepted (`acceptFailure`) needs no one any more
+            let accepted = attr("acceptedAt").is_some_and(|v| !v.is_null());
+            (tries >= FINAL_MARK_TRIES && !accepted).then(|| {
                 let s = |n: &str| attr(n).and_then(Value::as_str);
                 mark_subject(s("objectId").unwrap_or(""), s("step").unwrap_or("?"), tries, s("cause"))
             })
@@ -203,16 +202,23 @@ pub fn plan(system: &dyn Host, kind: Kind, id: &str, view: &Value) -> (Vec<Value
             }
             (attach_ops(id, &subject, kind.role()), Outcome::Attached)
         }
-        (Held::Ours { status, .. }, Some(_)) if STATUS_CLOSED.contains(&status.as_str()) => (vec![], Outcome::LeftClosed),
-        (Held::Ours { subject, .. }, Some(want)) => {
-            if subject == want {
+        (Held::Ours { subject, status }, Some(want)) => {
+            let closed = STATUS_CLOSED.contains(&status.as_str());
+            if subject == want && !closed {
                 return (vec![], Outcome::None);
             }
             if !may(system, id, "write") {
                 return (vec![], Outcome::Denied);
             }
+            let mut values = Map::new();
+            values.insert("subject".into(), json!(want));
+            if closed {
+                // closed under an earlier version of `tasks`: a task with a role ends only by its
+                // detach, so it is opened again while its object is open
+                values.insert("status".into(), json!(STATUS_OPEN));
+            }
             (
-                vec![json!({ "op": "update", "id": id, "types": { TASK: { "subject": want } } })],
+                vec![json!({ "op": "update", "id": id, "types": { TASK: values } })],
                 Outcome::Updated,
             )
         }

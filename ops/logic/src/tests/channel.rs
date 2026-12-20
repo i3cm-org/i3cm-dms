@@ -2204,12 +2204,13 @@ fn a_report_is_kept_when_the_task_cannot_be_written() {
     assert!(task_ops(&system).is_empty());
 }
 
-/// A task someone closed while the channel still fails stays closed (not reopened, its subject
-/// not touched); it goes when the channel works again; a new failure after that gets a fresh task.
+/// A task closed under an earlier version of `tasks` while the channel still fails is opened again
+/// (a task with a role ends only by its detach); it goes when the channel works again; a new
+/// failure after that gets a fresh task.
 /// A task whose role someone rewrote (the kernel's commit hooks do not stop that yet) is not the
 /// module's any more: left and counted.
 #[test]
-fn a_closed_task_stays_closed_and_a_new_failure_gets_a_fresh_one() {
+fn a_closed_task_is_opened_again_and_a_new_failure_gets_a_fresh_one() {
     let room = "r-ch-own";
     let failing = with_attrs(
         channel(CH, "Scanner 2", "folder", "failing", Some(room)),
@@ -2226,9 +2227,13 @@ fn a_closed_task_stays_closed_and_a_new_failure_gets_a_fresh_one() {
         let mut system = tenant_with(v, room);
         system.live = true;
         let out = report(&system, json!({ "error": { "code": "imap.auth" } }));
-        assert_eq!(out["task"], "leftClosed", "{closed}");
-        assert!(task_ops(&system).is_empty(), "{closed}: {:?}", system.ops());
-        // working again: the closed task goes
+        assert_eq!(out["task"], "updated", "{closed}");
+        let ops = task_ops(&system);
+        assert_eq!(ops.len(), 1, "{closed}: {:?}", system.ops());
+        assert_eq!(ops[0]["op"], "update", "{closed}");
+        assert_eq!(ops[0]["types"]["tasks:Task"]["status"], "open", "{closed}");
+        assert!(ops[0]["types"]["tasks:Task"].get("role").is_none(), "{closed}");
+        // working again: the task goes
         let out = report(&system, json!({ "ok": true }));
         assert_eq!(out["task"], "detached");
         // failing again three times: a fresh open task

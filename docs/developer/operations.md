@@ -781,6 +781,31 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 # answers {"id": "<archive id>", "kept": 0, "more": true} while parts remain; call again
 ```
 
+### `dismiss` (since 0.6.0-alpha.4)
+
+`{id, what, note?}` → `{id, dismissed, task?}` or `{id, done}`
+
+Accepts a rendering (`what: "render"`) or unpacking (`what: "unpack"`) of the
+document `id` that was given up (the third failed try at the last stage; the
+same condition as the task of `dms:preparationResponsible`), without trying
+again. Same callers and checks as `retry`. As the module's carrier the record
+is closed with the outcome `skipped` (`mdOutcome` or `unpackOutcome`; the tries
+stay), and its note (`mdNote` or `unpackNote`) says `dismissed`, followed by the
+caller's `note` and the earlier note (at most 2000 characters). No work list
+takes a record closed so; the record leaves the given-up condition and its task
+comes off (`task: "detached"`), from a fresh read. The document, its texts,
+images and parts stay as they are; `retry` starts the work again later as on
+any record. Work that is not given up (also a document without a record of
+that kind) is `dms.not_given_up` (409): use `retry`, or wait for the drones. A
+document that is gone is answered as by `retry`. A held lock fails the call
+with `lock.held` and the module's hint.
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  "$I3CM/v1/modules/dms/ops/dismiss" -d '{"id": "<document id>", "what": "render", "note": "scan unreadable"}'
+# answers {"id": "<document id>", "dismissed": true, "task": "detached"}
+```
+
 ### `sweepRecords`
 
 `{after?}` → `{deleted, kept?, next?}`
@@ -908,8 +933,10 @@ The steps, in this order:
    `unpackRecords`, `marks` (looked at), `attached`, `updated`, `detached`,
    `foreign` (an open object whose task part has another role: left),
    `blocked` (a task of the module with a parent, subtasks or a recurrence:
-   left), `denied` (the carrier may not write the task: skipped) and
-   `leftClosed` (closed under an earlier `tasks` while the object is open: left). Adopted
+   left) and `denied` (the carrier may not write the task: skipped). A task of
+   the module closed under an earlier `tasks` is opened again (`updated`; until
+   0.6.0-alpha.3 it was left and counted as `leftClosed`). Marks accepted with
+   `acceptFailure` are not in the step. Adopted
    channels are looked at and get none. The lifecycle hook writes no tasks.
 12. **Report** (`report`). Counts the final failure marks (below) for the last
    answer. It only reads, in a call of its own: a call that handled objects
@@ -1116,6 +1143,27 @@ last pass left open (locked, or failed fewer than three times, or unmarked),
 the result, see
 [../operator/README.md](../operator/README.md#upgrading-from-04).
 
+### `acceptFailure` (since 0.6.0-alpha.4)
+
+`{id}` → `{id, accepted, task?}`
+
+Accepts the final failure mark `id` (`dms:UpgradeFailure` with `tries` 3 or
+more) without trying the object again. Same callers as `upgradeStock` (a clerk
+in the module room or above, or `dms:stockResponsible`). As the module's
+carrier the mark gets `acceptedAt` (once: a mark accepted already is not
+written again), and its task comes off (`task: "detached"`), from a fresh read.
+The mark stays: every step still passes the object over, and the report counts
+it in `failed`, until a run with `retryFailed` deletes the marks, accepted ones
+included, and tries the objects again. A mark below three tries is
+`dms.not_final` (409): the upgrade tries the object again. An id that is no
+failure mark is `dms.bad_params`.
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  "$I3CM/v1/modules/dms/ops/acceptFailure" -d '{"id": "<mark id>"}'
+# answers {"id": "<mark id>", "accepted": true, "task": "detached"}
+```
+
 ### Hook `onContent`
 
 Runs after new content of a document (also of subtypes), on every way of
@@ -1259,6 +1307,8 @@ next step) and `status` (the HTTP status).
 | `dms.content_changed` | 409 | `render`, `addParts`, `finishUnpack`: the document has other content than `contentHash` names |
 | `dms.md_present` | 409 | `render`: the document has `md` already and its record says so, and the call is not docling after an earlier stage at a record in `needsMdDoclingAfter` or `needsMdDoclingBacklog` (for docling: another renderer was faster, or docling is not due; release the lock); to render it again a clerk calls `retry` with `what: "render"` |
 | `dms.not_renderable` | 409 | `render`: the document has no rendering record (no tool family handles its media type, or the document has no record yet: use `retry`); `retry` with `what: "render"`: no tool family handles the document's media type, or it is a mail |
+| `dms.not_given_up` | 409 | `dismiss`: the document's rendering or unpacking is not given up (or it has no record of that kind); use `retry` |
+| `dms.not_final` | 409 | `acceptFailure`: the mark counts fewer than three failures; the upgrade tries the object again |
 | `dms.reserved_room` | 409 | `file`: `room` or `from` is `dms-nobody`, the work room `dms-work` or the room of a channel or scan source; `import`: `room` is one of these |
 | `dms.part_follows_whole` | 409 | `file`: the document is a part of an archive; file the archive |
 | `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |

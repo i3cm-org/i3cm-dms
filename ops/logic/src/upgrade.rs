@@ -72,8 +72,8 @@
 //!     up and each final failure mark gets the task (`tasks:Task`) of its responsible role, or its
 //!     subject brought up to date (see [`crate::task`]). Parts of someone else (`foreign`), parts of the module
 //!     with a parent, subtasks or a recurrence (`blocked`), writes the carrier may not make
-//!     (`denied`) and closed tasks of open objects (`leftClosed`) are left and counted. Objects
-//!     stay in the step's search while they are open; those whose task is in step write nothing.
+//!     (`denied`) are left and counted. A task of the module closed under an earlier version of
+//!     `tasks` is opened again (`updated`). Objects stay in the step's search while they are open; those whose task is in step write nothing.
 //!
 //! **Work is found by a search.** Each step queries a named filter of the catalog
 //! ([`Step::query`]) that finds what is not brought over yet; an object brought over drops out of
@@ -909,8 +909,6 @@ pub struct Report {
     pub tasks_blocked: u64,
     /// Task writes the carrier may not make (no right, no module `tasks`): skipped.
     pub tasks_denied: u64,
-    /// The module's tasks someone closed while the object is still open: left closed.
-    pub tasks_left_closed: u64,
     /// Objects passed over in this call because their mark is final (three real failures), in
     /// each step that passes them.
     pub failed: u64,
@@ -979,7 +977,6 @@ impl Report {
                 "unpackRecords": self.tasks_unpack_records, "marks": self.tasks_marks,
                 "attached": self.tasks_attached, "updated": self.tasks_updated, "detached": self.tasks_detached,
                 "foreign": self.tasks_foreign, "blocked": self.tasks_blocked, "denied": self.tasks_denied,
-                "leftClosed": self.tasks_left_closed,
             },
             "frozenSkipped": self.frozen_skipped(),
             "doclingBacklog": self.docling_backlog(),
@@ -1040,6 +1037,53 @@ pub fn is_stock_responsible(caller: &dyn Host) -> bool {
         .ok()
         .and_then(|r| r.get(WORK_ROOM).and_then(Value::as_str).map(String::from));
     work.is_some_and(|w| caller.may(&w, &format!("create@{UPGRADE_FAILURE}")).unwrap_or(false))
+}
+
+/// `acceptFailure {id} -> {id, accepted: true, task?}`: accepts a final failure mark (`tries` of
+/// three or more) without trying the object again, for the callers of `upgradeStock` (a clerk in
+/// the module room, or the role responsible for the stock). As the carrier `system` the mark gets
+/// `acceptedAt` (once; a mark accepted already is not written again), and its task comes off,
+/// from a fresh read. The mark stays: the upgrade passes the object over as before and counts it
+/// in `failed`, until a run with `retryFailed` deletes the marks, accepted ones included. A mark
+/// below three tries is `dms.not_final` (the upgrade tries the object again); an id that is no
+/// failure mark is `dms.bad_params`.
+pub fn accept_failure(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
+    let id = crate::required(params, "id", "give the id of the failure mark")?;
+    let room = module_room(caller)?;
+    if !is_clerk_in(caller, &room)? && !is_stock_responsible(caller) {
+        return Err(error(
+            "rights.denied",
+            "accepting a failure of the stock upgrade needs the profile dms:clerk or dms:stockResponsible in the module room",
+            json!({ "hint": "use an account with the profile dms:clerk or dms:stockResponsible in the module room or above" }),
+        ));
+    }
+    let not_a_mark = || {
+        bad_param(
+            "id",
+            "not a failure mark of the stock upgrade",
+            "give the id of a dms:UpgradeFailure",
+        )
+    };
+    let mark = match system.get(id) {
+        Ok(v) if has_type(&v, UPGRADE_FAILURE) => v,
+        Ok(_) => return Err(not_a_mark()),
+        Err(e) if is_not_found(&e) => return Err(not_a_mark()),
+        Err(e) => return Err(e),
+    };
+    let tries = mark_tries(&mark);
+    if tries < MAX_TRIES {
+        return Err(error(
+            "dms.not_final",
+            "the failure mark is not final: the stock upgrade tries the object again",
+            json!({ "id": id, "tries": tries, "hint": "accept a mark once it counts three failures; run upgradeStock until then" }),
+        ));
+    }
+    if attribute(&mark, UPGRADE_FAILURE, "acceptedAt").is_none_or(Value::is_null) {
+        system.order(&json!([{ "op": "update", "id": id, "types": { UPGRADE_FAILURE: { "acceptedAt": now } } }]))?;
+    }
+    let mut out = json!({ "id": id, "accepted": true });
+    task::answer(&mut out, task::sync(system, task::Kind::Mark, id)?);
+    Ok(out)
 }
 
 pub fn upgrade_stock(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -1822,7 +1866,6 @@ fn count_task(run: &mut Run, outcome: task::Outcome) {
         O::Foreign => run.report.tasks_foreign += 1,
         O::Blocked => run.report.tasks_blocked += 1,
         O::Denied => run.report.tasks_denied += 1,
-        O::LeftClosed => run.report.tasks_left_closed += 1,
         O::None => {}
     }
 }

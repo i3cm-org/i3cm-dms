@@ -155,9 +155,10 @@ fn task_parts_of_others_are_never_touched() {
     }
 }
 
-/// The module's own task: subject kept current, detached when the object is settled; closed by
-/// someone while the object is still open: left closed (not reopened, not updated), and detached
-/// once the object is settled; a part with a parent, subtasks or a recurrence: left (`blocked`).
+/// The module's own task: subject kept current, detached when the object is settled; closed under
+/// an earlier version of `tasks` while the object is still open: opened again (a task with a role
+/// ends only by its detach), and detached once the object is settled; a part with a parent,
+/// subtasks or a recurrence: left (`blocked`).
 #[test]
 fn the_modules_task_follows_the_object() {
     let host = Fake::default();
@@ -188,7 +189,13 @@ fn the_modules_task_follows_the_object() {
     }
     for closed in ["done", "cancelled"] {
         let v = mark(Some(ours(closed, "old")));
-        assert_eq!(plan(&host, Kind::Mark, "m1", &v), (vec![], Outcome::LeftClosed), "{closed}");
+        let reopen = (
+            vec![json!({ "op": "update", "id": "m1", "types": { TASK: { "subject": want, "status": "open" } } })],
+            Outcome::Updated,
+        );
+        assert_eq!(plan(&host, Kind::Mark, "m1", &v), reopen, "{closed}");
+        // its subject already current: opened again all the same
+        assert_eq!(plan(&host, Kind::Mark, "m1", &mark(Some(ours(closed, want)))), reopen, "{closed}");
         assert_eq!(
             plan(&host, Kind::Mark, "m1", &settle(v)),
             (crate::task::detach_ops("m1"), Outcome::Detached)
@@ -327,4 +334,83 @@ fn a_task_with_links_is_detached_without_error() {
     };
     let e = f.order(&json!([{ "op": "detach", "id": ID, "type": TASK }])).unwrap_err();
     assert!(e.contains("reference.type_lost"), "{e}");
+}
+
+/// A caller with the role responsible for the stock: `create` on the marks in the work room.
+fn stock_responsible() -> Fake {
+    Fake {
+        rooms: json!({ "dms": "r-dms", "dms-work": "r-work" }),
+        room_ids: vec!["r-dms".into(), "r-work".into()],
+        may_on: vec![("r-work".into(), "create@dms:UpgradeFailure".into())],
+        ..Fake::default()
+    }
+}
+
+/// `acceptFailure` accepts a final mark without trying again: `acceptedAt` is written once, the
+/// mark's task comes off in an order of its own, and the mark stays. Accepting again writes
+/// nothing. Another module's task part stays where it is.
+#[test]
+fn accepting_a_final_mark_takes_its_task_off() {
+    let task = json!({ "subject": "s", "status": "open", "role": ROLE_STOCK });
+    let f = Fake {
+        live: true,
+        ..Fake::new(mark(Some(task)))
+    };
+    let out = crate::accept_failure(&stock_responsible(), &f, &json!({ "id": ID }), "2026-12-20T10:00:00Z").unwrap();
+    assert_eq!(out, json!({ "id": ID, "accepted": true, "task": "detached" }));
+    let orders = f.orders.borrow().clone();
+    assert_eq!(
+        orders[0],
+        json!([{ "op": "update", "id": ID, "types": { crate::UPGRADE_FAILURE: { "acceptedAt": "2026-12-20T10:00:00Z" } } }])
+    );
+    assert_eq!(orders[1], Value::Array(crate::task::detach_ops(ID)));
+    assert!(
+        !orders
+            .iter()
+            .flat_map(|o| o.as_array().unwrap().clone())
+            .any(|o| o["op"] == "delete")
+    );
+    // the mark is no longer in the step `tasks`, and a final mark accepted wants no task
+    let v = f.state.borrow()[ID].clone();
+    assert!(crate::task::wanted(&f, Kind::Mark, &v).is_none());
+    // again: nothing to write
+    let n = f.orders.borrow().len();
+    let out = crate::accept_failure(&stock_responsible(), &f, &json!({ "id": ID }), "2026-12-21T10:00:00Z").unwrap();
+    assert_eq!(out, json!({ "id": ID, "accepted": true }));
+    assert_eq!(f.orders.borrow().len(), n);
+
+    // another module's part: the mark is accepted, the part stays
+    let f = Fake {
+        live: true,
+        ..Fake::new(mark(Some(json!({ "subject": "s", "status": "open", "role": "audit:reviewer" }))))
+    };
+    crate::accept_failure(&stock_responsible(), &f, &json!({ "id": ID }), "2026-12-20T10:00:00Z").unwrap();
+    assert_eq!(f.orders.borrow().len(), 1);
+}
+
+/// `acceptFailure` refuses a mark that is not final, an object that is no mark, and a caller who
+/// is neither a clerk in the module room nor responsible for the stock.
+#[test]
+fn accept_failure_refusals() {
+    let mut early = mark(None);
+    early["parts"][0]["attributes"]["tries"] = json!(2);
+    let f = Fake::new(early);
+    let e = crate::accept_failure(&stock_responsible(), &f, &json!({ "id": ID }), "t").unwrap_err();
+    assert!(e.contains("\"dms.not_final\""), "{e}");
+    assert_eq!(crate::status_of("dms.not_final"), 409);
+    assert!(f.orders.borrow().is_empty());
+
+    let f = Fake::new(json!({ "id": ID, "types": [{ "type": "dms:Document" }], "parts": [] }));
+    let e = crate::accept_failure(&stock_responsible(), &f, &json!({ "id": ID }), "t").unwrap_err();
+    assert!(e.contains("\"dms.bad_params\""), "{e}");
+
+    let f = Fake::new(mark(None));
+    let nobody = Fake {
+        rooms: json!({ "dms": "r-dms", "dms-work": "r-work" }),
+        room_ids: vec!["r-dms".into(), "r-work".into()],
+        ..Fake::default()
+    };
+    let e = crate::accept_failure(&nobody, &f, &json!({ "id": ID }), "t").unwrap_err();
+    assert!(e.contains("\"rights.denied\""), "{e}");
+    assert!(f.orders.borrow().is_empty());
 }

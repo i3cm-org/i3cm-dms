@@ -63,11 +63,11 @@ pub use import::import;
 pub use loose::align_rooms;
 pub use readers::keep_readers;
 pub use render::render;
-pub use retry::{retry, sweep_records};
+pub use retry::{dismiss, retry, sweep_records};
 pub use source::{create_channel, create_scan_source, delete_channel, delete_scan_source};
 pub use text::on_text;
 pub use unpack::{add_parts, finish_unpack};
-pub use upgrade::upgrade_stock;
+pub use upgrade::{accept_failure, upgrade_stock};
 
 /// The module's carriers as the catalog names them (qualified with the module).
 pub const CARRIER_SYSTEM: &str = "dms:system";
@@ -312,6 +312,8 @@ pub fn status_of(error_id: &str) -> u16 {
         "dms.duplicate"
         | "dms.duplicate_part"
         | "dms.foreign_task"
+        | "dms.not_given_up"
+        | "dms.not_final"
         | "dms.unpack_closed"
         | "dms.outermost_in_progress"
         | "dms.container_in_progress"
