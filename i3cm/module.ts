@@ -3,7 +3,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
 /**
  * Requires kernel 0.12.7: a facet added to a type with objects (`dms:ScanSource` requires
  * `dms:Channel`) is checked only where an order changes the object's types.
- * Requires the module `tasks` 0.7.0-alpha.8 or later (the attribute `role` of `tasks:Task`, set
+ * Requires the module `tasks` 0.7.0-alpha.9 or later (the attribute `role` of `tasks:Task`, set
  * only by the carrier of the module whose type the object carries, and its checks right after
  * each operation; the named filter `tasks:open` without `done` and `cancelled`; the refusal of
  * links under a task with a role): the module attaches `tasks:Task` to failing channels, records

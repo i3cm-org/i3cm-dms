@@ -259,7 +259,7 @@ The filters `upgrade*` serve the steps of `upgradeStock` only
 
 ## Tasks (since 0.6.0-alpha.3)
 
-The module requires `tasks` (0.7.0-alpha.8 or later) and attaches its type
+The module requires `tasks` (0.7.0-alpha.9 or later) and attaches its type
 `tasks:Task` as a part to objects of its own that need a person, with
 `subject` (one line, at most 200 characters, ids but no titles or file names),
 `status: "open"` and `role` (a profile of `dms`); never `assignees`, `due`, a

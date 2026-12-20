@@ -197,7 +197,7 @@ directly, which get no room and take nothing. Readers may be named by every writ
 
 ## Tasks (since 0.6.0-alpha.3)
 
-The module hands the work of its three responsible roles to the module `tasks` (0.7.0-alpha.8 or
+The module hands the work of its three responsible roles to the module `tasks` (0.7.0-alpha.9 or
 later, which the tenant must have): it attaches a task (`tasks:Task`) to the object that needs a
 person and takes it off when the need is gone. A task names a **role**, not a person:
 
@@ -240,6 +240,13 @@ lists the open tasks of its role, as the named filter `@tasks:open` of `tasks` s
 `tasks:Task` too. The module's carrier has it; a person who may delete a record or a failure mark
 but holds no `delete` on `tasks:Task` there gets `rights.denied` for one that carries a task. Use
 `retry`, `retryFailed` or `sweepRecords`, which delete as the module.
+
+**When a task cannot be taken off.** Two cases make taking a task of `dms` off fail, and with it
+the write that settles its object (the channel's report, the rendering's result, `retryFailed`):
+a task from before `tasks` 0.7.0-alpha.5 that still has a parent, subtasks or series links the
+module cannot see, and, until kernel 0.12.9, a task another module's reference is linked to.
+`upgradeStock` shows such tasks as failure marks of its step `tasks`. Whoever made the links ends
+them; then repeat the call.
 
 **No assignee and no due date.** Until the kernel lets a view filter on the profiles a person
 holds, the module sets neither `assignees` nor a due date on these tasks; a holder of the role may

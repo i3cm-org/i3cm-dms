@@ -225,13 +225,13 @@ pub fn plan(system: &dyn Host, kind: Kind, id: &str, view: &Value) -> (Vec<Value
     }
 }
 
-/// The attributes of `tasks:Task` besides `subject`, `status` and `role` (0.7.0-alpha.8; CI compares
+/// The attributes of `tasks:Task` besides `subject`, `status` and `role` (0.7.0-alpha.9; CI compares
 /// this list with the pinned catalog). Up to kernel 0.12.8 attaching a type again brings back the
 /// values of its earlier part (a task closed and detached would come back with its `doneAt`): the
-/// attach names each of them empty. `tasks` 0.7.0-alpha.8 clears them itself after an attach;
-/// naming them empty as well does no harm. `due` and `dueDate` are both empty, which `tasks`
-/// allows. The module writes no `status` but `open`: `done` and `cancelled` on a task with a role
-/// are refused (`tasks.status_reserved`).
+/// attach names each of them empty. `tasks` clears them itself after an attach (`description` and
+/// `waitingFor` too since 0.7.0-alpha.9); naming them empty as well does no harm. `due` and
+/// `dueDate` are both empty, which `tasks` allows. The module writes no `status` but `open`: `done`
+/// and `cancelled` on a task with a role are refused (`tasks.status_reserved`).
 pub const TASK_ATTRIBUTES_EMPTIED: [&str; 12] = [
     "description",
     "due",
@@ -247,7 +247,7 @@ pub const TASK_ATTRIBUTES_EMPTIED: [&str; 12] = [
     "escalatedAt",
 ];
 
-/// The reference ends of `tasks:Task` (0.7.0-alpha.8), seen from the task. The kernel refuses to
+/// The reference ends of `tasks:Task` (0.7.0-alpha.9), seen from the task. The kernel refuses to
 /// detach a type that still has links (`reference.type_lost`), and people link some of them on the
 /// module's task (assignees, escalation, related objects): the detach ends them all first, in the
 /// same order. A target-less unlink of an empty end is no error. From kernel 0.12.9 a detach ends

@@ -7,7 +7,7 @@ tagged pre-releases.
 ## 0.6.0-alpha.3
 
 Requires kernel 0.12.7 or later (`minKernel`), the module interface `i3cm:module@0.11.0` and
-**the module `tasks` 0.7.0-alpha.8 or later** (`requires: ["base", "tasks"]`; the module
+**the module `tasks` 0.7.0-alpha.9 or later** (`requires: ["base", "tasks"]`; the module
 declaration has no field for the smallest version of a required module, so this note names it).
 The module relies on the attribute `role` of `tasks:Task`, which since 0.7.0-alpha.7 only the
 carrier of the module whose type the object carries may write, checked right after each
@@ -144,6 +144,17 @@ A pre-release on the way to 0.6.0.
   filling is retried in the next pass, not counted as a failure.
 - A rendering record with `hasMd` unset is no longer taken for given up (the code now agrees with
   the filter the step `tasks` of `upgradeStock` reads).
+
+### Known limits
+
+- Parts left over from an archive that is no longer one (its unpacking record is gone and content
+  that is not an archive arrives) are not marked `stale`. A clerk runs `retry` on the document.
+- A task part from stock older than `tasks` 0.7.0-alpha.5 may hold links of `parent`, `subtasks`
+  or the series ends that the carrier can neither see nor write. Taking such a part off fails and
+  aborts the write around it; the step `tasks` of `upgradeStock` shows it as a failure mark.
+- A reference of another module whose target is `tasks:Task`, linked to a task part of `dms`,
+  makes taking that part off fail until kernel 0.12.9, which ends a type's links on detach. With
+  `minKernel` 0.12.9 the module's own unlinks before a detach go.
 
 ## 0.6.0-alpha.2
 
