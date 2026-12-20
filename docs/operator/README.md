@@ -122,6 +122,9 @@ longer has (a PDF's rendering record after the PDF was replaced by a ZIP) are re
 looked at (a document handled again after a failed call counts again), `removed` records deleted, `staled` unpacking records set `stale` (the archive is none
 any more and still has parts), `cleared` marks emptied. A document whose records still wait for a
 drone is left and stays marked. Running the step on a stock without marks writes nothing.
+`sweepRecords` writes at most one marked document per call. The kernel has no savepoints yet, so
+a drone's lock on a record to be settled fails that call (and in `upgradeStock` that call) with
+`lock.held`; call again with the same `after` (or `next`) once the lock is gone.
 
 ## Upgrading to 0.6.0-alpha.4
 

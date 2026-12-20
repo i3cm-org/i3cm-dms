@@ -832,7 +832,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 
 ### `sweepRecords`
 
-`{after?}` → `{deleted, kept?, staled?, marksCleared?, relinked?, locked?, fullScan?, next?}`
+`{after?}` → `{deleted, kept?, staled?, marksCleared?, relinked?, fullScan?, next?}`
 
 Deletes records whose document is gone, and loose images and parts whose whole
 is gone: ways that run no hooks (redacting, restoring, purging an object) can
@@ -858,10 +858,14 @@ archive still has parts is set `stale` instead, `staled`), and the mark is
 emptied, with `caughtUp` at the records, once every record left caught up
 (`marksCleared`). A record caught up counts only for the content it was
 caught up to (`caughtUp` and its `inputSha256` the document's current hash).
-A document whose records still wait for a drone is not written. Each
-document is settled in an order of its own, bound to its version: one whose
-record is under a drone's lock (or that was written meanwhile) is left for
-the next sweep and counted in `locked`; the rest of the page goes on.
+A document whose records still wait for a drone is not written. At most one
+document is written per call, in an order bound to its version, and `next`
+points just past it. Known limit: the kernel has no savepoints, and a
+refused order fails the whole call even when module code goes on, and the
+module cannot see a lock before it writes. So a record under a drone's lock
+fails that call with `lock.held` (and a hint); the next call with the same
+`after` tries the document again. Documents before it that need nothing are
+passed over in the same call.
 
 A record whose end `document` was ended while its document is there gets
 the link back in the record parts of the sweep (`relinked`), unless the

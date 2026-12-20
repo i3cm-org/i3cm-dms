@@ -780,7 +780,7 @@ fn sweep_records_settles_marked_documents() {
     };
     let system = marked(zip, given_up.clone());
     let out = sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap();
-    assert_eq!(out, json!({ "deleted": 1, "marksCleared": 1 }));
+    assert_eq!(out, json!({ "deleted": 1, "marksCleared": 1, "next": format!("pending:{ID}") }));
     assert_eq!(
         system.ops(),
         vec![
@@ -829,7 +829,7 @@ fn caught_up_counts_only_for_the_current_content() {
     assert!(system.ops().is_empty(), "{:?}", system.ops());
     let system = marked("abc");
     let out = sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap();
-    assert_eq!(out, json!({ "deleted": 0, "marksCleared": 1 }));
+    assert_eq!(out, json!({ "deleted": 0, "marksCleared": 1, "next": format!("pending:{ID}") }));
     assert_eq!(
         system.ops(),
         vec![
@@ -837,9 +837,49 @@ fn caught_up_counts_only_for_the_current_content() {
             json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentPending": null } } }),
         ]
     );
-    // the record under a drone's lock: skipped and counted, nothing else fails
+    // the record under a drone's lock: as in the kernel, a refused order fails the whole call
+    // (also if the code went on), so the call fails with the hint and writes nothing; the next
+    // call from the same cursor tries the document again
     let mut system = marked("abc");
     system.fail_at = Some((RREC.into(), error("lock.held", "locked", json!({ "id": RREC }))));
+    let e = super::fake::atomically(&[&caller, &system], || {
+        sweep_records(&caller, &system, &json!({ "after": "pending:" }))
+    })
+    .unwrap_err();
+    assert!(e.contains("\"lock.held\""), "{e}");
+    assert!(system.orders.borrow().is_empty());
+    system.fail_at = None;
+    let out = super::fake::atomically(&[&caller, &system], || {
+        sweep_records(&caller, &system, &json!({ "after": "pending:" }))
+    })
+    .unwrap();
+    assert_eq!(out, json!({ "deleted": 0, "marksCleared": 1, "next": format!("pending:{ID}") }));
+}
+
+/// At most one marked document is written per call: the cursor goes on past it, and documents
+/// before it that needed nothing are passed over.
+#[test]
+fn sweep_records_settles_one_document_per_call() {
+    let caller = clerk("r-dms");
+    let marked = |id: &str| {
+        let mut d = doc("application/zip", &[], json!({}));
+        d["id"] = json!(id);
+        d["parts"][0]["attributes"]["contentPending"] = json!("application/zip");
+        d
+    };
+    let mut system = carrier(
+        doc("application/zip", &[], json!({})),
+        vec![
+            record(RR, "rr-a", "d-a", json!({ "mediaType": "application/pdf", "inputSha256": "old" })),
+            record(RR, "rr-b", "d-b", json!({ "mediaType": "application/pdf", "inputSha256": "old" })),
+        ],
+    );
+    for id in ["d-a", "d-b"] {
+        system.views.insert(id.into(), marked(id));
+        system.query_items.push(marked(id));
+    }
     let out = sweep_records(&caller, &system, &json!({ "after": "pending:" })).unwrap();
-    assert_eq!(out, json!({ "deleted": 0, "locked": 1 }));
+    assert_eq!(out, json!({ "deleted": 1, "marksCleared": 1, "next": "pending:d-a" }));
+    let out = sweep_records(&caller, &system, &json!({ "after": "pending:d-a" })).unwrap();
+    assert_eq!(out, json!({ "deleted": 1, "marksCleared": 1, "next": "pending:d-b" }));
 }

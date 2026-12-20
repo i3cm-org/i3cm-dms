@@ -30,8 +30,9 @@ A pre-release on the way to 0.6.0.
   `stale`), and the mark is emptied once no record is left on earlier content (`marksCleared`).
   A record whose end `document` was ended while its document is there gets the link back
   (`relinked`), unless the document has another record of the kind: the work lists see the mark
-  only through it. Each marked document is settled in its own order; one under a drone's lock is
-  left for the next sweep (`locked`). A kernel that refuses the query for an empty end is served
+  only through it. At most one marked document is written per call (a refused order fails the
+  whole call: a drone's lock on one of its records fails that call with `lock.held`, and the next
+  call from the same cursor tries it again). A kernel that refuses the query for an empty end is served
   by a full scan (`fullScan: true`). `upgradeStock` has the settling as the step `contentPending` (counts `documents`, `removed`,
   `staled`, `cleared`), before the step `tasks`.
 - `done: "content_changed"` from `render` and `done: "archive_waiting"` from `addParts` and

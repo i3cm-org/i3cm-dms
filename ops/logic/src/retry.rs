@@ -461,7 +461,9 @@ const SWEEP_KINDS: [(&str, &str); 5] = [
 /// `dms:RenderRecord`, then of `dms:UnpackRecord`, then loose images, then loose parts; `next` is
 /// the cursor for the next call (`render:<id>`, `unpack:<id>`, `image:<id>`, `part:<id>`,
 /// `pending:<id>`, or the name with nothing after the colon to start that kind), absent at the
-/// end. Last, documents with the mark `contentPending` are settled
+/// end. Last, documents with the mark `contentPending` are settled, at most one written per call
+/// (a refused order fails the whole call: a lock someone holds fails that call with `lock.held`,
+/// and the next one from the same cursor tries the document again)
 /// ([`settle`](crate::records::settle)): records of a kind the current media type no longer has
 /// are deleted (an unpacking record whose archive has parts is set `stale` instead), and the mark
 /// is emptied once no record is left on earlier content (`marksCleared`). A record whose end
@@ -492,7 +494,6 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     let mut cleared = 0;
     let mut staled = 0;
     let mut relinked = 0;
-    let mut locked_docs = 0;
     let mut settled_deletes = 0;
     let mut full_scan = false;
     let next_page = if name == "pending" {
@@ -502,25 +503,26 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             &format!("{}.exists()", crate::records::CONTENT_PENDING),
             cursor.as_deref(),
         )?;
-        // one order per document: a record under a drone's lock (or a document written meanwhile)
-        // leaves that document for the next sweep, not the page
+        // at most one document written per call: a refused order fails the whole call (the kernel
+        // has no savepoints), so a record under a drone's lock fails only the call that meets it,
+        // and the next call, from the same cursor, tries that document again
+        let mut next = page.next.clone();
         for (d, _, _) in &page.records {
             let (o, done) = crate::records::settle_ops(system, d, &[])?;
             if o.is_empty() {
                 continue;
             }
             let deletes = o.iter().filter(|x| x["op"] == "delete").count();
-            match system.order(&crate::records::settle_order(o, &[(d.as_str(), &done)])) {
-                Ok(_) => {
-                    cleared += u64::from(done.cleared);
-                    staled += done.staled;
-                    settled_deletes += deletes;
-                }
-                Err(e) if matches!(crate::error_id(&e).as_deref(), Some("lock.held" | "version.changed")) => locked_docs += 1,
-                Err(e) => return Err(e),
-            }
+            system
+                .order(&crate::records::settle_order(o, &[(d.as_str(), &done)]))
+                .map_err(locked)?;
+            cleared += u64::from(done.cleared);
+            staled += done.staled;
+            settled_deletes += deletes;
+            next = Some(d.clone());
+            break;
         }
-        page.next
+        next
     } else if kind < 2 {
         let page = sweep_page(system, type_, cursor.as_deref())?;
         full_scan = !page.unlinked;
@@ -588,9 +590,6 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     }
     if relinked > 0 {
         out["relinked"] = json!(relinked);
-    }
-    if locked_docs > 0 {
-        out["locked"] = json!(locked_docs);
     }
     if full_scan {
         // the kernel did not take the query for an empty end `document`: every record was looked at
