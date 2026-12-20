@@ -278,6 +278,23 @@ offers `skipMdplain`. With `skipMdplain`, a paused run on that stock finished in
    set to a source's room instead of `source` now gets `dms.reserved_room` (409). Pass the source's
    id as `source`.
 
+## Redacting documents
+
+The kernel's redaction (`i3cm-server redact` or `POST /v1/operator/tenants/{id}/redact`) replaces
+values of one object in every version and runs no hook of the module. For a document of `dms`:
+
+- **Replacing the content does not rewrite `dms:Document.contentHash`** (the duplicate key,
+  `sha256:<hex>`). The kernel leaves the attribute as it is, so every version keeps the hash of the
+  removed content, and `import` would still answer `duplicateOf` for an upload of the old bytes.
+  Name the attribute in the same request: `"attributes": {"dms:Document.contentHash":
+  "sha256:<hex of the replacement>"}`, or `null` to remove it.
+- The module computes `contentHash` only when the kernel reports new content to its hook
+  `onContent` (an upload or a content change in an order); a redaction is not reported, so the
+  module never corrects the hash afterwards.
+- Name the derived texts as well (`dms:md`, `dms:mdplain`), as the kernel's documentation says, and
+  then have the document rendered again with `retry` if it should have a text of the replacement
+  (see [../tenant-admin/README.md](../tenant-admin/README.md#starting-work-again)).
+
 ## Installing
 
 The module is a package `dms-<version>.tar.gz`: the compiled catalog of the declarative part, the

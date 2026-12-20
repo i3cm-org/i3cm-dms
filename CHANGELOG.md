@@ -40,6 +40,10 @@ A pre-release on the way to 0.6.0.
 - **Step `tasks` of `upgradeStock`** (parts `taskChannels`, `taskRenderRecords`,
   `taskUnpackRecords`, `taskMarks`): gives the stock's failing channels, records given up and final
   marks their task; counted in `tasks`. Repeatable; the lifecycle hook writes no tasks.
+- **Operator guide: redacting documents.** A redaction that replaces the content leaves
+  `dms:Document.contentHash` (the duplicate key) at the old hash in every version; pass it in the
+  redaction request (the replacement's hash, or `null`). The module recomputes it only on
+  `onContent`, which a redaction does not run.
 - **Rights.** The carrier `system` (profile `keeper`) reads, creates, writes and deletes
   `tasks:Task` in `dms` and `dms-work`; `intakeResponsible` reads and writes it in `dms`,
   `preparationResponsible` and `stockResponsible` in `dms-work`.
