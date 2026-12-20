@@ -6,8 +6,48 @@ tagged pre-releases.
 
 ## 0.6.0-alpha.3
 
-Requires kernel 0.12.7 or later (`minKernel`) and the module interface `i3cm:module@0.11.0`.
+Requires kernel 0.12.7 or later (`minKernel`), the module interface `i3cm:module@0.11.0` and
+**the module `tasks` 0.7.0-alpha.2 or later** (`requires: ["base", "tasks"]`; the module
+declaration has no field for the smallest version of a required module, so this note names it).
 A pre-release on the way to 0.6.0.
+
+### Added
+
+- **Tasks for the three responsible roles.** The module attaches a task (`tasks:Task`, status
+  `open`, a one-line `subject`, a `role`, no assignees, no due date) where its process needs a
+  person, and takes it off (`detach`) when the need is gone:
+  - a **failing channel** whose room `dms` made: role `dms:intakeResponsible`; the subject names
+    the channel, since when it fails (`failingSince`, new), the errors in a row, the last error and
+    the items refused; `reportChannel` keeps it current. It comes off when the channel leaves
+    `failing` (`reportChannel` with `ok`, or `setChannelState` to `active`, `paused` or `retired`).
+    Adopted channels get none: the module that owns them runs their process;
+  - a **rendering or unpacking given up** (the third failed try at the last stage): role
+    `dms:preparationResponsible`, at the `dms:RenderRecord` or `dms:UnpackRecord`, never at the
+    document; the subject names the document's title and the stage. It comes off with `retry`, a
+    later success, or `md` written another way; a record deleted (`sweepRecords`, `onGone`) takes
+    its task part with it;
+  - a **final failure mark** of `upgradeStock` (`dms:UpgradeFailure`, three failures): role
+    `dms:stockResponsible`, at the mark; the subject names the step and the object. A mark deleted
+    (`retryFailed`, the object came through, the object deleted) takes its task part with it.
+
+  A task part whose role is not one of `dms` (another module's, or one attached by hand) is never
+  changed or taken off, and none is attached beside it. A task set to `done` while its object is
+  still open is set back to `open` the next time the module writes that object (a further error
+  report, a record update, a run of `upgradeStock`).
+- **Named filters** `dms:intakeTasks`, `dms:preparationTasks` and `dms:stockTasks`: the open tasks
+  (`open`, `in_progress`, `waiting`) of each role. The views "Open" and "By role" of `tasks` list
+  them as well.
+- **Step `tasks` of `upgradeStock`** (parts `taskChannels`, `taskRenderRecords`,
+  `taskUnpackRecords`, `taskMarks`): gives the stock's failing channels, records given up and final
+  marks their task; counted in `tasks`. Repeatable; the lifecycle hook writes no tasks.
+- **Rights.** The carrier `system` (profile `keeper`) reads, creates, writes and deletes
+  `tasks:Task` in `dms` and `dms-work`; `intakeResponsible` reads and writes it in `dms`,
+  `preparationResponsible` and `stockResponsible` in `dms-work`.
+
+### Changed
+
+- A channel that carries a task part (`tasks:Task`) is not taken for one of another module:
+  `deleteChannel`, `adoptChannel` and the step `readers` of `upgradeStock` look past that type.
 
 ### Fixed
 

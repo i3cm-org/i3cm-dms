@@ -3,8 +3,12 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
 /**
  * Requires kernel 0.12.7: a facet added to a type with objects (`dms:ScanSource` requires
  * `dms:Channel`) is checked only where an order changes the object's types.
+ * Requires the module `tasks` 0.7.0-alpha.2 or later (the attribute `role` of `tasks:Task` and its
+ * check): the module attaches `tasks:Task` to failing channels, records given up and final failure
+ * marks. The kernel's module declaration has no field for the smallest version of a required
+ * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base"], mandatory: true, version: "0.6.0-alpha.3", minKernel: "0.12.7" };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.6.0-alpha.3", minKernel: "0.12.7" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
  * and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -92,7 +96,9 @@ export const profiles: ProfileDef[] = [
     selfService: "pausing and retiring channels and resolving their tasks; it names no readers, which grants rights and is for channel admins",
     rights: [
     { sign: "+", art: ["read", "write"], types: ["dms:Channel"], room: "root" },
-    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" },
+    /** the tasks of failing channels the module made (named filter `intakeTasks`) */
+    { sign: "+", art: ["read", "write"], types: ["tasks:Task"], room: "dms" } ] },
   /**
    * The role responsible for rendering and unpacking: reads the records in the work room, with
    * their earlier versions (`history`, by which `retry` recognises the role), and the documents
@@ -100,7 +106,9 @@ export const profiles: ProfileDef[] = [
    */
   { name: "preparationResponsible", rights: [
     { sign: "+", art: ["read", "history"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" },
+    /** the tasks at records given up (named filter `preparationTasks`) */
+    { sign: "+", art: ["read", "write"], types: ["tasks:Task"], room: "dms-work" } ] },
   /**
    * The role responsible for the stock upgrade: reads the failure marks of `upgradeStock` and runs
    * it (also with `retryFailed`). Recognised by `create` on the marks in the work room, a right no
@@ -109,7 +117,9 @@ export const profiles: ProfileDef[] = [
    * upgrade passes over every object that has a mark (until `retryFailed`).
    */
   { name: "stockResponsible", rights: [
-    { sign: "+", art: ["read", "create"], types: ["dms:UpgradeFailure"], room: "dms-work" } ] },
+    { sign: "+", art: ["read", "create"], types: ["dms:UpgradeFailure"], room: "dms-work" },
+    /** the tasks at final failure marks (named filter `stockTasks`) */
+    { sign: "+", art: ["read", "write"], types: ["tasks:Task"], room: "dms-work" } ] },
   /**
    * Only for the module's carrier `system`: acts inside the module's operations and hooks, which
    * check what callers may do: duplicate search, `lastImportAt`, links to sources and originals,
@@ -162,7 +172,14 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["delete"], types: ["dms:Channel", "dms:ScanSource"], room: "root" },
     { sign: "+", art: ["delete"], types: ["base:Room"], room: "dms" },
     /** `upgradeStock` finds the readers of a channel without their assignment (it grants none itself) */
-    { sign: "+", art: ["read"], types: ["base:Assignment"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["base:Assignment"], room: "root" },
+    /**
+     * the tasks of the module's processes: attached to failing channels in the rooms the module
+     * made (under `dms`), and to records given up and final failure marks (in `dms-work`); kept
+     * up to date and detached again; deleting such an object deletes its task part with it
+     */
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["tasks:Task"], room: "dms" },
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["tasks:Task"], room: "dms-work" } ] },
   /**
  * Only for the module's carrier `rooms`: gives each scan source and each channel its own room under the module room.
  * The caller creates the source directly in that room, and the carrier `system` links the source to
@@ -461,6 +478,25 @@ export const filters: Record<string, FilterDef> = {
   upgradeReaders: { type: "dms:Channel", where: "channelRoom.exists() and not(_frozen = true)" },
   /** Documents of a channel that lie in no channel's room, not frozen (step 8). */
   upgradeRoom: { type: "dms:Document", where: "channel.exists() and not(_room.channel.exists()) and not(_frozen = true)" },
+  /**
+   * The step `tasks` of `upgradeStock` (step 9): failing channels with a room (the code passes over
+   * adopted ones), rendering records given up (no `md`, failed three times at the last stage of
+   * their media type: not a PDF's text layer, not the former family `ocr`), unpacking records
+   * given up, final failure marks.
+   */
+  upgradeTaskChannels: { type: "dms:Channel", where: "state = 'failing' and channelRoom.exists()" },
+  upgradeTaskRenderRecords: { type: "dms:RenderRecord", where: `hasMd = false and mdOutcome = 'failed' and not(mdTries < 3)
+    and mdStage in ('docling', 'convert', 'text') and not(mdStage = 'text' and mediaType = 'application/pdf')` },
+  upgradeTaskUnpackRecords: { type: "dms:UnpackRecord", where: `unpackState.empty() and unpackOutcome = 'failed' and not(unpackTries < 3)` },
+  upgradeTaskMarks: { type: "dms:UpgradeFailure", where: "tries.exists() and not(tries < 3)" },
+  /**
+   * The tasks the module attached, open (not `done`), per responsible role, beside the views "Open"
+   * and "By role" of the module `tasks`. The module sets neither assignees nor a due date on them.
+   * Each holder of the role reads the tasks in the rooms its profile names.
+   */
+  intakeTasks: { type: "tasks:Task", where: "role = 'dms:intakeResponsible' and status in ('open', 'in_progress', 'waiting')" },
+  preparationTasks: { type: "tasks:Task", where: "role = 'dms:preparationResponsible' and status in ('open', 'in_progress', 'waiting')" },
+  stockTasks: { type: "tasks:Task", where: "role = 'dms:stockResponsible' and status in ('open', 'in_progress', 'waiting')" },
   /** Every document with content; only to learn when one is deleted (hook `onGone`). */
   stored: { type: "dms:Document", where: "_content.exists()" },
 };

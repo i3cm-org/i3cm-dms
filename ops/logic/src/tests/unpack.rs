@@ -1147,3 +1147,60 @@ fn a_waiting_archive_without_content_loses_its_record() {
         assert!(caller.ops().is_empty(), "{call}");
     }
 }
+
+/// A record with a task part.
+fn tasked(mut system: Fake, role: &str, subject: &str) -> Fake {
+    let v = system.views.get_mut(REC).unwrap();
+    v["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+    v["parts"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task",
+        "attributes": { "subject": subject, "status": "open", "role": role } }));
+    let v = v.clone();
+    system.query_items.retain(|x| x["id"] != REC);
+    system.query_items.push(v);
+    system
+}
+
+/// The third failure gives the unpacking up: the carrier attaches the task of the role responsible
+/// for the preparation to the record (never to the archive), in the same call; a later success
+/// takes it off; a task part of another module is left as it is.
+#[test]
+fn unpacking_given_up_carries_a_task_until_it_comes_through() {
+    let given_up = json!({ "op": "attach", "id": REC, "type": "tasks:Task", "values": {
+        "subject": "Unpacking of \"a.zip\" given up: failed 3 times", "status": "open", "role": "dms:preparationResponsible" } });
+    for (tries, attached) in [(1, false), (2, true)] {
+        let (caller, system) = hosts(archive(
+            "application/zip",
+            None,
+            &[],
+            Some(json!({ "unpackOutcome": "failed", "unpackTries": tries })),
+        ));
+        finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "failed" }), NOW).unwrap();
+        assert_eq!(
+            system.ops(),
+            if attached { vec![given_up.clone()] } else { vec![] },
+            "tries {tries}"
+        );
+    }
+    // tried again after it was given up (an unpacker took it anyway): the task goes on success
+    let rec = json!({ "unpackOutcome": "failed", "unpackTries": 3 });
+    let (caller, system) = hosts(archive("application/zip", None, &[], Some(rec.clone())));
+    let system = tasked(
+        system,
+        "dms:preparationResponsible",
+        "Unpacking of \"a.zip\" given up: failed 3 times",
+    );
+    finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": "empty" }), NOW).unwrap();
+    assert_eq!(system.ops(), vec![json!({ "op": "detach", "id": REC, "type": "tasks:Task" })]);
+    // another module's task at the record: neither changed nor taken off, and none beside it
+    for outcome in ["failed", "empty"] {
+        let (caller, system) = hosts(archive(
+            "application/zip",
+            None,
+            &[],
+            Some(json!({ "unpackOutcome": "failed", "unpackTries": 2 })),
+        ));
+        let system = tasked(system, "audit:reviewer", "theirs");
+        finish_unpack(&caller, &system, &json!({ "id": ID, "outcome": outcome }), NOW).unwrap();
+        assert!(system.ops().is_empty(), "{outcome}: {:?}", system.ops());
+    }
+}

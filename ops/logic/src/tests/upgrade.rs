@@ -270,6 +270,18 @@ fn apply(f: &mut Fake) {
                             .retain(|x| x.as_str() != Some(id.as_str()));
                     }
                 }
+                "attach" => {
+                    let v = f.views.get_mut(&resolve(&locals, &op["id"])).unwrap();
+                    let t = op["type"].clone();
+                    v["types"].as_array_mut().unwrap().push(json!({ "type": t }));
+                    if v.get("parts").is_none() {
+                        v["parts"] = json!([]);
+                    }
+                    v["parts"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({ "type": t, "attributes": op["values"] }));
+                }
                 "detach" => {
                     let v = f.views.get_mut(op["id"].as_str().unwrap()).unwrap();
                     let t = op["type"].clone();
@@ -432,6 +444,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0, "foreignTypes": 0 },
             "readers": { "channels": 2, "granted": 1, "removedAdopted": 0, "roomMoved": 0 },
             "rooms": { "placed": 1, "withoutRoom": 0 },
+            "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0 },
             "frozenSkipped": 4,
             "doclingBacklog": 5,
             "failed": 0,
@@ -545,6 +558,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0, "foreignTypes": 0 },
             "readers": { "channels": 2, "granted": 0, "removedAdopted": 0, "roomMoved": 0 },
             "rooms": { "placed": 0, "withoutRoom": 0 },
+            "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0 },
             "frozenSkipped": 2,
             "doclingBacklog": 0,
             "failed": 0,
@@ -561,7 +575,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
 fn every_step_is_repeatable_on_its_own() {
     // the report only reads
     for step in Step::ALL.into_iter().filter(|s| *s != Step::Report) {
-        let mut f = stock();
+        let mut f = if step.name().starts_with("task") { task_stock() } else { stock() };
         let mut run = Run::default();
         let mut cursor = Some(Cursor::start(step));
         while let Some(c) = cursor.filter(|c| c.step != Step::Report) {
@@ -1312,8 +1326,19 @@ fn the_report_reads_the_marks_in_calls_of_their_own() {
         if let Some(t) = tries {
             a["tries"] = json!(t);
         }
-        json!({ "id": format!("m{i:04}"), "types": [{ "type": "dms:UpgradeFailure" }],
-                "parts": [{ "type": "dms:UpgradeFailure", "attributes": a }], "references": {} })
+        let mut m = json!({ "id": format!("m{i:04}"), "types": [{ "type": "dms:UpgradeFailure" }],
+                "parts": [{ "type": "dms:UpgradeFailure", "attributes": a }], "references": {} });
+        // a final mark carries its task already (the step tasks writes nothing for it)
+        if tries == Some(3) {
+            let subject = crate::task::mark_subject(&format!("o{i:04}"), None, "mdplain", 3, None);
+            m["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+            m["parts"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({ "type": "tasks:Task", "attributes": {
+                "subject": subject, "status": "open", "role": "dms:stockResponsible" } }));
+        }
+        m
     };
     // 1200 final marks; marks below three and of 0.5.1 (no tries) do not count
     let mut objects: Vec<Value> = (1..=1200).map(|i| mark(i, Some(3))).collect();
@@ -1322,10 +1347,15 @@ fn the_report_reads_the_marks_in_calls_of_their_own() {
     objects.push(rendition(doc("d01", Some(PDF)), "text", "ok", 1));
     let mut f = tenant(objects, &[]);
     let c = clerk();
-    let out = upgrade_stock(&c, &f, &json!({})).unwrap();
+    let mut out = upgrade_stock(&c, &f, &json!({})).unwrap();
     assert_eq!(out["renderRecords"]["created"], 1);
-    assert_eq!(out["next"], json!({ "step": "report", "after": null, "pass": 1 }));
     apply(&mut f);
+    // the step tasks reads the final marks, 50 per call, and writes nothing for them
+    while out["next"]["step"] != "report" {
+        out = upgrade_stock(&c, &f, &json!({ "next": out["next"] })).unwrap();
+        assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
+    }
+    assert_eq!(out["next"], json!({ "step": "report", "after": null, "pass": 1 }));
     let out = upgrade_stock(&c, &f, &json!({ "next": out["next"] })).unwrap();
     assert!(f.orders.borrow().is_empty());
     let next = out["next"].clone();
@@ -2072,4 +2102,186 @@ fn a_channel_of_another_modules_type_loses_its_readers() {
     let (out, _, _) = upgrade_all(&mut f);
     assert_eq!(out["readers"]["removedAdopted"], 1);
     assert_eq!(f.views["m1"]["references"]["channelReaders"], json!([]));
+}
+
+/// A task part on a view.
+fn with_task(mut v: Value, role: &str, subject: &str) -> Value {
+    v["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+    v["parts"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task",
+        "attributes": { "subject": subject, "status": "open", "role": role } }));
+    v
+}
+
+fn titled(mut v: Value, title: &str) -> Value {
+    v["parts"][0]["attributes"]["title"] = json!(title);
+    v
+}
+
+fn failing(mut v: Value) -> Value {
+    let a = &mut v["parts"][0]["attributes"];
+    a["state"] = json!("failing");
+    a["errorRun"] = json!(4);
+    a["lastError"] = json!("imap.auth");
+    a["lastErrorAt"] = json!(TRIED);
+    v
+}
+
+fn record(id: &str, type_: &str, attrs: Value) -> Value {
+    json!({ "id": id, "rooms": ["dms-work"], "types": [{ "type": type_ }], "parts": [{ "type": type_, "attributes": attrs }], "references": {} })
+}
+
+/// What the step `tasks` finds: failing channels (with a room dms made, adopted, with a task of
+/// another module, with an outdated task of dms), rendering and unpacking records given up and
+/// not, final failure marks and one below.
+fn task_stock() -> Fake {
+    let room = |id: &str, parent: &str| json!({ "id": id, "types": [{ "type": "base:Room" }], "references": { "parent": [parent] } });
+    tenant(
+        vec![
+            room("r-cf", "r-dms"),
+            room("r-cs", "r-dms"),
+            room("r-cx", "r-dms"),
+            room("r-ad", "r-mail"),
+            failing(channel_with("cf", "r-cf", &[])),
+            with_task(failing(channel_with("cs", "r-cs", &[])), "dms:intakeResponsible", "old subject"),
+            with_task(failing(channel_with("cx", "r-cx", &[])), "mail:owner", "theirs"),
+            failing(channel_with("ca", "r-ad", &[])),
+            titled(doc("d1", None), "Invoice"),
+            record(
+                "rr1",
+                "dms:RenderRecord",
+                json!({ "documentId": "d1", "mediaType": PDF, "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3 }),
+            ),
+            record(
+                "rr2",
+                "dms:RenderRecord",
+                json!({ "documentId": "d2", "mediaType": PDF, "hasMd": false, "mdStage": "text", "mdOutcome": "failed", "mdTries": 3 }),
+            ),
+            record(
+                "ur1",
+                "dms:UnpackRecord",
+                json!({ "documentId": "gone", "unpackOutcome": "failed", "unpackTries": 3, "unpackParts": 0, "unpackBytes": 0 }),
+            ),
+            record(
+                "uf1",
+                "dms:UpgradeFailure",
+                json!({ "objectId": "d1", "step": "binders", "tries": 3, "cause": "rights.denied" }),
+            ),
+            record(
+                "uf2",
+                "dms:UpgradeFailure",
+                json!({ "objectId": "d2", "step": "binders", "tries": 2 }),
+            ),
+        ],
+        &[],
+    )
+}
+
+/// The step `tasks` gives each open object of a dms process its task, brings an outdated subject
+/// up to date, leaves adopted channels and task parts of other modules alone, and writes nothing
+/// on a second run.
+#[test]
+fn the_step_tasks_gives_open_objects_their_task_once() {
+    let mut f = task_stock();
+    let (out, _, _) = upgrade_all(&mut f);
+    assert_eq!(
+        out["tasks"],
+        json!({ "channels": 4, "renderRecords": 1, "unpackRecords": 1, "marks": 1,
+                "attached": 4, "updated": 1, "detached": 0, "foreign": 1 })
+    );
+    let task = |id: &str| {
+        f.views[id]["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["type"] == "tasks:Task")
+            .map(|p| p["attributes"].clone())
+    };
+    assert_eq!(
+        task("cf"),
+        Some(
+            json!({ "subject": "Channel \"cf\" failing; 4 errors in a row, last imap.auth at 2026-01-02T03:04:05Z",
+                     "status": "open", "role": "dms:intakeResponsible" })
+        )
+    );
+    assert_eq!(
+        task("cs").unwrap()["subject"],
+        task("cf").unwrap()["subject"].as_str().unwrap().replace("\"cf\"", "\"cs\"")
+    );
+    assert_eq!(
+        task("cx"),
+        Some(json!({ "subject": "theirs", "status": "open", "role": "mail:owner" }))
+    );
+    assert_eq!(task("ca"), None, "an adopted channel's process is its module's");
+    assert_eq!(
+        task("rr1"),
+        Some(
+            json!({ "subject": "Rendering of \"Invoice\" given up: stage docling failed 3 times", "status": "open", "role": "dms:preparationResponsible" })
+        )
+    );
+    assert_eq!(task("rr2"), None, "a PDF's text layer hands on to docling");
+    assert_eq!(
+        task("ur1"),
+        Some(
+            json!({ "subject": "Unpacking of \"gone\" given up: failed 3 times", "status": "open", "role": "dms:preparationResponsible" })
+        )
+    );
+    assert_eq!(
+        task("uf1"),
+        Some(
+            json!({ "subject": "Stock upgrade passes over \"Invoice\" (d1) in step binders after 3 failures: rights.denied",
+                     "status": "open", "role": "dms:stockResponsible" })
+        )
+    );
+    assert_eq!(task("uf2"), None);
+    // repeatable: nothing written the second time
+    let (again, _, orders) = upgrade_all(&mut f);
+    assert_eq!(orders, 0, "{again}");
+    assert_eq!(
+        again["tasks"],
+        json!({ "channels": 4, "renderRecords": 1, "unpackRecords": 1, "marks": 1,
+                "attached": 0, "updated": 0, "detached": 0, "foreign": 1 })
+    );
+}
+
+/// A real failure that makes a mark final attaches the task in the same order as the mark; a run
+/// with `retryFailed` deletes the mark, and its task part with it (no detach before a delete).
+#[test]
+fn a_final_mark_carries_its_task_and_goes_with_it() {
+    let mut f = tenant(
+        vec![
+            titled(doc("d1", None), "Invoice"),
+            record(
+                "uf1",
+                "dms:UpgradeFailure",
+                json!({ "objectId": "d1", "step": "binders", "tries": 2, "cause": "x" }),
+            ),
+        ],
+        &[],
+    );
+    let failure = crate::upgrade::Failure {
+        step: Step::Binders,
+        id: "d1".into(),
+        cause: "rights.denied".into(),
+        tries: 3,
+    };
+    let mut cursor = Cursor::start(Step::Binders);
+    cursor.failure = Some(failure);
+    let mut run = Run::default();
+    section(&f, &mut run, cursor).unwrap();
+    let ops = f.ops();
+    assert_eq!(ops.len(), 2, "{ops:?}");
+    assert_eq!(ops[0]["op"], "update");
+    assert_eq!(
+        ops[1],
+        json!({ "op": "attach", "id": "uf1", "type": "tasks:Task", "values": {
+            "subject": "Stock upgrade passes over \"Invoice\" (d1) in step binders after 3 failures: rights.denied",
+            "status": "open", "role": "dms:stockResponsible" } })
+    );
+    assert_eq!(run.report.tasks_attached, 1);
+    apply(&mut f);
+    let out = upgrade_stock(&clerk(), &f, &json!({ "retryFailed": true })).unwrap();
+    assert_eq!(out["failures"]["cleared"], 1);
+    let ops = f.ops();
+    assert!(ops.iter().any(|o| *o == json!({ "op": "delete", "id": "uf1" })));
+    assert!(!ops.iter().any(|o| o["op"] == "detach"), "{ops:?}");
 }

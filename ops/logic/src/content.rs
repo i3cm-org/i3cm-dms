@@ -91,8 +91,12 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
             ops.extend(new_render_record(id, media.as_deref().unwrap_or(""), has_md));
             created.push("render");
         }
-        (Some((r, _)), true) if replaced => {
-            ops.push(json!({ "op": "update", "id": r, "types": { RENDER_RECORD: reset_render_values(media.as_deref().unwrap_or("")) } }));
+        (Some((r, rv)), true) if replaced => {
+            let reset = reset_render_values(media.as_deref().unwrap_or(""));
+            // new content starts the work again: the task of a rendering given up goes
+            let task = crate::task::record_task_ops(RENDER_RECORD, r, rv, &reset, Some(&view));
+            ops.push(json!({ "op": "update", "id": r, "types": { RENDER_RECORD: reset } }));
+            ops.extend(task);
         }
         (Some((r, _)), false) if replaced => ops.push(json!({ "op": "delete", "id": r })),
         _ => {}
@@ -142,8 +146,11 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
             ops.extend(new_unpack_record(id, state));
             created.push("unpack");
         }
-        (Some((r, _)), true) if replaced => {
-            ops.push(json!({ "op": "update", "id": r, "types": { UNPACK_RECORD: reset_unpack_values(state) } }));
+        (Some((r, rv)), true) if replaced => {
+            let reset = reset_unpack_values(state);
+            let task = crate::task::record_task_ops(UNPACK_RECORD, r, rv, &reset, Some(&view));
+            ops.push(json!({ "op": "update", "id": r, "types": { UNPACK_RECORD: reset } }));
+            ops.extend(task);
         }
         (Some((r, _)), false) if replaced => ops.push(json!({ "op": "delete", "id": r })),
         _ => {}

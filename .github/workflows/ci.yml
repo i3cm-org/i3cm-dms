@@ -24,6 +24,10 @@ jobs:
       # The kernel the module is built against: the tag of release 0.12.7 (commit 4e234f9). The
       # component still uses WIT i3cm:module@0.11.0, which that kernel keeps running.
       kernel-ref: v0.12.7
+      # The required module tasks (the oldest release the module supports; the same package as in
+      # kernel-model below): its types are in the catalog the module is checked against.
+      module-deps: |
+        https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.2/tasks-0.7.0-alpha.2.tar.gz 5bde1e5d039d561bfb415b4164bfa0ec39be9207ca9f1dd070a19638a9c7de2d
 
   # Loads the module's part into the kernel's model, whose checks (hook ends, paths, profiles)
   # typecat leaves to the kernel. minKernel in i3cm/module.ts, kernel-ref above, the kernel tag
@@ -53,9 +57,16 @@ jobs:
           refs=$(sed -n 's/^ *\(kernel-ref\|ref\): \(v[0-9.]*\).*/\2/p' .github/workflows/ci.yml | sort -u)
           [ "$refs" = "v$min" ] || { echo "::error::minKernel $min, kernel refs in ci.yml: $refs"; exit 1; }
       - name: Catalog with the module's part
+        env:
+          # the required module tasks, the same package as module-deps of the job ci
+          TASKS_URL: https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.2/tasks-0.7.0-alpha.2.tar.gz
+          TASKS_SHA256: 5bde1e5d039d561bfb415b4164bfa0ec39be9207ca9f1dd070a19638a9c7de2d
         run: |
           (cd .i3cm-kernel/tools/typecat && npm ci --no-audit --no-fund)
-          node .i3cm-kernel/tools/typecat/typecat.mjs .i3cm-kernel/types --module . --out "$RUNNER_TEMP/catalog.json"
+          f="$RUNNER_TEMP/$(basename "$TASKS_URL")"
+          curl -fsSL --proto '=https' -o "$f" "$TASKS_URL"
+          echo "$TASKS_SHA256  $f" | sha256sum -c -
+          node .i3cm-kernel/tools/typecat/typecat.mjs .i3cm-kernel/types --module "$f" --module . --out "$RUNNER_TEMP/catalog.json"
       - name: Load into the kernel's model
         run: cargo run --locked --release --manifest-path tools/catalog-check/Cargo.toml -- "$RUNNER_TEMP/catalog.json"
 

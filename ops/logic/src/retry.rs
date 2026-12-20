@@ -22,7 +22,7 @@ use crate::loose::{LOOSE_OF, check_binding, is_carriers, is_loose_of, loose_of};
 use crate::parts::{PARTS_PER_CALL, plan_delete_parts};
 use crate::records::{
     DONE_NO_CONTENT, done, find_records, heal_gone, new_render_record, new_unpack_record, record_media_type, renderable,
-    reset_render_record, reset_unpack_values, unpackable,
+    reset_render_record, reset_render_values, reset_unpack_values, unpackable,
 };
 use crate::view::{all_ends, attribute, has_type, is_frozen, is_mail, listed, media_type, rooms_of};
 use crate::{
@@ -189,6 +189,14 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
                 .or_else(|| attribute(rv, RENDER_RECORD, "mediaType").and_then(Value::as_str).map(String::from))
                 .unwrap_or_default();
             ops.push(reset_render_record(r, &m));
+            // starting again ends the task of a rendering given up
+            ops.extend(crate::task::record_task_ops(
+                RENDER_RECORD,
+                r,
+                rv,
+                &reset_render_values(&m),
+                Some(view),
+            ));
         }
         None if renderable(media.as_deref()) => {
             ops.extend(new_render_record(id, media.as_deref().unwrap_or(""), false));
@@ -258,7 +266,13 @@ fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
         Value::Object(reset_unpack_values(None))
     };
     match records.first() {
-        Some((r, _)) => ops.insert(0, json!({ "op": "update", "id": r, "types": { UNPACK_RECORD: values } })),
+        Some((r, rv)) => {
+            // starting again ends the task of an unpacking given up
+            if let Some(v) = values.as_object() {
+                ops.extend(crate::task::record_task_ops(UNPACK_RECORD, r, rv, v, Some(view)));
+            }
+            ops.insert(0, json!({ "op": "update", "id": r, "types": { UNPACK_RECORD: values } }))
+        }
         None => {
             let mut new = new_unpack_record(id, None);
             if let (Some(create), Some(v)) = (new[0]["types"][UNPACK_RECORD].as_object_mut(), values.as_object()) {

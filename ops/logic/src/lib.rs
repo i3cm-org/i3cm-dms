@@ -47,6 +47,7 @@ pub mod records;
 pub mod render;
 pub mod retry;
 pub mod source;
+pub mod task;
 pub mod text;
 pub mod time;
 pub mod unpack;

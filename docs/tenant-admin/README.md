@@ -1,6 +1,6 @@
 # Setting up documents in a tenant
 
-> Describes module 0.5.4 (requires kernel 0.12.4 or later). What
+> Describes module 0.5.4 (requires kernel 0.12.4 or later) and what 0.6.0 adds, marked "since". What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md). In 0.5 the readers of
 > scan sources are assigned by hand (see below); since 0.6.0-alpha.2 the module makes these
 > assignments from a channel's readers itself.
@@ -48,9 +48,9 @@ assignment names, and in the rooms below it.
 | `sourceAdmin` | `dms` | reads, writes and creates channels and scan sources and names their readers (which grants them, since 0.6.0-alpha.2); deletes them through `deleteChannel` and `deleteScanSource` only; reads accounts and groups. Since 0.6.0-alpha.1 the same as `channelAdmin`, kept for one release |
 | `channelAdmin` | `dms` | as `sourceAdmin` (since 0.6.0-alpha.1): needed for `createChannel`, `createScanSource` (which creates `dms:Channel+dms:ScanSource`) and `setChannelState` |
 | `channelReader` | `dms-nobody` (empty) | reads documents, images and channels. Meant to be assigned at the room of a channel (since 0.6.0-alpha.1); `sourceReader` reads channels as well |
-| `intakeResponsible` | root | reads every channel and writes its name, description and location (its readers too until 0.6.0-alpha.1; naming readers grants and is for channel admins since 0.6.0-alpha.2); sets the state through `setChannelState`; reads accounts and groups (since 0.6.0-alpha.1). Room, kind and `ingestTypes`/`ingestRooms` are written by the module only |
-| `preparationResponsible` | root; records in `dms-work` | reads rendering and unpacking records (with their earlier versions), documents and images (since 0.6.0-alpha.1); since 0.6.0-alpha.2 calls `retry` itself for documents with a record of that kind. **It reads every document and image of the tenant**, in every room: give it only to people who may see all documents |
-| `stockResponsible` | `dms-work`; `dms` | reads the failure marks of `upgradeStock` (since 0.6.0-alpha.1); since 0.6.0-alpha.2 calls `upgradeStock` itself; the module recognises it by `create` on the failure marks in `dms-work`, which no other profile shipped carries: whoever holds that right may run the upgrade. Its holders may also create failure marks, and the upgrade passes over every object that has one |
+| `intakeResponsible` | root | reads every channel and writes its name, description and location (its readers too until 0.6.0-alpha.1; naming readers grants and is for channel admins since 0.6.0-alpha.2); sets the state through `setChannelState`; reads accounts and groups (since 0.6.0-alpha.1). Room, kind and `ingestTypes`/`ingestRooms` are written by the module only. Since 0.6.0-alpha.3 reads and writes the tasks (`tasks:Task`) in `dms`: those of failing channels |
+| `preparationResponsible` | root; records in `dms-work` | reads rendering and unpacking records (with their earlier versions), documents and images (since 0.6.0-alpha.1); since 0.6.0-alpha.2 calls `retry` itself for documents with a record of that kind. **It reads every document and image of the tenant**, in every room: give it only to people who may see all documents. Since 0.6.0-alpha.3 reads and writes the tasks (`tasks:Task`) in `dms-work`: those of renderings and unpackings given up |
+| `stockResponsible` | `dms-work`; `dms` | reads the failure marks of `upgradeStock` (since 0.6.0-alpha.1); since 0.6.0-alpha.2 calls `upgradeStock` itself; the module recognises it by `create` on the failure marks in `dms-work`, which no other profile shipped carries: whoever holds that right may run the upgrade. Its holders may also create failure marks, and the upgrade passes over every object that has one. Since 0.6.0-alpha.3 reads and writes the tasks (`tasks:Task`) in `dms-work`: those of final failure marks |
 
 `keeper` and `roomMaker` belong to the module's own identities, the carriers `system` and `rooms`,
 which act only inside the module's operations and hooks. They are not meant for accounts.
@@ -194,6 +194,40 @@ them from the scan source's `room` and `readers`, which stay one more version an
 Only the module links or unlinks a channel's room (`dms.channel_managed` for anyone else): make
 channels with `createChannel` or `createScanSource`, not by creating `dms:Channel` objects
 directly, which get no room and take nothing. Readers may be named by every writer of channels.
+
+## Tasks (since 0.6.0-alpha.3)
+
+The module hands the work of its three responsible roles to the module `tasks` (0.7.0-alpha.2 or
+later, which the tenant must have): it attaches a task (`tasks:Task`) to the object that needs a
+person and takes it off when the need is gone. A task names a **role**, not a person:
+
+| Task | Role | Attached to | Subject (example) | Taken off when |
+|---|---|---|---|---|
+| a channel made by `dms` is failing (three error reports in a row) | `dms:intakeResponsible` | the channel | `Channel "Scanner 2" failing since 2026-12-18T10:00:00Z; 4 errors in a row, last imap.auth at …` | the channel works again (`reportChannel` with `ok`) or is set to `active`, `paused` or `retired` |
+| a rendering given up (the last stage failed three times) | `dms:preparationResponsible` | the document's rendering record | `Rendering of "Invoice 4711" given up: stage docling failed 3 times` | `retry`, a later success, `md` written another way, or the record goes with its document |
+| an unpacking given up (failed three times) | `dms:preparationResponsible` | the archive's unpacking record | `Unpacking of "scans.zip" given up: failed 3 times` | `retry`, a later success, or the record goes with its archive |
+| an object `upgradeStock` passes over for good (failed three times) | `dms:stockResponsible` | the failure mark | `Stock upgrade passes over "Invoice 4711" (<id>) in step binders after 3 failures: rights.denied` | `retryFailed`, or the mark is deleted |
+
+The subject of a failing channel follows each error report. Retiring a channel while it fails takes
+its task off: a retired channel needs no one. A channel adopted from another module gets no task
+of `dms`: the module that owns it runs its process and may attach its own task. A task whose role
+is not one of `dms` (another module's, or one attached by hand) is left as it is.
+
+**Who sees them.** Assign the role profiles as before; each now reads and writes the tasks where
+its objects lie (`intakeResponsible` in `dms`, the rooms of channels included,
+`preparationResponsible` and `stockResponsible` in `dms-work`). Holders find their tasks in the
+views "Open" and "By role" of the module `tasks`, and through the named filters of `dms`:
+`@dms:intakeTasks`, `@dms:preparationTasks` and `@dms:stockTasks` (each lists the open tasks,
+statuses `open`, `in_progress` and `waiting`, of its role), for example
+`GET /v1/types/tasks:Task/objects?where=@dms:intakeTasks`.
+
+**No assignee and no due date.** Until the kernel lets a view filter on the profiles a person
+holds, the module sets neither `assignees` nor `due` on these tasks; a holder of the role may
+assign one to a person through `tasks`. A holder may also set a task to `done`; while its object
+is still open the module sets it back to `open` the next time it writes that object.
+
+**After the upgrade** to 0.6.0-alpha.3, a run of `upgradeStock` gives what is already open its task
+(see [../operator/README.md](../operator/README.md#upgrading-to-060-alpha3)).
 
 ## Rooms
 

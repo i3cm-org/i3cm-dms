@@ -42,6 +42,15 @@ correction back:
 | `no_content` | `render`, `retry` with `what: "render"`: the document's content was removed | deleted its rendering record, so that the document leaves the work lists; its texts stay |
 | `no_content` | `addParts`, `finishUnpack`: the archive's content was removed (since 0.5.4; before, `dms.no_content`) | deleted the archive's unpacking records (never a rendering record), so that the archive leaves `needsUnpack`; its parts and texts stay, no try is counted and none of the call's parts is stored. If the same content comes back, the parts stored before the removal stay: an unpacker gets `dms.duplicate_part` for them and leaves them out, and a clerk can clear them with `retry` (`what: "unpack"`) |
 
+**Tasks** (since 0.6.0-alpha.3). Every write of a record by the carrier
+brings the record's task in step in the same order (see
+[types.md](types.md#tasks-since-060-alpha3)): the third failed try at the last
+stage (`render` with `failed`, `finishUnpack` with `failed`) attaches
+`tasks:Task` for `dms:preparationResponsible`, a later success, `md` written
+another way (`onText`, `md_present`) or `retry` detaches it. A record deleted
+(`document_gone`, `no_content`, `onGone`, `sweepRecords`) takes its task part
+with it; no `detach` is ordered before the delete.
+
 An answer with `done` stored nothing of the call: release the lock and take
 the next record. Versions 0.5.0-alpha.2 to alpha.4 also answered
 `frozen_archive` for a frozen archive (and closed its record with `skipped`,
@@ -453,7 +462,16 @@ their parameters, answers and errors in the client contract
   the caller's view or the carrier's (each lists only rooms it may read, and
   the carrier sees no object without a type of `dms`); when neither lists it,
   the carrier attaches first, reads the object again and fails the call if
-  the room is not among its rooms (since 0.6.0-alpha.3).
+  the room is not among its rooms (since 0.6.0-alpha.3). A task part
+  (`tasks:Task`) at the object is no type of an owner: it does not count
+  as a type outside `dms`.
+- **Tasks** (since 0.6.0-alpha.3). `reportChannel` writes `failingSince` when
+  the channel turns `failing` and empties it when it leaves; at a channel whose
+  room `dms` made it attaches, updates or detaches the task of
+  `dms:intakeResponsible` in the same order. `setChannelState` to another state
+  than `failing` takes the task off (and empties `failingSince`) through the
+  carrier, after the caller's write, in the same call; a channel retired while
+  failing loses its task as well. Adopted channels get no task of `dms`.
 - `import` takes `channel` (alias `source`): a channel whose `ingestTypes` lack
   `dms:Document` is `dms.bad_channel`; the right to deliver is checked before
   the state; it links `dms:Document.channel` and sets `lastImportAt` of the
@@ -715,7 +733,10 @@ its rooms (asked as `create@dms:Binder`, as for `file`), or, since
 of that kind); renderers, unpackers and importers cannot call it (`rights.denied`). The same holds for frozen
 documents. A document that is gone answers `done: "document_gone"` after its
 records are deleted; that needs the right of `sweepRecords` (a clerk in the
-module room). Everything as the module's carrier, in one order:
+module room). Everything as the module's carrier, in one order; since
+0.6.0-alpha.3 the order also takes off the task of a rendering or unpacking
+given up (`detach` of `tasks:Task` at the record, role
+`dms:preparationResponsible`):
 
 - `render`: the rendering record is reset (every field of the attempt empty,
   `mdTries = 0`, `hasMd = false`, `mediaType` from the document; also
@@ -857,7 +878,17 @@ The steps, in this order:
    filing rule then holds it there and ends its placement in `dms`. Counted in
    `rooms.placed`; a document whose channel has no room stays and is counted in
    `rooms.withoutRoom`.
-9. **Report** (`report`). Counts the final failure marks (below) for the last
+9. **Tasks** (since 0.6.0-alpha.3), in four parts `taskChannels`,
+   `taskRenderRecords`, `taskUnpackRecords` and `taskMarks`: each failing
+   channel whose room `dms` made, each record given up and each final failure
+   mark gets its task (`tasks:Task`, see [types.md](types.md#tasks-since-060-alpha3)),
+   or its subject brought up to date; a task in step writes nothing, so a
+   second run writes nothing. Counted in `tasks`: `channels`, `renderRecords`,
+   `unpackRecords`, `marks` (looked at), `attached`, `updated`, `detached`
+   and `foreign` (an open object whose task part has a role outside `dms`:
+   left). Adopted channels are looked at and get none. The lifecycle hook
+   writes no tasks.
+10. **Report** (`report`). Counts the final failure marks (below) for the last
    answer. It only reads, in a call of its own: a call that handled objects
    ends before it (`next` names the step `report`), so that a slow report
    never takes the last section's work back with it. It reads at most 1000
@@ -878,6 +909,7 @@ over drops out of it:
 | 6 | `dms:upgradeChannel` | documents with `source`, without `channel`, not frozen |
 | 7 | `dms:upgradeReaders` | channels with a room, not frozen: whether a reader or an assignment is missing is no filter, so this step compares |
 | 8 | `dms:upgradeRoom` | documents with `channel` that lie in no channel's room (`not(_room.channel.exists())`), not frozen |
+| 9 | `dms:upgradeTaskChannels`, `dms:upgradeTaskRenderRecords`, `dms:upgradeTaskUnpackRecords`, `dms:upgradeTaskMarks` | failing channels with a room (the step passes over adopted ones), records given up, final marks; they stay in the search while open, and a pass ends when nothing is written |
 
 A query may follow reference ends only through a named filter alone, so
 these are named filters, not expressions of the operation. Frozen

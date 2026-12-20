@@ -96,7 +96,14 @@ fn tries_count_per_family_and_old_optional_values_are_cleared() {
     assert_eq!(op["types"][RR]["mdTries"], 3);
     assert!(op["types"][RR]["mdNote"].is_null() && op["types"][RR].get("mdNote").is_some());
     assert_eq!(op["types"][RR]["hasMd"], false);
-    assert!(system.ops().is_empty(), "no texts without ok");
+    // no texts without ok; the third failure at the last stage gives the rendering up: the task of
+    // the role responsible for the preparation, attached to the record by the carrier
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "attach", "id": REC, "type": "tasks:Task", "values": {
+            "subject": "Rendering of \"x\" given up: stage docling failed 3 times", "status": "open",
+            "role": "dms:preparationResponsible" } })]
+    );
 
     let (caller, system) = hosts(doc("application/pdf", &[], Some(("docling", 1)), &[]));
     assert_eq!(render(&caller, &system, &bare("text", "poor"), NOW).unwrap()["tries"], 1);
@@ -1200,4 +1207,41 @@ fn poor_without_md_at_other_last_stages_is_empty_and_in_no_list() {
             assert!(!super::filters::record_in(list, &record), "{media} in {list}");
         }
     }
+}
+
+/// A rendering given up gets its task (above, `tries_count_per_family_and_old_optional_values_are_cleared`);
+/// a later success takes it off; a PDF's text layer failing three times hands on to docling and
+/// gets none; a task part of another module is left as it is.
+#[test]
+fn rendering_given_up_carries_a_task_until_it_comes_through() {
+    let with_task = |system: Fake, role: &str| {
+        let mut system = system;
+        let v = system.views.get_mut(REC).unwrap();
+        v["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+        v["parts"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task",
+            "attributes": { "subject": "s", "status": "open", "role": role } }));
+        let v = v.clone();
+        system.query_items = vec![v];
+        system
+    };
+    let mut d = doc("application/pdf", &[], Some(("docling", 3)), &[]);
+    d["_record"]["mdOutcome"] = json!("failed");
+    let (caller, system) = hosts(d.clone());
+    let system = with_task(system, "dms:preparationResponsible");
+    render(&caller, &system, &ok_params(), NOW).unwrap();
+    let ops = system.ops();
+    assert_eq!(
+        ops.last().unwrap(),
+        &json!({ "op": "detach", "id": REC, "type": "tasks:Task" }),
+        "{ops:?}"
+    );
+    // the text layer of a PDF failing a third time: docling comes next, nothing is given up
+    let (caller, system) = hosts(doc("application/pdf", &[], Some(("text", 2)), &[]));
+    render(&caller, &system, &bare("text", "failed"), NOW).unwrap();
+    assert!(system.ops().is_empty(), "{:?}", system.ops());
+    // another module's task: untouched, also when the rendering is given up
+    let (caller, system) = hosts(doc("application/pdf", &[], Some(("docling", 2)), &[]));
+    let system = with_task(system, "audit:reviewer");
+    render(&caller, &system, &bare("docling", "failed"), NOW).unwrap();
+    assert!(system.ops().is_empty(), "{:?}", system.ops());
 }

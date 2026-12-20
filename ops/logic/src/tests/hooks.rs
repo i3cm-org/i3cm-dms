@@ -262,3 +262,32 @@ fn a_deleted_document_takes_its_failure_marks_along() {
     assert_eq!(out, json!({ "deleted": 1 }));
     assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": "mark-1" })]);
 }
+
+/// `md` written on any way (a person typed it) after the rendering was given up: the record says
+/// `hasMd`, and the task of the given-up rendering comes off in the same order. A deleted document
+/// deletes its records, task parts and all, without a detach before the delete.
+#[test]
+fn md_written_after_giving_up_takes_the_task_off() {
+    let mut rec = record(
+        RR,
+        RREC,
+        json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3 }),
+    );
+    rec["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+    rec["parts"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task",
+        "attributes": { "subject": "s", "status": "open", "role": "dms:preparationResponsible" } }));
+    let f = carrier("application/pdf", &[("dms:md", MD)], vec![rec.clone()]);
+    on_text(&f, &hook()).unwrap();
+    assert_eq!(
+        f.ops(),
+        vec![
+            json!({ "op": "text", "id": ID, "textType": "dms:mdplain", "content": plain(MD) }),
+            json!({ "op": "update", "id": RREC, "types": { RR: { "hasMd": true } } }),
+            json!({ "op": "detach", "id": RREC, "type": "tasks:Task" }),
+        ]
+    );
+    let mut f = carrier("application/pdf", &[], vec![rec]);
+    f.views.remove(ID);
+    on_gone(&f, &json!({ "id": ID, "deleted": true })).unwrap();
+    assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": RREC })]);
+}

@@ -430,8 +430,8 @@ fn every_filter_stays_within_the_kernels_term_limit() {
     }
     assert_eq!(
         seen,
-        LISTS.len() + 3,
-        "the five render lists, the two of docling after and needsUnpack"
+        LISTS.len() + 5,
+        "the five render lists, the two of docling after, needsUnpack and the two records given up"
     );
 }
 
@@ -668,5 +668,83 @@ fn docling_after_takes_provisional_texts_of_pdfs_and_texts_of_the_former_ocr() {
         assert_eq!(lists(&d), only(&["needsMdDoclingBacklog"]), "{r:?}");
         let done = at(PDF, true, r, Some(("ok", Some(1))), Some(true));
         assert!(lists(&done).is_empty() && queue(&done).is_none(), "{r:?} after ok");
+    }
+}
+
+/// The step `tasks` of `upgradeStock` finds exactly the rendering records the module treats as given
+/// up (`crate::task::given_up`): without `md`, failed three times at the last stage of their media
+/// type, so in none of the work lists any more. A PDF whose text layer failed goes on to docling,
+/// and a record of the former family `ocr` goes to docling: neither is given up.
+#[test]
+fn records_given_up_are_those_the_step_tasks_finds() {
+    let (_, render) = named(&["upgradeTaskRenderRecords"]).pop().unwrap();
+    let mut media: Vec<&str> = FAMILIES.iter().flat_map(|(_, t)| t.iter().copied()).collect();
+    media.sort();
+    media.dedup();
+    let mut given_up = 0;
+    for m in &media {
+        for md in [false, true] {
+            let mut renditions = vec![None];
+            for stage in STAGES {
+                for outcome in OUTCOMES {
+                    for tries in 0..=4 {
+                        renditions.push(Some((stage, outcome, tries)));
+                    }
+                }
+            }
+            for r in renditions {
+                let doc = Doc {
+                    md,
+                    media: m,
+                    rendition: r,
+                    unpack: None,
+                    state: None,
+                    docling: None,
+                    backlog: None,
+                };
+                let a = attributes(&doc);
+                let code = crate::task::given_up(crate::RENDER_RECORD, |n| a.get(n));
+                assert_eq!(matches(&render, &doc), code, "{m} md={md} {r:?}");
+                // given up means: in no work list
+                if code {
+                    assert!(expected(&doc).is_empty(), "{m} {r:?} is given up but listed");
+                    given_up += 1;
+                }
+                // failed three times at a stage that hands on is not given up
+                if let Some(("text", "failed", t)) = r
+                    && *m == PDF
+                    && t >= 3
+                {
+                    assert!(!code);
+                }
+            }
+        }
+    }
+    assert!(given_up > 0);
+
+    let (_, unpack) = named(&["upgradeTaskUnpackRecords"]).pop().unwrap();
+    for state in [None, Some("waiting"), Some("stale")] {
+        for outcome in ["partial", "ok", "empty", "skipped", "failed"] {
+            for tries in 0..=4 {
+                let doc = Doc {
+                    md: false,
+                    media: "application/zip",
+                    rendition: None,
+                    unpack: Some((outcome, tries, 0)),
+                    state,
+                    docling: None,
+                    backlog: None,
+                };
+                let mut a = Map::new();
+                a.insert("unpackOutcome".into(), json!(outcome));
+                a.insert("unpackTries".into(), json!(tries));
+                if let Some(s) = state {
+                    a.insert("unpackState".into(), json!(s));
+                }
+                let code = crate::task::given_up(crate::UNPACK_RECORD, |n| a.get(n));
+                assert_eq!(matches(&unpack, &doc), code, "{state:?} {outcome} {tries}");
+                assert_eq!(code, state.is_none() && outcome == "failed" && tries >= 3);
+            }
+        }
     }
 }

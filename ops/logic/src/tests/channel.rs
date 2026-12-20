@@ -1270,8 +1270,13 @@ fn module_declares_channels() {
     assert!(
         profile("preparationResponsible").contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" }"#)
     );
+    // they write only the tasks the module attached for them, in the work room
     for role in ["preparationResponsible", "stockResponsible"] {
-        assert!(!profile(role).contains(r#""write""#), "{role} writes nothing directly");
+        let p = profile(role).replace(
+            r#"{ sign: "+", art: ["read", "write"], types: ["tasks:Task"], room: "dms-work" }"#,
+            "",
+        );
+        assert!(!p.contains(r#""write""#), "{role} writes nothing else directly");
     }
     // no other profile shipped carries the markers of the two roles
     for (role, marker) in [
@@ -2018,5 +2023,138 @@ fn adopt_channel_finds_the_room_of_an_object_only_its_module_reads() {
             "{e}"
         );
         assert!(system.ops().is_empty(), "{:?}", system.ops());
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// the task of a failing channel
+
+const DMS_ROOM: &str = "r-dms";
+const ADOPTED_ROOM: &str = "r-mail-box";
+
+/// The carrier with the channel `CH` in `room` (a room dms made under `r-dms`, or one of another
+/// module), its state and attributes as given.
+fn tenant_with(channel_view: Value, room: &str) -> Fake {
+    let mut f = system_with(vec![channel_view]);
+    f.rooms = json!({ "dms": DMS_ROOM });
+    let parent = if room == ADOPTED_ROOM { "r-mail" } else { DMS_ROOM };
+    f.views.insert(
+        room.into(),
+        json!({ "id": room, "types": [{ "type": "base:Room" }], "references": { "parent": [parent] } }),
+    );
+    f
+}
+
+fn with_task(mut v: Value, role: &str, subject: &str) -> Value {
+    v["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+    v["parts"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task",
+        "attributes": { "subject": subject, "status": "open", "role": role } }));
+    v
+}
+
+/// The task operations of the last order of the carrier.
+fn task_ops(system: &Fake) -> Vec<Value> {
+    system
+        .ops()
+        .into_iter()
+        .filter(|o| o["type"] == "tasks:Task" || o["types"].get("tasks:Task").is_some())
+        .collect()
+}
+
+/// A channel dms made turns failing at the third error report in a row: the carrier attaches the
+/// task of `dms:intakeResponsible` in the same order, with a one-line subject naming the channel
+/// and since when it fails; later reports keep the subject current; a report that the stream works
+/// again takes the task off.
+#[test]
+fn a_failing_channel_carries_the_task_of_the_intake_role() {
+    let room = "r-ch-own";
+    let report_error = |system: &Fake| {
+        report_channel(
+            &importer(&[room]),
+            system,
+            &json!({ "channel": CH, "error": { "code": "imap.auth", "text": "login refused" } }),
+            NOW,
+        )
+        .unwrap()
+    };
+    let v = with_attrs(channel(CH, "Scanner 2", "folder", "active", Some(room)), json!({ "errorRun": 2 }));
+    let system = tenant_with(v.clone(), room);
+    assert_eq!(report_error(&system)["state"], "failing");
+    let subject = format!("Channel \"Scanner 2\" failing since {NOW}; 3 errors in a row, last imap.auth at {NOW}");
+    assert_eq!(update_of(&system)["failingSince"], json!(NOW));
+    assert_eq!(
+        task_ops(&system),
+        vec![json!({ "op": "attach", "id": CH, "type": "tasks:Task",
+                     "values": { "subject": subject, "status": "open", "role": "dms:intakeResponsible" } })]
+    );
+    // one order, bound to the version read
+    assert_eq!(system.orders.borrow().len(), 1);
+
+    // the next error: the subject follows
+    let failing = with_attrs(
+        channel(CH, "Scanner 2", "folder", "failing", Some(room)),
+        json!({ "errorRun": 3, "failingSince": NOW, "lastError": "imap.auth", "lastErrorAt": NOW }),
+    );
+    let system = tenant_with(with_task(failing.clone(), "dms:intakeResponsible", &subject), room);
+    report_error(&system);
+    assert_eq!(
+        task_ops(&system),
+        vec![json!({ "op": "update", "id": CH, "types": { "tasks:Task": { "subject": subject.replace("3 errors", "4 errors") } } })]
+    );
+    // the stream works again: active, the task comes off, failingSince ends
+    let system = tenant_with(with_task(failing.clone(), "dms:intakeResponsible", &subject), room);
+    report_channel(&importer(&[room]), &system, &json!({ "channel": CH, "ok": true }), NOW).unwrap();
+    assert_eq!(update_of(&system)["failingSince"], Value::Null);
+    assert!(update_of(&system).get("failingSince").is_some());
+    assert_eq!(task_ops(&system), vec![json!({ "op": "detach", "id": CH, "type": "tasks:Task" })]);
+
+    // set back by hand (paused, retired, active) while failing: the task comes off as well
+    for state in ["paused", "retired", "active"] {
+        let system = tenant_with(with_task(failing.clone(), "dms:intakeResponsible", &subject), room);
+        let caller = Fake {
+            may_on: vec![(CH.into(), "write@dms:Channel".into())],
+            ..Fake::default()
+        }
+        .with(CH, json!({ "id": CH }));
+        set_channel_state(&caller, &system, &json!({ "channel": CH, "state": state })).unwrap();
+        assert_eq!(caller.ops()[0]["types"]["dms:Channel"]["failingSince"], Value::Null, "{state}");
+        assert_eq!(
+            task_ops(&system),
+            vec![json!({ "op": "detach", "id": CH, "type": "tasks:Task" })],
+            "{state}"
+        );
+    }
+}
+
+/// No task on an adopted channel (its module runs the process and may attach its own), and a task
+/// part of another module on a channel dms made is neither changed nor taken off.
+#[test]
+fn the_task_of_a_failing_channel_leaves_others_alone() {
+    let report_error = |system: &Fake, room: &str| {
+        report_channel(
+            &importer(&[room]),
+            system,
+            &json!({ "channel": CH, "error": { "code": "imap.auth" } }),
+            NOW,
+        )
+        .unwrap()
+    };
+    let v = with_attrs(
+        channel(CH, "info@", "mailbox", "active", Some(ADOPTED_ROOM)),
+        json!({ "errorRun": 2 }),
+    );
+    let system = tenant_with(v, ADOPTED_ROOM);
+    assert_eq!(report_error(&system, ADOPTED_ROOM)["state"], "failing");
+    assert!(task_ops(&system).is_empty(), "{:?}", system.ops());
+
+    let room = "r-ch-own";
+    for state in ["active", "failing"] {
+        let v = with_attrs(channel(CH, "Scanner", "folder", state, Some(room)), json!({ "errorRun": 2 }));
+        let system = tenant_with(with_task(v.clone(), "mail:owner", "theirs"), room);
+        report_error(&system, room);
+        assert!(task_ops(&system).is_empty(), "{state}: {:?}", system.ops());
+        let system = tenant_with(with_task(v, "mail:owner", "theirs"), room);
+        report_channel(&importer(&[room]), &system, &json!({ "channel": CH, "ok": true }), NOW).unwrap();
+        assert!(task_ops(&system).is_empty(), "{state}: {:?}", system.ops());
     }
 }

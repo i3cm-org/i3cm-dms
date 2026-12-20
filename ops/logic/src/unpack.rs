@@ -242,11 +242,13 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         values.insert("unpackTreeParts".into(), json!(tree_parts));
         values.insert("unpackTreeBytes".into(), json!(tree_bytes));
     }
+    // a record given up that gets parts after all is no longer given up: its task goes
+    let task = state.task_ops(&values);
     caller.order(&state.first_update(values).expect("a record to proceed with"))?;
 
     // the parts and the counts of the tree, as the carrier; the link before the content, so that
     // the content hook finds an archive among them inside this one and lets it wait
-    let mut ops = vec![];
+    let mut ops = task;
     for (i, p) in parts.iter().enumerate() {
         let r = part_ref(id, i);
         let mut attrs = json!({ "title": p.filename, "archivePath": p.path, "archiveId": id });
@@ -357,10 +359,13 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     );
     values.insert("unpackTotal".into(), total.map_or(Value::Null, |v| json!(v)));
     values.insert("unpackTool".into(), tool.map_or(Value::Null, |v| json!(v)));
+    // the task of the role responsible for the preparation: attached when this try gives the work
+    // up (the third failure), detached when a try succeeds after it was given up
+    let task = state.task_ops(&values);
     caller.order(&state.first_update(values).expect("a record to proceed with"))?;
 
     // as the carrier: the table of contents, and the archives inside go to the work list
-    let mut ops = vec![];
+    let mut ops = task;
     if let Some(md) = md {
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
     }

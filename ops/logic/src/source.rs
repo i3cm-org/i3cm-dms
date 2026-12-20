@@ -225,8 +225,7 @@ fn delete(caller: &dyn Host, system: &dyn Host, params: &Value, scan: bool) -> R
     if !scan && is_source {
         return Err(bad_param("id", "a scan source", "delete a scan source with deleteScanSource"));
     }
-    if !scan
-        && (channel.room.as_deref().is_some_and(|r| !crate::channel::is_dms_room(system, r)) || crate::channel::has_foreign_type(&view))
+    if !scan && (channel.room.as_deref().is_some_and(|r| !crate::channel::is_dms_room(system, r)) || crate::channel::has_owner_type(&view))
     {
         return Err(bad_param(
             "id",

@@ -123,6 +123,10 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `dms:channelReader` (`dms:sourceReader` at a scan source) at `channelRoom`,
   made by the module, and a document with `channel` lies in the channel's room
   by the placement rule `documentsAtChannel`.
+  Since 0.6.0-alpha.3 `failingSince` holds when the channel turned `failing`
+  (written by `reportChannel`, emptied when it leaves `failing`), and a
+  channel whose room the module made carries a task (`tasks:Task`, role
+  `dms:intakeResponsible`) while it is failing (see [Tasks](#tasks-since-060-alpha3)).
 - `dms:ScanSource`: a scanner or watched folder with its own room (`room`),
   directly below the module room. Since 0.6.0-alpha.1 a facet that requires
   `dms:Channel`: every scan source is a channel of kind `scanner` with the
@@ -225,6 +229,43 @@ is `partial` (parts are being added, or an attempt was interrupted), `waiting`
 outer one is finished) or `stale` (leftover parts of earlier content). A clerk
 has such an archive unpacked again with `retry`, or the archive gets new
 content.
+
+**Tasks of the module** (since 0.6.0-alpha.3): the open tasks the module
+attached, per responsible role, statuses `open`, `in_progress` and `waiting`.
+The views "Open" and "By role" of the module `tasks` list them as well.
+
+| Filter | Type | Tasks |
+|---|---|---|
+| `intakeTasks` | `tasks:Task` | role `dms:intakeResponsible`: failing channels made by `dms` |
+| `preparationTasks` | `tasks:Task` | role `dms:preparationResponsible`: rendering and unpacking records given up |
+| `stockTasks` | `tasks:Task` | role `dms:stockResponsible`: final failure marks of `upgradeStock` |
+
+The filters `upgrade*` serve the steps of `upgradeStock` only
+([operations.md](operations.md#upgradestock)).
+
+## Tasks (since 0.6.0-alpha.3)
+
+The module requires `tasks` (0.7.0-alpha.2 or later) and attaches its type
+`tasks:Task` as a part to objects of its own that need a person, with
+`subject` (one line, at most 200 characters), `status: "open"` and `role` (a
+profile of `dms`); never `assignees`, `due`, a recurrence or a parent. The
+writer is the carrier `system`, which reads the `dms` type of each object, as
+`tasks` asks of whoever names a `role`.
+
+| Object | Open while | Role |
+|---|---|---|
+| `dms:Channel` whose room lies directly under the module room | `state` is `failing` | `dms:intakeResponsible` |
+| `dms:RenderRecord` | no `md`, `mdOutcome` `failed` with `mdTries` 3 or more at the last stage of its media type (`docling`, `convert` or `text`; not a PDF's text layer, which hands on to docling); a failure of docling after an earlier stage leaves the earlier `md` and gives nothing up | `dms:preparationResponsible` |
+| `dms:UnpackRecord` | no `unpackState`, `unpackOutcome` `failed` with `unpackTries` 3 or more | `dms:preparationResponsible` |
+| `dms:UpgradeFailure` | `tries` 3 or more (final) | `dms:stockResponsible` |
+
+Every write of the object brings its task in step in the same order: an
+attach when it turns open, the subject (and `status: "open"`) updated while
+it stays open, a `detach` when it is no longer open. An object deleted takes
+its task part with it; the module orders no `detach` before a delete. A task
+part whose role is not one of `dms` is never written, detached or doubled.
+The document itself never carries a task of `dms`: it may be frozen, the
+records are `@noFreeze`.
 
 ## Default views
 

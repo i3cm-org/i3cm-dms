@@ -276,6 +276,10 @@ export class Image {
  *   comes from an assignment of `dms:channelReader` at the channel's room.
  * - `state`: `active`, `paused` (an administrator stopped the inbound direction), `failing` (three
  *   error reports in a row) or `retired` (out of use; its documents stay).
+ * - `failingSince`: when the channel turned `failing` (written by `dms:reportChannel`), ended when
+ *   it leaves `failing`; empty for a channel that turned failing before the module kept it.
+ * - A channel whose room the module made carries a task (`tasks:Task`, role
+ *   `dms:intakeResponsible`) while it is `failing`; see the module's developer documentation.
  * - `lastImportAt`, `lastSeenAt`: the last import into the channel and the last report of an
  *   ingester (`dms:reportChannel`).
  * - `lastErrorAt`, `lastError`, `lastErrorText`, `lastErrorBy`, `errorRun`: the last error of the
@@ -296,6 +300,7 @@ export class Channel {
   ingestRooms?: string[];
   channelReaders!: Ref<Carrier, "readableChannels">[];
   @indexed state!: Enum<"active" | "paused" | "failing" | "retired">;
+  failingSince?: DateTime;
   lastImportAt?: DateTime;
   lastSeenAt?: DateTime;
   lastErrorAt?: DateTime;

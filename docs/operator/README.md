@@ -19,6 +19,8 @@ render and unpack documents.
 | 0.5.3 | 0.12.4 or later | `i3cm:module@0.11.0` |
 | 0.5.4 | 0.12.4 or later | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.1 (pre-release) | 0.12.7 or later (`minKernel`; checked against the kernel tag named in `.github/workflows/ci.yml`, `v0.12.7`) | `i3cm:module@0.11.0` |
+| 0.6.0-alpha.2 (pre-release) | 0.12.7 or later | `i3cm:module@0.11.0` |
+| 0.6.0-alpha.3 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.2 or later** | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -96,6 +98,33 @@ room.
 4. Frozen channels and frozen documents are left as they are.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
+
+## Upgrading to 0.6.0-alpha.3
+
+The pre-release gives the three responsible roles their work as tasks of the module `tasks`
+(`tasks:Task`): a failing channel made by `dms` to `dms:intakeResponsible`, a rendering or unpacking
+given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock` to
+`dms:stockResponsible` (who gets which task: [../tenant-admin/README.md](../tenant-admin/README.md#tasks-since-060-alpha3)).
+
+1. **Install `tasks` 0.7.0-alpha.2 or later first.** `dms` now requires the module `tasks`
+   (`requires: ["base", "tasks"]`); without it the tenant does not take the new version. The module
+   declaration has no field for the smallest version of a required module: an older `tasks` lacks
+   the attribute `role` and its check, and attaching a task fails there. CI checks the module
+   against the catalog of `tasks` 0.7.0-alpha.2.
+2. **At the sync of the tenant** nothing is written: the lifecycle hook attaches no tasks. The
+   carrier `system` gains the rights on `tasks:Task` in `dms` and `dms-work`, and the three role
+   profiles read and write it there.
+3. **Run `upgradeStock` once more** (a clerk in the module room, or a holder of
+   `dms:stockResponsible`). Its step `tasks`, in four parts (`taskChannels`, `taskRenderRecords`,
+   `taskUnpackRecords`, `taskMarks`, at most 50 objects per call each), gives what is open in the
+   stock its task: failing channels whose room `dms` made, records given up (no `md`, failed three
+   times at the last stage; an unpacking failed three times) and final failure marks. Counts in
+   `tasks` of the answer: `channels`, `renderRecords`, `unpackRecords`, `marks` (objects looked at),
+   `attached`, `updated` (subject brought up to date or set back to `open`), `detached` and
+   `foreign` (an open object whose task part belongs to someone else: left as it is, no task of
+   `dms` beside it). A second run writes nothing. A channel that turned failing before this version
+   has no `failingSince`; its subject leaves out the "since". A write that fails is marked as in
+   every other step.
 
 ## Upgrading from 0.4
 
@@ -264,6 +293,8 @@ to it in a background sync; until then the tenant answers `503 tenant.syncing`.
 ## What the module needs
 
 - **No configuration of its own.** It reads no settings and opens no connections.
+- **The module `tasks`, 0.7.0-alpha.2 or later** (since 0.6.0-alpha.3): the work of the responsible
+  roles is attached as tasks.
 - **Its rooms.** The module room `dms`, the work room `dms-work` and the empty placeholder room
   `dms-nobody` are created by the kernel for the module in every tenant. If `dms` is missing, operations fail with `dms.no_module_room`. Nothing belongs in
   `dms-nobody` (see [../tenant-admin/README.md](../tenant-admin/README.md#scan-sources)).

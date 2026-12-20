@@ -13,6 +13,7 @@ mod records;
 mod render;
 mod retry;
 mod source;
+mod tasks;
 mod unpack;
 mod upgrade;
 

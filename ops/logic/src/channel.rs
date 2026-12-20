@@ -279,7 +279,7 @@ pub fn set_channel_state(caller: &dyn Host, system: &dyn Host, params: &Value) -
             "give active, paused or retired; a channel turns failing through reportChannel",
         ));
     }
-    let (_, ch) = read_channel(system, &id).ok_or_else(|| bad_channel(&id))?;
+    let (view, ch) = read_channel(system, &id).ok_or_else(|| bad_channel(&id))?;
     if !readable(caller, &id) {
         return Err(bad_channel(&id));
     }
@@ -296,7 +296,16 @@ pub fn set_channel_state(caller: &dyn Host, system: &dyn Host, params: &Value) -
         if state == STATE_ACTIVE {
             values.insert("errorRun".into(), json!(0));
         }
+        if attribute(&view, CHANNEL, "failingSince").is_some() {
+            values.insert("failingSince".into(), Value::Null);
+        }
         caller.order(&json!([{ "op": "update", "id": id, "types": { CHANNEL: values } }]))?;
+    }
+    // the task of a failing channel goes when it leaves `failing` (also when it is retired while
+    // failing); a task left over by a direct write of `state` goes here too
+    let task = channel_task_ops(system, &id, &view, ch.room.as_deref(), state, &Map::new());
+    if !task.is_empty() {
+        system.order(&Value::Array(task))?;
     }
     Ok(json!({ "channel": id, "state": state, "previous": ch.state }))
 }
@@ -462,6 +471,12 @@ pub fn report_channel(caller: &dyn Host, system: &dyn Host, params: &Value, now:
     if state != ch.state {
         values.insert("state".into(), json!(state));
     }
+    // since when the channel fails: set when it turns failing, ended when it leaves
+    if state == STATE_FAILING && ch.state != STATE_FAILING {
+        values.insert("failingSince".into(), json!(now));
+    } else if state != STATE_FAILING && attribute(&view, CHANNEL, "failingSince").is_some() {
+        values.insert("failingSince".into(), Value::Null);
+    }
     if !rejected.is_empty() {
         let mut cases: Vec<Value> = attribute(&view, CHANNEL, "rejectedCases")
             .and_then(Value::as_array)
@@ -503,11 +518,15 @@ pub fn report_channel(caller: &dyn Host, system: &dyn Host, params: &Value, now:
     let unchanged = values
         .iter()
         .all(|(k, v)| attribute(&view, CHANNEL, k).unwrap_or(&Value::Null) == v);
+    let mut ops = vec![];
     if !unchanged {
-        system.order(&at_version(
-            &view,
-            json!([{ "op": "update", "id": id, "types": { CHANNEL: values } }]),
-        ))?;
+        ops.push(json!({ "op": "update", "id": id, "types": { CHANNEL: values.clone() } }));
+    }
+    // the task of a failing channel, in the same order: attached when it turns failing, its
+    // subject kept current while it fails, detached when it leaves `failing`
+    ops.extend(channel_task_ops(system, &id, &view, ch.room.as_deref(), &state, &values));
+    if !ops.is_empty() {
+        system.order(&at_version(&view, Value::Array(ops)))?;
     }
     Ok(json!({ "channel": id, "state": state, "errorRun": error_run }))
 }
@@ -670,7 +689,8 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     // the right to write the object, asked for each of its types outside `dms` (`write@ns:Type`):
     // a plain `write` asks for every explicit type, and once the object is a channel that
     // includes `dms:Channel`, which its own module's carrier does not write, so a repeat would
-    // fail. An object with no type outside `dms` is refused the same way.
+    // fail. An object with no type outside `dms` is refused the same way; a task part
+    // (`tasks:Task`) names no owner and does not count.
     let object = caller.get(&id).map_err(|_| denied_adopt())?;
     let own: Vec<String> = object
         .get("types")
@@ -678,7 +698,7 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         .into_iter()
         .flatten()
         .filter_map(|t| t.get("type").and_then(Value::as_str))
-        .filter(|t| !t.starts_with("dms:"))
+        .filter(|t| !t.starts_with("dms:") && *t != crate::task::TASK)
         .map(String::from)
         .collect();
     if own.is_empty() || !own.iter().all(|t| caller.may(&id, &format!("write@{t}")).unwrap_or(false)) {
@@ -864,12 +884,24 @@ const ARRIVALS_PAGE: u32 = 100;
 /// of `dms` and of the base do not count (the base's types are structural: rooms, accounts,
 /// groups, records of the kernel; no document carries one).
 pub fn has_foreign_type(view: &Value) -> bool {
+    foreign_types(view).next().is_some()
+}
+
+/// Whether a channel is owned by another module: it carries an explicit type of another module
+/// besides a task part (`tasks:Task`), which any module may attach to an object of its process
+/// and which says nothing about who owns the object; dms attaches one itself to its failing
+/// channels.
+pub fn has_owner_type(view: &Value) -> bool {
+    foreign_types(view).any(|t| t != crate::task::TASK)
+}
+
+fn foreign_types(view: &Value) -> impl Iterator<Item = &str> {
     view.get("types")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|t| t.get("type").and_then(Value::as_str))
-        .any(|t| !t.starts_with("dms:") && !t.starts_with("base:"))
+        .filter(|t| !t.starts_with("dms:") && !t.starts_with("base:"))
 }
 
 /// Whether the object lies in the room named to `adoptChannel`, as far as the two identities can
@@ -949,6 +981,34 @@ fn readers_managed(why: &str) -> String {
         "this part of a channel is set by the module only",
         json!({ "what": "channelReaders", "hint": why }),
     )
+}
+
+/// The operations that bring the task of channel `id` (read as `view`, its room `room`) in step
+/// with `state`, once `values` are written over the channel in the same order: an open task of
+/// `dms:intakeResponsible` while it is `failing`, none otherwise. Only at a channel whose room the
+/// module made ([`is_dms_room`]): an adopted channel's process belongs to the module that owns it,
+/// which may attach its own task. A task part of someone else is never touched
+/// ([`crate::task::task_ops`]).
+pub fn channel_task_ops(
+    system: &dyn Host,
+    id: &str,
+    view: &Value,
+    room: Option<&str>,
+    state: &str,
+    values: &Map<String, Value>,
+) -> Vec<Value> {
+    let failing = state == STATE_FAILING;
+    if !failing && crate::task::held(view) == crate::task::Held::None {
+        return vec![];
+    }
+    let Some(room) = room else {
+        return vec![];
+    };
+    if !is_dms_room(system, room) {
+        return vec![];
+    }
+    let want = failing.then(|| crate::task::channel_subject_of(view, values));
+    crate::task::task_ops(id, view, crate::task::ROLE_INTAKE, want.as_deref())
 }
 
 /// Whether `room` is a room the module made for a channel: directly under the module room `dms`

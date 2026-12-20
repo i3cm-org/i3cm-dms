@@ -485,3 +485,56 @@ fn retry_unpack_without_content_deletes_the_record_and_keeps_the_texts() {
         vec![json!({ "op": "delete", "id": "p1" }), json!({ "op": "delete", "id": UREC })]
     );
 }
+
+/// A record with a task part of `role`.
+fn with_task(mut v: Value, role: &str) -> Value {
+    v["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+    v["parts"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task",
+        "attributes": { "subject": "s", "status": "open", "role": role } }));
+    v
+}
+
+/// Starting the work again takes the task of a rendering or unpacking given up off its record, in
+/// the same order as the reset; another module's task part stays; a record deleted by
+/// `sweepRecords` takes its task part with it (no detach before the delete).
+#[test]
+fn retry_takes_the_task_off_a_record_given_up() {
+    let given_up = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3 });
+    let system = carrier(
+        doc("application/pdf", &[], json!({})),
+        vec![with_task(record(RR, RREC, ID, given_up.clone()), "dms:preparationResponsible")],
+    );
+    run(&clerk("r-a"), &system, "render").unwrap();
+    let ops = system.ops();
+    assert_eq!(ops[0]["op"], "update");
+    assert!(
+        ops.contains(&json!({ "op": "detach", "id": RREC, "type": "tasks:Task" })),
+        "{ops:?}"
+    );
+    let system = carrier(
+        doc("application/pdf", &[], json!({})),
+        vec![with_task(record(RR, RREC, ID, given_up), "audit:reviewer")],
+    );
+    run(&clerk("r-a"), &system, "render").unwrap();
+    assert!(!system.ops().iter().any(|o| o["type"] == "tasks:Task"), "{:?}", system.ops());
+
+    let system = carrier(
+        doc("application/zip", &[], json!({})),
+        vec![with_task(
+            record(
+                UR,
+                UREC,
+                ID,
+                json!({ "unpackOutcome": "failed", "unpackTries": 3, "unpackParts": 0, "unpackBytes": 0 }),
+            ),
+            "dms:preparationResponsible",
+        )],
+    );
+    run(&clerk("r-a"), &system, "unpack").unwrap();
+    let ops = system.ops();
+    assert_eq!(ops[0]["op"], "update");
+    assert!(
+        ops.contains(&json!({ "op": "detach", "id": UREC, "type": "tasks:Task" })),
+        "{ops:?}"
+    );
+}

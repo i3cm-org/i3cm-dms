@@ -51,6 +51,14 @@
 //!    then holds it there and takes it out of the module room. A channel without a room leaves the
 //!    document where it is (counted as `withoutRoom`, not as a failure).
 //!
+//! 9. **Tasks** (the step `tasks`, since 0.6.0-alpha.3, in four parts: [`Step::TaskChannels`],
+//!    [`Step::TaskRenderRecords`], [`Step::TaskUnpackRecords`], [`Step::TaskMarks`]): each failing
+//!    channel whose room the module made, each rendering or unpacking record whose work is given
+//!    up and each final failure mark gets the task (`tasks:Task`) of its responsible role, or its
+//!    subject brought up to date (see [`crate::task`]). An object whose task part belongs to
+//!    someone else is left and counted (`foreign`). Objects stay in the step's search while they
+//!    are open; those whose task is in step write nothing.
+//!
 //! **Work is found by a search.** Each step queries a named filter of the catalog
 //! ([`Step::query`]) that finds what is not brought over yet; an object brought over drops out of
 //! it. Only the step for `mdplain` cannot say "differs" in a filter: it finds every document with
@@ -149,6 +157,7 @@ use crate::mdplain::{Current, MAX_MD_BYTES, Plain, cut, mdplain_ops};
 use crate::records::{
     find_record_ids, find_records, new_render_record, new_unpack_record, record_media_type, render_ref, renderable, unpack_ref, unpackable,
 };
+use crate::task;
 use crate::view::{all_ends, attribute, has_text, has_type, is_frozen, is_mail, listed, strings};
 use crate::{
     BINDER, CHANNEL, DOCUMENT, END_CHANNEL, END_CONCERNS, END_DOCUMENTS, END_ITEMS, END_SOURCE, Host, LINK_BINDER_ITEMS, LINK_CHANNEL,
@@ -231,11 +240,15 @@ pub enum Step {
     Channels,
     Readers,
     Rooms,
+    TaskChannels,
+    TaskRenderRecords,
+    TaskUnpackRecords,
+    TaskMarks,
     Report,
 }
 
 impl Step {
-    pub const ALL: [Step; 11] = [
+    pub const ALL: [Step; 15] = [
         Step::ClearFailures,
         Step::RenderRecords,
         Step::UnpackAttempts,
@@ -246,6 +259,10 @@ impl Step {
         Step::Channels,
         Step::Readers,
         Step::Rooms,
+        Step::TaskChannels,
+        Step::TaskRenderRecords,
+        Step::TaskUnpackRecords,
+        Step::TaskMarks,
         Step::Report,
     ];
 
@@ -261,6 +278,10 @@ impl Step {
             Step::Channels => "channels",
             Step::Readers => "readers",
             Step::Rooms => "rooms",
+            Step::TaskChannels => "taskChannels",
+            Step::TaskRenderRecords => "taskRenderRecords",
+            Step::TaskUnpackRecords => "taskUnpackRecords",
+            Step::TaskMarks => "taskMarks",
             Step::Report => "report",
         }
     }
@@ -291,6 +312,10 @@ impl Step {
             Step::Channels => (DOCUMENT, Some("@dms:upgradeChannel")),
             Step::Readers => (CHANNEL, Some("@dms:upgradeReaders")),
             Step::Rooms => (DOCUMENT, Some("@dms:upgradeRoom")),
+            Step::TaskChannels => (CHANNEL, Some("@dms:upgradeTaskChannels")),
+            Step::TaskRenderRecords => (RENDER_RECORD, Some("@dms:upgradeTaskRenderRecords")),
+            Step::TaskUnpackRecords => (UNPACK_RECORD, Some("@dms:upgradeTaskUnpackRecords")),
+            Step::TaskMarks => (UPGRADE_FAILURE, Some("@dms:upgradeTaskMarks")),
         }
     }
 }
@@ -828,6 +853,19 @@ pub struct Report {
     pub rooms_placed: u64,
     /// Documents whose channel has no room: left where they are.
     pub rooms_without_room: u64,
+    /// Objects looked at in the step `tasks`: failing channels, records given up, final marks.
+    pub tasks_channels: u64,
+    pub tasks_render_records: u64,
+    pub tasks_unpack_records: u64,
+    pub tasks_marks: u64,
+    /// Tasks attached, subjects brought up to date, tasks detached (in the step `tasks` and with
+    /// the marks this call wrote).
+    pub tasks_attached: u64,
+    pub tasks_updated: u64,
+    pub tasks_detached: u64,
+    /// Objects of the step whose task part belongs to someone else (a role outside `dms:`): left
+    /// as they are, without a task of the module.
+    pub tasks_foreign: u64,
     /// Objects passed over in this call because their mark is final (three real failures), in
     /// each step that passes them.
     pub failed: u64,
@@ -888,6 +926,12 @@ impl Report {
             "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel, "withoutRoom": self.channels_without_room, "foreignTypes": self.channels_foreign_types },
             "readers": { "channels": self.readers_channels, "granted": self.readers_granted, "removedAdopted": self.readers_removed_adopted, "roomMoved": self.readers_room_moved },
             "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room },
+            "tasks": {
+                "channels": self.tasks_channels, "renderRecords": self.tasks_render_records,
+                "unpackRecords": self.tasks_unpack_records, "marks": self.tasks_marks,
+                "attached": self.tasks_attached, "updated": self.tasks_updated, "detached": self.tasks_detached,
+                "foreign": self.tasks_foreign,
+            },
             "frozenSkipped": self.frozen_skipped(),
             "doclingBacklog": self.docling_backlog(),
             "failed": self.failed,
@@ -1169,14 +1213,29 @@ fn write_mark(system: &dyn Host, run: &mut Run, cursor: &mut Cursor, f: &Failure
     values.insert("tries".into(), json!(f.tries));
     values.insert("cause".into(), if f.cause.is_empty() { Value::Null } else { json!(f.cause) });
     let existing = marks_among(system, std::slice::from_ref(&f.id))?;
-    let op = match existing.get(&f.id) {
-        Some(m) => json!({ "op": "update", "id": m.id, "types": { UPGRADE_FAILURE: values } }),
+    // a final mark carries the task of the role responsible for the stock upgrade, in the same order
+    let subject = (f.tries >= MAX_TRIES).then(|| mark_subject_of(system, &f.id, f.step.name(), f.tries, &f.cause));
+    let ops = match existing.get(&f.id) {
+        Some(m) => {
+            let mut ops = vec![json!({ "op": "update", "id": m.id, "types": { UPGRADE_FAILURE: values } })];
+            if let Ok(mv) = system.get(&m.id) {
+                ops.extend(task::task_ops(&m.id, &mv, task::ROLE_STOCK, subject.as_deref()));
+            }
+            ops
+        }
         None => {
             values.retain(|_, v| !v.is_null());
-            json!({ "op": "create", "ref": format!("dms-uf-{}", f.id), "room": WORK_ROOM, "types": { UPGRADE_FAILURE: values } })
+            let local = format!("dms-uf-{}", f.id);
+            let mut ops = vec![json!({ "op": "create", "ref": local, "room": WORK_ROOM, "types": { UPGRADE_FAILURE: values } })];
+            if let Some(s) = &subject {
+                ops.push(task::attach_new(&local, task::ROLE_STOCK, s));
+            }
+            ops
         }
     };
-    system.order(&json!([op])).map_err(|e| mark_failed(cursor, f, e))?;
+    let counted = task::kind(&ops);
+    system.order(&Value::Array(ops)).map_err(|e| mark_failed(cursor, f, e))?;
+    count_task(run, counted);
     run.report.failures_marked += 1;
     // a mark below the final count is progress of the pass that reaches the object: it gets
     // another pass
@@ -1474,6 +1533,9 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usi
         Step::Channels => channel_link(system, run, id, &view).map(|s| (0, s)),
         Step::Readers => readers_step(system, run, id, &view).map(|s| (0, s)),
         Step::Rooms => room_step(system, run, id, &view).map(|s| (0, s)),
+        Step::TaskChannels | Step::TaskRenderRecords | Step::TaskUnpackRecords | Step::TaskMarks => {
+            task_step(system, run, step, id, &view).map(|s| (0, s))
+        }
         Step::Binders | Step::ClearFailures | Step::Report => Ok((0, false)),
     }
 }
@@ -1529,7 +1591,8 @@ fn readers_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
     // decided only on what was read: a read that fails fails the step for this channel (and marks
     // it), never makes it "adopted"
     let in_dms = crate::channel::dms_room_checked(system, &room)?;
-    let adopted = crate::channel::has_foreign_type(view) || (!has_type(view, crate::SCAN_SOURCE) && !in_dms);
+    // a task part (dms attaches one to its failing channels) makes no channel adopted
+    let adopted = crate::channel::has_owner_type(view) || (!has_type(view, crate::SCAN_SOURCE) && !in_dms);
     // an adopted channel has no readers here (its module answers who reads it): readers left from
     // before are unlinked, and the module's hook ends the assignments it made for them
     if adopted {
@@ -1602,6 +1665,85 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
     }
     order(system, run, vec![json!({ "op": "place", "id": id, "room": room })])?;
     run.report.rooms_placed += 1;
+    Ok(false)
+}
+
+/// The subject of the task at a final mark of object `object`: its name where it can be read.
+fn mark_subject_of(system: &dyn Host, object: &str, step: &str, tries: u64, cause: &str) -> String {
+    let name = system.get(object).ok().and_then(|v| task::object_name(&v));
+    task::mark_subject(object, name.as_deref(), step, tries as i64, Some(cause))
+}
+
+/// Counts what a task operation did.
+fn count_task(run: &mut Run, kind: Option<&str>) {
+    match kind {
+        Some("attached") => run.report.tasks_attached += 1,
+        Some("updated") => run.report.tasks_updated += 1,
+        Some("detached") => run.report.tasks_detached += 1,
+        _ => {}
+    }
+}
+
+/// The step `tasks` (since 0.6.0-alpha.3), in four parts: failing channels whose room the module
+/// made, rendering and unpacking records given up, and final failure marks get the task of their
+/// role, or their subject brought up to date; nothing is written where the task is in step. A task
+/// part of someone else is left and counted (`foreign`). Returns whether the step cannot bring the
+/// object over (never: an object without a task of its own is no failure).
+fn task_step(system: &dyn Host, run: &mut Run, step: Step, id: &str, view: &Value) -> Result<bool, String> {
+    let none = Map::new();
+    let (open, ops) = match step {
+        Step::TaskChannels => {
+            let Some(ch) = crate::channel::Channel::of(view) else {
+                return Ok(false);
+            };
+            run.report.tasks_channels += 1;
+            let ops = crate::channel::channel_task_ops(system, id, view, ch.room.as_deref(), &ch.state, &none);
+            // an adopted channel's process belongs to its module: never open here
+            let open =
+                ch.state == crate::channel::STATE_FAILING && ch.room.as_deref().is_some_and(|r| crate::channel::is_dms_room(system, r));
+            (open, ops)
+        }
+        Step::TaskRenderRecords | Step::TaskUnpackRecords => {
+            let type_ = if step == Step::TaskRenderRecords {
+                RENDER_RECORD
+            } else {
+                UNPACK_RECORD
+            };
+            if step == Step::TaskRenderRecords {
+                run.report.tasks_render_records += 1;
+            } else {
+                run.report.tasks_unpack_records += 1;
+            }
+            let document = attribute(view, type_, "documentId")
+                .and_then(Value::as_str)
+                .and_then(|d| system.get(d).ok());
+            let open = task::given_up(type_, |n| attribute(view, type_, n));
+            (open, task::record_task_ops(type_, id, view, &none, document.as_ref()))
+        }
+        Step::TaskMarks => {
+            run.report.tasks_marks += 1;
+            let tries = mark_tries(view);
+            let open = tries >= MAX_TRIES;
+            let subject = open.then(|| {
+                let s = |n: &str| {
+                    attribute(view, UPGRADE_FAILURE, n)
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string()
+                };
+                mark_subject_of(system, &s("objectId"), &s("step"), tries, &s("cause"))
+            });
+            (open, task::task_ops(id, view, task::ROLE_STOCK, subject.as_deref()))
+        }
+        _ => return Ok(false),
+    };
+    if open && task::held(view) == task::Held::Foreign {
+        run.report.tasks_foreign += 1;
+    }
+    let kind = task::kind(&ops);
+    if !order(system, run, ops)? {
+        count_task(run, kind);
+    }
     Ok(false)
 }
 

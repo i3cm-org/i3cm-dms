@@ -217,6 +217,17 @@ impl Fake {
                 };
                 !frozen && v["references"]["channel"].as_array().is_some_and(|a| !a.is_empty()) && !rooms.iter().any(channel_room)
             }
+            // the step `tasks`: as the catalog states them (the agreement of the two record filters
+            // with the code is a test of its own)
+            "TaskChannels" => {
+                crate::view::attribute(v, crate::CHANNEL, "state").and_then(Value::as_str) == Some("failing")
+                    && v["references"]["channelRoom"].as_array().is_some_and(|a| !a.is_empty())
+            }
+            "TaskRenderRecords" => crate::task::given_up(crate::RENDER_RECORD, |n| crate::view::attribute(v, crate::RENDER_RECORD, n)),
+            "TaskUnpackRecords" => crate::task::given_up(crate::UNPACK_RECORD, |n| crate::view::attribute(v, crate::UNPACK_RECORD, n)),
+            "TaskMarks" => crate::view::attribute(v, crate::UPGRADE_FAILURE, "tries")
+                .and_then(Value::as_i64)
+                .is_some_and(|t| t >= 3),
             other => panic!("the test host does not know the filter upgrade{other}"),
         }
     }

@@ -63,9 +63,12 @@ pub fn on_text(system: &dyn Host, params: &Value) -> Result<Value, String> {
             if let Some(change) = note_change(Some(md.as_str()), note) {
                 values.insert("mdNote".into(), change);
             }
+            // `md` written on any way: a rendering given up is no longer, and its task goes
+            let task = crate::task::record_task_ops(RENDER_RECORD, r, rv, &values, Some(&view));
             if !values.is_empty() {
                 ops.push(json!({ "op": "update", "id": r, "types": { RENDER_RECORD: values } }));
             }
+            ops.extend(task);
         }
         (Some((r, rv)), None) => {
             let m = media
@@ -76,9 +79,11 @@ pub fn on_text(system: &dyn Host, params: &Value) -> Result<Value, String> {
             let differs = reset
                 .iter()
                 .any(|(k, want)| attribute(rv, RENDER_RECORD, k).unwrap_or(&Value::Null) != want);
+            let task = crate::task::record_task_ops(RENDER_RECORD, r, rv, &reset, Some(&view));
             if differs {
                 ops.push(json!({ "op": "update", "id": r, "types": { RENDER_RECORD: reset } }));
             }
+            ops.extend(task);
         }
         (None, md) if renderable(media.as_deref()) => {
             ops.extend(new_render_record(id, media.as_deref().unwrap_or(""), md.is_some()));

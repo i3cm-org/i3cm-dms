@@ -286,6 +286,17 @@ impl RecordState {
         }
         copies
     }
+    /// The task operations at the kept record once the corrected copies and `values` are written
+    /// over it ([`crate::task::record_task_ops`]): attached when its work is given up, detached
+    /// when it is no longer. Empty without a record.
+    pub fn task_ops(&self, values: &Map<String, Value>) -> Vec<Value> {
+        let Some((record, view)) = self.record() else {
+            return vec![];
+        };
+        let mut merged = self.copies();
+        merged.extend(values.iter().map(|(k, v)| (k.clone(), v.clone())));
+        crate::task::record_task_ops(self.type_, record, view, &merged, self.document.as_ref())
+    }
     /// The first write of `render`: one update of the kept record with the corrected copies and the
     /// attempt, expecting the version read at the start. `None` without a record.
     pub fn first_update(&self, attempt: Map<String, Value>) -> Option<Value> {
@@ -435,6 +446,7 @@ pub fn heal(system: &dyn Host, state: &RecordState, healing: Healing) -> Result<
             let mut ops = extra_record_ops(state);
             if let Some((record, _)) = state.record() {
                 let copies = state.copies();
+                ops.extend(state.task_ops(&Map::new()));
                 if !copies.is_empty() {
                     ops.push(json!({ "op": "update", "id": record, "types": { state.type_: copies } }));
                 }
