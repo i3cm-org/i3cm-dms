@@ -26,7 +26,10 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   version; a value with another prefix belongs to the module that wrote it).
   References:
   `concerns` (any objects; each shows its documents at the end `documents`),
-  `source` (the scan source it was imported from), `duplicateOf` (the original
+  `source` (deprecated since 0.7.0-alpha.3, only read: the scan source a
+  document stored before 0.6.0 was imported from, the same object as its
+  channel; frozen documents keep only this, no operation sets it any more),
+  `duplicateOf` (the original
   with the same content). These three are data of the document: linking and
   unlinking need the right to write it, and on a frozen document they are fixed.
   The binders holding a document show at its end `binders`. A file taken out of
@@ -205,8 +208,9 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   own named `room` or `readers`; a facet type must not reuse `channelRoom` or
   `channelReaders`.
   Since 0.6.0-alpha.2 each reader in `channelReaders` holds an assignment of
-  `dms:channelReader` (`dms:sourceReader` at a scan source) at `channelRoom`,
-  made by the module, and a document with `channel` lies in the channel's room
+  `dms:channelReader` at `channelRoom` (since 0.7.0-alpha.3 at a scan source
+  too; before, `dms:sourceReader` there), made by the module, and a document
+  with `channel` lies in the channel's room
   by the placement rule `documentsAtChannel`.
   A channel whose room the module made carries a task (`tasks:Task`, role
   `dms:intakeResponsible`) while it is `active` and its fault counts three
@@ -237,17 +241,22 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   beyond the cases kept), `reportedAt`. It stays when the stream works again
   (unlike the fault): `dms:intakeResponsible` and channel admins clear it by
   detaching the type or emptying `cases` and setting `open` to 0.
-- `dms:ScanSource`: a scanner or watched folder with its own room (`room`),
+- `dms:ScanSource` (**deprecated since 0.7.0-alpha.3, only read**): a scanner
+  or watched folder of a version before 0.6.0 with its own room (`room`),
   directly below the module room. Since 0.6.0-alpha.1 a facet that requires
   `dms:Channel`: every scan source is a channel of kind `scanner` with the
-  same id; its own attributes and the view `sources` stay for this version and
-  are no longer kept current (new imports set the document's `channel`); they
-  go in the next version. `name`, `location` (shown only, never credentials),
-  `description` (`lastImportAt` is no longer declared since 0.7.0-alpha.1);
-  `readers` names the accounts and
-  groups meant to read its documents. In this version `readers` gives no right
-  by itself: they read through an assignment of `sourceReader` at the source's
-  room (see [../tenant-admin/README.md](../tenant-admin/README.md#scan-sources)).
+  same id, and the channel's attributes count. No operation creates one any
+  more (`createScanSource` is gone: a scanner is a channel of kind `scanner`,
+  made by `createChannel`), the view `sources` is gone, and the type has no
+  default view (its objects are found as channels). It stays declared so that
+  the lifecycle hook `upgradeChannels` can make the scan sources of a tenant
+  from before 0.6.0 channels, and so that frozen documents still show where
+  they came from (`source`, end `imports`); a scan source frozen before 0.6.0
+  never became a channel and is read by `dms:reader`. `name`, `location`
+  (shown only, never credentials), `description`; `readers`, the former list
+  of its readers, is moved to the channel's `channelReaders` by the step
+  `readers` of `upgradeStock`. It goes in a later version, with
+  `dms:Document.source`.
 - `dms:Binder`: a file folder collecting documents (`name`, `description`,
   `items`). `items` (`Ref<Document, "binders">[]`) is a datum of the binder:
   filing a document into a binder is a `link` at `dms:Binder.items` and needs
@@ -409,20 +418,21 @@ module could catch).
 ## Default views
 
 The kernel's default search (`GET /v1/search`, the UI's search field) counts only types with a
-default view. `dms:Document`, `dms:Binder`, `dms:Channel` and `dms:ScanSource` have one:
+default view. `dms:Document`, `dms:Binder` and `dms:Channel` have one (`dms:ScanSource` had one
+up to 0.7.0-alpha.2, with the view `sources`):
 
 | Type | Icon | Views offered | Description (en) |
 |---|---|---|---|
 | `dms:Document` | `document.svg` | `filing`, `senders`, `unfiled` | sender and document date |
 | `dms:Binder` | `binder.svg` | `binders` | the binder's description |
 | `dms:Channel` | `channel.svg` | `channels` | the channel's kind and state |
-| `dms:ScanSource` | `scan-source.svg` | `sources` | the source's location |
 
 The icons lie in `i3cm/ui/icons/` (plain SVG in `currentColor`). The display name is the type's
 `-name` message; the description is `dms-<Type>--view-description` in `en.ftl` and `de.ftl`, with
 the attributes as plain values outside any emphasis, so an empty value leaves no stray mark-up.
 None of them has an `iconRule`, an `@iconWeight` or a view provider. `dms:Image` (a part of its
-document), the records, `dms:UpgradeFailure`, `dms:Rendition` and `dms:UnpackAttempt` have no
+document), the records, `dms:UpgradeFailure`, `dms:Rendition`, `dms:UnpackAttempt` and the
+deprecated `dms:ScanSource` have no
 default view: they are left out of the default search and found with `all=true` only.
 
 ## Views
@@ -433,7 +443,6 @@ default view: they are left out of the default search and found with `all=true` 
 | `senders` | documents by sender |
 | `unfiled` | documents without a document date, still to be filed; parts of archives are left out |
 | `binders` | binders by first letter with their documents (`items`: count, folder `documents` and tab `documents`); a file copied into a binder's folder becomes a document in it, linked at `items`: the drop needs the right to write the binder and to create documents (up to 0.4.3 it linked at the document's `concerns`, and reading the binder was enough) |
-| `sources` | scan sources by first letter with location and their imported documents (the column `arrived` of their tab shows when each came; since 0.7.0-alpha.1 instead of the last import) (since 0.6.0-alpha.1 no longer kept current: see `channels`) |
 | `channels` | channels by kind with state, location and their documents (`arrivals`; the column `arrived` of their tab shows when each came, the newest is the last delivery; up to 0.6.0-alpha.5 also the last import and the last report); up to 0.6.0-alpha.5 also the last error, errors in a row and refused items, now in the two views below |
 | `channelFaults` | channels with a fault (`dms:ChannelFault`) by kind: name, state, last error with its text, since, last at, errors in a row, reporting ingester (since 0.7.0-alpha.1) |
 | `rejectedCases` | channels with items refused for good (`dms:RejectedCases`) by kind: name, state, items open, last reported (since 0.7.0-alpha.1) |

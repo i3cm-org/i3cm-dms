@@ -1,11 +1,13 @@
-//! `import {ticket, mediaType, filename?, channel? | room?, source?, title?, documentDate?, sender?,
+//! `import {ticket, mediaType, filename?, channel? | room?, title?, documentDate?, sender?,
 //! concerns?: [id]} -> {id, duplicateOf?}`
 //!
 //! Stores a file as a document in one order:
 //!
 //! 1. Room: the channel's room (read as the carrier), else `room`, else the module room `dms`.
-//!    `source` is the former name of `channel` (a scan source is a channel with the same id);
-//!    `source` and `channel` with different ids are refused. A channel that does not exist, is no
+//!    The former parameter `source` is refused (`dms.bad_params`, since 0.7.0-alpha.3): a scanner
+//!    station that still sends it fails loudly instead of having its documents land in the module
+//!    room; a scan source is a channel with the same id, so it sends that id as `channel`. A
+//!    channel that does not exist, is no
 //!    channel or has no room is `dms.bad_channel`; a paused one `dms.channel_paused`, a retired one
 //!    `dms.channel_retired` (an `active` channel takes documents, also one with a fault, and so does
 //!    one `failing` under an earlier version). The module's reserved
@@ -70,6 +72,14 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             "leave out types; a module with types of its own imports its objects itself and records where they arrived",
         ));
     }
+    // the former name of `channel`: refused, not ignored, so that old scanner stations fail loudly
+    if params.get("source").is_some_and(|v| !v.is_null()) {
+        return Err(bad_param(
+            "source",
+            "source is now channel",
+            "send the same id as channel: a scan source is a channel with the same id",
+        ));
+    }
     let ticket = ticket(
         params,
         "ticket",
@@ -77,7 +87,6 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     )?;
     let media_type = media_type_param(params, "mediaType")?;
     let filename = opt_str(params, "filename")?;
-    let source = opt_str(params, "source")?;
     let channel_param = opt_str(params, "channel")?;
     let room_param = opt_str(params, "room")?;
     let title_param = opt_str(params, "title")?;
@@ -91,20 +100,7 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             "give the date as YYYY-MM-DD",
         ));
     }
-    if let (Some(s), Some(c)) = (source, channel_param)
-        && s != c
-    {
-        return Err(bad_param(
-            "source",
-            "source and channel name different channels",
-            "give channel only; source is its former name",
-        ));
-    }
-    let (param, channel) = match (channel_param, source) {
-        (Some(c), _) => ("channel", Some(c)),
-        (None, Some(s)) => ("source", Some(s)),
-        (None, None) => ("channel", None),
-    };
+    let channel = channel_param;
     if channel.is_some() && room_param.is_some() {
         return Err(bad_param(
             "room",
@@ -115,7 +111,7 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     if let Some(c) = channel
         && !is_uuid(c)
     {
-        return Err(bad_param(param, "not an object id", "give the id of a channel"));
+        return Err(bad_param("channel", "not an object id", "give the id of a channel"));
     }
 
     // 1: the room; one answer for a channel that does not exist and one without a room

@@ -42,10 +42,11 @@ The module requires `base`, is mandatory (every tenant has it) and owns three
 rooms: the module room `dms`; the work room `dms-work`, which holds only the
 records of rendering and unpacking and the failure marks of `upgradeStock` (a second room below the root room, as the
 kernel has no room paths yet); and `dms-nobody`, an empty placeholder room (see
-[Profiles](#profiles)). Each scan source has its own room directly below `dms`.
-Rights act at rooms: the readers of a scan source read what lies in the
-source's room, through an assignment of `dms:sourceReader` at that room, which
-an administrator makes by hand in this version.
+[Profiles](#profiles)). Each channel the module makes (a scanner, a watched
+folder, an upload) has its own room directly below `dms`. Rights act at rooms:
+the readers of a channel read what lies in the channel's room, through an
+assignment of `dms:channelReader` at that room, which the module makes from the
+channel's readers.
 
 The reference documentation is in [docs/](docs/README.md):
 
@@ -56,7 +57,7 @@ The reference documentation is in [docs/](docs/README.md):
 | [developer/operations.md](docs/developer/operations.md) | operations, hooks, errors |
 | [developer/renderers-and-unpackers.md](docs/developer/renderers-and-unpackers.md) | the loop of a renderer or an unpacker |
 | [operator/README.md](docs/operator/README.md) | versions, installing, running |
-| [tenant-admin/README.md](docs/tenant-admin/README.md) | profiles, scan sources, rooms |
+| [tenant-admin/README.md](docs/tenant-admin/README.md) | profiles, channels and scanners, rooms |
 | [decisions/](docs/decisions/README.md) | why the module is built this way |
 | [planned.md](docs/planned.md) | what is still to come for kernel 0.12 |
 | [CHANGELOG.md](CHANGELOG.md) | changes per version |
@@ -68,16 +69,18 @@ The reference documentation is in [docs/](docs/README.md):
   unpacking, the agents' work items), `dms:UpgradeFailure` (an object that failed in `upgradeStock`),
   `dms:Channel` (an inbound stream with its own room: a scanner, folder, upload gateway or another
   module's mailbox; since 0.6.0-alpha.1), `dms:ScanSource` (a scanner or watched folder; since
-  0.6.0-alpha.1 a facet of a channel of kind `scanner`), `dms:Binder` (a file folder holding its
+  0.6.0-alpha.1 a facet of a channel of kind `scanner`; deprecated and only read since
+  0.7.0-alpha.3), `dms:Binder` (a file folder holding its
   documents in `items`).
-- **Operations:** `import`, `render`, `addParts`, `finishUnpack`, `createScanSource`, `createChannel`,
+- **Operations:** `import`, `render`, `addParts`, `finishUnpack`, `createChannel` (scanners too,
+  since 0.7.0-alpha.3; `createScanSource` is gone), `deleteChannel`,
   `setChannelState`, `reportChannel`, `myChannels`, `mayIngest`, `adoptChannel` (since
   0.6.0-alpha.1), `file`,
   `alignRooms`, `retry`, `sweepRecords`, `upgradeStock` (see
   [Upgrading from 0.4](#upgrading-from-04)); hooks `onContent`, `onText`, `onGone`.
-- **Profiles:** `reader`, `clerk`, `sourceReader`, `channelReader`, `renderer`, `unpacker`,
-  `importer`, `sourceAdmin`, `channelAdmin`, `intakeResponsible`, `preparationResponsible`,
-  `stockResponsible`.
+- **Profiles:** `reader`, `clerk`, `channelReader`, `renderer`, `unpacker`, `importer`,
+  `channelAdmin`, `intakeResponsible`, `preparationResponsible`, `stockResponsible`; the
+  deprecated `sourceReader` and `sourceAdmin` (since 0.7.0-alpha.3, not to be assigned).
 
 ## Types
 
@@ -129,43 +132,32 @@ or above. The full table is in
 
 | Profile | In short |
 |---|---|
-| `reader` | reads documents, images, scan sources and binders |
+| `reader` | reads documents, images, binders and the deprecated scan sources |
 | `clerk` | `reader`, plus writing, creating and deleting documents and binders, writing and deleting images (it creates none); puts documents into binders (`items`), frozen ones too; files documents into rooms through `file` (no `place` or `remove` of its own); reads rooms; reads the records and failure marks in `dms-work` and starts work again through `retry`; clears orphaned records with `sweepRecords` |
-| `sourceReader` | reads the documents and images of one scan source and the source itself, when assigned at the source's room |
+| `sourceReader` | deprecated since 0.7.0-alpha.3, do not assign: the rights of `channelReader`; `upgradeStock` replaces its assignments |
 | `renderer` | reads documents and images everywhere, reads and writes rendering records, `derive` on documents; results only through `render` |
 | `unpacker` | reads documents everywhere, reads and writes unpacking records, `derive` on documents; parts only through `addParts` and `finishUnpack` |
-| `importer` | creates documents in the module room and so in the rooms of the module's channels and scan sources (documents come into those rooms only through `channel` in `import`); reads nothing |
-| `sourceAdmin` | manages scan sources and names their readers; since 0.6.0-alpha.1 the same as `channelAdmin` |
+| `importer` | creates documents in the module room and so in the rooms of the module's channels (documents come into those rooms only through `channel` in `import`); reads nothing |
+| `sourceAdmin` | deprecated since 0.7.0-alpha.3, do not assign: the rights of `channelAdmin`; replace its assignments by hand |
 | `channelReader` | reads the documents and images of one channel and the channel itself, when assigned at the channel's room (since 0.6.0-alpha.1) |
-| `channelAdmin` | manages channels and scan sources (since 0.6.0-alpha.1) |
+| `channelAdmin` | manages channels, scanners included, and names their readers (since 0.6.0-alpha.1) |
 | `intakeResponsible`, `preparationResponsible`, `stockResponsible` | read what the tasks of their process will need (since 0.6.0-alpha.1; no tasks yet) |
 
-**Assign `sourceReader` per scan source, by hand, at the source's room.**
-`createScanSource` answers the id of the source's room as `room` (for an
-existing source: `GET /v1/objects/<source id>/ends/room`, and its readers at
-`…/ends/readers`; the object view shows no ends, but its `rooms` field names the
-source's room, as the source lies in its own room). Carrier and
-room are ids (UUIDs). Then:
-
-```sh
-curl -X POST "$I3CM/v1/assignments" -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"profile": "dms:sourceReader", "carrier": "<account or group id>", "room": "<room id of the source>"}'
-# answers {"id": "<assignment id>"}; list with GET /v1/assignments?carrier=<id>,
-# end with DELETE /v1/assignments/<assignment id>
-```
+**Readers are named at the channel.** A channel admin links each account or
+group at the channel's `channelReaders`, and the module assigns
+`dms:channelReader` at the channel's room and ends it when the reader is
+removed. Up to 0.7.0-alpha.2 the readers of a scan source held
+`dms:sourceReader` there; `upgradeStock` replaces those assignments (see
+[docs/operator/](docs/operator/README.md#upgrading-to-070-alpha3)).
 
 - An assignment **without `room`** acts at the placeholder room `dms-nobody`
   and reads nothing.
-- Naming an account or group in the source's `readers` gives no right in this
-  version, and removing it from `readers` does **not** end its assignment: end
-  the assignment as well.
 - **Never put anything into `dms-nobody`.** The module keeps it empty: no code of
   the module puts anything there, and `file` and `import` refuse it. That does
   not make it impossible: the module's carrier and `clerk` hold their rights at
   the root room, which covers `dms-nobody` too, so a clerk could create a
   document there through the kernel's API. Whatever lies there would be read by
-  every account with an assignment of `sourceReader` without a room. `file`
+  every account with an assignment of `channelReader` without a room. `file`
   cannot take it out again: delete it, or move it with an account that holds
   `place` and `remove` for each explicit type of the object (`dms:Document`, and
   and `dms:Rendition` or `dms:UnpackAttempt` when an old record is attached); in practice
@@ -179,12 +171,10 @@ curl -X POST "$I3CM/v1/assignments" -H "Authorization: Bearer $TOKEN" \
   (clerks at the root room, renderers, unpackers). Delete it, or move it out
   as described for `dms-nobody`.
 - Compared with 0.4.3, readers of a scan source lose the documents of the
-  source that do not lie in the source's room (in 0.4.3 the right followed the
-  source into every room). Documents are imported into the source's room and
-  stay there in this version: `file` refuses the source's room as `from`, so a
-  clerk can file such a document into further rooms but not take it out.
-- Assign `sourceReader` only at rooms of scan sources: at any other room it
-  reads every document there.
+  source that do not lie in the channel's room (in 0.4.3 the right followed the
+  source into every room). Documents are imported into the channel's room and
+  stay there: `file` refuses the channel's room as `from`, so a clerk can file
+  such a document into further rooms but not take it out.
 
 ## Operations
 
@@ -298,15 +288,16 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
 - **No moving through the kernel.** `POST /v1/objects/{id}/move` and `place`,
   `remove` or `move` in orders now give a clerk `rights.denied`: filing goes
   only through the operation `dms:file`. The UI has nothing for this yet.
-- **`createScanSource`** creates a scan source with its own room directly below
-  `dms`; `parent` is taken only when it is the module room.
+- **`createScanSource`** created a scan source with its own room directly below
+  `dms`; `parent` is taken only when it is the module room. (Gone since
+  0.7.0-alpha.3: `createChannel` with `kind: "scanner"`.)
 - **New content of an archive** deletes at most 50 of its parts per order, the
   innermost first; frozen parts are kept. If parts are left over, the
   archive's unpacking record is marked `stale` and stays off the unpackers'
   list until a clerk clears it with `retry` (`what: "unpack"`).
-- **Deleting a scan source** (`sourceAdmin`) deletes only the source. End the
-  assignments of `sourceReader` at its room first; the room stays and a tenant
-  administrator removes it once it is empty.
+- **Deleting a scan source** (`sourceAdmin`) deleted only the source in 0.5.
+  (Since 0.6.0-alpha.2 an operation deletes it with its room and readers; since
+  0.7.0-alpha.3 that is `deleteChannel`.)
 
 ## Named filters
 
@@ -439,7 +430,7 @@ Errors are JSON objects with `error_id`, `description`, `params`, `hint` and
 
 | Error id | Status | Meaning |
 |---|---|---|
-| `dms.bad_parent` | 422 | `createScanSource`: `parent` is not the module room |
+| `dms.bad_parent` | 422 | `createScanSource` (since 0.7.0-alpha.3 `createChannel`): `parent` is not the module room |
 | `dms.reserved_room` | 409 | `file`, `import`: the room is `dms-nobody`, the work room `dms-work`, or the room of a scan source |
 | `dms.not_renderable` | 409 | `render`: the document has no rendering record (no tool family handles its media type, or the document has no record yet: use `retry`); `retry`: no tool family handles the document's media type |
 | `dms.too_deep` | 422 | `addParts`: parts would nest deeper than the kernel allows (four levels below the outermost archive); the unpacker reports a final failure |

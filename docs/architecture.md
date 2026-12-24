@@ -51,7 +51,7 @@ system are functions of the kernel. The module uses them and does not rebuild th
 
 ## A document's way
 
-1. **In.** A file arrives through `import` (scan sources, uploads passed as pickup tickets), as a mail attachment from the
+1. **In.** A file arrives through `import` (into a channel: a scanner, a watched folder, an upload; files passed as pickup tickets), as a mail attachment from the
    mail module, or as a file dropped into a folder of a view. The hook `onContent` keeps
    `contentHash` in step with the content (`import` uses it to find duplicates) and creates the
    document's **record**: a rendering record (`dms:RenderRecord`) when a tool family handles the
@@ -74,7 +74,7 @@ system are functions of the kernel. The module uses them and does not rebuild th
    documents that are parts of the archive (loose parts of a frozen archive). They take the same way from step 1 on; an archive
    inside waits until the outer one is finished.
 5. **Found.** The kernel's full-text search reads `mdplain` only. Views show documents by date, by
-   sender, in binders and by scan source. In the file system each document is a folder with its
+   sender, in binders and by channel. In the file system each document is a folder with its
    content, `text.md`, `text.plain.md` and its images.
 6. **Changed.** New content of a document discards what was derived from the old content: texts,
    images, and for an archive its parts; the record is reset and the document goes back into its
@@ -92,9 +92,9 @@ for the module. The module has two carriers:
   the loose images and parts of frozen documents (placed in the rooms of their whole, aligned by
   `file` and `alignRooms`, deleted with the whole), the records of rendering and unpacking,
   discarding derived results on new content and with `retry`, placing and moving documents for
-  `file`, and the link from a new scan source to its room.
-- `rooms` (profile `roomMaker`): the rooms of scan sources; it has no right on scan sources, the
-  caller creates the source directly in the new room.
+  `file`, and the link from a new channel to its room.
+- `rooms` (profile `roomMaker`): the rooms of channels; it has no right on channels, the
+  caller creates the channel directly in the new room.
 
 Carriers act only inside the module's operations and hooks. Their profiles are not meant for people
 or agents.

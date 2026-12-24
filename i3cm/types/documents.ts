@@ -23,8 +23,11 @@ import { Carrier, Room } from "@i3cm/base";
  * of the content's hash that a redaction of the content does not rewrite; a value with another
  * prefix belongs to the module that wrote it.
  * `channel` is the inbound channel the document arrived through (`dms:Channel`, its end
- * `arrivals`); documents of a scan source stored before 0.6.0, and frozen ones, have only
- * `source`, which points to the same object, since a scan source is a channel with the same id.
+ * `arrivals`). `source` is deprecated (since 0.7.0-alpha.3), only read: documents of a scan source
+ * stored before 0.6.0 that are frozen have only `source`, which points to the same object as their
+ * channel, since a scan source is a channel with the same id (`dms:upgradeStock` sets `channel` on
+ * the others). No operation sets it any more (`dms:import` refuses the parameter `source`); it goes
+ * in a later version, when frozen documents can do without it.
  * A file taken out of an archive is a part of it (`container`, its path in `archivePath`): it lies
  * in the rooms of its archive, is read and written with the rights on the archive, moves with it and
  * is deleted with it; `archiveId` repeats the archive's id for searching (queries do not follow
@@ -463,14 +466,16 @@ export class RejectedCases {
 }
 
 /**
- * A scan source (a scanner or a watched folder): a facet of the inbound channel of kind `scanner`
- * on the same object. Since 0.6.0 the channel's attributes count (`dms:Channel`: `name`,
- * `location`, `room`, `readers`, ...); the attributes below are those of 0.5, kept for one release
- * so that the stock upgrade can copy them to the channel, and read only. `dms:createScanSource`
- * still fills them. `lastImportAt` is no longer declared (since 0.7.0-alpha.1): the last import is
- * the newest document at the end `imports`.
+ * Deprecated (since 0.7.0-alpha.3), only read: a scan source (a scanner or a watched folder) of a
+ * version before 0.6.0, a facet of the inbound channel of kind `scanner` on the same object. The
+ * channel's attributes count (`dms:Channel`: `name`, `location`, `channelRoom`, `channelReaders`,
+ * ...); the attributes below are those of 0.5, kept so that the upgrade can copy them to the
+ * channel and so that frozen documents still show where they came from (`source`, end `imports`).
+ * No operation creates a scan source any more: a scanner is a channel of kind `scanner`
+ * (`dms:createChannel`). The type has no default view (the view `sources` is gone); its channels
+ * are found under `channels`. It goes in a later version, with `dms:Document.source`.
  */
-@ns("dms") @requires(Channel) @defaultView({ icon: "scan-source.svg", views: ["dms:sources"] })
+@ns("dms") @requires(Channel)
 export class ScanSource {
   @indexed name!: string;
   location?: string;

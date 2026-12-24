@@ -56,7 +56,7 @@ fn hosts(others: Vec<Value>) -> (Fake, Fake) {
 }
 
 fn params() -> Value {
-    json!({ "ticket": "tk_1", "mediaType": "Application/PDF; x=y", "filename": "scan.pdf", "source": SRC, "concerns": ["c1", "c1", "c2"] })
+    json!({ "ticket": "tk_1", "mediaType": "Application/PDF; x=y", "filename": "scan.pdf", "channel": SRC, "concerns": ["c1", "c1", "c2"] })
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn a_caller_without_rights_never_reaches_the_carriers_writes() {
 fn unknown_sources_and_sources_without_room_get_one_answer() {
     let (caller, mut system) = hosts(vec![]);
     let mut p = params();
-    p["source"] = json!("5c0e0000-0000-4000-8000-000000000099");
+    p["channel"] = json!("5c0e0000-0000-4000-8000-000000000099");
     let e1 = import(&caller, &system, &p, NOW).unwrap_err();
     system.views.insert(SRC.into(), json!({ "id": SRC, "references": {} }));
     let e2 = import(&caller, &system, &params(), NOW).unwrap_err();
@@ -296,7 +296,8 @@ fn parameters_are_checked_before_anything_is_read_or_written() {
         ),
         (json!({ "ticket": "u", "mediaType": "a/b", "room": "r", "title": 7 }), "title"),
         (json!({ "ticket": "u", "mediaType": "a/b", "room": "r", "sender": ["x"] }), "sender"),
-        (json!({ "ticket": "u", "mediaType": "a/b", "source": SRC, "room": "r" }), "room"),
+        (json!({ "ticket": "u", "mediaType": "a/b", "channel": SRC, "room": "r" }), "room"),
+        (json!({ "ticket": "u", "mediaType": "a/b", "source": SRC, "room": "r" }), "source"),
         (json!({ "ticket": "u", "mediaType": "a/b", "source": "not-an-id" }), "source"),
     ] {
         let e = import(&caller, &system, &p, NOW).unwrap_err();
@@ -435,7 +436,7 @@ fn no_error_of_import_names_a_hash() {
     }
 }
 
-/// The room of a scan source is refused as `room`: its documents come with `source`.
+/// The room of a scan source is refused as `room`: its documents come with `channel`.
 #[test]
 fn import_refuses_the_room_of_a_scan_source() {
     let (mut caller, mut system) = hosts(vec![]);
@@ -456,7 +457,7 @@ fn import_refuses_the_room_of_a_scan_source() {
     let e = import(&caller, &system, &p, NOW).unwrap_err();
     assert!(e.contains("\"dms.reserved_room\"") && e.contains("\"status\":409"), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
-    // with source, the same room is where the document goes
+    // with channel, the same room is where the document goes
     import(&caller, &system, &params(), NOW).unwrap();
     assert_eq!(caller.ops()[0]["room"], ROOM);
 }
@@ -468,7 +469,6 @@ fn import_refuses_the_room_of_a_scan_source() {
 fn import_into_a_channel() {
     let (caller, system) = hosts(vec![]);
     let mut p = params();
-    p.as_object_mut().unwrap().remove("source");
     p["channel"] = json!(SRC);
     assert_eq!(import(&caller, &system, &p, NOW).unwrap(), json!({ "id": DOC }));
     assert_eq!(caller.ops()[0]["room"], ROOM);
@@ -478,11 +478,6 @@ fn import_into_a_channel() {
         json!([{ "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC }])
     );
     assert!(!system.ops().iter().any(|o| o["reference"] == "dms:Document.source"));
-    // `source` and `channel` naming the same channel are taken
-    let (caller, system) = hosts(vec![]);
-    p["source"] = json!(SRC);
-    import(&caller, &system, &p, NOW).unwrap();
-    assert_eq!(caller.ops()[0]["room"], ROOM);
 }
 
 /// A paused channel answers `dms.channel_paused` (409, `wait`), a retired one
@@ -636,23 +631,18 @@ fn a_duplicate_import_takes_the_fault_and_the_task_off() {
 
 /// An id that is no channel (an unconverted, frozen scan source; any other object), a channel
 /// without a room and an unknown id get one answer, `dms.bad_channel` (conformance
-/// `import-bad-channel`); also for the alias `source`.
+/// `import-bad-channel`).
 #[test]
 fn objects_that_are_no_channel_are_bad_channels() {
     let frozen_source = json!({ "id": SRC, "frozen": true, "types": [{ "type": "dms:ScanSource" }], "references": { "room": [ROOM] } });
     let mut roomless = channel_view("active");
     roomless["references"] = json!({});
     for view in [frozen_source, roomless] {
-        for param in ["source", "channel"] {
-            let (caller, mut system) = hosts(vec![]);
-            system.views.insert(SRC.into(), view.clone());
-            let mut p = params();
-            p.as_object_mut().unwrap().remove("source");
-            p[param] = json!(SRC);
-            let e = import(&caller, &system, &p, NOW).unwrap_err();
-            assert!(e.contains("\"dms.bad_channel\"") && e.contains("\"status\":404"), "{e}");
-            assert!(caller.ops().is_empty() && system.ops().is_empty());
-        }
+        let (caller, mut system) = hosts(vec![]);
+        system.views.insert(SRC.into(), view.clone());
+        let e = import(&caller, &system, &params(), NOW).unwrap_err();
+        assert!(e.contains("\"dms.bad_channel\"") && e.contains("\"status\":404"), "{e}");
+        assert!(caller.ops().is_empty() && system.ops().is_empty());
     }
 }
 
@@ -687,7 +677,6 @@ fn duplicates_in_the_same_channel_by_channel_or_source() {
         let (caller, system) = hosts(vec![o.clone()]);
         let caller = caller.with("old", json!({ "id": "old" }));
         let mut p = params();
-        p.as_object_mut().unwrap().remove("source");
         p["channel"] = json!(SRC);
         assert_eq!(
             import(&caller, &system, &p, NOW).unwrap(),
@@ -793,12 +782,31 @@ fn the_rights_come_before_the_state() {
     }
 }
 
-/// `source` and `channel` naming the same id are one channel.
+/// The former parameter `source` is refused with the module's error for a bad parameter, naming
+/// it, before anything is read or written: alone, together with `channel` (also naming the same
+/// id) and with `room`. A scanner station that still sends it fails loudly instead of having its
+/// documents land in the module room; `null` counts as not given.
 #[test]
-fn source_and_channel_with_the_same_id() {
+fn import_refuses_the_parameter_source() {
+    for extra in [json!({}), json!({ "channel": SRC }), json!({ "room": ROOM })] {
+        let (caller, system) = hosts(vec![]);
+        let mut p = json!({ "ticket": "tk_1", "mediaType": "application/pdf", "source": SRC });
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        let e = import(&caller, &system, &p, NOW).unwrap_err();
+        assert!(
+            e.contains("\"dms.bad_params\"") && e.contains("\"param\":\"source\"") && e.contains("\"status\":400") && e.contains("channel"),
+            "{extra}: {e}"
+        );
+        assert!(
+            caller.ops().is_empty() && system.ops().is_empty() && system.queries.borrow().is_empty(),
+            "{extra}"
+        );
+    }
     let (caller, system) = hosts(vec![]);
     let mut p = params();
-    p["channel"] = json!(SRC);
+    p["source"] = Value::Null;
     assert_eq!(import(&caller, &system, &p, NOW).unwrap(), json!({ "id": DOC }));
     assert_eq!(caller.ops()[0]["room"], ROOM);
 }

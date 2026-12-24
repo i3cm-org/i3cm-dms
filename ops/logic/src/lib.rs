@@ -7,10 +7,10 @@
 //!   a file already in the same channel is refused.
 //! * `render` stores the result of a renderer: its rendering record (`dms:RenderRecord`) and,
 //!   when the rendering succeeded, images (created by the carrier `system`) and `md`.
-//! * `createChannel` creates an inbound channel with its own room; `createScanSource`, the former
-//!   way, a channel of kind `scanner` with its scan source and readers. `setChannelState`,
-//!   `reportChannel`, `resolveChannel`, `myChannels`, `mayIngest` and `adoptChannel` work on
-//!   channels, and the lifecycle hook `upgradeChannels` makes every scan source a channel (see
+//! * `createChannel` creates an inbound channel with its own room (also a scanner, of kind
+//!   `scanner`). `setChannelState`, `reportChannel`, `resolveChannel`, `myChannels`, `mayIngest`,
+//!   `adoptChannel` and `deleteChannel` work on channels, and the lifecycle hook `upgradeChannels`
+//!   makes every scan source of a version before 0.6.0 a channel (see
 //!   [`channel`]); faults and refused items lie in types of their own on the channel (see
 //!   [`fault`]).
 //! * `addParts` and `finishUnpack` store what an unpacker takes out of an archive that carries
@@ -72,7 +72,7 @@ pub use loose::align_rooms;
 pub use readers::keep_readers;
 pub use render::render;
 pub use retry::{dismiss, retry, sweep_records};
-pub use source::{create_channel, create_scan_source, delete_channel, delete_scan_source};
+pub use source::{create_channel, delete_channel};
 pub use text::on_text;
 pub use unpack::{add_parts, finish_unpack};
 pub use upgrade::{accept_failure, upgrade_stock};
@@ -89,8 +89,10 @@ pub const RENDITION: &str = "dms:Rendition";
 pub const IMAGE: &str = "dms:Image";
 /// The attached unpacking record of versions before 0.5: only read and detached.
 pub const UNPACK: &str = "dms:UnpackAttempt";
+/// The deprecated facet of a channel of kind `scanner` (until 0.6.0 a type of its own): only read
+/// since 0.7.0-alpha.3, no longer created.
 pub const SCAN_SOURCE: &str = "dms:ScanSource";
-/// An inbound channel; a scan source is a facet of it since 0.6.0.
+/// An inbound channel.
 pub const CHANNEL: &str = "dms:Channel";
 /// The fault of an inbound channel, attached to it (see [`fault`]).
 pub const CHANNEL_FAULT: &str = "dms:ChannelFault";
@@ -115,8 +117,6 @@ pub const LINK_SOURCE: &str = "dms:Document.source";
 pub const LINK_DUPLICATE: &str = "dms:Document.duplicateOf";
 pub const LINK_IMAGE: &str = "dms:Image.document";
 pub const LINK_CONTAINER: &str = "dms:Document.container";
-pub const LINK_SOURCE_ROOM: &str = "dms:ScanSource.room";
-pub const LINK_READERS: &str = "dms:ScanSource.readers";
 /// A document at the channel it arrived through.
 pub const LINK_CHANNEL: &str = "dms:Document.channel";
 pub const LINK_CHANNEL_ROOM: &str = "dms:Channel.channelRoom";

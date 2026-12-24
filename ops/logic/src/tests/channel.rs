@@ -1,12 +1,12 @@
 use serde_json::{Value, json};
 
 use super::fake::{Fake, atomically};
-use super::source::{keeper, room_maker, source_admin};
+use super::source::{keeper, room_maker};
 use crate::channel::{MAX_LISTED, MAX_REJECTED_KEPT};
 use crate::fault::TASK_AFTER;
 use crate::{
-    Host, adopt_channel, create_channel, create_scan_source, guard_channel, import, may_ingest, my_channels, report_channel,
-    resolve_channel, set_channel_state, upgrade_channels,
+    Host, adopt_channel, create_channel, guard_channel, import, may_ingest, my_channels, report_channel, resolve_channel,
+    set_channel_state, upgrade_channels,
 };
 
 const NOW: &str = "2026-12-19T10:00:00Z";
@@ -91,7 +91,7 @@ fn importer(rooms: &[&str]) -> Fake {
 }
 
 // ---------------------------------------------------------------------------------------------
-// createChannel, createScanSource
+// createChannel
 
 #[test]
 fn create_channel_makes_room_then_channel_then_link() {
@@ -131,7 +131,6 @@ fn create_channel_checks_its_parameters_before_writing() {
         (json!({ "name": "C", "kind": long }), "kind"),
         (json!({ "kind": "folder" }), "name"),
         (json!({ "name": "C", "kind": "folder", "readers": ["g1"] }), "readers"),
-        (json!({ "name": "C", "kind": "scanner" }), "kind"),
         (json!({ "name": "C", "kind": "mailbox" }), "kind"),
         (
             json!({ "name": "C", "kind": "folder", "location": "smb://u:pw@nas/in" }),
@@ -156,9 +155,7 @@ fn create_channel_checks_its_parameters_before_writing() {
     assert!(crate::channel::valid_kind("scanner") && crate::channel::valid_kind("phone-2") && crate::channel::valid_kind(&"k".repeat(32)));
 }
 
-/// `channelAdmin` (rights on `dms:Channel`) creates a channel; the rights of 0.5's `sourceAdmin`
-/// (scan sources only) no longer suffice for `createScanSource`, which creates both types at once
-/// (conformance `channel-create-replayed`: the answer is `{id, room}`, which the kernel stores and
+/// `channelAdmin` (rights on `dms:Channel`) creates a channel, a scanner too (conformance `channel-create-replayed`: the answer is `{id, room}`, which the kernel stores and
 /// replays for the same Idempotency-Key).
 #[test]
 fn every_step_of_create_channel_is_allowed_for_its_identity() {
@@ -191,31 +188,16 @@ fn every_step_of_create_channel_is_allowed_for_its_identity() {
     });
     assert_eq!(out.unwrap(), json!({ "id": CH, "room": ROOM }));
 
-    // the scan source needs the rights on both types: those of 0.5 fail at the channel
-    let old: Vec<String> = [
-        "read@dms:ScanSource",
-        "write@dms:ScanSource",
-        "create@dms:ScanSource",
-        "delete@dms:ScanSource",
-        "read@base:Carrier",
-    ]
-    .map(String::from)
-    .to_vec();
-    for (rights, ok) in [(old, false), (source_admin(), true)] {
-        let caller = Fake {
-            rights: Some(rights),
-            ..Fake::default()
-        }
-        .creating(json!({ "dms-source": CH }))
-        .with("g1", json!({ "id": "g1", "types": [{ "type": "base:Group" }] }));
-        let out = atomically(&[&caller, &rooms, &system], || {
-            create_scan_source(&caller, &rooms, &system, &json!({ "name": "S", "readers": ["g1"] }))
-        });
-        assert_eq!(out.is_ok(), ok, "{out:?}");
-        if let Err(e) = out {
-            assert!(e.contains("\"art\":\"create\"") && e.contains("\"type\":\"dms:Channel\""), "{e}");
-        }
+    // a scanner is made the same way
+    let caller = Fake {
+        rights: Some(channel_admin),
+        ..Fake::default()
     }
+    .creating(json!({ "dms-source": CH }));
+    let out = atomically(&[&caller, &rooms, &system], || {
+        create_channel(&caller, &rooms, &system, &json!({ "name": "S", "kind": "scanner" }))
+    });
+    assert_eq!(out.unwrap(), json!({ "id": CH, "room": ROOM }));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1397,10 +1379,12 @@ fn module_declares_channels() {
         "adoptChannel",
         "upgradeChannels",
         "keepReaders",
-        "deleteScanSource",
         "deleteChannel",
     ] {
         assert!(component.contains(&format!("\"{op}\" =>")), "{op} dispatched");
+    }
+    for op in ["createScanSource", "deleteScanSource"] {
+        assert!(!component.contains(&format!("\"{op}\" =>")), "{op} is gone");
     }
     // the carrier writes channels anywhere (adopted ones lie outside the module room)
     let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
@@ -1413,16 +1397,15 @@ fn module_declares_channels() {
         let rest = &flat[at..];
         rest[..rest.find("] },").unwrap()].to_string()
     };
-    assert!(
-        profile("channelAdmin").contains(r#"art: ["read", "write", "create"], types: ["dms:Channel"], room: "dms" }"#)
-            && profile("channelAdmin").contains(r#"art: ["read", "write", "create"], types: ["dms:ScanSource"], room: "dms" }"#),
-        "channels and scan sources go only through deleteChannel and deleteScanSource"
-    );
-    assert!(
-        profile("sourceAdmin").contains(r#"art: ["read", "write", "create"], types: ["dms:Channel"], room: "dms" }"#)
-            && profile("sourceAdmin").contains(r#"art: ["read", "write", "create"], types: ["dms:ScanSource"], room: "dms" }"#),
-        "channels and scan sources go only through deleteChannel and deleteScanSource"
-    );
+    // channels go only through deleteChannel; no administering profile creates or writes the
+    // deprecated scan sources any more, and the former name has the same rights
+    assert!(profile("channelAdmin").contains(r#"art: ["read", "write", "create"], types: ["dms:Channel"], room: "dms" }"#));
+    assert!(!profile("channelAdmin").contains("dms:ScanSource"));
+    let rights = |name: &str| {
+        let p = profile(name);
+        p[p.find("rights: [").unwrap()..].to_string()
+    };
+    assert_eq!(rights("sourceAdmin"), rights("channelAdmin"));
     assert!(profile("intakeResponsible").contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:Channel"], room: "root" }"#));
     assert!(
         profile("preparationResponsible")
@@ -1456,9 +1439,7 @@ fn module_declares_channels() {
     assert!(profile("importer").contains(r#"{ sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" }"#));
     // the types: a scan source is a facet of a channel; a channel never freezes
     let types = super::flat_of(include_str!("../../../../i3cm/types/documents.ts"));
-    assert!(types.contains(
-        r#"@ns("dms") @requires(Channel) @defaultView({ icon: "scan-source.svg", views: ["dms:sources"] }) export class ScanSource {"#
-    ));
+    assert!(types.contains(r#"@ns("dms") @requires(Channel) export class ScanSource {"#));
     assert!(
         types.contains(r#"@ns("dms") @noFreeze @defaultView({ icon: "channel.svg", views: ["dms:channels"] }) export class Channel {"#)
     );
@@ -1598,26 +1579,30 @@ fn the_guard_compares_with_the_current_value() {
     assert!(guard("acct-intake", update(json!({ "ingestRooms": [] }))).is_err());
 }
 
-/// A create by someone else than the carriers: only `dms:Channel`, with `dms:ScanSource` as
-/// `createScanSource` makes it; no other types, and no kind of a facet type alone.
+/// A create by someone else than the carriers: only `dms:Channel`, as `createChannel` makes it (a
+/// scanner too); no other types, also not the deprecated `dms:ScanSource`, and no kind of a facet
+/// type of another module.
 #[test]
-fn the_guard_on_create_keeps_to_what_create_channel_and_create_scan_source_do() {
+fn the_guard_on_create_keeps_to_what_create_channel_does() {
     let create =
         |types: Value| json!({ "phase": "before", "on": "create", "type": "dms:Channel", "op": { "op": "create", "types": types } });
-    // createScanSource: both types, kind scanner, in the caller's identity
+    // createChannel with kind scanner, in the caller's identity
     assert!(
         guard(
             "acct-admin",
-            create(json!({ "dms:Channel": { "name": "S", "kind": "scanner", "state": "active" }, "dms:ScanSource": { "name": "S" } }))
+            create(json!({ "dms:Channel": { "name": "S", "kind": "scanner", "state": "active" } }))
         )
         .is_ok()
     );
     for (types, what) in [
-        (json!({ "dms:Channel": { "name": "S", "kind": "scanner" } }), "kind"),
+        (
+            json!({ "dms:Channel": { "name": "S", "kind": "scanner", "state": "active" }, "dms:ScanSource": { "name": "S" } }),
+            "dms:ScanSource",
+        ),
         (json!({ "dms:Channel": { "name": "M", "kind": "mailbox" } }), "kind"),
         (
             json!({ "dms:Channel": { "name": "M", "kind": "mailbox" }, "dms:ScanSource": { "name": "M" } }),
-            "kind",
+            "dms:ScanSource",
         ),
         (
             json!({ "dms:Channel": { "name": "D", "kind": "folder" }, "dms:Document": { "title": "t" } }),

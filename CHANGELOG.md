@@ -4,6 +4,58 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.3 (unreleased)
+
+Requires kernel 0.13.0, as 0.7.0-alpha.2. The scan source becomes the channel: a scanner is a
+channel of kind `scanner` like any other. Upgrade, run `upgradeStock`, then switch the scanner
+stations from `source` to `channel` (see the upgrade notes below and
+[docs/operator/README.md](docs/operator/README.md#upgrading-to-070-alpha3); why:
+[ADR 0022](docs/decisions/0022-scan-sources-become-channels.md)).
+
+### Removed
+
+- **`createScanSource` and `deleteScanSource`.** A scanner is created with `createChannel`
+  (`kind: "scanner"`, no longer refused) and deleted with `deleteChannel`, which now also takes a
+  scan source of an earlier version (write right on the channel; its own `room` counts when it has
+  no `channelRoom`).
+- **The parameter `source` of `import`.** A call that sends it is refused with `dms.bad_params`
+  (`params.param: "source"`) and stores nothing; send the same id as `channel`.
+- **The view `sources`**, its icon and texts; `dms:ScanSource` has no default view any more.
+- **Rights on `dms:ScanSource`** in `channelAdmin` and in the module's carrier `readers`; the
+  guard on creating channels refuses `dms:ScanSource` as an extra type. `dms:reader` and the
+  module's carrier `system` keep theirs (frozen documents, the lifecycle hook `upgradeChannels`).
+- The hook `keepReaders` no longer makes assignments of `dms:sourceReader`: every reader of a
+  channel, a scan source too, gets `dms:channelReader`.
+
+### Changed
+
+- **`dms:sourceReader` and `dms:sourceAdmin` are deprecated**, not to be assigned, with exactly
+  the rights of `dms:channelReader` and `dms:channelAdmin` (none on scan sources). They stay
+  declared so that nobody loses a right with the upgrade; a later version removes them.
+- **`dms:ScanSource` and `dms:Document.source` are deprecated and only read**; frozen documents
+  still show their channel through `source`.
+- `keepReaders`: a link at `channelReaders` also ends every `dms:sourceReader` of the holder at
+  the channel's room, also one an administrator made; an unlink ends the module's
+  `channelReader` and any `sourceReader` of the holder there.
+
+### Added
+
+- **Step `sourceAssignments` of `upgradeStock`** (after `readers`; named filter
+  `dms:upgradeSourceAssignments` on `base:Assignment`): each assignment of `dms:sourceReader` at
+  the room of a channel `dms` made becomes one of `dms:channelReader` (the holder is linked at the
+  channel's `channelReaders`, the hook does the rest). Assignments of `dms:sourceAdmin`, and those
+  of `dms:sourceReader` it cannot place, are left and listed as unmigratable. Repeatable: a second
+  run writes nothing. The answer carries `sourceAssignments: {assignments, replaced, admin, left}`.
+
+### Upgrade notes
+
+1. Upgrade the module; the sync gives the deprecated profiles their new rights.
+2. Run `upgradeStock` until it answers without `more`. Replace by hand what it lists as
+   unmigratable: assign `dms:channelAdmin` instead of `dms:sourceAdmin`, name the holder of a
+   remaining `dms:sourceReader` as a reader of the right channel, then end the old assignment.
+3. Switch every scanner station from `source` to `channel` (same id); a station that still sends
+   `source` is refused.
+
 ## 0.7.0-alpha.2 (2026-12-24)
 
 Requires kernel 0.13.0, as 0.7.0-alpha.1. Nothing to run when upgrading from 0.7.0-alpha.1: the

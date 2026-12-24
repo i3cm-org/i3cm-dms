@@ -12,8 +12,9 @@
 //!   that `myChannels`, `reportChannel` and the import operations of other modules share.
 //! * `adoptChannel {id, kind, name, room, ingestTypes?, ingestRooms?} -> {id, room, adopted}`: another
 //!   module makes one of its objects a channel with the same id; the carrier attaches `dms:Channel`.
-//! * `upgradeChannels`, the lifecycle hook: every scan source becomes a channel of kind `scanner`
-//!   with the same id, in sections.
+//! * `upgradeChannels`, the lifecycle hook: every scan source of a version before 0.6.0 becomes a
+//!   channel of kind `scanner` with the same id, in sections (kept for tenants that come from such
+//!   a version; no new scan source is made since 0.7.0-alpha.3).
 //!
 //! **What an ingester must be allowed to do.** A channel names in `ingestTypes` the types and in
 //! `ingestRooms` the rooms in which an import into it creates objects (empty: `dms:Document` in the
@@ -998,7 +999,8 @@ fn readers_managed(why: &str) -> String {
 }
 
 /// Whether `room` is a room the module made for a channel: directly under the module room `dms`
-/// (`createChannel`, `createScanSource`), read as `host` (a carrier that reads rooms).
+/// (`createChannel`, and `createScanSource` of earlier versions), read as `host` (a carrier that
+/// reads rooms).
 pub fn is_dms_room(host: &dyn Host, room: &str) -> bool {
     dms_room_checked(host, room).unwrap_or(false)
 }
@@ -1018,9 +1020,9 @@ pub fn dms_room_checked(host: &dyn Host, room: &str) -> Result<bool, String> {
 /// (`carriers`, their accounts) may not
 /// - change `kind`, `ingestTypes` or `ingestRooms` of a channel (an update that repeats the current
 ///   value passes; `system` reads it);
-/// - attach `dms:Channel` to an existing object, create a channel together with types other than
-///   `dms:ScanSource`, give a new channel ingest lists, or create one of the kinds of facet types
-///   (`mailbox`; `scanner` only together with `dms:ScanSource`, as `createScanSource` does);
+/// - attach `dms:Channel` to an existing object, create a channel together with any other type
+///   (also the deprecated `dms:ScanSource`, which no one creates since 0.7.0-alpha.3), give a new
+///   channel ingest lists, or create one of the kinds of facet types of other modules (`mailbox`);
 /// - link or unlink a channel's room (`dms:Channel.channelRoom`), also for a channel the same order
 ///   creates.
 ///
@@ -1114,7 +1116,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
     }
     match on {
         // a hook cannot write when an object is deleted: a channel with readers goes through
-        // deleteChannel or deleteScanSource, which end the readers' links (and assignments) first
+        // deleteChannel, which ends the readers' links (and assignments) first
         "delete" => {
             if for_the_kernel() {
                 return ok;
@@ -1124,7 +1126,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
                 Err(error(
                     "dms.channel_managed",
                     "a channel with readers is deleted by the module",
-                    json!({ "what": "delete", "hint": "a channel made by dms goes with dms:deleteChannel or dms:deleteScanSource, which end the readers' assignments first; an adopted channel is deleted by its own module once dms:upgradeStock has removed its readers" }),
+                    json!({ "what": "delete", "hint": "a channel made by dms goes with dms:deleteChannel, which ends the readers' assignments first; an adopted channel is deleted by its own module once dms:upgradeStock has removed its readers" }),
                 ))
             } else {
                 ok
@@ -1167,11 +1169,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
             ok
         }
         "create" => {
-            if let Some(t) = types
-                .into_iter()
-                .flat_map(|m| m.keys())
-                .find(|t| *t != CHANNEL && *t != SCAN_SOURCE)
-            {
+            if let Some(t) = types.into_iter().flat_map(|m| m.keys()).find(|t| *t != CHANNEL) {
                 return Err(managed(t));
             }
             if let Some(k) = ["ingestTypes", "ingestRooms"]
@@ -1181,8 +1179,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
                 return Err(managed(k));
             }
             let kind = values.get("kind").and_then(Value::as_str).unwrap_or("");
-            let with_source = types.is_some_and(|m| m.contains_key(SCAN_SOURCE));
-            if crate::source::OWNED_KINDS.contains(&kind) && !(kind == KIND_SCANNER && with_source) {
+            if crate::source::OWNED_KINDS.contains(&kind) {
                 return Err(managed("kind"));
             }
             ok

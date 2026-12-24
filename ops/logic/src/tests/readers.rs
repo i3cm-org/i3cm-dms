@@ -1,11 +1,11 @@
 //! The readers of a channel as assignments (`keepReaders`, the guards of
-//! `channelReaders`), the guard of `dms:Document.channel`, `deleteScanSource` and `deleteChannel`.
+//! `channelReaders`), the guard of `dms:Document.channel` and `deleteChannel`.
 
 use serde_json::{Value, json};
 
 use super::fake::Fake;
 use crate::readers::{CHANNEL_READER, SOURCE_READER, keep_readers, missing};
-use crate::{delete_channel, delete_scan_source, guard_channel};
+use crate::{delete_channel, guard_channel};
 
 const CH: &str = "c4a00000-0000-4000-8000-000000000001";
 const ROOM: &str = "room-ch";
@@ -88,16 +88,16 @@ fn created(f: &Fake) -> Vec<(String, String, String)> {
     out
 }
 
-/// A reader linked gets the profile of its channel at the channel's room: `channelReader`, or
-/// `sourceReader` at a scan source; nothing while the channel has no room, nothing at a room the
-/// module did not make (an adopted channel).
+/// A reader linked gets `channelReader` at the channel's room, at a scan source of an earlier
+/// version too (no more `sourceReader`); nothing while the channel has no room, nothing at a room
+/// the module did not make (an adopted channel).
 #[test]
 fn a_reader_linked_gets_its_assignment_at_a_room_of_dms() {
-    for (scan, profile) in [(false, CHANNEL_READER), (true, SOURCE_READER)] {
+    for scan in [false, true] {
         let f = host(vec![channel(&["g1"], Some(ROOM), scan), holder("g1", &[])]);
         let out = keep_readers(&f, &f, &hook("link", "g1")).unwrap();
         assert_eq!(out, json!({ "granted": 1, "revoked": 0 }));
-        assert_eq!(created(&f), vec![(ROOM.into(), profile.into(), "g1".into())]);
+        assert_eq!(created(&f), vec![(ROOM.into(), CHANNEL_READER.into(), "g1".into())]);
     }
     for room in [None, Some(ADOPTED)] {
         let f = host(vec![channel(&["g1"], room, false), holder("g1", &[])]);
@@ -185,17 +185,70 @@ fn grants_in_one_order_use_names_of_their_own() {
     assert_eq!(unique.len(), 3, "{refs:?}");
 }
 
-/// `missing` names the readers without their assignment.
+/// `missing` names the readers without their assignment of `channelReader`: one that holds only
+/// the deprecated `sourceReader` is missing it, at a scan source too.
 #[test]
 fn missing_names_the_readers_without_assignment() {
     let views = vec![
-        channel(&["g1", "g2"], Some(ROOM), true),
+        channel(&["g1", "g2", "g3"], Some(ROOM), true),
         holder("g1", &["a1"]),
         holder("g2", &[]),
+        holder("g3", &["a3"]),
         assignment("a1", SOURCE_READER, ROOM, Some("module:dms")),
+        assignment("a3", CHANNEL_READER, ROOM, Some("module:dms")),
     ];
     let f = host(views.clone());
-    assert_eq!(missing(&f, CH, &views[0]).unwrap(), vec!["g2".to_string()]);
+    assert_eq!(missing(&f, CH, &views[0]).unwrap(), vec!["g1".to_string(), "g2".to_string()]);
+}
+
+/// A reader linked at a channel whose room it reads through the deprecated `sourceReader` gets
+/// `channelReader` there, and then every assignment of it to `sourceReader` at that room ends,
+/// also one an administrator made; one at another room stays. A reader unlinked loses only the
+/// ones the module made, of both profiles.
+#[test]
+fn a_link_replaces_the_source_reader_and_an_unlink_ends_only_the_modules() {
+    let f = host(vec![
+        channel(&["g1"], Some(ROOM), true),
+        holder("g1", &["a1", "a2", "a3"]),
+        assignment("a1", SOURCE_READER, ROOM, Some("module:dms")),
+        assignment("a2", SOURCE_READER, ROOM, None),
+        assignment("a3", SOURCE_READER, "room-other", Some("module:dms")),
+    ]);
+    let out = keep_readers(&f, &f, &hook("link", "g1")).unwrap();
+    assert_eq!(out, json!({ "granted": 1, "revoked": 2 }));
+    assert_eq!(created(&f), vec![(ROOM.into(), CHANNEL_READER.into(), "g1".into())]);
+    let orders = f.orders.borrow().clone();
+    assert_eq!(orders.len(), 2, "the grant first, then the end: {orders:?}");
+    assert_eq!(orders[1], json!([{ "op": "delete", "id": "a1" }, { "op": "delete", "id": "a2" }]));
+
+    // a hand-made channelReader counts: nothing granted, the old profile ends all the same
+    let f = host(vec![
+        channel(&["g1"], Some(ROOM), false),
+        holder("g1", &["a1", "a4"]),
+        assignment("a1", SOURCE_READER, ROOM, None),
+        assignment("a4", CHANNEL_READER, ROOM, None),
+    ]);
+    assert_eq!(
+        keep_readers(&f, &f, &hook("link", "g1")).unwrap(),
+        json!({ "granted": 0, "revoked": 1 })
+    );
+    assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": "a1" })]);
+
+    let f = host(vec![
+        channel(&[], Some(ROOM), true),
+        holder("g1", &["a1", "a2", "a5"]),
+        assignment("a1", SOURCE_READER, ROOM, Some("module:dms")),
+        assignment("a2", SOURCE_READER, ROOM, None),
+        assignment("a5", CHANNEL_READER, ROOM, Some("module:dms")),
+    ]);
+    assert_eq!(
+        keep_readers(&f, &f, &hook("unlink", "g1")).unwrap(),
+        json!({ "granted": 0, "revoked": 2 })
+    );
+    assert_eq!(
+        f.ops(),
+        vec![json!({ "op": "delete", "id": "a5" }), json!({ "op": "delete", "id": "a1" })]
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -297,12 +350,11 @@ fn only_the_module_links_a_document_to_its_channel() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// deleteScanSource and deleteChannel
+// deleteChannel
 
 fn admin() -> Fake {
     let mut f = host(vec![channel(&["g1"], Some(ROOM), true)]);
     f.may_on = vec![
-        (CH.into(), "write@dms:ScanSource".into()),
         (CH.into(), "write@dms:Channel".into()),
         (MODULE.into(), "create@dms:Channel".into()),
     ];
@@ -310,12 +362,13 @@ fn admin() -> Fake {
     f
 }
 
-/// The readers' links end first (the hook ends their assignments), then the source and its room
-/// go, in one order of the carrier.
+/// A scan source of an earlier version is deleted as the channel it is: the readers' links end
+/// first (the hook ends their assignments), then the object and its room go, in one order of the
+/// carrier. The caller needs no right on the deprecated `dms:ScanSource`.
 #[test]
-fn delete_scan_source_ends_readers_then_source_and_room() {
+fn delete_channel_ends_readers_then_a_scan_source_and_its_room() {
     let system = host(vec![channel(&["g1"], Some(ROOM), true)]);
-    let out = delete_scan_source(&admin(), &system, &json!({ "id": CH })).unwrap();
+    let out = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap();
     assert_eq!(out, json!({ "id": CH, "room": ROOM, "readers": 1 }));
     assert_eq!(
         system.orders.borrow()[0],
@@ -327,48 +380,45 @@ fn delete_scan_source_ends_readers_then_source_and_room() {
     );
 }
 
-/// Refused, nothing written: documents still linked, frozen, no scan source, no right, unknown or
-/// unreadable (the same answer as for an unknown id).
+/// Refused, nothing written: documents still linked (by `channel` or the former `source`), frozen,
+/// no right, unknown or unreadable (the same answer as for an unknown id).
 #[test]
-fn delete_scan_source_refuses_and_writes_nothing() {
+fn delete_channel_refuses_and_writes_nothing() {
     let mut used = channel(&[], Some(ROOM), true);
     used["references"]["arrivals"] = json!(["d1"]);
     used["references"]["imports"] = json!(["d2"]);
     let system = host(vec![used]);
-    let e = delete_scan_source(&admin(), &system, &json!({ "id": CH })).unwrap_err();
+    let e = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap_err();
     assert!(e.contains("\"dms.source_in_use\"") && e.contains("\"documents\":2"), "{e}");
 
     let mut frozen = channel(&[], Some(ROOM), true);
     frozen["frozen"] = json!(true);
-    let e = delete_scan_source(&admin(), &host(vec![frozen]), &json!({ "id": CH })).unwrap_err();
+    let e = delete_channel(&admin(), &host(vec![frozen]), &json!({ "id": CH })).unwrap_err();
     assert!(e.contains("\"object.frozen\""), "{e}");
-
-    let e = delete_scan_source(&admin(), &host(vec![channel(&[], Some(ROOM), false)]), &json!({ "id": CH })).unwrap_err();
-    assert!(e.contains("\"dms.bad_params\""), "{e}");
 
     // the intake role writes channels but is no channel admin
     let mut intake = admin();
     intake.may_on.retain(|(i, _)| i != MODULE);
     let system = host(vec![channel(&[], Some(ROOM), true)]);
-    let e = delete_scan_source(&intake, &system, &json!({ "id": CH })).unwrap_err();
+    let e = delete_channel(&intake, &system, &json!({ "id": CH })).unwrap_err();
     assert!(e.contains("\"rights.denied\""), "{e}");
 
     let stranger = Fake::default();
-    let e = delete_scan_source(&stranger, &system, &json!({ "id": CH })).unwrap_err();
-    let unknown = delete_scan_source(&stranger, &system, &json!({ "id": "nothing" })).unwrap_err();
+    let e = delete_channel(&stranger, &system, &json!({ "id": CH })).unwrap_err();
+    let unknown = delete_channel(&stranger, &system, &json!({ "id": "nothing" })).unwrap_err();
     assert!(e.contains("\"object.not_found\""), "{e}");
     assert_eq!(
         e.replace(CH, "X"),
         unknown.replace("nothing", "X"),
-        "an unreadable source is told as an unknown id"
+        "an unreadable channel is told as an unknown id"
     );
     assert!(system.orders.borrow().is_empty());
 }
 
-/// Without `channelRoom`, the scan source's own `room` is deleted only when that room names this
+/// A scan source without `channelRoom`: its own `room` is deleted only when that room names this
 /// source and no channel links it.
 #[test]
-fn delete_scan_source_takes_the_old_room_only_when_it_is_its_own() {
+fn delete_channel_takes_the_old_room_of_a_scan_source_only_when_it_is_its_own() {
     let mut old = channel(&[], None, true);
     old["references"]["room"] = json!(["room-old"]);
     for (refs, deleted) in [
@@ -382,13 +432,12 @@ fn delete_scan_source_takes_the_old_room_only_when_it_is_its_own() {
             "room-old".into(),
             json!({ "id": "room-old", "types": [{ "type": "base:Room" }], "references": with_parent(refs.clone()) }),
         );
-        let out = delete_scan_source(&admin(), &system, &json!({ "id": CH })).unwrap();
+        let out = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap();
         assert_eq!(out["room"] == "room-old", deleted, "{refs}");
     }
 }
 
-/// `deleteChannel` deletes a channel the module made with its room; scan sources and adopted
-/// channels are refused.
+/// `deleteChannel` deletes a channel the module made with its room; adopted channels are refused.
 #[test]
 fn delete_channel_only_for_channels_of_dms() {
     let system = host(vec![channel(&["g1"], Some(ROOM), false)]);
@@ -396,8 +445,7 @@ fn delete_channel_only_for_channels_of_dms() {
     assert_eq!(out, json!({ "id": CH, "room": ROOM, "readers": 1 }));
     assert_eq!(system.ops().last().unwrap(), &json!({ "op": "delete", "id": ROOM }));
     let source = host(vec![channel(&[], Some(ROOM), true)]);
-    let e = delete_channel(&admin(), &source, &json!({ "id": CH })).unwrap_err();
-    assert!(e.contains("deleteScanSource"), "{e}");
+    assert!(delete_channel(&admin(), &source, &json!({ "id": CH })).is_ok());
     let adopted = host(vec![channel(&[], Some(ADOPTED), false)]);
     let e = delete_channel(&admin(), &adopted, &json!({ "id": CH })).unwrap_err();
     assert!(e.contains("\"dms.bad_params\"") && e.contains("adopted"), "{e}");
@@ -405,7 +453,7 @@ fn delete_channel_only_for_channels_of_dms() {
     used["references"]["arrivals"] = json!(["d1"]);
     let e = delete_channel(&admin(), &host(vec![used]), &json!({ "id": CH })).unwrap_err();
     assert!(e.contains("\"dms.source_in_use\""), "{e}");
-    assert!(source.orders.borrow().is_empty() && adopted.orders.borrow().is_empty());
+    assert!(adopted.orders.borrow().is_empty());
 }
 
 /// A channel with readers is not deleted directly (a hook cannot end their assignments then): the

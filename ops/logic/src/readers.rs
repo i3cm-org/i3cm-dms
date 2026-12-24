@@ -1,29 +1,38 @@
 //! The readers of a channel as assignments the module makes.
 //!
 //! `channelReaders` names the accounts and groups meant to read a channel's documents. For each of
-//! them the module's carrier `readers` keeps one assignment at the channel's room (`channelRoom`):
-//! of the profile `dms:sourceReader` for a scan source (an object that also carries
-//! `dms:ScanSource`), of `dms:channelReader` for any other channel. The hook `keepReaders` runs
-//! after each link and unlink of `channelReaders`; the step `readers` of `upgradeStock` brings the
-//! channels of earlier versions in step. A channel with readers is deleted only through
-//! `deleteChannel` or `deleteScanSource`, which unlink the readers first (a hook cannot write
-//! when an object is deleted).
+//! them the module's carrier `readers` keeps one assignment of the profile `dms:channelReader` at
+//! the channel's room (`channelRoom`), for every channel, also a scan source of an earlier version
+//! (since 0.7.0-alpha.3; earlier versions gave the readers of a scan source `dms:sourceReader`).
+//! The hook `keepReaders` runs after each link and unlink of `channelReaders`; the steps `readers`
+//! and `sourceAssignments` of `upgradeStock` bring the channels of earlier versions in step. A
+//! channel with readers is deleted only through `deleteChannel`, which unlinks the readers first (a
+//! hook cannot write when an object is deleted).
+//!
+//! `dms:sourceReader` is deprecated: still declared, with the rights of `dms:channelReader`, so
+//! that the kernel keeps its assignments until they are replaced, and never assigned by the module
+//! any more. Linking a reader ends every assignment of it to `dms:sourceReader` at the channel's
+//! room, also one an administrator made, once its `dms:channelReader` is there: the reader keeps
+//! what it read, under the profile that stays. Unlinking ends only the ones the module made.
 //!
 //! Finding what the module made reads every assignment of the holder (the kernel's filters
 //! cannot name a holder or a room by id): the cost grows with the assignments a group holds.
 //!
 //! - The module makes an assignment only where none of that profile, holder and room exists yet
 //!   (also one an administrator made by hand), and ends only the ones it made itself (`origin`
-//!   `module:dms`, set by the kernel): it takes back what it gave, nothing else.
+//!   `module:dms`, set by the kernel): it takes back what it gave, nothing else. The one exception
+//!   is the deprecated `dms:sourceReader`, replaced at a link as above.
 //! - A channel without a room gets no assignments; they come with the link of its room.
 //! - An assignment is created in an order with its holder link and carries no other type; the
 //!   carrier hands on only rights it holds itself at that room (it reads documents, images,
-//!   channels and scan sources everywhere and may grant assignments; nothing else).
+//!   channels, their faults and refused items everywhere and may grant assignments; nothing else).
+//!   The kernel asks the same when an assignment ends: `dms:sourceReader` holds no right beyond
+//!   these any more, so the carrier may end it.
 
 use serde_json::{Value, json};
 
 use crate::view::{all_ends, attribute, has_type, rooms_of};
-use crate::{CHANNEL, END_CHANNEL_READERS, Host, SCAN_SOURCE};
+use crate::{CHANNEL, END_CHANNEL_READERS, Host};
 
 pub const ASSIGNMENT: &str = "base:Assignment";
 pub const LINK_HOLDER: &str = "base:Assignment.holder";
@@ -32,17 +41,12 @@ pub const END_ASSIGNMENTS: &str = "assignments";
 /// The `origin` the kernel gives assignments made by the module's code.
 pub const ORIGIN: &str = "module:dms";
 pub const CHANNEL_READER: &str = "dms:channelReader";
+/// The former profile of the readers of a scan source: deprecated, replaced by
+/// [`CHANNEL_READER`] (see the module documentation above).
 pub const SOURCE_READER: &str = "dms:sourceReader";
-
-/// The profile the readers of a channel get: `dms:sourceReader` for a scan source, else
-/// `dms:channelReader`.
-pub fn profile_for(view: &Value) -> &'static str {
-    if has_type(view, SCAN_SOURCE) {
-        SOURCE_READER
-    } else {
-        CHANNEL_READER
-    }
-}
+/// The former name of `dms:channelAdmin`: deprecated, assigned by administrators, never by the
+/// module; `upgradeStock` reports its assignments.
+pub const SOURCE_ADMIN: &str = "dms:sourceAdmin";
 
 /// The assignments of `holder` at `room` with `profile`, as `(id, made by the module)`.
 fn assignments_at(grantor: &dyn Host, holder: &str, room: &str, profile: &str) -> Result<Vec<(String, bool)>, String> {
@@ -81,9 +85,15 @@ pub fn grant(grantor: &dyn Host, room: &str, holder: &str, profile: &str) -> Res
 
 /// Ends the assignments of `profile` for `holder` at `room` that the module made; how many.
 pub fn revoke(grantor: &dyn Host, room: &str, holder: &str, profile: &str) -> Result<usize, String> {
+    end(grantor, room, holder, profile, true)
+}
+
+/// Ends the assignments of `profile` for `holder` at `room`, only those the module made with
+/// `ours_only`; how many.
+fn end(grantor: &dyn Host, room: &str, holder: &str, profile: &str, ours_only: bool) -> Result<usize, String> {
     let ours: Vec<Value> = assignments_at(grantor, holder, room, profile)?
         .into_iter()
-        .filter(|(_, ours)| *ours)
+        .filter(|(_, ours)| *ours || !ours_only)
         .map(|(id, _)| json!({ "op": "delete", "id": id }))
         .collect();
     let n = ours.len();
@@ -100,10 +110,9 @@ pub fn missing(reader: &dyn Host, id: &str, view: &Value) -> Result<Vec<String>,
     let Some(room) = crate::channel::Channel::of(view).and_then(|c| c.room) else {
         return Ok(vec![]);
     };
-    let profile = profile_for(view);
     let mut out = vec![];
     for r in all_ends(reader, id, view, END_CHANNEL_READERS)? {
-        if reader.get(&r).is_ok() && assignments_at(reader, &r, &room, profile)?.is_empty() {
+        if reader.get(&r).is_ok() && assignments_at(reader, &r, &room, CHANNEL_READER)?.is_empty() {
             out.push(r);
         }
     }
@@ -112,12 +121,17 @@ pub fn missing(reader: &dyn Host, id: &str, view: &Value) -> Result<Vec<String>,
 
 /// The hook `keepReaders` (phase `after`, on `link` and `unlink` of `dms:Channel` at the end
 /// `channelReaders`), acting as the carrier `readers` (`grantor`):
-/// - a reader linked: its assignment at the channel's room, when that room is one the module
-///   made ([`crate::channel::is_dms_room`]); none while the channel has no room;
-/// - a reader unlinked: the module's assignment of it there ends.
+/// - a reader linked: its assignment of `dms:channelReader` at the channel's room, when that room
+///   is one the module made ([`crate::channel::is_dms_room`]); none while the channel has no room.
+///   Then every assignment of it to the deprecated `dms:sourceReader` there ends (also one an
+///   administrator made): the reader reads on under `dms:channelReader`;
+/// - a reader unlinked: the module's assignments of it there end (`dms:channelReader`, and
+///   `dms:sourceReader` of an earlier version).
 ///
-/// The room is linked only by the module's code, before any reader (`createChannel`,
-/// `createScanSource`); the lifecycle hook links no readers, so it grants nothing.
+/// The room is linked only by the module's code, before any reader (`createChannel`); the
+/// lifecycle hook links no readers, so it grants nothing. The view is read as `grantor`, which
+/// reads channels but not the deprecated `dms:ScanSource`; whether the channel is a scan source of
+/// an earlier version is read as `system`.
 pub fn keep_readers(grantor: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let s = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
     let (on, id, other) = (s("on"), s("id"), s("other"));
@@ -128,25 +142,30 @@ pub fn keep_readers(grantor: &dyn Host, system: &dyn Host, params: &Value) -> Re
     if !has_type(&view, CHANNEL) {
         return Ok(json!({}));
     }
-    let profile = profile_for(&view);
     let Some(room) = crate::channel::Channel::of(&view).and_then(|c| c.room) else {
         return Ok(json!({ "granted": 0, "revoked": 0 }));
     };
     let (mut granted, mut revoked) = (0, 0);
     match on {
         "link" if crate::channel::is_dms_room(grantor, &room) => {
-            if grant(grantor, &room, other, profile)? {
+            if grant(grantor, &room, other, CHANNEL_READER)? {
                 granted += 1;
             }
+            // the deprecated profile goes once the one that stays is there
+            revoked += end(grantor, &room, other, SOURCE_READER, false)?;
         }
-        "unlink" => revoked += revoke(grantor, &room, other, profile)?,
+        "unlink" => {
+            revoked += revoke(grantor, &room, other, CHANNEL_READER)?;
+            revoked += revoke(grantor, &room, other, SOURCE_READER)?;
+        }
         _ => {}
     }
     // a reader removed from the channel is removed from the scan source's former list as well, so
     // that the upgrade does not name it again
     if on == "unlink"
-        && has_type(&view, crate::SCAN_SOURCE)
-        && crate::view::all_ends(grantor, id, &view, crate::END_READERS)?
+        && let Ok(full) = system.get(id)
+        && has_type(&full, crate::SCAN_SOURCE)
+        && crate::view::all_ends(system, id, &full, crate::END_READERS)?
             .iter()
             .any(|r| r == other)
     {

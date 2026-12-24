@@ -46,10 +46,24 @@
 //! 7. **Readers** ([`Step::Readers`], since 0.6.0): each channel with a room the module made that is
 //!    not frozen gets the readers of its scan source (earlier versions kept them there) linked at
 //!    `channelReaders`, and the assignment of each reader at its room where it is missing
-//!    (`dms:channelReader`, `dms:sourceReader` for a scan source). The carrier `system` grants
+//!    (`dms:channelReader`, for a scan source too since 0.7.0-alpha.3). The carrier `system` grants
 //!    nothing itself: it links (or ends and links again) the reader, and the module's hook on that
-//!    link makes the assignment as the carrier `readers`. Channels whose readers all have theirs
-//!    write nothing; adopted channels name no readers here.
+//!    link makes the assignment as the carrier `readers` (and ends the reader's assignment to the
+//!    deprecated `dms:sourceReader` there). Channels whose readers all have theirs write nothing;
+//!    adopted channels name no readers here.
+//!
+//! 7a. **Assignments of the deprecated profiles** ([`Step::SourceAssignments`], the step
+//!    `sourceAssignments`, since 0.7.0-alpha.3): each assignment of `dms:sourceReader` at the room
+//!    of a channel the module made that is not frozen is replaced by one of `dms:channelReader`:
+//!    the holder is linked as a reader of the channel (ended and linked again when it is named
+//!    already), and the module's hook on that link makes the new assignment and ends the old one,
+//!    also one an administrator made. Assignments of `dms:sourceAdmin`, and of `dms:sourceReader`
+//!    elsewhere, are left and counted (`admin`, `left`) and listed as unmigratable: the module's
+//!    carriers may not hand on the rights of `dms:channelAdmin`, and a reader at another room was
+//!    no reader of a channel. An administrator replaces them by hand. Both profiles stay declared
+//!    (with the rights of `dms:channelReader` and `dms:channelAdmin`) until a later version: the
+//!    kernel keeps a profile the module no longer declares, with its last rights and its
+//!    assignments, so the module empties them before it drops them.
 //! 8. **Rooms** ([`Step::Rooms`], since 0.6.0): each document with `channel` that lies in no
 //!    channel's room and is not frozen is placed into its channel's room; the module's filing rule
 //!    then holds it there and takes it out of the module room. A channel without a room leaves the
@@ -152,8 +166,9 @@
 //! **What cannot be brought over.** Some objects stay in a step's search although the step has
 //! nothing to write: a frozen document with an old record or state whose media type gets no new
 //! record, a document whose new record exists but is not linked to it (found by
-//! `documentId`), and a document whose source is no channel. They are neither open nor marked; the
-//! first pass counts them in steps 1 to 3 and 6,
+//! `documentId`), a document whose source is no channel, and an assignment of a deprecated
+//! profile the module leaves to an administrator (step 7a). They are neither open nor marked; the
+//! first pass counts them in steps 1 to 3, 6 and 7a (and the others that say so),
 //! and the last answer reports them as `unmigratable` (a count and the first [`MAX_FAILED_IDS`]).
 //!
 //! **A failing write.** The kernel has no savepoints: a write that fails aborts the whole order at
@@ -209,7 +224,7 @@ use crate::docling::{DOCLING_AFTER_TYPES, Queue, docling_after};
 use crate::mdplain::{Current, MAX_MD_BYTES, Plain, cut, mdplain_ops};
 use crate::records::{find_record_ids, find_records, new_render_record, record_media_type, render_ref, renderable, unpack_ref, unpackable};
 use crate::task;
-use crate::view::{all_ends, attribute, has_text, has_type, is_frozen, is_mail, listed, strings};
+use crate::view::{all_ends, attribute, has_text, has_type, is_frozen, is_mail, listed, rooms_of, strings};
 use crate::{
     BINDER, CHANNEL, DOCUMENT, END_CHANNEL, END_CONCERNS, END_DOCUMENTS, END_ITEMS, END_SOURCE, Host, LINK_BINDER_ITEMS, LINK_CHANNEL,
     LINK_RENDER_RECORD, LINK_UNPACK_RECORD, RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK, UNPACK_LOG, UNPACK_RECORD,
@@ -290,6 +305,7 @@ pub enum Step {
     Binders,
     Channels,
     Readers,
+    SourceAssignments,
     Rooms,
     InputRenderRecords,
     InputUnpackRecords,
@@ -308,7 +324,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 24] = [
+    pub const ALL: [Step; 25] = [
         Step::ClearFailures,
         Step::RenderRecords,
         Step::UnpackAttempts,
@@ -318,6 +334,7 @@ impl Step {
         Step::Binders,
         Step::Channels,
         Step::Readers,
+        Step::SourceAssignments,
         Step::Rooms,
         Step::InputRenderRecords,
         Step::InputUnpackRecords,
@@ -350,6 +367,7 @@ impl Step {
             Step::Binders => "binders",
             Step::Channels => "channels",
             Step::Readers => "readers",
+            Step::SourceAssignments => "sourceAssignments",
             Step::Rooms => "rooms",
             Step::ContentHash => "contentHash",
             Step::ContentPending => "contentPending",
@@ -393,6 +411,7 @@ impl Step {
             Step::Binders => (BINDER, Some("@dms:upgradeBinder")),
             Step::Channels => (DOCUMENT, Some("@dms:upgradeChannel")),
             Step::Readers => (CHANNEL, Some("@dms:upgradeReaders")),
+            Step::SourceAssignments => (crate::readers::ASSIGNMENT, Some("@dms:upgradeSourceAssignments")),
             Step::Rooms => (DOCUMENT, Some("@dms:upgradeRoom")),
             Step::ContentHash => (DOCUMENT, Some("@dms:upgradeContentHash")),
             Step::ContentPending => (DOCUMENT, Some("@dms:upgradeContentPending")),
@@ -952,6 +971,20 @@ pub struct Report {
     pub readers_channels: u64,
     /// Readers whose missing assignment was made (through the hook on the link).
     pub readers_granted: u64,
+    /// Assignments of the deprecated profiles `dms:sourceReader` and `dms:sourceAdmin` looked at
+    /// in the step `sourceAssignments`.
+    pub source_assignments: u64,
+    /// Of these, the assignments of `dms:sourceReader` at the room of a channel the module made
+    /// whose holder was linked (again) as a reader of the channel: the module's hook gives it
+    /// `dms:channelReader` there and ends the assignment.
+    pub source_replaced: u64,
+    /// The assignments of `dms:sourceAdmin`: left for an administrator, who assigns
+    /// `dms:channelAdmin` instead (the module's carriers may not hand on its rights).
+    pub source_admin: u64,
+    /// The assignments of `dms:sourceReader` the step cannot replace (at a room that is no room of
+    /// a channel the module made, with the profile's own rooms, at a frozen channel, or of a holder
+    /// that is gone): left for an administrator.
+    pub source_left: u64,
     /// Documents placed into their channel's room.
     pub rooms_placed: u64,
     /// Documents whose channel has no room: left where they are.
@@ -1065,6 +1098,7 @@ impl Report {
             },
             "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel, "withoutRoom": self.channels_without_room },
             "readers": { "channels": self.readers_channels, "granted": self.readers_granted, "removedAdopted": self.readers_removed_adopted, "roomMoved": self.readers_room_moved },
+            "sourceAssignments": { "assignments": self.source_assignments, "replaced": self.source_replaced, "admin": self.source_admin, "left": self.source_left },
             "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room },
             "contentHash": { "cleared": self.content_hash_cleared, "otherMethod": self.content_hash_other_method },
             "inputSha256": { "renderRecords": self.input_render_records, "unpackRecords": self.input_unpack_records,
@@ -1734,6 +1768,7 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usi
         Step::Mdplain => mdplain(system, run, id, &view).map(|b| (b, false)),
         Step::Channels => channel_link(system, run, id, &view).map(|s| (0, s)),
         Step::Readers => readers_step(system, run, id, &view).map(|s| (0, s)),
+        Step::SourceAssignments => source_assignment_step(system, run, &view).map(|s| (0, s)),
         Step::Rooms => room_step(system, run, id, &view).map(|s| (0, s)),
         Step::ContentHash => content_hash_step(system, run, id, &view).map(|s| (0, s)),
         Step::ContentPending => pending_step(system, run, id).map(|s| (0, s)),
@@ -1843,6 +1878,66 @@ fn readers_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
     order(system, run, ops)?;
     // counted once the order went through
     run.report.readers_granted += n as u64;
+    Ok(false)
+}
+
+/// Step 7a (`sourceAssignments`, since 0.7.0-alpha.3): an assignment of a deprecated profile.
+/// One of `dms:sourceReader` at the room of a channel the module made (not frozen) is replaced:
+/// its holder is linked as a reader of the channel (unlinked and linked again when it is named
+/// already), and the module's hook on that link gives the holder `dms:channelReader` at the room
+/// (unless it has one) and ends every assignment of it to `dms:sourceReader` there, as the carrier
+/// `readers`; `system` grants and ends nothing itself. Once replaced, the assignment is gone and
+/// drops out of the step's search, so the step is safe to run again. An assignment of
+/// `dms:sourceAdmin`, and one of `dms:sourceReader` the step cannot replace, is left and counted;
+/// returns that the step cannot bring it over (the first pass lists it as unmigratable), for an
+/// administrator to replace by hand.
+fn source_assignment_step(system: &dyn Host, run: &mut Run, view: &Value) -> Result<bool, String> {
+    use crate::readers::{ASSIGNMENT, SOURCE_ADMIN, SOURCE_READER};
+    let profile = attribute(view, ASSIGNMENT, "profile").and_then(Value::as_str).unwrap_or("");
+    if profile != SOURCE_READER && profile != SOURCE_ADMIN {
+        return Ok(false);
+    }
+    run.report.source_assignments += 1;
+    if profile == SOURCE_ADMIN {
+        run.report.source_admin += 1;
+        return Ok(true);
+    }
+    let mut left = || -> Result<bool, String> {
+        run.report.source_left += 1;
+        Ok(true)
+    };
+    if attribute(view, ASSIGNMENT, "profileRooms")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return left();
+    }
+    let (Some(room), Some(holder)) = (rooms_of(view).into_iter().next(), listed(view, "holder").into_iter().next()) else {
+        return left();
+    };
+    // the room of a channel the module made, read as the carrier; anything else is left
+    let Ok(room_view) = system.get(&room) else {
+        return left();
+    };
+    if !crate::channel::dms_room_checked(system, &room)? {
+        return left();
+    }
+    let Some(channel) = crate::channel::channels_at(system, &room, &room_view).into_iter().next() else {
+        return left();
+    };
+    let channel_view = system.get(&channel)?;
+    if is_frozen(&channel_view) || system.get(&holder).is_err() {
+        return left();
+    }
+    let named = all_ends(system, &channel, &channel_view, crate::END_CHANNEL_READERS)?;
+    let mut ops = vec![];
+    if named.contains(&holder) {
+        ops.push(json!({ "op": "unlink", "id": channel, "end": crate::END_CHANNEL_READERS, "target": holder }));
+    }
+    ops.push(json!({ "op": "link", "reference": crate::LINK_CHANNEL_READERS, "from": channel, "to": holder }));
+    order(system, run, ops)?;
+    // counted once the order went through
+    run.report.source_replaced += 1;
     Ok(false)
 }
 

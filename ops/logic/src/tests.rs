@@ -68,10 +68,17 @@ fn module_declares_carriers_operations_and_hook() {
         "carrier rooms"
     );
     assert!(
-        flat.contains(&format!(r#"{{ name: "createScanSource", impersonates: ["{rooms}", "{name}"] }}"#)),
-        "operation createScanSource"
+        flat.contains(&format!(r#"{{ name: "createChannel", impersonates: ["{rooms}", "{name}"] }}"#)),
+        "operation createChannel"
     );
-    // the carrier rooms only makes rooms; the caller creates the source and system links it
+    // the scan source's own operations are gone: a scanner is a channel of kind `scanner`
+    assert!(
+        !flat.contains(r#"name: "createScanSource""#) && !flat.contains(r#"name: "deleteScanSource""#),
+        "createScanSource and deleteScanSource are gone"
+    );
+    let component = include_str!("../../component/src/lib.rs");
+    assert!(!component.contains("ScanSource") && !component.contains("scan_source"));
+    // the carrier rooms only makes rooms; the caller creates the channel and system links it
     let room_maker = &flat[flat.find(r#"name: "roomMaker""#).unwrap()..flat.find(r#"name: "readerGrantor""#).unwrap()];
     assert!(!room_maker.contains("dms:ScanSource"), "{room_maker}");
     assert!(
@@ -205,16 +212,7 @@ fn binders_hold_their_documents_in_items() {
     assert!(node.contains(r#"concerns: "concerns.count()""#));
     // every view that shows documents names the new tab
     for lang in [include_str!("../../../i3cm/i18n/en.ftl"), include_str!("../../../i3cm/i18n/de.ftl")] {
-        for aspect in [
-            "filing",
-            "senders",
-            "unfiled",
-            "binders",
-            "sources",
-            "channels",
-            "rendering",
-            "untextured",
-        ] {
+        for aspect in ["filing", "senders", "unfiled", "binders", "channels", "rendering", "untextured"] {
             assert!(lang.contains(&format!("dms-{aspect}--label-binders = ")), "{aspect}");
         }
     }
@@ -239,7 +237,6 @@ fn searchable_types_have_a_default_view() {
             r#"@defaultView({ icon: "document.svg", views: ["dms:filing", "dms:senders", "dms:unfiled"] })"#,
         ),
         ("Binder", r#"@defaultView({ icon: "binder.svg", views: ["dms:binders"] })"#),
-        ("ScanSource", r#"@defaultView({ icon: "scan-source.svg", views: ["dms:sources"] })"#),
         ("Channel", r#"@defaultView({ icon: "channel.svg", views: ["dms:channels"] })"#),
     ];
     for (class, view) in wanted {
@@ -252,6 +249,8 @@ fn searchable_types_have_a_default_view() {
         "UpgradeFailure",
         "Rendition",
         "UnpackAttempt",
+        // deprecated, no longer created: found as the channel it is
+        "ScanSource",
     ] {
         assert!(!deco_of(class).contains("@defaultView"), "{class}");
     }
@@ -264,7 +263,6 @@ fn searchable_types_have_a_default_view() {
         ("senders", "Document"),
         ("unfiled", "Document"),
         ("binders", "Binder"),
-        ("sources", "ScanSource"),
         ("channels", "Channel"),
     ] {
         let at = aspects.find(&format!(
@@ -277,7 +275,6 @@ fn searchable_types_have_a_default_view() {
     for icon in [
         include_str!("../../../i3cm/ui/icons/document.svg"),
         include_str!("../../../i3cm/ui/icons/binder.svg"),
-        include_str!("../../../i3cm/ui/icons/scan-source.svg"),
         include_str!("../../../i3cm/ui/icons/channel.svg"),
     ] {
         assert!(icon.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""), "{icon}");
@@ -289,14 +286,14 @@ fn searchable_types_have_a_default_view() {
 
     // a description in both languages, names present, no emphasis around a value
     for lang in [include_str!("../../../i3cm/i18n/en.ftl"), include_str!("../../../i3cm/i18n/de.ftl")] {
-        for class in ["Document", "Binder", "ScanSource", "Channel"] {
+        for class in ["Document", "Binder", "Channel"] {
             assert!(lang.contains(&format!("dms-{class}-name = ")), "{class}");
             let key = format!("dms-{class}--view-description = ");
             let line = lang.lines().find(|l| l.starts_with(&key)).unwrap_or_else(|| panic!("{key}"));
             assert!(line.contains("{ $"), "{line}");
             assert!(!line.contains('*') && !line.contains('_') && !line.contains('`'), "{line}");
         }
-        for class in ["Image", "RenderRecord", "UnpackRecord", "UpgradeFailure"] {
+        for class in ["Image", "RenderRecord", "UnpackRecord", "UpgradeFailure", "ScanSource"] {
             assert!(!lang.contains(&format!("dms-{class}--view-description")), "{class}");
         }
     }
@@ -320,10 +317,12 @@ fn profiles_have_no_conditions() {
     assert!(!code.contains("when"), "a right with a condition");
     assert!(!code.contains(r#"sign: "-""#), "a right with the sign -");
     assert_eq!(code.matches("{ sign:").count(), code.matches(r#"sign: "+""#).count());
+    // the deprecated profile reads what `channelReader` reads, nothing more: the carrier `readers`
+    // holds all of it and so may end its assignments
     let reader = &code[code.find(r#"name: "sourceReader""#).unwrap()..code.find(r#"name: "renderer""#).unwrap()];
     assert_eq!(reader.matches("{ sign:").count(), 1, "one right");
     assert!(reader.contains(
-        r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ScanSource", "dms:ChannelFault", "dms:RejectedCases"], room: "dms-nobody" }"#
+        r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"], room: "dms-nobody" }"#
     ));
     let reader = &code[code.find(r#"name: "channelReader""#).unwrap()..code.find(r#"name: "sourceReader""#).unwrap()];
     assert_eq!(reader.matches("{ sign:").count(), 1, "one right");

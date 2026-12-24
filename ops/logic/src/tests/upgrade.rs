@@ -255,6 +255,26 @@ fn apply(f: &mut Fake) {
                             h["assignments"] = json!([]);
                         }
                         h["assignments"].as_array_mut().unwrap().push(json!(a));
+                        // and the holder's assignments of the deprecated `dms:sourceReader` there end
+                        let old: Vec<String> = crate::view::listed(&f.views[&to], "assignments")
+                            .into_iter()
+                            .filter(|x| {
+                                f.views.get(x).is_some_and(|v| {
+                                    v["parts"][0]["attributes"]["profile"] == crate::readers::SOURCE_READER
+                                        && crate::view::rooms_of(v).contains(&room)
+                                })
+                            })
+                            .collect();
+                        for x in old {
+                            f.views.remove(&x);
+                            for v in f.views.values_mut() {
+                                if let Some(refs) = v["references"].as_object_mut() {
+                                    for ids in refs.values_mut().filter_map(Value::as_array_mut) {
+                                        ids.retain(|i| i.as_str() != Some(x.as_str()));
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 "place" => {
@@ -476,6 +496,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "binders": { "linked": 2, "present": 0, "unlinked": 1, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0 },
             "readers": { "channels": 2, "granted": 1, "removedAdopted": 0, "roomMoved": 0 },
+            "sourceAssignments": { "assignments": 0, "replaced": 0, "admin": 0, "left": 0 },
             "rooms": { "placed": 1, "withoutRoom": 0 },
             "contentHash": { "cleared": 1, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
@@ -614,6 +635,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "binders": { "linked": 0, "present": 1, "unlinked": 0, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0 },
             "readers": { "channels": 2, "granted": 0, "removedAdopted": 0, "roomMoved": 0 },
+            "sourceAssignments": { "assignments": 0, "replaced": 0, "admin": 0, "left": 0 },
             "rooms": { "placed": 0, "withoutRoom": 0 },
             "contentHash": { "cleared": 0, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
@@ -643,6 +665,8 @@ fn every_step_is_repeatable_on_its_own() {
             input_stock()
         } else if matches!(step, Step::ArchiveHashes | Step::OpenRuns | Step::UnpackPending | Step::UnpackLogs) {
             types_stock()
+        } else if step == Step::SourceAssignments {
+            source_stock()
         } else {
             stock()
         };
@@ -3172,4 +3196,174 @@ fn a_dismissed_note_keeps_the_known_earlier_reason() {
         .collect();
     assert_eq!(codes, vec!["archive.encrypted", "skipped", "dismissed"]);
     assert!(!log.to_string().contains("secret/plan.pdf"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// the step `sourceAssignments`: the deprecated profiles of scan sources
+
+/// An assignment of `profile` at `room` for `holder`, made by the module or by hand.
+fn assignment_of(id: &str, profile: &str, room: &str, holder: &str, by_module: bool) -> Value {
+    let mut attrs = json!({ "profile": profile });
+    if by_module {
+        attrs["origin"] = json!(crate::readers::ORIGIN);
+    }
+    json!({ "id": id, "rooms": [room], "types": [{ "type": "base:Assignment" }],
+            "parts": [{ "type": "base:Assignment", "attributes": attrs }], "references": { "holder": [holder] } })
+}
+
+/// A tenant of 0.7.0-alpha.2: a scan source `s1` (a channel since 0.6.0) whose reader `g1` holds
+/// `dms:sourceReader` at its room (made by the module) without being named at the channel; a
+/// channel `c1` that names `g1`, which holds `dms:channelReader` there and a `dms:sourceReader` an
+/// administrator made; a `dms:sourceReader` at the module room (no channel's room) and a
+/// `dms:sourceAdmin` for the group `g2`.
+fn source_stock() -> Fake {
+    use crate::readers::{CHANNEL_READER, SOURCE_ADMIN, SOURCE_READER};
+    tenant(
+        vec![
+            json!({ "id": "r-dms", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-root"] } }),
+            with_room(scan_source("s1", true), "r-s1"),
+            json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"], "channel": ["s1"], "scanSource": ["s1"] } }),
+            channel_with("c1", "r-c1", &["g1"]),
+            json!({ "id": "r-c1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"], "channel": ["c1"] } }),
+            json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": { "assignments": ["a1", "a2", "a5"] } }),
+            json!({ "id": "g2", "types": [{ "type": "base:Group" }], "references": { "assignments": ["a3", "a4"] } }),
+            assignment_of("a1", SOURCE_READER, "r-s1", "g1", true),
+            assignment_of("a2", SOURCE_READER, "r-c1", "g1", false),
+            assignment_of("a3", SOURCE_READER, "r-dms", "g2", true),
+            assignment_of("a4", SOURCE_ADMIN, "r-dms", "g2", false),
+            assignment_of("a5", CHANNEL_READER, "r-c1", "g1", true),
+        ],
+        &[],
+    )
+}
+
+/// The assignments of `holder` at `room` with `profile`, as the views stand.
+fn held(f: &Fake, holder: &str, room: &str, profile: &str) -> usize {
+    crate::view::listed(&f.views[holder], "assignments")
+        .iter()
+        .filter_map(|a| f.views.get(a))
+        .filter(|v| v["parts"][0]["attributes"]["profile"] == profile && crate::view::rooms_of(v).iter().any(|r| r == room))
+        .count()
+}
+
+/// Every assignment of `dms:sourceReader` at the room of a channel the module made becomes one of
+/// `dms:channelReader`: the holder is linked as a reader of the channel (unlinked and linked again
+/// when it is named already) and the module's hook makes the new assignment and ends the old one,
+/// also one an administrator made. `system` grants and ends nothing itself. The one at the module
+/// room and the `dms:sourceAdmin` are left, counted and listed as unmigratable for an
+/// administrator. A second run writes nothing.
+#[test]
+fn source_reader_assignments_become_channel_reader() {
+    use crate::readers::{CHANNEL_READER, SOURCE_READER};
+    let mut f = source_stock();
+    let (total, _, _) = upgrade_all(&mut f);
+    assert_eq!(
+        total["sourceAssignments"],
+        json!({ "assignments": 4, "replaced": 2, "admin": 1, "left": 1 }),
+        "{total}"
+    );
+    // the readers of the channels, and what they hold now
+    assert_eq!(crate::view::listed(&f.views["s1"], "channelReaders"), vec!["g1".to_string()]);
+    assert_eq!(crate::view::listed(&f.views["c1"], "channelReaders"), vec!["g1".to_string()]);
+    assert_eq!(held(&f, "g1", "r-s1", SOURCE_READER) + held(&f, "g1", "r-c1", SOURCE_READER), 0);
+    assert_eq!(held(&f, "g1", "r-s1", CHANNEL_READER), 1);
+    assert!(held(&f, "g1", "r-c1", CHANNEL_READER) >= 1);
+    assert!(!f.views.contains_key("a1") && !f.views.contains_key("a2"));
+    // left for an administrator: listed as unmigratable at the end of the run
+    assert!(f.views.contains_key("a3") && f.views.contains_key("a4"));
+    let ids = total["unmigratableIds"].as_array().cloned().unwrap_or_default();
+    assert!(ids.contains(&json!("a3")) && ids.contains(&json!("a4")), "{total}");
+
+    // again: nothing to write, the two left are counted again
+    let (again, _, orders) = upgrade_all(&mut f);
+    assert_eq!(orders, 0, "{again}");
+    assert_eq!(
+        again["sourceAssignments"],
+        json!({ "assignments": 2, "replaced": 0, "admin": 1, "left": 1 })
+    );
+}
+
+/// The step writes only links of readers at the channel, as `system` (the hook on the link grants
+/// and ends as the carrier `readers`): no create or delete of an assignment of its own.
+#[test]
+fn the_source_step_only_links_readers() {
+    let f = source_stock();
+    let mut run = Run::default();
+    let mut cursor = Some(Cursor::start(Step::SourceAssignments));
+    while let Some(c) = cursor.filter(|c| c.step == Step::SourceAssignments) {
+        cursor = section(&f, &mut run, c).unwrap();
+    }
+    assert_eq!(
+        f.ops(),
+        vec![
+            json!({ "op": "link", "reference": "dms:Channel.channelReaders", "from": "s1", "to": "g1" }),
+            json!({ "op": "unlink", "id": "c1", "end": "channelReaders", "target": "g1" }),
+            json!({ "op": "link", "reference": "dms:Channel.channelReaders", "from": "c1", "to": "g1" }),
+        ]
+    );
+    assert_eq!(run.report.source_replaced, 2);
+}
+
+/// The types a profile of module.ts reads (its first right).
+fn profile_reads(name: &str) -> Vec<String> {
+    let flat: String = include_str!("../../../../i3cm/module.ts")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let at = flat.find(&format!(r#"{{ name: "{name}""#)).unwrap();
+    let rest = &flat[at..];
+    let types = &rest[rest.find("types: [").unwrap() + 8..];
+    types[..types.find(']').unwrap()]
+        .split(", ")
+        .map(|t| t.trim_matches('"').to_string())
+        .collect()
+}
+
+/// A frozen document of a scan source keeps only `source`, which no step changes; it points to the
+/// object that is its channel, so a reader of the channel (`dms:channelReader`, no right on the
+/// deprecated `dms:ScanSource`) still follows it to the channel. A scan source frozen before 0.6.0
+/// never became a channel: clerks read it through `dms:reader`, which keeps `dms:ScanSource`.
+#[test]
+fn frozen_documents_still_show_their_channel_through_source() {
+    use crate::Host;
+    let reads = profile_reads("channelReader");
+    assert!(
+        reads.contains(&"dms:Channel".to_string()) && !reads.contains(&"dms:ScanSource".to_string()),
+        "{reads:?}"
+    );
+    let mut f = tenant(
+        vec![
+            with_room(scan_source("s1", true), "r-s1"),
+            json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"], "channel": ["s1"] } }),
+            frozen(sourced(doc("d1", None), "s1")),
+            // frozen before 0.6.0: only the scan source
+            frozen(scan_source("s0", false)),
+            frozen(sourced(doc("d0", None), "s0")),
+        ],
+        &[],
+    );
+    upgrade_all(&mut f);
+    assert_eq!(crate::view::listed(&f.views["d1"], "source"), vec!["s1".to_string()]);
+    assert!(crate::view::listed(&f.views["d1"], "channel").is_empty());
+
+    let mut reader = Fake {
+        reads: Some(reads),
+        ..Fake::default()
+    };
+    reader.views = f.views.clone();
+    let d1 = reader.get("d1").unwrap();
+    let source = crate::view::listed(&d1, "source");
+    assert_eq!(source, vec!["s1".to_string()]);
+    let channel = reader.get(&source[0]).unwrap();
+    assert!(crate::view::has_type(&channel, crate::CHANNEL) && !crate::view::has_type(&channel, crate::SCAN_SOURCE));
+    assert_eq!(crate::view::attribute(&channel, crate::CHANNEL, "name"), Some(&json!("s1")));
+    assert!(reader.get("s0").is_err(), "no channel, nothing for a channel reader");
+
+    let mut clerk = Fake {
+        reads: Some(profile_reads("reader")),
+        ..Fake::default()
+    };
+    clerk.views = f.views.clone();
+    assert_eq!(crate::view::listed(&clerk.get("d0").unwrap(), "source"), vec!["s0".to_string()]);
+    assert!(crate::view::has_type(&clerk.get("s0").unwrap(), crate::SCAN_SOURCE));
 }

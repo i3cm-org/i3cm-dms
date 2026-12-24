@@ -30,3 +30,4 @@ New records start from [the template](0000-template.md).
 | [0019](0019-inbound-channels.md) | Documents arrive through inbound channels, of which scan sources are one kind | proposed |
 | [0020](0020-unpacking-state-at-the-archive.md) | The unpacking of an archive is a state of the archive itself | proposed |
 | [0021](0021-every-duplicate-is-stored.md) | Every duplicate is stored, and imports into one channel are held one after the other | accepted |
+| [0022](0022-scan-sources-become-channels.md) | Scan sources become channels, and their profiles leave in two steps | accepted |

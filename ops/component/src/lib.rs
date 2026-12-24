@@ -106,11 +106,6 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::sweep_records(&caller, &Kernel(&system), &params)
             }
-            "createScanSource" => {
-                let rooms = conn.impersonate(CARRIER_ROOMS)?;
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::create_scan_source(&caller, &Kernel(&rooms), &Kernel(&system), &params)
-            }
             "createChannel" => {
                 let rooms = conn.impersonate(CARRIER_ROOMS)?;
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
@@ -171,12 +166,8 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::delete_channel(&caller, &Kernel(&system), &params)
             }
-            // a hook after links of a channel's readers or room: the carrier `readers` keeps their
+            // a hook after links of a channel's readers: the carrier `readers` keeps their
             // assignments
-            "deleteScanSource" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::delete_scan_source(&caller, &Kernel(&system), &params)
-            }
             "keepReaders" => {
                 // grants as `readers`; ends a removed reader's former scan-source link as `system`
                 let readers = conn.impersonate(CARRIER_READERS)?;

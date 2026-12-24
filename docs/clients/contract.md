@@ -92,12 +92,13 @@ below it. Profiles are assigned by a tenant administrator
 
 | Profile | Use | Rights in plain words |
 |---|---|---|
-| `dms:importer` | ingest | create documents in the module room `dms` and below it (which includes the rooms of scan sources). It **reads no documents**: `duplicateOf` and `params.existing` are answered only for documents the caller may read, so an importer usually gets neither. |
+| `dms:importer` | ingest | create documents in the module room `dms` and below it (which includes the rooms of channels). It **reads no documents**: `duplicateOf` and `params.existing` are answered only for documents the caller may read, so an importer usually gets neither. |
 | `dms:clerk` | admin, and ingest with `file` | read, write, create and delete documents and binders; edit and delete images; read rooms; read the records the module keeps for later processing and the failure marks of the upgrade. Calls `file`, `retry`, `alignRooms`; in the module room also `sweepRecords` and `upgradeStock`. |
-| `dms:sourceAdmin` | admin | read, write, create and delete scan sources in the module room; needed for `createScanSource` |
-| `dms:reader`, `dms:sourceReader` | reading | read documents, images, scan sources (and binders); `sourceReader` is assigned at a scan source's room |
-| `dms:channelAdmin` (since 0.6.0-alpha.1) | admin | replaces `sourceAdmin`: read, write and create channels and scan sources in the module room; needed for `createChannel`, `createScanSource` and `setChannelState`. Since 0.6.0-alpha.2 it is the profile that names a channel's readers (which grants them) and deletes channels and scan sources, through `deleteChannel` and `deleteScanSource` only; it is recognised by `create@dms:Channel` at the module room. `sourceAdmin` stays an alias for one release and has the same rights (a scan source is a channel as well, so creating one needs `create` on both types). |
-| `dms:channelReader` (since 0.6.0-alpha.1) | reading | replaces `sourceReader`: read documents, images and the channel, assigned at a channel's room. `sourceReader` stays an alias for one release and reads channels as well. `dms:reader` does not read channels (they carry the ingesters' error texts and refused items). |
+| `dms:sourceAdmin` | admin | **deprecated since 0.7.0-alpha.3**: the rights of `channelAdmin`, kept until its assignments are replaced; not to be assigned. Up to 0.7.0-alpha.2 it read, wrote and created scan sources (`createScanSource`) |
+| `dms:reader` | reading | read documents, images and binders, and the deprecated scan sources |
+| `dms:sourceReader` | reading | **deprecated since 0.7.0-alpha.3**: the rights of `channelReader`; `upgradeStock` replaces its assignments at the rooms of channels by `channelReader`. Up to 0.7.0-alpha.2 it was assigned at a scan source's room and read the scan source too |
+| `dms:channelAdmin` (since 0.6.0-alpha.1) | admin | replaces `sourceAdmin`: read, write and create channels in the module room (scanners too); needed for `createChannel` and `setChannelState`. Since 0.6.0-alpha.2 it is the profile that names a channel's readers (which grants them) and deletes channels, through `deleteChannel` only; it is recognised by `create@dms:Channel` at the module room. Up to 0.7.0-alpha.2 it also created and deleted scan sources (`createScanSource`, `deleteScanSource`, both gone). |
+| `dms:channelReader` (since 0.6.0-alpha.1) | reading | replaces `sourceReader`: read documents, images and the channel, assigned at a channel's room (since 0.7.0-alpha.3 at a scanner's room too). `dms:reader` does not read channels (they carry the ingesters' error texts and refused items). |
 | `dms:intakeResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the inbound channels (section 3.3): reads channels wherever they lie (also adopted channels outside the module room) and the accounts and groups named as readers; writes a channel's name, description, location and `state` (directly, or through `setChannelState`, which also ends the run of errors): it reports, pauses and retires channels. Since 0.6.0-alpha.2 it does not name readers: naming a reader grants it the reader profile, which is for channel admins (`dms.channel_managed`). Room, `kind`, `ingestTypes` and `ingestRooms` are written by the module only: writing them is refused with `dms.channel_managed`. |
 | `dms:preparationResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of rendering and unpacking: reads the records in the work room (with their earlier versions) and the documents and images they belong to. Since 0.6.0-alpha.2 it calls `retry` for any document that has a record of that kind, without being a clerk. |
 | `dms:stockResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the stock upgrade: reads the failure marks of the upgrade. Since 0.6.0-alpha.2 it calls `upgradeStock` (also with `retryFailed`) without being a clerk. The module recognises it by `create` on the failure marks in the work room, a right no other profile shipped carries: granting that right grants `upgradeStock`. Its holders may also create failure marks themselves, and the upgrade passes over every object that has a mark (until `retryFailed`). |
@@ -116,17 +117,17 @@ profile that carries these rights is granted these operations.
 
 **Since 0.6.0-alpha.2:** the module makes the assignments of the reader profiles itself: each
 account or group named in a channel's `channelReaders` gets `dms:channelReader` at the channel's
-room (`dms:sourceReader` at a scan source's room), with the origin `module:dms`; one removed from
-`channelReaders` loses it. A channel with readers is deleted only through `deleteChannel` or
-`deleteScanSource`, which end the readers' links first; a direct delete of it answers
-`dms.channel_managed` (409), because nothing can end the assignments once the channel is gone: a
-channel made by `dms` goes with `deleteChannel` or `deleteScanSource`; an adopted channel is
+room (up to 0.7.0-alpha.2 `dms:sourceReader` at a scan source's room), with the origin
+`module:dms`; one removed from `channelReaders` loses it. A channel with readers is deleted only
+through `deleteChannel` (up to 0.7.0-alpha.2 also `deleteScanSource`), which ends the readers'
+links first; a direct delete of it answers `dms.channel_managed` (409), because nothing can end the
+assignments once the channel is gone: a channel made by `dms` goes with `deleteChannel`; an
+adopted channel is
 deleted by its own module once its readers are gone (it has none since 0.6.0-alpha.2; the step
 `readers` of `upgradeStock` unlinks any left from before). An assignment an administrator made stays as it is and is not made twice. Naming a reader grants: only a channel
 admin names readers, and `channelReaders` is set only on channels with a room made by `dms`
-(`createChannel`, `createScanSource`); who reads an adopted channel is answered by the module that
-owns the object. `dms:channelAdmin` and `dms:sourceAdmin` no longer delete channels or scan sources
-directly: they call `deleteChannel` or `deleteScanSource`.
+(`createChannel`); who reads an adopted channel is answered by the module that owns the object.
+`dms:channelAdmin` no longer deletes channels directly: it calls `deleteChannel`.
 
 The profiles of drones (`dms:renderer`, `dms:unpacker`) are in the drone contract.
 
@@ -138,7 +139,7 @@ separate features:
 | Feature | Operations | Kernel parts used |
 |---|---|---|
 | **ingest** | `import`, `file` | upload tickets, `Idempotency-Key` |
-| **admin** | `createScanSource`, `retry`, `dismiss`, `alignRooms`, `sweepRecords`, `upgradeStock`, `acceptFailure` | `Idempotency-Key`, paging by cursor |
+| **admin** | `createChannel`, `retry`, `dismiss`, `alignRooms`, `sweepRecords`, `upgradeStock`, `acceptFailure` | `Idempotency-Key`, paging by cursor |
 
 `alignRooms` is also called by other modules (as their carrier) after they move frozen documents
 of `dms`.
@@ -271,8 +272,8 @@ below). Channels are never frozen.
 | `description?`, `location?` | shown only; `location` never holds credentials |
 | `channelRoom` | the channel's own room (opposite end at the room: `channel`). Only this end makes a room a channel's room |
 | `ingestTypes?`, `ingestRooms?` | what an ingester must be allowed to do to deliver into the channel: create an object of every type in `ingestTypes` (absent: `dms:Document`) in every room in `ingestRooms` (absent: the channel's `channelRoom`). No read right is required: an ingester may be blind. Absent on channels made with `createChannel`; set by `adoptChannel`, for a mailbox the mail module's types and the rooms in which its import actually creates mails. Checked by `mayIngest`, read by `myChannels`. A type that needs a host type (a facet) must be named together with its host: alone it can never be created, so no ingester could ever deliver into the channel; the module cannot check this at run time. |
-| (managed) | `channelRoom`, `kind`, `ingestTypes` and `ingestRooms` decide who may deliver into the channel: only the module's carriers set them (in `createChannel`, `createScanSource`, `adoptChannel` and the upgrade). Any other change of them (an update that repeats the current value passes), a link or unlink of `channelRoom` (also for a channel the same order creates: a channel a writer creates directly has no room and takes nothing), attaching `dms:Channel` to an existing object, and a create of a channel together with types other than `dms:ScanSource`, with ingest lists, or of the kind `mailbox` (or `scanner` without `dms:ScanSource`) answer `dms.channel_managed` (409, `stop`). |
-| `channelReaders` | the accounts and groups that read the channel's documents: since 0.6.0-alpha.2 the module gives each of them an assignment of `dms:channelReader` (`dms:sourceReader` at a scan source) at the channel's room, and ends it when the reader is removed or the channel is deleted through `deleteChannel` or `deleteScanSource`. Set only on channels with a room made by `dms` (directly under the module room), and only by a channel admin (`create@dms:Channel` at the module room); any other link answers `dms.channel_managed` (409), a caller who cannot see the channel gets the kernel's answer for an unknown object. An adopted channel has no readers here: who reads it is answered by the module that owns the object. An invited agent cannot name readers (the kernel refuses module code to create rights for it). |
+| (managed) | `channelRoom`, `kind`, `ingestTypes` and `ingestRooms` decide who may deliver into the channel: only the module's carriers set them (in `createChannel`, `adoptChannel` and the upgrade; up to 0.7.0-alpha.2 also `createScanSource`). Any other change of them (an update that repeats the current value passes), a link or unlink of `channelRoom` (also for a channel the same order creates: a channel a writer creates directly has no room and takes nothing), attaching `dms:Channel` to an existing object, and a create of a channel together with other types (since 0.7.0-alpha.3 `dms:ScanSource` included), with ingest lists, or of the kind `mailbox` answer `dms.channel_managed` (409, `stop`). |
+| `channelReaders` | the accounts and groups that read the channel's documents: since 0.6.0-alpha.2 the module gives each of them an assignment of `dms:channelReader` at the channel's room (up to 0.7.0-alpha.2 `dms:sourceReader` at a scan source), and ends it when the reader is removed or the channel is deleted through `deleteChannel`. Set only on channels with a room made by `dms` (directly under the module room), and only by a channel admin (`create@dms:Channel` at the module room); any other link answers `dms.channel_managed` (409), a caller who cannot see the channel gets the kernel's answer for an unknown object. An adopted channel has no readers here: who reads it is answered by the module that owns the object. An invited agent cannot name readers (the kernel refuses module code to create rights for it). |
 | `state` | `active`, `paused` or `retired`; searchable. `failing` was a state up to 0.6.0-alpha.5 and is deprecated: the module no longer sets it, and `upgradeStock` turns it into `active` with a fault |
 | (no times) | since 0.7.0-alpha.1 a channel keeps no times of its own: `lastImportAt` and `lastSeenAt` (the last import and the last report up to 0.6.0-alpha.5) are no longer declared, so the kernel neither returns nor accepts them. The last delivery is the newest document at the channel's end `arrivals` (`_createdAt`; the column `arrived` of the view `dms:channels`) |
 | `failingSince?`, `lastErrorAt?`, `lastError?`, `lastErrorText?`, `lastErrorBy?`, `errorRun?`, `rejectedCases?`, `rejectedOpen?`, `lastRejectedAt?` | deprecated since 0.7.0-alpha.1: where versions up to 0.6.0-alpha.5 kept the last error and the refused items. No longer written; `upgradeStock` moves them into the two types below and empties them. Read `dms:ChannelFault` and `dms:RejectedCases` instead |
@@ -330,11 +331,14 @@ without a room, which takes no documents. A clerk runs `upgradeStock` once more 
 documents keep their ids; a step of the stock upgrade (`upgradeStock`) sets `channel` from
 `source` on the documents that are **not frozen** (a frozen document cannot take a new reference
 value). Since the scan source object is the channel object, the `source` of any
-document, frozen or not, already points to its channel. For one release the old attributes of the
-scan source stay readable (read only), and the old names stay accepted as aliases: `source` in
-`import`, `createScanSource`, and the profiles `sourceReader` and `sourceAdmin`. A client of 0.6
-uses the new names only. `Document.source` itself stays readable for as long as frozen documents
-need it.
+document, frozen or not, already points to its channel. The old attributes of the scan source stay
+readable (read only). Up to 0.7.0-alpha.2 the old names stayed accepted as aliases: `source` in
+`import`, `createScanSource`, and the profiles `sourceReader` and `sourceAdmin`. **Since
+0.7.0-alpha.3** `import` refuses `source` (`dms.bad_params`, `params.param: "source"`),
+`createScanSource` and `deleteScanSource` are gone (a scanner is created with `createChannel`
+`kind: "scanner"` and deleted with `deleteChannel`), and the two profiles are deprecated with the
+rights of `channelReader` and `channelAdmin`. `Document.source` itself stays readable for as long
+as frozen documents need it.
 
 **The channel of a document.** The channel of a document is its `channel`; if that is empty, its
 `source` (documents from a scan source stored before 0.6.0, and frozen ones); for a mail
@@ -502,12 +506,14 @@ Stores one uploaded file as a new `dms:Document`.
 
 ```json
 {"ticket": "tk_…", "mediaType": "application/pdf", "filename": "scan.pdf",
- "source": "<scan source id>", "title": "…", "documentDate": "2026-03-01",
+ "channel": "<channel id>", "title": "…", "documentDate": "2026-03-01",
  "sender": "…", "concerns": ["<id>", "…"]}
 ```
 
-`ticket` and `mediaType` are required. Give `source` (a scan source's id) **or** `room`, or
-neither (then the module room). `concerns`: at most 100 ids the caller can read.
+`ticket` and `mediaType` are required. Give `channel` (a channel's id, a scanner's too) **or**
+`room`, or neither (then the module room). The former parameter `source` is refused since
+0.7.0-alpha.3 (`dms.bad_params` with `params.param: "source"`, nothing stored): send the same id as
+`channel`. `concerns`: at most 100 ids the caller can read.
 
 Answer: `{"id": "<document id>", "duplicateOf"?: "<id>"}`.
 
@@ -563,7 +569,7 @@ whether the content is there already: `GET /v1/types/dms:Document/objects?where=
 `_content.sha256 = '<hex>'` (the 64 digits, without `sha256:`; the field is part of the kernel's
 filter language). The filter only finds documents the caller may read, and **`dms:importer` reads
 no documents**: a plain importer cannot make the check. It needs an account that reads the
-target, for a scan source `dms:sourceReader` at the source's room. Since 0.7.0-alpha.1 the import
+target, for a channel `dms:channelReader` at the channel's room. Since 0.7.0-alpha.1 the import
 stores every duplicate, so a hit only tells the client that the content is there: whether it then
 skips the item (records it as `duplicate` and uploads nothing) or imports it anyway (a new document
 with `duplicateOf`) is the client's choice. Up to 0.6.0-alpha.5 a hit linked to the same scan
@@ -576,7 +582,7 @@ source (its reference `source`) meant the import would answer `dms.duplicate`.
 | 409 | `dms.duplicate` (`params.existing?`) | `duplicate` (nothing stored; release the ticket). Only from versions up to 0.6.0-alpha.5; since 0.7.0-alpha.1 never answered | — |
 | 409 | `ticket.invalid` | kernel's contract: upload again, repeat | yes |
 | 409 | `dms.reserved_room` | `stop` (the configured `room` is reserved) | — |
-| 404 | `dms.bad_source` | `stop` (the configured source does not exist or has no room) | — |
+| 404 | `dms.bad_source` | `stop` (the configured source does not exist or has no room). Only from versions before 0.6.0-alpha.1, when `source` was given without `channel` | — |
 | 404 | `rights.denied` | adapter override: `stop` (no right to create documents in the configured room; the refusal concerns the configuration, not the item) | — |
 | 422 | `dms.concern_not_readable` (`params.concern`) | `skip`, `concern_not_readable` | — |
 | 422 | `dms.too_many_duplicates` | `skip`, `too_many_duplicates` (0.5.x only: since 0.6.0-alpha.1 the document is stored without `duplicateOf`) | — |
@@ -585,15 +591,15 @@ source (its reference `source`) meant the import would answer `dms.duplicate`.
 
 **Since 0.6.0-alpha.1: `channel`** (see [3.3](#33-channels)).
 
-- `channel` (a channel's id) replaces `source`. Give `channel` **or** `room`, or neither. `source`
-  stays accepted as an alias for one release; `source` and `channel` with different ids are
-  `dms.bad_params`.
+- `channel` (a channel's id) replaces `source`. Give `channel` **or** `room`, or neither. Up to
+  0.7.0-alpha.2 `source` stayed accepted as an alias (`source` and `channel` with different ids
+  were `dms.bad_params`); since 0.7.0-alpha.3 `source` is refused with `dms.bad_params`.
 - Up to 0.6.0-alpha.5 the duplicate rule "same scan source" became **same channel**: the call
   failed with `dms.duplicate` if a document with the same content already belonged to the channel
   (by `channel`, or by `source` for documents stored before 0.6.0). Since 0.7.0-alpha.1 such a
   document is stored with `duplicateOf` (see above). The pre-check above looks for `channel` or
   `source` equal to the channel, and needs `dms:channelReader` at the channel's room.
-- Each import links `channel` (not `source`, also when the alias `source` is sent). Up to
+- Each import links `channel`, never `source`. Up to
   0.6.0-alpha.5 it also set the channel's `lastImportAt`; since 0.7.0-alpha.1 it holds the channel
   until the call ends instead (the kernel's `hold`, kernel 0.13.0), which writes nothing: imports
   into one channel run one after the other, and a report or another import on the same channel
@@ -610,7 +616,7 @@ source (its reference `source`) meant the import would answer `dms.duplicate`.
 |---|---|---|---|
 | 409 | `dms.channel_paused` | `wait` (an administrator paused the channel; repeat later with the same key) | no |
 | 409 | `dms.channel_retired` | `stop` (the configured channel is out of use) | — |
-| 404 | `dms.bad_channel` | `stop` (the configured channel does not exist, is not visible, or has no room; replaces `dms.bad_source`, also for the alias `source`; also a channel whose `ingestTypes` lack `dms:Document`: it takes its documents through its own module's import) | — |
+| 404 | `dms.bad_channel` | `stop` (the configured channel does not exist, is not visible, or has no room; replaces `dms.bad_source`, up to 0.7.0-alpha.2 also for the alias `source`; also a channel whose `ingestTypes` lack `dms:Document`: it takes its documents through its own module's import) | — |
 | 404 | `rights.denied` | `stop` (the caller may not deliver into the channel: checked before the channel's state, so an import never tells someone without the right whether a channel is paused. A create right that holds only under a condition counts as not given, as in `myChannels`. An id that names no channel still answers `dms.bad_channel`: channel ids are random UUIDs, so this tells an importer only whether an id it already holds is a channel) | — |
 
 A channel with a fault takes imports as usual, and so did a `failing` one up to 0.6.0-alpha.5.
@@ -767,55 +773,33 @@ The operations of the feature drone are described in the drone contract
 
 ### 4.3 admin
 
-#### `createScanSource`
+#### `createScanSource` and `deleteScanSource` (gone since 0.7.0-alpha.3)
+
+Up to 0.7.0-alpha.2 `createScanSource` `{name, parent?, location?, description?, readers?}`
+created a scan source (one object with `dms:Channel` and `dms:ScanSource`) with its room, and
+`deleteScanSource` `{id}` deleted it. Since 0.7.0-alpha.3 a scanner is a channel like any other:
+`createChannel` with `kind: "scanner"` creates it (its readers are linked afterwards at
+`channelReaders`), and `deleteChannel` deletes it, a scan source of an earlier version included.
+A call of either former operation is answered as for any operation the module does not declare.
+
+#### `deleteChannel` (since 0.6.0-alpha.2)
+
+Deletes a channel made by `dms` (a scanner, `folder`, `upload`, …; since 0.7.0-alpha.3 also a scan
+source of an earlier version, one object with its channel) and its room, in one order.
 
 ```json
-{"name": "…", "parent"?: "<module room id>", "location"?: "…", "description"?: "…",
- "readers"?: ["<account or group id>", "…"]}
-```
-
-Answer: `{"id": "<scan source id>", "room": "<room id>"}`. Needs `dms:sourceAdmin`. `parent`, if
-given, must be the module room. `location` must not hold credentials. `readers` (at most 50) is
-stored but grants nothing in 0.5: assign `dms:sourceReader` at the returned room.
-
-**Repeat behaviour.** Not idempotent by itself: a repeat without the stored answer creates a
-second source with a second room. With an `Idempotency-Key` it is safely repeatable for 24 hours:
-the same key and body return the stored answer. Always send one and keep key and body until the
-answer is in; after a lost answer without a key, or after 24 hours, look the source up by name.
-
-| Status | Error id or answer | Class | Attempt |
-|---|---|---|---|
-| 200 | `{id, room}` | `done` | — |
-| 422 | `dms.bad_parent` | `stop` | — |
-| 400 | `dms.bad_params` (`location` with credentials, too many readers) | `stop` | — |
-| 404 | `rights.denied` | `stop` (names no object: an account-wide refusal) | — |
-
-**Since 0.6.0-alpha.1:** `createScanSource` stays for one release as a deprecated alias of
-`createChannel` with `kind: "scanner"`; it still takes `readers` and answers `{id, room}`. It
-creates one object with both types, so it needs `create` on `dms:Channel` and `dms:ScanSource`
-(`dms:channelAdmin`, or `dms:sourceAdmin` of 0.6).
-
-**Since 0.6.0-alpha.2:** `readers` are linked at the channel's `channelReaders` only, where they
-grant (section 3.3); the scan source's former list `readers` is no longer written. A reader the
-caller cannot read answers `dms.bad_params`. The step `readers` of `upgradeStock` moves what that
-list held from earlier versions to `channelReaders` once, and a reader removed from
-`channelReaders` is removed from the former list as well, so that no later run names it again.
-
-#### `deleteScanSource` (since 0.6.0-alpha.2)
-
-Deletes a scan source (one object with its channel) and its room, in one order.
-
-```json
-{"id": "<scan source id>"}
+{"id": "<channel id>"}
 ```
 
 Answer: `{"id", "room", "readers"}` (`readers`: the readers whose links ended, with their
-assignments). Needs the right to write the scan source and to delete it as a channel
-(`dms:channelAdmin`, or `dms:sourceAdmin` of 0.6; recognised by `create@dms:Channel` at the
-module room). A source from which documents came (`source`)
-or through which they arrived (`channel`) is refused: file or delete those documents first.
-Anything else left in the room (an assignment an administrator made, an object filed there) makes
-the kernel refuse the deletion of the room, and nothing is deleted.
+assignments). Needs the right to write the channel and `dms:channelAdmin` (recognised by
+`create@dms:Channel` at the module room). A channel through which documents arrived (`channel`),
+or a scan source from which they came (`source`), is refused: file or delete those documents
+first. Anything else left in the room (an assignment an administrator made, an object filed there)
+makes the kernel refuse the deletion of the room, and nothing is deleted. An adopted channel (its
+module deletes it) and a channel that carries a type of another module answer `dms.bad_params`.
+Up to 0.7.0-alpha.2 a scan source answered `dms.bad_params` here too (it went with
+`deleteScanSource`).
 
 **Repeat behaviour.** After success the id is gone: a repeat answers `object.not_found`, which
 after a lost answer means done.
@@ -826,18 +810,10 @@ after a lost answer means done.
 | 409 | `dms.source_in_use` (`params.documents`) | `stop` | — |
 | 409 | `dms.foreign_task` (since 0.6.0-alpha.3: a task part that is not the module's; whoever attached it takes it off) | `stop` | — |
 | 409 | `object.frozen` | `stop` | — |
-| 400 | `dms.bad_params` (no scan source; other channels go with `deleteChannel`) | `stop` | — |
+| 400 | `dms.bad_params` (an adopted channel, a channel with another module's type) | `stop` | — |
 | 404 | `object.not_found` (unknown, or not readable) | `stop` | — |
 | 404 | `rights.denied` | `stop` | — |
 | 409 | a refusal of the kernel for the room (`grant.beyond_own`, a room that is not empty) | `stop` | — |
-
-#### `deleteChannel` (since 0.6.0-alpha.2)
-
-`{"id": "<channel id>"}` → `{"id", "room", "readers"}`: deletes a channel made by `dms` that is no
-scan source (`folder`, `upload`, …) with its room, as `deleteScanSource` does, with the same
-checks and answers. A scan source answers `dms.bad_params` (use `deleteScanSource`), and so does an
-adopted channel (its module deletes it), and so does a channel that carries a type of another
-module. Needs the right to write the channel and `dms:channelAdmin`.
 
 #### `createChannel` (since 0.6.0-alpha.1)
 
@@ -851,13 +827,13 @@ Creates an inbound channel with its own room directly below the module room (see
 
 Answer: `{"id": "<channel id>", "room": "<room id>"}`. Needs `dms:channelAdmin`. The channel starts
 `active`. `parent`, if given, must be the module room. `kind` is free (section 3.3 gives its form),
-except `scanner` (use `createScanSource`) and `mailbox` (the mail module's), whose channels carry a
-type of their own;
+except `mailbox` (the mail module's), whose channels carry a type of their own; `scanner` is taken
+since 0.7.0-alpha.3 (before, it was refused in favour of `createScanSource`);
 `location` must not hold credentials. Readers are named afterwards by linking the channel's
 `channelReaders`; a channel without readers opens a task (planned, section 3.3). Another module calls
 `createChannel` from its own operation and attaches its facet type in the same order.
 
-**Repeat behaviour.** As `createScanSource`: not idempotent by itself; a repeat without the stored
+**Repeat behaviour.** Not idempotent by itself; a repeat without the stored
 answer creates a second channel with a second room. With an `Idempotency-Key` it is safely
 repeatable for 24 hours. After a lost answer without a key, or after 24 hours, look the channel up
 by name.
@@ -1260,13 +1236,13 @@ One case in full, as an example:
     "locks": [],
     "resume": {"pending": [{"key": "$key", "operation": "import",
                             "body": {"ticket": "tk_1", "mediaType": "application/pdf",
-                                     "source": "<scan source id>"}}]}
+                                     "channel": "<channel id>"}}]}
   },
   "steps": [
     {"request": {"method": "POST", "path": "/v1/modules/dms/ops/import",
                  "headers": {"Idempotency-Key": "$key"},
                  "body": {"ticket": "tk_1", "mediaType": "application/pdf",
-                          "source": "<scan source id>"}},
+                          "channel": "<channel id>"}},
      "response": {"status": 200, "headers": {"Idempotent-Replay": "true"},
                   "body": {"id": "<document id>"}}}
   ],
@@ -1278,15 +1254,16 @@ The other cases, in short:
 
 | Case | Request | Server answer | Expected client result |
 |---|---|---|---|
-| `import-ok` | `import` with ticket and source | 200 `{id}` | `done` |
+| `import-ok` | `import` with ticket and channel | 200 `{id}` | `done` |
 | `import-duplicate-other-source` | `import` | 200 `{id, duplicateOf}` | `duplicate`, new id and original kept |
-| `import-duplicate-same-source` | `import` with source | 200 `{id, duplicateOf}` (up to 0.6.0-alpha.5: 409 `dms.duplicate`, `params.existing`) | `duplicate`, new id and original kept (from an older version: existing id kept, ticket released) |
-| `import-duplicate-same-source-unreadable` | `import` with source | 200 `{id}` without `duplicateOf` (up to 0.6.0-alpha.5: 409 `dms.duplicate`, no `params.existing`) | `done` (from an older version: `duplicate`, no id) |
-| `import-ticket-spent` | repeated `import` with source, key older than 24 hours | 409 `ticket.invalid` | upload again, repeat; then `duplicate` (a second document) |
+| `import-duplicate-same-source` | `import` with channel | 200 `{id, duplicateOf}` (up to 0.6.0-alpha.5: 409 `dms.duplicate`, `params.existing`) | `duplicate`, new id and original kept (from an older version: existing id kept, ticket released) |
+| `import-duplicate-same-source-unreadable` | `import` with channel | 200 `{id}` without `duplicateOf` (up to 0.6.0-alpha.5: 409 `dms.duplicate`, no `params.existing`) | `done` (from an older version: `duplicate`, no id) |
+| `import-ticket-spent` | repeated `import` with channel, key older than 24 hours | 409 `ticket.invalid` | upload again, repeat; then `duplicate` (a second document) |
 | `import-replayed` | repeated `import` with `$key` and the same body | 200 `{id}`, `Idempotent-Replay: true` | `done`, `replayed` (in full above) |
 | `import-unknown-422` | `import` | 422 with an unknown `dms.*` id | `skip` (pending), id named in the report |
 | `import-not-json` | `import` | 502 with a body that is not JSON | the kernel's contract by status |
-| `import-bad-source` | `import` | 404 `dms.bad_source` | `stop` |
+| `import-bad-source` | `import` | 404 `dms.bad_source` (versions before 0.6.0-alpha.1) | `stop` |
+| `import-source-refused` | `import` with `source` (since 0.7.0-alpha.3) | 400 `dms.bad_params`, `params.param = "source"` | `stop`, configuration to change to `channel` |
 | `import-reserved-room` | `import` with room | 409 `dms.reserved_room` | `stop` |
 | `import-concern-not-readable` | `import` with concerns | 422 `dms.concern_not_readable` | `skip`, `concern_not_readable` |
 | `file-ok` | `file` | 200 `{id, rooms}` | `done` |
@@ -1302,7 +1279,7 @@ The other cases, in short:
 | `upgrade-loop` | `upgradeStock` | 200 with `more`, `next` | next call with `next` unchanged |
 | `upgrade-object-failed` | `upgradeStock` | 409 `dms.upgrade_object_failed`, `params.next` | next call with `params.next`, no attempt |
 | `upgrade-timeout` | `upgradeStock` | 400 `module.timeout` | `retry` with the same `next` |
-| `source-replayed` | repeated `createScanSource` with `$key` | 200 `{id, room}`, `Idempotent-Replay: true` | `done`, `replayed` |
+| `source-replayed` | repeated `createChannel` with `kind: "scanner"` and `$key` (up to 0.7.0-alpha.2 `createScanSource`) | 200 `{id, room}`, `Idempotent-Replay: true` | `done`, `replayed` |
 | `idempotency-in-progress` | any call | 409 `idempotency.in_progress` | `wait`, same `$key` |
 | `tenant-syncing` | any call | 503 `tenant.syncing`, `Retry-After` | `wait` |
 | `preflight-version` | `GET /v1/modules` | `dms` at 0.4.3 | `stop` |
@@ -1353,4 +1330,5 @@ each case's name:
 | 0.6.0-alpha.5 | The mark `contentPending` of new content on documents, set and emptied by the module only (`dms.document_managed`, 409, for anyone else). `sweepRecords` settles marked documents last (`pending:`; `staled`, `marksCleared`). Drone operations: see the drone contract. |
 | 0.7.0-alpha.1 (duplicates and channel times) | **Contract change for ingesters:** `import` stores every duplicate, also one from the same channel or scan source, with `duplicateOf` pointing to the oldest original; `dms.duplicate` is no longer answered (older versions still answer it; adapters keep mapping it). Repeats are caught only by the `Idempotency-Key` (24 hours). Imports into one channel are serialised by the kernel's `hold` on the channel (kernel 0.13.0); the original is stable within one channel only, and ingesters deliver into one channel one item at a time (a waiting call gets `order.retry`). `dms:Channel` drops `lastImportAt` and `lastSeenAt`, `dms:ScanSource` drops `lastImportAt`: the last delivery is the newest document of the channel (column `arrived` of the views `dms:channels` and `dms:sources`); `reportChannel` still checks `imported` but keeps nothing of it and writes no time. |
 | 0.7.0-alpha.2 | Section 6: writing new content to an archive while it is being unpacked is answered `lock.held` (the unpacker's lock lies on the archive since 0.7.0-alpha.1); read it as any `lock.held` of someone else: wait until `params.expires` and repeat. Before 0.7.0 new content did not wait for an unpacker. |
+| 0.7.0-alpha.3 (unreleased) | **Contract change for ingesters:** the parameter `source` of `import` is gone; a call that sends it is refused with `dms.bad_params` (`params.param: "source"`) and stores nothing. Send the same id as `channel`: a scan source is a channel with the same id. `createScanSource` and `deleteScanSource` are gone: a scanner is a channel created with `createChannel` (`kind: "scanner"`) and deleted with `deleteChannel`. The profiles `sourceReader` and `sourceAdmin` are deprecated (the rights of `channelReader` and `channelAdmin`); the view `dms:sources` is gone. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

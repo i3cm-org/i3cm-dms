@@ -50,23 +50,6 @@ export const binders = aspect("binders", {
 });
 
 /**
- * Scan sources by first letter, with their imported documents as sub-nodes and tab; the tab's
- * column `arrived` (sortable) shows the last import, which the source no longer keeps itself.
- */
-export const sources = aspect("sources", {
-  entry: { type: "dms:ScanSource", groupBy: ["name.substring(0, 1).upper()"] },
-  nodes: {
-    "dms:ScanSource": {
-      attributes: { name: "name", location: "location", documentCount: "imports.count()" },
-      subNodes: { imports: { path: "imports" } },
-      tabs: { imports: { path: "imports", columns: { title: "title", date: "documentDate", sender: "sender", file: "_content.filename", arrived: "_createdAt" } } },
-    },
-    "dms:Document": documentNode,
-    "dms:Image": imageNode,
-  },
-});
-
-/**
  * Inbound channels by kind, with their state and the documents that arrived through them
  * (`arrivals`; documents of a scan source stored before 0.6.0 show once `upgradeStock` set their
  * `channel`). The channel keeps no times: the last delivery is the newest document, shown by the

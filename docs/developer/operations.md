@@ -141,14 +141,20 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 
 ### `import`
 
-`{ticket, mediaType, filename?, source? | room?, title?, documentDate?,
+`{ticket, mediaType, filename?, channel? | room?, title?, documentDate?,
 sender?, concerns?}` → `{id, duplicateOf?}`
 
-Stores a file as a document: in the room of the scan source `source` (its id),
-else in `room`, else in the module room `dms`. Giving both `source` and `room`
-is refused. `source` must be an object id (a UUID): a malformed one gives
-`dms.bad_params`, one that names no scan source with its own room gives
-`dms.bad_source`. The module's reserved rooms are refused as `room`
+Stores a file as a document: in the room of the channel `channel` (its id),
+else in `room`, else in the module room `dms`. Giving both `channel` and `room`
+is refused. `channel` must be an object id (a UUID): a malformed one gives
+`dms.bad_params`, one that names no channel with its own room gives
+`dms.bad_channel` (see [Channels](#channels-since-060-alpha1)). The former
+parameter `source` is refused (since 0.7.0-alpha.3) with `dms.bad_params`
+naming `source`, before anything is read or written, also together with
+`channel`: a scan source is a channel with the same id, so a scanner station
+sends that id as `channel`. Before, `source` was taken as another name of
+`channel`; a station that still sends it now fails loudly instead of having
+its documents land in the module room. The module's reserved rooms are refused as `room`
 (`dms.reserved_room`, 409): the placeholder room `dms-nobody`, the work room
 `dms-work`, and the room of a channel or scan source (its documents come with
 `channel`; the module checks this for every caller, so the answer tells whether
@@ -157,7 +163,7 @@ an id is the room of a channel). `title` defaults to the file name, else to
 object ids, each of which the caller must be able to read.
 
 The document is created in the caller's identity, so the caller needs the
-right to create documents in that room. With a channel (or source), the
+right to create documents in that room. With a channel, the
 carrier first holds the channel with the kernel's `hold` (`{"op": "hold",
 "id": <channel>}`, kernel 0.13.0; since 0.7.0-alpha.1, before that it updated
 `lastImportAt`): the channel is locked until the call ends, without a version
@@ -383,41 +389,44 @@ named), `toolVersion`, `at`, `partCount` and `byteCount` (the parts of the curre
 sizes of their contents, counted by the module), `total` and `notes`; `md`; `dms:UnpackPending`
 detached.
 
-### `createScanSource`
+### Scanners (since 0.7.0-alpha.3)
 
-`{name, parent?, location?, description?, readers?}` → `{id, room}`
-
-Creates a scan source, in the caller's identity, with its own room named like
-it directly below the module room `dms`, and answers the id of that room as
-`room`. The steps, all in the one order of the call: the carrier `rooms`
-creates the room below `dms` and links its parent; the caller creates the
-source directly in that room, with its `readers`; the carrier `system` links
-the source to its room (`dms:ScanSource.room`). The link is a datum of the
-source and reads the room, so neither the caller (who need not read rooms)
-nor `rooms` (which has no right on scan sources) could set it. A caller
-without the right to create scan sources there gets `rights.denied`, and the
-room is taken back with everything else. `parent` may be left out; given, it must be the id of the module room
-(`dms.bad_parent`, 422 otherwise): rights act downwards, so the readers of a
-source above another would read the documents of the one below. `readers` is
-stored on the source but gives no right in this version: assign
-`dms:sourceReader` at the source's room (see
-[../tenant-admin/README.md](../tenant-admin/README.md#scan-sources)). `readers` lists up to 50 ids of
-accounts or groups the caller can read; name a group instead of many accounts.
-A `location` with credentials (`user@host`, `scheme://user:password@host`) is
-refused: credentials belong to the importer's configuration.
+A scanner is a channel of kind `scanner`, created with `createChannel` like any
+other channel (below). The former operations `createScanSource` and
+`deleteScanSource` are gone; `deleteChannel` deletes a scan source of an
+earlier version as the channel it is. The type `dms:ScanSource` and the
+reference `dms:Document.source` stay declared, deprecated and only read: frozen
+documents of a scan source stored before 0.6.0 carry only `source`, which
+points to their channel (the same object), and a scan source frozen before
+0.6.0 never became a channel. No operation creates a scan source or sets
+`source` any more; both go in a later version. See
+[ADR 0022](../decisions/0022-scan-sources-become-channels.md) for the order of
+the change and the deprecated profiles `dms:sourceReader` and
+`dms:sourceAdmin`.
 
 ### Channels (since 0.6.0-alpha.1)
 
-`createScanSource` creates one object with the types `dms:Channel` (kind
-`scanner`) and `dms:ScanSource`, links the readers and the room of both
-(`channelReaders` and `channelRoom` of the channel, `readers` and `room` of the
-scan source, which stay one more version), and so
-needs `create` on both types. The operations of channels are described with
-their parameters, answers and errors in the client contract
+The operations of channels are described with their parameters, answers and
+errors in the client contract
 ([../clients/contract.md](../clients/contract.md#33-channels)):
 
-- `createChannel` `{name, kind, parent?, location?, description?}` → `{id, room}`,
-  as `createScanSource` without readers.
+- `createChannel` `{name, kind, parent?, location?, description?}` → `{id, room}`:
+  in the caller's identity, with its own room named like it directly below the
+  module room `dms`. The steps, all in the one order of the call: the carrier
+  `rooms` creates the room below `dms` and links its parent; the caller creates
+  the channel directly in that room; the carrier `system` links the channel to
+  its room (`channelRoom`). The link is a datum of the channel and reads the
+  room, so neither the caller (who need not read rooms) nor `rooms` (which has
+  no right on channels) could set it. A caller without the right to create
+  channels there gets `rights.denied`, and the room is taken back with
+  everything else. `parent` may be left out; given, it must be the id of the
+  module room (`dms.bad_parent`, 422 otherwise): rights act downwards, so the
+  readers of a channel above another would read the documents of the one
+  below. `kind` is any kind but `mailbox` (another module's facet type),
+  `scanner` included since 0.7.0-alpha.3. `readers` is refused: a channel admin
+  links the readers afterwards. A `location` with credentials (`user@host`,
+  `scheme://user:password@host`) is refused: credentials belong to the
+  importer's configuration.
 - `setChannelState` `{channel, state}` → `{channel, state, previous}`, written in
   the caller's identity (the right to write the channel).
 - `reportChannel` `{channel, ok | error, imported?, ingester?, rejected?}` →
@@ -460,7 +469,8 @@ their parameters, answers and errors in the client contract
   order of the carrier's own after the write. `setChannelState` to `paused` or
   `retired` takes the task off and leaves the fault; `active` again brings the
   task back while the fault stands. Adopted channels get no task of `dms`.
-- `import` takes `channel` (alias `source`): a channel whose `ingestTypes` lack
+- `import` takes `channel` (the former alias `source` is refused since
+  0.7.0-alpha.3): a channel whose `ingestTypes` lack
   `dms:Document` is `dms.bad_channel`; the right to deliver is checked before
   the state; the carrier holds the channel (`hold`, since 0.7.0-alpha.1; before,
   it set `lastImportAt`) and links `dms:Document.channel`. Since 0.7.0-alpha.1
@@ -498,8 +508,8 @@ their parameters, answers and errors in the client contract
   `dms:Channel` and on `link` and `unlink` at its end `channelRoom`) refuses
   writers other than the module's carriers that change `kind`, `ingestTypes`
   or `ingestRooms` of an existing channel (a repeat of the current value
-  passes), give a new one ingest lists, other types than `dms:ScanSource` or
-  the kind `mailbox` (`scanner` only with `dms:ScanSource`), attach
+  passes), give a new one ingest lists, any other type (since 0.7.0-alpha.3 also
+  `dms:ScanSource`, which no one creates any more) or the kind `mailbox`, attach
   `dms:Channel` to an existing object, or link or unlink `channelRoom`
   (`dms.channel_managed`, 409). A caller who may neither read nor write the
   channel (`read@dms:Channel`, `write@dms:Channel` on the object, asked for
@@ -525,8 +535,8 @@ their parameters, answers and errors in the client contract
   assignment of `dms:channelReader`), and naming readers is what
   `channelAdmin` and `intakeResponsible` are for. Only `channelRoom` makes a
   room a channel's room (for `file`, `import`, `adoptChannel` and the
-  upgrade); a scan source's `room` and `readers` are kept one more version and
-  decide nothing.
+  upgrade); a scan source's `room` and `readers` are only read and decide
+  nothing.
 - The lifecycle hook `upgradeChannels` (on `activate` and `upgrade`, in
   sections of 100) attaches `dms:Channel` to every scan source and copies its
   name (the id if empty), location, description, last import, room (linked
@@ -534,23 +544,34 @@ their parameters, answers and errors in the client contract
   (at `channelReaders`). Frozen scan sources are
   left: the kernel lists them as unmet requirements (`requiresUnmet`); the
   hook's own counts (`frozen`, `frozenIds`) are not shown to anyone. A refusal
-  names the scan source in `params.id`.
+  names the scan source in `params.id`. It stays while a tenant may come from a
+  version before 0.6.0, where scan sources were no channels yet; on a tenant
+  upgraded since, every scan source is a channel already and the hook writes
+  nothing.
 
-### Readers, filing rule, `deleteChannel` and `deleteScanSource` (since 0.6.0-alpha.2)
+### Readers, filing rule and `deleteChannel` (since 0.6.0-alpha.2)
 
 - **Hook `keepReaders`** (phase `after`, on `link` and `unlink` of `dms:Channel`
   at `channelReaders`; `hookOnly`), as the carrier `readers` (profile
   `readerGrantor`: `grant` and `read` on `base:Assignment`, read on documents,
-  images, channels, scan sources, accounts, groups and rooms): a reader linked
-  gets an assignment of `dms:channelReader` (`dms:sourceReader` when the object
-  also carries `dms:ScanSource`) at the channel's room, when that room lies
-  directly under the module room (a room `dms` made); one order per assignment
+  images, channels, their faults and refused items, accounts, groups and
+  rooms): a reader linked gets an assignment of `dms:channelReader` at the
+  channel's room (since 0.7.0-alpha.3 at a scan source too; before, a scan
+  source's readers got `dms:sourceReader`), when that room lies directly under
+  the module room (a room `dms` made); one order per assignment
   (`create` with `profile` and the holder link, under a local name of its own,
   as local names are unique in the whole order, hooks included; `import` and
   `createChannel` name their objects the same way, `local_ref`). A reader
-  unlinked loses the assignments of that profile at that room whose `origin` is
-  `module:dms`, and, at a scan source, leaves its former list `readers` (as
-  `system`), so that the upgrade does not name it again. An existing assignment
+  unlinked loses the assignments of `dms:channelReader` and `dms:sourceReader`
+  at that room whose `origin` is `module:dms`, and, at a scan source, leaves
+  its former list `readers` (as `system`, which reads the deprecated type), so
+  that the upgrade does not name it again. A reader linked also ends, after its
+  `dms:channelReader` is there, every assignment of it to the deprecated
+  `dms:sourceReader` at that room, also one an administrator made: the
+  replacement of the step `sourceAssignments` of `upgradeStock`. The kernel
+  asks the carrier for every right of a profile when it ends an assignment as
+  when it makes one; `dms:sourceReader` holds the rights of
+  `dms:channelReader` only, which the carrier holds. An existing assignment
   of the profile, holder and room (without
   `profileRooms`) is not made twice. A channel without a room grants nothing.
   Finding the module's assignments reads every assignment of the holder: the
@@ -559,7 +580,7 @@ their parameters, answers and errors in the client contract
   by a channel admin (`create@dms:Channel` at the module room) and only at a
   channel whose room `dms` made; links of `dms:Document.channel` only by the
   module's carriers; a delete of a channel with readers only by the module's
-  carriers (`deleteChannel`, `deleteScanSource`), since a hook cannot write when
+  carriers (`deleteChannel`), since a hook cannot write when
   an object is deleted. A caller who can neither read nor write the object nor
   create such objects where it lies is left to the kernel's own answer.
 - **The lifecycle hook `upgradeChannels`** links no readers: linking grants,
@@ -576,19 +597,20 @@ their parameters, answers and errors in the client contract
   attributes only); `adoptChannel` then links the room of a channel that has
   none, or moves the link to the object's new room (`rehomed: true`). The rooms
   of the object are read as `system`.
-- **`deleteChannel`** and **`deleteScanSource`** `{id}` → `{id, room, readers}`,
+- **`deleteChannel`** `{id}` → `{id, room, readers}`,
   as the carrier `system`: the caller reads the channel (`object.not_found`
-  otherwise), may write it (and the scan source) and holds
-  `create@dms:Channel` at the module room (`rights.denied`); `deleteChannel`
-  takes a channel that is no scan source with a room `dms` made,
-  `deleteScanSource` a scan source (`dms.bad_params`); not frozen
+  otherwise), may write it and holds `create@dms:Channel` at the module room
+  (`rights.denied`); a channel with a room `dms` made, also a scan source of an
+  earlier version (since 0.7.0-alpha.3; before, `deleteScanSource`), whose
+  own `room` is taken when it has no `channelRoom` and the room names it and no
+  other channel (an adopted channel or one without a room: `dms.bad_params`); not frozen
   (`object.frozen`), without documents at `imports` or `arrivals`
   (`dms.source_in_use`, `documents`), without a task part that is not the
   module's (`dms.foreign_task`, since 0.6.0-alpha.3; the module's own task goes
   with the channel). One order: unlink every reader (the hook
-  revokes), delete the channel, delete its room. `keeper` deletes channels and
-  scan sources everywhere and rooms in `dms`; `channelAdmin` and `sourceAdmin`
-  no longer delete either directly.
+  revokes), delete the channel, delete its room. `keeper` deletes channels (and
+  the deprecated scan source on the same object) everywhere and rooms in `dms`;
+  `channelAdmin` does not delete either directly.
 
 ### `file`
 
@@ -901,7 +923,7 @@ more calls.
 
 ### `upgradeStock`
 
-`{next?, retryFailed?, skipMdplain?, only?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders, channels, readers, rooms,
+`{next?, retryFailed?, skipMdplain?, only?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders, channels, readers, sourceAssignments, rooms,
 frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, unmigratable?,
 unmigratableIds?, passes?, more?, next?}`
 
@@ -975,7 +997,33 @@ The steps, in this order:
    channel; a scan source in a moved room is passed over (`readers.roomMoved`); the module's hook `keepReaders`
    makes the assignments (the carrier `system` reads assignments but grants
    none). Counted in `readers.channels` and, after the order went through,
-   `readers.granted`.
+   `readers.granted`. Since 0.7.0-alpha.3 the readers of a scan source get
+   `dms:channelReader` too: a reader that holds only the deprecated
+   `dms:sourceReader` counts as missing its assignment, and the hook on the new
+   link ends the old one.
+7a. **Assignments of the deprecated profiles** (`sourceAssignments`, since
+   0.7.0-alpha.3). Each assignment of `dms:sourceReader` (named filter
+   `dms:upgradeSourceAssignments`, on `base:Assignment`) at the room of a
+   channel `dms` made that is not frozen: its holder is linked at the channel's
+   `channelReaders` (unlinked and linked again when it is named already), and
+   the hook `keepReaders` makes the holder's `dms:channelReader` at the room
+   (unless it has one) and ends every assignment of it to `dms:sourceReader`
+   there, also one an administrator made, as the carrier `readers`. The
+   assignment is gone then and drops out of the search: the step is safe to
+   run again, and a second run writes nothing. The holder is named as a reader
+   of the channel afterwards, which it was in effect. Left and counted, and
+   listed in `unmigratable` (with `unmigratableIds`) for an administrator: every
+   assignment of `dms:sourceAdmin` (`sourceAssignments.admin`; the module's
+   carriers may not hand on the rights of `dms:channelAdmin`, so an
+   administrator assigns `dms:channelAdmin` instead and ends the old one), and
+   one of `dms:sourceReader` at a room that is no room of a channel `dms` made,
+   with the profile's own rooms, at a frozen channel or of a holder that is
+   gone (`sourceAssignments.left`). Counted in `sourceAssignments.assignments`
+   and, after the order went through, `sourceAssignments.replaced`. Both
+   profiles stay declared in this version, with the rights of
+   `dms:channelReader` and `dms:channelAdmin` and none on `dms:ScanSource`, so
+   that nobody loses a right before the step ran; see
+   [ADR 0022](../decisions/0022-scan-sources-become-channels.md).
 8. **Rooms** (since 0.6.0-alpha.2). Each document of a channel that lies in no
    channel's room and is not frozen is placed into its channel's room; the
    filing rule then holds it there and ends its placement in `dms`. Counted in
@@ -1084,6 +1132,7 @@ over drops out of it:
 | 5 | `dms:upgradeBinder` | binders still linked by `concerns` (`documents.exists()`) |
 | 6 | `dms:upgradeChannel` | documents with `source`, without `channel`, not frozen |
 | 7 | `dms:upgradeReaders` | channels with a room, not frozen: whether a reader or an assignment is missing is no filter, so this step compares |
+| 7a | `dms:upgradeSourceAssignments` | assignments (`base:Assignment`) of `dms:sourceReader` or `dms:sourceAdmin` |
 | 8 | `dms:upgradeRoom` | documents with `channel` that lie in no channel's room (`not(_room.channel.exists())`), not frozen |
 | 9 | `dms:upgradeInputRender`, `dms:upgradeInputUnpack` | records without `inputSha256` |
 | 10 | `dms:upgradeContentHash` | documents with `contentHash`, not frozen |
@@ -1475,8 +1524,9 @@ the kind of each end:
   and unlinking need the right to write the document (reading the target is
   enough there), and the document gets a new version. On a frozen document they
   are fixed. An account that can only read a document cannot tie it to a scan
-  source, even with the right to write the source. Setting `source` does not
-  move a document into the source's room in this version. (In 0.4.3 the
+  source, even with the right to write the source. `source` is deprecated
+  since 0.7.0-alpha.3: no operation of the module sets it, nobody should link
+  it, and it moves no document (`channel` does). (In 0.4.3 the
   hook `checkSourceLink` checked this for `source`; it is gone.)
 - **`items` of a binder** is a datum of the binder. Filing a document into a
   binder is an ordinary `link` at `dms:Binder.items` (`{"op": "link",
@@ -1492,7 +1542,7 @@ next step) and `status` (the HTTP status).
 
 | Error id | Status | Meaning |
 |---|---|---|
-| `dms.bad_params` | 400 | a parameter is missing or malformed; `params.param` names it; also the former parameter `upload` (now `ticket`) |
+| `dms.bad_params` | 400 | a parameter is missing or malformed; `params.param` names it; also the former parameters `upload` (now `ticket`) and, since 0.7.0-alpha.3, `source` of `import` (now `channel`) |
 | `dms.render_ok_without_texts` | 400 | `render`: outcome `ok`, or `poor` with images, without `md` |
 | `dms.render_payload_without_ok` | 400 | `render`: texts or images with another outcome than `ok` or `poor`; in docling after an earlier stage, with another outcome than `ok` |
 | `dms.md_inline_image` | 400 | `render`, `finishUnpack`: `md` embeds an image as a `data:` URI |
@@ -1500,7 +1550,7 @@ next step) and `status` (the HTTP status).
 | `dms.order_result` | 400 | the core did not report a created object, the document's room, or the version of the outermost archive's record |
 | `dms.unknown_operation` | 400 | the component has no operation of that name |
 | `dms.image_name_taken` | 400 | `render`: two images of the call have the same name (`params.name`) |
-| `dms.bad_source` | 404 | `import`: no scan source with its own room under this id |
+| `dms.bad_source` | 404 | no longer answered (`import` answered it for a `source` without a channel up to 0.5; since 0.7.0-alpha.3 `source` is refused with `dms.bad_params`) |
 | `dms.failure_open` | 409 | `addParts`, `finishUnpack`, `retry` (`unpack`): the archive's unpacking failed for good (`dms:UnpackPendingFailure`); resolve it in the kernel's failure list |
 | `dms.archive_frozen` | 409 | `retry` (`unpack`): a frozen archive is not unpacked again |
 | `dms.archive_without_work` | 409 | hook `checkArchives`: an order would leave an archive with content without its unpacking |
@@ -1540,7 +1590,7 @@ next step) and `status` (the HTTP status).
 | `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |
 | `dms.not_an_archive` | 422 | `addParts`, `finishUnpack`: the document's content is no archive media type; `retry` with `what: "unpack"`: the document is no archive and has no unpacking record |
 | `dms.container_chain` | 422 | `addParts`: the chain of archives is deeper than 16 or runs in a circle; hook `onContent`: the parts of an archive nest deeper than 32 or in a circle |
-| `dms.bad_parent` | 422 | `createScanSource`, `createChannel`: `parent` is not the module room |
+| `dms.bad_parent` | 422 | `createChannel` (before 0.7.0-alpha.3 also `createScanSource`): `parent` is not the module room |
 | `dms.unpack_outcome` | 422 | `finishUnpack`: `empty` for an archive with parts |
 | `dms.unpack_payload` | 422 | `finishUnpack`: a table of contents with another outcome than `ok` |
 | `dms.too_deep` | 422 | since 0.7.0-alpha.1, `addParts`: the kernel refused the parts as nested too deep (`partOf.too_deep`: parts nest at most four levels below the outermost archive); the unpacker reports the attempt as a final failure. This version stores no loose parts below the fourth level: an archive at the fourth level ends with this final failure; loose parts below it come in a later version |
