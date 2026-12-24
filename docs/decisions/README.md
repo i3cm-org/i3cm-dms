@@ -13,7 +13,7 @@ New records start from [the template](0000-template.md).
 | [0002](0002-search-reads-a-plain-text.md) | Search reads one plain text per document, and images are linked, never embedded | accepted |
 | [0003](0003-content-work-by-external-agents.md) | External agents render and unpack, working from lists | accepted |
 | [0004](0004-callers-checked-first-carriers-write.md) | Operations check the caller first and write the rest as the module's carrier | accepted |
-| [0005](0005-duplicates-by-content-hash.md) | Duplicates are found by a content hash that names its method | accepted |
+| [0005](0005-duplicates-by-content-hash.md) | Duplicates are found by a content hash that names its method | accepted; superseded in part by 0021 |
 | [0006](0006-archive-files-are-parts.md) | Files taken out of an archive are parts of the archive, with limits on the tree | accepted |
 | [0007](0007-scan-sources-with-own-room.md) | Each scan source has its own room | accepted |
 | [0008](0008-rights-at-rooms-for-kernel-0-12.md) | With kernel 0.12, rights act at rooms and records become objects | proposed |
@@ -29,3 +29,4 @@ New records start from [the template](0000-template.md).
 | [0018](0018-the-stock-moves-in-one-repeatable-hook.md) | The stock of earlier versions moves through one repeatable, budgeted operation that leaves frozen objects alone | proposed |
 | [0019](0019-inbound-channels.md) | Documents arrive through inbound channels, of which scan sources are one kind | proposed |
 | [0020](0020-unpacking-state-at-the-archive.md) | The unpacking of an archive is a state of the archive itself | proposed |
+| [0021](0021-every-duplicate-is-stored.md) | Every duplicate is stored, and imports into one channel are held one after the other | accepted |

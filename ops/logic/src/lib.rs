@@ -328,8 +328,7 @@ pub fn error(id: &str, description: &str, params: Value) -> String {
 /// otherwise.
 pub fn status_of(error_id: &str) -> u16 {
     match error_id {
-        "dms.duplicate"
-        | "dms.duplicate_part"
+        "dms.duplicate_part"
         | "dms.foreign_task"
         | "dms.not_given_up"
         | "dms.not_final"

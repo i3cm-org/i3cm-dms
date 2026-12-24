@@ -90,18 +90,6 @@ fn importer(rooms: &[&str]) -> Fake {
     }
 }
 
-/// The channel's attributes in the last order that wrote them (a task order may follow it).
-fn update_of(system: &Fake) -> Value {
-    let orders = system.orders.borrow();
-    let o = orders
-        .iter()
-        .rev()
-        .find(|o| o.get("ops").unwrap_or(o)[0]["types"].get("dms:Channel").is_some())
-        .expect("an order");
-    let ops = o.get("ops").unwrap_or(o);
-    ops[0]["types"]["dms:Channel"].clone()
-}
-
 // ---------------------------------------------------------------------------------------------
 // createChannel, createScanSource
 
@@ -343,19 +331,41 @@ fn report(system: &Fake, p: Value) -> Result<Value, String> {
     report_channel(&importer(&[ROOM]), system, &p, NOW)
 }
 
-/// A success: `lastSeenAt` (conformance `report-ok`), with the version read, so that two reports at
-/// once lose no count.
+/// A success on a channel without a fault writes nothing (conformance `report-ok`): the channel
+/// carries no time of the last report.
 #[test]
 fn report_ok() {
     let system = system_with(vec![channel(CH, "S", "scanner", "active", Some(ROOM))]);
     let out = report(&system, json!({ "channel": CH, "ok": true })).unwrap();
     assert_eq!(out, json!({ "channel": CH, "state": "active", "errorRun": 0 }));
-    assert_eq!(
-        system.orders.borrow()[0],
-        json!({ "ops": [{ "op": "update", "id": CH, "types": { "dms:Channel": { "lastSeenAt": NOW } } }],
-                "expectVersions": { CH: 4 } })
-    );
-    assert_eq!(system.orders.borrow().len(), 1);
+    assert!(system.orders.borrow().is_empty(), "{:?}", system.orders.borrow());
+}
+
+/// No report writes a time at the channel, also not with `imported` (still checked, no longer
+/// kept); what a report writes is bound to the version read, so that two reports at once lose no
+/// count.
+#[test]
+fn report_channel_writes_no_time() {
+    for p in [
+        json!({ "channel": CH, "ok": true, "imported": 12 }),
+        json!({ "channel": CH, "ok": true, "imported": 0 }),
+        json!({ "channel": CH, "error": { "code": "scanner.offline" }, "imported": 3 }),
+        json!({ "channel": CH, "ok": true, "rejected": [{ "code": "x", "ref": "a" }] }),
+    ] {
+        let system = system_with(vec![channel(CH, "S", "mailbox", "active", Some(ROOM))]);
+        report(&system, p.clone()).unwrap();
+        for o in system.orders.borrow().iter() {
+            assert_eq!(o["expectVersions"], json!({ CH: 4 }), "{p}: {o}");
+        }
+        assert!(
+            !system.ops().iter().any(|o| o["types"].get("dms:Channel").is_some()),
+            "{p}: {:?}",
+            system.ops()
+        );
+    }
+    let system = system_with(vec![channel(CH, "S", "mailbox", "active", Some(ROOM))]);
+    let e = report(&system, json!({ "channel": CH, "ok": true, "imported": -1 })).unwrap_err();
+    assert!(e.contains("\"param\":\"imported\""), "{e}");
 }
 
 /// The first error report attaches the fault (`dms:ChannelFault`) in the report's order; the
@@ -369,7 +379,6 @@ fn a_first_error_attaches_the_fault() {
     assert_eq!(
         system.orders.borrow()[0],
         json!({ "ops": [
-            { "op": "update", "id": CH, "types": { "dms:Channel": { "lastSeenAt": NOW } } },
             { "op": "attach", "id": CH, "type": "dms:ChannelFault",
               "values": { "code": "scanner.offline", "text": "no answer", "since": NOW, "lastAt": NOW, "reportedBy": "desk-1", "run": 1 } },
         ], "expectVersions": { CH: 4 } })
@@ -441,7 +450,7 @@ fn paused_and_retired_channels_keep_their_state() {
         let system = system_with(vec![with_fault(channel(CH, "S", "scanner", state, Some(ROOM)), 2)]);
         let out = report(&system, json!({ "channel": CH, "error": { "code": "imap.auth" } })).unwrap();
         assert_eq!(out, json!({ "channel": CH, "state": state, "errorRun": 3 }));
-        assert!(written(&system, "dms:Channel").unwrap().get("state").is_none());
+        assert!(written(&system, "dms:Channel").is_none_or(|w| w.get("state").is_none()));
     }
 }
 
@@ -457,23 +466,13 @@ fn a_report_brings_the_fields_of_an_earlier_version_over() {
     let out = report(&system, json!({ "channel": CH, "error": { "code": "imap.auth" } })).unwrap();
     assert_eq!(out, json!({ "channel": CH, "state": "active", "errorRun": 5 }));
     let c = part_now(&system, "dms:Channel").unwrap();
-    assert_eq!(c, json!({ "name": "S", "kind": "scanner", "state": "active", "lastSeenAt": NOW }));
+    assert_eq!(c, json!({ "name": "S", "kind": "scanner", "state": "active" }));
     let f = part_now(&system, "dms:ChannelFault").unwrap();
     assert_eq!((f["since"].clone(), f["run"].clone()), (json!("2026-12-18T09:00:00Z"), json!(5)));
     assert_eq!(
         part_now(&system, "dms:RejectedCases").unwrap(),
         json!({ "cases": [{ "code": "x", "ref": "a" }], "open": 1, "reportedAt": null })
     );
-}
-
-#[test]
-fn imported_sets_the_last_import() {
-    let system = system_with(vec![channel(CH, "S", "mailbox", "active", Some(ROOM))]);
-    report(&system, json!({ "channel": CH, "ok": true, "imported": 12 })).unwrap();
-    assert_eq!(update_of(&system)["lastImportAt"], NOW);
-    let system = system_with(vec![channel(CH, "S", "mailbox", "active", Some(ROOM))]);
-    report(&system, json!({ "channel": CH, "ok": true, "imported": 0 })).unwrap();
-    assert!(update_of(&system).get("lastImportAt").is_none());
 }
 
 /// Refused items are merged by code and ref into `cases` of `dms:RejectedCases` (attached at the
@@ -656,8 +655,8 @@ fn a_mailbox_importer_reports_through_the_ingest_rights() {
         ],
         ..Fake::default()
     };
-    report_channel(&caller, &system, &json!({ "channel": CH, "ok": true, "imported": 3 }), NOW).unwrap();
-    assert_eq!(update_of(&system)["lastImportAt"], NOW);
+    let out = report_channel(&caller, &system, &json!({ "channel": CH, "ok": true, "imported": 3 }), NOW).unwrap();
+    assert_eq!(out, json!({ "channel": CH, "state": "active", "errorRun": 0 }));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1268,7 +1267,7 @@ fn old_source(id: &str, room: Option<&str>, readers: &[&str]) -> Value {
         refs["readers"] = json!(readers);
     }
     json!({ "id": id, "types": [{ "type": "dms:ScanSource" }],
-            "parts": [{ "type": "dms:ScanSource", "attributes": { "name": format!("Scanner {id}"), "location": "/srv/scans", "lastImportAt": "2026-12-01T08:00:00Z" } }],
+            "parts": [{ "type": "dms:ScanSource", "attributes": { "name": format!("Scanner {id}"), "location": "/srv/scans" } }],
             "references": refs })
 }
 
@@ -1297,7 +1296,7 @@ fn every_scan_source_becomes_a_channel_frozen_ones_are_reported() {
         system.orders.borrow()[0],
         json!([
             { "op": "attach", "id": "s1", "type": "dms:Channel", "values": { "name": "Scanner s1", "kind": "scanner", "state": "active",
-                "location": "/srv/scans", "lastImportAt": "2026-12-01T08:00:00Z" } },
+                "location": "/srv/scans" } },
             { "op": "link", "reference": "dms:Channel.channelRoom", "from": "s1", "to": "room-1" },
         ])
     );
@@ -1497,7 +1496,7 @@ fn module_declares_channels() {
 #[test]
 fn a_report_without_news_writes_nothing_and_times_are_utc() {
     let view = with_part(
-        with_attrs(channel(CH, "S", "mailbox", "active", Some(ROOM)), json!({ "lastSeenAt": NOW })),
+        channel(CH, "S", "mailbox", "active", Some(ROOM)),
         "dms:RejectedCases",
         json!({ "cases": [{ "code": "x", "ref": "a" }], "open": 1 }),
     );
@@ -2006,7 +2005,7 @@ fn only_a_foreign_carrier_with_its_own_type_and_plain_values_passes() {
         json!({ "tasks:Task": {}, "dms:Channel": { "name": "n", "kind": "mailbox" } }),
         json!({ "mail:Mailbox": {}, "dms:Channel": { "name": "n", "kind": "mailbox", "ingestTypes": ["mail:Mail"] } }),
         json!({ "mail:Mailbox": {}, "dms:Channel": { "name": "n", "kind": "mailbox", "ingestRooms": ["room-mails"] } }),
-        json!({ "mail:Mailbox": {}, "dms:Channel": { "name": "n", "kind": "mailbox", "lastImportAt": NOW } }),
+        json!({ "mail:Mailbox": {}, "dms:Channel": { "name": "n", "kind": "mailbox", "errorRun": 1 } }),
         json!({ "mail:Mailbox": {}, "dms:Channel": { "name": "n", "kind": "scanner" } }),
     ];
     for t in bad {

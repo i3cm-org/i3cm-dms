@@ -1,6 +1,6 @@
 # 0005 — Duplicates are found by a content hash that names its method
 
-- Status: accepted
+- Status: accepted; superseded in part by `0021`
 - Date: 2026-11-28
 
 ## Context
@@ -21,3 +21,10 @@ The same file arrives many times: scanned twice, mailed to several people, insid
 ## Consequences
 
 A scanner that resends a batch creates nothing twice. Other duplicates stay findable. Hashes of other methods are left alone by the module.
+
+## Update for 0.7.0-alpha.1
+
+Point 2 is superseded by [0021](0021-every-duplicate-is-stored.md): `import` stores every
+duplicate, also one from the same channel or scan source, and points it to the original; repeats
+of one call are left to the `Idempotency-Key`. Point 1 was already replaced in 0.6.0-alpha.3 by the
+kernel's own content hash (`_content.sha256`).

@@ -8,6 +8,36 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
 
+### Changed (duplicates and channel times) — contract change for ingesters
+
+- **Every duplicate is stored.** `import` no longer refuses a file whose content was already
+  imported through the same channel or scan source: it stores the document and links it with
+  `duplicateOf` to the oldest original, as it always did for other channels. **`dms.duplicate`
+  (409) is no longer answered.** Ingesters that relied on it to drop repeats now store them; a
+  repeat of one call within 24 hours is still caught by the kernel's replay of the
+  `Idempotency-Key`. Adapters keep mapping `dms.duplicate` to `duplicate` for older versions of
+  `dms`. A duplicate stored in a channel with a fault takes the fault off like any import.
+  `dms.duplicate_part` of `addParts` is unchanged. Client contract: sections 3.2, 4.1 (`import`),
+  7 and 8; decision [0021](docs/decisions/0021-every-duplicate-is-stored.md), which supersedes
+  point 2 of 0005.
+- **Imports into one channel are held one after the other by the kernel's `hold`** (`{"op":
+  "hold", "id": <channel>}`), taken by the carrier before anything is written, instead of an
+  update of `lastImportAt`: no version of the channel per import, no hook. It keeps the choice of
+  the original stable when the same file arrives twice at once **within one channel**; the same
+  file arriving at once through two channels, or through `room` or the module room (no hold), can
+  still give two documents without `duplicateOf`, and later imports point to the older one. A
+  waiting import or report gets 409 `order.retry` after the kernel's 5 s lock wait and one repeat
+  of the server (wait, repeat with the same key); ingesters deliver into one channel one item at a
+  time.
+- **Channels keep no times.** `lastImportAt` and `lastSeenAt` of `dms:Channel` and `lastImportAt`
+  of `dms:ScanSource` are no longer declared (the kernel drops nothing; nothing is to be carried
+  over). `reportChannel` still checks `imported` but no longer keeps it and writes no time: a
+  success at a channel without a fault writes nothing. The lifecycle hook no longer copies a scan
+  source's last import to its channel, and the step `channelFaults` takes the channel's creation as
+  the time of a legacy fault that names none. The views `channels` and `sources` drop the fields
+  `lastImport` and `lastSeen`; the documents' tabs show the column `arrived` (`_createdAt`, sortable)
+  instead, so the newest document is the last delivery.
+
 ### Changed (unpacking on the archive itself)
 
 - **The state of an unpacking lies at the archive.** An archive that is not frozen and has content
