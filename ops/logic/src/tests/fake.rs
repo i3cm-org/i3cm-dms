@@ -348,6 +348,22 @@ impl Fake {
         self.created = created;
         self
     }
+    /// The level of object `id` below the outermost whole of its `container` links, from the stored
+    /// views (an unknown object, as one created in the open order, is a whole; a circle ends it).
+    pub fn part_level(&self, id: &str) -> usize {
+        let mut level = 0;
+        let mut at = id.to_string();
+        while let Some(v) = self.views.get(&at) {
+            match crate::view::listed(v, crate::END_CONTAINER).into_iter().next() {
+                Some(c) if level < 64 => {
+                    level += 1;
+                    at = c;
+                }
+                _ => break,
+            }
+        }
+        level
+    }
     /// All operations of all orders, in order.
     pub fn ops(&self) -> Vec<Value> {
         self.orders
@@ -690,6 +706,28 @@ impl Host for Fake {
             {
                 self.poisoned.set(true);
                 return Err(e.clone());
+            }
+        }
+        // the kernel nests parts of one type at most four levels below the outermost whole
+        for (i, op) in ops
+            .get("ops")
+            .unwrap_or(ops)
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            if op["op"] == "link" && op["reference"] == "dms:Document.container" {
+                let level = self.part_level(op["to"].as_str().unwrap_or(""));
+                if level + 1 > crate::loose::MAX_PART_LEVEL {
+                    self.poisoned.set(true);
+                    return Err(error(
+                        "partOf.too_deep",
+                        "parts nest too deep",
+                        json!({ "max": crate::loose::MAX_PART_LEVEL, "op_index": i }),
+                    ));
+                }
             }
         }
         if self.track_rooms {

@@ -1036,3 +1036,214 @@ fn the_detach_hook_writes_only_for_a_discarded_unpacking() {
             "toolVersion": null, "total": null } } })]
     );
 }
+
+// --- nesting below the fourth level, circles and archives that contain themselves --------------
+
+/// An archive `id` above which the chain `above` runs (each the `container`, or with a leading `~`
+/// the `containerOf`, of the one before; the last is the outermost and lies in `top_rooms`).
+fn nested(system: Fake, above: &[&str], top_rooms: &[&str]) -> Fake {
+    let mut system = system;
+    for (k, a) in above.iter().enumerate() {
+        let id = a.trim_start_matches('~');
+        let mut refs = json!({});
+        if let Some(next) = above.get(k + 1) {
+            let end = if next.starts_with('~') { "containerOf" } else { "container" };
+            refs[end] = json!([next.trim_start_matches('~')]);
+        }
+        let rooms = if k + 1 == above.len() {
+            json!(top_rooms)
+        } else {
+            json!(["room-inner"])
+        };
+        system = system.with(
+            id,
+            json!({ "id": id, "rooms": rooms, "types": [ { "type": DOC } ], "parts": [],
+                    "content": { "sha256": format!("sha-{id}"), "mediaType": "application/zip" }, "references": refs }),
+        );
+    }
+    system
+}
+
+/// The archive `ID` with its first `container` (or, with a leading `~`, `containerOf`) at `first`.
+fn inside(first: &str) -> Value {
+    let mut view = archive("application/zip", &[]);
+    let end = if first.starts_with('~') { "containerOf" } else { "container" };
+    view["references"][end] = json!([first.trim_start_matches('~')]);
+    view
+}
+
+/// The kernel nests parts at most four levels below the outermost whole: the files of an archive at
+/// the third level are parts, those of an archive at the fourth level loose parts (`containerOf`,
+/// `looseOf`); the level counts `container` links up to the first `containerOf`, and a loose part
+/// that is an archive is a whole again, whose files are parts.
+#[test]
+fn parts_below_the_fourth_level_are_loose() {
+    let link = |system: &Fake| {
+        system
+            .ops()
+            .into_iter()
+            .find(|o| o["op"] == "link")
+            .map(|o| o["reference"].as_str().unwrap().to_string())
+            .unwrap()
+    };
+    // the third level: parts, the kernel takes them
+    let (caller, system) = hosts(inside("a2"), vec![]);
+    let system = nested(system, &["a2", "a1", "top"], &["room-t"]);
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert_eq!(link(&system), "dms:Document.container");
+    // the fourth level: loose parts, marked with the archive they came from
+    let (caller, system) = hosts(inside("a3"), vec![]);
+    let system = nested(system, &["a3", "a2", "a1", "top"], &["room-t"]);
+    let out = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert_eq!(out, json!({ "parts": [ { "path": "a.pdf", "id": "part-0" } ] }));
+    assert_eq!(link(&system), "dms:Document.containerOf");
+    let create = system.ops().into_iter().find(|o| o["op"] == "create").unwrap();
+    assert_eq!(create["types"][DOC]["looseOf"], json!(ID), "{create}");
+    // deeper still: loose parts as well
+    let (caller, system) = hosts(inside("a5"), vec![]);
+    let system = nested(system, &["a5", "a4", "a3", "a2", "a1", "top"], &["room-t"]);
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert_eq!(link(&system), "dms:Document.containerOf");
+    // the level counts up to the first loose link: three `container` links, then `containerOf`
+    let (caller, system) = hosts(inside("a3"), vec![]);
+    let system = nested(system, &["a3", "a2", "a1", "~f", "top"], &["room-t"]);
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert_eq!(link(&system), "dms:Document.container");
+    // a loose part below the fourth level that is an archive: its files are parts of it
+    let (caller, system) = hosts(inside("~a4"), vec![]);
+    let system = nested(system, &["a4", "a3", "a2", "a1", "top"], &["room-t"]);
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert_eq!(link(&system), "dms:Document.container");
+}
+
+/// Loose parts below the fourth level are created in the first room of the outermost archive and
+/// placed in its others, so that whoever reads the outermost archive reads them.
+#[test]
+fn loose_deep_parts_lie_in_the_rooms_of_the_top_archive() {
+    let (caller, system) = hosts(inside("a3"), vec![]);
+    let system = nested(system, &["a3", "a2", "a1", "top"], &["room-t1", "room-t2"]);
+    add_parts(&caller, &system, &params(vec![part("a/b.pdf", 10)]), NOW).unwrap();
+    assert_eq!(
+        system.ops(),
+        vec![
+            json!({ "op": "create", "ref": PART0, "room": "room-t1", "types": { DOC: { "title": "b.pdf", "archivePath": "a/b.pdf", "archiveId": ID, "archiveSha256": "abc", "looseOf": ID } } }),
+            json!({ "op": "link", "reference": "dms:Document.containerOf", "from": PART0, "to": ID }),
+            json!({ "op": "place", "id": PART0, "room": "room-t2" }),
+            json!({ "op": "content", "id": PART0, "mediaType": "application/pdf", "filename": "b.pdf", "ticket": "tk_10" }),
+        ]
+    );
+    // parts above the fourth level stay in the archive's first room: the kernel lists them in all
+    let (caller, system) = hosts(inside("a1"), vec![]);
+    let system = nested(system, &["a1", "top"], &["room-t1", "room-t2"]);
+    add_parts(&caller, &system, &params(vec![part("a/b.pdf", 10)]), NOW).unwrap();
+    let ops = system.ops();
+    assert_eq!(ops[0]["room"], json!("room-a"), "{ops:?}");
+    assert!(!ops.iter().any(|o| o["op"] == "place"), "{ops:?}");
+}
+
+/// A part whose content is that of its archive or of an archive above it gets no
+/// `dms:UnpackPending` (it would be unpacked without end), passes `checkArchives` without work, and
+/// `finishUnpack` notes it as `archive.recursive` with its path. Another archive among the parts is
+/// unpacked as before.
+#[test]
+fn an_archive_containing_itself_gets_no_pending() {
+    let part_view = |id: &str, sha: &str| {
+        json!({ "id": id, "rooms": ["room-a"], "types": [ { "type": DOC } ],
+                "parts": [ { "type": DOC, "attributes": { "title": "x.zip", "archivePath": format!("{id}.zip"), "archiveId": ID, "archiveSha256": "abc" } } ],
+                "texts": [], "content": { "sha256": sha, "size": 3, "mediaType": "application/zip" },
+                "references": { "container": [ID] } })
+    };
+    let (_, system) = hosts(inside("outer"), vec![]);
+    let system = nested(system, &["outer"], &["room-a"])
+        .with("self", part_view("self", "ABC"))
+        .with("up", part_view("up", "sha-outer"))
+        .with("other", part_view("other", "fff"));
+    for id in ["self", "up"] {
+        crate::content::on_content(&system, &json!({ "id": id })).unwrap();
+        assert!(
+            !system.ops().iter().any(|o| o["type"] == UNPACK_PENDING),
+            "{id}: {:?}",
+            system.ops()
+        );
+    }
+    assert_eq!(check_archives(&system, &changed(&["self", "up"])).unwrap(), json!({ "checked": 2 }));
+    crate::content::on_content(&system, &json!({ "id": "other" })).unwrap();
+    assert!(
+        system
+            .ops()
+            .contains(&json!({ "op": "attach", "id": "other", "type": UNPACK_PENDING, "values": { "sha256": "fff" } })),
+        "{:?}",
+        system.ops()
+    );
+    // without its work, the other archive is refused as before
+    let e = check_archives(&system, &changed(&["other"])).unwrap_err();
+    assert_eq!(err_id(&e), "dms.archive_without_work", "{e}");
+
+    // the log of the outer archive names them
+    let (caller, system) = hosts(
+        inside("outer"),
+        vec![part_view("self", "abc"), part_view("up", "sha-outer"), part_view("other", "fff")],
+    );
+    let system = nested(system, &["outer"], &["room-a"]);
+    finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    let log = system.ops().into_iter().find(|o| o["type"] == UNPACK_LOG).unwrap();
+    assert_eq!(
+        log["values"]["notes"],
+        json!([ { "code": "archive.recursive", "path": "self.zip" }, { "code": "archive.recursive", "path": "up.zip" } ]),
+        "{log}"
+    );
+}
+
+/// The chain of archives has no length limit of dms (a chain of 20 goes through, loose below the
+/// fourth level); only a circle, an archive met twice, is refused with `dms.container_chain`, and
+/// nothing is written.
+#[test]
+fn a_circle_in_the_chain_is_refused() {
+    let names: Vec<String> = (0..20).map(|i| format!("c{i:02}")).collect();
+    let above: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (caller, system) = hosts(inside("c00"), vec![]);
+    let system = nested(system, &above, &["room-t"]);
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert!(system.ops().iter().any(|o| o["reference"] == "dms:Document.containerOf"));
+    // a circle below the top: c02 lies in c01 again
+    let (caller, system) = hosts(inside("c00"), vec![]);
+    let mut system = nested(system, &["c00", "c01", "c02"], &["room-t"]);
+    system.views.get_mut("c02").unwrap()["references"]["container"] = json!(["c01"]);
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.container_chain", "{e}");
+    assert!(e.contains("circle"), "{e}");
+    let e = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.container_chain", "{e}");
+    assert!(system.ops().is_empty());
+    // a circle through a loose part
+    let (caller, system) = hosts(inside("c00"), vec![]);
+    let mut system = nested(system, &["c00", "~c01"], &["room-t"]);
+    system.views.get_mut("c01").unwrap()["references"]["containerOf"] = json!(["c00"]);
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.container_chain", "{e}");
+}
+
+/// The outermost archive deleted, the kernel deletes its parts with it and runs `onGone` for each:
+/// at the archive of the fourth level that deletes its loose parts, which `addParts` marked with
+/// its id.
+#[test]
+fn deleting_the_top_archive_takes_deep_loose_parts() {
+    let (caller, system) = hosts(inside("a3"), vec![]);
+    let system = nested(system, &["a3", "a2", "a1", "top"], &["room-t"]);
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    let create = system.ops().into_iter().find(|o| o["op"] == "create").unwrap();
+    let attrs = create["types"][DOC].clone();
+    // the loose part as the kernel stores it, created by the carrier
+    let loose = json!({ "id": "part-0", "rooms": ["room-t"], "created_by": CARRIER_ACCOUNT, "types": [ { "type": DOC } ],
+                        "parts": [ { "type": DOC, "attributes": attrs } ], "references": { "containerOf": [ID] } });
+    let mut system = Fake {
+        me: CARRIER_ACCOUNT.into(),
+        typed_queries: true,
+        ..Default::default()
+    };
+    system.views.insert("part-0".into(), loose.clone());
+    system.query_items.push(loose);
+    let out = crate::on_gone(&system, &json!({ "id": ID, "deleted": true })).unwrap();
+    assert_eq!(out, json!({ "deleted": 1 }));
+    assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": "part-0" })]);
+}

@@ -35,6 +35,9 @@ import { Carrier, Room } from "@i3cm/base";
  * archive. `looseOf` is the archive's id, set by the module when it creates the loose part and
  * never to be changed: it tells the module which loose part to delete when the archive is gone.
  * The module moves and deletes only loose parts it created itself with a matching `looseOf`.
+ * The kernel nests parts at most four levels below the outermost archive: the files of an archive
+ * at the fourth level are loose parts too, placed in the rooms of the outermost archive; a loose
+ * part is a whole of its own, so the files of an archive among them are parts again.
  * A document is bound to an archive by at most one of `container` and `containerOf`.
  */
 @ns("dms") @hasContent()
@@ -326,7 +329,8 @@ export class UnpackPending {
  * - `partCount`, `byteCount`: the parts (also loose parts) stored or confirmed for that content and
  *   their size in bytes, counted by the module; `total`: the entries the archive lists, if reported.
  * - `notes`: what the unpacker or the module noted, each with a `code` (such as `link.skipped`,
- *   `name.shortened`, `dismissed`) and optionally the `path` in the archive, the `id` of a part and
+ *   `name.shortened`, `dismissed`, `archive.recursive` for a part whose content is that of the
+ *   archive or of an archive above it, which is not unpacked again) and optionally the `path` in the archive, the `id` of a part and
  *   a `count` (such as the entries a summary note `link.skipped.more` stands for). A log brought
  *   over by `upgradeStock` from an unpacking record of an earlier version carries the record's
  *   free-text note as `archive.encrypted` or `archive.limit` when it named one of them, else as

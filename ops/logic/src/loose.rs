@@ -1,15 +1,18 @@
-//! The loose form: images and parts of a frozen document.
+//! The loose form: images and parts of a frozen document, and parts below the fourth level.
 //!
 //! A frozen document takes no new parts: `@partOf` makes both ends data, and the frozen end
 //! refuses the link. New images (`render`) and the files of a frozen archive (`addParts`) are
-//! therefore created as objects of their own, with a plain reference to the whole and a mark:
+//! therefore created as objects of their own, with a plain reference to the whole and a mark. The
+//! kernel also nests parts of one type at most four levels below the outermost whole
+//! ([`MAX_PART_LEVEL`]): the files of an archive at the fourth level are loose parts as well.
 //!
 //! | whole frozen | image | part of an archive |
 //! |---|---|---|
 //! | reference | `Image.of` (end `looseImages`) | `Document.containerOf` (end `looseParts`) |
 //! | mark | `Image.looseOf` | `Document.looseOf` |
 //!
-//! [`image_form`] and [`part_form`] choose the form from `frozen` of the whole; both forms may stand
+//! [`image_form`] and [`part_form`] choose the form from `frozen` of the whole (and, for a part,
+//! from the level of the archive); both forms may stand
 //! side by side at one whole. An image carries `document` or `of`, a part at most one of
 //! `container` and `containerOf` ([`check_binding`], `dms.bad_binding`).
 //!
@@ -21,7 +24,8 @@
 //! ends `looseImages` and `looseParts` is never moved or deleted as loose.
 //!
 //! **Rooms.** A plain reference passes no rights and no placements: the module places each loose
-//! object in every room of its whole (created in the first, `place` in the others). Loose
+//! object in every room of its whole (created in the first, `place` in the others); a loose part
+//! below the fourth level in every room of the outermost archive above it. Loose
 //! objects are not frozen; a clerk in one of their rooms may change and delete them. Moving the
 //! whole leaves them behind until they are aligned: `file` aligns them in the same call,
 //! [`align_rooms`] does it for any reader of the whole, and a module that moves frozen documents
@@ -86,10 +90,16 @@ pub fn image_form(whole_frozen: bool) -> Form {
     }
 }
 
+/// The deepest level of a part below the outermost whole of its kind (`@partOf`): the kernel refuses
+/// a part nested deeper (`partOf.too_deep`).
+pub const MAX_PART_LEVEL: usize = 4;
+
 /// The form of a new part of an archive: a part (`container`) of an archive that is not frozen,
-/// loose (`containerOf`) at a frozen one.
-pub fn part_form(whole_frozen: bool) -> Form {
-    if whole_frozen {
+/// loose (`containerOf`) at a frozen one and at an archive whose own `level` below the outermost
+/// whole of its parts is [`MAX_PART_LEVEL`] or more (its parts would lie deeper than the kernel
+/// nests them).
+pub fn part_form(whole_frozen: bool, level: usize) -> Form {
+    if whole_frozen || level >= MAX_PART_LEVEL {
         Form {
             link: LINK_CONTAINER_OF,
             loose: true,

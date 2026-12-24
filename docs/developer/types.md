@@ -41,7 +41,12 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   and `looseOf` holds the archive's id, set by the module and never to be
   changed. The module places a loose part in all rooms of the archive and
   deletes it with the archive; it is read with the rights on documents in those
-  rooms and is not frozen with the archive. A document carries at most one of
+  rooms and is not frozen with the archive. Since 0.7.0-alpha.3 the files of an
+  archive at the fourth level below the outermost archive (the kernel nests
+  parts at most four levels deep; the level counts `container` up to the first
+  `containerOf`) are loose parts too, placed in all rooms of the outermost
+  archive; a loose part is a whole of its own, so the files of an archive among
+  them are parts again. A document carries at most one of
   `container` and `containerOf`. `addParts` finds duplicate paths and
   `finishUnpack` the archives inside through `archiveId`: a clerk who changes it
   hides a part from both. The `md` of an archive is its table of contents.

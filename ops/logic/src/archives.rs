@@ -89,7 +89,8 @@ pub fn pending_for(id: &str, view: &Value, sha: &str) -> Option<Value> {
 /// 1. it carries `dms:UnpackPending`, its failure type, or a `dms:UnpackLog` of its current
 ///    content; an archive from a version before 0.7.0 that still has its unpacking record
 ///    (`dms:UnpackRecord`), or the attached `dms:UnpackAttempt` or `unpackState` of an earlier
-///    version, passes until `dms:upgradeStock` brought it over;
+///    version, passes until `dms:upgradeStock` brought it over; so does a part whose content is that
+///    of an archive above it (an archive that contains itself, which is not unpacked again);
 /// 2. without `dms:UnpackPending` it has no part or loose part that is not frozen with an
 ///    `archiveSha256` of other content (parts without one, from versions before 0.7.0, are not
 ///    judged).
@@ -123,7 +124,7 @@ pub fn check_archives(system: &dyn Host, params: &Value) -> Result<Value, String
         if is_pending(&view) || has_failure(&view) {
             continue;
         }
-        if log_sha(&view) != Some(sha) && !earlier_version(system, id, &view)? {
+        if log_sha(&view) != Some(sha) && !earlier_version(system, id, &view)? && !crate::unpack::contains_itself(system, id, &view, sha)? {
             return Err(error(
                 "dms.archive_without_work",
                 "an archive with content carries neither its unpacking nor the log of its current content",
@@ -220,7 +221,8 @@ pub fn on_unpack_detached(system: &dyn Host, params: &Value, now: &str) -> Resul
     if log_sha(&view) == Some(sha.as_str()) {
         return Ok(json!({ "logged": false }));
     }
-    let (count, bytes, _) = crate::unpack::count_parts(system, id, &sha, &Default::default())?;
+    let counted = crate::unpack::count_parts(system, id, &sha, &Default::default(), &[])?;
+    let (count, bytes) = (counted.count, counted.bytes);
     let mut values = serde_json::Map::new();
     values.insert("sha256".into(), json!(sha));
     values.insert("tool".into(), json!(crate::unpack::UNKNOWN_TOOL));

@@ -208,15 +208,23 @@ earlier version (`needsUnpack`, records) does not work against 0.7.0.
    transient failures (no `final`); on the next attempt ask for the files first (entries without
    `ticket`) and upload only those answered `needsUpload`. A discard in the failure list leaves
    the archive with `dms:UnpackLog` noted `discarded`; the parts of the failed attempt stay until a
-   clerk's `retry`. `dms.too_deep` (the kernel nests parts at most four levels below the outermost
-   archive) is a final failure: an archive at the fourth level is not unpacked in this version
-   (loose parts below that level come in a later version).
+   clerk's `retry`. `dms.too_deep` is a final failure; it should not occur since 0.7.0-alpha.3
+   (see nesting below).
 7. `{id, done: "no_content"}` or `{id, done: "document_gone"}`: release the lock and take the
    next archive. `dms.content_changed`: the archive got new content; release the lock, it comes
    back with the new hash.
 
-**Limits.** The module sets none of its own on the parts of an archive or a tree of archives; the
-kernel's limits of an order apply. Keep your own limits (parts, bytes, depth) and report an archive
+**Nesting.** The kernel nests parts at most four levels below the outermost archive. The files of
+an archive at the fourth level (counted along `container` up to the first `containerOf` or the
+outermost archive) are stored as loose parts (`containerOf` the archive they came from), in the
+rooms of the outermost archive; a loose part that is an archive is a whole of its own, and its files
+are parts again. The calls stay the same. A part whose content is that of the archive or of an
+archive above it gets no work type (an archive that contains itself is not unpacked again), and
+`finishUnpack` notes it as `archive.recursive` with its path. A chain of archives that runs in a
+circle is refused with `dms.container_chain` (final); its length has no limit of the module.
+
+**Limits.** The module sets none of its own on the parts of an archive, a tree of archives or the
+depth of nesting; the kernel's limits of an order apply. Keep your own limits (parts, bytes, depth) and report an archive
 beyond them as a final failure. The sizes are your word, so give the profile to trusted agents
 only.
 

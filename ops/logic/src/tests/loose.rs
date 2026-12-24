@@ -60,8 +60,27 @@ fn error_of(e: &str) -> Value {
 fn the_form_follows_the_frozen_whole() {
     assert_eq!((image_form(true).link, image_form(true).loose), ("dms:Image.of", true));
     assert_eq!((image_form(false).link, image_form(false).loose), ("dms:Image.document", false));
-    assert_eq!((part_form(true).link, part_form(true).loose), ("dms:Document.containerOf", true));
-    assert_eq!((part_form(false).link, part_form(false).loose), ("dms:Document.container", false));
+    assert_eq!(
+        (part_form(true, 0).link, part_form(true, 0).loose),
+        ("dms:Document.containerOf", true)
+    );
+    assert_eq!(
+        (part_form(false, 0).link, part_form(false, 0).loose),
+        ("dms:Document.container", false)
+    );
+    // below the fourth level a part is loose, frozen whole or not
+    assert_eq!(
+        (part_form(false, 3).link, part_form(false, 3).loose),
+        ("dms:Document.container", false)
+    );
+    assert_eq!(
+        (part_form(false, 4).link, part_form(false, 4).loose),
+        ("dms:Document.containerOf", true)
+    );
+    assert_eq!(
+        (part_form(false, 9).link, part_form(false, 9).loose),
+        ("dms:Document.containerOf", true)
+    );
     let image = |refs: Value| json!({ "id": "i", "types": [{ "type": "dms:Image" }], "references": refs });
     let document = |refs: Value| json!({ "id": "d", "types": [{ "type": "dms:Document" }], "references": refs });
     for ok in [

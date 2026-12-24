@@ -14,7 +14,8 @@
 //!    current hash ([`pending_for`](crate::archives::pending_for)): attached, or moved to the new
 //!    hash when it carries one, nothing when its `dms:UnpackLog` is of this content (the same bytes
 //!    written again). An archive inside another gets its own at once, also while the outer one is
-//!    being unpacked. A document whose new content is no archive loses its `dms:UnpackPending`
+//!    being unpacked, unless its content is that of an archive above it (an archive that contains
+//!    itself is not unpacked again). A document whose new content is no archive loses its `dms:UnpackPending`
 //!    (not while the kernel's failure of it stands, which requires it). An archive of a version
 //!    before 0.7.0 that has its unpacking record and neither type is left to `dms:upgradeStock`,
 //!    unless its content was replaced. The work type is the archive's own type, not a record a
@@ -191,6 +192,7 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
         if let (true, Some(sha)) = (wants_unpack, new_hash) {
             let stock = !is_pending(&view) && log_sha(&view).is_none() && !unpacks.is_empty();
             if (!stock || replaced)
+                && !crate::unpack::contains_itself(host, id, &view, sha)?
                 && let Some(op) = pending_for(id, &view, sha)
             {
                 ops.push(op);

@@ -176,10 +176,14 @@ failure of an archive in the kernel's failure list (`retry` or `discard`), which
   until the failure is resolved in the failure list (`GET /v1/failures`).
 - **Frozen archives are not unpacked**, and an order that creates an archive and freezes it at once
   is refused (`object.no_freeze`): the work type holds it open. Freeze archives after unpacking.
-- **No parts below the fourth level.** The kernel nests parts at most four levels below the
-  outermost archive: the parts of an archive at the fourth level are refused (`dms.too_deep`), and
-  the drone ends that archive with a final failure. This version stores no loose parts in their
-  place; loose parts below the fourth level come in a later version.
+- **Loose parts below the fourth level.** The kernel nests parts at most four levels below the
+  outermost archive; `dms` stores the files of an archive at the fourth level as loose parts, in the
+  rooms of the outermost archive. Unlike parts, they are not deleted by the kernel with the
+  outermost archive: the hook `onGone` deletes them when the archive they came from goes with it
+  (at most 50 per call; the rest by `dms:sweepRecords`). Filing the outermost archive into other
+  rooms leaves them in the earlier rooms until `dms:alignRooms` is called with the id of the archive
+  they came from. They take the rights of documents in their rooms, not the archive's, and a lock on
+  an archive above does not cover them.
 - **New content waits for the unpacker.** The unpacker's lock lies on the archive itself (its work
   type is a part of the archive), so writing new content to an archive while it is being unpacked
   is answered `lock.held` until the unpacking ends or the lock expires (`params.expires`). Writers

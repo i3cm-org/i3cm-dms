@@ -4,6 +4,34 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.3 (unreleased)
+
+### Changed
+
+- **No nesting limit of the module when unpacking.** The kernel nests parts at most four levels
+  below the outermost archive. `addParts` now stores the files of an archive at the fourth level
+  (or deeper) as loose parts: `containerOf` the archive they came from, `looseOf` its id, created
+  and placed in the rooms of the outermost archive, so that its readers read them. The level is
+  counted once per call along `container` up to the first `containerOf` or the outermost archive;
+  a loose part is a whole of its own, so the files of an archive among them are parts again.
+  `dms.too_deep` should no longer occur; the mapping of the kernel's `partOf.too_deep` stays as a
+  safety net. The calls of the unpacker are unchanged (drone contract 9.3 and 8).
+- **`dms.container_chain` means a circle only.** The chain of archives above an archive has no
+  length limit any more (before: 16); an archive met twice in it is refused as before (final).
+  Deleting the parts of an archive keeps its guard of 32 levels.
+- **An archive that contains itself is not unpacked again.** A new part whose content is that of
+  the archive or of an archive above it gets no `dms:UnpackPending` (the hook `checkArchives` lets
+  it stand without work), and `finishUnpack` adds the note `{code: "archive.recursive", path}` to
+  the log for each such part (drone contract 9.4).
+
+### Known limits
+
+- **Loose parts below the fourth level** are not deleted by the kernel with the outermost archive:
+  the hook `onGone` deletes them when the archive they came from goes with it (at most 50 per call,
+  the rest by `sweepRecords`). Filing the outermost archive leaves them in the earlier rooms until
+  `alignRooms` is called with the id of the archive they came from. Both follow when the kernel
+  offers it in a later version (operator guide, known limits).
+
 ## 0.7.0-alpha.2 (2026-12-24)
 
 Requires kernel 0.13.0, as 0.7.0-alpha.1. Nothing to run when upgrading from 0.7.0-alpha.1: the
