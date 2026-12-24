@@ -1,7 +1,11 @@
 import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
 
 /**
- * Requires kernel 0.12.7: a facet added to a type with objects (`dms:ScanSource` requires
+ * Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts as 0.13.0): transaction hooks
+ * (`checkArchives`), work types that hold an object open for freezing (`@noFreeze` on
+ * `dms:UnpackPending`), processing types with failures counted by the kernel (`@retries`,
+ * `dms:UnpackPendingFailure`) and facets that move with their host (`@movesWithHost`).
+ * Since kernel 0.12.7: a facet added to a type with objects (`dms:ScanSource` requires
  * `dms:Channel`) is checked only where an order changes the object's types.
  * Requires the module `tasks` 0.7.0-alpha.11 or later (the attribute `role` of `tasks:Task`, set
  * only by the carrier of the module whose type the object carries, and its checks right after
@@ -10,10 +14,10 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.6.0-alpha.5", minKernel: "0.12.7" };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.6.0-alpha.5", minKernel: "0.13.0" };
 /**
- * `dms`: the module room. `dms-work`: the work room; only the records of rendering and unpacking
- * and the failure marks of `upgradeStock` lie there (a second room under the root room until the
+ * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
+ * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
  * kernel knows room paths such as `dms/work`). `dms-nobody`: an empty placeholder room, the fixed room of `channelReader` and `sourceReader`, so that
  * an assignment of that profile without a room reads nothing. No code of the module puts
  * documents into the work room or the placeholder room, and `file` and `import` refuse both.
@@ -36,6 +40,8 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["write", "delete"], types: ["dms:Image"], room: "root" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     { sign: "+", art: ["read"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
+    /** the unpacking of an archive: to do, its failure, the last one that came through */
+    { sign: "+", art: ["read"], types: ["dms:UnpackPending", "dms:UnpackPendingFailure", "dms:UnpackLog"], room: "root" },
     /** `history`: who accepted a failure, and when, is in the mark's version list */
     { sign: "+", art: ["read", "history"], types: ["dms:UpgradeFailure"], room: "dms-work" } ] },
   /**
@@ -63,13 +69,16 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "write"], types: ["dms:RenderRecord"], room: "dms-work" } ] },
   /**
    * For unpackers that take the files out of archives: read documents everywhere (also attachments
-   * in other modules' rooms) and the unpacking records, their work items, which they lock and
-   * write; `derive` for the table of contents. Cannot create or change documents; the parts are
-   * stored through the module's operations.
+   * in other modules' rooms) and their work type `dms:UnpackPending`, through which they lock an
+   * archive (named filter `unpack`) and report a failed attempt to the kernel (`write` on the work
+   * type: `POST /v1/objects/{id}/fail`); `derive` for the table of contents; read the last
+   * unpacking (`dms:UnpackLog`). Cannot create or change documents; the parts are stored through the
+   * module's operations.
    */
   { name: "unpacker", assign: "account", rights: [
     { sign: "+", art: ["read", "derive"], types: ["dms:Document"], room: "root" },
-    { sign: "+", art: ["read", "write"], types: ["dms:UnpackRecord"], room: "dms-work" } ] },
+    { sign: "+", art: ["read", "write"], types: ["dms:UnpackPending"], room: "root" },
+    { sign: "+", art: ["read"], types: ["dms:UnpackLog"], room: "root" } ] },
   /** For importers: may create documents in the module room and the rooms of the channels below it, reads nothing. */
   { name: "importer", assign: "account", rights: [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" } ] },
@@ -116,9 +125,15 @@ export const profiles: ProfileDef[] = [
    * The role responsible for rendering and unpacking: reads the records in the work room, with
    * their earlier versions (`history`, by which `retry` recognises the role), and the documents
    * (with their images) they belong to, wherever these lie; starts the work again with `retry`.
+   * For unpacking: reads the work type, its failures (the kernel's failure list, context
+   * `dms:unpack`) and the last unpacking with their versions (`history` on the work type and the
+   * log, by which `retry` recognises the role), and resolves failures through the kernel
+   * (`delete` on the failure type: `POST /v1/failures/{id}/dms:UnpackPending/retry` or `…/discard`).
    */
   { name: "preparationResponsible", rights: [
     { sign: "+", art: ["read", "history"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
+    { sign: "+", art: ["read", "history"], types: ["dms:UnpackPending", "dms:UnpackLog"], room: "root" },
+    { sign: "+", art: ["read", "history", "delete"], types: ["dms:UnpackPendingFailure"], room: "root" },
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" },
     /** the tasks at records given up (named filter `preparationTasks`) */
     { sign: "+", art: ["read", "write"], types: ["tasks:Task"], room: "dms-work" } ] },
@@ -177,9 +192,19 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:Image"], room: "root" },
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "root" },
     { sign: "+", art: ["delete"], types: ["dms:Document"], room: "root" },
-    /** a move checks every explicit type of the object, so also the attached records */
-    { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Rendition", "dms:UnpackAttempt"], room: "root" },
+    /**
+     * a move checks every explicit type of the object, so also the attached records and the
+     * failure type the kernel attaches (the work type and the log move with their document)
+     */
+    { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Rendition", "dms:UnpackAttempt", "dms:UnpackPendingFailure"], room: "root" },
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" },
+    /**
+     * the unpacking of archives: the work type attached with new content, by `retry` and the stock
+     * upgrade, detached by `finishUnpack`; the log written by `finishUnpack`; the failure type read
+     * (written by the kernel alone)
+     */
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:UnpackPending", "dms:UnpackLog"], room: "root" },
+    { sign: "+", art: ["read"], types: ["dms:UnpackPendingFailure"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:UpgradeFailure"], room: "dms-work" },
     { sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" },
@@ -242,13 +267,14 @@ export const carriers: CarrierDef[] = [
  *   frozen document, linked from its `md` as `loose-images/<name>/<name>`) and `md`;
  *   `contentHash` names the content rendered; `mdplain` is cut by the module; a settled matter
  *   answers with success and `done`;
- * - `addParts {id, parts: [{ticket, mediaType, path, size, filename?}], contentHash?, tool?, toolVersion?}` stores
- *   up to 50 files of an archive as its parts (record from the filter `needsUnpack`, profile
- *   `unpacker`); the record gets `partial`, archives inside wait (`waiting`); the files of a
- *   frozen archive become loose parts;
- * - `finishUnpack {id, outcome, contentHash?, tool?, toolVersion?, total?, note?, md?}` closes the
- *   attempt: `ok`, `empty` (not with parts), `skipped` or `failed`, with the table of contents as
- *   `md`, and releases the archives inside;
+ * - `addParts {id, parts: [{ticket?, mediaType, path, size, filename?, sha256?}], contentHash, tool?, toolVersion?}` stores
+ *   up to 50 files of an archive that carries `dms:UnpackPending` (filter `unpack`, profile
+ *   `unpacker`) as its parts, each with `archiveSha256` of the archive's content, or confirms an
+ *   unchanged part of earlier content; an inner archive gets its own `dms:UnpackPending` at once;
+ * - `finishUnpack {id, outcome, contentHash, tool?, toolVersion?, total?, notes?, md?}` closes the
+ *   unpacking with `ok` or `empty` (not with parts): deletes the parts of earlier content, writes
+ *   `dms:UnpackLog` and the table of contents as `md`, and detaches `dms:UnpackPending`; a failed
+ *   attempt is reported to the kernel (`POST /v1/objects/{id}/fail`), not here;
  * - `createChannel {name, kind, parent?, location?, description?}` creates an inbound channel with its
  *   own room directly under the module room `dms` (`parent` only that room, else `dms.bad_parent`):
  *   the carrier `rooms` creates the room, the caller creates the channel in it, the carrier `system`
@@ -282,17 +308,23 @@ export const carriers: CarrierDef[] = [
  *   of their whole, for any reader of the documents (50 movements and 500 reads per call, `next`
  *   to go on); a module that moves frozen documents of this module calls it afterwards;
  * - `retry {id, what}` starts rendering (`render`) or unpacking (`unpack`) of a document again, for a
- *   clerk in a room of the document or the role responsible for the preparation; `dismiss {id, what, note?}`,
- *   for the same callers, accepts a rendering or unpacking given up without trying again: the record
- *   is closed as `skipped` with the note `dismissed`, and its task comes off; `sweepRecords {after?}` deletes records whose document is gone,
+ *   clerk in a room of the document or the role responsible for the preparation (unpacking: the parts
+ *   go, `dms:UnpackPending` is attached for the current content); `dismiss {id, what, note?}`,
+ *   for the same callers, accepts a rendering given up without trying again: the record
+ *   is closed as `skipped` with the note `dismissed`, and its task comes off (an unpacking given up
+ *   is resolved in the kernel's failure list); `sweepRecords {after?}` deletes records whose document is gone,
  *   and loose images and parts whose whole is gone, for a clerk in the module room;
- * - `onContent`, `onText` and `onGone` are hooks: new content, a written or ended `md`, a deleted
- *   document (its records and its loose images and parts go);
+ * - `onContent`, `onText` and `onGone` are hooks: new content (an archive gets `dms:UnpackPending`), a
+ *   written or ended `md`, a deleted document (its records and its loose images and parts go);
+ *   `checkArchives`, a transaction hook, refuses an order that leaves an archive with content
+ *   without its unpacking (`dms:UnpackPending`, its failure, or `dms:UnpackLog` for the current
+ *   content), or an archive without `dms:UnpackPending` with parts of earlier content;
  * - `upgradeStock {next?, retryFailed?, skipMdplain?, only?}` brings the stock of versions before
  *   0.5 over (records as objects of their own, the backlog of docling, `mdplain`, binders over
  *   `items`), and sets `channel` from `source` on the documents of scan sources stored before 0.6.0
  *   that are not frozen, gives the readers of channels missing assignments, places documents
- *   into their channel's room and moves the faults and refused items of channels into
+ *   into their channel's room, turns the unpacking records of documents that are not frozen into
+ *   `dms:UnpackPending` and `dms:UnpackLog` (with `archiveSha256` at their parts) and moves the faults and refused items of channels into
  *   `dms:ChannelFault` and `dms:RejectedCases`, for a clerk in the module room or the role responsible for the
  *   stock, with `more` and `next` to go on. Each step finds its
  *   work through a named filter below (`upgrade…`); a run goes in passes, a later pass only over
@@ -331,6 +363,8 @@ export const operations: OperationDef[] = [
   { name: "onContent", impersonates: ["system"], hookOnly: true },
   { name: "onText", impersonates: ["system"], hookOnly: true },
   { name: "onGone", impersonates: ["system"], hookOnly: true },
+  /** transaction hook: runs as the first carrier, `system`, and only reads */
+  { name: "checkArchives", hookOnly: true },
   { name: "upgradeStock", impersonates: ["system"] },
   { name: "acceptFailure", impersonates: ["system"] },
   /** lifecycle hook: runs as the first carrier, `system`; links no readers (the step `readers` of `upgradeStock` grants) */
@@ -349,6 +383,14 @@ export const hooks: HookDef[] = [
   { type: "dms:Document", on: "text", textType: "dms:md", phase: "after", op: "onText" },
   /** A document with content deleted (also parts deleted with their whole): its records and its loose images and parts go. */
   { filter: "@stored", on: "leave", op: "onGone" },
+  /**
+   * Once at the end of every order that changed documents: an archive with content that is not
+   * frozen carries its unpacking (`dms:UnpackPending`, its failure type, or `dms:UnpackLog` for the
+   * current content), and one without `dms:UnpackPending` has no part of earlier content
+   * (`archiveSha256`). Archives from versions before 0.7.0 that still have their unpacking record
+   * or the attached state of an earlier version pass until `upgradeStock` brought them over.
+   */
+  { type: "dms:Document", phase: "transaction", on: ["create", "content", "attach", "detach", "part"], op: "checkArchives" },
   /**
    * Every scan source becomes a channel of kind `scanner` with the same id. `activate` as well: a
    * tenant that ran the module before it had lifecycle hooks may get `activate` at its first sync.
@@ -508,16 +550,13 @@ export const filters: Record<string, FilterDef> = {
     and (doclingOutcome.empty() or (doclingOutcome = 'failed' and doclingTries < 3))
     and (document.contentPending.empty() or caughtUp = true)` },
   /**
-   * Work list of the unpackers, on the unpacking records (`dms:UnpackRecord`; only archives have
-   * one: ZIP, tar, gzip, 7z): not unpacked yet, or failed fewer than three times. While parts are added
-   * the record is `partial` and out of the list; an archive inside another waits (`waiting`) until
-   * that one is finished; leftover parts of earlier content keep it out (`stale`) until a clerk
-   * clears them with `retry`.
+   * Work list of the unpackers, on the work type `dms:UnpackPending` (only archives carry it: ZIP,
+   * tar, gzip, 7z): an unpacker locks archives by it (`POST /v1/locks {"filter": "@dms:unpack"}`).
+   * The kernel leaves out an archive with an open failure or in its waiting time after a failed
+   * attempt; a lock by this filter that expires while the work type hangs counts an attempt.
+   * Replaces the work list on unpacking records of versions before 0.7.0.
    */
-  needsUnpack: { type: "dms:UnpackRecord", where: `((document.contentPending.empty() or caughtUp = true)
-    and unpackState.empty()
-    and (unpackOutcome.empty() or (unpackOutcome = 'failed' and unpackTries < 3)))
-    or (document.contentPending in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar', 'application/x-7z-compressed') and caughtUp.empty())` },
+  unpack: { type: "dms:UnpackPending", where: "sha256.exists()" },
   /**
    * The steps of `upgradeStock`, each finding what is not brought over yet (an object brought over
    * drops out): documents with an attached `dms:Rendition` (step 1), with an attached
@@ -532,7 +571,7 @@ export const filters: Record<string, FilterDef> = {
   upgradeRendition: { type: "dms:Document", where: "mdStage.exists() and not(_frozen = true and renderRecord.exists())" },
   upgradeUnpackAttempt: { type: "dms:Document", where: "unpackOutcome.exists() and not(_frozen = true and unpackRecord.exists())" },
   upgradeUnpackState: { type: "dms:Document", where: "unpackState.exists() and not(_frozen = true and unpackRecord.exists())" },
-  upgradeMissingRecord: { type: "dms:Document", where: "_content.exists() and ((renderRecord.empty() and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html') and (_texts.md.empty() or _content.mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif'))) or (unpackRecord.empty() and _content.mediaType in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar', 'application/x-7z-compressed')))" },
+  upgradeMissingRecord: { type: "dms:Document", where: "_content.exists() and ((renderRecord.empty() and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html') and (_texts.md.empty() or _content.mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif'))) or (unpackRecord.empty() and partCount.empty() and _freezable = true and not(_frozen = true) and _content.mediaType in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar', 'application/x-7z-compressed')))" },
   upgradeMdplain: { type: "dms:Document", where: "_texts.md.exists()" },
   upgradeBinder: { type: "dms:Binder", where: "documents.exists()" },
   upgradeChannel: { type: "dms:Document", where: "source.exists() and channel.empty() and not(_frozen = true)" },
@@ -540,6 +579,17 @@ export const filters: Record<string, FilterDef> = {
   upgradeReaders: { type: "dms:Channel", where: "channelRoom.exists() and not(_frozen = true)" },
   /** Documents of a channel that lie in no channel's room, not frozen (step 8). */
   upgradeRoom: { type: "dms:Document", where: "channel.exists() and not(_room.channel.exists()) and not(_frozen = true)" },
+  /**
+   * The unpacking of 0.7.0 (steps 12a to 12d, between the tasks of records and those of marks): parts not frozen without `archiveSha256` (step
+   * `archiveHashes`); unpacking records of a run that was open (`partial`, `waiting`) or of leftover
+   * parts (`stale`) (step `openRuns`); records not tried yet or failed (step `unpackPending`); records
+   * closed with a result (step `unpackLogs`). A record of a frozen document stays in its filter and
+   * is counted as unmigratable.
+   */
+  upgradeArchiveHashes: { type: "dms:Document", where: "archiveId.exists() and archiveSha256.empty() and not(_frozen = true)" },
+  upgradeOpenRuns: { type: "dms:UnpackRecord", where: "unpackOutcome = 'partial' or unpackState in ('waiting', 'stale')" },
+  upgradeUnpackPending: { type: "dms:UnpackRecord", where: "unpackState.empty() and not(unpackOutcome in ('partial', 'ok', 'empty', 'skipped'))" },
+  upgradeUnpackLogs: { type: "dms:UnpackRecord", where: "unpackState.empty() and unpackOutcome in ('ok', 'empty', 'skipped')" },
   /** Records without the hash of the content their work is on (step 9, `inputSha256`). */
   upgradeInputRender: { type: "dms:RenderRecord", where: "inputSha256.empty()" },
   upgradeInputUnpack: { type: "dms:UnpackRecord", where: "inputSha256.empty()" },
