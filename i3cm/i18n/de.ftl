@@ -149,6 +149,7 @@ dms-error-archive_frozen = Ein eingefrorenes Archiv wird nicht neu entpackt.
 dms-error-archive_without_work = Ein Archiv mit Inhalt behält seine Entpack-Arbeit, bis es entpackt ist.
 dms-error-archive_earlier_parts = Teile früheren Inhalts gehen mit dem nächsten Entpacken des Archivs.
 dms-error-too_deep = Das Archiv liegt zu tief in anderen Archiven, um seine Dateien als Teile abzulegen.
+dms-error-nesting_limit = Das Archiv liegt zu tief in anderen Archiven, um seine Teile wieder abräumen zu können.
 dms-rendering--label-stage = Werkzeugfamilie
 dms-rendering--label-outcome = Ergebnis
 dms-rendering--label-imagesPending = Bilder stehen aus

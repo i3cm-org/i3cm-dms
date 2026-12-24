@@ -341,7 +341,7 @@ acts; `final`: it stays as it is until someone changes the document.
 | `waiting_for_outer` | `dms.archive_waiting`, `dms.outermost_in_progress`, `dms.container_in_progress`, `dms.outermost_not_unpacked` | the archive lies in an archive that is not finished | pending (before 0.7.0) |
 | `archive_limit` | `dms.too_many_parts` in `addParts` | the tree would exceed 10,000 parts or 4 GiB | final, after closing with `skipped`, `archive.limit` (before 0.7.0) |
 | `too_many_inner_archives` | `dms.too_many_parts` in `finishUnpack` | too many archives inside to release | pending: a clerk calls `retry` on them (before 0.7.0) |
-| `bad_nesting` | `dms.container_chain` | archives nested deeper than 16 or in a circle | final |
+| `bad_nesting` | `dms.container_chain` | archives nested in a circle (before 0.7.0-alpha.3 also deeper than 16) | final |
 
 Drone operations also produce these reasons of the client contract, with the meaning and kind given
 there ([section 5](../clients/contract.md#5-skip-reasons-of-dms)): `not_renderable`,
@@ -513,6 +513,7 @@ The other cases, in short:
 |---|---|
 | 0.7.0-alpha.1 | Section 9: unpacking on the archive itself. The work list `needsUnpack` (on unpacking records) is replaced by `unpack` (on the work type `dms:UnpackPending` at the archive); the profile `dms:unpacker` writes the work type instead of records. `contentHash` is required in `addParts` and `finishUnpack`. `finishUnpack` takes only `ok` and `empty`: a failed attempt is reported to the kernel (`POST /v1/objects/{id}/fail`, `type: "dms:UnpackPending"`, `final` for an archive that cannot be read), which counts the attempts; `failed` and `skipped` are refused with `dms.unpack_outcome`. New: `notes` in `finishUnpack`; the errors `dms.failure_open` and the answer fields `partsDeleted`/`partsMore` in `addParts` for replaced parts. Gone: `unpackRun` and the reconciling by runs (parts carry `archiveSha256`), the waiting of inner archives (`dms.archive_waiting`, `dms.outermost_*`, `dms.container_in_progress`), `dms.unpack_stale`, the limits of a tree of archives (`dms.too_many_parts`), the answer field `tries`. Frozen archives are no longer unpacked. Sections 4 to 7 keep describing the unpacking before 0.7.0 for the transition, marked as such. Section 9.2 requires the drone to check the whole package before its first `addParts` (a known limit until module operations join transactions). New errors `dms.too_deep` (parts nested deeper than the kernel allows) and, for orders of others, `dms.archive_without_work` and `dms.archive_earlier_parts`. A failure discarded in the kernel's failure list leaves `dms:UnpackLog` with the note `discarded`. Notes take an optional `count` (a summary note `link.skipped.more` beyond 100 notes); a frozen part with other bytes is noted `part.kept_other_bytes`; the `message` of a failure reported to the kernel carries only fixed codes (`archive.*`, `unpack.*`, `upload.staging_full`, `dms.too_deep`); documented: which documents are offered, `lock.held` (any lock of another holder on the archive or above it: release, report nothing, wait), `done: "no_content"`, and when `dms.bad_params`, `dms.unpack_payload` and `rights.denied` stop the drone. |
 | 0.7.0-alpha.2 | No change of the calls. Section 9.3: `dms.too_deep` stated precisely: an archive at the fourth level below the outermost archive ends with a final failure, and this version stores no loose parts below that level (they come in a later version). Section 9.4: the deprecated free-text `note` of `finishUnpack` becomes the code `archive.encrypted` or `archive.limit` when it starts with that reason, else `legacy.note`; its text is no longer kept as a code. Section 9.5: since the drone's lock lies on the archive, new content of an archive waits for it (the writer gets `lock.held`); the drone meets `dms.content_changed` only for content changed outside its lock. Section 6 marks its rule that new content never waits for a drone as one for renderers, and for unpackers only before 0.7.0. |
+| 0.7.0-alpha.3 | No change of the calls. Section 9.3: below the fourth level `dms` stores the files of an archive as loose parts (`containerOf`, in the rooms of the outermost archive); `dms.too_deep` should no longer occur. `dms.container_chain` means a circle only (before: also a chain deeper than 16); the new final error `dms.nesting_limit` refuses an archive with 32 or more archives above it, a technical limit of replacing and deleting parts. A part whose content is that of the archive or of an archive above it gets no `dms:UnpackPending` but a log of its content with the note `archive.recursive`; `finishUnpack` of the outer archive notes it as `archive.recursive` with its path (9.4). |
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
 | 0.6.0-alpha.5 | Section 4, `addParts`: an entry without `ticket` is a query (`path`, `sha256`, `size`, `mediaType`, `filename`?), answered `kept: true` (confirmed for the current run) or `needsUpload: true`; nothing created or deleted for it; uploads and queries mix in one call of at most 50 entries; an older `dms` refuses a query with `dms.bad_params`, `param` `ticket`. Section 6: new content no longer waits for a drone's lock (the known limit of 0.6.0-alpha.4 is gone): the record is stale, the drone on the earlier content gets `dms.content_changed`, the work lists offer the record by the document's mark `contentPending`, and the next call with the current content resets it. The mark is set and emptied by the module only (`dms.document_managed`). A record taken by the mark for a tool family that does not handle the current media type is answered `done: "content_changed"` (reset, nothing stored), a stale archive inside an unfinished one `done: "archive_waiting"`. Answers of `addParts` keep the order of `parts`; a query's `size` and `mediaType` are checked but not compared, a confirmed part counts with its stored size; a call of queries only resets a stale record and opens an attempt (a new version of the record), one that changes nothing writes nothing; `finishUnpack` `ok` only after every `needsUpload` entry is uploaded. |
@@ -599,8 +600,9 @@ needs `freeze` on every explicit type the document carries, so on `dms:UnpackLog
    | `unpack.bad_work` | no | the work type or the content names no valid hash (can resolve with the next content) |
    | `unpack.interrupted` | no | the attempt was cut off after parts were sent (connection lost, or before a stop after `dms.bad_params` or `dms.unpack_payload`, 9.5) |
    | `upload.staging_full` | no | the kernel's staging area stayed full for three attempts in a row (the first two times the drone only pauses, without a report) |
-   | `dms.too_deep` | yes | answered by `addParts` (9.3) |
-   | `dms.container_chain` | yes | answered by `addParts`: a circle or a chain of archives deeper than 16 (9.3) |
+   | `dms.too_deep` | yes | answered by `addParts` (9.3); should not occur since 0.7.0-alpha.3 |
+   | `dms.container_chain` | yes | answered by `addParts` and `finishUnpack`: the chain of archives runs in a circle (9.3) |
+   | `dms.nesting_limit` | yes | answered by `addParts` and `finishUnpack`: 32 archives or more above the archive, a technical limit (9.3) |
 5. **Release the lock** after the last call.
 
 **`lock.held`.** A lock on a whole covers its parts: any lock of another holder on an outer
@@ -666,8 +668,26 @@ part stays as it is, and the log says that the archive holds other bytes for tha
 
 An archive among the new parts gets its own `dms:UnpackPending` at once and comes into the list
 `unpack`; nothing waits for the outer archive. `dms` sets no limit of its own on the parts of an
-archive or of a tree of archives; the drone keeps its own limits (and reports an archive beyond
-them as a final failure).
+archive or on a tree of archives; the drone keeps its own limits (and reports an archive beyond
+them as a final failure). How deep archives nest has one technical limit: an archive with 32
+archives above it (counted along `container` and `containerOf`) is refused with
+`dms.nesting_limit` (final). It is no limit of the business but comes from replacing and deleting
+parts: the walk that deletes the parts of an archive follows at most 32 levels, and each loose part
+on the way costs the kernel one of its 16 rounds of hooks when the outermost archive is deleted.
+
+**Below the fourth level.** The kernel nests parts at most four levels below the outermost archive.
+`dms` counts the level of the archive along `container` up to the first `containerOf` or the
+outermost archive; the files of an archive at the fourth level (or deeper) are stored as **loose
+parts**: `containerOf` points to the archive they came from, `looseOf` names it, and they lie in
+the rooms of the outermost archive of the chain, so whoever reads that archive reads them. A loose
+part is a whole of its own: the files of an archive among them are parts again, four levels deep.
+For the drone nothing changes: the same calls, the same answers.
+
+**An archive that contains itself.** A new part whose content is that of the archive or of an
+archive above it gets no `dms:UnpackPending` (it would be unpacked without end) and does not come
+into the list `unpack`: it gets a `dms:UnpackLog` of its content with no parts, the tool `unknown`
+and the note `archive.recursive`. `finishUnpack` of the outer archive adds the note
+`{"code": "archive.recursive", "path": "<path>"}` to its log for each such part.
 
 | Status | Error | Class, reason | Note |
 |---|---|---|---|
@@ -681,8 +701,9 @@ them as a final failure).
 | 409 | `dms.failure_open` | `skip`, `unpack_closed` | the kernel's failure stands |
 | 409 | `dms.duplicate_part` | `stop` for the entries named in `existing`; send the rest again | the whole call is refused, nothing of it is stored |
 | 422 | `dms.not_an_archive` | `skip`, `not_an_archive` | — |
-| 422 | `dms.container_chain` | report the attempt to the kernel as `final` | a circle or a chain deeper than 16 |
-| 422 | `dms.too_deep` | report the attempt to the kernel as `final` | the kernel nests parts at most four levels below the outermost archive (`partOf.too_deep`): the parts of an archive at the fourth level are refused, and that archive ends with this final failure. In this version `dms` stores no loose parts in their place (no `containerOf` below the fourth level); loose parts below that level come in a later version |
+| 422 | `dms.container_chain` | report the attempt to the kernel as `final` | `addParts` and `finishUnpack`: the chain of archives runs in a circle (an archive met twice); before 0.7.0-alpha.3 also a chain deeper than 16 |
+| 422 | `dms.nesting_limit` | report the attempt to the kernel as `final` | `addParts` and `finishUnpack`, since 0.7.0-alpha.3: 32 archives or more lie above the archive (`params.length`, `params.max`); a technical limit of replacing and deleting parts, not a business limit |
+| 422 | `dms.too_deep` | report the attempt to the kernel as `final` | should not occur since 0.7.0-alpha.3: below the fourth level `dms` stores loose parts. Kept for the case that the kernel still refuses parts as nested too deep (`partOf.too_deep`); before 0.7.0-alpha.3 an archive at the fourth level ended with it |
 
 ### 9.4 `finishUnpack`
 
@@ -715,7 +736,9 @@ same call again.
   archive, `id` a part, `count` a non-negative integer (other values are `dms.bad_params`). At most
   100 notes are taken; a drone with more sends the first 99 and one summary note
   `{"code": "link.skipped.more", "count": n}` with the number `n` of the notes left out. A frozen
-  part kept with other bytes is noted as `part.kept_other_bytes` (9.3). Other notes are fixed codes
+  part kept with other bytes is noted as `part.kept_other_bytes` (9.3); `dms` adds
+  `archive.recursive` with the path of each part whose content is that of the archive or of an
+  archive above it (9.3). Other notes are fixed codes
   of the drone's own (lower case, dots, underscores; never a name or path from the archive), for
   example `archive.zero_blocks` for an input of zero blocks only that was read as an empty tar.
 - **An archive whose content was removed** (not an empty archive, which is `empty`): one call of

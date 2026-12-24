@@ -30,7 +30,9 @@
 //! 3. an empty list of parts is `dms.bad_params`;
 //! 4. `contentHash` is required (`dms.bad_params`) and must be the archive's current content, which
 //!    is the content `dms:UnpackPending` names, else `dms.content_changed`;
-//! 5. the chain of archives above runs in no circle and is at most 16 deep (`dms.container_chain`);
+//! 5. the chain of archives above runs in no circle (`dms.container_chain`) and holds fewer than 32
+//!    archives (`dms.nesting_limit`, a technical limit of replacing and deleting parts, not one of
+//!    the business);
 //! 6. a path the archive has a part for already: a part of the current content (`archiveSha256`
 //!    the archive's hash) refuses an upload and a query with other bytes (`dms.duplicate_part`,
 //!    with `params.existing: [{path, id}]`), a query with the same bytes is answered `kept`; a part
@@ -44,15 +46,19 @@
 //!
 //! Then, as the carrier `system`, in one order: the confirmations and the new parts (documents in
 //! the archive's first room, with `archivePath`, `archiveId` and `archiveSha256`, linked to the
-//! archive before their content from the caller's tickets). The kernel nests parts of one type at
-//! most four levels below the outermost whole: a part deeper than that is refused (`partOf.too_deep`),
-//! answered as `dms.too_deep`, which the unpacker reports as a final failure; loose parts below
-//! that level are not offered yet. The content hook gives an archive
-//! among them its own `dms:UnpackPending` at once. At an archive that is not frozen the parts are
-//! linked as `container`: the kernel lists them in all rooms of the archive, they inherit its
-//! rights and go with it. A frozen archive carries no `dms:UnpackPending`; the loose form
-//! ([`loose`](crate::loose)) stays for the parts that versions before 0.7.0 created at frozen
-//! archives. A call of queries that confirms and replaces nothing writes nothing.
+//! archive before their content from the caller's tickets). The content hook gives an archive
+//! among them its own `dms:UnpackPending` at once, unless its content is that of the archive or of
+//! an archive above it (an archive that contains itself is not unpacked again; `finishUnpack`
+//! notes it). At an archive that is not frozen the parts are linked as `container`: the kernel
+//! lists them in all rooms of the archive, they inherit its rights and go with it. The kernel nests
+//! parts of one type at most four levels below the outermost whole: the files of an archive at the
+//! fourth level (counted along `container` up to the first `containerOf` or the top) are loose
+//! parts (`containerOf`, [`loose`](crate::loose)), created in the first room of the outermost
+//! archive of the chain and placed in its other rooms; a loose part is a whole of its own, so the
+//! files of an archive among them are parts again. Should the kernel still refuse a part as too
+//! deep (`partOf.too_deep`), that is answered as `dms.too_deep`, a final failure. A frozen archive
+//! carries no `dms:UnpackPending`; the loose form stays for the parts that versions before 0.7.0
+//! created at frozen archives. A call of queries that confirms and replaces nothing writes nothing.
 //!
 //! `finishUnpack {id, outcome, contentHash, tool?, toolVersion?, total?, note?, notes?, md?} ->
 //! {id, parts, bytes, partsDeleted?, partsKept?}` or `{id, partsDeleted, partsMore: true}`
@@ -73,7 +79,9 @@
 //!   partsMore: true}` wrote nothing else and asks for the same call again;
 //! * then, as the carrier, in one order: `dms:UnpackLog` written (attached or replaced) with the
 //!   hash, the tool, the time, the parts and bytes of the current content counted by the module,
-//!   `total` and the notes; `md`; `dms:UnpackPending` detached.
+//!   `total` and the notes, to which the module adds `{code: "archive.recursive", path}` for each
+//!   part whose content is that of the archive or of an archive above it; `md`;
+//!   `dms:UnpackPending` detached.
 //!
 //! The chain of archives and the check of paths follow both bindings of a part, `container` and
 //! `containerOf`. dms sets no limit of its own on the parts of an archive or a tree of archives:
@@ -84,7 +92,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value, json};
 
 use crate::archives::{ARCHIVE_SHA, detach_pending, has_failure, is_pending, part_sha, pending_sha};
-use crate::loose::{LOOSE_OF, is_loose_of, part_form, place_in_rest};
+use crate::loose::{LOOSE_OF, MAX_PART_LEVEL, is_loose_of, part_form, place_in_rest};
 use crate::records::{DONE_DOCUMENT_GONE, DONE_NO_CONTENT, check_content, done};
 use crate::render::{has_data_uri, is_plain_name};
 use crate::view::{attribute, container_of, content_sha, has_type, is_frozen, listed, media_type, rooms_of};
@@ -108,8 +116,6 @@ pub const ARCHIVES: [&str; 8] = [
 pub const MAX_PARTS_PER_CALL: usize = 50;
 /// Longest path in bytes.
 const MAX_PATH_BYTES: usize = 1024;
-/// Levels followed up the `container` chain (a guard against circles).
-const MAX_DEPTH: usize = 16;
 /// Pages of the duplicate search and of the count of parts.
 const PAGE: u32 = 500;
 const PAGES: usize = 20;
@@ -122,6 +128,9 @@ const MAX_NOTE_FIELD: usize = 1024;
 pub const UNKNOWN_TOOL: &str = "unknown";
 /// The code of a note when the parts could not all be counted.
 pub const NOTE_COUNT_PARTIAL: &str = "count.partial";
+/// The code of a note for a part whose content is that of the archive or of an archive above it:
+/// it is not unpacked again.
+pub const NOTE_RECURSIVE: &str = "archive.recursive";
 
 const OUTCOMES: [&str; 2] = ["ok", "empty"];
 
@@ -258,11 +267,16 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, _now: &st
         ));
     }
     content_check(&a, params)?;
-    chain(system, id, &a.view)?;
-    // created in the archive's first room: parts are listed by the kernel in all of its rooms,
-    // loose parts are placed in the others by the module
-    let form = part_form(is_frozen(&a.view));
-    let rooms = rooms_of(&a.view);
+    let chain = chain(system, id, &a.view)?;
+    // parts are created in the archive's first room and listed by the kernel in all of its rooms;
+    // loose parts of a frozen archive are placed in the others by the module, loose parts below
+    // the fourth level in all rooms of the outermost archive
+    let form = part_form(is_frozen(&a.view), chain.level);
+    let rooms = if chain.level >= MAX_PART_LEVEL && !chain.top_rooms.is_empty() {
+        chain.top_rooms.clone()
+    } else {
+        rooms_of(&a.view)
+    };
     let room = rooms.first().cloned().ok_or_else(|| {
         error(
             "dms.order_result",
@@ -376,7 +390,8 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, _now: &st
 
 /// The kernel's refusal of parts nested too deep (`partOf.too_deep`: parts of the same type nest at
 /// most four levels below the topmost whole) as `dms.too_deep`, which the unpacker reports to the
-/// kernel as a final failure; any other error as it is.
+/// kernel as a final failure; any other error as it is. Should not occur: below the fourth level
+/// the module stores loose parts.
 fn too_deep(e: String, id: &str) -> String {
     if crate::error_id(&e).as_deref() != Some("partOf.too_deep") {
         return e;
@@ -447,7 +462,7 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
         Start::Proceed(a) => a,
     };
     content_check(&a, params)?;
-    chain(system, id, &a.view)?;
+    let chain = chain(system, id, &a.view)?;
 
     // the parts of earlier content go first, in batches: an answer with `partsMore` asks for the
     // same call again
@@ -460,7 +475,12 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
                           "hint": "parts of earlier content are being deleted; call finishUnpack again with the same parameters" }));
     }
     let deleted: HashSet<String> = leftovers.ops.iter().filter_map(|o| o["id"].as_str().map(String::from)).collect();
-    let (count, bytes, complete) = count_parts(system, id, &a.sha, &deleted)?;
+    // the archive's own content and that of the archives above it: a part with one of them is not
+    // unpacked again, and the log says so
+    let mut loops = chain.shas.clone();
+    loops.push(a.sha.to_ascii_lowercase());
+    let counted = count_parts(system, id, &a.sha, &deleted, &loops)?;
+    let (count, bytes, complete) = (counted.count, counted.bytes, counted.complete);
     if outcome == "empty" && count > 0 {
         return Err(error(
             "dms.unpack_outcome",
@@ -468,8 +488,17 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
             json!({ "id": id, "parts": count, "hint": "report ok" }),
         ));
     }
+    // the partial count first: it is not to be crowded out by the notes of recursive parts
     if !complete && notes.len() < MAX_NOTES {
         notes.push(json!({ "code": NOTE_COUNT_PARTIAL }));
+    }
+    for path in counted.recursive {
+        if notes.len() >= MAX_NOTES {
+            break;
+        }
+        if !notes.iter().any(|n| n["code"] == NOTE_RECURSIVE && n["path"] == path.as_str()) {
+            notes.push(json!({ "code": NOTE_RECURSIVE, "path": path }));
+        }
     }
 
     let mut values = Map::new();
@@ -564,13 +593,24 @@ fn notes(params: &Value) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
+/// The parts of an archive of its current content, as counted for the log.
+pub(crate) struct Counted {
+    pub count: i64,
+    pub bytes: i64,
+    /// False when there were more parts than the pages read.
+    pub complete: bool,
+    /// The paths of the parts whose content is one of the hashes asked for.
+    pub recursive: Vec<String>,
+}
+
 /// The parts (also loose parts) of archive `id` of content `sha`, not deleted in this call, and the
-/// size of their contents, page by page; `complete` is false when there were more than the pages
-/// read.
-pub(crate) fn count_parts(system: &dyn Host, id: &str, sha: &str, deleted: &HashSet<String>) -> Result<(i64, i64, bool), String> {
+/// size of their contents, page by page, with the paths of those whose content is one of `loops`
+/// (lowercase hex).
+pub(crate) fn count_parts(system: &dyn Host, id: &str, sha: &str, deleted: &HashSet<String>, loops: &[String]) -> Result<Counted, String> {
     let filter = format!("archiveId = {} and {ARCHIVE_SHA} = {}", quote(id), quote(sha));
     let mut count = 0i64;
     let mut bytes = 0i64;
+    let mut recursive = vec![];
     let mut after: Option<String> = None;
     for _ in 0..PAGES {
         let mut q = json!({ "where": filter, "limit": PAGE });
@@ -587,13 +627,30 @@ pub(crate) fn count_parts(system: &dyn Host, id: &str, sha: &str, deleted: &Hash
             }
             count += 1;
             bytes = bytes.saturating_add(item.get("content").and_then(|c| c.get("size")).and_then(Value::as_i64).unwrap_or(0));
+            if content_sha(item).is_some_and(|s| loops.iter().any(|l| l.eq_ignore_ascii_case(s)))
+                && let Some(p) = attribute(item, DOCUMENT, "archivePath").and_then(Value::as_str)
+            {
+                recursive.push(p.to_string());
+            }
         }
         match page.get("next").and_then(Value::as_str) {
             Some(n) => after = Some(n.to_string()),
-            None => return Ok((count, bytes, true)),
+            None => {
+                return Ok(Counted {
+                    count,
+                    bytes,
+                    complete: true,
+                    recursive,
+                });
+            }
         }
     }
-    Ok((count, bytes, false))
+    Ok(Counted {
+        count,
+        bytes,
+        complete: false,
+        recursive,
+    })
 }
 
 /// Whether the media type is one the unpackers take (parameters after `;` and case ignored).
@@ -737,23 +794,91 @@ fn parts(params: &Value) -> Result<Vec<NewPart<'_>>, String> {
     Ok(out)
 }
 
-/// Check 5: the archives above `id` run in no circle and are at most [`MAX_DEPTH`] deep.
-fn chain(system: &dyn Host, id: &str, view: &Value) -> Result<(), String> {
-    let mut seen: Vec<String> = vec![];
-    let mut next = container_of(view);
-    while let Some(c) = next {
-        if c == id || seen.contains(&c) || seen.len() >= MAX_DEPTH {
+/// The archives above an archive, as check 5 read them.
+struct Chain {
+    /// The level of the archive below the outermost whole of its parts: the `container` links
+    /// above it, up to the first `containerOf` (a loose part is a whole of its own) or the top.
+    level: usize,
+    /// The rooms of the outermost archive of the chain (empty when none is above).
+    top_rooms: Vec<String>,
+    /// The content hashes of the archives above, lowercase hex.
+    shas: Vec<String>,
+}
+
+/// Check 5: the archives above `id` run in no circle (an id met twice is `dms.container_chain`),
+/// and fewer than [`MAX_DEPTH`](crate::parts::MAX_DEPTH) of them lie above it
+/// (`dms.nesting_limit`). That is no depth limit of the business but a technical one: the parts of
+/// an archive are deleted (when replaced, retried or cleared) by a walk of the tree that follows at
+/// most that many levels, and every loose part on the way costs the kernel a round of hooks when the
+/// outermost archive is deleted.
+fn chain(system: &dyn Host, id: &str, view: &Value) -> Result<Chain, String> {
+    let mut out = Chain {
+        level: 0,
+        top_rooms: vec![],
+        shas: vec![],
+    };
+    let mut seen: HashSet<String> = HashSet::from([id.to_string()]);
+    let mut counting = true;
+    let mut current = view.clone();
+    while let Some(c) = container_of(&current) {
+        if !seen.insert(c.clone()) {
             return Err(error(
                 "dms.container_chain",
-                "the chain of archives is too deep or runs in a circle",
-                json!({ "id": id, "hint": "report the attempt to the kernel as final; a circle is unlinked by a clerk" }),
+                "the chain of archives runs in a circle",
+                json!({ "id": id, "at": c, "hint": "report the attempt to the kernel as final; a circle is unlinked by a clerk" }),
             ));
         }
-        let v = system.get(&c)?;
-        next = container_of(&v);
-        seen.push(c);
+        let length = seen.len() - 1;
+        if length >= crate::parts::MAX_DEPTH {
+            return Err(nesting_limit(id, length));
+        }
+        if counting && listed(&current, END_CONTAINER).contains(&c) {
+            out.level += 1;
+        } else {
+            counting = false;
+        }
+        current = system.get(&c)?;
+        if let Some(s) = content_sha(&current) {
+            out.shas.push(s.to_ascii_lowercase());
+        }
     }
-    Ok(())
+    if seen.len() > 1 {
+        out.top_rooms = rooms_of(&current);
+    }
+    Ok(out)
+}
+
+/// More archives above `id` than the module nests: `dms.nesting_limit` (final).
+fn nesting_limit(id: &str, length: usize) -> String {
+    error(
+        "dms.nesting_limit",
+        "the archive lies too deep in other archives for its parts to be cleared again",
+        json!({ "id": id, "length": length, "max": crate::parts::MAX_DEPTH,
+                "hint": "a technical limit of replacing and deleting parts: report the attempt to the kernel as final" }),
+    )
+}
+
+/// Whether new content `sha` of document `view` is that of an archive above it (followed along
+/// `container` and `containerOf`, read as `host`): an archive that contains itself, which is not
+/// unpacked again. A circle or an archive that cannot be read ends the search.
+pub(crate) fn contains_itself(host: &dyn Host, id: &str, view: &Value, sha: &str) -> Result<bool, String> {
+    let mut seen: HashSet<String> = HashSet::from([id.to_string()]);
+    let mut next = container_of(view);
+    while let Some(c) = next {
+        if !seen.insert(c.clone()) {
+            return Ok(false);
+        }
+        let v = match host.get(&c) {
+            Ok(v) => v,
+            Err(e) if is_not_found(&e) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        if content_sha(&v).is_some_and(|s| s.eq_ignore_ascii_case(sha)) {
+            return Ok(true);
+        }
+        next = container_of(&v);
+    }
+    Ok(false)
 }
 
 /// Parts the archive has for paths of the call. A query does not follow references, so the parts

@@ -394,7 +394,10 @@ any other; what would be a new part is an object of its own:
   it froze stay.
 - `addParts` creates the files of a frozen archive as loose parts
   (`containerOf`, `looseOf`, with `archivePath` and `archiveId`); an archive
-  among them is unpacked in turn, as inside any archive.
+  among them is unpacked in turn, as inside any archive. So it does with the
+  files of an archive at the fourth level below the outermost archive (the
+  kernel nests parts at most four levels deep), placed in the rooms of the
+  outermost archive.
 - **Rooms, not rights.** A plain reference passes no rights: the module puts
   each loose object into every room of its whole. A loose object is read by
   whoever reads images or documents of `dms` in one of those rooms; an
@@ -433,7 +436,8 @@ Errors are JSON objects with `error_id`, `description`, `params`, `hint` and
 | `dms.bad_parent` | 422 | `createScanSource` (since 0.7.0-alpha.3 `createChannel`): `parent` is not the module room |
 | `dms.reserved_room` | 409 | `file`, `import`: the room is `dms-nobody`, the work room `dms-work`, or the room of a scan source |
 | `dms.not_renderable` | 409 | `render`: the document has no rendering record (no tool family handles its media type, or the document has no record yet: use `retry`); `retry`: no tool family handles the document's media type |
-| `dms.too_deep` | 422 | `addParts`: parts would nest deeper than the kernel allows (four levels below the outermost archive); the unpacker reports a final failure |
+| `dms.nesting_limit` | 422 | `addParts`, `finishUnpack`: 32 archives or more lie above the archive; a technical limit of replacing and deleting parts; the unpacker reports a final failure |
+| `dms.too_deep` | 422 | `addParts`: the kernel refused parts as nested too deep; should not occur since 0.7.0-alpha.3, which stores loose parts below the fourth level; the unpacker reports a final failure |
 | `dms.part_follows_whole` | 409 | `file`: a part lies where its whole lies |
 | `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
 | `dms.not_a_document` | 409 | `file`, `alignRooms`: only documents are filed or aligned |

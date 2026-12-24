@@ -149,6 +149,7 @@ dms-error-archive_frozen = A frozen archive is not unpacked again.
 dms-error-archive_without_work = An archive with content keeps its unpacking until it is unpacked.
 dms-error-archive_earlier_parts = Parts of earlier content go with the next unpacking of the archive.
 dms-error-too_deep = The archive lies too deep in other archives for its files to be stored as parts.
+dms-error-nesting_limit = The archive lies too deep in other archives for its parts to be cleared again.
 dms-rendering--label-stage = Tool family
 dms-rendering--label-outcome = Outcome
 dms-rendering--label-imagesPending = Images pending

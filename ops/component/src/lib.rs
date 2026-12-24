@@ -177,7 +177,7 @@ impl Guest for Dms {
             "onContent" => {
                 // the hook runs in the writer's identity; the carrier sees and discards everything
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::on_content(&Kernel(&system), &params)
+                dms_logic::on_content_at(&Kernel(&system), &params, Some(&now()))
             }
             "onText" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;

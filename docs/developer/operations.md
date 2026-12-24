@@ -354,7 +354,12 @@ Checked in this order, before anything is written:
    `derive` on it (`rights.denied`);
 3. `contentHash` is required and must be the archive's current content, which the work type names
    (`dms.content_changed`);
-4. the chain of archives above it runs in no circle and is at most 16 deep (`dms.container_chain`);
+4. the chain of archives above it runs in no circle (`dms.container_chain`) and holds fewer than 32
+   archives (`dms.nesting_limit`, since 0.7.0-alpha.3; before, a chain deeper than 16 was
+   `dms.container_chain`). That is a technical limit, not a business one: the walk that deletes the
+   parts of an archive (replacing, `finishUnpack`, `retry`, `upgradeStock`) follows at most 32
+   levels, and each loose part on the way costs the kernel one of its 16 rounds of hooks when the
+   outermost archive is deleted;
 5. paths the archive has parts for: a part of the current content refuses an upload and a query
    of other bytes (`dms.duplicate_part`, `params.existing`); a query of the same bytes is `kept`. A
    part of earlier content (another `archiveSha256`, or none) that is not frozen is confirmed
@@ -365,8 +370,17 @@ Checked in this order, before anything is written:
 
 Then, as the carrier, in one order: the confirmations and the new parts (in the archive's first
 room, with `archivePath`, `archiveId` and `archiveSha256`, linked as `container` before their
-content). An archive among them gets its own `dms:UnpackPending` from the content hook at once.
-The module sets no limit of its own on the parts of an archive or a tree of archives.
+content). An archive among them gets its own `dms:UnpackPending` from the content hook at once,
+unless its content is that of the archive or of an archive above it: an archive that contains
+itself is not unpacked again; the content hook gives it a `dms:UnpackLog` of its content instead
+(tool `unknown`, no parts, the note `archive.recursive`), so that `checkArchives`, `upgradeStock`
+and `retry` see its state. The module sets no limit of its own on the parts of an archive or a tree
+of archives, and on the depth of nesting only the technical one of point 4. The kernel nests parts at most four levels below the outermost archive: the level of the
+archive is counted along `container` up to the first `containerOf` or the outermost archive, and the
+files of an archive at the fourth level or deeper are loose parts (since 0.7.0-alpha.3):
+`containerOf` the archive, `looseOf` its id, created in the first room of the outermost archive of
+the chain and placed in its other rooms. A loose part is a whole of its own; the files of an
+archive among them are parts again.
 
 ### `finishUnpack`
 
@@ -387,7 +401,9 @@ per call (`partsMore: true`: the same call again). Then, as the carrier, in one 
 `dms:UnpackLog` written (attached, or replaced) with `sha256`, `tool` (`unknown` when none is
 named), `toolVersion`, `at`, `partCount` and `byteCount` (the parts of the current content and the
 sizes of their contents, counted by the module), `total` and `notes`; `md`; `dms:UnpackPending`
-detached.
+detached. To the notes the module adds `{code: "archive.recursive", path}` for each part of the
+current content whose content is that of the archive or of an archive above it (since
+0.7.0-alpha.3; within the 100 notes).
 
 ### Scanners (since 0.7.0-alpha.3)
 
@@ -1593,11 +1609,12 @@ next step) and `status` (the HTTP status).
 | `dms.channel_retired` | 409 | `import`: the channel is retired |
 | `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |
 | `dms.not_an_archive` | 422 | `addParts`, `finishUnpack`: the document's content is no archive media type; `retry` with `what: "unpack"`: the document is no archive and has no unpacking record |
-| `dms.container_chain` | 422 | `addParts`: the chain of archives is deeper than 16 or runs in a circle; hook `onContent`: the parts of an archive nest deeper than 32 or in a circle |
+| `dms.nesting_limit` | 422 | since 0.7.0-alpha.3, `addParts`, `finishUnpack`: 32 archives or more lie above the archive (`params.length`, `params.max`); a technical limit of replacing and deleting parts, not a business limit; the unpacker reports the attempt as a final failure |
+| `dms.container_chain` | 422 | `addParts`, `finishUnpack`: the chain of archives runs in a circle (before 0.7.0-alpha.3 also: deeper than 16); deleting the parts of an archive (`addParts`, `finishUnpack`, hook `onContent`): the parts nest deeper than 32 or in a circle |
 | `dms.bad_parent` | 422 | `createChannel` (before 0.7.0-alpha.3 also `createScanSource`): `parent` is not the module room |
 | `dms.unpack_outcome` | 422 | `finishUnpack`: `empty` for an archive with parts |
 | `dms.unpack_payload` | 422 | `finishUnpack`: a table of contents with another outcome than `ok` |
-| `dms.too_deep` | 422 | since 0.7.0-alpha.1, `addParts`: the kernel refused the parts as nested too deep (`partOf.too_deep`: parts nest at most four levels below the outermost archive); the unpacker reports the attempt as a final failure. This version stores no loose parts below the fourth level: an archive at the fourth level ends with this final failure; loose parts below it come in a later version |
+| `dms.too_deep` | 422 | since 0.7.0-alpha.1, `addParts`: the kernel refused the parts as nested too deep (`partOf.too_deep`: parts nest at most four levels below the outermost archive); the unpacker reports the attempt as a final failure. Should not occur since 0.7.0-alpha.3, which stores loose parts below the fourth level; kept as a safety net |
 
 Errors of the core (missing rights, a held lock, an object not found) are
 passed through with their own id and status, among them `ticket.invalid`

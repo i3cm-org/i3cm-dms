@@ -149,6 +149,12 @@ The order, per tenant:
 New scanners are created with `createChannel` (`{"name", "kind": "scanner", "location"?,
 "description"?}`) and get their readers by a channel admin at `channelReaders`.
 
+The version also lifts the business nesting limit of unpacking: archives below the fourth level
+are stored as loose parts, and only a technical limit of 32 nested archives stays
+(`dms.nesting_limit`). Nothing to run for it; its limits are listed with the
+[known limits of 0.7.0-alpha.1](#unpacking-on-the-archive) (loose parts below the fourth level, at
+most 32 archives).
+
 A tenant coming from a version before 0.6.0 still gets its scan sources made channels by the
 lifecycle hook `upgradeChannels`, which stays for that; then it runs `upgradeStock` as above, which
 brings the readers over (step `readers`) before it replaces the old assignments. Its stations can
@@ -227,10 +233,22 @@ failure of an archive in the kernel's failure list (`retry` or `discard`), which
   until the failure is resolved in the failure list (`GET /v1/failures`).
 - **Frozen archives are not unpacked**, and an order that creates an archive and freezes it at once
   is refused (`object.no_freeze`): the work type holds it open. Freeze archives after unpacking.
-- **No parts below the fourth level.** The kernel nests parts at most four levels below the
-  outermost archive: the parts of an archive at the fourth level are refused (`dms.too_deep`), and
-  the drone ends that archive with a final failure. This version stores no loose parts in their
-  place; loose parts below the fourth level come in a later version.
+- **Loose parts below the fourth level.** The kernel nests parts at most four levels below the
+  outermost archive; `dms` stores the files of an archive at the fourth level as loose parts, in the
+  rooms of the outermost archive. Unlike parts:
+  - **Filing the outermost archive leaves them behind.** After `file` moves the outermost archive
+    into other rooms, its deep loose parts stay readable in the old rooms and are not visible in the
+    new ones, until `dms:alignRooms` is called with the id of each archive at the fourth level they
+    came from (`file` aligns only the loose objects directly at the document it moves).
+  - **Deleting the outermost archive deletes them a step later.** The kernel does not delete them
+    with it; the hook `onGone` deletes them when the archive they came from goes with it, **at most
+    50 per archive and call**. Beyond 50 loose parts of one archive the rest stays (readable in its
+    rooms) until a clerk runs `dms:sweepRecords`.
+  - They take the rights of documents in their rooms, not the archive's, and a lock on an archive
+    above does not cover them.
+- **At most 32 archives nest.** An archive with 32 archives above it is not unpacked
+  (`dms.nesting_limit`, a final failure). This is a technical limit of replacing and deleting parts,
+  not a business one.
 - **New content waits for the unpacker.** The unpacker's lock lies on the archive itself (its work
   type is a part of the archive), so writing new content to an archive while it is being unpacked
   is answered `lock.held` until the unpacking ends or the lock expires (`params.expires`). Writers

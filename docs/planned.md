@@ -118,6 +118,12 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
   calls `alignRooms` afterwards, with the ids of the moved documents in calls of at most 50.
 - *To be measured at runtime:* the time `file` needs to check 500 loose objects one by one, and
   what `onGone` adds to the delete of an archive with many loose parts.
+- Built in 0.7.0-alpha.3: the files of an archive at the fourth level below the outermost archive
+  (the kernel nests parts at most four levels deep) are loose parts in the rooms of the outermost
+  archive. *Planned, once the kernel offers it in a later version:* deleting them with the
+  outermost archive through the kernel itself and keeping them in its rooms when it moves; until
+  then the hook `onGone` deletes them when the archive they came from goes, and `alignRooms`
+  aligns them by that archive's id.
 
 ## Limits and behaviour to expect
 

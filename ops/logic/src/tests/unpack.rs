@@ -1036,3 +1036,421 @@ fn the_detach_hook_writes_only_for_a_discarded_unpacking() {
             "toolVersion": null, "total": null } } })]
     );
 }
+
+// --- nesting below the fourth level, circles and archives that contain themselves --------------
+
+/// An archive `id` above which the chain `above` runs (each the `container`, or with a leading `~`
+/// the `containerOf`, of the one before; the last is the outermost and lies in `top_rooms`).
+fn nested(system: Fake, above: &[&str], top_rooms: &[&str]) -> Fake {
+    let mut system = system;
+    for (k, a) in above.iter().enumerate() {
+        let id = a.trim_start_matches('~');
+        let mut refs = json!({});
+        if let Some(next) = above.get(k + 1) {
+            let end = if next.starts_with('~') { "containerOf" } else { "container" };
+            refs[end] = json!([next.trim_start_matches('~')]);
+        }
+        let rooms = if k + 1 == above.len() {
+            json!(top_rooms)
+        } else {
+            json!(["room-inner"])
+        };
+        system = system.with(
+            id,
+            json!({ "id": id, "rooms": rooms, "types": [ { "type": DOC } ], "parts": [],
+                    "content": { "sha256": format!("sha-{id}"), "mediaType": "application/zip" }, "references": refs }),
+        );
+    }
+    system
+}
+
+/// The archive `ID` with its first `container` (or, with a leading `~`, `containerOf`) at `first`.
+fn inside(first: &str) -> Value {
+    let mut view = archive("application/zip", &[]);
+    let end = if first.starts_with('~') { "containerOf" } else { "container" };
+    view["references"][end] = json!([first.trim_start_matches('~')]);
+    view
+}
+
+/// The kernel nests parts at most four levels below the outermost whole: the files of an archive at
+/// the third level are parts, those of an archive at the fourth level loose parts (`containerOf`,
+/// `looseOf`); the level counts `container` links up to the first `containerOf`, and a loose part
+/// that is an archive is a whole again, whose files are parts.
+#[test]
+fn parts_below_the_fourth_level_are_loose() {
+    let link = |system: &Fake| {
+        system
+            .ops()
+            .into_iter()
+            .find(|o| o["op"] == "link")
+            .map(|o| o["reference"].as_str().unwrap().to_string())
+            .unwrap()
+    };
+    // the third level: parts, the kernel takes them
+    let (caller, system) = hosts(inside("a2"), vec![]);
+    let system = nested(system, &["a2", "a1", "top"], &["room-t"]);
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert_eq!(link(&system), "dms:Document.container");
+    // the fourth level: loose parts, marked with the archive they came from
+    let (caller, system) = hosts(inside("a3"), vec![]);
+    let system = nested(system, &["a3", "a2", "a1", "top"], &["room-t"]);
+    let out = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert_eq!(out, json!({ "parts": [ { "path": "a.pdf", "id": "part-0" } ] }));
+    assert_eq!(link(&system), "dms:Document.containerOf");
+    let create = system.ops().into_iter().find(|o| o["op"] == "create").unwrap();
+    assert_eq!(create["types"][DOC]["looseOf"], json!(ID), "{create}");
+    // deeper still: loose parts as well
+    let (caller, system) = hosts(inside("a5"), vec![]);
+    let system = nested(system, &["a5", "a4", "a3", "a2", "a1", "top"], &["room-t"]);
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert_eq!(link(&system), "dms:Document.containerOf");
+    // the level counts up to the first loose link: three `container` links, then `containerOf`
+    let (caller, system) = hosts(inside("a3"), vec![]);
+    let system = nested(system, &["a3", "a2", "a1", "~f", "top"], &["room-t"]);
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert_eq!(link(&system), "dms:Document.container");
+    // a loose part below the fourth level that is an archive: its files are parts of it
+    let (caller, system) = hosts(inside("~a4"), vec![]);
+    let system = nested(system, &["a4", "a3", "a2", "a1", "top"], &["room-t"]);
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert_eq!(link(&system), "dms:Document.container");
+}
+
+/// Loose parts below the fourth level are created in the first room of the outermost archive and
+/// placed in its others, so that whoever reads the outermost archive reads them.
+#[test]
+fn loose_deep_parts_lie_in_the_rooms_of_the_top_archive() {
+    let (caller, system) = hosts(inside("a3"), vec![]);
+    let system = nested(system, &["a3", "a2", "a1", "top"], &["room-t1", "room-t2"]);
+    add_parts(&caller, &system, &params(vec![part("a/b.pdf", 10)]), NOW).unwrap();
+    assert_eq!(
+        system.ops(),
+        vec![
+            json!({ "op": "create", "ref": PART0, "room": "room-t1", "types": { DOC: { "title": "b.pdf", "archivePath": "a/b.pdf", "archiveId": ID, "archiveSha256": "abc", "looseOf": ID } } }),
+            json!({ "op": "link", "reference": "dms:Document.containerOf", "from": PART0, "to": ID }),
+            json!({ "op": "place", "id": PART0, "room": "room-t2" }),
+            json!({ "op": "content", "id": PART0, "mediaType": "application/pdf", "filename": "b.pdf", "ticket": "tk_10" }),
+        ]
+    );
+    // parts above the fourth level stay in the archive's first room: the kernel lists them in all
+    let (caller, system) = hosts(inside("a1"), vec![]);
+    let system = nested(system, &["a1", "top"], &["room-t1", "room-t2"]);
+    add_parts(&caller, &system, &params(vec![part("a/b.pdf", 10)]), NOW).unwrap();
+    let ops = system.ops();
+    assert_eq!(ops[0]["room"], json!("room-a"), "{ops:?}");
+    assert!(!ops.iter().any(|o| o["op"] == "place"), "{ops:?}");
+}
+
+/// A part `id` of the archive `ID` with content `sha`, an archive itself.
+fn zip_part(id: &str, sha: &str) -> Value {
+    json!({ "id": id, "rooms": ["room-a"], "created_at": "2026-12-01T10:00:00Z", "types": [ { "type": DOC } ],
+            "parts": [ { "type": DOC, "attributes": { "title": "x.zip", "archivePath": format!("{id}.zip"), "archiveId": ID, "archiveSha256": "abc" } } ],
+            "texts": [], "content": { "sha256": sha, "size": 3, "mediaType": "application/zip" },
+            "references": { "container": [ID] } })
+}
+
+/// The log the content hook writes at an archive that contains itself.
+fn recursive_log_of(system: &Fake, id: &str) -> Value {
+    system
+        .ops()
+        .into_iter()
+        .find(|o| o["id"] == id && o["type"] == UNPACK_LOG)
+        .unwrap_or_else(|| panic!("no log at {id}: {:?}", system.ops()))
+}
+
+/// A part whose content is that of its archive or of an archive above it gets no
+/// `dms:UnpackPending` (it would be unpacked without end) but a log of its content with no parts
+/// and the note `archive.recursive`, at the time given, else at its creation; with that log it
+/// passes `checkArchives`. `finishUnpack` notes it in the log of the outer archive with its path.
+/// Another archive among the parts is unpacked as before.
+#[test]
+fn an_archive_containing_itself_gets_no_pending() {
+    let (_, system) = hosts(inside("outer"), vec![]);
+    let system = nested(system, &["outer"], &["room-a"])
+        .with("self", zip_part("self", "ABC"))
+        .with("up", zip_part("up", "sha-outer"))
+        .with("other", zip_part("other", "fff"));
+    let out = crate::content::on_content_at(&system, &json!({ "id": "self" }), Some(NOW)).unwrap();
+    assert_eq!(out["recursive"], json!(true), "{out}");
+    crate::content::on_content(&system, &json!({ "id": "up" })).unwrap();
+    assert!(!system.ops().iter().any(|o| o["type"] == UNPACK_PENDING), "{:?}", system.ops());
+    let log = recursive_log_of(&system, "self");
+    assert_eq!(
+        log,
+        json!({ "op": "attach", "id": "self", "type": UNPACK_LOG, "values": {
+            "sha256": "ABC", "tool": "unknown", "at": NOW, "partCount": 0, "byteCount": 0,
+            "notes": [ { "code": "archive.recursive" } ] } })
+    );
+    assert_eq!(recursive_log_of(&system, "up")["values"]["at"], json!("2026-12-01T10:00:00Z"));
+    // with the log, both pass the transaction hook; the same bytes again write nothing
+    let (_, logged) = hosts(inside("outer"), vec![]);
+    let logged = nested(logged, &["outer"], &["room-a"])
+        .with("self", with_type(zip_part("self", "ABC"), UNPACK_LOG, log["values"].clone()))
+        .with(
+            "up",
+            with_type(
+                zip_part("up", "sha-outer"),
+                UNPACK_LOG,
+                recursive_log_of(&system, "up")["values"].clone(),
+            ),
+        );
+    assert_eq!(check_archives(&logged, &changed(&["self", "up"])).unwrap(), json!({ "checked": 2 }));
+    crate::content::on_content(&logged, &json!({ "id": "self" })).unwrap();
+    assert!(logged.ops().is_empty(), "{:?}", logged.ops());
+    // without a log a part that contains itself is refused like any archive without work
+    let e = check_archives(&system, &changed(&["self"])).unwrap_err();
+    assert_eq!(err_id(&e), "dms.archive_without_work", "{e}");
+    // another archive among the parts is unpacked
+    crate::content::on_content(&system, &json!({ "id": "other" })).unwrap();
+    assert!(
+        system
+            .ops()
+            .contains(&json!({ "op": "attach", "id": "other", "type": UNPACK_PENDING, "values": { "sha256": "fff" } })),
+        "{:?}",
+        system.ops()
+    );
+    // a part with work on earlier content that becomes recursive: the log, then the work ends
+    let (_, system) = hosts(inside("outer"), vec![]);
+    let system = nested(system, &["outer"], &["room-a"]).with(
+        "self",
+        with_type(zip_part("self", "abc"), UNPACK_PENDING, json!({ "sha256": "old" })),
+    );
+    crate::content::on_content_at(&system, &json!({ "id": "self" }), Some(NOW)).unwrap();
+    let ops = system.ops();
+    assert_eq!(
+        ops.iter().filter(|o| o["id"] == "self" && o["type"] == UNPACK_LOG).count(),
+        1,
+        "{ops:?}"
+    );
+    assert_eq!(
+        ops.last().unwrap(),
+        &json!({ "op": "detach", "id": "self", "type": UNPACK_PENDING }),
+        "{ops:?}"
+    );
+
+    // the log of the outer archive names them
+    let (caller, system) = hosts(
+        inside("outer"),
+        vec![zip_part("self", "abc"), zip_part("up", "sha-outer"), zip_part("other", "fff")],
+    );
+    let system = nested(system, &["outer"], &["room-a"]);
+    finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    let log = system.ops().into_iter().find(|o| o["type"] == UNPACK_LOG).unwrap();
+    assert_eq!(
+        log["values"]["notes"],
+        json!([ { "code": "archive.recursive", "path": "self.zip" }, { "code": "archive.recursive", "path": "up.zip" } ]),
+        "{log}"
+    );
+}
+
+/// The search for an archive that contains itself follows `containerOf` as well: a part of a loose
+/// part whose content is that of the archive above the loose hop gets the log, not the work.
+#[test]
+fn an_archive_containing_itself_is_found_across_a_loose_hop() {
+    let mut part = zip_part("p", "sha-b");
+    part["references"] = json!({ "container": ["a"] });
+    let (_, system) = hosts(archive("application/zip", &[]), vec![]);
+    let system = nested(system, &["a", "~b", "top"], &["room-t"]).with("p", part);
+    crate::content::on_content_at(&system, &json!({ "id": "p" }), Some(NOW)).unwrap();
+    assert!(!system.ops().iter().any(|o| o["type"] == UNPACK_PENDING), "{:?}", system.ops());
+    recursive_log_of(&system, "p");
+}
+
+/// `upgradeStock` gives an archive without any unpacking state its work, but not a part that
+/// contains itself and carries its log: the log of its content stands.
+#[test]
+fn upgrade_stock_leaves_an_archive_containing_itself_alone() {
+    let mut f = Fake {
+        typed_queries: true,
+        rooms: json!({ "dms": "r-dms", "dms-work": "dms-work" }),
+        ..Fake::default()
+    };
+    let log = json!({ "sha256": "abc", "tool": "unknown", "at": NOW, "partCount": 0, "byteCount": 0,
+                      "notes": [ { "code": "archive.recursive" } ] });
+    let objects = [
+        with_type(zip_part("self", "abc"), UNPACK_LOG, log),
+        zip_part("other", "fff"),
+        without(archive("application/zip", &[]), UNPACK_PENDING),
+    ];
+    let mut objects: Vec<Value> = objects.into_iter().collect();
+    // the archive `ID` carries the log of its own content
+    objects[2] = with_type(
+        objects[2].clone(),
+        UNPACK_LOG,
+        json!({ "sha256": "abc", "tool": "unzip", "at": NOW, "partCount": 2, "byteCount": 6 }),
+    );
+    for v in objects {
+        f.views.insert(v["id"].as_str().unwrap().into(), v.clone());
+        f.query_items.push(v);
+    }
+    let clerk = Fake {
+        rooms: json!({ "dms": "r-dms" }),
+        room_ids: vec!["r-dms".into()],
+        may_on: vec![("r-dms".into(), "create@dms:Binder".into())],
+        ..Fake::default()
+    };
+    let mut params = json!({});
+    for _ in 0..200 {
+        let out = crate::upgrade::upgrade_stock(&clerk, &f, &params).unwrap();
+        match out.get("next") {
+            Some(n) => params = json!({ "next": n }),
+            None => break,
+        }
+    }
+    let ops = f.ops();
+    assert!(!ops.iter().any(|o| o["id"] == "self" && o["type"] == UNPACK_PENDING), "{ops:?}");
+    assert!(
+        ops.contains(&json!({ "op": "attach", "id": "other", "type": UNPACK_PENDING, "values": { "sha256": "fff" } })),
+        "{ops:?}"
+    );
+}
+
+/// The chain of archives has no length limit of the business: a chain of 31 archives above goes
+/// through (loose below the fourth level). A circle, an archive met twice, is refused with
+/// `dms.container_chain`; 32 archives above with `dms.nesting_limit`, a technical limit of
+/// replacing and deleting parts; by `addParts` and `finishUnpack` alike, and nothing is written.
+#[test]
+fn a_circle_in_the_chain_is_refused() {
+    let chain_of = |n: usize| -> Vec<String> { (0..n).map(|i| format!("c{i:02}")).collect() };
+    let names = chain_of(31);
+    let above: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (caller, system) = hosts(inside("c00"), vec![]);
+    let system = nested(system, &above, &["room-t"]);
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    assert!(system.ops().iter().any(|o| o["reference"] == "dms:Document.containerOf"));
+    // one more: the technical limit
+    let names = chain_of(32);
+    let above: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (caller, system) = hosts(inside("c00"), vec![]);
+    let system = nested(system, &above, &["room-t"]);
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.nesting_limit", "{e}");
+    assert!(
+        e.contains("\"max\":32") && e.contains("\"length\":32") && !e.contains("circle"),
+        "{e}"
+    );
+    assert_eq!(status_of("dms.nesting_limit"), 422);
+    let e = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.nesting_limit", "{e}");
+    assert!(system.ops().is_empty());
+    // a circle below the top: c02 lies in c01 again
+    let (caller, system) = hosts(inside("c00"), vec![]);
+    let mut system = nested(system, &["c00", "c01", "c02"], &["room-t"]);
+    system.views.get_mut("c02").unwrap()["references"]["container"] = json!(["c01"]);
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.container_chain", "{e}");
+    assert!(e.contains("circle"), "{e}");
+    let e = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.container_chain", "{e}");
+    assert!(system.ops().is_empty());
+    // a circle through a loose part
+    let (caller, system) = hosts(inside("c00"), vec![]);
+    let mut system = nested(system, &["c00", "~c01"], &["room-t"]);
+    system.views.get_mut("c01").unwrap()["references"]["containerOf"] = json!(["c00"]);
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.container_chain", "{e}");
+}
+
+/// A tree of archives as `addParts` builds it: `t00` the outermost archive, each `t<i>` inside
+/// `t<i-1>` down to `t<depth>`, as a part or, below the fourth level, as a loose part (created by
+/// the carrier, `looseOf` its archive). Answers the carrier and the ids of the loose parts.
+fn tree(depth: usize) -> (Fake, Vec<String>) {
+    let mut f = Fake {
+        me: CARRIER_ACCOUNT.into(),
+        typed_queries: true,
+        ..Default::default()
+    };
+    let id = |i: usize| format!("t{i:02}");
+    let mut level = 0;
+    let mut views: Vec<Value> = vec![json!({ "id": id(0), "rooms": ["room-t"], "types": [ { "type": DOC } ],
+        "parts": [ { "type": DOC, "attributes": { "title": "t" } } ], "references": {} })];
+    let mut loose = vec![];
+    for i in 1..=depth {
+        let form = crate::loose::part_form(false, level);
+        let mut attrs = json!({ "title": id(i), "archivePath": "x.zip", "archiveId": id(i - 1) });
+        let (up, down) = if form.loose {
+            attrs["looseOf"] = json!(id(i - 1));
+            loose.push(id(i));
+            level = 0;
+            ("containerOf", "looseParts")
+        } else {
+            level += 1;
+            ("container", "parts")
+        };
+        views[i - 1]["references"][down] = json!([id(i)]);
+        views.push(
+            json!({ "id": id(i), "rooms": ["room-t"], "created_by": CARRIER_ACCOUNT, "types": [ { "type": DOC } ],
+            "parts": [ { "type": DOC, "attributes": attrs } ], "references": { up: [id(i - 1)] } }),
+        );
+    }
+    for v in views {
+        f.views.insert(v["id"].as_str().unwrap().into(), v.clone());
+        f.query_items.push(v);
+    }
+    (f, loose)
+}
+
+/// The deepest tree `addParts` builds (32 archives above the last one, whose files lie at the 33rd
+/// level, the limit of the walk that deletes parts) can still be cleared: `plan_delete_parts`
+/// deletes it leaves first, across the loose hops. Its loose hops stay well within the kernel's 16
+/// rounds of hooks when the outermost archive is deleted (one round per loose hop); a level more is
+/// refused by the walk.
+#[test]
+fn the_deepest_tree_can_still_be_cleared() {
+    let max = crate::parts::MAX_DEPTH;
+    let (system, loose) = tree(max);
+    let plan = crate::parts::plan_delete_parts(&system, "t00", 100).unwrap();
+    assert_eq!(plan.deleted, max, "{:?}", plan.ops);
+    assert!(!plan.more);
+    assert_eq!(plan.ops[0], json!({ "op": "delete", "id": format!("t{max:02}") }));
+    assert_eq!(plan.ops.last().unwrap(), &json!({ "op": "delete", "id": "t01" }));
+    assert!(
+        loose.len() < 16,
+        "one round per loose hop and one for the outermost archive: {loose:?}"
+    );
+    // a level more than the walk follows
+    let (system, _) = tree(max + 1);
+    let e = crate::parts::plan_delete_parts(&system, "t00", 100).unwrap_err();
+    assert_eq!(err_id(&e), "dms.container_chain", "{e}");
+}
+
+/// Deleting the outermost archive: the kernel deletes it with its parts (`@partOf`) and runs
+/// `onGone` for each; at an archive of the fourth level that deletes its loose parts, which
+/// `addParts` marked with its id, and the kernel deletes those with their parts in the next round,
+/// down to the next loose hop. Two loose hops take three rounds, and everything goes.
+#[test]
+fn deleting_the_top_archive_takes_deep_loose_parts() {
+    let (system, loose) = tree(10);
+    assert_eq!(loose, vec!["t05".to_string(), "t10".to_string()], "two loose hops");
+    // the kernel: a deleted object takes its parts along (not its loose parts)
+    let with_parts = |id: &str| {
+        let mut out = vec![id.to_string()];
+        let mut at = id.to_string();
+        while let Some(p) = crate::view::listed(&system.views[&at], crate::END_PARTS).into_iter().next() {
+            out.push(p.clone());
+            at = p;
+        }
+        out
+    };
+    let mut deleted: Vec<String> = vec![];
+    let mut round = with_parts("t00");
+    let mut rounds = 0;
+    while !round.is_empty() {
+        rounds += 1;
+        assert!(rounds <= 16, "the kernel settles hooks in at most 16 rounds");
+        let mut next = vec![];
+        for id in &round {
+            let before = system.ops().len();
+            crate::on_gone(&system, &json!({ "id": id, "deleted": true })).unwrap();
+            for op in &system.ops()[before..] {
+                next.extend(with_parts(op["id"].as_str().unwrap()));
+            }
+        }
+        deleted.extend(round);
+        round = next;
+    }
+    assert_eq!(rounds, 3);
+    deleted.sort();
+    let all: Vec<String> = (0..=10).map(|i| format!("t{i:02}")).collect();
+    assert_eq!(deleted, all);
+}
