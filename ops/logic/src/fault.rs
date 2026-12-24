@@ -200,9 +200,8 @@ pub fn legacy_ops(id: &str, view: &Value, fallback: &str, keep_fault: bool) -> (
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let open = attribute(view, CHANNEL, "rejectedOpen")
-        .and_then(Value::as_i64)
-        .unwrap_or(cases.len() as i64);
+    // without `rejectedOpen` the count was cleared: the cases are kept, none is open again
+    let open = attribute(view, CHANNEL, "rejectedOpen").and_then(Value::as_i64).unwrap_or(0);
     if !has_type(view, REJECTED_CASES) && (!cases.is_empty() || open > 0) {
         let at = attribute(view, CHANNEL, "lastRejectedAt").and_then(Value::as_str);
         ops.push(attach_rejected(id, &cases, open.max(0), at));
@@ -221,6 +220,34 @@ pub fn migrate(system: &dyn Host, id: &str, view: &Value, now: &str, keep_fault:
     }
     system.order(&crate::channel::at_version(view, Value::Array(ops)))?;
     Ok(Some(system.get(id)?))
+}
+
+/// Ends a channel's fault after an import that stored its document: the channel read afresh, the
+/// fields of an earlier version emptied (their fault ends here, so it is not attached first) and
+/// `dms:ChannelFault` taken off, in one order of the carrier bound to the version read. Returns
+/// whether the task is to be brought in step (a fault taken off, `failing` made `active`).
+///
+/// The read comes after the import's update of `lastImportAt`, which holds the channel until the
+/// call ends: a report or another import waits, so the version read stays the version written.
+/// Should it change all the same, the bound order fails with `version.changed` and the call with
+/// it (the kernel aborts the whole call on any failed order, so the error cannot be caught and
+/// retried); the client repeats the import as for every `version.changed`.
+pub fn end_by_import(system: &dyn Host, id: &str, now: &str) -> Result<bool, String> {
+    let view = match system.get(id) {
+        Ok(v) => v,
+        Err(e) if crate::is_not_found(&e) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let (mut ops, legacy) = legacy_ops(id, &view, now, false);
+    let faulted = has_type(&view, CHANNEL_FAULT);
+    if faulted {
+        ops.push(detach_fault(id));
+    }
+    if ops.is_empty() {
+        return Ok(false);
+    }
+    system.order(&crate::channel::at_version(&view, Value::Array(ops)))?;
+    Ok(faulted || legacy.activated)
 }
 
 /// `resolveChannel {channel} -> {channel, resolved}`: a person who may write the channel declares

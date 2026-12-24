@@ -19,10 +19,8 @@
 //!    ticket and its links to `concerns`.
 //! 3. As the carrier: `lastImportAt` of the channel (the kernel holds the channel until the order
 //!    ends, so imports into one channel run one after the other and the duplicate check below sees
-//!    every import committed before) and the link `channel`. An import that comes through ends the
-//!    channel's fault: `dms:ChannelFault` is taken off in the same order, and its task in an order
-//!    of its own (refused items, `dms:RejectedCases`, stay). The module writes no `contentHash` any
-//!    more (since 0.6.0-alpha.3).
+//!    every import committed before) and the link `channel`. The module writes no `contentHash`
+//!    any more (since 0.6.0-alpha.3).
 //! 4. Duplicates by the kernel's content hash (`_content.sha256`, hex; the content of every
 //!    document, mails left out), searched as the carrier page by page: one in the same channel
 //!    (by `channel`, or by `source` for documents stored before 0.6.0) refuses the import
@@ -31,16 +29,21 @@
 //!    caller may read them. Beyond [`DUPLICATE_PAGES`] pages of documents with the same content the
 //!    search stops: the document is stored without `duplicateOf` (a limit of the module never
 //!    refuses an item), and only the pages read are checked for the same channel.
+//! 5. An import that stored its document ends the channel's fault (since 0.6.0-alpha.6), as the
+//!    carrier from a fresh read of the channel, bound to its version ([`crate::fault::end_by_import`]):
+//!    `dms:ChannelFault` taken off, the fields of an earlier version emptied (their fault is not
+//!    attached first; refused items, `dms:RejectedCases`, stay), then the task in an order of its
+//!    own. An import refused in step 4 leaves the fault and the task.
 
 use serde_json::{Map, Value, json};
 
 use crate::channel::{bad_channel, closed, may_deliver, not_for_documents, read_channel};
 use crate::time::{is_date, parse_rfc3339};
-use crate::view::{has_type, listed, strings};
+use crate::view::{listed, strings};
 use crate::{
-    CHANNEL, CHANNEL_FAULT, DOCUMENT, END_CHANNEL, END_DUPLICATE, END_SOURCE, Host, LINK_CHANNEL, LINK_CONCERNS, LINK_DUPLICATE,
-    MAIL_MEDIA_TYPE, bad_param, channel_room, created, error, id_list, is_channel_room, media_type_param, module_room, opt_str,
-    reserved_room, reserved_rooms, ticket,
+    CHANNEL, DOCUMENT, END_CHANNEL, END_DUPLICATE, END_SOURCE, Host, LINK_CHANNEL, LINK_CONCERNS, LINK_DUPLICATE, MAIL_MEDIA_TYPE,
+    bad_param, channel_room, created, error, id_list, is_channel_room, media_type_param, module_room, opt_str, reserved_room,
+    reserved_rooms, ticket,
 };
 
 /// Documents with the same content read per page and at most this many pages.
@@ -113,10 +116,9 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     }
 
     // 1: the room; one answer for a channel that does not exist and one without a room
-    let mut channel_view: Option<Value> = None;
     let room = match channel {
         Some(c) => {
-            let (view, ch) = read_channel(system, c).ok_or_else(|| bad_channel(c))?;
+            let (_, ch) = read_channel(system, c).ok_or_else(|| bad_channel(c))?;
             let room = ch.room.clone().ok_or_else(|| bad_channel(c))?;
             // a channel of another module whose import creates other types takes no documents
             // of `dms:import` (mayIngest and myChannels would not offer it for them either)
@@ -135,7 +137,6 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             if let Some(e) = closed(&ch) {
                 return Err(e);
             }
-            channel_view = Some(view);
             room
         }
         None => match room_param {
@@ -192,22 +193,12 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     }
     let doc = created(&caller.order(&Value::Array(ops))?, doc_ref)?;
 
-    // 3: serialize per channel, link it, and take the channel's fault off, as the carrier
-    if let (Some(c), Some(cv)) = (channel, &channel_view) {
-        // the fields of an earlier version: their fault ends with this import, the refused items
-        // are kept
-        let (mut ops, legacy) = crate::fault::legacy_ops(c, cv, now, false);
-        let faulted = has_type(cv, CHANNEL_FAULT);
-        ops.push(json!({ "op": "update", "id": c, "types": { CHANNEL: { "lastImportAt": now } } }));
-        ops.push(json!({ "op": "link", "reference": LINK_CHANNEL, "from": doc, "to": c }));
-        if faulted {
-            ops.push(crate::fault::detach_fault(c));
-        }
-        system.order(&Value::Array(ops))?;
-        // the task goes with the fault, in an order of its own from a fresh read
-        if faulted || legacy.activated {
-            crate::task::sync(system, crate::task::Kind::Channel, c)?;
-        }
+    // 3: serialize per channel, link it, and the duplicate key, as the carrier
+    if let Some(c) = channel {
+        system.order(&json!([
+            { "op": "update", "id": c, "types": { CHANNEL: { "lastImportAt": now } } },
+            { "op": "link", "reference": LINK_CHANNEL, "from": doc, "to": c },
+        ]))?;
     }
     let view = system.get(&doc)?;
     let sha = view
@@ -237,6 +228,12 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         if caller.get(&original).is_ok() {
             out["duplicateOf"] = json!(original);
         }
+    }
+    // 5: an import that stored its document ends the channel's fault, from a fresh read
+    if let Some(c) = channel
+        && crate::fault::end_by_import(system, c, now)?
+    {
+        crate::task::sync(system, crate::task::Kind::Channel, c)?;
     }
     Ok(out)
 }

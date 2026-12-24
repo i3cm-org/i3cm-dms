@@ -515,57 +515,71 @@ fn with_fault(v: Value, run: i64) -> Value {
     )
 }
 
-/// An import into a channel that comes through takes the channel's fault off in the carrier's
-/// order, and its task in an order of its own from a fresh read; refused items stay. A channel
+/// A live carrier with the module room `r-dms` above the channel's room, so that the channel has a
+/// task of the module.
+fn live_hosts(channel: Value) -> (Fake, Fake) {
+    let (caller, mut system) = hosts(vec![]);
+    let mut channel = channel;
+    channel["_version"] = json!(7);
+    system.views.insert(SRC.into(), channel);
+    system.views.insert(
+        ROOM.into(),
+        json!({ "id": ROOM, "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
+    );
+    system.rooms = json!({ "dms": "r-dms" });
+    system.live = true;
+    (caller, system)
+}
+
+fn open_task() -> Value {
+    json!({ "subject": "s", "status": "open", "role": "dms:intakeResponsible" })
+}
+
+/// An import into a channel that stores its document takes the channel's fault off: the carrier's
+/// order of step 3 stays as it was (it holds the channel), then an order of its own from a fresh
+/// read, bound to the channel's version, and the task after it; refused items stay. A channel
 /// `failing` under an earlier version gets its fields emptied, without a fault, and keeps its
 /// refused items in `dms:RejectedCases`. A channel without a fault gets no further write.
 #[test]
 fn an_import_takes_the_fault_and_the_task_off() {
-    let room_view = json!({ "id": ROOM, "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } });
-    let task = json!({ "subject": "s", "status": "open", "role": "dms:intakeResponsible" });
     let faulty = with_part(
-        with_part(with_fault(channel_view("active"), 3), "tasks:Task", task.clone()),
+        with_part(with_fault(channel_view("active"), 3), "tasks:Task", open_task()),
         "dms:RejectedCases",
         json!({ "cases": [{ "code": "x", "ref": "a" }], "open": 1 }),
     );
-    let (caller, mut system) = hosts(vec![]);
-    system.views.insert(SRC.into(), faulty);
-    system.views.insert(ROOM.into(), room_view.clone());
-    system.rooms = json!({ "dms": "r-dms" });
-    system.live = true;
+    let (caller, system) = live_hosts(faulty);
     import(&caller, &system, &params(), NOW).unwrap();
-    let first = system.orders.borrow()[0].clone();
+    let orders = system.orders.borrow().clone();
     assert_eq!(
-        first,
+        orders[0],
         json!([
             { "op": "update", "id": SRC, "types": { "dms:Channel": { "lastImportAt": NOW } } },
             { "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC },
-            { "op": "detach", "id": SRC, "type": "dms:ChannelFault" },
         ])
+    );
+    assert_eq!(
+        orders[1],
+        json!({ "ops": [{ "op": "detach", "id": SRC, "type": "dms:ChannelFault" }], "expectVersions": { SRC: 7 } })
     );
     assert!(system.ops().contains(&json!({ "op": "detach", "id": SRC, "type": "tasks:Task" })));
     let now = system.get(SRC).unwrap();
     assert!(crate::view::has_type(&now, "dms:RejectedCases"));
     assert!(!crate::view::has_type(&now, "dms:ChannelFault") && !crate::view::has_type(&now, "tasks:Task"));
 
-    // the fields of an earlier version: emptied in the same order, no fault attached first
-    let mut legacy = with_part(channel_view("failing"), "tasks:Task", task);
+    // the fields of an earlier version: emptied, no fault attached first
+    let mut legacy = with_part(channel_view("failing"), "tasks:Task", open_task());
     legacy["parts"][0]["attributes"]["errorRun"] = json!(3);
     legacy["parts"][0]["attributes"]["rejectedCases"] = json!([{ "code": "x", "ref": "a" }]);
     legacy["parts"][0]["attributes"]["rejectedOpen"] = json!(1);
-    let (caller, mut system) = hosts(vec![]);
-    system.views.insert(SRC.into(), legacy);
-    system.views.insert(ROOM.into(), room_view);
-    system.rooms = json!({ "dms": "r-dms" });
-    system.live = true;
+    let (caller, system) = live_hosts(legacy);
     import(&caller, &system, &params(), NOW).unwrap();
-    let first = system.orders.borrow()[0].clone();
+    let second = system.orders.borrow()[1].clone();
     assert_eq!(
-        first[0],
+        second["ops"][0],
         json!({ "op": "update", "id": SRC, "types": { "dms:Channel": { "state": "active", "errorRun": null, "rejectedCases": null, "rejectedOpen": null } } })
     );
     assert_eq!(
-        first[1],
+        second["ops"][1],
         json!({ "op": "attach", "id": SRC, "type": "dms:RejectedCases", "values": { "cases": [{ "code": "x", "ref": "a" }], "open": 1, "reportedAt": null } })
     );
     assert!(!system.ops().iter().any(|o| o["type"] == "dms:ChannelFault"));
@@ -574,7 +588,42 @@ fn an_import_takes_the_fault_and_the_task_off() {
     // no fault: the carrier's order as before, nothing else
     let (caller, system) = hosts(vec![]);
     import(&caller, &system, &params(), NOW).unwrap();
-    assert!(!system.ops().iter().any(|o| o["op"] == "detach"));
+    assert_eq!(system.orders.borrow().len(), 1);
+}
+
+/// Two imports into a channel with a fault: the second finds the fault gone (the first took it off,
+/// or a report `ok` or `resolveChannel` did) and plans nothing from what it read before; it links
+/// its document and comes through.
+#[test]
+fn a_second_import_after_the_fault_is_gone_still_links_its_document() {
+    let (caller, system) = live_hosts(with_part(with_fault(channel_view("active"), 4), "tasks:Task", open_task()));
+    import(&caller, &system, &params(), NOW).unwrap();
+    let before = system.orders.borrow().len();
+    assert_eq!(import(&caller, &system, &params(), NOW).unwrap(), json!({ "id": DOC }));
+    let orders = system.orders.borrow();
+    assert_eq!(orders.len(), before + 1, "only the order of step 3: {:?}", &orders[before..]);
+    assert_eq!(
+        orders[before],
+        json!([
+            { "op": "update", "id": SRC, "types": { "dms:Channel": { "lastImportAt": NOW } } },
+            { "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC },
+        ])
+    );
+}
+
+/// An import refused as a duplicate in its channel stores nothing, so it leaves the channel's fault
+/// and its task as they are.
+#[test]
+fn a_duplicate_import_leaves_the_fault_and_the_task() {
+    let dup = other("d-old", "2026-01-01T00:00:00Z", Some(SRC), None);
+    let (caller, mut system) = live_hosts(with_part(with_fault(channel_view("active"), 4), "tasks:Task", open_task()));
+    system.query_items.push(dup);
+    let e = import(&caller, &system, &params(), NOW).unwrap_err();
+    assert!(e.contains("dms.duplicate"), "{e}");
+    let ops = system.ops();
+    assert!(!ops.iter().any(|o| o["op"] == "detach"), "{ops:?}");
+    let now = system.get(SRC).unwrap();
+    assert!(crate::view::has_type(&now, "dms:ChannelFault") && crate::view::has_type(&now, "tasks:Task"));
 }
 
 /// An id that is no channel (an unconverted, frozen scan source; any other object), a channel

@@ -2488,6 +2488,92 @@ fn failing_channels_of_the_stock_get_their_fault() {
     assert_eq!(again["channelFaults"]["channels"], 0);
 }
 
+/// The test host answers `upgradeChannelFaults` with the terms the catalog states.
+#[test]
+fn the_channel_fault_filter_agrees_with_the_catalog() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i3cm/module.ts")).unwrap();
+    let terms: Vec<String> = super::fake::CHANNEL_FAULT_FILTER_FIELDS
+        .iter()
+        .map(|f| format!("{f}.exists()"))
+        .collect();
+    let want = format!(
+        r#"upgradeChannelFaults: {{ type: "dms:Channel", where: "state = 'failing' or {}" }}"#,
+        terms.join(" or ")
+    );
+    assert!(src.contains(&want), "{want}");
+    // every field of an earlier version but the list is a term
+    for f in crate::fault::LEGACY_FIELDS {
+        assert_eq!(super::fake::CHANNEL_FAULT_FILTER_FIELDS.contains(&f), f != "rejectedCases", "{f}");
+    }
+}
+
+/// The step `channelFaults` after a lazy migration: a channel that a report or an import brought
+/// over already is not found again and gets nothing attached; a channel still to bring over is
+/// written bound to the version read.
+#[test]
+fn the_step_after_a_lazy_migration_attaches_nothing() {
+    let legacy = |id: &str, room: &str, version: i64| {
+        let mut v = channel_with(id, room, &[]);
+        for (k, x) in [
+            ("state", json!("failing")),
+            ("errorRun", json!(3)),
+            ("lastError", json!("imap.auth")),
+            ("lastErrorAt", json!(TRIED)),
+        ] {
+            v["parts"][0]["attributes"][k] = x;
+        }
+        v["_version"] = json!(version);
+        v
+    };
+    let room = |id: &str| json!({ "id": id, "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } });
+    let mut f = tenant(
+        vec![room("r-c1"), room("r-c2"), legacy("c1", "r-c1", 4), legacy("c2", "r-c2", 5)],
+        &[],
+    );
+    // c1 brought over by a report before the step runs
+    let view = f.views["c1"].clone();
+    crate::fault::migrate(&f, "c1", &view, TRIED, true).unwrap();
+    apply(&mut f);
+    sync(&mut f);
+    let fault_of = |f: &Fake| {
+        f.views["c1"]["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["type"] == "dms:ChannelFault")
+            .cloned()
+    };
+    let fault_before = fault_of(&f);
+    assert!(fault_before.is_some());
+    let c = clerk();
+    let mut params = json!({});
+    let mut written = vec![];
+    loop {
+        let out = upgrade_stock(&c, &f, &params).unwrap();
+        written.extend(f.orders.borrow().iter().cloned());
+        apply(&mut f);
+        match out.get("next") {
+            Some(n) => params = json!({ "next": n }),
+            None => break,
+        }
+    }
+    let faults: Vec<&Value> = written
+        .iter()
+        .filter(|o| {
+            o["ops"]
+                .as_array()
+                .or(o.as_array())
+                .into_iter()
+                .flatten()
+                .any(|op| op["type"] == "dms:ChannelFault")
+        })
+        .collect();
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert_eq!(faults[0]["expectVersions"], json!({ "c2": 5 }));
+    assert!(faults[0]["ops"].as_array().unwrap().iter().all(|op| op["id"] == "c2"));
+    assert_eq!(fault_of(&f), fault_before, "c1 left as the report left it");
+}
+
 /// A real failure that makes a mark final attaches the task in the same order as the mark; a run
 /// with `retryFailed` deletes the mark, and its task part with it (no detach before a delete).
 #[test]

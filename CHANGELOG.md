@@ -23,8 +23,8 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   `dms:ChannelFault` (`code`, `text`, `since`, `lastAt`, `reportedBy`, `run`: the run of errors
   ingesters report) and `dms:RejectedCases` (`cases`, `open`, `reportedAt`: items refused for good,
   at most 1,000 cases kept, `open` counts on). `reportChannel` with `error` attaches the fault or
-  counts it on; `reportChannel` with `ok` and an `import` into the channel that comes through take
-  it off. **Refused items are no longer lost with a success:** `dms:RejectedCases` stays when the
+  counts it on; `reportChannel` with `ok` and an `import` into the channel that stores its
+  document take it off (an import refused as a duplicate leaves it). **Refused items are no longer lost with a success:** `dms:RejectedCases` stays when the
   stream works again, until `intakeResponsible` or a channel admin clears it (removes the type, or
   empties `cases` and sets `open` to 0).
 - **`resolveChannel {channel}`** declares a channel's fault resolved: the carrier takes the fault
@@ -33,12 +33,16 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 - **Step `channelFaults` of `upgradeStock`** (named filter `upgradeChannelFaults`), before
   `tasks`: each channel with the state `failing` or a fault field of an earlier version gets its
   `dms:ChannelFault` (at least three errors for a `failing` one, so that its task stays) and
-  `dms:RejectedCases`, the fields emptied and `failing` turned into `active`, in one order; counted
-  in `channelFaults: {channels, faults, rejectedCases, activated}`. A channel the step has not
-  reached is brought over by its next `reportChannel`, `setChannelState`, `resolveChannel` or
-  `import`.
+  `dms:RejectedCases`, the fields emptied and `failing` turned into `active`, in one order bound
+  to the channel's version; counted in `channelFaults: {channels, faults, rejectedCases,
+  activated}`. A channel the step has not reached (also one with refused cases but without
+  `rejectedOpen`, which its filter cannot find) is brought over by its next `reportChannel`,
+  `setChannelState`, `resolveChannel` or `import`.
 - Views `channelFaults` and `rejectedCases`; the profiles that read channels read both types,
   `intakeResponsible`, `channelAdmin` and `sourceAdmin` also clear refused items.
+- Both types require `dms:Channel`: while either is attached the kernel refuses to detach
+  `dms:Channel`. A module that owns an adopted channel's object gives the channel up through
+  `dms`, not by detaching `dms:Channel` itself.
 
 ### Changed
 

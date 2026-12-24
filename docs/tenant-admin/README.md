@@ -236,7 +236,7 @@ person and takes it off when the need is gone. A task names a **role**, not a pe
 
 | Task | Role | Attached to | Subject (example) | Taken off when |
 |---|---|---|---|---|
-| a channel made by `dms` is failing (its fault counts three error reports in a row) | `dms:intakeResponsible` | the channel | `Channel "Scanner 2" failing since 2026-12-18T10:00:00Z; 4 errors in a row, last imap.auth at …` | the fault ends: the channel works again (`reportChannel` with `ok`, or an `import` that comes through) or someone calls `resolveChannel`; also while the channel is `paused` or `retired` (`setChannelState`; `active` again brings the task back while the fault stands). Up to 0.6.0-alpha.5 also `setChannelState` with `active` |
+| a channel made by `dms` is failing (its fault counts three error reports in a row) | `dms:intakeResponsible` | the channel | `Channel "Scanner 2" failing since 2026-12-18T10:00:00Z; 4 errors in a row, last imap.auth at …` | the fault ends: the channel works again (`reportChannel` with `ok`, or an `import` that stores its document) or someone calls `resolveChannel`; also while the channel is `paused` or `retired` (`setChannelState`; `active` again brings the task back while the fault stands). Up to 0.6.0-alpha.5 also `setChannelState` with `active` |
 | a rendering given up (the last stage failed three times) | `dms:preparationResponsible` | the document's rendering record | `Rendering of document <id> given up: stage docling failed 3 times` | `retry`, `dismiss` (since 0.6.0-alpha.4), a later success, `md` written another way, or the record goes with its document |
 | an unpacking given up (failed three times) | `dms:preparationResponsible` | the archive's unpacking record | `Unpacking of document <id> given up: failed 3 times` | `retry`, `dismiss` (since 0.6.0-alpha.4), a later success, or the record goes with its archive |
 | an object `upgradeStock` passes over for good (failed three times) | `dms:stockResponsible` | the failure mark | `Stock upgrade passes over <id> in step binders after 3 failures: rights.denied` | `retryFailed`, `acceptFailure` (since 0.6.0-alpha.4), or the mark is deleted |
@@ -255,12 +255,17 @@ of their own on it, which the module writes:
 - `dms:RejectedCases`: items the system refused for good (a message naming an object the importer
   cannot read, say). They **stay when the stream works again**, until a person has looked at them:
   `intakeResponsible` or a channel admin clears them by removing the type from the channel (or
-  emptying `cases` and setting `open` to 0). The view `dms:rejectedCases` lists them.
+  emptying `cases` and setting `open` to 0). The view `dms:rejectedCases` lists them. An open
+  intake task keeps naming the refused items in its subject until the channel's next report.
 
 The state `failing` is gone: a channel with errors stays `active` and carries a fault. Channels
 `failing` under an earlier version become `active` with a fault through `upgradeStock` (step
 `channelFaults`) or at their next report. A channel adopted from another
 module gets no task of `dms`: the module that owns it runs its process and may attach its own task.
+While a fault or refused items are attached to a channel, the kernel keeps `dms:Channel` on it:
+the module that owns an adopted channel's object cannot detach `dms:Channel` itself; it gives the
+channel up through `dms` (until `dms` offers an operation for that, resolve the fault with
+`resolveChannel` and remove the refused items first).
 
 **Known limit:** a channel on another module's object (for example a mailbox) that lies in a room
 outside the module's rooms gets no intake task when it fails, because the module's carrier may not

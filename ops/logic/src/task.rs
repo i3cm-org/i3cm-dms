@@ -411,8 +411,9 @@ pub fn channel_subject_of(view: &Value) -> String {
     let s = |t: &str, n: &str| attribute(view, t, n).and_then(Value::as_str).map(String::from);
     let i = |t: &str, n: &str| attribute(view, t, n).and_then(Value::as_i64);
     let name = s(crate::CHANNEL, "name").unwrap_or_default();
-    // the fields of an earlier version read as the fault they become, so that the subject stays
-    // the same once they are brought over
+    // the fields of an earlier version read as the fault they become, so that the subject mostly
+    // stays the same once they are brought over; it changes once where the fields name no time
+    // (the fault then takes its time from the last report or the channel's creation)
     let fault = crate::fault::Fault::of(view).or_else(|| crate::fault::legacy_fault(view, ""));
     let (since, run, last, at) = match &fault {
         Some(f) => (Some(f.since.clone()), f.run, Some(f.code.clone()), Some(f.last_at.clone())),

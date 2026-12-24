@@ -499,14 +499,28 @@ their parameters, answers and errors in the client contract
 - `import` takes `channel` (alias `source`): a channel whose `ingestTypes` lack
   `dms:Document` is `dms.bad_channel`; the right to deliver is checked before
   the state; it links `dms:Document.channel` and sets `lastImportAt` of the
-  channel. Since 0.6.0-alpha.6 an import that comes through takes the channel's
-  fault off in the same order, and its task after it.
+  channel. Since 0.6.0-alpha.6 an import that stores its document (not one refused
+  as `dms.duplicate`) takes the channel's fault off afterwards, in an order of the
+  carrier's own from a fresh read of the channel bound to its version (the update of
+  `lastImportAt` holds the channel until the call ends), and its task after it.
 - **Fields of earlier versions** (since 0.6.0-alpha.6). A channel that still
   carries `failing` or a fault field of 0.6.0-alpha.5 or earlier is brought
   over (as by the step `channelFaults` of `upgradeStock`) by the carrier,
   bound to the version read, before `reportChannel`, `setChannelState` or
   `resolveChannel` write; `import` and `resolveChannel` empty the fields
   without attaching the fault they end.
+- **Clearing refused items by hand.** Whoever removes `dms:RejectedCases` or
+  sets its `open` to 0 writes the part directly; the subject of an open intake
+  task keeps naming the refused items until the next report brings it up to
+  date.
+- **The channel type stays while its parts are attached.** `dms:ChannelFault`
+  and `dms:RejectedCases` require `dms:Channel`: the kernel refuses to detach
+  `dms:Channel` while either is attached (`integrity.violated`,
+  `type.precondition`). `dms` itself never detaches `dms:Channel`. Another
+  module that owns an adopted channel's object cannot detach `dms:Channel`
+  itself while a fault or refused items are attached; it gives the channel up
+  through `dms`. Until `dms` has an operation for that, the fault is resolved
+  (`resolveChannel`) and the refused items removed first.
 - The hook `guardChannel` (phase `before`, on `create` and `update` of
   `dms:Channel` and on `link` and `unlink` at its end `channelRoom`) refuses
   writers other than the module's carriers that change `kind`, `ingestTypes`
@@ -1006,7 +1020,13 @@ The steps, in this order:
    errors in a row (`code` from `lastError`, `unknown` without one; `since` from
    `failingSince`, else `lastErrorAt`; `run` from `errorRun`, at least 3 for a
    channel that was `failing`, so that its task stays); a `dms:RejectedCases`
-   when it had refused items. A task the channel carries stays. Counted in
+   when it had refused items (`open` from `rejectedOpen`, 0 without it: a count an earlier
+   version emptied is not brought back). A task the channel carries stays. The named filter cannot
+   ask for the list `rejectedCases`; earlier versions wrote it only with `rejectedOpen`, so a
+   channel with cases but without that count is not found by the step and is brought over at its
+   next report, state change, resolve or import. Each channel is written bound to the version
+   read: one a report or an import brought over meanwhile fails the call with `version.changed`,
+   and the next pass finds it in step. Counted in
    `channelFaults`: `channels` (looked at), `faults`, `rejectedCases`
    (attached) and `activated`. Before step 12, so that the tasks are planned
    from the faults.
@@ -1459,7 +1479,7 @@ next step) and `status` (the HTTP status).
 | `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes` or `ingestRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |
 | `dms.channel_retired` | 409 | `import`: the channel is retired |
-| `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`, `resolveChannel`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel) |
+| `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |
 | `dms.not_an_archive` | 422 | `addParts`, `finishUnpack`: the document has no unpacking record or is not an archive of `needsUnpack`; `retry` with `what: "unpack"`: the document is no archive and has no unpacking record |
 | `dms.too_many_parts` | 422 | `addParts`: the tree of the outermost archive would exceed 10,000 parts or 4 GiB; `finishUnpack`: more archives inside to release than it can page through |
 | `dms.outermost_not_unpacked` | 422 | `addParts`: an archive inside another whose outermost archive has no unpacking record |

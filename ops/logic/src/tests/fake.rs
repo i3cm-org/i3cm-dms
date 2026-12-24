@@ -12,6 +12,19 @@ pub const ID: &str = "00000000-0000-0000-0000-000000000001";
 /// of the loose objects the module created.
 pub const CARRIER_ACCOUNT: &str = "acct-carrier";
 
+/// The fields of an earlier version that the named filter `upgradeChannelFaults` asks for, besides
+/// `state = 'failing'`, in its order.
+pub const CHANNEL_FAULT_FILTER_FIELDS: [&str; 8] = [
+    "failingSince",
+    "lastErrorAt",
+    "lastError",
+    "lastErrorText",
+    "lastErrorBy",
+    "errorRun",
+    "rejectedOpen",
+    "lastRejectedAt",
+];
+
 /// A host in one identity: serves object views it can read (each end cut at 100 ids and named in
 /// `referencesTruncated`, as the kernel does), `ends` per object and end, one query result, and
 /// records the orders; every order answers with `created`. Errors come in the kernel's JSON form.
@@ -279,8 +292,15 @@ impl Fake {
                     || crate::view::attribute(v, crate::CHANNEL, "state").and_then(Value::as_str) == Some("failing"))
                     && v["references"]["channelRoom"].as_array().is_some_and(|a| !a.is_empty())
             }
-            // `state = 'failing' or <a fault field of an earlier version>.exists()`
-            "ChannelFaults" => crate::view::has_type(v, crate::CHANNEL) && crate::fault::has_legacy(v),
+            // as the catalog states it (`state = 'failing' or <field>.exists() or …`; the
+            // agreement with module.ts is a test of its own): the list `rejectedCases` is no term
+            "ChannelFaults" => {
+                crate::view::has_type(v, crate::CHANNEL)
+                    && (crate::view::attribute(v, crate::CHANNEL, "state").and_then(Value::as_str) == Some("failing")
+                        || CHANNEL_FAULT_FILTER_FIELDS
+                            .iter()
+                            .any(|f| crate::view::attribute(v, crate::CHANNEL, f).is_some_and(|x| !x.is_null())))
+            }
             "TaskRenderRecords" => crate::task::given_up(crate::RENDER_RECORD, |n| crate::view::attribute(v, crate::RENDER_RECORD, n)),
             "TaskUnpackRecords" => crate::task::given_up(crate::UNPACK_RECORD, |n| crate::view::attribute(v, crate::UNPACK_RECORD, n)),
             "TaskMarks" => {
@@ -848,6 +868,19 @@ impl Fake {
                             "reference.type_lost",
                             "the type still has links",
                             json!({ "id": id, "type": t, "end": end }),
+                        ));
+                    }
+                    // the kernel refuses to detach a host type while a type that requires it is
+                    // attached (`type.precondition`)
+                    if t == crate::CHANNEL
+                        && let Some(part) = [crate::CHANNEL_FAULT, crate::REJECTED_CASES]
+                            .iter()
+                            .find(|p| crate::view::has_type(&v, p))
+                    {
+                        return fail(error(
+                            "integrity.violated",
+                            "a type attached requires the type",
+                            json!({ "id": id, "type": t, "requiredBy": part, "check": "type.precondition" }),
                         ));
                     }
                     for key in ["types", "parts"] {

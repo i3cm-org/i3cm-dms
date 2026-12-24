@@ -2517,3 +2517,52 @@ fn a_closed_task_is_opened_again_and_a_new_failure_gets_a_fresh_one() {
     report(&system, json!({ "ok": true }));
     assert!(task_ops(&system).is_empty(), "{:?}", system.ops());
 }
+
+/// `dms:ChannelFault` and `dms:RejectedCases` require `dms:Channel`: the kernel refuses to detach
+/// `dms:Channel` while either is attached (`integrity.violated`, `type.precondition`), and takes it
+/// once both are off in the same order. The module itself never orders a detach of `dms:Channel`
+/// or of its facet `dms:ScanSource` (it deletes a channel whole), so no path of its own runs into
+/// the refusal.
+#[test]
+fn the_channel_type_stays_while_its_parts_are_attached() {
+    let ch = with_part(
+        with_fault(channel(CH, "c", "folder", "active", Some("r-c")), 3),
+        "dms:RejectedCases",
+        json!({ "cases": [], "open": 1 }),
+    );
+    let mut system = Fake::default().with(CH, ch.clone());
+    system.live = true;
+    let e = system
+        .order(&json!([{ "op": "detach", "id": CH, "type": "dms:Channel" }]))
+        .unwrap_err();
+    assert!(e.contains("integrity.violated") && e.contains("type.precondition"), "{e}");
+    let mut system = Fake::default().with(CH, ch);
+    system.live = true;
+    system
+        .order(&json!([
+            { "op": "detach", "id": CH, "type": "dms:ChannelFault" },
+            { "op": "detach", "id": CH, "type": "dms:RejectedCases" },
+            { "op": "detach", "id": CH, "type": "dms:Channel" },
+        ]))
+        .unwrap();
+
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).unwrap();
+        for line in src.lines().filter(|l| l.contains("\"detach\"")) {
+            for t in [
+                "\"type\": CHANNEL }",
+                "\"type\": CHANNEL,",
+                "\"type\": SCAN_SOURCE",
+                "dms:Channel\"",
+                "dms:ScanSource\"",
+            ] {
+                assert!(!line.contains(t), "{}: {line}", path.display());
+            }
+        }
+    }
+}

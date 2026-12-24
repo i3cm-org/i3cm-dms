@@ -1942,7 +1942,13 @@ fn fault_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Resul
         .unwrap_or(FALLBACK_TIME)
         .to_string();
     let (ops, done) = crate::fault::legacy_ops(id, view, &fallback, true);
-    order(system, run, ops)?;
+    // bound to the version read: a report or an import that brought the channel over meanwhile
+    // makes the order fail (`version.changed`), the call ends and the next pass finds the channel
+    // in step or passes over it, as for any failing write
+    if !ops.is_empty() {
+        system.order(&crate::channel::at_version(view, Value::Array(ops)))?;
+        run.moved += 1;
+    }
     run.report.faults_attached += u64::from(done.fault);
     run.report.faults_rejected += u64::from(done.rejected);
     run.report.faults_activated += u64::from(done.activated);
