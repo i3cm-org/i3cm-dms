@@ -523,7 +523,7 @@ their parameters, answers and errors in the client contract
   resolves the fault (`resolveChannel`) and removes the refused items; then the
   owning module detaches `dms:Channel` or deletes its object. The ingester is
   stopped first because `reportChannel` still attaches a fault or refused items
-  on a paused or retired channel.
+  on a paused or retired channel. Deleting the object needs `delete` on `*` in its rooms, or else `delete` on every type it carries, so a module that holds `delete` only on its own types cannot delete it either while a fault or refused items are attached.
 - The hook `guardChannel` (phase `before`, on `create` and `update` of
   `dms:Channel` and on `link` and `unlink` at its end `channelRoom`) refuses
   writers other than the module's carriers that change `kind`, `ingestTypes`

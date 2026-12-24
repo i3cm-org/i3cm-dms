@@ -267,7 +267,7 @@ the kernel refuses to detach `dms:Channel`. Someone with `dms:intakeResponsible`
 admin) first stops the ingester, resolves the fault (`resolveChannel`) and removes the refused
 items; then the owning module detaches `dms:Channel` or deletes its object. The ingester is
 stopped first because `reportChannel` still attaches a fault or refused items on a paused or
-retired channel.
+retired channel. Deleting the object needs `delete` on `*` in its rooms, or else `delete` on every type it carries, so a module that holds `delete` only on its own types cannot delete it either while a fault or refused items are attached.
 
 **Known limit:** a channel on another module's object (for example a mailbox) that lies in a room
 outside the module's rooms gets no intake task when it fails, because the module's carrier may not
