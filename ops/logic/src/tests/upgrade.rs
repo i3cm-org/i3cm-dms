@@ -462,6 +462,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "renderRecords": { "created": 6, "existing": 0, "withoutRecord": 0, "detached": 5, "frozen": 1, "doclingBacklog": 4 },
             "unpackRecords": { "created": 4, "existing": 0, "withoutRecord": 0, "detached": 1, "stateEnded": 3, "frozen": 1, "waiting": 1, "stale": 1 },
             "missingRecords": { "render": 2, "unpack": 0, "stageUnknown": 1 },
+            "unpackTypes": { "hashesSet": 0, "hashesUnknown": 0, "records": 0, "pending": 2, "logs": 1, "partsDeleted": 0, "deleted": 0, "frozen": 0 },
             "mdplain": { "checked": 7, "written": 7 },
             "binders": { "linked": 2, "present": 0, "unlinked": 1, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0 },
@@ -521,12 +522,24 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             .all(|o| !(o["op"] == "detach" && (o["id"] == "d06" || o["id"] == "d15")))
     );
     assert_eq!(created_for(&f, "d15")[0].0, "dms:UnpackRecord");
-    // unpacking: started without an attempt is stale, with one no state, waiting stays
-    let state = |id: &str| created_for(&f, id)[0].1.get("unpackState").cloned();
-    assert_eq!(state("d07"), Some(json!("stale")));
-    assert_eq!(state("d08"), None);
-    assert_eq!(state("d09"), Some(json!("waiting")));
-    assert_eq!(created_for(&f, "d08")[0].1["unpackOutcome"], "ok");
+    // unpacking, since 0.7.0 as types at the archives that are not frozen, without a record:
+    // started without an attempt (leftover parts) and waiting get the work, the attempt closed ok
+    // its log
+    for id in ["d07", "d08", "d09"] {
+        assert!(created_for(&f, id).is_empty(), "{id}: no record");
+    }
+    let ops = f.ops();
+    for id in ["d07", "d09"] {
+        assert!(
+            ops.contains(&json!({ "op": "attach", "id": id, "type": "dms:UnpackPending", "values": { "sha256": format!("sha-{id}") } })),
+            "{id}"
+        );
+    }
+    assert!(
+        ops.contains(&json!({ "op": "attach", "id": "d08", "type": "dms:UnpackLog", "values": {
+        "sha256": "sha-d08", "tool": "unknown", "at": TRIED, "partCount": 2, "byteCount": 20 } })),
+        "{ops:?}"
+    );
     // missing records: a frozen PDF without md, a PNG; a PDF with md as stage unknown; no DOCX with
     // md, no mail
     assert_eq!(created_for(&f, "d10")[0].1["hasMd"], false);
@@ -572,14 +585,22 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
     // the second run: nothing to write; the searches no longer find frozen documents with their new
     // record, frozen binders and the documents of a binder kept at it are counted again
     apply(&mut f);
-    let again = up_to_report(&f);
+    let mut again = up_to_report(&f);
     assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
+    // the record of the frozen archive stays, only read: unmigratable
+    let next = again.as_object_mut().unwrap().remove("next").unwrap();
+    assert_eq!(
+        (next["step"].clone(), next["unmigratable"]["count"].clone()),
+        (json!("report"), json!(1)),
+        "{next}"
+    );
     assert_eq!(
         again,
         json!({
             "renderRecords": { "created": 0, "existing": 0, "withoutRecord": 0, "detached": 0, "frozen": 0, "doclingBacklog": 0 },
             "unpackRecords": { "created": 0, "existing": 0, "withoutRecord": 0, "detached": 0, "stateEnded": 0, "frozen": 0, "waiting": 0, "stale": 0 },
             "missingRecords": { "render": 0, "unpack": 0, "stageUnknown": 0 },
+            "unpackTypes": { "hashesSet": 0, "hashesUnknown": 0, "records": 1, "pending": 0, "logs": 0, "partsDeleted": 0, "deleted": 0, "frozen": 1 },
             "mdplain": { "checked": 7, "written": 0 },
             "binders": { "linked": 0, "present": 1, "unlinked": 0, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0 },
@@ -590,12 +611,11 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "contentPending": { "documents": 0, "removed": 0, "staled": 0, "cleared": 0 },
             "channelFaults": { "channels": 0, "faults": 0, "rejectedCases": 0, "activated": 0 },
             "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0 },
-            "frozenSkipped": 2,
+            "frozenSkipped": 3,
             "doclingBacklog": 0,
             "failed": 0,
             "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
             "more": true,
-            "next": { "step": "report", "after": null, "pass": 1 },
         })
     );
 }
@@ -612,6 +632,8 @@ fn every_step_is_repeatable_on_its_own() {
             task_stock()
         } else if step.name().starts_with("input") {
             input_stock()
+        } else if matches!(step, Step::ArchiveHashes | Step::OpenRuns | Step::UnpackPending | Step::UnpackLogs) {
+            types_stock()
         } else {
             stock()
         };
@@ -884,7 +906,7 @@ fn edge_cases_of_the_steps() {
     inner["references"]["container"] = json!(["e01"]);
     let mut f = tenant(
         vec![
-            // an archive in an archive not unpacked yet: waits
+            // an archive in an archive not unpacked yet: its own work at once
             doc("e01", Some(ZIP)),
             ur("rec-e01", "e01", json!({ "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 })),
             inner,
@@ -926,9 +948,15 @@ fn edge_cases_of_the_steps() {
             .find(|v| v["parts"][0]["type"] == "dms:UnpackRecord" && v["parts"][0]["attributes"]["documentId"] == doc)
             .map(|v| v["parts"][0]["attributes"].get("unpackState").cloned())
     };
-    assert_eq!(state_of("e02"), Some(Some(json!("waiting"))), "the inner archive waits");
-    assert_eq!(state_of("e07"), Some(Some(json!("waiting"))));
+    // since 0.7.0 the archives that are not frozen carry their work, an inner one at once; only the
+    // frozen one gets a record
+    let pending = |doc: &str| f.views[doc]["types"].to_string().contains("dms:UnpackPending");
+    for id in ["e01", "e02", "e07"] {
+        assert!(pending(id), "{id}: {}", f.views[id]);
+        assert_eq!(state_of(id), None, "{id}: no record");
+    }
     assert_eq!(state_of("e08"), Some(Some(json!("stale"))));
+    assert!(!pending("e08"), "frozen: no work");
     assert_eq!(f.views["e08"]["parts"][0]["attributes"]["unpackState"], "started", "frozen: stays");
     let e05: Vec<&Value> = f
         .views
@@ -996,7 +1024,7 @@ fn one_call_creates_several_records_under_their_own_names() {
     unique.dedup();
     assert_eq!(unique.len(), refs.len(), "{refs:?}");
     assert!(
-        refs.contains(&"dms-rr-d01".to_string()) && refs.contains(&"dms-ur-d07".to_string()),
+        refs.contains(&"dms-rr-d01".to_string()) && refs.contains(&"dms-ur-d15".to_string()),
         "{refs:?}"
     );
 }
@@ -1346,8 +1374,8 @@ fn in_step(f: &Fake, id: &str) -> bool {
     };
     match &id[..1] {
         "a" => !has("dms:Rendition") && records("dms:RenderRecord") == 1,
-        "b" => !has("dms:UnpackAttempt") && records("dms:UnpackRecord") == 1,
-        "c" => f.views[id]["parts"][0]["attributes"].get("unpackState").is_none() && records("dms:UnpackRecord") == 1,
+        "b" => !has("dms:UnpackAttempt") && has("dms:UnpackLog") && records("dms:UnpackRecord") == 0,
+        "c" => f.views[id]["parts"][0]["attributes"].get("unpackState").is_none() && has("dms:UnpackPending"),
         "d" => records("dms:RenderRecord") == 1,
         "e" => f.texts.contains_key(&(id.to_string(), "dms:mdplain".to_string())),
         _ => f.views["x1"]["references"]["items"]
@@ -1479,7 +1507,7 @@ fn the_steps_find_their_work_through_named_filters() {
         }
     }
     let missing = format!(
-        "_content.exists() and ((renderRecord.empty() and _content.mediaType in ({}) and (_texts.md.empty() or _content.mediaType in ({}))) or (unpackRecord.empty() and _content.mediaType in ({})))",
+        "_content.exists() and ((renderRecord.empty() and _content.mediaType in ({}) and (_texts.md.empty() or _content.mediaType in ({}))) or (unpackRecord.empty() and partCount.empty() and _freezable = true and not(_frozen = true) and _content.mediaType in ({})))",
         q(&render),
         q(&crate::docling::DOCLING_AFTER_TYPES),
         q(&crate::unpack::ARCHIVES)
@@ -1502,6 +1530,26 @@ fn the_steps_find_their_work_through_named_filters() {
         ),
         ("upgradeMissingRecord", "dms:Document", missing),
         ("upgradeMdplain", "dms:Document", "_texts.md.exists()".to_string()),
+        (
+            "upgradeArchiveHashes",
+            "dms:Document",
+            "archiveId.exists() and archiveSha256.empty() and not(_frozen = true)".to_string(),
+        ),
+        (
+            "upgradeOpenRuns",
+            "dms:UnpackRecord",
+            "unpackOutcome = 'partial' or unpackState in ('waiting', 'stale')".to_string(),
+        ),
+        (
+            "upgradeUnpackPending",
+            "dms:UnpackRecord",
+            "unpackState.empty() and not(unpackOutcome in ('partial', 'ok', 'empty', 'skipped'))".to_string(),
+        ),
+        (
+            "upgradeUnpackLogs",
+            "dms:UnpackRecord",
+            "unpackState.empty() and unpackOutcome in ('ok', 'empty', 'skipped')".to_string(),
+        ),
         ("upgradeBinder", "dms:Binder", "documents.exists()".to_string()),
         (
             "upgradeChannel",
@@ -2223,6 +2271,9 @@ fn the_step_content_pending_settles_marked_documents() {
             json!({ "op": "delete", "id": "rp1" }),
             json!({ "op": "update", "id": "up1", "types": { "dms:UnpackRecord": { "caughtUp": null } } }),
             json!({ "op": "update", "id": "p1", "types": { "dms:Document": { "contentPending": null } } }),
+            // the record caught up comes over as the work type of 0.7.0
+            json!({ "op": "attach", "id": "p1", "type": "dms:UnpackPending", "values": { "sha256": "sha-p1" } }),
+            json!({ "op": "delete", "id": "up1" }),
         ]
     );
     apply(&mut f);
@@ -2277,6 +2328,103 @@ fn task_stock() -> Fake {
     )
 }
 
+/// Unpacking records of 0.6 and their parts: an open run with a part of it and one of an earlier run,
+/// a record closed ok, one failed, one with leftover parts, and one of a frozen archive.
+fn types_stock() -> Fake {
+    let archive = |id: &str, parts: &[&str]| {
+        let mut v = doc(id, Some(ZIP));
+        if !parts.is_empty() {
+            v["references"]["parts"] = json!(parts);
+        }
+        v
+    };
+    let part = |id: &str, of: &str, run: Option<i64>| {
+        let mut v = doc(id, Some(PDF));
+        v["parts"][0]["attributes"]["archiveId"] = json!(of);
+        if let Some(r) = run {
+            v["parts"][0]["attributes"]["archiveRun"] = json!(r);
+        }
+        v["references"]["container"] = json!([of]);
+        v
+    };
+    let ur = |id: &str, of: &str, attrs: Value| {
+        let mut a = attrs;
+        a["documentId"] = json!(of);
+        a["inputSha256"] = json!(format!("sha-{of}"));
+        record(id, "dms:UnpackRecord", a)
+    };
+    tenant(
+        vec![
+            archive("z1", &["zp1", "zp2"]),
+            part("zp1", "z1", Some(2)),
+            part("zp2", "z1", Some(1)),
+            ur(
+                "u1",
+                "z1",
+                json!({ "unpackOutcome": "partial", "unpackRun": 2, "unpackParts": 1, "unpackBytes": 1, "unpackTries": 0 }),
+            ),
+            archive("z2", &[]),
+            ur(
+                "u2",
+                "z2",
+                json!({ "unpackOutcome": "ok", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 1, "unpackTool": "unzip" }),
+            ),
+            archive("z3", &[]),
+            ur(
+                "u3",
+                "z3",
+                json!({ "unpackOutcome": "failed", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 2 }),
+            ),
+            archive("z4", &["zp4"]),
+            part("zp4", "z4", None),
+            ur(
+                "u4",
+                "z4",
+                json!({ "unpackState": "stale", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 }),
+            ),
+            frozen(archive("z5", &[])),
+            ur(
+                "u5",
+                "z5",
+                json!({ "unpackOutcome": "ok", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 1 }),
+            ),
+        ],
+        &[],
+    )
+}
+
+/// The steps of 0.7.0 bring the unpacking records over: hashes at the parts of the run, the work
+/// type for open and failed records, a log for closed ones, leftover parts deleted; the record of a
+/// frozen archive stays; a second run writes nothing.
+#[test]
+fn records_become_part_types_and_go() {
+    let mut f = types_stock();
+    let (out, _, _) = upgrade_all(&mut f);
+    let t = &out["unpackTypes"];
+    assert_eq!(
+        [&t["hashesSet"], &t["pending"], &t["logs"], &t["partsDeleted"], &t["deleted"]],
+        [&json!(1), &json!(3), &json!(1), &json!(1), &json!(4)],
+        "{out}"
+    );
+    assert!(t["hashesUnknown"].as_u64() >= Some(2) && t["frozen"].as_u64() >= Some(1), "{out}");
+    let attrs = |id: &str| f.views[id]["parts"][0]["attributes"].clone();
+    assert_eq!(attrs("zp1")["archiveSha256"], "sha-z1");
+    assert!(attrs("zp1").get("archiveRun").is_none());
+    assert!(attrs("zp2").get("archiveSha256").is_none(), "a part of an earlier run is left");
+    let has = |id: &str, t: &str| f.views[id]["types"].to_string().contains(t);
+    for id in ["z1", "z3", "z4"] {
+        assert!(has(id, "dms:UnpackPending"), "{id}");
+    }
+    assert!(has("z2", "dms:UnpackLog") && !has("z2", "dms:UnpackPending"));
+    assert!(!f.views.contains_key("zp4"), "leftover parts go");
+    for r in ["u1", "u2", "u3", "u4"] {
+        assert!(!f.views.contains_key(r), "{r}");
+    }
+    assert!(f.views.contains_key("u5") && !has("z5", "dms:UnpackPending"), "frozen: stays");
+    let (again, _, orders) = upgrade_all(&mut f);
+    assert_eq!(orders, 0, "{again}");
+}
+
 /// Records without `inputSha256`: of documents with content, of one without, of one gone.
 fn input_stock() -> Fake {
     tenant(
@@ -2326,7 +2474,9 @@ fn the_step_input_sha256_fills_records_once() {
         json!({ "renderRecords": 2, "unpackRecords": 2, "filled": 2, "replaced": 0, "withoutContent": 2 })
     );
     assert_eq!(f.views["rr1"]["parts"][0]["attributes"]["inputSha256"], "sha-d1");
-    assert_eq!(f.views["ur1"]["parts"][0]["attributes"]["inputSha256"], "sha-z1");
+    // the unpacking record comes over as the work type of its archive, and goes
+    assert!(!f.views.contains_key("ur1"));
+    assert!(f.views["z1"]["types"].to_string().contains("dms:UnpackPending"));
     assert!(f.views["rr2"]["parts"][0]["attributes"].get("inputSha256").is_none());
     assert_eq!(f.views["rr3"]["parts"][0]["attributes"]["inputSha256"], "known");
     let (again, _, _) = upgrade_all(&mut f);
@@ -2376,12 +2526,9 @@ fn the_step_tasks_gives_open_objects_their_task_once() {
         )
     );
     assert_eq!(task("rr2"), None, "a PDF's text layer hands on to docling");
-    assert_eq!(
-        task("ur1"),
-        Some(
-            json!({ "subject": "Unpacking of document gone given up: failed 3 times", "status": "open", "role": "dms:preparationResponsible" })
-        )
-    );
+    // the unpacking record given up got its task, and went (its document is gone) in the steps of
+    // 0.7.0, the task part with it
+    assert!(!f.views.contains_key("ur1"));
     assert_eq!(
         task("uf1"),
         Some(
@@ -2393,9 +2540,10 @@ fn the_step_tasks_gives_open_objects_their_task_once() {
     // repeatable: nothing written the second time
     let (again, _, orders) = upgrade_all(&mut f);
     assert_eq!(orders, 0, "{again}");
+    // the unpacking record went in the first run
     assert_eq!(
         again["tasks"],
-        json!({ "channels": 4, "renderRecords": 1, "unpackRecords": 1, "marks": 1,
+        json!({ "channels": 4, "renderRecords": 1, "unpackRecords": 0, "marks": 1,
                 "attached": 0, "updated": 0, "detached": 0, "foreign": 1, "blocked": 0, "denied": 0 })
     );
 }

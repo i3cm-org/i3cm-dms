@@ -1,5 +1,8 @@
 //! Records of rendering and unpacking as objects of their own (`dms:RenderRecord`,
-//! `dms:UnpackRecord` in the work room), found by `documentId`.
+//! `dms:UnpackRecord` in the work room), found by `documentId`. Since 0.7.0 the module creates no
+//! unpacking records (an archive carries `dms:UnpackPending` and `dms:UnpackLog`, see
+//! [`crate::archives`]); those of earlier versions are only read, settled and deleted here, and
+//! brought over by `upgradeStock`.
 //!
 //! A record carries copies of its document (`hasMd`, `mediaType`) that can drift apart from it
 //! (redacting and restoring run no hooks). An operation goes in three steps:
@@ -8,7 +11,7 @@
 //! 2. **guard** in the caller's identity ([`guard`]): read right on the document (unless it is
 //!    gone), write right on the record and the right `derive` on the document (writing its
 //!    derived texts, also when it is frozen); nothing is written for a caller who fails it;
-//! 3. **decide** per operation ([`render_start`], [`unpack_start`], [`retry_start`]) and, when the
+//! 3. **decide** per operation ([`render_start`], [`retry_start`]) and, when the
 //!    work turns out to be done, **heal** as the carrier ([`heal`]) and answer with success and a
 //!    marker `done`. An error would take back the whole order, the correction too (no savepoints).
 //!
@@ -17,7 +20,6 @@
 //! | the document is gone | deletes its records of both kinds | `{"id", "done": "document_gone"}` |
 //! | `md` is there, the record said `hasMd = false` | corrects the copies | `{"id", "done": "md_present"}` |
 //! | `render`, `retry`: the document has no content any more | deletes its rendering record | `{"id", "done": "no_content"}` |
-//! | `addParts`, `finishUnpack`: the archive has no content any more | deletes its unpacking record | `{"id", "done": "no_content"}` |
 //!
 //! [`reset_render_values`] and [`reset_unpack_values`] put a record back to "not tried yet"; the
 //! hooks and `retry` share them, so that every way of starting again clears the same fields.
@@ -409,9 +411,7 @@ pub fn read_record_state(system: &dyn Host, type_: &'static str, id: &str) -> Re
     let mut records = records;
     let mut reset = Map::new();
     if let (Some(doc), Some((_, view))) = (&document, records.first_mut()) {
-        // an archive inside another that is not finished waits, as a new one would
-        let waiting = type_ == UNPACK_RECORD && is_stale(view, type_, doc) && crate::content::waits(system, doc)?;
-        reset = catch_up_values(view, type_, doc, waiting);
+        reset = catch_up_values(view, type_, doc, false);
         apply(view, type_, &reset);
     }
     Ok(RecordState {
@@ -562,7 +562,9 @@ fn caught_up(record: &str, view: &Value, type_: &str, caught: &[&str], document:
 /// its records; empty without the mark:
 ///
 /// * a record of a kind the current media type no longer has goes (an unpacking record whose
-///   archive still has parts is set `stale` instead, for a clerk's `retry`, and caught up);
+///   archive still has parts is set `stale` instead, for a clerk's `retry`, and caught up); an
+///   unpacking record goes as well once the archive carries the unpacking types of 0.7.0
+///   (`dms:UnpackPending`, its failure, or `dms:UnpackLog`);
 /// * once every record left caught up (`caughtUp`, or in `caught`), the mark is emptied and so is
 ///   `caughtUp` at the records; at a frozen document, which cannot be written, the records say
 ///   `caughtUp` instead;
@@ -586,15 +588,21 @@ pub fn settle_ops(system: &dyn Host, id: &str, caught: &[&str]) -> Result<(Vec<V
     let has_parts =
         !crate::view::listed(&document, crate::END_PARTS).is_empty() || !crate::view::listed(&document, crate::END_LOOSE_PARTS).is_empty();
     let frozen = is_frozen(&document);
+    // an archive whose unpacking the types of 0.7.0 carry has no use for a record any more
+    let since_types =
+        crate::archives::is_pending(&document) || crate::archives::has_failure(&document) || crate::archives::log_sha(&document).is_some();
     let mut ops = vec![];
     let mut kept: Vec<(String, &'static str, bool)> = vec![];
     let mut in_step = true;
     for (kind, wanted) in [
         (RENDER_RECORD, renderable(media.as_deref())),
-        (UNPACK_RECORD, unpackable(media.as_deref())),
+        (UNPACK_RECORD, unpackable(media.as_deref()) && !since_types),
     ] {
         for (r, rv) in find_records(system, kind, id)? {
-            if wanted {
+            if kind == UNPACK_RECORD && since_types && !caught.contains(&r.as_str()) {
+                ops.push(json!({ "op": "delete", "id": r }));
+                done.removed += 1;
+            } else if wanted {
                 let up = caught_up(&r, &rv, kind, caught, &document);
                 in_step &= up;
                 let flagged = attribute(&rv, kind, CAUGHT_UP).and_then(Value::as_bool) == Some(true);
@@ -789,22 +797,6 @@ pub fn render_start(state: &RecordState, docling: bool) -> Result<Decision, Stri
     Ok(Decision::Proceed)
 }
 
-/// `addParts` and `finishUnpack`: a gone document is done. A frozen archive is unpacked like any
-/// other, into loose parts.
-pub fn unpack_start(state: &RecordState) -> Result<Decision, String> {
-    if state.gone() {
-        return Ok(Decision::Done(Healing::DocumentGone));
-    }
-    if state.record().is_none() {
-        return Err(error(
-            "dms.not_an_archive",
-            "the document is not an archive that is unpacked",
-            json!({ "id": state.id, "hint": "only documents in the unpackers' work list are unpacked" }),
-        ));
-    }
-    Ok(Decision::Proceed)
-}
-
 /// `retry`: only a gone document is done; otherwise `retry` resets the record (and creates a
 /// missing one), it never heals `md_present`.
 pub fn retry_start(state: &RecordState) -> Decision {
@@ -923,14 +915,6 @@ pub fn check_content(document: &Value, id: &str, want: &str) -> Result<(), Strin
         ));
     }
     Ok(())
-}
-
-/// The start of `addParts` and `finishUnpack` in its order: read, guard, decide, heal.
-pub fn start_unpack(caller: &dyn Host, system: &dyn Host, id: &str) -> Result<Start, String> {
-    let state = read_record_state(system, UNPACK_RECORD, id)?;
-    guard(caller, &state)?;
-    let decision = unpack_start(&state)?;
-    finish(system, state, decision)
 }
 
 fn finish(system: &dyn Host, state: RecordState, decision: Decision) -> Result<Start, String> {

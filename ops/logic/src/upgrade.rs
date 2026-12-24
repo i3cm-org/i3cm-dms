@@ -19,13 +19,17 @@
 //!    OCR judged `ok` or `poor`) is marked `doclingBacklog = true`: it belongs to the backlog. A mail, or a
 //!    media type no tool family handles, gets no record: the old one is only detached.
 //! 2. **Unpacking records** ([`Step::UnpackAttempts`], [`Step::UnpackStates`]): each document with
-//!    an attached `dms:UnpackAttempt` or with `unpackState` gets a `dms:UnpackRecord` with the
-//!    fields of the old attempt. `unpackState = waiting` stays `waiting`; `started` with an attached
+//!    an attached `dms:UnpackAttempt` or with `unpackState` gets, since 0.7.0, the types of its
+//!    state when it is not frozen (`dms:UnpackLog` for an attempt closed with a result, else
+//!    `dms:UnpackPending`), and a frozen one a `dms:UnpackRecord` with the
+//!    fields of the old attempt, as before. `unpackState = waiting` stays `waiting`; `started` with an attached
 //!    attempt gives no state; `started` without one (leftover parts after new content) gives
 //!    `stale`. The old attempt is detached and `unpackState` ended.
 //! 3. **Missing records** ([`Step::MissingRecords`]): each document with content whose media type
 //!    a tool family handles, without `md` and without a record, gets one as with new content
-//!    (`onContent`), frozen documents too; each archive without an unpacking record gets one. A PDF
+//!    (`onContent`), frozen documents too; each archive that is not frozen and has no unpacking
+//!    state at all (no record, no `dms:UnpackPending`, no `dms:UnpackLog`) gets `dms:UnpackPending`
+//!    (since 0.7.0; earlier versions created an unpacking record). A PDF
 //!    or image with `md` but without a record gets one with `hasMd = true`, `mdNote = "stage
 //!    unknown"` and `doclingBacklog = true`. Other documents with `md` get none.
 //! 4. **`mdplain`** ([`Step::Mdplain`]): each document with `md` gets `mdplain` cut again and
@@ -89,6 +93,22 @@
 //!     with a parent, subtasks or a recurrence (`blocked`), writes the carrier may not make
 //!     (`denied`) are left and counted. A task of the module closed under an earlier version of
 //!     `tasks` is opened again (`updated`). Objects stay in the step's search while they are open; those whose task is in step write nothing.
+//!
+//! 13a.–13d. run between [`Step::TaskUnpackRecords`] and [`Step::TaskMarks`], after every step
+//!     that reads unpacking records.
+//! 13a. **Archive hashes** ([`Step::ArchiveHashes`], since 0.7.0): each part that is not frozen gets
+//!     `archiveSha256`, the hash of the archive's content it belongs to, where the archive's
+//!     record tells it (see [`archive_hash`]); `archiveRun` is ended.
+//! 13b. **Open runs** ([`Step::OpenRuns`], since 0.7.0): unpacking records of a run that was open,
+//!     of an archive that waited, or of leftover parts become `dms:UnpackPending` at the archive
+//!     (leftover parts of earlier content deleted first, budgeted); the record goes.
+//! 13c. **Unpacking to do** ([`Step::UnpackPending`], since 0.7.0): records not tried yet or failed
+//!     become `dms:UnpackPending`; the record goes.
+//! 13d. **Unpacking logs** ([`Step::UnpackLogs`], since 0.7.0): records closed with `ok`, `empty` or
+//!     `skipped` become `dms:UnpackLog`; the record goes. Records of frozen documents stay in steps
+//!     13b to 13d, only read (counted as `frozen` and as unmigratable). Operators pause the unpacking
+//!     drones (`paused` at their drone configuration) before the run: the steps delete records a
+//!     drone of an earlier version may hold a lock on.
 //!
 //! **Work is found by a search.** Each step queries a named filter of the catalog
 //! ([`Step::query`]) that finds what is not brought over yet; an object brought over drops out of
@@ -182,18 +202,16 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
-use crate::content::waits;
+use crate::archives::{ARCHIVE_SHA, attach_pending, has_failure, is_pending, log_sha, part_sha, pending_for, pending_sha, update_pending};
 use crate::docling::{DOCLING_AFTER_TYPES, Queue, docling_after};
 use crate::mdplain::{Current, MAX_MD_BYTES, Plain, cut, mdplain_ops};
-use crate::records::{
-    find_record_ids, find_records, new_render_record, new_unpack_record, record_media_type, render_ref, renderable, unpack_ref, unpackable,
-};
+use crate::records::{find_record_ids, find_records, new_render_record, record_media_type, render_ref, renderable, unpack_ref, unpackable};
 use crate::task;
 use crate::view::{all_ends, attribute, has_text, has_type, is_frozen, is_mail, listed, strings};
 use crate::{
     BINDER, CHANNEL, DOCUMENT, END_CHANNEL, END_CONCERNS, END_DOCUMENTS, END_ITEMS, END_SOURCE, Host, LINK_BINDER_ITEMS, LINK_CHANNEL,
-    LINK_RENDER_RECORD, LINK_UNPACK_RECORD, RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK, UNPACK_RECORD, UPGRADE_FAILURE,
-    WORK_ROOM, bad_param, error, is_clerk_in, is_not_found, module_room,
+    LINK_RENDER_RECORD, LINK_UNPACK_RECORD, RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK, UNPACK_LOG, UNPACK_RECORD,
+    UPGRADE_FAILURE, WORK_ROOM, bad_param, error, is_clerk_in, is_not_found, module_room,
 };
 
 /// Objects handled per section.
@@ -279,12 +297,16 @@ pub enum Step {
     TaskChannels,
     TaskRenderRecords,
     TaskUnpackRecords,
+    ArchiveHashes,
+    OpenRuns,
+    UnpackPending,
+    UnpackLogs,
     TaskMarks,
     Report,
 }
 
 impl Step {
-    pub const ALL: [Step; 20] = [
+    pub const ALL: [Step; 24] = [
         Step::ClearFailures,
         Step::RenderRecords,
         Step::UnpackAttempts,
@@ -303,6 +325,10 @@ impl Step {
         Step::TaskChannels,
         Step::TaskRenderRecords,
         Step::TaskUnpackRecords,
+        Step::ArchiveHashes,
+        Step::OpenRuns,
+        Step::UnpackPending,
+        Step::UnpackLogs,
         Step::TaskMarks,
         Step::Report,
     ];
@@ -314,6 +340,10 @@ impl Step {
             Step::UnpackAttempts => "unpackAttempts",
             Step::UnpackStates => "unpackStates",
             Step::MissingRecords => "missingRecords",
+            Step::ArchiveHashes => "archiveHashes",
+            Step::OpenRuns => "openRuns",
+            Step::UnpackPending => "unpackPending",
+            Step::UnpackLogs => "unpackLogs",
             Step::Mdplain => "mdplain",
             Step::Binders => "binders",
             Step::Channels => "channels",
@@ -353,6 +383,10 @@ impl Step {
             Step::UnpackAttempts => (DOCUMENT, Some("@dms:upgradeUnpackAttempt")),
             Step::UnpackStates => (DOCUMENT, Some("@dms:upgradeUnpackState")),
             Step::MissingRecords => (DOCUMENT, Some("@dms:upgradeMissingRecord")),
+            Step::ArchiveHashes => (DOCUMENT, Some("@dms:upgradeArchiveHashes")),
+            Step::OpenRuns => (UNPACK_RECORD, Some("@dms:upgradeOpenRuns")),
+            Step::UnpackPending => (UNPACK_RECORD, Some("@dms:upgradeUnpackPending")),
+            Step::UnpackLogs => (UNPACK_RECORD, Some("@dms:upgradeUnpackLogs")),
             Step::Mdplain => (DOCUMENT, Some("@dms:upgradeMdplain")),
             Step::Binders => (BINDER, Some("@dms:upgradeBinder")),
             Step::Channels => (DOCUMENT, Some("@dms:upgradeChannel")),
@@ -845,7 +879,9 @@ pub struct Report {
     pub render_frozen: u64,
     /// Rendering records created with `doclingBacklog = true`.
     pub render_backlog: u64,
-    /// Unpacking records created from attached `dms:UnpackAttempt` or `unpackState`.
+    /// Unpacking states taken from attached `dms:UnpackAttempt` or `unpackState`: since 0.7.0 as
+    /// `dms:UnpackPending` or `dms:UnpackLog` at a document that is not frozen (counted in
+    /// `unpackTypes` as well), as a record at a frozen one.
     pub unpack_created: u64,
     /// Documents with an old attempt or state that had an unpacking record already.
     pub unpack_existing: u64,
@@ -863,8 +899,24 @@ pub struct Report {
     pub unpack_stale: u64,
     /// Rendering records created for documents without `md` and without a record.
     pub missing_render: u64,
-    /// Unpacking records created for archives without one.
+    /// Archives without any unpacking state that got `dms:UnpackPending` (since 0.7.0; earlier
+    /// versions created an unpacking record).
     pub missing_unpack: u64,
+    /// Parts given `archiveSha256` (step `archiveHashes`), and parts whose content of the archive
+    /// cannot be told: left without, for the next unpacking to reconcile.
+    pub hashes_set: u64,
+    pub hashes_unknown: u64,
+    /// Unpacking records looked at in the steps `openRuns`, `unpackPending` and `unpackLogs`.
+    pub types_records: u64,
+    /// `dms:UnpackPending` attached or moved to the current content, `dms:UnpackLog` attached.
+    pub types_pending: u64,
+    pub types_logs: u64,
+    /// Parts of earlier content deleted for records with leftover parts (`stale`).
+    pub types_parts_deleted: u64,
+    /// Unpacking records deleted once brought over (also those of documents gone or no archive).
+    pub types_deleted: u64,
+    /// Unpacking records of frozen documents: left, only read.
+    pub types_frozen: u64,
     /// Rendering records created for PDFs and images with `md` but without a record
     /// (`mdNote = "stage unknown"`, `doclingBacklog = true`).
     pub missing_stage_unknown: u64,
@@ -968,7 +1020,7 @@ impl Report {
     /// Everything left at frozen objects: old records and states at frozen documents, links
     /// `concerns` at frozen documents and to frozen binders.
     pub fn frozen_skipped(&self) -> u64 {
-        self.render_frozen + self.unpack_frozen + self.binders_frozen_documents + self.binders_frozen_links
+        self.render_frozen + self.unpack_frozen + self.types_frozen + self.binders_frozen_documents + self.binders_frozen_links
     }
 
     /// Counts an object passed over (in each step that passes it; listed once).
@@ -997,6 +1049,11 @@ impl Report {
             },
             "missingRecords": {
                 "render": self.missing_render, "unpack": self.missing_unpack, "stageUnknown": self.missing_stage_unknown,
+            },
+            "unpackTypes": {
+                "hashesSet": self.hashes_set, "hashesUnknown": self.hashes_unknown, "records": self.types_records,
+                "pending": self.types_pending, "logs": self.types_logs, "partsDeleted": self.types_parts_deleted,
+                "deleted": self.types_deleted, "frozen": self.types_frozen,
             },
             "mdplain": { "checked": self.mdplain_checked, "written": self.mdplain_written },
             "binders": {
@@ -1670,6 +1727,8 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usi
         Step::UnpackAttempts => unpack_record(system, run, id, &view, true).map(|s| (0, s)),
         Step::UnpackStates => unpack_record(system, run, id, &view, false).map(|s| (0, s)),
         Step::MissingRecords => missing_records(system, run, id, &view).map(|s| (0, s)),
+        Step::ArchiveHashes => archive_hash(system, run, id, &view).map(|s| (0, s)),
+        Step::OpenRuns | Step::UnpackPending | Step::UnpackLogs => unpack_types(system, run, step, id, &view).map(|s| (0, s)),
         Step::Mdplain => mdplain(system, run, id, &view).map(|b| (b, false)),
         Step::Channels => channel_link(system, run, id, &view).map(|s| (0, s)),
         Step::Readers => readers_step(system, run, id, &view).map(|s| (0, s)),
@@ -2131,7 +2190,35 @@ fn unpack_record(system: &dyn Host, run: &mut Run, id: &str, view: &Value, attem
     let mut ops = vec![];
     if run.unpacked.contains(id) || !find_record_ids(system, UNPACK_RECORD, id)?.is_empty() {
         r.unpack_existing += 1;
+    } else if (unpackable(record_media_type(view).as_deref()) || state == Some("stale")) && !is_frozen(view) {
+        // since 0.7.0 a document that is not frozen gets the types of its state at once, in the
+        // order that detaches the old attempt: no record in between
+        let values = carried_unpack_values(view, id, state);
+        let record = json!({ "parts": [{ "type": UNPACK_RECORD, "attributes": values }] });
+        let current = crate::view::content_sha(view).filter(|_| !is_mail(view));
+        if let Some(sha) = current.filter(|_| unpackable(record_media_type(view).as_deref())) {
+            let at = |n: &str| attribute(&record, UNPACK_RECORD, n).and_then(Value::as_str);
+            let closed = state.is_none() && matches!(at("unpackOutcome"), Some("ok" | "empty" | "skipped"));
+            if closed && !has_type(view, UNPACK_LOG) {
+                ops.push(json!({ "op": "attach", "id": id, "type": UNPACK_LOG, "values": log_values(&record, sha) }));
+                r.types_logs += 1;
+            } else if !closed
+                && !has_failure(view)
+                && let Some(op) = pending_for(id, view, sha)
+            {
+                ops.push(op);
+                r.types_pending += 1;
+            }
+        }
+        run.unpacked.insert(id.to_string());
+        r.unpack_created += 1;
+        match state {
+            Some("waiting") => r.unpack_waiting += 1,
+            Some("stale") => r.unpack_stale += 1,
+            _ => {}
+        }
     } else if unpackable(record_media_type(view).as_deref()) || state == Some("stale") {
+        // a frozen document keeps its state, only read: the record of earlier versions
         ops.extend(create_record(
             UNPACK_RECORD,
             LINK_UNPACK_RECORD,
@@ -2201,17 +2288,221 @@ fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> 
             run.report.missing_stage_unknown += 1;
         }
     }
-    if unpackable(Some(media.as_str())) && find_record_ids(system, UNPACK_RECORD, id)?.is_empty() {
+    // an archive without any unpacking state gets the work of 0.7.0 (a frozen one stays as it is)
+    if unpackable(Some(media.as_str())) && !is_frozen(view) && find_record_ids(system, UNPACK_RECORD, id)?.is_empty() {
         if has_type(view, UNPACK) || attribute(view, DOCUMENT, "unpackState").is_some_and(|v| !v.is_null()) {
             earlier = true;
-        } else {
-            let state = if waits(system, view)? { Some("waiting") } else { None };
-            ops.extend(new_unpack_record(id, state, crate::view::content_sha(view)));
+        } else if let Some(sha) = crate::view::content_sha(view)
+            && !has_failure(view)
+            && let Some(op) = pending_for(id, view, sha)
+        {
+            ops.push(op);
             run.unpacked.insert(id.to_string());
             run.report.missing_unpack += 1;
         }
     }
     Ok(order(system, run, ops)? && !earlier)
+}
+
+/// Step `archiveHashes` (since 0.7.0) for one part (or loose part) without `archiveSha256` that is not
+/// frozen: it gets the hash of the archive's content it belongs to, and `archiveRun` is ended, bound
+/// to the part's version. The archive's unpacking record says which: its work on the current
+/// content (`inputSha256`, else the deprecated `contentHash`, else the current content) and the
+/// part made in its run (`archiveRun` equal to the record's `unpackRun`, or the record counts no
+/// runs), unless the record says its parts are left over from earlier content (`stale`). Without a record, an archive whose `dms:UnpackLog` is of its current content takes a part
+/// made before runs were counted. Otherwise the part is left as it is (counted as `hashesUnknown`,
+/// and as unmigratable): the next unpacking of the archive reconciles it like a part of earlier
+/// content. Returns whether the step cannot bring it over.
+fn archive_hash(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
+    if is_frozen(view) || part_sha(view).is_some() {
+        return Ok(is_frozen(view));
+    }
+    let Some(archive) = attribute(view, DOCUMENT, "archiveId").and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    let av = match system.get(archive) {
+        Ok(v) => v,
+        Err(e) if is_not_found(&e) => {
+            run.report.hashes_unknown += 1;
+            return Ok(true);
+        }
+        Err(e) => return Err(e),
+    };
+    let Some(current) = crate::view::content_sha(&av).map(String::from) else {
+        run.report.hashes_unknown += 1;
+        return Ok(true);
+    };
+    let part_run = attribute(view, DOCUMENT, "archiveRun").and_then(Value::as_i64);
+    let records = find_records(system, UNPACK_RECORD, archive)?;
+    let known = match records.first() {
+        Some((_, rv)) => {
+            let input = attribute(rv, UNPACK_RECORD, "inputSha256")
+                .and_then(Value::as_str)
+                .filter(|h| !h.is_empty())
+                .map(String::from)
+                .or_else(|| {
+                    attribute(&av, DOCUMENT, "contentHash")
+                        .and_then(Value::as_str)
+                        .and_then(|h| h.strip_prefix(crate::HASH_PREFIX))
+                        .map(String::from)
+                })
+                .unwrap_or_else(|| current.clone());
+            let record_run = attribute(rv, UNPACK_RECORD, "unpackRun").and_then(Value::as_i64).filter(|r| *r > 0);
+            // leftover parts (`stale`) are of earlier content, whatever the record's input says
+            let stale = attribute(rv, UNPACK_RECORD, "unpackState").and_then(Value::as_str) == Some("stale");
+            !stale && input.eq_ignore_ascii_case(&current) && record_run.is_none_or(|r| part_run == Some(r))
+        }
+        None => log_sha(&av).is_some_and(|l| l.eq_ignore_ascii_case(&current)) && part_run.is_none(),
+    };
+    if !known {
+        run.report.hashes_unknown += 1;
+        return Ok(true);
+    }
+    let ops = json!([{ "op": "update", "id": id, "types": { DOCUMENT: { ARCHIVE_SHA: current, "archiveRun": null } } }]);
+    system.order(&crate::channel::at_version(view, ops))?;
+    run.moved += 1;
+    run.report.hashes_set += 1;
+    Ok(false)
+}
+
+/// Steps `openRuns`, `unpackPending` and `unpackLogs` (since 0.7.0) for one unpacking record: the
+/// record becomes the types at its archive and goes, in one order bound to the versions of the
+/// record and the archive as read.
+///
+/// * `openRuns`: a run that was open (`partial`) or an archive that waited (`waiting`) gets
+///   `dms:UnpackPending` for its current content; the parts of the run stay and are reconciled by
+///   the next unpacking (those the step `archiveHashes` gave the current hash are kept). Leftover
+///   parts of earlier content (`stale`) are deleted first, at most 50 per call, those of the current
+///   content kept; then the archive gets `dms:UnpackPending` when it is still an archive.
+/// * `unpackPending`: a record not tried yet or failed: `dms:UnpackPending` for the current content.
+///   A failure count of the record is not carried over: the kernel counts again.
+/// * `unpackLogs`: a record closed with `ok`, `empty` or `skipped`: `dms:UnpackLog` with the fields
+///   of the record (the tool, or `unknown`; the time of the last try, else the record's creation;
+///   `partCount`, `byteCount`, `total`; the note as a note's code, `skipped` and `dismissed` as
+///   notes). A record on content other than the current gets `dms:UnpackPending` instead.
+///
+/// A record whose document is gone, has no content or is no archive goes without more. A record of
+/// a frozen document stays (only read): counted as `frozen` and unmigratable. Returns whether the
+/// step cannot bring it over.
+fn unpack_types(system: &dyn Host, run: &mut Run, step: Step, record: &str, rv: &Value) -> Result<bool, String> {
+    run.report.types_records += 1;
+    let at = |name: &str| attribute(rv, UNPACK_RECORD, name);
+    let Some(doc) = at("documentId").and_then(Value::as_str) else {
+        return Ok(true);
+    };
+    let delete = json!({ "op": "delete", "id": record });
+    let mut versions = Map::new();
+    if let Some(v) = rv.get("_version").filter(|v| v.is_number()) {
+        versions.insert(record.to_string(), v.clone());
+    }
+    let dv = match system.get(doc) {
+        Ok(v) => v,
+        Err(e) if is_not_found(&e) => {
+            system.order(&json!({ "ops": [delete], "expectVersions": versions }))?;
+            run.moved += 1;
+            run.report.types_deleted += 1;
+            return Ok(false);
+        }
+        Err(e) => return Err(e),
+    };
+    if is_frozen(&dv) {
+        run.report.types_frozen += 1;
+        return Ok(true);
+    }
+    if let Some(v) = dv.get("_version").filter(|v| v.is_number()) {
+        versions.insert(doc.to_string(), v.clone());
+    }
+    let current = crate::view::content_sha(&dv).filter(|_| !is_mail(&dv)).map(String::from);
+    let archive = current.is_some() && unpackable(record_media_type(&dv).as_deref());
+    let mut ops = vec![];
+    if step == Step::OpenRuns && at("unpackState").and_then(Value::as_str) == Some("stale") {
+        let keep = current.clone();
+        let select = move |_: &str, pv: &Value| keep.is_none() || part_sha(pv) != keep.as_deref();
+        let parts = crate::parts::plan_delete_some(system, doc, crate::parts::PARTS_PER_CALL, &select)?;
+        run.report.types_parts_deleted += parts.deleted as u64;
+        if parts.more {
+            // the parts go first; the record stays in the step's search until none is left
+            system.order(&Value::Array(parts.ops))?;
+            run.moved += 1;
+            return Ok(false);
+        }
+        ops.extend(parts.ops);
+    }
+    let pending = |ops: &mut Vec<Value>, run: &mut Run, sha: &str| {
+        if has_failure(&dv) {
+            return;
+        }
+        if is_pending(&dv) {
+            if pending_sha(&dv) != Some(sha) {
+                ops.push(update_pending(doc, sha));
+                run.report.types_pending += 1;
+            }
+        } else {
+            ops.push(attach_pending(doc, sha));
+            run.report.types_pending += 1;
+        }
+    };
+    if let (true, Some(sha)) = (archive, current.as_deref()) {
+        let input = at("inputSha256").and_then(Value::as_str).filter(|h| !h.is_empty()).unwrap_or(sha);
+        match step {
+            Step::UnpackLogs if input.eq_ignore_ascii_case(sha) => {
+                if !has_type(&dv, UNPACK_LOG) {
+                    ops.push(json!({ "op": "attach", "id": doc, "type": UNPACK_LOG, "values": log_values(rv, sha) }));
+                    run.report.types_logs += 1;
+                }
+            }
+            _ => pending(&mut ops, run, sha),
+        }
+    }
+    ops.push(delete);
+    run.report.types_deleted += 1;
+    system.order(&json!({ "ops": ops, "expectVersions": versions }))?;
+    run.moved += 1;
+    Ok(false)
+}
+
+/// The values of `dms:UnpackLog` from an unpacking record closed with a result.
+pub fn log_values(rv: &Value, sha: &str) -> Value {
+    let at = |name: &str| attribute(rv, UNPACK_RECORD, name).filter(|v| !v.is_null());
+    let mut v = Map::new();
+    v.insert("sha256".into(), json!(sha));
+    v.insert(
+        "tool".into(),
+        at("unpackTool")
+            .cloned()
+            .filter(|t| t.as_str().is_some_and(|s| !s.is_empty()))
+            .unwrap_or(json!(crate::unpack::UNKNOWN_TOOL)),
+    );
+    if let Some(t) = at("unpackToolVersion") {
+        v.insert("toolVersion".into(), t.clone());
+    }
+    let when = at("unpackTriedAt")
+        .cloned()
+        .or_else(|| rv.get("created_at").filter(|c| c.is_string()).cloned())
+        .unwrap_or(json!("1970-01-01T00:00:00Z"));
+    v.insert("at".into(), when);
+    v.insert("partCount".into(), at("unpackParts").cloned().unwrap_or(json!(0)));
+    v.insert("byteCount".into(), at("unpackBytes").cloned().unwrap_or(json!(0)));
+    if let Some(t) = at("unpackTotal") {
+        v.insert("total".into(), t.clone());
+    }
+    let mut notes = vec![];
+    if let Some(n) = at("unpackNote").and_then(Value::as_str) {
+        let code: String = n.split([':', ';']).next().unwrap_or(n).trim().chars().take(100).collect();
+        if !code.is_empty() {
+            notes.push(json!({ "code": code }));
+        }
+    }
+    if at("unpackOutcome").and_then(Value::as_str) == Some("skipped") && !notes.iter().any(|n| n["code"] == "skipped") {
+        notes.push(json!({ "code": "skipped" }));
+    }
+    if at("dismissed").and_then(Value::as_bool) == Some(true) && !notes.iter().any(|n| n["code"] == "dismissed") {
+        notes.push(json!({ "code": "dismissed" }));
+    }
+    if !notes.is_empty() {
+        v.insert("notes".into(), Value::Array(notes));
+    }
+    Value::Object(v)
 }
 
 /// Whether two `mdplain` texts are the same but for a byte order mark, line endings (`\r\n`, `\r`),

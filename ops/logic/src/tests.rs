@@ -108,12 +108,21 @@ fn module_declares_carriers_operations_and_hook() {
     // images come from the renderers through the module; a clerk edits and deletes them only
     assert!(clerk.contains(r#"{ sign: "+", art: ["write", "delete"], types: ["dms:Image"], room: "root" }"#));
     assert_eq!(clerk.matches("dms:Image").count(), 1, "the clerk names images once: no create");
-    // the unpacker records attempts and creates nothing; the carrier creates and deletes parts only
+    // the unpacker locks and fails the work type and creates nothing; the carrier creates and
+    // deletes parts only
     let unpacker = &flat[flat.find(r#"name: "unpacker""#).unwrap()..flat.find(r#"name: "importer""#).unwrap()];
     assert_eq!(unpacker.matches("dms:Document").count(), 1, "the unpacker names documents once");
     assert!(unpacker.contains(r#"{ sign: "+", art: ["read", "derive"], types: ["dms:Document"], room: "root" }"#));
-    assert!(unpacker.contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:UnpackRecord"], room: "dms-work" }"#));
-    assert_eq!(unpacker.matches(r#"sign: "+""#).count(), 2, "two rights");
+    assert!(unpacker.contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:UnpackPending"], room: "root" }"#));
+    assert!(unpacker.contains(r#"{ sign: "+", art: ["read"], types: ["dms:UnpackLog"], room: "root" }"#));
+    assert!(!unpacker.contains("dms:UnpackRecord"), "no records of unpacking any more");
+    assert_eq!(unpacker.matches(r#"sign: "+""#).count(), 3, "three rights");
+    // the transaction hook, run once at the end of an order
+    assert!(flat.contains(r#"{ name: "checkArchives", hookOnly: true }"#));
+    assert!(flat.contains(
+        r#"{ type: "dms:Document", phase: "transaction", on: ["create", "content", "attach", "detach", "part"], op: "checkArchives" }"#
+    ));
+    assert!(component.contains(r#""checkArchives" =>"#));
     // the carrier deletes documents without a condition; the code deletes only parts of the archive
     assert!(flat.contains(r#"{ sign: "+", art: ["delete"], types: ["dms:Document"], room: "root" }"#));
     // the core checks a conditional create of a carrier in a module operation at the end of the
@@ -322,7 +331,7 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.6.0-alpha.5", minKernel: "0.12.7""#));
+    assert!(flat.contains(r#"version: "0.6.0-alpha.5", minKernel: "0.13.0""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
     assert!(cargo.contains(r#"version = "0.6.0-alpha.5""#), "workspace version");
 }
@@ -535,7 +544,14 @@ fn work_lists_leave_out_no_frozen_document() {
             "{name}"
         );
     }
-    assert!(flat.contains(r#"needsUnpack: { type: "dms:UnpackRecord", where: `"#));
+    // the unpackers' work list is on the work type at the archive, which holds it open for freezing
+    assert!(flat.contains(r#"unpack: { type: "dms:UnpackPending", where: "sha256.exists()" }"#));
+    assert!(!flat.contains("needsUnpack"));
+    let from = types.find("export class UnpackPending {").expect("UnpackPending");
+    let deco = &types[types[..from].rfind("@ns(").unwrap()..from];
+    for d in ["@noFreeze", "@movesWithHost", "@retries(3)", "@failureContext(\"unpack\")"] {
+        assert!(deco.contains(d), "UnpackPending {d}");
+    }
 }
 
 /// The kernel the module is built and checked against is the one it requires: `minKernel`, the
@@ -546,7 +562,9 @@ fn the_kernel_versions_agree() {
     let module = include_str!("../../../i3cm/module.ts");
     let min = module.split(r#"minKernel: ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
     let ci = include_str!("../../../.github/workflows/ci.yml");
-    let tag = format!("v{min}");
+    // a pre-release of the kernel counts as its release: `minKernel` 0.13.0 accepts 0.13.0-alpha.1,
+    // which the CI pins
+    let tag = format!("v{min}-alpha.1");
     let refs: Vec<&str> = ci
         .lines()
         .filter_map(|l| {
@@ -559,7 +577,7 @@ fn the_kernel_versions_agree() {
     let check = include_str!("../../../tools/catalog-check/Cargo.toml");
     let rev = check.split(r#"rev = ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
     assert!(
-        ci.contains(&format!("{min} (commit {})", &rev[..7])),
+        ci.contains(&format!("{min}-alpha.1 (commit {})", &rev[..7])),
         "ci.yml names the commit of {tag} that tools/catalog-check uses ({rev})"
     );
 }

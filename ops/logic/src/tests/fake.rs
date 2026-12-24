@@ -254,7 +254,27 @@ impl Fake {
                         && renderable(media.as_deref())
                         && (!crate::view::has_text(v, crate::TEXT_MD)
                             || media.as_deref().is_some_and(|m| crate::docling::DOCLING_AFTER_TYPES.contains(&m))))
-                        || (!linked(crate::UNPACK_RECORD) && unpackable(media.as_deref())))
+                        || (!linked(crate::UNPACK_RECORD)
+                            && unpackable(media.as_deref())
+                            && !frozen
+                            && !crate::view::has_type(v, crate::UNPACK_PENDING)
+                            && !crate::view::has_type(v, crate::UNPACK_FAILURE)
+                            && !crate::view::has_type(v, crate::UNPACK_LOG)))
+            }
+            // `archiveId.exists() and archiveSha256.empty() and not(_frozen = true)`
+            "ArchiveHashes" => {
+                !frozen
+                    && crate::view::attribute(v, crate::DOCUMENT, "archiveId").is_some_and(|x| !x.is_null())
+                    && crate::view::attribute(v, crate::DOCUMENT, "archiveSha256").is_none_or(Value::is_null)
+            }
+            "OpenRuns" | "UnpackPending" | "UnpackLogs" => {
+                let at = |n: &str| crate::view::attribute(v, crate::UNPACK_RECORD, n).and_then(Value::as_str);
+                let (state, outcome) = (at("unpackState"), at("unpackOutcome"));
+                match name {
+                    "OpenRuns" => outcome == Some("partial") || matches!(state, Some("waiting" | "stale")),
+                    "UnpackPending" => state.is_none() && !matches!(outcome, Some("partial" | "ok" | "empty" | "skipped")),
+                    _ => state.is_none() && matches!(outcome, Some("ok" | "empty" | "skipped")),
+                }
             }
             "Mdplain" => crate::view::has_text(v, crate::TEXT_MD),
             "Binder" => v["references"]["documents"].as_array().is_some_and(|a| !a.is_empty()),

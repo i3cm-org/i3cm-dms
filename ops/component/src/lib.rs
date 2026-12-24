@@ -157,6 +157,9 @@ impl Guest for Dms {
             }
             // the lifecycle hook runs as the module's first carrier, `system`, already
             "upgradeChannels" => dms_logic::upgrade_channels(&caller, &params),
+            // the transaction hook runs as the module's first carrier, `system`, already, and only
+            // reads
+            "checkArchives" => dms_logic::check_archives(&caller, &params),
             "deleteChannel" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::delete_channel(&caller, &Kernel(&system), &params)

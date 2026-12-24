@@ -6,16 +6,25 @@
 //!
 //! 1. **Missing records**, before any early exit: a document whose media type a tool family
 //!    handles gets a rendering record (`dms:RenderRecord` in the work room: `documentId`,
-//!    `mediaType` normalized, `hasMd` as the document has `md`, `mdTries = 0`) when it has none; an
-//!    archive gets an unpacking record (`dms:UnpackRecord`) when it has none, with
-//!    `unpackState = waiting` when it lies in an archive (as a part or a loose part) whose own
-//!    record is not finished (no attempt yet, or `partial`). Mails (`message/rfc822`) get none. A
-//!    new record carries `inputSha256`, the kernel's hash of the content (`_content.sha256`). A new
-//!    record cannot be locked yet.
+//!    `mediaType` normalized, `hasMd` as the document has `md`, `mdTries = 0`) when it has none.
+//!    Mails (`message/rfc822`) get none. A new record carries `inputSha256`, the kernel's hash of
+//!    the content (`_content.sha256`). A new record cannot be locked yet.
+//!
+//!    **Unpacking** (since 0.7.0): an archive that is not frozen gets `dms:UnpackPending` for the
+//!    current hash ([`pending_for`](crate::archives::pending_for)): attached, or moved to the new
+//!    hash when it carries one, nothing when its `dms:UnpackLog` is of this content (the same bytes
+//!    written again). An archive inside another gets its own at once, also while the outer one is
+//!    being unpacked. A document whose new content is no archive loses its `dms:UnpackPending`
+//!    (not while the kernel's failure of it stands, which requires it). An archive of a version
+//!    before 0.7.0 that has its unpacking record and neither type is left to `dms:upgradeStock`,
+//!    unless its content was replaced. The work type is the archive's own type, not a record a
+//!    drone locks: whoever writes content writes past no lock of an unpacker.
 //! 2. **Same or new content?** The kernel runs the hook on every content write, also of the same
 //!    bytes, and reports only the current hash. Each record keeps the hash of the content its work
 //!    is on (`inputSha256`, written when the record is created, reset, and with each result), and
 //!    the hook compares ([`judge`]):
+//!    For an archive, the hash its unpacking is on comes from `dms:UnpackPending`, else from its
+//!    `dms:UnpackLog`, else from an unpacking record of an earlier version.
 //!    * equal at every record: the same content written again; nothing is started again, unless
 //!      the media type of the rendering record differs (the same bytes under another media type);
 //!    * a record without `inputSha256` (made before 0.6.0-alpha.3 and not yet filled by
@@ -43,10 +52,9 @@
 //!    content differs), detach what earlier versions attached (`dms:Rendition`,
 //!    `dms:UnpackAttempt`) and end their `unpackState`. Parts are not deleted here: they are
 //!    reconciled by the next unpacking (`dms:addParts`, `dms:finishUnpack`: a part whose path and
-//!    content are unchanged is kept, the others go), and stay readable until then. An archive
-//!    with parts whose new content is no archive and that has no unpacking record gets one with
-//!    `unpackState = stale`: a clerk clears the parts with `dms:retry` (`what: "unpack"`); one
-//!    that has a record keeps it until the record catches up, which sets it `stale`.
+//!    content are unchanged is kept, the others go), and stay readable until then. The parts of
+//!    a document whose new content is no archive stay until a clerk clears them with `dms:retry`
+//!    (`what: "unpack"`).
 //!
 //! All in one order, which writes only the document and new records. A frozen document gets no
 //! new content, so step 3 meets no frozen document; one frozen after its new content keeps the
@@ -54,11 +62,12 @@
 
 use serde_json::{Value, json};
 
+use crate::archives::{detach_pending, has_failure, is_pending, log_sha, pending_for, pending_sha};
 use crate::records::{
-    CAUGHT_UP, CONTENT_PENDING, Input, compared_hash, find_records, judge, new_render_record, new_unpack_record, pending_media,
-    record_media_type, renderable, unpackable,
+    CAUGHT_UP, CONTENT_PENDING, Input, compared_hash, find_records, judge, new_render_record, pending_media, record_media_type, renderable,
+    unpackable,
 };
-use crate::view::{all_ends, attribute, container_of, content_sha, has_text, has_type, is_frozen, is_mail, listed};
+use crate::view::{all_ends, attribute, content_sha, has_text, has_type, is_frozen, is_mail, listed};
 use crate::{
     DOCUMENT, END_DUPLICATE, END_IMAGES, END_LOOSE_PARTS, END_PARTS, Host, RENDER_RECORD, RENDITION, TEXT_MD, UNPACK, UNPACK_RECORD, error,
 };
@@ -87,7 +96,11 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     let new_hash = content_sha(&view).filter(|_| !is_mail(&view));
     let other_method = new_hash.is_some() && compared_hash(&view).is_none();
     let render_input = renders.first().map(|(_, rv)| judge(rv, RENDER_RECORD, &view));
-    let unpack_input = unpacks.first().map(|(_, uv)| judge(uv, UNPACK_RECORD, &view));
+    // the content the unpacking is on: the work type, the log, else a record of an earlier version
+    let unpack_input = match pending_sha(&view).or_else(|| log_sha(&view)) {
+        Some(on) => new_hash.map(|h| if on.eq_ignore_ascii_case(h) { Input::Same } else { Input::Other }),
+        None => unpacks.first().map(|(_, uv)| judge(uv, UNPACK_RECORD, &view)),
+    };
     let replaced = render_input == Some(Input::Other) || unpack_input == Some(Input::Other);
     // the same content under another media type: the rendering starts again
     let media_changed = !replaced
@@ -172,24 +185,19 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
         }
     }
 
-    // a missing unpacking record
-    if unpacks.is_empty() {
-        if wants_unpack {
-            let mut new = new_unpack_record(id, waits(host, &view)?.then_some("waiting"), new_hash);
-            // parts without a record (it was deleted with the content): of an earlier run, which
-            // the next unpacking reconciles
-            if has_parts {
-                new[0]["types"][UNPACK_RECORD]["unpackRun"] = json!(1);
+    // the unpacking of an archive that is not frozen: the work type for the current content; an
+    // archive of an earlier version with its record is left to `upgradeStock` unless replaced
+    if !is_frozen(&view) && !is_mail(&view) {
+        if let (true, Some(sha)) = (wants_unpack, new_hash) {
+            let stock = !is_pending(&view) && log_sha(&view).is_none() && !unpacks.is_empty();
+            if (!stock || replaced)
+                && let Some(op) = pending_for(id, &view, sha)
+            {
+                ops.push(op);
+                created.push("unpack");
             }
-            ops.extend(caught(new, UNPACK_RECORD));
-            created.push("unpack");
-        } else if has_parts && replaced {
-            // parts without a record, and content that is no archive: the parts are of earlier
-            // content and wait for a clerk
-            let mut new = new_unpack_record(id, Some("stale"), new_hash);
-            new[0]["types"][UNPACK_RECORD]["unpackRun"] = json!(1);
-            ops.extend(caught(new, UNPACK_RECORD));
-            created.push("unpack");
+        } else if !wants_unpack && is_pending(&view) && !has_failure(&view) {
+            ops.push(detach_pending(id));
         }
     }
 
@@ -220,22 +228,6 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
         out["parts"] = json!(if wants_unpack { "reconciledByUnpacking" } else { "stale" });
     }
     Ok(out)
-}
-
-/// Whether a new archive waits for the archive it lies in: that one's record has no attempt yet
-/// or is `partial`.
-pub(crate) fn waits(host: &dyn Host, view: &Value) -> Result<bool, String> {
-    let Some(container) = container_of(view) else {
-        return Ok(false);
-    };
-    let outer = find_records(host, UNPACK_RECORD, &container)?;
-    Ok(match outer.first() {
-        Some((_, r)) => matches!(
-            attribute(r, UNPACK_RECORD, "unpackOutcome").and_then(Value::as_str),
-            None | Some("partial")
-        ),
-        None => false,
-    })
 }
 
 fn unchanged(reason: &str) -> Value {

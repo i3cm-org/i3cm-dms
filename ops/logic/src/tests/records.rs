@@ -1,10 +1,7 @@
 use serde_json::{Map, Value, json};
 
 use super::fake::{Fake, ID, atomically};
-use crate::records::{
-    Decision, Healing, Start, guard, read_record_state, record_media_type, render_start, retry_start, start_render, start_unpack,
-    unpack_start,
-};
+use crate::records::{Decision, Healing, Start, read_record_state, record_media_type, render_start, retry_start, start_render};
 use crate::{RENDER_RECORD, UNPACK_RECORD, error, normalize_media_type};
 
 const REC: &str = "rec-1";
@@ -297,36 +294,6 @@ fn records_copy_the_media_type_normalized() {
         Some("text/plain")
     );
     assert_eq!(record_media_type(&json!({ "id": ID })), None);
-}
-
-/// A frozen archive is unpacked like any other (into loose parts): its record is neither closed
-/// nor healed, whatever state it is in.
-#[test]
-fn a_frozen_archive_proceeds_like_any_other() {
-    let caller = drone();
-    for rec in [
-        json!({ "unpackTries": 0 }),
-        json!({ "unpackOutcome": "failed", "unpackTries": 2 }),
-        json!({ "unpackOutcome": "partial", "unpackTries": 2 }),
-    ] {
-        let mut doc = document("application/zip", &[]);
-        doc["frozen"] = json!(true);
-        let sys = system(Some(doc), vec![record(REC, UNPACK_RECORD, rec)]);
-        let state = read_record_state(&sys, UNPACK_RECORD, ID).unwrap();
-        guard(&caller, &state).unwrap();
-        assert_eq!(unpack_start(&state).unwrap(), Decision::Proceed);
-        assert!(matches!(start_unpack(&caller, &sys, ID).unwrap(), Start::Proceed(_)));
-        assert!(sys.ops().is_empty());
-    }
-}
-
-#[test]
-fn an_unpacking_start_needs_an_archive_record() {
-    let caller = drone();
-    let e = start_unpack(&caller, &system(Some(document("application/pdf", &[])), vec![]), ID).unwrap_err();
-    assert!(e.contains("dms.not_an_archive"));
-    let sys = system(Some(document("application/zip", &[])), vec![record(REC, UNPACK_RECORD, json!({}))]);
-    assert!(matches!(start_unpack(&caller, &sys, ID).unwrap(), Start::Proceed(s) if s.version() == Some(json!(7))));
 }
 
 /// The guard asks for `derive` on the document: a drone that may write its record but has no

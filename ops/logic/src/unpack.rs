@@ -1,18 +1,18 @@
-//! Archives: an unpacker takes the unpacking record (`dms:UnpackRecord`) of an archive from the
-//! named filter `needsUnpack`, stores the archive's files as parts of it with `addParts`, group by
-//! group, and closes the attempt with `finishUnpack`. `id` is the archive; its record is found by
-//! `documentId`.
+//! Archives: an unpacker locks an archive that carries `dms:UnpackPending` through the named filter
+//! `unpack`, stores the archive's files as parts of it with `addParts`, group by group, and closes
+//! the unpacking with `finishUnpack`. A failed attempt is no call of this module: the unpacker
+//! reports it to the kernel (`POST /v1/objects/{id}/fail` with `type: "dms:UnpackPending"`, `final`
+//! for an archive that cannot be read), which counts the attempts and attaches
+//! `dms:UnpackPendingFailure` after the last one.
 //!
 //! `addParts {id, parts: [{ticket?, mediaType, path, size, filename?, sha256?}], contentHash, tool?, toolVersion?} ->
 //! {parts: [{path, id, kept?} | {path, needsUpload}], replaced?}` or `{id, partsDeleted, partsMore: true}`
 //!
 //! An entry without `ticket` is a query (`sha256` required): is a part of this path and these
-//! bytes there already? It creates and deletes nothing. Answered `kept: true` with the part's id
-//! when the archive has one (a part of an earlier run, not frozen, is confirmed for this run: its
-//! `archiveRun` becomes the record's `unpackRun`, and it counts; a part of this run, or a frozen
-//! one, is only reported), else `needsUpload: true`. A part of this run, or a frozen part of an
-//! earlier one, with other bytes refuses the call as for an upload (`dms.duplicate_part`). Queries
-//! and uploads mix in one call.
+//! bytes there already? It creates and deletes nothing, except that it confirms a part of earlier
+//! content with these bytes for the current content (its `archiveSha256` becomes the archive's
+//! hash). Answered `kept: true` with the part's id when the archive has one, else
+//! `needsUpload: true`. Queries and uploads mix in one call.
 //!
 //! Checked in this order, before anything is written:
 //!
@@ -21,88 +21,74 @@
 //!    characters, at most 1024 bytes, unique in the call; `size` is the unpacked size in bytes;
 //!    `filename` defaults to the last segment of `path`, made a plain file name; `ticket` is a
 //!    pickup ticket (the former name `upload` is refused, `dms.bad_params`), absent in a query;
-//! 2. the caller reads the archive, may write its record and has `derive` on it; a gone archive
-//!    is answered with `done: "document_gone"` (its records deleted), an archive without a record
-//!    is `dms.not_an_archive`;
-//! 3. an empty list of parts is `dms.bad_params`, at every archive, frozen or not;
-//! 4. an archive whose content was removed since its record was made is answered with
-//!    `done: "no_content"`: the operation deletes the archive's unpacking records (never a
-//!    rendering record), so that it leaves the work list; its parts and texts stay, and none of the call's parts is stored;
-//! 5. content of an archive media type ([`ARCHIVES`]); `contentHash` is required (`dms.bad_params`)
-//!    and must be the archive's current content, else `dms.content_changed`; a record on earlier
-//!    content (stale, see [`catch_up_values`](crate::records::catch_up_values)) is read as reset,
-//!    with `unpackRun` counted up, and the first write catches it up; a record with `unpackState` `stale` (leftover parts of
-//!    earlier content wait to be cleared) refuses the call (`dms.unpack_stale`); a closed attempt
-//!    (`ok`, `empty`, `skipped`) is `dms.unpack_closed`; an archive inside another waits
-//!    (`unpackState` `waiting`: `dms.archive_waiting`) until the outermost archive has a record
-//!    (`dms.outermost_not_unpacked`) that is not `partial` (`dms.outermost_in_progress`) and every
-//!    archive between is finished (`dms.container_in_progress`);
-//! 6. the whole tree of an outermost archive holds at most 10 000 parts and 4 GiB
-//!    (`dms.too_many_parts`); a path the archive has a part for already refuses the call
-//!    (`dms.duplicate_part`, with `params.existing: [{path, id}]`), except a part of earlier
-//!    content: after new content of the archive the record counts `unpackRun` up, and a part of an
-//!    earlier run (`archiveRun`) at the same path is kept and confirmed for this run when `sha256`
-//!    (the hex hash the upload answered) equals its `_content.sha256` (answered with `kept: true`,
-//!    no new part), and otherwise deleted with its own parts and replaced (`replaced` counts them).
-//!    More than 50 to delete (parts inside replaced archives count): the call deletes 50 as the
-//!    carrier and answers `{id, partsDeleted, partsMore: true}`, nothing else written; the same
-//!    call again goes on. A frozen part of an earlier run refuses as a duplicate, also with the
-//!    same bytes (it cannot be confirmed for this run). `sha256` is the unpacker's word: an
-//!    unpacker can store any parts anyway.
+//! 2. the archive: gone for the carrier is answered with `done: "document_gone"`; the caller reads
+//!    it; without content it is answered with `done: "no_content"` (its `dms:UnpackPending` is
+//!    detached, nothing of the call is stored); content of an archive media type ([`ARCHIVES`]),
+//!    else `dms.not_an_archive`; it carries `dms:UnpackPending`, else `dms.unpack_closed` (it was
+//!    unpacked, or it is not up for unpacking); no open failure of the kernel (`dms.failure_open`);
+//!    the caller may write `dms:UnpackPending` there and has `derive` on it (`rights.denied`);
+//! 3. an empty list of parts is `dms.bad_params`;
+//! 4. `contentHash` is required (`dms.bad_params`) and must be the archive's current content, which
+//!    is the content `dms:UnpackPending` names, else `dms.content_changed`;
+//! 5. the chain of archives above runs in no circle and is at most 16 deep (`dms.container_chain`);
+//! 6. a path the archive has a part for already: a part of the current content (`archiveSha256`
+//!    the archive's hash) refuses an upload and a query with other bytes (`dms.duplicate_part`,
+//!    with `params.existing: [{path, id}]`), a query with the same bytes is answered `kept`; a part
+//!    of earlier content (another `archiveSha256`, or none) that is not frozen is kept and
+//!    confirmed when `sha256` (the hex hash the upload answered) equals its `_content.sha256`, and
+//!    otherwise left to an upload, which deletes it with its own parts and replaces it (`replaced`
+//!    counts them); a frozen part with the same bytes is answered `kept`, with other bytes it
+//!    refuses as a duplicate. More than 50 to delete (parts inside replaced archives count): the
+//!    call deletes 50 as the carrier and answers `{id, partsDeleted, partsMore: true}`, nothing else
+//!    written; the same call again goes on. `sha256` is the unpacker's word.
 //!
-//! Then the first write: one update of the record in the caller's identity (`partial`, the
-//! counts; on an outermost archive also the counts of the tree), bound to the record's version
-//! read at the start. As the carrier `system`: the parts (documents in the archive's first room,
-//! with `archivePath` and `archiveId`, linked to the archive before their content from the
-//! caller's tickets, so that the content hook gives an archive among them a record with
-//! `waiting`), and on an inner archive the counts of the tree at the outermost archive's record,
-//! bound to its version. `partial` keeps the record off the work list. At an archive that is not
-//! frozen the parts are linked as `container`: the kernel lists them in all rooms of the archive,
-//! they inherit its rights and go with it. At a frozen archive they are created in the loose form
-//! ([`loose`](crate::loose)): linked as `containerOf`, marked with `looseOf`, and placed by the
-//! module in every room of the archive.
+//! Then, as the carrier `system`, in one order: the confirmations and the new parts (documents in
+//! the archive's first room, with `archivePath`, `archiveId` and `archiveSha256`, linked to the
+//! archive before their content from the caller's tickets). The content hook gives an archive
+//! among them its own `dms:UnpackPending` at once. At an archive that is not frozen the parts are
+//! linked as `container`: the kernel lists them in all rooms of the archive, they inherit its
+//! rights and go with it. A frozen archive carries no `dms:UnpackPending`; the loose form
+//! ([`loose`](crate::loose)) stays for the parts that versions before 0.7.0 created at frozen
+//! archives. A call of queries that confirms and replaces nothing writes nothing.
 //!
-//! `finishUnpack {id, outcome, contentHash, tool?, toolVersion?, total?, note?, md?} -> {id, tries}`
+//! `finishUnpack {id, outcome, contentHash, tool?, toolVersion?, total?, note?, notes?, md?} ->
+//! {id, parts, bytes, partsDeleted?, partsKept?}` or `{id, partsDeleted, partsMore: true}`
 //!
-//! * `outcome`: `ok` (every readable file is a part), `empty` (no files; refused when parts were
-//!   stored, `dms.unpack_outcome`), `skipped` (not unpacked or not completely; the reason in
-//!   `note`), `failed` (a broken archive; the filter offers a record without parts again until the
-//!   third try);
-//! * `md` (the table of contents) only with `ok` or `skipped`; `mdplain` is cut by the module and
-//!   refused as a parameter; an earlier table of contents is replaced; no `data:` URI;
-//! * after new content of the archive (`unpackRun`), the parts of earlier content this run neither
-//!   kept nor replaced are deleted before the attempt closes, except with `failed` and with
-//!   `skipped` noted `archive.limit` (the note's id before the first `:` or `;`; an attempt that
-//!   stopped at the limit never asked for the later parts), at most 50 per call: an answer
-//!   `{id, partsDeleted, partsMore: true}` wrote nothing else and asks for the same call again;
-//!   frozen ones stay (`partsKept`);
-//! * the same checks 2, 4 and 5 as `addParts`, at frozen archives as at others (without content:
-//!   `done: "no_content"`, deletes the archive's unpacking records (never a rendering record), no
-//!   try counted, nothing else written); writes the record in
-//!   the caller's identity (bound to its version), `md` as the carrier (a derived text, also at a
-//!   frozen archive), and ends `waiting` at the records of the archives inside, which then go to
-//!   the work list.
+//! * `outcome`: `ok` (every file is a part) or `empty` (no files; refused when the archive has
+//!   parts of its current content, `dms.unpack_outcome`). `failed` and `skipped` of versions
+//!   before 0.7.0 are refused (`dms.unpack_outcome`): a failed attempt goes to the kernel;
+//! * `md` (the table of contents) only with `ok`; `mdplain` is cut by the module and refused as a
+//!   parameter; an earlier table of contents is replaced; no `data:` URI;
+//! * `notes`: at most 100 notes `{code, path?, id?}` for the log (`code` 1 to 100 characters, such
+//!   as `link.skipped` or `name.shortened`); `note`, the free text of versions before 0.7.0, is
+//!   kept as one note whose code is its text before the first `:` or `;`;
+//! * the same checks 2, 4 and 5 as `addParts`;
+//! * the parts and loose parts of earlier content (another `archiveSha256`, or none) are deleted
+//!   first, frozen ones stay (`partsKept`), at most 50 per call: an answer `{id, partsDeleted,
+//!   partsMore: true}` wrote nothing else and asks for the same call again;
+//! * then, as the carrier, in one order: `dms:UnpackLog` written (attached or replaced) with the
+//!   hash, the tool, the time, the parts and bytes of the current content counted by the module,
+//!   `total` and the notes; `md`; `dms:UnpackPending` detached.
 //!
-//! The chain of archives, the counts of the tree and the check of paths follow both bindings of a
-//! part, `container` and `containerOf`.
-//!
-//! The counts of the tree (`unpackTreeParts`, `unpackTreeBytes`) stand only at the record of the
-//! outermost archive; the records of archives inside carry `unpackParts` and `unpackBytes` only.
+//! The chain of archives and the check of paths follow both bindings of a part, `container` and
+//! `containerOf`. dms sets no limit of its own on the parts of an archive or a tree of archives:
+//! the unpacker's limits and the kernel's limits of an order or a transaction decide.
 
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
+use crate::archives::{ARCHIVE_SHA, detach_pending, has_failure, is_pending, part_sha, pending_sha};
 use crate::loose::{LOOSE_OF, is_loose_of, part_form, place_in_rest};
-use crate::records::{DONE_NO_CONTENT, RecordState, Start, check_content, done, find_records, start_unpack};
+use crate::records::{DONE_DOCUMENT_GONE, DONE_NO_CONTENT, check_content, done};
 use crate::render::{has_data_uri, is_plain_name};
-use crate::view::{attribute, container_of, is_frozen, listed, media_type, rooms_of};
+use crate::view::{attribute, container_of, content_sha, has_type, is_frozen, listed, media_type, rooms_of};
 use crate::{
-    DOCUMENT, END_CONTAINER, END_CONTAINER_OF, END_LOOSE_PARTS, END_PARTS, Host, TEXT_MD, UNPACK_RECORD, bad_param, created, error,
-    media_type_param, opt_str, opt_text, quote, required, ticket, with_hint,
+    DOCUMENT, END_CONTAINER, END_CONTAINER_OF, END_LOOSE_PARTS, END_PARTS, Host, TEXT_MD, UNPACK_LOG, UNPACK_PENDING, bad_param, created,
+    error, is_not_found, media_type_param, opt_str, opt_text, quote, required, ticket, with_hint,
 };
 
-/// The media types the unpackers take, as in the named filter `needsUnpack` of `module.ts`.
+/// The media types the unpackers take.
 pub const ARCHIVES: [&str; 8] = [
     "application/zip",
     "application/x-zip-compressed",
@@ -115,21 +101,24 @@ pub const ARCHIVES: [&str; 8] = [
 ];
 /// Parts per call of `addParts`.
 pub const MAX_PARTS_PER_CALL: usize = 50;
-/// Parts of the whole tree of an outermost archive.
-pub const MAX_TREE_PARTS: i64 = 10_000;
-/// Unpacked bytes of the whole tree of an outermost archive (4 GiB).
-pub const MAX_TREE_BYTES: i64 = 4 << 30;
 /// Longest path in bytes.
 const MAX_PATH_BYTES: usize = 1024;
-/// Levels followed up the `container` chain (a guard; unpackers stop far earlier).
+/// Levels followed up the `container` chain (a guard against circles).
 const MAX_DEPTH: usize = 16;
-/// Pages of the duplicate search.
+/// Pages of the duplicate search and of the count of parts.
 const PAGE: u32 = 500;
 const PAGES: usize = 20;
-/// Longest note kept.
-const MAX_NOTE_CHARS: usize = 2000;
+/// Notes kept in the log, and the longest code of a note.
+pub const MAX_NOTES: usize = 100;
+const MAX_NOTE_CODE: usize = 100;
+/// Longest path or id of a note.
+const MAX_NOTE_FIELD: usize = 1024;
+/// The tool named in the log when the unpacker names none.
+pub const UNKNOWN_TOOL: &str = "unknown";
+/// The code of a note when the parts could not all be counted.
+pub const NOTE_COUNT_PARTIAL: &str = "count.partial";
 
-const OUTCOMES: [&str; 4] = ["ok", "empty", "skipped", "failed"];
+const OUTCOMES: [&str; 2] = ["ok", "empty"];
 
 struct NewPart<'a> {
     /// The pickup ticket of the uploaded file; `None` for a query: is a part of this path and
@@ -137,7 +126,6 @@ struct NewPart<'a> {
     ticket: Option<&'a str>,
     media_type: String,
     path: &'a str,
-    size: i64,
     filename: String,
     /// The hex SHA-256 of the file, as the upload answered it (required for a query); lets a part
     /// of earlier content with the same path and bytes be kept.
@@ -149,21 +137,113 @@ struct Existing {
     path: String,
     id: String,
     sha256: Option<String>,
-    run: Option<i64>,
+    /// The archive content the part belongs to (`archiveSha256`).
+    archive_sha: Option<String>,
     frozen: bool,
-    /// The stored size of the part's content.
-    size: Option<i64>,
 }
 
-pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
+/// An archive up for unpacking, as the carrier read it.
+struct Archive {
+    id: String,
+    view: Value,
+    /// The hex hash of its current content.
+    sha: String,
+}
+
+enum Start {
+    Answer(Value),
+    Proceed(Archive),
+}
+
+/// Check 2 of `addParts` and `finishUnpack`.
+fn start(caller: &dyn Host, system: &dyn Host, id: &str) -> Result<Start, String> {
+    let view = match system.get(id) {
+        Ok(v) => v,
+        Err(e) if is_not_found(&e) => return Ok(Start::Answer(done(id, DONE_DOCUMENT_GONE))),
+        Err(e) => return Err(e),
+    };
+    caller.get(id)?;
+    let Some(sha) = content_sha(&view).map(String::from) else {
+        // content removed since the work was attached: nothing to unpack
+        if is_pending(&view) && !has_failure(&view) {
+            system
+                .order(&json!([detach_pending(id)]))
+                .map_err(|e| with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;
+        }
+        return Ok(Start::Answer(done(id, DONE_NO_CONTENT)));
+    };
+    if !is_archive(media_type(&view)) {
+        return Err(error(
+            "dms.not_an_archive",
+            "the document is not an archive the module unpacks",
+            json!({ "id": id, "mediaType": media_type(&view), "hint": "take archives from the filter unpack" }),
+        ));
+    }
+    if !is_pending(&view) {
+        return Err(error(
+            "dms.unpack_closed",
+            "the archive is not up for unpacking",
+            json!({ "id": id, "hint": "release the lock; to unpack it again, a clerk calls dms:retry with what unpack" }),
+        ));
+    }
+    if has_failure(&view) {
+        return Err(failure_open(id));
+    }
+    if !caller.may(id, &format!("write@{UNPACK_PENDING}"))? || !caller.may(id, "derive")? {
+        return Err(error(
+            "rights.denied",
+            "unpacking needs the right to write dms:UnpackPending and derive on the archive",
+            json!({ "id": id, "hint": "use the account of a drone with the profile dms:unpacker" }),
+        ));
+    }
+    Ok(Start::Proceed(Archive {
+        id: id.to_string(),
+        view,
+        sha,
+    }))
+}
+
+/// The unpacking failed for good: the kernel's failure stands until it is resolved.
+pub fn failure_open(id: &str) -> String {
+    error(
+        "dms.failure_open",
+        "the unpacking of the archive failed for good",
+        json!({ "id": id, "hint": "resolve the failure in the kernel's failure list first: POST /v1/failures/{id}/dms:UnpackPending/retry or …/discard" }),
+    )
+}
+
+/// Check 4: `contentHash` (`sha256:…`, as read when the archive was taken) is required, and the
+/// content must still be that one, also the one the work names: parts of an old and a new archive
+/// never mix.
+fn content_check(a: &Archive, params: &Value) -> Result<(), String> {
+    let Some(want) = opt_str(params, "contentHash")? else {
+        return Err(bad_param(
+            "contentHash",
+            "the hash of the content unpacked",
+            "send contentHash: sha256:<hex> of the archive as read when it was taken",
+        ));
+    };
+    check_content(&a.view, &a.id, want)?;
+    if pending_sha(&a.view).is_some_and(|p| !p.eq_ignore_ascii_case(&a.sha)) {
+        return Err(error(
+            "dms.content_changed",
+            "the archive's unpacking work is on other content than the one unpacked",
+            json!({ "id": a.id, "hint": "release the lock; a clerk calls dms:retry with what unpack" }),
+        ));
+    }
+    Ok(())
+}
+
+pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, _now: &str) -> Result<Value, String> {
     let id = required(params, "id", "give the id of the archive")?;
-    let tool = opt_str(params, "tool")?;
-    let tool_version = opt_str(params, "toolVersion")?;
+    // named for the log at `finishUnpack`; checked here as there
+    opt_str(params, "tool")?;
+    opt_str(params, "toolVersion")?;
     let parts = parts(params)?;
 
-    let state = match start_unpack(caller, system, id)? {
+    let a = match start(caller, system, id)? {
         Start::Answer(a) => return Ok(a),
-        Start::Proceed(state) => state,
+        Start::Proceed(a) => a,
     };
     if parts.is_empty() {
         return Err(bad_param(
@@ -172,22 +252,12 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
             "give a JSON array of {ticket, mediaType, path, size}",
         ));
     }
-    let view = state.document.as_ref().expect("an archive that is not gone");
-    if let Some(a) = no_content(system, &state, view)? {
-        return Ok(a);
-    }
-    archive_check(view, id)?;
-    content_check(&state, view, id, params)?;
-    if let Some(a) = caught_up_waiting(caller, system, &state)? {
-        return Ok(a);
-    }
-    stale_check(&state)?;
-    open_check(&state)?;
-    waiting_check(&state, view)?;
+    content_check(&a, params)?;
+    chain(system, id, &a.view)?;
     // created in the archive's first room: parts are listed by the kernel in all of its rooms,
     // loose parts are placed in the others by the module
-    let form = part_form(is_frozen(view));
-    let rooms = rooms_of(view);
+    let form = part_form(is_frozen(&a.view));
+    let rooms = rooms_of(&a.view);
     let room = rooms.first().cloned().ok_or_else(|| {
         error(
             "dms.order_result",
@@ -196,95 +266,11 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         )
     })?;
 
-    // the tree: the archive and the archives above it, up to the outermost, with their records
-    let chain = chain(system, id, view)?;
-    let top = chain.last();
-    let top_record = top.map(|(_, r)| r.as_ref());
-    if let Some((top_id, record)) = top {
-        match record
-            .as_ref()
-            .and_then(|r| attribute(&r.1, UNPACK_RECORD, "unpackOutcome"))
-            .and_then(Value::as_str)
-        {
-            None => {
-                return Err(error(
-                    "dms.outermost_not_unpacked",
-                    "the outermost archive has no unpacking attempt to count the tree on",
-                    json!({ "id": id, "outermost": top_id, "hint": "unpack the outermost archive first; this archive waits" }),
-                ));
-            }
-            Some("partial") => {
-                return Err(error(
-                    "dms.outermost_in_progress",
-                    "the outermost archive is still being unpacked",
-                    json!({ "id": id, "outermost": top_id, "hint": "release the lock without a report; the archive comes back when the outermost one is finished" }),
-                ));
-            }
-            Some(_) => {}
-        }
-    }
-    // the archives between this one and the outermost are finished as well
-    for (c, r) in chain.iter().take(chain.len().saturating_sub(1)) {
-        if matches!(
-            r.as_ref()
-                .and_then(|r| attribute(&r.1, UNPACK_RECORD, "unpackOutcome"))
-                .and_then(Value::as_str),
-            None | Some("partial")
-        ) {
-            return Err(error(
-                "dms.container_in_progress",
-                "an archive this one is a part of is not finished",
-                json!({ "id": id, "container": c, "hint": "release the lock without a report; the archive comes back when that one is finished" }),
-            ));
-        }
-    }
-    let top_view = match top_record {
-        Some(r) => r.map(|(_, v)| v),
-        None => state.record().map(|(_, v)| v),
-    };
-    // the parts this call adds to this run: the uploads, and the parts of earlier content a query
-    // confirms; a query answered `needsUpload` adds nothing, nor one that finds a part of this run
-    // (or a frozen one) already counted
-    let run = state.attribute("unpackRun").and_then(Value::as_i64);
-    let existing = existing(system, id, view, &parts)?;
-    let confirmed = |p: &NewPart| {
-        existing
-            .iter()
-            .find(|e| e.path == p.path && run.is_some() && e.run != run && !e.frozen && p.sha256.is_some() && p.sha256 == e.sha256)
-    };
-    // an upload counts with the size it gives, a confirmed part with its stored size (the query's
-    // `size` is checked, not compared)
-    let counted: Vec<i64> = parts
-        .iter()
-        .filter_map(|p| {
-            if p.ticket.is_some() {
-                Some(p.size)
-            } else {
-                confirmed(p).map(|e| e.size.unwrap_or(p.size).clamp(0, MAX_TREE_BYTES))
-            }
-        })
-        .collect();
-    let new_parts = counted.len() as i64;
-    // each size is at most MAX_TREE_BYTES and there are at most 50: no overflow
-    let new_bytes: i64 = counted.iter().sum();
-    let tree_parts = top_view.map_or(0, |v| count(v, "unpackTreeParts")) + new_parts;
-    let tree_bytes = top_view.map_or(0, |v| count(v, "unpackTreeBytes")).saturating_add(new_bytes);
-    let top_id = top.map(|(i, _)| i.as_str()).unwrap_or(id);
-    if tree_parts > MAX_TREE_PARTS || tree_bytes > MAX_TREE_BYTES {
-        return Err(error(
-            "dms.too_many_parts",
-            "the archive and the archives around it would hold too many parts or bytes",
-            json!({ "id": id, "outermost": top_id, "parts": tree_parts, "bytes": tree_bytes,
-                    "maxParts": MAX_TREE_PARTS, "maxBytes": MAX_TREE_BYTES,
-                    "hint": "close the archive with finishUnpack, outcome skipped and note archive.limit" }),
-        ));
-    }
-
-    // paths the archive has parts for already: a part of an earlier run (new content of the
-    // archive) with the same bytes is kept and confirmed for this run, one with other bytes is
-    // replaced; a part of this run (or of an archive whose content never changed) refuses the call.
-    // A query (no ticket) creates and deletes nothing: `kept` when a part of these bytes is there
-    // (confirmed for this run when it is of an earlier one), else `needsUpload`
+    // paths the archive has parts for already: a part of earlier content with the same bytes is
+    // kept and confirmed for the current content, one with other bytes is replaced by an upload; a
+    // part of the current content refuses an upload. A query creates and deletes nothing: `kept`
+    // when a part of these bytes is there, else `needsUpload`
+    let existing = existing(system, id, &a.view, &parts)?;
     let mut kept: HashMap<&str, &Existing> = HashMap::new();
     let mut replaced: HashSet<String> = HashSet::new();
     let mut conflicts = vec![];
@@ -292,26 +278,26 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         let Some(p) = parts.iter().find(|p| p.path == e.path) else {
             continue;
         };
-        let earlier = run.is_some() && e.run != run;
+        let earlier = e.archive_sha.as_deref() != Some(a.sha.as_str());
         let same = p.sha256.is_some() && p.sha256 == e.sha256;
         match (p.ticket.is_some(), earlier, e.frozen, same) {
-            // a part of earlier content with the same bytes is kept and confirmed for this run
+            // a part of earlier content with the same bytes is kept and confirmed
             (_, true, false, true) => {
                 kept.insert(p.path, e);
             }
-            // a query keeps what is there with the same bytes: a part of this run, or a frozen one
-            // (which cannot be confirmed, its `archiveRun` stays, and stays anyway)
+            // a query keeps what is there with the same bytes: a part of the current content, or a
+            // frozen one (which cannot be confirmed, and stays anyway)
             (false, false, _, true) | (false, true, true, true) => {
                 kept.insert(p.path, e);
             }
-            // other bytes: a query leaves the part of earlier content to the upload or to
+            // other bytes: a query leaves the part of earlier content to an upload or to
             // `finishUnpack`; an upload replaces it
             (false, true, false, false) => {}
             (true, true, false, false) => {
                 replaced.insert(e.id.clone());
             }
-            // a part of this run, or a frozen part of an earlier one, with other bytes (or, for
-            // an upload, with any bytes): it is there already
+            // a part of the current content, or a frozen part, with other bytes (or, for an upload,
+            // with any bytes): it is there already
             _ => conflicts.push(json!({ "path": e.path, "id": e.id })),
         }
     }
@@ -336,45 +322,13 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         p
     };
 
-    // first write: the record in the caller's identity, bound to the version read
-    let record_view = &state.record().expect("a record to proceed with").1;
-    let mut values = Map::new();
-    values.insert("unpackOutcome".into(), json!("partial"));
-    values.insert("unpackParts".into(), json!(count(record_view, "unpackParts") + new_parts));
-    values.insert(
-        "unpackBytes".into(),
-        json!(count(record_view, "unpackBytes").saturating_add(new_bytes)),
-    );
-    values.insert("unpackTriedAt".into(), json!(now));
-    if let Some(t) = tool {
-        values.insert("unpackTool".into(), json!(t));
-    }
-    if let Some(v) = tool_version {
-        values.insert("unpackToolVersion".into(), json!(v));
-    }
-    if top.is_none() {
-        values.insert("unpackTreeParts".into(), json!(tree_parts));
-        values.insert("unpackTreeBytes".into(), json!(tree_bytes));
-    }
-    // a call of queries that changes nothing (no confirmation, nothing to delete, the record in
-    // step and its attempt open already) writes nothing: no new version of the record, so a drone
-    // that repeats its queries meets no `version.changed`
-    let idle = parts.iter().all(|p| p.ticket.is_none())
-        && new_parts == 0
-        && replacing.ops.is_empty()
-        && state.reset.is_empty()
-        && state.attribute("unpackOutcome").and_then(Value::as_str) == Some("partial");
-    if !idle {
-        state.write_first(caller, system, values)?;
-    }
-
-    // the parts and the counts of the tree, as the carrier; the link before the content, so that
-    // the content hook finds an archive among them inside this one and lets it wait
+    // the parts, as the carrier; the link before the content, so that the content hook finds an
+    // archive among them inside this one
     let mut ops = replacing.ops.clone();
     for (i, p) in parts.iter().enumerate() {
         if let Some(e) = kept.get(p.path) {
-            if e.run != run && !e.frozen {
-                ops.push(json!({ "op": "update", "id": e.id, "types": { DOCUMENT: { "archiveRun": run } } }));
+            if !e.frozen && e.archive_sha.as_deref() != Some(a.sha.as_str()) {
+                ops.push(json!({ "op": "update", "id": e.id, "types": { DOCUMENT: { ARCHIVE_SHA: a.sha, "archiveRun": null } } }));
             }
             continue;
         }
@@ -382,10 +336,7 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
             continue;
         };
         let r = part_ref(id, i);
-        let mut attrs = json!({ "title": p.filename, "archivePath": p.path, "archiveId": id });
-        if let Some(n) = run {
-            attrs["archiveRun"] = json!(n);
-        }
+        let mut attrs = json!({ "title": p.filename, "archivePath": p.path, "archiveId": id, ARCHIVE_SHA: a.sha });
         if form.loose {
             attrs[LOOSE_OF] = json!(id);
         }
@@ -396,14 +347,11 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         }
         ops.push(json!({ "op": "content", "id": r, "mediaType": p.media_type, "filename": p.filename, "ticket": ticket }));
     }
-    let order = match top_record.flatten() {
-        Some((record, record_view)) => {
-            ops.push(json!({ "op": "update", "id": record, "types": { UNPACK_RECORD: { "unpackTreeParts": tree_parts, "unpackTreeBytes": tree_bytes } } }));
-            bound(ops, record, record_view)?
-        }
-        None => Value::Array(ops),
+    let result = if ops.is_empty() {
+        json!({})
+    } else {
+        system.order(&Value::Array(ops))?
     };
-    let result = if idle { json!({}) } else { system.order(&order)? };
     let out = parts
         .iter()
         .enumerate()
@@ -413,14 +361,10 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
             (None, None) => Ok(json!({ "path": p.path, "needsUpload": true })),
         })
         .collect::<Result<Vec<_>, String>>()?;
-    // a record given up that gets parts after all is no longer given up: its task goes (from a
-    // fresh read, in an order of its own)
-    let task = state.sync_task(system)?;
     let mut out = json!({ "parts": out });
     if replacing.deleted > 0 {
         out["replaced"] = json!(replacing.deleted);
     }
-    crate::task::answer(&mut out, task);
     Ok(out)
 }
 
@@ -439,13 +383,20 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
             "send the table of contents as md only; the module cuts mdplain from it",
         ));
     }
-    let outcome = required(params, "outcome", "give the outcome: ok, empty, skipped or failed")?;
+    let outcome = required(params, "outcome", "give the outcome: ok or empty")?;
+    if matches!(outcome, "failed" | "skipped") {
+        return Err(error(
+            "dms.unpack_outcome",
+            "a failed or skipped unpacking is reported to the kernel, not closed here",
+            json!({ "id": id, "outcome": outcome,
+                    "hint": "release the lock and report POST /v1/objects/{id}/fail with type dms:UnpackPending (final: true for an archive that cannot be read)" }),
+        ));
+    }
     if !OUTCOMES.contains(&outcome) {
-        return Err(bad_param("outcome", "unknown outcome", "use ok, empty, skipped or failed"));
+        return Err(bad_param("outcome", "unknown outcome", "use ok or empty"));
     }
     let tool = opt_str(params, "tool")?;
     let tool_version = opt_str(params, "toolVersion")?;
-    let note = opt_str(params, "note")?;
     let total = match params.get("total") {
         None | Some(Value::Null) => None,
         Some(v) => Some(
@@ -454,11 +405,12 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
                 .ok_or_else(|| bad_param("total", "expected a whole number of at least 0", "leave it out if unknown"))?,
         ),
     };
+    let mut notes = notes(params)?;
     let md = opt_text(params, "md")?.filter(|t| !t.trim().is_empty());
-    if md.is_some() && !matches!(outcome, "ok" | "skipped") {
+    if md.is_some() && outcome != "ok" {
         return Err(error(
             "dms.unpack_payload",
-            "only the outcomes ok and skipped carry a table of contents",
+            "only the outcome ok carries a table of contents",
             json!({ "outcome": outcome, "hint": "leave md out" }),
         ));
     }
@@ -470,107 +422,148 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
         ));
     }
 
-    let state = match start_unpack(caller, system, id)? {
+    let a = match start(caller, system, id)? {
         Start::Answer(a) => return Ok(a),
-        Start::Proceed(state) => state,
+        Start::Proceed(a) => a,
     };
-    let view = state.document.as_ref().expect("an archive that is not gone");
-    if let Some(a) = no_content(system, &state, view)? {
-        return Ok(a);
-    }
-    archive_check(view, id)?;
-    content_check(&state, view, id, params)?;
-    if let Some(a) = caught_up_waiting(caller, system, &state)? {
-        return Ok(a);
-    }
-    stale_check(&state)?;
-    open_check(&state)?;
-    waiting_check(&state, view)?;
+    content_check(&a, params)?;
+    chain(system, id, &a.view)?;
 
-    // parts of earlier content this run neither kept nor replaced go before the attempt closes,
-    // in batches: an answer with `partsMore` asks for the same call again. An attempt that stopped
-    // at the limit (`skipped`, `archive.limit`) never asked for the later parts, so it keeps them
-    // like `failed`
-    // the note starts with the reason id, followed by `:` or `;` and free text
-    let stopped_at_limit = outcome == "skipped" && note.is_some_and(|n| n.split([':', ';']).next().map(str::trim) == Some("archive.limit"));
-    let mut leftovers = crate::parts::Parts::default();
-    if outcome != "failed"
-        && !stopped_at_limit
-        && let Some(n) = state.attribute("unpackRun").and_then(Value::as_i64)
-    {
-        let select = |_: &str, pv: &Value| attribute(pv, DOCUMENT, "archiveRun").and_then(Value::as_i64) != Some(n);
-        leftovers = crate::parts::plan_delete_some(system, id, crate::parts::PARTS_PER_CALL, &select)?;
-        if !leftovers.ops.is_empty() {
-            system.order(&Value::Array(leftovers.ops.clone()))?;
-        }
-        if leftovers.more {
-            return Ok(json!({ "id": id, "partsDeleted": leftovers.deleted, "partsMore": true,
-                              "hint": "parts of earlier content are being deleted; call finishUnpack again with the same parameters" }));
-        }
+    // the parts of earlier content go first, in batches: an answer with `partsMore` asks for the
+    // same call again
+    let sha = a.sha.clone();
+    let select = |_: &str, pv: &Value| part_sha(pv) != Some(sha.as_str());
+    let leftovers = crate::parts::plan_delete_some(system, id, crate::parts::PARTS_PER_CALL, &select)?;
+    if leftovers.more {
+        system.order(&Value::Array(leftovers.ops.clone()))?;
+        return Ok(json!({ "id": id, "partsDeleted": leftovers.deleted, "partsMore": true,
+                          "hint": "parts of earlier content are being deleted; call finishUnpack again with the same parameters" }));
     }
-    let record_view = &state.record().expect("a record to proceed with").1;
-    if outcome == "empty" && count(record_view, "unpackParts") > 0 {
+    let deleted: HashSet<String> = leftovers.ops.iter().filter_map(|o| o["id"].as_str().map(String::from)).collect();
+    let (count, bytes, complete) = count_parts(system, id, &a.sha, &deleted)?;
+    if outcome == "empty" && count > 0 {
         return Err(error(
             "dms.unpack_outcome",
             "an archive with parts is not empty",
-            json!({ "id": id, "parts": count(record_view, "unpackParts"), "hint": "report ok, or skipped with the reason in note" }),
+            json!({ "id": id, "parts": count, "hint": "report ok" }),
         ));
     }
-    let tries = count(record_view, "unpackTries") + 1;
-    let mut values = Map::new();
-    values.insert("unpackOutcome".into(), json!(outcome));
-    values.insert("unpackTries".into(), json!(tries));
-    values.insert("unpackTriedAt".into(), json!(now));
-    // optional values of an earlier attempt do not survive the new one
-    values.insert("unpackToolVersion".into(), tool_version.map_or(Value::Null, |v| json!(v)));
-    values.insert(
-        "unpackNote".into(),
-        note.map_or(Value::Null, |v| json!(v.chars().take(MAX_NOTE_CHARS).collect::<String>())),
-    );
-    values.insert("unpackTotal".into(), total.map_or(Value::Null, |v| json!(v)));
-    values.insert("unpackTool".into(), tool.map_or(Value::Null, |v| json!(v)));
-    state.write_first(caller, system, values)?;
+    if !complete && notes.len() < MAX_NOTES {
+        notes.push(json!({ "code": NOTE_COUNT_PARTIAL }));
+    }
 
-    // as the carrier: the table of contents, and the archives inside go to the work list
-    let mut ops = vec![];
+    let mut values = Map::new();
+    values.insert("sha256".into(), json!(a.sha));
+    values.insert("tool".into(), json!(tool.unwrap_or(UNKNOWN_TOOL)));
+    values.insert("toolVersion".into(), tool_version.map_or(Value::Null, |v| json!(v)));
+    values.insert("at".into(), json!(now));
+    values.insert("partCount".into(), json!(count));
+    values.insert("byteCount".into(), json!(bytes));
+    values.insert("total".into(), total.map_or(Value::Null, |v| json!(v)));
+    values.insert("notes".into(), if notes.is_empty() { Value::Null } else { Value::Array(notes) });
+    let mut ops = leftovers.ops.clone();
+    if has_type(&a.view, UNPACK_LOG) {
+        ops.push(json!({ "op": "update", "id": id, "types": { UNPACK_LOG: values } }));
+    } else {
+        // an attached type takes no empty values
+        values.retain(|_, v| !v.is_null());
+        ops.push(json!({ "op": "attach", "id": id, "type": UNPACK_LOG, "values": values }));
+    }
     if let Some(md) = md {
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
     }
-    for record in waiting(system, id)? {
-        ops.push(json!({ "op": "update", "id": record, "types": { UNPACK_RECORD: { "unpackState": null } } }));
-    }
-    if !ops.is_empty() {
-        system.order(&Value::Array(ops))?;
-    }
-    // the task of the role responsible for the preparation, from a fresh read after the writes
-    // and their hooks: attached when this try gives the work up (the third failure), detached
-    // when a try succeeds after it was given up
-    let task = state.sync_task(system)?;
-    let mut out = json!({ "id": id, "tries": tries });
+    ops.push(detach_pending(id));
+    system.order(&Value::Array(ops))?;
+    let mut out = json!({ "id": id, "parts": count, "bytes": bytes });
     if leftovers.deleted > 0 {
         out["partsDeleted"] = json!(leftovers.deleted);
     }
     if leftovers.kept > 0 {
         out["partsKept"] = json!(leftovers.kept);
     }
-    crate::task::answer(&mut out, task);
     Ok(out)
 }
 
-/// A stale record (new content) of an archive inside one that is not finished: read as reset with
-/// `waiting`, it is caught up as such (the reset written alone, nothing of the call stored) and
-/// answered `done: "archive_waiting"`: the archive comes back when the archive around it is
-/// finished, which ends `waiting`.
-fn caught_up_waiting(caller: &dyn Host, system: &dyn Host, state: &RecordState) -> Result<Option<Value>, String> {
-    if state.reset.get("unpackState").and_then(Value::as_str) != Some("waiting") {
-        return Ok(None);
+/// The notes for the log: `notes` (`{code, path?, id?}`, at most [`MAX_NOTES`]) and `note`, the free
+/// text of versions before 0.7.0, as one more note whose code is its text up to the first `:` or `;`.
+fn notes(params: &Value) -> Result<Vec<Value>, String> {
+    let bad = || {
+        bad_param(
+            "notes",
+            "notes are a list of {code, path?, id?}",
+            "give at most 100 notes, each with a code of 1 to 100 characters",
+        )
+    };
+    let mut out = vec![];
+    match params.get("notes") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(list)) if list.len() <= MAX_NOTES => {
+            for n in list {
+                let o = n.as_object().ok_or_else(bad)?;
+                if o.keys().any(|k| !matches!(k.as_str(), "code" | "path" | "id")) {
+                    return Err(bad());
+                }
+                let code = o
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty() && c.chars().count() <= MAX_NOTE_CODE && !c.chars().any(char::is_control))
+                    .ok_or_else(bad)?;
+                let mut note = json!({ "code": code });
+                for k in ["path", "id"] {
+                    match o.get(k) {
+                        None | Some(Value::Null) => {}
+                        Some(Value::String(v)) if v.len() <= MAX_NOTE_FIELD && !v.chars().any(char::is_control) => {
+                            note[k] = json!(v);
+                        }
+                        Some(_) => return Err(bad()),
+                    }
+                }
+                out.push(note);
+            }
+        }
+        Some(_) => return Err(bad()),
     }
-    state.write_first(caller, system, Map::new())?;
-    Ok(Some(done(&state.id, DONE_ARCHIVE_WAITING)))
+    if let Some(n) = opt_str(params, "note")? {
+        let code: String = n.split([':', ';']).next().unwrap_or(n).trim().chars().take(MAX_NOTE_CODE).collect();
+        if !code.is_empty() && out.len() < MAX_NOTES {
+            out.push(json!({ "code": code }));
+        }
+    }
+    Ok(out)
 }
 
-/// The answer of `addParts` and `finishUnpack` for a stale record that is caught up as `waiting`.
-pub const DONE_ARCHIVE_WAITING: &str = "archive_waiting";
+/// The parts (also loose parts) of archive `id` of content `sha`, not deleted in this call, and the
+/// size of their contents, page by page; `complete` is false when there were more than the pages
+/// read.
+fn count_parts(system: &dyn Host, id: &str, sha: &str, deleted: &HashSet<String>) -> Result<(i64, i64, bool), String> {
+    let filter = format!("archiveId = {} and {ARCHIVE_SHA} = {}", quote(id), quote(sha));
+    let mut count = 0i64;
+    let mut bytes = 0i64;
+    let mut after: Option<String> = None;
+    for _ in 0..PAGES {
+        let mut q = json!({ "where": filter, "limit": PAGE });
+        if let Some(a) = &after {
+            q["after"] = json!(a);
+        }
+        let page = system.query(DOCUMENT, &q)?;
+        for item in page.get("items").and_then(Value::as_array).into_iter().flatten() {
+            let Some(pid) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if deleted.contains(pid) || part_sha(item) != Some(sha) {
+                continue;
+            }
+            count += 1;
+            bytes = bytes.saturating_add(item.get("content").and_then(|c| c.get("size")).and_then(Value::as_i64).unwrap_or(0));
+        }
+        match page.get("next").and_then(Value::as_str) {
+            Some(n) => after = Some(n.to_string()),
+            None => return Ok((count, bytes, true)),
+        }
+    }
+    Ok((count, bytes, false))
+}
 
 /// Whether the media type is one the unpackers take (parameters after `;` and case ignored).
 pub fn is_archive(media_type: Option<&str>) -> bool {
@@ -614,95 +607,6 @@ pub fn file_name(path: &str) -> String {
     }
 }
 
-/// Content removed since the record was made: nothing to unpack. Deletes the archive's unpacking
-/// records (never a rendering record): the one kept here, a second one was deleted on the way
-/// (`Start::Proceed`), so that the archive leaves the work
-/// list instead of coming back without a try counted; its parts and texts stay, nothing of the
-/// call is stored. `None` for an archive with content.
-fn no_content(system: &dyn Host, state: &RecordState, view: &Value) -> Result<Option<Value>, String> {
-    if view.get("content").is_some_and(Value::is_object) {
-        return Ok(None);
-    }
-    let ops: Vec<Value> = state.record().iter().map(|(r, _)| json!({ "op": "delete", "id": r })).collect();
-    system
-        .order(&Value::Array(ops))
-        .map_err(|e| with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;
-    Ok(Some(done(&state.id, DONE_NO_CONTENT)))
-}
-
-fn archive_check(view: &Value, id: &str) -> Result<(), String> {
-    if !is_archive(media_type(view)) {
-        return Err(error(
-            "dms.not_an_archive",
-            "the document is not an archive the module unpacks",
-            json!({ "id": id, "mediaType": media_type(view), "hint": "take archives from the filter needsUnpack" }),
-        ));
-    }
-    Ok(())
-}
-
-/// `contentHash` (`sha256:…`, as read when the archive was taken) is required, and the content
-/// must still be that one, also the one the record's work is on (`inputSha256`): parts of an old
-/// and a new archive never mix.
-fn content_check(state: &RecordState, view: &Value, id: &str, params: &Value) -> Result<(), String> {
-    let Some(want) = opt_str(params, "contentHash")? else {
-        return Err(bad_param(
-            "contentHash",
-            "the hash of the content unpacked",
-            "send contentHash: sha256:<hex> of the archive as read when it was taken",
-        ));
-    };
-    check_content(view, id, want)?;
-    let input = state.attribute("inputSha256").and_then(Value::as_str).filter(|h| !h.is_empty());
-    if let Some(input) = input
-        && !want.strip_prefix(crate::HASH_PREFIX).is_some_and(|w| w.eq_ignore_ascii_case(input))
-    {
-        return Err(error(
-            "dms.content_changed",
-            "the archive's record is on other content than the one unpacked",
-            json!({ "id": id, "contentHash": format!("{}{input}", crate::HASH_PREFIX), "hint": "release the lock; the new content comes back in the work list" }),
-        ));
-    }
-    Ok(())
-}
-
-/// Leftover parts of earlier content wait to be cleared (`stale`): no new parts until then.
-fn stale_check(state: &RecordState) -> Result<(), String> {
-    if state.attribute("unpackState").and_then(Value::as_str) == Some("stale") {
-        return Err(error(
-            "dms.unpack_stale",
-            "parts of the archive's earlier content are still to be cleared",
-            json!({ "id": state.id, "hint": "release the lock; a clerk clears the archive with dms:retry (what unpack), then it comes back" }),
-        ));
-    }
-    Ok(())
-}
-
-/// An archive inside another waits until that one is finished; once unlinked from it, it waits
-/// no more.
-fn waiting_check(state: &RecordState, view: &Value) -> Result<(), String> {
-    if state.attribute("unpackState").and_then(Value::as_str) == Some("waiting") && container_of(view).is_some() {
-        return Err(error(
-            "dms.archive_waiting",
-            "the archive waits until the archive it is a part of is finished",
-            json!({ "id": state.id, "hint": "release the lock without a report; if the outer archive is abandoned, a clerk starts it again with dms:retry (what unpack)" }),
-        ));
-    }
-    Ok(())
-}
-
-/// An attempt closed with `ok`, `empty` or `skipped` takes no more parts and no second end.
-fn open_check(state: &RecordState) -> Result<(), String> {
-    match state.attribute("unpackOutcome").and_then(Value::as_str) {
-        Some(o @ ("ok" | "empty" | "skipped")) => Err(error(
-            "dms.unpack_closed",
-            "the archive was unpacked already",
-            json!({ "id": state.id, "outcome": o, "hint": "to unpack it again, a clerk calls dms:retry with what unpack" }),
-        )),
-        _ => Ok(()),
-    }
-}
-
 fn parts(params: &Value) -> Result<Vec<NewPart<'_>>, String> {
     let list = params.get("parts").and_then(Value::as_array).ok_or_else(|| {
         bad_param(
@@ -741,17 +645,13 @@ fn parts(params: &Value) -> Result<Vec<NewPart<'_>>, String> {
                 "give every part of the call its own path",
             ));
         }
-        let size = p
-            .get("size")
-            .and_then(Value::as_i64)
-            .filter(|n| (0..=MAX_TREE_BYTES).contains(n))
-            .ok_or_else(|| {
-                bad_param(
-                    "parts.size",
-                    "a part needs its size in bytes",
-                    "give the unpacked size as a whole number, at most 4 GiB",
-                )
-            })?;
+        p.get("size").and_then(Value::as_i64).filter(|n| *n >= 0).ok_or_else(|| {
+            bad_param(
+                "parts.size",
+                "a part needs its size in bytes",
+                "give the unpacked size as a whole number of at least 0",
+            )
+        })?;
         let filename = match opt_str(p, "filename")? {
             Some(f) if is_plain_name(f) => f.to_string(),
             Some(_) => {
@@ -799,7 +699,6 @@ fn parts(params: &Value) -> Result<Vec<NewPart<'_>>, String> {
             ticket,
             media_type: media_type_param(p, "mediaType")?,
             path,
-            size,
             filename,
             sha256,
         });
@@ -807,31 +706,27 @@ fn parts(params: &Value) -> Result<Vec<NewPart<'_>>, String> {
     Ok(out)
 }
 
-/// The archives above `id`, nearest first, each with its unpacking record (if any); at most
-/// [`MAX_DEPTH`].
-type Chain = Vec<(String, Option<(String, Value)>)>;
-
-fn chain(system: &dyn Host, id: &str, view: &Value) -> Result<Chain, String> {
-    let mut out: Chain = vec![];
+/// Check 5: the archives above `id` run in no circle and are at most [`MAX_DEPTH`] deep.
+fn chain(system: &dyn Host, id: &str, view: &Value) -> Result<(), String> {
+    let mut seen: Vec<String> = vec![];
     let mut next = container_of(view);
     while let Some(c) = next {
-        if c == id || out.iter().any(|(i, _)| *i == c) || out.len() >= MAX_DEPTH {
+        if c == id || seen.contains(&c) || seen.len() >= MAX_DEPTH {
             return Err(error(
                 "dms.container_chain",
                 "the chain of archives is too deep or runs in a circle",
-                json!({ "id": id, "hint": "close the archive with finishUnpack, outcome skipped and note archive.too_deep; a circle is unlinked by a clerk" }),
+                json!({ "id": id, "hint": "report the attempt to the kernel as final; a circle is unlinked by a clerk" }),
             ));
         }
         let v = system.get(&c)?;
         next = container_of(&v);
-        let record = find_records(system, UNPACK_RECORD, &c)?.into_iter().next();
-        out.push((c, record));
+        seen.push(c);
     }
-    Ok(out)
+    Ok(())
 }
 
-/// Parts the archive has for paths of the call, as `(path, id)`. A query does not follow
-/// references, so the parts carry the archive's id in `archiveId`; the link `container` decides.
+/// Parts the archive has for paths of the call. A query does not follow references, so the parts
+/// carry the archive's id in `archiveId`; the link `container` (or `containerOf`) decides.
 fn existing(system: &dyn Host, id: &str, view: &Value, parts: &[NewPart]) -> Result<Vec<Existing>, String> {
     // an archive whose view lists no parts and no loose parts (and is not cut short there) has none
     let truncated = view
@@ -864,10 +759,9 @@ fn existing(system: &dyn Host, id: &str, view: &Value, parts: &[NewPart]) -> Res
                 found.push(Existing {
                     path: p.to_string(),
                     id: i.to_string(),
-                    sha256: crate::view::content_sha(item).map(String::from),
-                    run: attribute(item, DOCUMENT, "archiveRun").and_then(Value::as_i64),
+                    sha256: content_sha(item).map(String::from),
+                    archive_sha: part_sha(item).map(String::from),
                     frozen: is_frozen(item),
-                    size: item.get("content").and_then(|c| c.get("size")).and_then(Value::as_i64),
                 });
             }
         }
@@ -881,77 +775,4 @@ fn existing(system: &dyn Host, id: &str, view: &Value, parts: &[NewPart]) -> Res
         "too many documents with these paths to check",
         json!({ "id": id, "hint": "send fewer parts per call" }),
     ))
-}
-
-/// The records with `waiting` of the archives inside `id`: the archives among its parts (found by
-/// `archiveId` and media type, page by page), then their records in groups.
-fn waiting(system: &dyn Host, id: &str) -> Result<Vec<String>, String> {
-    let types = ARCHIVES.iter().map(|a| quote(a)).collect::<Vec<_>>().join(", ");
-    let filter = format!("archiveId = {} and _content.mediaType in ({types})", quote(id));
-    let mut inner = vec![];
-    let mut after: Option<String> = None;
-    let mut complete = false;
-    for _ in 0..PAGES {
-        let mut q = json!({ "where": filter, "limit": PAGE });
-        if let Some(a) = &after {
-            q["after"] = json!(a);
-        }
-        let page = system.query(DOCUMENT, &q)?;
-        inner.extend(
-            page.get("items")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.get("id").and_then(Value::as_str).map(String::from)),
-        );
-        match page.get("next").and_then(Value::as_str) {
-            Some(n) => after = Some(n.to_string()),
-            None => {
-                complete = true;
-                break;
-            }
-        }
-    }
-    if !complete {
-        return Err(error(
-            "dms.too_many_parts",
-            "too many archives inside to release",
-            json!({ "id": id, "hint": "a clerk starts the archives inside with dms:retry (what unpack)" }),
-        ));
-    }
-    let mut out = vec![];
-    for group in inner.chunks(WAITING_GROUP) {
-        let ids = group.iter().map(|i| quote(i)).collect::<Vec<_>>().join(", ");
-        let q = json!({ "where": format!("unpackState = 'waiting' and documentId in ({ids})"), "limit": PAGE });
-        let page = system.query(UNPACK_RECORD, &q)?;
-        out.extend(
-            page.get("items")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.get("id").and_then(Value::as_str).map(String::from)),
-        );
-    }
-    Ok(out)
-}
-
-/// Archives inside asked for their records at once.
-const WAITING_GROUP: usize = 50;
-
-/// A whole-number attribute of an unpacking record's view; 0 when absent.
-fn count(view: &Value, name: &str) -> i64 {
-    attribute(view, UNPACK_RECORD, name).and_then(Value::as_i64).unwrap_or(0)
-}
-
-/// Operations bound to the version of record `id` read before (two writers without a lock cannot
-/// both write); a view without a version is refused rather than written unbound.
-fn bound(ops: Vec<Value>, id: &str, view: &Value) -> Result<Value, String> {
-    match view.get("_version").filter(|v| !v.is_null()) {
-        Some(v) => Ok(json!({ "ops": ops, "expectVersions": { id: v } })),
-        None => Err(error(
-            "dms.order_result",
-            "the kernel reported no version for the record",
-            json!({ "id": id, "hint": "the version binds the counts; try again" }),
-        )),
-    }
 }

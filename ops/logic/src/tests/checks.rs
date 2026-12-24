@@ -185,7 +185,16 @@ fn keeper_moves() -> Vec<String> {
 #[test]
 fn file_moves_as_the_carrier() {
     let moves = keeper_moves();
-    assert_eq!(moves, ["dms:Document", "dms:Image", "dms:Rendition", "dms:UnpackAttempt"]);
+    assert_eq!(
+        moves,
+        [
+            "dms:Document",
+            "dms:Image",
+            "dms:Rendition",
+            "dms:UnpackAttempt",
+            "dms:UnpackPendingFailure"
+        ]
+    );
     let rendered = doc(json!({ "types": [{ "type": "dms:Document" }, { "type": "dms:Rendition" }] }));
     let mut s = carrier(rendered.clone());
     s.moves = Some(moves.clone());

@@ -14,24 +14,28 @@
 //! A renderer or unpacker holding the lock on a record makes `retry` fail with `lock.held` and
 //! the module's hint.
 //!
-//! `dismiss` accepts a rendering or unpacking given up without trying again: the record is closed
-//! as `skipped`, its task comes off, and the document stays as it is. Same callers as `retry`.
+//! `dismiss` accepts a rendering given up without trying again: the record is closed as `skipped`,
+//! its task comes off, and the document stays as it is. Same callers as `retry`. An unpacking
+//! given up is the kernel's failure (`dms:UnpackPendingFailure`), resolved in its failure list;
+//! `dismiss` with `what: "unpack"` is refused with `dms.not_given_up` and the route's hint.
 //!
 //! `sweepRecords` deletes records whose document is gone and loose images and parts whose whole
 //! is gone (left by ways that run no hooks); the caller is a clerk in the module room.
 
 use serde_json::{Value, json};
 
+use crate::archives::{attach_pending, detach_pending, has_failure, is_pending, log_sha, pending_sha, update_pending};
 use crate::loose::{LOOSE_OF, check_binding, is_carriers, is_loose_of, loose_of};
 use crate::parts::{PARTS_PER_CALL, plan_delete_parts};
 use crate::records::{
-    DONE_NO_CONTENT, done, find_records, heal_gone, new_render_record, new_unpack_record, record_media_type, renderable,
-    reset_render_record, reset_unpack_values, unpackable,
+    DONE_NO_CONTENT, done, find_records, heal_gone, new_render_record, record_media_type, renderable, reset_render_record, unpackable,
 };
-use crate::view::{all_ends, attribute, has_type, is_frozen, is_mail, listed, media_type, rooms_of};
+use crate::unpack::failure_open;
+use crate::view::{all_ends, attribute, content_sha, has_type, is_frozen, is_mail, listed, media_type, rooms_of};
 use crate::{
-    DOCUMENT, END_CONTAINER_OF, END_IMAGES, END_LOOSE_IMAGES, END_OF, Host, IMAGE, RENDER_RECORD, RENDITION, UNPACK, UNPACK_RECORD,
-    bad_param, error, error_id, is_clerk_in, is_not_found, module_room, opt_str, required, with_hint,
+    DOCUMENT, END_CONTAINER_OF, END_IMAGES, END_LOOSE_IMAGES, END_LOOSE_PARTS, END_OF, END_PARTS, Host, IMAGE, RENDER_RECORD, RENDITION,
+    UNPACK, UNPACK_FAILURE, UNPACK_LOG, UNPACK_PENDING, UNPACK_RECORD, bad_param, error, error_id, is_clerk_in, is_not_found, module_room,
+    opt_str, required, with_hint,
 };
 
 /// What `retry` does.
@@ -79,9 +83,11 @@ pub fn check_retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
             });
         }
     }
-    // the role is recognised on the record: without one, say so rather than "denied" (the caller
-    // reads the document)
-    if crate::records::find_record_ids(system, record_type(what), id)?.is_empty() {
+    // the role is recognised on the record (for unpacking: on the archive's types): without one,
+    // say so rather than "denied" (the caller reads the document)
+    let unpack_state = what == What::Unpack
+        && (has_type(&view, UNPACK_PENDING) || has_type(&view, UNPACK_LOG) || has_type(&view, UNPACK_FAILURE) || log_sha(&view).is_some());
+    if !unpack_state && crate::records::find_record_ids(system, record_type(what), id)?.is_empty() {
         return Err(no_record(id, what));
     }
     if is_responsible_for(caller, system, id, what)? {
@@ -97,9 +103,18 @@ pub fn check_retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
 /// Whether the caller holds the role responsible for the preparation of document `id`: it may
 /// read the earlier versions of the document's record of that kind (`history@dms:RenderRecord`
 /// or `history@dms:UnpackRecord`, which only `dms:preparationResponsible` and administrators
-/// hold; renderers and unpackers read and write records but have no `history`). A document
-/// without such a record gives false: then only a clerk starts it again.
+/// hold; renderers and unpackers read and write records but have no `history`); for unpacking
+/// also of the archive's `dms:UnpackPending` or `dms:UnpackLog` (`history` on the document for
+/// these types). A document without any of them gives false: then only a clerk starts it again.
 pub fn is_responsible_for(caller: &dyn Host, system: &dyn Host, id: &str, what: What) -> Result<bool, String> {
+    if what == What::Unpack {
+        // since 0.7.0 on the archive itself: `history` on its work type or its log
+        for t in [UNPACK_PENDING, UNPACK_LOG] {
+            if caller.may(id, &format!("history@{t}")).unwrap_or(false) {
+                return Ok(true);
+            }
+        }
+    }
     let type_ = record_type(what);
     for r in crate::records::find_record_ids(system, type_, id)? {
         if caller.may(&r, &format!("history@{type_}")).unwrap_or(false) {
@@ -175,15 +190,18 @@ fn denied(id: &str) -> String {
 ///   tried). A missing record is created when a tool
 ///   family handles the media type, else `dms.not_renderable`. A document without content loses
 ///   its record and is answered `done: "no_content"`; its texts stay.
-/// * `unpack`: the parts are deleted within the budget of [`PARTS_PER_CALL`], leaves first, frozen
-///   parts kept. While deletable parts remain, the record says `stale` (the unpackers leave it)
-///   and the answer `more: true`: call again. Once none remains and none was kept, `md` and
-///   `mdplain` of the archive are ended and the record reset; it is back in `needsUnpack`. With
-///   frozen parts kept, a new unpacking would meet their paths: the record is closed with
-///   `skipped`, note `frozen parts kept: <n>`, and the table of contents stays. A document that
-///   is not an archive and has no unpacking record is `dms.not_an_archive`; one that is no archive
-///   any more (its content was replaced) loses its record once its leftover parts are cleared,
-///   and keeps its texts.
+/// * `unpack`: an archive whose unpacking failed for good (the kernel's `dms:UnpackPendingFailure`)
+///   is `dms.failure_open`: the failure is resolved in the kernel's failure list
+///   (`POST /v1/failures/{id}/dms:UnpackPending/retry`); a frozen archive is `dms.archive_frozen`.
+///   The parts are deleted within the budget of [`PARTS_PER_CALL`], leaves first, frozen parts
+///   kept (a new unpacking keeps one with the same path and bytes and meets one with other bytes
+///   as a duplicate). While deletable parts remain, the answer is `more: true`: call again. With
+///   the last of them, in one order: `dms:UnpackPending` for the current content attached (back in
+///   the filter `unpack`), `dms:UnpackLog` detached, `md` and `mdplain` ended, and the unpacking
+///   records and attached state of versions before 0.7.0 deleted. A document that is not an
+///   archive with content and has no unpacking state and no parts is `dms.not_an_archive`; one that is
+///   no archive any more (its content was replaced) loses its `dms:UnpackPending` and records once
+///   its leftover parts are cleared, and keeps its texts and its log.
 pub fn retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let (checked, answer) = start_retry(caller, system, params)?;
     if let Some(a) = answer {
@@ -275,72 +293,66 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
 }
 
 fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, String> {
+    if has_failure(view) {
+        return Err(failure_open(id));
+    }
+    if is_frozen(view) {
+        return Err(error(
+            "dms.archive_frozen",
+            "a frozen archive is not unpacked again",
+            json!({ "id": id, "hint": "its parts and table of contents stay as they are" }),
+        ));
+    }
     let records = find_records(system, UNPACK_RECORD, id)?;
-    if records.is_empty() && !unpackable(media_type(view)) {
+    let archive = unpackable(media_type(view)) && content_sha(view).is_some();
+    let has_parts = !listed(view, END_PARTS).is_empty() || !listed(view, END_LOOSE_PARTS).is_empty();
+    if !archive && records.is_empty() && !is_pending(view) && !has_parts {
         return Err(error(
             "dms.not_an_archive",
             "the document is not an archive the module unpacks",
-            json!({ "id": id, "mediaType": media_type(view), "hint": "only archives of the unpackers' work list are unpacked" }),
+            json!({ "id": id, "mediaType": media_type(view), "hint": "only archives with content are unpacked" }),
         ));
     }
     let parts = plan_delete_parts(system, id, PARTS_PER_CALL)?;
     let mut ops = parts.ops.clone();
-    // a document that is no archive (any more) keeps its texts; once its leftover parts are
-    // cleared, its record goes
-    if !unpackable(media_type(view)) && !parts.more {
-        ops.extend(records.iter().map(|(r, _)| json!({ "op": "delete", "id": r })));
-        system.order(&Value::Array(ops)).map_err(locked)?;
-        crate::records::settle(system, id, &[]).map_err(locked)?;
-        return Ok(json!({ "id": id, "kept": parts.kept }));
-    }
-    let values = if parts.more {
-        json!({ "unpackState": "stale" })
-    } else if parts.kept > 0 {
-        json!({ "unpackState": null, "unpackOutcome": "skipped", "unpackNote": format!("frozen parts kept: {}", parts.kept),
-                "dismissed": null })
-    } else {
-        ops.extend(crate::mdplain::end_md_texts(id, view));
-        Value::Object(reset_unpack_values(None, crate::view::content_sha(view)))
-    };
-    match records.first() {
-        Some((r, _)) => ops.insert(0, json!({ "op": "update", "id": r, "types": { UNPACK_RECORD: values } })),
-        None => {
-            let mut new = new_unpack_record(id, None, crate::view::content_sha(view));
-            if let (Some(create), Some(v)) = (new[0]["types"][UNPACK_RECORD].as_object_mut(), values.as_object()) {
-                for (k, x) in v.iter().filter(|(_, x)| !x.is_null()) {
-                    create.insert(k.clone(), x.clone());
-                }
-            }
-            ops.splice(0..0, new);
-        }
-    }
-    for (r, _) in records.iter().skip(1) {
-        ops.push(json!({ "op": "delete", "id": r }));
-    }
-    // what earlier versions attached to the archive
-    if !is_frozen(view) {
-        if has_type(view, UNPACK) {
-            ops.push(json!({ "op": "detach", "id": id, "type": UNPACK }));
-        }
-        if attribute(view, DOCUMENT, "unpackState").is_some() {
-            ops.push(json!({ "op": "update", "id": id, "types": { DOCUMENT: { "unpackState": null } } }));
-        }
-    }
-    system.order(&Value::Array(ops)).map_err(locked)?;
-    // the record is on the current content once the leftover parts are cleared
-    if !parts.more {
-        let caught: Vec<&str> = records.first().map(|(r, _)| r.as_str()).into_iter().collect();
-        crate::records::settle(system, id, &caught).map_err(locked)?;
-    }
-    let mut out = json!({ "id": id, "kept": parts.kept });
-    // starting again ends the task of an unpacking given up, from a fresh read
-    if let Some((r, _)) = records.first() {
-        crate::task::answer(&mut out, crate::task::sync(system, crate::task::Kind::Unpack, r)?);
-    }
     if parts.more {
-        out["more"] = json!(true);
+        // the parts go first, in batches; the work is attached with the last one
+        system.order(&Value::Array(ops)).map_err(locked)?;
+        return Ok(json!({ "id": id, "kept": parts.kept, "more": true }));
     }
-    Ok(out)
+    // the records and the attached state of versions before 0.7.0 go
+    ops.extend(records.iter().map(|(r, _)| json!({ "op": "delete", "id": r })));
+    if has_type(view, UNPACK) {
+        ops.push(json!({ "op": "detach", "id": id, "type": UNPACK }));
+    }
+    if attribute(view, DOCUMENT, "unpackState").is_some_and(|v| !v.is_null()) {
+        ops.push(json!({ "op": "update", "id": id, "types": { DOCUMENT: { "unpackState": null } } }));
+    }
+    if archive {
+        // a new unpacking of the current content: the earlier log and table of contents go
+        let sha = content_sha(view).unwrap_or_default();
+        if is_pending(view) {
+            if pending_sha(view) != Some(sha) {
+                ops.push(update_pending(id, sha));
+            }
+        } else {
+            ops.push(attach_pending(id, sha));
+        }
+        if has_type(view, UNPACK_LOG) {
+            ops.push(json!({ "op": "detach", "id": id, "type": UNPACK_LOG }));
+        }
+        ops.extend(crate::mdplain::end_md_texts(id, view));
+    } else if is_pending(view) {
+        // a document that is no archive (any more) keeps its texts
+        ops.push(detach_pending(id));
+    }
+    if !ops.is_empty() {
+        system.order(&Value::Array(ops)).map_err(locked)?;
+    }
+    if !records.is_empty() {
+        crate::records::settle(system, id, &[]).map_err(locked)?;
+    }
+    Ok(json!({ "id": id, "kept": parts.kept }))
 }
 
 /// The most characters of the note `dismiss` writes.
@@ -380,7 +392,7 @@ pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
     };
     let (type_, kind, outcome_attr, note_attr, label) = match what {
         What::Render => (RENDER_RECORD, crate::task::Kind::Render, "mdOutcome", "mdNote", "rendering"),
-        What::Unpack => (UNPACK_RECORD, crate::task::Kind::Unpack, "unpackOutcome", "unpackNote", "unpacking"),
+        What::Unpack => return Err(dismiss_unpack(system, &id)),
     };
     let records = find_records(system, type_, &id)?;
     if records.is_empty() {
@@ -436,6 +448,26 @@ pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
     let mut out = json!({ "id": id, "dismissed": true });
     crate::task::answer(&mut out, crate::task::sync(system, kind, r)?);
     Ok(out)
+}
+
+/// `dismiss` of an unpacking: since 0.7.0 an unpacking given up is the kernel's failure of
+/// `dms:UnpackPending`, resolved in its failure list; the module dismisses nothing.
+fn dismiss_unpack(system: &dyn Host, id: &str) -> String {
+    let failed = system.get(id).is_ok_and(|v| has_failure(&v));
+    if failed {
+        error(
+            "dms.not_given_up",
+            "an unpacking given up is resolved in the kernel's failure list",
+            json!({ "id": id, "what": "unpack",
+                    "hint": "discard the failure: POST /v1/failures/{id}/dms:UnpackPending/discard (or …/retry to try again)" }),
+        )
+    } else {
+        error(
+            "dms.not_given_up",
+            "the document's unpacking is not given up",
+            json!({ "id": id, "what": "unpack", "hint": "use retry to start it again, or wait for the work" }),
+        )
+    }
 }
 
 /// A held lock on a record or on the document, with the module's hint.

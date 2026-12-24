@@ -1,0 +1,164 @@
+//! The unpacking of an archive as types at the archive (since 0.7.0):
+//!
+//! * `dms:UnpackPending` (`sha256`): work to do, unpack the content with that hash. Attached by the
+//!   module when an archive gets content ([`crate::content::on_content`]), by `dms:retry` and by
+//!   `dms:upgradeStock`; detached by `dms:finishUnpack`. A processing type of the kernel: the
+//!   kernel counts the failed attempts and attaches `dms:UnpackPendingFailure` after the last one.
+//! * `dms:UnpackLog`: the last unpacking that came through, written by `dms:finishUnpack`.
+//! * `archiveSha256` at each part (and loose part): the archive's content the part was stored or
+//!   confirmed for. A part with another value (or none) belongs to earlier content.
+//!
+//! The transaction hook `checkArchives` ([`check_archives`]) holds the rules together at the end of
+//! every order that changed documents.
+
+use serde_json::{Value, json};
+
+use crate::unpack::is_archive;
+use crate::view::{attribute, content_sha, has_type, is_frozen, is_mail, media_type};
+use crate::{DOCUMENT, Host, UNPACK, UNPACK_FAILURE, UNPACK_LOG, UNPACK_PENDING, UNPACK_RECORD, error, quote};
+
+/// The attribute of a part that names the archive's content it belongs to.
+pub const ARCHIVE_SHA: &str = "archiveSha256";
+
+/// The hash of the content an archive is to be unpacked for: `sha256` of its `dms:UnpackPending`.
+pub fn pending_sha(view: &Value) -> Option<&str> {
+    attribute(view, UNPACK_PENDING, "sha256")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// Whether the archive carries `dms:UnpackPending`.
+pub fn is_pending(view: &Value) -> bool {
+    has_type(view, UNPACK_PENDING)
+}
+
+/// Whether the kernel attached the failure type of the unpacking: the work failed for good.
+pub fn has_failure(view: &Value) -> bool {
+    has_type(view, UNPACK_FAILURE)
+}
+
+/// The hash of the content of the archive's last unpacking: `sha256` of its `dms:UnpackLog`.
+pub fn log_sha(view: &Value) -> Option<&str> {
+    attribute(view, UNPACK_LOG, "sha256")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// The archive content a part belongs to (`archiveSha256`).
+pub fn part_sha(view: &Value) -> Option<&str> {
+    attribute(view, DOCUMENT, ARCHIVE_SHA)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// Attaches `dms:UnpackPending` for content `sha` to archive `id`.
+pub fn attach_pending(id: &str, sha: &str) -> Value {
+    json!({ "op": "attach", "id": id, "type": UNPACK_PENDING, "values": { "sha256": sha } })
+}
+
+/// Moves `dms:UnpackPending` of archive `id` to content `sha`.
+pub fn update_pending(id: &str, sha: &str) -> Value {
+    json!({ "op": "update", "id": id, "types": { UNPACK_PENDING: { "sha256": sha } } })
+}
+
+/// Detaches `dms:UnpackPending` from archive `id`.
+pub fn detach_pending(id: &str) -> Value {
+    json!({ "op": "detach", "id": id, "type": UNPACK_PENDING })
+}
+
+/// The operation that brings the unpacking of an archive that is not frozen to content `sha`: none
+/// when it carries `dms:UnpackPending` for that content already, or its `dms:UnpackLog` is of that
+/// content (the same bytes written again); otherwise the work type is moved to the content or
+/// attached.
+pub fn pending_for(id: &str, view: &Value, sha: &str) -> Option<Value> {
+    if is_pending(view) {
+        return (pending_sha(view) != Some(sha)).then(|| update_pending(id, sha));
+    }
+    if log_sha(view) == Some(sha) {
+        return None;
+    }
+    Some(attach_pending(id, sha))
+}
+
+/// `checkArchives`, the transaction hook on `dms:Document` (`create`, `content`, `attach`, `detach`,
+/// `part`), as the module's first carrier, read only: for every changed document that is an archive
+/// with content, not frozen and not deleted,
+///
+/// 1. it carries `dms:UnpackPending`, its failure type, or a `dms:UnpackLog` of its current
+///    content; an archive from a version before 0.7.0 that still has its unpacking record
+///    (`dms:UnpackRecord`), or the attached `dms:UnpackAttempt` or `unpackState` of an earlier
+///    version, passes until `dms:upgradeStock` brought it over;
+/// 2. without `dms:UnpackPending` it has no part or loose part that is not frozen with an
+///    `archiveSha256` of other content (parts without one, from versions before 0.7.0, are not
+///    judged).
+///
+/// Otherwise it refuses the order with `dms.archive_without_work` or `dms.archive_earlier_parts`.
+/// Documents it cannot read are passed over. Answers `{checked}`: the archives judged.
+pub fn check_archives(system: &dyn Host, params: &Value) -> Result<Value, String> {
+    let mut checked = 0;
+    for entry in params.get("changed").and_then(Value::as_array).into_iter().flatten() {
+        if entry.get("deleted").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let Some(id) = entry.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let view = match system.get(id) {
+            Ok(v) => v,
+            Err(e) if crate::is_not_found(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        if is_frozen(&view) || is_mail(&view) || !is_archive(media_type(&view)) {
+            continue;
+        }
+        let Some(sha) = content_sha(&view) else {
+            continue;
+        };
+        checked += 1;
+        if is_pending(&view) || has_failure(&view) {
+            continue;
+        }
+        if log_sha(&view) != Some(sha) && !earlier_version(system, id, &view)? {
+            return Err(error(
+                "dms.archive_without_work",
+                "an archive with content carries neither its unpacking nor the log of its current content",
+                json!({ "id": id, "hint": "content of an archive is unpacked: leave dms:UnpackPending at it until dms:finishUnpack, or call dms:retry with what unpack" }),
+            ));
+        }
+        if let Some(part) = earlier_part(system, id, sha)? {
+            return Err(error(
+                "dms.archive_earlier_parts",
+                "an archive without unpacking work keeps parts of earlier content",
+                json!({ "id": id, "part": part, "hint": "parts of earlier content go with the next unpacking: call dms:retry with what unpack" }),
+            ));
+        }
+    }
+    Ok(json!({ "checked": checked }))
+}
+
+/// Whether an archive is still in the state of a version before 0.7.0: an unpacking record, or the
+/// attached state of an earlier version.
+fn earlier_version(system: &dyn Host, id: &str, view: &Value) -> Result<bool, String> {
+    if has_type(view, UNPACK) || attribute(view, DOCUMENT, "unpackState").is_some_and(|v| !v.is_null()) {
+        return Ok(true);
+    }
+    Ok(!crate::records::find_record_ids(system, UNPACK_RECORD, id)?.is_empty())
+}
+
+/// A part or loose part of archive `id` that is not frozen and belongs to content other than `sha`.
+fn earlier_part(system: &dyn Host, id: &str, sha: &str) -> Result<Option<String>, String> {
+    let filter = format!(
+        "archiveId = {} and {ARCHIVE_SHA}.exists() and not({ARCHIVE_SHA} = {}) and not(_frozen = true)",
+        quote(id),
+        quote(sha)
+    );
+    let page = system.query(DOCUMENT, &json!({ "where": filter, "limit": 10 }))?;
+    Ok(page
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|v| !is_frozen(v) && part_sha(v).is_some_and(|s| s != sha))
+        .find_map(|v| v.get("id").and_then(Value::as_str))
+        .map(String::from))
+}
