@@ -209,7 +209,8 @@ earlier version (`needsUnpack`, records) does not work against 0.7.0.
    `ticket`) and upload only those answered `needsUpload`. A discard in the failure list leaves
    the archive with `dms:UnpackLog` noted `discarded`; the parts of the failed attempt stay until a
    clerk's `retry`. `dms.too_deep` (the kernel nests parts at most four levels below the outermost
-   archive) is a final failure.
+   archive) is a final failure: an archive at the fourth level is not unpacked in this version
+   (loose parts below that level come in a later version).
 7. `{id, done: "no_content"}` or `{id, done: "document_gone"}`: release the lock and take the
    next archive. `dms.content_changed`: the archive got new content; release the lock, it comes
    back with the new hash.

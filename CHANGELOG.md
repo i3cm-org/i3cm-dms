@@ -4,6 +4,46 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.2 (unreleased)
+
+Requires kernel 0.13.0, as 0.7.0-alpha.1. Nothing to run when upgrading from 0.7.0-alpha.1: the
+`upgrade` hook finds nothing to change, and `upgradeStock` has nothing new to bring over.
+
+### Fixed
+
+- **`upgradeStock` no longer turns free text into a note's code.** The step `unpackLogs` (and the
+  steps `unpackAttempts`/`unpackStates`) took the free-text `unpackNote` of an unpacking record up
+  to the first `:` as the code of a note of `dms:UnpackLog`, so a note that started with a name
+  from the archive (as for a damaged archive) put that name into the code. Now a note whose
+  leading word is a reason of earlier versions (`archive.encrypted`, `archive.limit`) keeps it as
+  the code; any other note becomes the code `legacy.note`. The text itself is not carried over:
+  the log has no field for free text, and the record that held it is deleted by the step. Logs
+  that 0.7.0-alpha.1 already wrote keep the code they got.
+
+### Changed
+
+- **New content of an archive waits for its unpacker** (since 0.7.0-alpha.1, documented now). The
+  unpacker's lock lies on the archive itself, because its work type `dms:UnpackPending` is a part
+  of the archive. Writing new content to an archive while it is being unpacked is answered
+  `lock.held` until the unpacking ends or the lock expires; afterwards the new content is handled
+  as usual (the work type moves to the new hash, a drone still on the earlier content gets
+  `dms.content_changed`, and the next unpacking keeps the parts with the same bytes and replaces
+  the others). This replaces the behaviour of 0.6.0-alpha.5, where new content
+  did not wait for an unpacker. Client contract sections 3.0, 6 and 8; drone contract 6, 9.5 and 8.
+
+### Known limits
+
+- New content of an archive that is being unpacked gets `lock.held` (see above): writers wait
+  until `params.expires` and repeat.
+- **No parts below the fourth level.** The kernel nests parts at most four levels below the
+  outermost archive; an archive at the fourth level ends with `dms.too_deep`, a final failure of
+  the unpacker. This version stores no loose parts in their place; loose parts below the fourth
+  level come in a later version (drone contract 9.3 corrected).
+- **Upgrading with old drones:** pausing the unpackers is not enough before `upgradeStock`; a lock
+  an old drone holds on an unpacking record (also of an aborted attempt) stays until it expires,
+  and the step reports such records as `open` (`openIds`). Run the operation again once the locks
+  have expired (operator guide, upgrading to 0.7.0-alpha.1).
+
 ## 0.7.0-alpha.1 (2026-12-24)
 
 Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
@@ -260,7 +300,9 @@ A pre-release on the way to 0.6.0.
 ### Fixed
 
 - The known limit of 0.6.0-alpha.4 is gone: uploading new content while a renderer or unpacker
-  holds the lock on the document's record no longer fails with `lock.held`.
+  holds the lock on the document's record no longer fails with `lock.held`. (This holds before
+  0.7.0 only for unpackers: since 0.7.0-alpha.1 an unpacker locks the archive itself, and new
+  content of an archive being unpacked gets `lock.held` again, see 0.7.0-alpha.2.)
 
 ### Known limits
 

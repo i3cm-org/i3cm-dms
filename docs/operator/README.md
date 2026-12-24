@@ -24,6 +24,7 @@ render and unpack documents.
 | 0.6.0-alpha.4 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.11 or later** | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.5 (pre-release) | 0.12.7 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.1 (pre-release) | **0.13.0 or later** (`minKernel` 0.13.0; a pre-release 0.13.0-alpha.1 counts); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.2 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -103,6 +104,18 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
+## Upgrading to 0.7.0-alpha.2
+
+Nothing to run when the tenant is on 0.7.0-alpha.1 already: the `upgrade` hook (`from:
+"0.7.0-alpha.1"`) finds nothing to change, and `upgradeStock` has nothing new to bring over. The
+version fixes how `upgradeStock` turns the free-text note of an unpacking record of 0.6 into a note
+of `dms:UnpackLog`: a known earlier reason (`archive.encrypted`, `archive.limit`) stays the note's
+code, any other text becomes the code `legacy.note`, and the text itself is not carried over (the
+record is deleted by the step, so the text is gone with it). Logs that 0.7.0-alpha.1 already wrote
+keep the code they got; the fix applies to records still to be brought over. A tenant coming from
+0.6.0-alpha.5 follows [Upgrading to 0.7.0-alpha.1](#upgrading-to-070-alpha1) below, with this
+version.
+
 ## Upgrading to 0.7.0-alpha.1
 
 The version follows 0.6.0-alpha.5 (there was no 0.6.0-alpha.6): the kernel runs the module's
@@ -118,6 +131,11 @@ no times.
    before you start them again: the work list `needsUnpack` is gone, unpackers take archives from
    `unpack` (`dms:UnpackPending`) and report failures to the kernel. Old drones lose their
    work list; new drones find nothing against an older `dms`.
+   **Let the locks of the old drones expire, too.** Pausing stops new work, but a lock an old drone
+   took on an unpacking record (for example one aborted in the middle of an archive) stays until its
+   expiry. Such a record holds the step: `upgradeStock` cannot write it and reports it as `open`,
+   with its id in `openIds`. Wait until those locks have expired (or run the operation once, wait
+   for the expiry, and run it again): a later run brings the records over.
 2. **At the sync** the documents gain `dms:UnpackPending`, `dms:UnpackLog` and `archiveSha256`; the
    kernel generates `dms:UnpackPendingFailure`. Nothing is written yet. `dms:UnpackRecord`,
    `dms:UnpackAttempt`, `unpackState` and `archiveRun` stay declared, deprecated.
@@ -128,7 +146,11 @@ no times.
    and delete the record. **Parts left over from earlier content (`stale` records) are deleted
    automatically** by the step `openRuns`, 50 to an order, those of the current content kept; you
    need no `retry` for them. Records of frozen archives stay, only read (`unpackTypes.frozen`).
-   Counts in `unpackTypes`.
+   Counts in `unpackTypes`. Records still locked by a drone of the earlier contract are counted
+   `open` (`openIds`): run the operation again once their locks have expired. The free-text note
+   of a record is not carried over: a known earlier reason (`archive.encrypted`, `archive.limit`)
+   becomes a note's code in the log, any other note the code `legacy.note` (since 0.7.0-alpha.2;
+   0.7.0-alpha.1 took the text up to the first `:` as the code).
 4. **Start the drones again.**
 
 Clerks gain `delete` on `dms:UnpackPending`, `dms:UnpackLog` and `dms:UnpackPendingFailure`:
@@ -153,8 +175,16 @@ failure of an archive in the kernel's failure list (`retry` or `discard`), which
   until the failure is resolved in the failure list (`GET /v1/failures`).
 - **Frozen archives are not unpacked**, and an order that creates an archive and freezes it at once
   is refused (`object.no_freeze`): the work type holds it open. Freeze archives after unpacking.
-- Parts nested more than four levels below the outermost archive are refused by the kernel
-  (`dms.too_deep`, a final failure of the drone); loose parts below that level follow later.
+- **No parts below the fourth level.** The kernel nests parts at most four levels below the
+  outermost archive: the parts of an archive at the fourth level are refused (`dms.too_deep`), and
+  the drone ends that archive with a final failure. This version stores no loose parts in their
+  place; loose parts below the fourth level come in a later version.
+- **New content waits for the unpacker.** The unpacker's lock lies on the archive itself (its work
+  type is a part of the archive), so writing new content to an archive while it is being unpacked
+  is answered `lock.held` until the unpacking ends or the lock expires (`params.expires`). Writers
+  wait and repeat; the new content is then handled as usual: the work type moves to the new hash,
+  and the next unpacking keeps the parts with the same bytes and replaces the others. Before 0.7.0
+  new content did not wait for an unpacker (see 0.6.0-alpha.5 below).
 
 ### Faults of channels
 
@@ -196,7 +226,8 @@ change either: a report's answer keeps `state` and `errorRun`, only `state` no l
 
 Nothing to run. At the sync of the tenant documents gain the optional attribute `contentPending`
 and both record types `caughtUp`; nothing is written. New content of a document no longer fails
-with `lock.held` while a renderer or unpacker works on it: the document is marked
+with `lock.held` while a renderer or unpacker works on it (for unpackers only before 0.7.0: since
+0.7.0-alpha.1 an unpacker locks the archive itself, see the known limits of 0.7.0-alpha.1): the document is marked
 `contentPending`, and the work lists offer its records by the mark until the next drone (or a
 clerk's `retry`) catches them up. Renderers and unpackers need no change. Unpackers of
 0.6.0-alpha.5 or later can ask `addParts` which files of an archive are there already and upload

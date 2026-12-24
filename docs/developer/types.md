@@ -53,7 +53,8 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   deprecated) was the `unpackRun` of the archive's record; `upgradeStock` ends
   it. `contentPending` (since 0.6.0-alpha.5), set by the module,
   is the media type of new content the document's records have not caught up
-  with: the content hook sets it instead of writing a record, the work lists
+  with (since 0.7.0-alpha.1 for renderings only: an archive's work type follows
+  new content at once): the content hook sets it instead of writing a record, the work lists
   offer the records by it, and the module empties it once no record is left
   on earlier content (after the next operation on a record, `retry`,
   `sweepRecords` or the step `contentPending` of `upgradeStock`). Only the
@@ -103,13 +104,20 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   with content and freezes it at once is refused (`object.no_freeze`). A
   failure for good stays when the archive gets new content: only the kernel
   writes the failure type, so the archive is unpacked again only after the
-  failure is resolved in the failure list.
+  failure is resolved in the failure list. Because the unpacker's lock on the
+  work type lies on the archive, new content of an archive that is being
+  unpacked is refused with `lock.held` until the unpacking ends or the lock
+  expires (before 0.7.0 the lock lay on a record, and new content did not
+  wait).
 - `dms:UnpackLog` (since 0.7.0): attached to an archive, the last unpacking
   that came through: `sha256`, `tool`, `toolVersion`, `at`, `partCount`,
   `byteCount`, `total`, `notes` (a list of `{code, path?, id?, count?}`;
   `count` is a non-negative integer, such as the entries a summary note
   stands for). Moves with
-  the archive. Written by `finishUnpack`, and by the hook `onUnpackDetached`
+  the archive. Written by `finishUnpack`, by `upgradeStock` from an unpacking
+  record of an earlier version (its free-text note becomes the code
+  `archive.encrypted` or `archive.limit` when it named one of them, else
+  `legacy.note`; the text is not kept, since 0.7.0-alpha.2), and by the hook `onUnpackDetached`
   with the note `discarded` (tool `unknown`) when the work type leaves the
   archive without `finishUnpack`, as at a discard in the failure list. A discard
   deletes nothing: the parts stay until a clerk's `retry` or until the archive is

@@ -327,7 +327,10 @@ export class UnpackPending {
  *   their size in bytes, counted by the module; `total`: the entries the archive lists, if reported.
  * - `notes`: what the unpacker or the module noted, each with a `code` (such as `link.skipped`,
  *   `name.shortened`, `dismissed`) and optionally the `path` in the archive, the `id` of a part and
- *   a `count` (such as the entries a summary note `link.skipped.more` stands for).
+ *   a `count` (such as the entries a summary note `link.skipped.more` stands for). A log brought
+ *   over by `upgradeStock` from an unpacking record of an earlier version carries the record's
+ *   free-text note as `archive.encrypted` or `archive.limit` when it named one of them, else as
+ *   `legacy.note`; the text itself is not kept.
  */
 @ns("dms") @requires(Document) @movesWithHost
 export class UnpackLog {

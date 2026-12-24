@@ -105,7 +105,9 @@
 //! 13c. **Unpacking to do** ([`Step::UnpackPending`], since 0.7.0): records not tried yet or failed
 //!     become `dms:UnpackPending`; the record goes.
 //! 13d. **Unpacking logs** ([`Step::UnpackLogs`], since 0.7.0): records closed with `ok`, `empty` or
-//!     `skipped` become `dms:UnpackLog`; the record goes. Records of frozen documents stay in steps
+//!     `skipped` become `dms:UnpackLog`; the record goes. The free text of a record's note is not
+//!     carried over: a known earlier reason (`archive.encrypted`, `archive.limit`) becomes a note's
+//!     code, any other note the code `legacy.note`. Records of frozen documents stay in steps
 //!     13b to 13d, only read (counted as `frozen` and as unmigratable). Operators pause the unpacking
 //!     drones (`paused` at their drone configuration) before the run: the steps delete records a
 //!     drone of an earlier version may hold a lock on.
@@ -2379,8 +2381,8 @@ pub const STALE_BATCHES: usize = 20;
 ///   A failure count of the record is not carried over: the kernel counts again.
 /// * `unpackLogs`: a record closed with `ok`, `empty` or `skipped`: `dms:UnpackLog` with the fields
 ///   of the record (the tool, or `unknown`; the time of the last try, else the record's creation;
-///   `partCount`, `byteCount`, `total`; the note as a note's code, `skipped` and `dismissed` as
-///   notes). A record on content other than the current gets `dms:UnpackPending` instead.
+///   `partCount`, `byteCount`, `total`; the note as a note's code ([`legacy_note_code`]: a known
+///   earlier reason, else `legacy.note`), `skipped` and `dismissed` as notes). A record on content other than the current gets `dms:UnpackPending` instead.
 ///
 /// A record whose document is gone, has no content or is no archive goes without more. A record of
 /// a frozen document stays (only read): counted as `frozen` and unmigratable. Returns whether the
@@ -2500,11 +2502,8 @@ pub fn log_values(rv: &Value, sha: &str) -> Value {
         v.insert("total".into(), t.clone());
     }
     let mut notes = vec![];
-    if let Some(n) = at("unpackNote").and_then(Value::as_str) {
-        let code: String = n.split([':', ';']).next().unwrap_or(n).trim().chars().take(100).collect();
-        if !code.is_empty() {
-            notes.push(json!({ "code": code }));
-        }
+    if let Some(code) = at("unpackNote").and_then(Value::as_str).and_then(legacy_note_code) {
+        notes.push(json!({ "code": code }));
     }
     if at("unpackOutcome").and_then(Value::as_str) == Some("skipped") && !notes.iter().any(|n| n["code"] == "skipped") {
         notes.push(json!({ "code": "skipped" }));
@@ -2516,6 +2515,32 @@ pub fn log_values(rv: &Value, sha: &str) -> Value {
         v.insert("notes".into(), Value::Array(notes));
     }
     Value::Object(v)
+}
+
+/// The code of a migrated note that carries no known reason: the free text of an earlier unpacking
+/// note is no code and is not carried over.
+pub const LEGACY_NOTE: &str = "legacy.note";
+
+/// The reasons that unpacking notes of versions before 0.7.0 carried as their leading word.
+const LEGACY_REASONS: [&str; 2] = ["archive.encrypted", "archive.limit"];
+
+/// The code a free-text `unpackNote` of versions before 0.7.0 becomes in `dms:UnpackLog.notes`:
+/// one of the known earlier reasons when the note starts with it (up to the first `:`, `;` or white
+/// space), else [`LEGACY_NOTE`]; `None` for an empty note. Anything else of the text is dropped.
+pub fn legacy_note_code(note: &str) -> Option<&'static str> {
+    let note = note.trim();
+    if note.is_empty() {
+        return None;
+    }
+    let lead = note.split([':', ';', ' ', '\t', '\n', '\r']).next().unwrap_or("");
+    let shaped = lead.split_once('.').is_some_and(|(head, tail)| {
+        !head.is_empty()
+            && head.bytes().all(|b| b.is_ascii_lowercase())
+            && tail
+                .split('.')
+                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+    });
+    Some(LEGACY_REASONS.into_iter().find(|r| shaped && *r == lead).unwrap_or(LEGACY_NOTE))
 }
 
 /// Whether two `mdplain` texts are the same but for a byte order mark, line endings (`\r\n`, `\r`),

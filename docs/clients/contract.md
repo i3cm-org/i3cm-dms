@@ -159,6 +159,9 @@ parts of an archive) happens later without the client and never blocks storing.
 - **Pending** for a storing client means only that the server has not accepted the item yet
   (it answered `wait`, or a skip reason marked pending). It never means "later processing has not
   finished".
+- **One exception** (since 0.7.0-alpha.1): replacing the content of an existing archive while it is
+  being unpacked is answered `lock.held` until the unpacker's lock ends; wait and repeat (section 6).
+  Storing new documents is not affected.
 
 ### 3.1 Common rules
 
@@ -1220,6 +1223,15 @@ itself: it follows `more`/`next`/`after`.
 
 Deleting a document fails with `lock.held` while a drone holds the lock on one of its records.
 
+**New content of an archive that is being unpacked** (since 0.7.0-alpha.1). An unpacker locks the
+archive itself (its work type is a part of the archive), not a record. Writing new content to an
+archive while an unpacker holds it is therefore answered `lock.held` (someone else's lock) until
+the unpacking ends or the lock expires. Read it as above: wait until `params.expires` and repeat
+the call. The new content is then taken as usual: the archive is unpacked again for it, the parts
+with the same bytes are kept and the others replaced. Before 0.7.0 new content did not wait for an
+unpacker. Storing a new document never meets this lock; only replacing the content of an archive
+does.
+
 ## 7. Conformance cases
 
 `dms` will provide the cases below under `clients/conformance/dms/`, one JSON file each, in the
@@ -1340,4 +1352,5 @@ each case's name:
 | 0.6.0-alpha.4 | A task with a role ends only by its detach: a task of the module closed under an earlier `tasks` is opened again while its object is open (`leftClosed` is gone from the answers and counts). New operations `dismiss` (a rendering or unpacking given up is closed as `skipped`, its task comes off) and `acceptFailure` (a final failure mark gets `acceptedAt`, its task comes off). The view `dms:inbox` is now `dms:unfiled` ("To file"); `#a=dms:inbox` links and paths under the old name break. Profiles carry `assign` hints. Requires `tasks` 0.7.0-alpha.11 or later. |
 | 0.6.0-alpha.5 | The mark `contentPending` of new content on documents, set and emptied by the module only (`dms.document_managed`, 409, for anyone else). `sweepRecords` settles marked documents last (`pending:`; `staled`, `marksCleared`). Drone operations: see the drone contract. |
 | 0.7.0-alpha.1 (duplicates and channel times) | **Contract change for ingesters:** `import` stores every duplicate, also one from the same channel or scan source, with `duplicateOf` pointing to the oldest original; `dms.duplicate` is no longer answered (older versions still answer it; adapters keep mapping it). Repeats are caught only by the `Idempotency-Key` (24 hours). Imports into one channel are serialised by the kernel's `hold` on the channel (kernel 0.13.0); the original is stable within one channel only, and ingesters deliver into one channel one item at a time (a waiting call gets `order.retry`). `dms:Channel` drops `lastImportAt` and `lastSeenAt`, `dms:ScanSource` drops `lastImportAt`: the last delivery is the newest document of the channel (column `arrived` of the views `dms:channels` and `dms:sources`); `reportChannel` still checks `imported` but keeps nothing of it and writes no time. |
+| 0.7.0-alpha.2 | Section 6: writing new content to an archive while it is being unpacked is answered `lock.held` (the unpacker's lock lies on the archive since 0.7.0-alpha.1); read it as any `lock.held` of someone else: wait until `params.expires` and repeat. Before 0.7.0 new content did not wait for an unpacker. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

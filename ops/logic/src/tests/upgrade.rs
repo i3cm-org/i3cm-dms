@@ -5,8 +5,8 @@ use serde_json::{Map, Value, json};
 use super::fake::{Fake, atomically};
 use crate::mdplain::{Plain, cut};
 use crate::upgrade::{
-    Cursor, DOCUMENTS_PER_SECTION, NOTE_STAGE_UNKNOWN, Run, Step, carried_render_values, carried_unpack_state, carried_unpack_values,
-    section, upgrade_stock,
+    Cursor, DOCUMENTS_PER_SECTION, LEGACY_NOTE, NOTE_STAGE_UNKNOWN, Run, Step, carried_render_values, carried_unpack_state,
+    carried_unpack_values, legacy_note_code, section, upgrade_stock,
 };
 
 const PDF: &str = "application/pdf";
@@ -2972,6 +2972,46 @@ fn skipped_comes_over_as_a_log_and_other_content_as_work() {
     assert_eq!(part("z7", "dms:UnpackPending"), Some(json!({ "sha256": "sha-z7" })));
     assert_eq!(part("z7", "dms:UnpackLog"), None, "no log of other content");
     assert!(!f.views.contains_key("u6") && !f.views.contains_key("u7"));
+}
+
+/// The free text of an earlier unpacking note never becomes a code: only a known earlier reason at
+/// its start is kept, any other note becomes `legacy.note`, an empty one none.
+#[test]
+fn a_legacy_note_becomes_a_known_reason_or_legacy_note() {
+    assert_eq!(legacy_note_code("archive.limit: 3 GiB"), Some("archive.limit"));
+    assert_eq!(legacy_note_code("archive.encrypted"), Some("archive.encrypted"));
+    assert_eq!(legacy_note_code(" archive.encrypted; entry a.txt"), Some("archive.encrypted"));
+    assert_eq!(legacy_note_code("docs/report.pdf: crc mismatch"), Some(LEGACY_NOTE));
+    assert_eq!(legacy_note_code("archive.damaged: x"), Some(LEGACY_NOTE), "not an earlier reason");
+    assert_eq!(legacy_note_code("Archive.Limit"), Some(LEGACY_NOTE));
+    assert_eq!(legacy_note_code("archive.limitless"), Some(LEGACY_NOTE));
+    assert_eq!(legacy_note_code("frozen"), Some(LEGACY_NOTE));
+    assert_eq!(legacy_note_code("bad.code"), Some(LEGACY_NOTE));
+    assert_eq!(legacy_note_code("   "), None);
+}
+
+/// A record of a damaged archive whose note starts with an entry name of the archive comes over
+/// with the code `legacy.note`; the entry name appears nowhere in the log.
+#[test]
+fn a_free_text_note_comes_over_as_legacy_note() {
+    let objects = archive_with_record(
+        "z9",
+        "u9",
+        json!({ "unpackOutcome": "ok", "unpackNote": "invoices/2024/march.pdf: unexpected end of data", "unpackParts": 1,
+                "unpackBytes": 10, "unpackTries": 1, "unpackTool": "bsdtar", "unpackTriedAt": "2026-01-02T03:04:05Z" }),
+    );
+    let mut f = tenant(objects, &[]);
+    upgrade_all(&mut f);
+    let log = f.views["z9"]["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["type"] == "dms:UnpackLog")
+        .map(|p| p["attributes"].clone())
+        .expect("a log");
+    assert_eq!(log["notes"], json!([{ "code": "legacy.note" }]), "{log}");
+    assert!(!log.to_string().contains("march.pdf"), "{log}");
+    assert!(!f.views.contains_key("u9"));
 }
 
 /// The steps bind their writes to the versions of the record and the archive as read; a version

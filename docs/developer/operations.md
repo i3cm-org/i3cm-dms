@@ -1050,13 +1050,18 @@ The steps, in this order:
    `empty` or `skipped`: `dms:UnpackLog` from the record (`tool` or `unknown`,
    `at` from `unpackTriedAt`, `partCount`/`byteCount` from
    `unpackParts`/`unpackBytes`, `total`, the note as a note's code, `skipped`
-   and `dismissed` as notes); a record on other content than the current gives
+   and `dismissed` as notes; since 0.7.0-alpha.2 the free-text note gives the
+   code `archive.encrypted` or `archive.limit` when its leading word is one of
+   these earlier reasons, else `legacy.note`, and its text is not kept); a record on other content than the current gives
    `dms:UnpackPending` instead. The record goes.
    In 12b to 12d a record whose document is gone, has no content or is no
    archive is deleted; a record of a frozen document stays, only read
    (`unpackTypes.frozen`, unmigratable). **Pause the unpacking drones**
    (`paused` at their drone configuration) before the run: these steps delete
-   records a drone of an earlier version may hold a lock on.
+   records a drone of an earlier version may hold a lock on. Pausing stops new
+   work only: a lock taken before (also by an attempt that was aborted) holds
+   its record until it expires, and the step lists the record as open
+   (`open`, `openIds`); a run after the expiry brings it over.
 13. **Report** (`report`). Counts the final failure marks (below) for the last
    answer. It only reads, in a call of its own: a call that handled objects
    ends before it (`next` names the step `report`), so that a slow report
@@ -1294,7 +1299,14 @@ writing content, as the module's carrier, in the order that wrote the content.
 It writes only what changes, and never a record that exists (since
 0.6.0-alpha.5): a renderer or unpacker may hold the lock on it, and the kernel
 would refuse the new content with `lock.held`. It writes the document and new
-records only:
+records only. **Archives since 0.7.0-alpha.1:** an unpacker locks the archive
+itself, not a record (the work type `dms:UnpackPending` is a part of the
+archive), so new content of an archive that is being unpacked is refused by
+the kernel with `lock.held` until the unpacking ends or the lock expires; the
+writer waits until `params.expires` and repeats. The new content is then
+handled as usual: the hook moves the work type to the new hash, and the next
+unpacking keeps the parts with the same bytes and replaces the others. Before
+0.7.0 new content did not wait for an unpacker.
 
 1. **Missing records first.** A document whose media type a tool family
    handles and that has no rendering record gets one (`mediaType` in lower
@@ -1529,7 +1541,7 @@ next step) and `status` (the HTTP status).
 | `dms.bad_parent` | 422 | `createScanSource`, `createChannel`: `parent` is not the module room |
 | `dms.unpack_outcome` | 422 | `finishUnpack`: `empty` for an archive with parts |
 | `dms.unpack_payload` | 422 | `finishUnpack`: a table of contents with another outcome than `ok` |
-| `dms.too_deep` | 422 | since 0.7.0-alpha.1, `addParts`: the kernel refused the parts as nested too deep (`partOf.too_deep`: parts nest at most four levels below the outermost archive); the unpacker reports the attempt as a final failure. Loose parts below that level follow in a later version |
+| `dms.too_deep` | 422 | since 0.7.0-alpha.1, `addParts`: the kernel refused the parts as nested too deep (`partOf.too_deep`: parts nest at most four levels below the outermost archive); the unpacker reports the attempt as a final failure. This version stores no loose parts below the fourth level: an archive at the fourth level ends with this final failure; loose parts below it come in a later version |
 
 Errors of the core (missing rights, a held lock, an object not found) are
 passed through with their own id and status, among them `ticket.invalid`
