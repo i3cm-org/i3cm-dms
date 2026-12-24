@@ -72,9 +72,10 @@
 //!   refused as a parameter; an earlier table of contents is replaced; no `data:` URI;
 //! * after new content of the archive (`unpackRun`), the parts of earlier content this run neither
 //!   kept nor replaced are deleted before the attempt closes, except with `failed` and with
-//!   `skipped` noted `archive.limit` (an attempt that stopped at the limit never asked for the
-//!   later parts), at most 50 per call: an answer `{id, partsDeleted, partsMore: true}` wrote nothing else and asks for the same
-//!   call again; frozen ones stay (`partsKept`);
+//!   `skipped` noted `archive.limit` (the note's id before the first `:` or `;`; an attempt that
+//!   stopped at the limit never asked for the later parts), at most 50 per call: an answer
+//!   `{id, partsDeleted, partsMore: true}` wrote nothing else and asks for the same call again;
+//!   frozen ones stay (`partsKept`);
 //! * the same checks 2, 4 and 5 as `addParts`, at frozen archives as at others (without content:
 //!   `done: "no_content"`, deletes the archive's unpacking records (never a rendering record), no
 //!   try counted, nothing else written); writes the record in
@@ -490,7 +491,8 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     // in batches: an answer with `partsMore` asks for the same call again. An attempt that stopped
     // at the limit (`skipped`, `archive.limit`) never asked for the later parts, so it keeps them
     // like `failed`
-    let stopped_at_limit = outcome == "skipped" && note == Some("archive.limit");
+    // the note starts with the reason id, followed by `:` or `;` and free text
+    let stopped_at_limit = outcome == "skipped" && note.is_some_and(|n| n.split([':', ';']).next().map(str::trim) == Some("archive.limit"));
     let mut leftovers = crate::parts::Parts::default();
     if outcome != "failed"
         && !stopped_at_limit

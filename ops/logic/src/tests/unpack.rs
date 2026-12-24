@@ -1495,7 +1495,8 @@ fn finishing_after_new_content_deletes_the_parts_left_from_earlier_content() {
     finish_unpack(
         &caller,
         &system,
-        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "skipped", "note": "archive.limit" }),
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "skipped",
+                 "note": "archive.limit; not taken: big.bin" }),
         NOW,
     )
     .unwrap();

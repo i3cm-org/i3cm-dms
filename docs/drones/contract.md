@@ -287,7 +287,8 @@ new content deletes the parts of the earlier content this attempt neither kept n
 ones stay), at most 50 per call. With more than 50, the answer is `{"id", "partsDeleted",
 "partsMore": true, "hint"}` and nothing else is written: send the same call again with a new
 `Idempotency-Key` until the answer has no `partsMore`. `failed` deletes nothing, and since
-0.6.0-alpha.6 neither does `skipped` with the note `archive.limit`: an attempt that stopped at the
+0.6.0-alpha.6 neither does `skipped` with the note `archive.limit` (the note's id before the first
+`:` or `;`, so `archive.limit; not taken: big.bin` counts): an attempt that stopped at the
 limit (`dms.too_many_parts`) never asked for the later parts. Those parts stay until a later
 attempt deletes them or a clerk calls `retry`; the record's counts cover the parts of the current
 run only. Known limit: an
