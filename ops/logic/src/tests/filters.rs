@@ -859,6 +859,8 @@ fn a_marked_document_is_offered_by_its_new_media_type() {
             r["unpackOutcome"] = json!(o);
         }
         assert!(unpack_in(&r), "{r}");
+        r["document.contentPending"] = json!("application/x-7z-compressed");
+        assert!(unpack_in(&r), "a 7z archive: {r}");
         r["document.contentPending"] = json!("application/pdf");
         assert!(!unpack_in(&r), "not an archive any more: {r}");
     }

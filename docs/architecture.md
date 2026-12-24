@@ -23,7 +23,7 @@ flowchart LR
   end
   subgraph Work["External agents"]
     R["Renderers<br/>text layer, docling,<br/>convert, text"]
-    U["Unpackers<br/>ZIP, tar, gzip"]
+    U["Unpackers<br/>ZIP, tar, gzip, 7z"]
   end
   Core[("i3cm kernel<br/>objects, versions, rights,<br/>full text, file system")]
   Imp --> Ops

@@ -257,6 +257,18 @@ fn replaced_content_ends_only_present_texts_and_keeps_mail_texts() {
     );
 }
 
+/// A 7z archive is an archive like ZIP or tar (dms knows archives by their media type only): new
+/// content of that type gets an unpacking record.
+#[test]
+fn a_7z_archive_gets_an_unpacking_record() {
+    let f = with_records(Fake::new(view(None, "application/x-7z-compressed", &[], &[], false)), vec![rrec()]);
+    let out = run(&f);
+    assert_eq!(out["records"], json!(["unpack"]));
+    let ops = f.ops();
+    assert!(ops.contains(&mark("application/x-7z-compressed")));
+    assert!(ops.iter().any(|o| o["op"] == "create" && o["types"].get(UR).is_some()), "{ops:?}");
+}
+
 /// New content of another kind: the record of the kind it now has is created; the one of the kind
 /// the document no longer has stays until the new one catches up, which deletes it.
 #[test]

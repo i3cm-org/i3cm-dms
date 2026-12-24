@@ -488,7 +488,7 @@ export const filters: Record<string, FilterDef> = {
     and (document.contentPending.empty() or caughtUp = true)` },
   /**
    * Work list of the unpackers, on the unpacking records (`dms:UnpackRecord`; only archives have
-   * one: ZIP, tar, gzip): not unpacked yet, or failed fewer than three times. While parts are added
+   * one: ZIP, tar, gzip, 7z): not unpacked yet, or failed fewer than three times. While parts are added
    * the record is `partial` and out of the list; an archive inside another waits (`waiting`) until
    * that one is finished; leftover parts of earlier content keep it out (`stale`) until a clerk
    * clears them with `retry`.
@@ -496,7 +496,7 @@ export const filters: Record<string, FilterDef> = {
   needsUnpack: { type: "dms:UnpackRecord", where: `((document.contentPending.empty() or caughtUp = true)
     and unpackState.empty()
     and (unpackOutcome.empty() or (unpackOutcome = 'failed' and unpackTries < 3)))
-    or (document.contentPending in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar') and caughtUp.empty())` },
+    or (document.contentPending in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar', 'application/x-7z-compressed') and caughtUp.empty())` },
   /**
    * The steps of `upgradeStock`, each finding what is not brought over yet (an object brought over
    * drops out): documents with an attached `dms:Rendition` (step 1), with an attached
@@ -511,7 +511,7 @@ export const filters: Record<string, FilterDef> = {
   upgradeRendition: { type: "dms:Document", where: "mdStage.exists() and not(_frozen = true and renderRecord.exists())" },
   upgradeUnpackAttempt: { type: "dms:Document", where: "unpackOutcome.exists() and not(_frozen = true and unpackRecord.exists())" },
   upgradeUnpackState: { type: "dms:Document", where: "unpackState.exists() and not(_frozen = true and unpackRecord.exists())" },
-  upgradeMissingRecord: { type: "dms:Document", where: "_content.exists() and ((renderRecord.empty() and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html') and (_texts.md.empty() or _content.mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif'))) or (unpackRecord.empty() and _content.mediaType in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar')))" },
+  upgradeMissingRecord: { type: "dms:Document", where: "_content.exists() and ((renderRecord.empty() and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html') and (_texts.md.empty() or _content.mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif'))) or (unpackRecord.empty() and _content.mediaType in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar', 'application/x-7z-compressed')))" },
   upgradeMdplain: { type: "dms:Document", where: "_texts.md.exists()" },
   upgradeBinder: { type: "dms:Binder", where: "documents.exists()" },
   upgradeChannel: { type: "dms:Document", where: "source.exists() and channel.empty() and not(_frozen = true)" },

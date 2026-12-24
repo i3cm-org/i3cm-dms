@@ -223,7 +223,7 @@ the lists like any other.
 | `needsMd` | `dms:RenderRecord` | the records of the first four lists, in one condition; for overview and figures, not for locking |
 | `needsMdDoclingAfter` | `dms:RenderRecord` | docling after an earlier stage, current work: PDFs with `md` from their text layer (judged `ok` or `poor`), and PDFs and images with `md` from OCR of an earlier version judged `ok` or `poor`; not tried by docling yet or `failed` fewer than three times; no record of the backlog |
 | `needsMdDoclingBacklog` | `dms:RenderRecord` | docling after an earlier stage, backlog: PDFs and images with `md` whose record is marked `doclingBacklog`, whatever their stage; not tried by docling yet or `failed` fewer than three times |
-| `needsUnpack` | `dms:UnpackRecord` | archives (ZIP, tar, gzip: `application/zip`, `application/x-zip-compressed`, `application/x-tar`, `application/gzip`, `application/x-gzip`, `application/x-gtar`, `application/x-compressed-tar`) without `unpackState`, not unpacked yet or `failed` fewer than three times; for unpackers |
+| `needsUnpack` | `dms:UnpackRecord` | archives (ZIP, tar, gzip, 7z: `application/zip`, `application/x-zip-compressed`, `application/x-tar`, `application/gzip`, `application/x-gzip`, `application/x-gtar`, `application/x-compressed-tar`, `application/x-7z-compressed`) without `unpackState`, not unpacked yet or `failed` fewer than three times; for unpackers |
 | `stored` | `dms:Document` | every document with content; only for the hook `onGone` |
 
 A record is in a family's list while its document has no `md`

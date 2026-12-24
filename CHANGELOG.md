@@ -4,6 +4,17 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## Unreleased
+
+### Added
+
+- **7z archives.** `application/x-7z-compressed` is an archive media type like ZIP, tar and gzip:
+  a document of that type gets an unpacking record and is offered in `needsUnpack`, and
+  `addParts` and `finishUnpack` take it. `upgradeStock` (step 3, `dms:upgradeMissingRecord`) gives
+  7z documents stored before an unpacking record. `dms` knows archives by their media type only;
+  an unpacker that cannot read 7z reports the archive as failed or skipped as for any other
+  archive it cannot open.
+
 ## 0.6.0-alpha.5
 
 Requires kernel 0.12.7 or later and the module `tasks` 0.7.0-alpha.11 or later, as 0.6.0-alpha.4.

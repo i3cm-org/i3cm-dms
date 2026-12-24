@@ -172,7 +172,7 @@ holds a lock on the **document** itself (a clerk editing it), the module's write
 
 ## Unpacker loop
 
-1. **Lock records** from `needsUnpack` (ZIP, tar, gzip). Refresh the lock
+1. **Lock records** from `needsUnpack` (ZIP, tar, gzip, 7z). Refresh the lock
    (`POST /v1/locks/{id}/refresh`) during a long run of `addParts`.
 2. **Read the archive** named in `documentId`; keep `content.sha256` and whether it is `frozen`.
 3. **A frozen archive** is unpacked like any other: its files become loose parts (objects of

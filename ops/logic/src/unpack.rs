@@ -101,7 +101,7 @@ use crate::{
 };
 
 /// The media types the unpackers take, as in the named filter `needsUnpack` of `module.ts`.
-pub const ARCHIVES: [&str; 7] = [
+pub const ARCHIVES: [&str; 8] = [
     "application/zip",
     "application/x-zip-compressed",
     "application/x-tar",
@@ -109,6 +109,7 @@ pub const ARCHIVES: [&str; 7] = [
     "application/x-gzip",
     "application/x-gtar",
     "application/x-compressed-tar",
+    "application/x-7z-compressed",
 ];
 /// Parts per call of `addParts`.
 pub const MAX_PARTS_PER_CALL: usize = 50;

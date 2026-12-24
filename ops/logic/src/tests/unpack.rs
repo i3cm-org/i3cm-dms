@@ -395,7 +395,9 @@ fn a_failed_attempt_carries_no_texts_and_mdplain_is_refused() {
 #[test]
 fn archive_paths_and_file_names() {
     assert!(is_archive(Some("Application/ZIP")) && is_archive(Some("application/x-compressed-tar; q=1")));
-    assert!(!is_archive(Some("application/x-7z-compressed")) && !is_archive(Some("application/ms-tnef")) && !is_archive(None));
+    // dms knows archives by their media type only: a 7z archive is one, a TNEF attachment is not
+    assert!(is_archive(Some("application/x-7z-compressed")) && crate::records::unpackable(Some("Application/X-7z-Compressed")));
+    assert!(!is_archive(Some("application/ms-tnef")) && !is_archive(Some("application/x-rar-compressed")) && !is_archive(None));
     assert!(is_archive_path("a/b c/d.pdf") && is_archive_path("x (2).pdf") && is_archive_path("..a/b.."));
     for bad in ["", "/a", "a/", "a//b", "./a", "a/./b", "a/..", "a\\b", "a\u{0}b"] {
         assert!(!is_archive_path(bad), "{bad:?}");
