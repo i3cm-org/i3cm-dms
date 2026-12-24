@@ -13,7 +13,11 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   `addParts` and `finishUnpack` take it. `upgradeStock` (step 3, `dms:upgradeMissingRecord`) gives
   7z documents stored before an unpacking record. `dms` knows archives by their media type only;
   an unpacker that cannot read 7z reports the archive as failed or skipped as for any other
-  archive it cannot open.
+  archive it cannot open. Deploy an unpacker that reads 7z before running `upgradeStock`;
+  otherwise the earlier 7z documents fail three times and wait for `retry`.
+- Along with this, `retry` with `unpack` takes an earlier 7z document, and a 7z file inside an
+  archive is an inner archive: it waits until the outer archive is finished and counts towards
+  the limit of archives inside an archive.
 
 ## 0.6.0-alpha.5
 
