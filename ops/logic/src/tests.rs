@@ -124,7 +124,7 @@ fn module_declares_carriers_operations_and_hook() {
     ));
     assert!(component.contains(r#""checkArchives" =>"#));
     // the hook after a detach that writes the log of a discarded unpacking
-    assert!(flat.contains(r#"{ name: "onUnpackDetached", hookOnly: true }"#));
+    assert!(flat.contains(r#"{ name: "onUnpackDetached", impersonates: ["system"], hookOnly: true }"#));
     assert!(flat.contains(r#"{ type: "dms:Document", on: "detach", phase: "after", op: "onUnpackDetached" }"#));
     assert!(component.contains(r#""onUnpackDetached" =>"#));
     // the carrier deletes documents without a condition; the code deletes only parts of the archive
@@ -664,4 +664,54 @@ fn a_clerk_and_the_carrier_may_delete_an_archive_with_each_facet() {
             );
         }
     }
+}
+
+/// Every arm of the component that impersonates a carrier belongs to an operation that declares the
+/// carrier in `impersonates`: otherwise the kernel refuses the impersonation
+/// (`module.impersonate_denied`) and aborts the order the operation or hook runs in.
+#[test]
+fn every_impersonation_of_the_component_is_declared() {
+    let component = include_str!("../../component/src/lib.rs");
+    let flat = module_flat();
+    let body = &component[component.find("let result = match op.as_str() {").expect("the dispatch")..];
+    let body = &body[..body.find("other => Err(").expect("the end of the dispatch")];
+    // the arms in order: an arm starts at a line whose first token is a quoted operation name
+    let mut arms: Vec<(String, String)> = vec![];
+    for line in body.lines() {
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix('"')
+            && let Some((name, after)) = rest.split_once('"')
+            && (after.trim_start().starts_with("=>") || after.trim_start().starts_with("if "))
+        {
+            arms.push((name.to_string(), String::new()));
+        }
+        if let Some((_, code)) = arms.last_mut() {
+            code.push_str(line);
+            code.push('\n');
+        }
+    }
+    assert!(arms.len() > 20, "{} arms", arms.len());
+    let carriers = [
+        ("CARRIER_SYSTEM", "system"),
+        ("CARRIER_ROOMS", "rooms"),
+        ("CARRIER_READERS", "readers"),
+    ];
+    let mut checked = 0;
+    for (name, code) in &arms {
+        let start = flat
+            .find(&format!(r#"{{ name: "{name}""#))
+            .unwrap_or_else(|| panic!("{name} is declared in module.ts"));
+        let decl = &flat[start..start + flat[start..].find('}').unwrap()];
+        for (konst, carrier) in carriers {
+            if code.contains(&format!("impersonate({konst})")) {
+                checked += 1;
+                let declared = decl
+                    .split_once("impersonates: [")
+                    .map(|(_, r)| r.split_once(']').unwrap().0.contains(&format!("\"{carrier}\"")))
+                    .unwrap_or(false);
+                assert!(declared, "{name} impersonates {carrier} but declares: {decl}");
+            }
+        }
+    }
+    assert!(checked > 20, "{checked} impersonations checked");
 }

@@ -373,7 +373,7 @@ export const operations: OperationDef[] = [
   { name: "onGone", impersonates: ["system"], hookOnly: true },
   /** transaction hook: runs as the first carrier, `system`, and only reads */
   { name: "checkArchives", hookOnly: true },
-  { name: "onUnpackDetached", hookOnly: true },
+  { name: "onUnpackDetached", impersonates: ["system"], hookOnly: true },
   { name: "upgradeStock", impersonates: ["system"] },
   { name: "acceptFailure", impersonates: ["system"] },
   /** lifecycle hook: runs as the first carrier, `system`; links no readers (the step `readers` of `upgradeStock` grants) */
