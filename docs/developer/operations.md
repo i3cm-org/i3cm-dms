@@ -372,7 +372,9 @@ the current content, `dms.unpack_outcome`). `failed` and `skipped` are refused
 (`dms.unpack_outcome`, with the hint to report the attempt to the kernel). Checked as `addParts`
 (points 2 to 4). `md`, the table of contents, only with `ok` (`dms.unpack_payload`); no `data:`
 URI; `mdplain` is refused as a parameter. `notes`: at most 100 `{code, path?, id?, count?}` (`count` an integer of 0 or more); `note`, the
-free text of earlier versions, becomes a note whose code is its text up to the first `:` or `;`.
+deprecated free text of earlier versions, becomes one note whose code is `archive.encrypted` or
+`archive.limit` when the text starts with that reason, else `legacy.note`; the text is not kept
+(since 0.7.0-alpha.2; 0.7.0-alpha.1 took the text up to the first `:` or `;` as the code).
 
 First the parts and loose parts of earlier content go (frozen ones stay, `partsKept`), at most 50
 per call (`partsMore: true`: the same call again). Then, as the carrier, in one order:

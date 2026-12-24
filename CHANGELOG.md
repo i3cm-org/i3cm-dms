@@ -19,6 +19,12 @@ Requires kernel 0.13.0, as 0.7.0-alpha.1. Nothing to run when upgrading from 0.7
   the code; any other note becomes the code `legacy.note`. The text itself is not carried over:
   the log has no field for free text, and the record that held it is deleted by the step. Logs
   that 0.7.0-alpha.1 already wrote keep the code they got.
+- **`finishUnpack` no longer turns free text into a note's code.** The deprecated free-text
+  parameter `note` became a note of `dms:UnpackLog` whose code was the text up to the first `:` or
+  `;`, so a drone that put a name or path from the archive there put it into the code. It now goes
+  the same way as in `upgradeStock`: `archive.encrypted` or `archive.limit` when the text starts
+  with that reason, else `legacy.note`; the text is not kept. Drones send fixed codes in `notes`
+  instead (drone contract 9.4).
 
 ### Changed
 

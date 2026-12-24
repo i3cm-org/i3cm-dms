@@ -291,11 +291,35 @@ fn finishing_writes_the_log_and_the_table_of_contents_and_ends_the_work() {
             json!({ "op": "delete", "id": "p-none" }),
             json!({ "op": "attach", "id": ID, "type": UNPACK_LOG, "values": {
                 "sha256": "abc", "tool": "unzip", "toolVersion": "1", "at": NOW, "partCount": 1, "byteCount": 10, "total": 4,
-                "notes": [ { "code": "link.skipped", "path": "x/l" }, { "code": "encoding" } ] } }),
+                "notes": [ { "code": "link.skipped", "path": "x/l" }, { "code": "legacy.note" } ] } }),
             json!({ "op": "text", "id": ID, "textType": crate::TEXT_MD, "content": "# a.zip\n\n- a.pdf\n" }),
             json!({ "op": "detach", "id": ID, "type": UNPACK_PENDING }),
         ]
     );
+}
+
+/// The deprecated free-text `note` never becomes a code of its own: a known earlier reason at its
+/// start is kept, anything else (such as an entry name of the archive) becomes `legacy.note`.
+#[test]
+fn the_free_text_note_gives_a_known_reason_or_legacy_note() {
+    for (note, code) in [
+        ("archive.limit: 3 GiB", "archive.limit"),
+        ("archive.encrypted", "archive.encrypted"),
+        ("docs/secret-plan.pdf: crc error", "legacy.note"),
+        ("archive.damaged", "legacy.note"),
+    ] {
+        let (caller, system) = hosts(archive("application/zip", &[]), vec![]);
+        let mut p = finish("empty");
+        p["note"] = json!(note);
+        finish_unpack(&caller, &system, &p, NOW).unwrap();
+        let log = system
+            .ops()
+            .into_iter()
+            .find(|o| o["op"] == "attach" && o["type"] == UNPACK_LOG)
+            .expect("a log");
+        assert_eq!(log["values"]["notes"], json!([{ "code": code }]), "{note}: {log}");
+        assert!(!log.to_string().contains("secret-plan"), "{log}");
+    }
 }
 
 #[test]

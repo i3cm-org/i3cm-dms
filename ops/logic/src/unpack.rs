@@ -64,8 +64,9 @@
 //!   parameter; an earlier table of contents is replaced; no `data:` URI;
 //! * `notes`: at most 100 notes `{code, path?, id?, count?}` for the log (`code` 1 to 100
 //!   characters, such as `link.skipped` or `name.shortened`; `count` a non-negative integer, such
-//!   as the entries a summary note stands for); `note`, the free text of versions before 0.7.0, is
-//!   kept as one note whose code is its text before the first `:` or `;`;
+//!   as the entries a summary note stands for); `note`, the deprecated free text of versions before
+//!   0.7.0, is kept as one note whose code is a known earlier reason (`archive.encrypted`,
+//!   `archive.limit`) when its text starts with one, else `legacy.note`; the text is not kept;
 //! * the same checks 2, 4 and 5 as `addParts`;
 //! * the parts and loose parts of earlier content (another `archiveSha256`, or none) are deleted
 //!   first, frozen ones stay (`partsKept`), at most 50 per call: an answer `{id, partsDeleted,
@@ -550,11 +551,11 @@ fn notes(params: &Value) -> Result<Vec<Value>, String> {
         }
         Some(_) => return Err(bad()),
     }
-    if let Some(n) = opt_str(params, "note")? {
-        let code: String = n.split([':', ';']).next().unwrap_or(n).trim().chars().take(MAX_NOTE_CODE).collect();
-        if !code.is_empty() && out.len() < MAX_NOTES {
-            out.push(json!({ "code": code }));
-        }
+    // the deprecated free text: a known earlier reason, else `legacy.note`; the text is not kept
+    if let Some(code) = opt_str(params, "note")?.and_then(crate::upgrade::legacy_note_code)
+        && out.len() < MAX_NOTES
+    {
+        out.push(json!({ "code": code }));
     }
     Ok(out)
 }
