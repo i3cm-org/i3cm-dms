@@ -14,7 +14,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.6.0-alpha.5", minKernel: "0.13.0" };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.1", minKernel: "0.13.0" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -40,8 +40,13 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["write", "delete"], types: ["dms:Image"], room: "root" },
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     { sign: "+", art: ["read"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
-    /** the unpacking of an archive: to do, its failure, the last one that came through */
-    { sign: "+", art: ["read"], types: ["dms:UnpackPending", "dms:UnpackPendingFailure", "dms:UnpackLog"], room: "root" },
+    /**
+     * the unpacking of an archive: to do, its failure, the last one that came through. `delete`:
+     * deleting a document checks every explicit type it carries, so a clerk who may delete an
+     * archive needs it on all three; with it a clerk may also resolve the failure of such a
+     * document in the kernel's failure list (`retry`, `discard`), which is intended
+     */
+    { sign: "+", art: ["read", "delete"], types: ["dms:UnpackPending", "dms:UnpackPendingFailure", "dms:UnpackLog"], room: "root" },
     /** `history`: who accepted a failure, and when, is in the mark's version list */
     { sign: "+", art: ["read", "history"], types: ["dms:UpgradeFailure"], room: "dms-work" } ] },
   /**
@@ -204,7 +209,8 @@ export const profiles: ProfileDef[] = [
      * (written by the kernel alone)
      */
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:UnpackPending", "dms:UnpackLog"], room: "root" },
-    { sign: "+", art: ["read"], types: ["dms:UnpackPendingFailure"], room: "root" },
+    /** deleting an archive with its failure (`onGone`, `retry`, the deletion of parts) */
+    { sign: "+", art: ["read", "delete"], types: ["dms:UnpackPendingFailure"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:UpgradeFailure"], room: "dms-work" },
     { sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" },
@@ -319,6 +325,8 @@ export const carriers: CarrierDef[] = [
  *   `checkArchives`, a transaction hook, refuses an order that leaves an archive with content
  *   without its unpacking (`dms:UnpackPending`, its failure, or `dms:UnpackLog` for the current
  *   content), or an archive without `dms:UnpackPending` with parts of earlier content;
+ *   `onUnpackDetached`, after a detach, writes `dms:UnpackLog` (note `discarded`) when the work type
+ *   leaves an archive without `finishUnpack`, as at a discard in the kernel's failure list;
  * - `upgradeStock {next?, retryFailed?, skipMdplain?, only?}` brings the stock of versions before
  *   0.5 over (records as objects of their own, the backlog of docling, `mdplain`, binders over
  *   `items`), and sets `channel` from `source` on the documents of scan sources stored before 0.6.0
@@ -365,6 +373,7 @@ export const operations: OperationDef[] = [
   { name: "onGone", impersonates: ["system"], hookOnly: true },
   /** transaction hook: runs as the first carrier, `system`, and only reads */
   { name: "checkArchives", hookOnly: true },
+  { name: "onUnpackDetached", hookOnly: true },
   { name: "upgradeStock", impersonates: ["system"] },
   { name: "acceptFailure", impersonates: ["system"] },
   /** lifecycle hook: runs as the first carrier, `system`; links no readers (the step `readers` of `upgradeStock` grants) */
@@ -391,6 +400,13 @@ export const hooks: HookDef[] = [
    * or the attached state of an earlier version pass until `upgradeStock` brought them over.
    */
   { type: "dms:Document", phase: "transaction", on: ["create", "content", "attach", "detach", "part"], op: "checkArchives" },
+  /**
+   * After a detach on a document: when `dms:UnpackPending` leaves an archive without
+   * `finishUnpack` (the kernel's failure list discards a failure: failure type and work type go in
+   * one order), the module writes `dms:UnpackLog` of the current content with the note
+   * `discarded`, so that the archive keeps a state `checkArchives` takes.
+   */
+  { type: "dms:Document", on: "detach", phase: "after", op: "onUnpackDetached" },
   /**
    * Every scan source becomes a channel of kind `scanner` with the same id. `activate` as well: a
    * tenant that ran the module before it had lifecycle hooks may get `activate` at its first sync.

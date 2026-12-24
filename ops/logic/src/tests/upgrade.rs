@@ -340,7 +340,16 @@ fn apply(f: &mut Fake) {
                     }
                 }
                 "delete" => {
-                    f.views.remove(&resolve(&locals, &op["id"]));
+                    let id = resolve(&locals, &op["id"]);
+                    f.views.remove(&id);
+                    // the kernel lists no deleted object at an end
+                    for v in f.views.values_mut() {
+                        if let Some(refs) = v["references"].as_object_mut() {
+                            for ids in refs.values_mut().filter_map(Value::as_array_mut) {
+                                ids.retain(|x| x.as_str() != Some(id.as_str()));
+                            }
+                        }
+                    }
                 }
                 other => panic!("the test does not apply {other}"),
             }
@@ -2914,4 +2923,166 @@ fn a_version_conflict_in_the_step_input_sha256_is_no_failure() {
     let v: Value = serde_json::from_str(&e).unwrap();
     assert_eq!(v["params"]["step"], "inputRenderRecords", "{v}");
     assert!(v["params"]["next"].get("failure").is_none(), "{v}");
+}
+
+/// An archive with content and the unpacking record `rec` on it, with `attrs` beyond `documentId`.
+fn archive_with_record(id: &str, rec: &str, attrs: Value) -> Vec<Value> {
+    let mut a = attrs;
+    a["documentId"] = json!(id);
+    if a.get("inputSha256").is_none() {
+        a["inputSha256"] = json!(format!("sha-{id}"));
+    }
+    vec![doc(id, Some(ZIP)), record(rec, "dms:UnpackRecord", a)]
+}
+
+/// A record closed with `skipped` becomes the log of the current content with the notes `skipped`
+/// and the note's code; a record closed `ok` on content other than the current one becomes the
+/// work type for the current content.
+#[test]
+fn skipped_comes_over_as_a_log_and_other_content_as_work() {
+    let mut objects = archive_with_record(
+        "z6",
+        "u6",
+        json!({ "unpackOutcome": "skipped", "unpackNote": "archive.limit: 3 GiB", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 1,
+                "unpackTool": "bsdtar", "unpackTriedAt": "2026-01-02T03:04:05Z" }),
+    );
+    objects.extend(archive_with_record(
+        "z7",
+        "u7",
+        json!({ "unpackOutcome": "ok", "inputSha256": "sha-earlier", "unpackParts": 2, "unpackBytes": 20, "unpackTries": 1 }),
+    ));
+    let mut f = tenant(objects, &[]);
+    upgrade_all(&mut f);
+    let part = |id: &str, t: &str| {
+        f.views[id]["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["type"] == t)
+            .map(|p| p["attributes"].clone())
+    };
+    assert_eq!(
+        part("z6", "dms:UnpackLog"),
+        Some(
+            json!({ "sha256": "sha-z6", "tool": "bsdtar", "at": "2026-01-02T03:04:05Z", "partCount": 0, "byteCount": 0,
+                     "notes": [ { "code": "archive.limit" }, { "code": "skipped" } ] })
+        )
+    );
+    assert_eq!(part("z6", "dms:UnpackPending"), None);
+    assert_eq!(part("z7", "dms:UnpackPending"), Some(json!({ "sha256": "sha-z7" })));
+    assert_eq!(part("z7", "dms:UnpackLog"), None, "no log of other content");
+    assert!(!f.views.contains_key("u6") && !f.views.contains_key("u7"));
+}
+
+/// The steps bind their writes to the versions of the record and the archive as read; a version
+/// changed meanwhile (`version.changed`) leaves the record for a later pass or run, unmarked, and a
+/// run after it brings it over.
+#[test]
+fn the_steps_bind_their_writes_to_the_versions_read() {
+    let mut objects = archive_with_record(
+        "z8",
+        "u8",
+        json!({ "unpackOutcome": "ok", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 1 }),
+    );
+    objects[0]["_version"] = json!(5);
+    objects[1]["_version"] = json!(3);
+    let mut f = tenant(objects, &[]);
+    let c = clerk();
+    let mut params = json!({});
+    let mut bound = None;
+    for _ in 0..50 {
+        let out = upgrade_stock(&c, &f, &params).unwrap();
+        bound = bound.or_else(|| {
+            f.orders
+                .borrow()
+                .iter()
+                .find(|o| {
+                    o["ops"]
+                        .as_array()
+                        .is_some_and(|ops| ops.contains(&json!({ "op": "delete", "id": "u8" })))
+                })
+                .cloned()
+        });
+        apply(&mut f);
+        match out.get("next") {
+            Some(n) => params = json!({ "next": n }),
+            None => break,
+        }
+    }
+    let bound = bound.expect("the record comes over");
+    assert_eq!(bound["expectVersions"], json!({ "u8": 3, "z8": 5 }), "{bound}");
+
+    let mut objects = archive_with_record(
+        "z9",
+        "u9",
+        json!({ "unpackOutcome": "ok", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 1 }),
+    );
+    objects[1]["_version"] = json!(3);
+    let mut f = tenant(objects, &[]);
+    f.fail_on = vec![(
+        "u9".into(),
+        r#"{"error_id":"version.changed","description":"changed","params":{},"status":409}"#.into(),
+    )];
+    let d = drive(&mut f, json!({}), |_| {});
+    assert!(f.views.contains_key("u9"), "left as it was");
+    assert!(marks(&f).is_empty(), "a changed version is no failure of the object");
+    assert_eq!(d.last["failed"], 0);
+    f.fail_on.clear();
+    upgrade_all(&mut f);
+    assert!(!f.views.contains_key("u9"));
+    assert!(f.views["z9"]["types"].to_string().contains("dms:UnpackLog"));
+}
+
+/// A record of leftover parts (`stale`) with more than 50 parts of earlier content: the step deletes
+/// them in calls of 50, then attaches the work and deletes the record; parts of the current content
+/// stay.
+#[test]
+fn a_stale_record_with_many_parts_takes_several_calls() {
+    let mut objects = archive_with_record(
+        "za",
+        "ua",
+        json!({ "unpackState": "stale", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 }),
+    );
+    let ids: Vec<String> = (0..60).map(|i| format!("zp{i:02}")).collect();
+    for (i, id) in ids.iter().enumerate() {
+        let mut p = doc(id, Some(PDF));
+        p["parts"][0]["attributes"]["archiveId"] = json!("za");
+        if i == 0 {
+            // a part of the current content, confirmed already
+            p["parts"][0]["attributes"]["archiveSha256"] = json!("sha-za");
+        }
+        p["references"]["container"] = json!(["za"]);
+        objects.push(p);
+    }
+    objects[0]["references"]["parts"] = json!(ids);
+    let mut f = tenant(objects, &[]);
+    let (out, _, _) = upgrade_all(&mut f);
+    assert_eq!(out["unpackTypes"]["partsDeleted"], 59, "{out}");
+    assert!(f.views.contains_key("zp00"), "the part of the current content stays");
+    assert!((1..60).all(|i| !f.views.contains_key(&format!("zp{i:02}"))));
+    assert!(f.views["za"]["types"].to_string().contains("dms:UnpackPending"));
+    assert!(!f.views.contains_key("ua"));
+}
+
+/// The steps of 0.7.0 run out of the order of their numbers, after the tasks of records; `only`
+/// runs no step but `mdplain` (and refuses them), so a run of `only: "mdplain"` leaves the
+/// unpacking records as they are.
+#[test]
+fn only_runs_no_step_of_the_unpacking() {
+    for step in ["archiveHashes", "openRuns", "unpackPending", "unpackLogs"] {
+        let f = types_stock();
+        let e = upgrade_stock(&clerk(), &f, &json!({ "only": step })).unwrap_err();
+        assert!(e.contains("dms.bad_params"), "{step}: {e}");
+    }
+    let mut f = types_stock();
+    drive(&mut f, json!({ "only": "mdplain" }), |_| {});
+    for r in ["u1", "u2", "u3", "u4", "u5"] {
+        assert!(f.views.contains_key(r), "{r}");
+    }
+    let steps: Vec<&str> = crate::upgrade::Step::ALL.iter().map(|s| s.name()).collect();
+    let at = |n: &str| steps.iter().position(|s| *s == n).unwrap();
+    assert!(
+        at("taskUnpackRecords") < at("archiveHashes") && at("unpackLogs") < at("taskMarks"),
+        "{steps:?}"
+    );
 }

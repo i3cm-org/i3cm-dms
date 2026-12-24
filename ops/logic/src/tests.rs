@@ -123,6 +123,10 @@ fn module_declares_carriers_operations_and_hook() {
         r#"{ type: "dms:Document", phase: "transaction", on: ["create", "content", "attach", "detach", "part"], op: "checkArchives" }"#
     ));
     assert!(component.contains(r#""checkArchives" =>"#));
+    // the hook after a detach that writes the log of a discarded unpacking
+    assert!(flat.contains(r#"{ name: "onUnpackDetached", hookOnly: true }"#));
+    assert!(flat.contains(r#"{ type: "dms:Document", on: "detach", phase: "after", op: "onUnpackDetached" }"#));
+    assert!(component.contains(r#""onUnpackDetached" =>"#));
     // the carrier deletes documents without a condition; the code deletes only parts of the archive
     assert!(flat.contains(r#"{ sign: "+", art: ["delete"], types: ["dms:Document"], room: "root" }"#));
     // the core checks a conditional create of a carrier in a module operation at the end of the
@@ -331,9 +335,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.6.0-alpha.5", minKernel: "0.13.0""#));
+    assert!(flat.contains(r#"version: "0.7.0-alpha.1", minKernel: "0.13.0""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.6.0-alpha.5""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.7.0-alpha.1""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's
@@ -625,5 +629,39 @@ fn module_title_in_both_languages() {
                 .any(|l| l.starts_with("dms-module-title = ") && l.len() > "dms-module-title = ".len())
         );
         assert!(!lang.contains("dms-inbox--"));
+    }
+}
+
+/// The types a profile has the art `art` on at the root room, as `module.ts` declares them.
+fn arts_at_root(profile: &str, next: &str, art: &str) -> Vec<String> {
+    let flat = module_flat();
+    let section = &flat[flat.find(&format!(r#"name: "{profile}""#)).unwrap()..flat.find(&format!(r#"name: "{next}""#)).unwrap()];
+    let mut out = vec![];
+    for right in section.split(r#"{ sign: "+", art: ["#).skip(1) {
+        let (arts, rest) = right.split_once(']').unwrap();
+        if !arts.split(", ").any(|a| a == format!("\"{art}\"")) || !rest.contains(r#"room: "root""#) {
+            continue;
+        }
+        let types = rest.split_once("types: [").unwrap().1.split_once(']').unwrap().0;
+        out.extend(types.split(", ").map(|t| t.trim_matches('"').to_string()));
+    }
+    out
+}
+
+/// Deleting a document checks every explicit type it carries: a clerk who may delete documents may
+/// delete an archive with each type of its unpacking (the work type, the log, the kernel's failure),
+/// and so may the carrier, which deletes parts and archives.
+#[test]
+fn a_clerk_and_the_carrier_may_delete_an_archive_with_each_facet() {
+    let facets = ["dms:UnpackPending", "dms:UnpackLog", "dms:UnpackPendingFailure"];
+    for (profile, next) in [("clerk", "channelReader"), ("keeper", "roomMaker")] {
+        let deletes = arts_at_root(profile, next, "delete");
+        assert!(deletes.iter().any(|t| t == "dms:Document"), "{profile}: {deletes:?}");
+        for f in facets {
+            assert!(
+                deletes.iter().any(|t| t == f),
+                "{profile} may delete an archive carrying {f}: {deletes:?}"
+            );
+        }
     }
 }

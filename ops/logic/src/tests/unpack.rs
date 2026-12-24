@@ -603,3 +603,357 @@ fn an_unpacking_given_up_is_dismissed_in_the_kernels_failure_list() {
         assert!(system.ops().is_empty());
     }
 }
+
+// --- restored: the chain, the path search, the query protocol, the guards ----------------------
+
+/// A part of the archive `ID` with `sha` stored for content `archive_sha`, found by the search,
+/// with the given size.
+fn sized(id: &str, path: &str, sha: &str, archive_sha: &str, size: i64) -> Value {
+    let mut v = stored(id, path, sha, Some(archive_sha), false);
+    v["content"]["size"] = json!(size);
+    v
+}
+
+/// The chain of archives follows `containerOf` as well: a loose part that is an archive runs into
+/// a circle as a part does; without one the call goes through.
+#[test]
+fn the_chain_follows_loose_parts() {
+    let mut view = archive("application/x-tar", &[]);
+    view["references"]["containerOf"] = json!(["outer"]);
+    let (caller, system) = hosts(view.clone(), vec![]);
+    let system = system.with(
+        "outer",
+        json!({ "id": "outer", "types": [ { "type": DOC } ], "parts": [], "references": { "containerOf": [ID] } }),
+    );
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.container_chain", "{e}");
+    assert!(system.ops().is_empty());
+    let (caller, system) = hosts(view, vec![]);
+    let system = system.with(
+        "outer",
+        json!({ "id": "outer", "types": [ { "type": DOC } ], "parts": [], "references": {} }),
+    );
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+}
+
+/// The search for paths knows the loose parts the carrier made at the archive (from versions before
+/// 0.7.0): a path among them refuses an upload; the same path at an object someone else linked by
+/// `containerOf` is no part of the archive.
+#[test]
+fn paths_of_loose_parts_are_found() {
+    let mut view = archive("application/zip", &[]);
+    view["references"]["looseParts"] = json!(["x1"]);
+    let mut loose = stored("x1", "a.pdf", &hex('a'), Some("abc"), false);
+    loose["references"] = json!({ "containerOf": [ID] });
+    loose["parts"][0]["attributes"]["looseOf"] = json!(ID);
+    loose["created_by"] = json!(CARRIER_ACCOUNT);
+    let (caller, system) = hosts(view.clone(), vec![loose.clone()]);
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.duplicate_part", "{e}");
+    assert!(e.contains("x1"), "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+    loose["created_by"] = json!("acct-user");
+    let (caller, system) = hosts(view, vec![loose]);
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+}
+
+/// The search for paths reads page after page and gives up loudly after 20 pages; it runs also when
+/// the view cuts the end `parts` short.
+#[test]
+fn the_search_for_paths_pages_and_has_an_end() {
+    let other = |i: usize| {
+        let mut v = stored(&format!("o{i:05}"), "a.pdf", &hex('a'), Some("abc"), false);
+        v["references"]["container"] = json!(["another-archive"]);
+        v
+    };
+    let mine = stored("z-mine", "a.pdf", &hex('a'), Some("abc"), false);
+    let (caller, system) = hosts(archive("application/zip", &["x"]), (0..600).map(other).chain([mine]).collect());
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert!(err_id(&e) == "dms.duplicate_part" && e.contains("z-mine"), "{e}");
+    assert_eq!(system.queries.borrow().len(), 2, "two pages of 500");
+
+    let (caller, system) = hosts(archive("application/zip", &["x"]), (0..20 * 500 + 1).map(other).collect());
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.too_many_duplicates", "{e}");
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+    assert_eq!(status_of("dms.too_many_duplicates"), 422);
+
+    // no part listed, but the end cut short: the search runs, and names only own attributes
+    let mut view = archive("application/zip", &[]);
+    view["referencesTruncated"] = json!(["parts"]);
+    let (caller, system) = hosts(view, vec![]);
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    let q = system.queries.borrow()[0]["where"].as_str().unwrap().to_string();
+    assert_eq!(q, format!("archiveId = '{ID}' and archivePath in ('a.pdf')"));
+}
+
+/// Replacing a part that is an archive with more than 50 parts inside takes several calls: each
+/// deletes 50 as the carrier and answers `partsMore`, writing nothing else.
+#[test]
+fn replacing_a_big_inner_archive_takes_several_calls() {
+    let kids: Vec<String> = (0..60).map(|i| format!("c{i:02}")).collect();
+    let mut big = stored("big", "big.zip", &hex('1'), Some("old"), false);
+    big["references"]["parts"] = json!(kids);
+    let mut all = vec![big];
+    for k in &kids {
+        let mut c = stored(k, &format!("{k}.pdf"), &hex('1'), Some("old"), false);
+        c["references"]["container"] = json!(["big"]);
+        c["parts"][0]["attributes"]["archiveId"] = json!("big");
+        all.push(c);
+    }
+    let (caller, system) = hosts(archive("application/zip", &["big"]), all);
+    let mut upload = part("big.zip", 1);
+    upload["sha256"] = json!(hex('2'));
+    let out = add_parts(&caller, &system, &params(vec![upload]), NOW).unwrap();
+    assert_eq!(
+        (out["partsDeleted"].clone(), out["partsMore"].clone()),
+        (json!(50), json!(true)),
+        "{out}"
+    );
+    assert!(caller.ops().is_empty());
+    let ops = system.ops();
+    assert_eq!(ops.len(), 50);
+    assert!(ops.iter().all(|o| o["op"] == "delete"), "nothing else is written in such a call");
+}
+
+/// Only queries, none of them answered by a part: nothing is created, deleted or confirmed.
+#[test]
+fn a_call_of_queries_only_writes_nothing() {
+    let (caller, system) = hosts(archive("application/zip", &[]), vec![]);
+    let out = add_parts(
+        &caller,
+        &system,
+        &params(vec![query("a.pdf", &hex('a')), query("b.pdf", &hex('b'))]),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        json!({ "parts": [ { "path": "a.pdf", "needsUpload": true }, { "path": "b.pdf", "needsUpload": true } ] })
+    );
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+}
+
+/// One call may mix queries and uploads: the uploads are stored, the queries answered, a part of
+/// earlier content with the queried bytes confirmed, in the same order.
+#[test]
+fn a_mixed_call_stores_the_uploads_and_answers_the_queries() {
+    let parts = vec![stored("p-old", "k.pdf", &hex('1'), Some("old"), false)];
+    let (caller, system) = hosts(archive("application/zip", &["p-old"]), parts);
+    let out = add_parts(
+        &caller,
+        &system,
+        &params(vec![part("new.pdf", 3), query("k.pdf", &hex('1')), query("q.pdf", &hex('2'))]),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        json!({ "parts": [ { "path": "new.pdf", "id": "part-0" }, { "path": "k.pdf", "id": "p-old", "kept": true },
+                           { "path": "q.pdf", "needsUpload": true } ] })
+    );
+    let orders = system.orders.borrow();
+    assert_eq!(orders.len(), 1, "one order");
+    let ops = orders[0].as_array().unwrap();
+    assert_eq!(
+        ops[0],
+        json!({ "op": "create", "ref": PART0, "room": "room-a", "types": { DOC: { "title": "new.pdf", "archivePath": "new.pdf", "archiveId": ID, "archiveSha256": "abc" } } })
+    );
+    assert!(ops.contains(&json!({ "op": "update", "id": "p-old", "types": { DOC: { "archiveSha256": "abc", "archiveRun": null } } })));
+}
+
+/// A query of a part confirmed already (its `archiveSha256` is the current content) writes nothing
+/// again; at `finishUnpack` the confirmed part stays and counts with its stored size, not with the
+/// size the query named.
+#[test]
+fn a_confirmed_part_stays_and_counts_with_its_stored_size() {
+    let parts = vec![sized("p-conf", "k.pdf", &hex('1'), "abc", 777)];
+    let (caller, system) = hosts(archive("application/zip", &["p-conf"]), parts);
+    let mut q = query("k.pdf", &hex('1'));
+    q["size"] = json!(5);
+    for _ in 0..2 {
+        let out = add_parts(&caller, &system, &params(vec![q.clone()]), NOW).unwrap();
+        assert_eq!(out, json!({ "parts": [ { "path": "k.pdf", "id": "p-conf", "kept": true } ] }));
+    }
+    assert!(system.ops().is_empty(), "a repeated query writes nothing");
+    let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert_eq!(out, json!({ "id": ID, "parts": 1, "bytes": 777 }));
+    assert!(!system.ops().iter().any(|o| o["op"] == "delete"), "{:?}", system.ops());
+}
+
+/// A frozen part with the same bytes is `kept` for a query and an upload alike; with other bytes it
+/// refuses both as a duplicate. Nothing is written.
+#[test]
+fn a_frozen_part_is_kept_with_the_same_bytes_and_a_duplicate_with_other_bytes() {
+    let parts = vec![stored("p-frozen", "f.pdf", &hex('f'), Some("old"), true)];
+    let (caller, system) = hosts(archive("application/zip", &["p-frozen"]), parts);
+    let mut upload = part("f.pdf", 10);
+    upload["sha256"] = json!(hex('f'));
+    for p in [query("f.pdf", &hex('f')), upload.clone()] {
+        let out = add_parts(&caller, &system, &params(vec![p]), NOW).unwrap();
+        assert_eq!(out, json!({ "parts": [ { "path": "f.pdf", "id": "p-frozen", "kept": true } ] }));
+    }
+    upload["sha256"] = json!(hex('3'));
+    for p in [query("f.pdf", &hex('3')), upload, part("f.pdf", 10)] {
+        let e = add_parts(&caller, &system, &params(vec![p]), NOW).unwrap_err();
+        assert_eq!(err_id(&e), "dms.duplicate_part", "{e}");
+    }
+    assert!(system.ops().is_empty());
+}
+
+/// The carrier creates only parts, each linked to the archive in the same order before its content;
+/// fields the caller sends beyond the documented ones do not reach the order; a caller that cannot
+/// read the archive writes nothing.
+#[test]
+fn the_carrier_creates_only_linked_parts_and_ignores_foreign_fields() {
+    let (caller, system) = hosts(archive("application/zip", &[]), vec![]);
+    let mut p = part("a.pdf", 1);
+    p["room"] = json!("elsewhere");
+    p["archiveId"] = json!("another");
+    p["types"] = json!({ "dms:Binder": {} });
+    add_parts(&caller, &system, &params(vec![p]), NOW).unwrap();
+    let ops = system.ops();
+    assert_eq!(
+        ops,
+        vec![
+            json!({ "op": "create", "ref": PART0, "room": "room-a", "types": { DOC: { "title": "a.pdf", "archivePath": "a.pdf", "archiveId": ID, "archiveSha256": "abc" } } }),
+            json!({ "op": "link", "reference": "dms:Document.container", "from": PART0, "to": ID }),
+            json!({ "op": "content", "id": PART0, "mediaType": "application/pdf", "filename": "a.pdf", "ticket": "tk_1" }),
+        ]
+    );
+    let (_, system) = hosts(archive("application/zip", &[]), vec![]);
+    let mut blind = Fake::new(json!({ "id": ID }));
+    blind.reads = Some(vec![]);
+    blind.may_on = vec![(ID.into(), format!("write@{UNPACK_PENDING}")), (ID.into(), "derive".into())];
+    let e = add_parts(&blind, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "object.not_found", "{e}");
+    let e = finish_unpack(&blind, &system, &finish("ok"), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "object.not_found", "{e}");
+    assert!(system.ops().is_empty() && blind.ops().is_empty());
+}
+
+/// More parts than the count reads (20 pages of 500): the log says so with the note
+/// `count.partial`.
+#[test]
+fn a_count_that_cannot_read_every_part_is_noted() {
+    let parts: Vec<Value> = (0..20 * 500 + 1)
+        .map(|i| stored(&format!("p{i:05}"), &format!("{i}.pdf"), &hex('a'), Some("abc"), false))
+        .collect();
+    let (caller, system) = hosts(archive("application/zip", &["p00000"]), parts);
+    let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert_eq!(out["parts"], json!(10000), "{out}");
+    let attach = system.ops().into_iter().find(|o| o["type"] == UNPACK_LOG).unwrap();
+    assert_eq!(attach["values"]["notes"], json!([{ "code": crate::unpack::NOTE_COUNT_PARTIAL }]));
+}
+
+/// The table of contents links the parts and embeds nothing.
+#[test]
+fn a_table_of_contents_with_a_data_uri_is_refused() {
+    let (caller, system) = hosts(archive("application/zip", &[]), vec![]);
+    let mut p = finish("ok");
+    p["md"] = json!("# a\n\n![x](data:image/png;base64,AAAA)\n");
+    let e = finish_unpack(&caller, &system, &p, NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.md_inline_image", "{e}");
+    assert!(system.ops().is_empty());
+}
+
+/// Parts nested deeper than the kernel allows (`partOf.too_deep`) are answered `dms.too_deep`, for
+/// the unpacker to report as a final failure.
+#[test]
+fn parts_too_deep_for_the_kernel_are_a_final_failure() {
+    let (caller, mut system) = hosts(archive("application/zip", &[]), vec![]);
+    system.fail_on = vec![(
+        PART0.into(),
+        r#"{"error_id":"partOf.too_deep","description":"too deep","params":{"max":4},"status":409}"#.into(),
+    )];
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.too_deep", "{e}");
+    assert!(e.contains("final"), "{e}");
+    assert_eq!(status_of("dms.too_deep"), 422);
+    // any other refusal stays as it is
+    system.fail_on = vec![(
+        PART0.into(),
+        r#"{"error_id":"lock.held","description":"locked","params":{},"status":409}"#.into(),
+    )];
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "lock.held", "{e}");
+}
+
+// --- a failure discarded in the kernel's failure list -----------------------------------------
+
+fn detached(type_name: &str) -> Value {
+    json!({ "phase": "after", "on": "detach", "type": DOC, "id": ID, "typeName": type_name, "op": { "op": "detach", "id": ID, "type": type_name } })
+}
+
+/// The kernel's `discard` detaches the failure type and `dms:UnpackPending` in one order: the hook
+/// after the detach of the work type writes the log of the current content with the note
+/// `discarded` (the parts of the failed attempt counted), and `checkArchives` takes the end state,
+/// also with parts of earlier content left, and every later order on the archive.
+#[test]
+fn a_discarded_failure_leaves_a_log_the_hook_takes() {
+    let parts = vec![
+        sized("p-now", "a.pdf", &hex('a'), "abc", 7),
+        stored("p-old", "b.pdf", &hex('b'), Some("old"), false),
+    ];
+    let after_discard = without(archive("application/zip", &["p-now", "p-old"]), UNPACK_PENDING);
+    let (_, system) = hosts(after_discard.clone(), parts.clone());
+    assert_eq!(
+        crate::on_unpack_detached(&system, &detached(UNPACK_PENDING), NOW).unwrap(),
+        json!({ "logged": true })
+    );
+    let log =
+        json!({ "sha256": "abc", "tool": "unknown", "at": NOW, "partCount": 1, "byteCount": 7, "notes": [ { "code": "discarded" } ] });
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "attach", "id": ID, "type": UNPACK_LOG, "values": log })]
+    );
+    // the end state of the order, with the log: taken, parts of earlier content and all
+    let (_, system) = hosts(with_type(after_discard.clone(), UNPACK_LOG, log.clone()), parts.clone());
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+    // without the log the order would be refused
+    let (_, system) = hosts(after_discard, parts);
+    assert_eq!(
+        err_id(&check_archives(&system, &changed(&[ID])).unwrap_err()),
+        "dms.archive_without_work"
+    );
+}
+
+/// The hook writes nothing where the work type was not the type detached, where it still stands or
+/// its failure does, where the log of the current content stands (`finishUnpack` writes it before
+/// it detaches the work type), and at content that is no archive, none, or a frozen archive. An
+/// earlier log is replaced.
+#[test]
+fn the_detach_hook_writes_only_for_a_discarded_unpacking() {
+    let bare = without(archive("application/zip", &[]), UNPACK_PENDING);
+    let mut frozen = bare.clone();
+    frozen["frozen"] = json!(true);
+    let mut pdf = bare.clone();
+    pdf["content"]["mediaType"] = json!("application/pdf");
+    let mut none = bare.clone();
+    none.as_object_mut().unwrap().remove("content");
+    for (view, type_name) in [
+        (bare.clone(), UNPACK_FAILURE),
+        (bare.clone(), "dms:Rendition"),
+        (archive("application/zip", &[]), UNPACK_PENDING),
+        (with_type(bare.clone(), UNPACK_FAILURE, json!({})), UNPACK_PENDING),
+        (with_type(bare.clone(), UNPACK_LOG, json!({ "sha256": "abc" })), UNPACK_PENDING),
+        (frozen, UNPACK_PENDING),
+        (pdf, UNPACK_PENDING),
+        (none, UNPACK_PENDING),
+    ] {
+        let (_, system) = hosts(view, vec![]);
+        assert_eq!(
+            crate::on_unpack_detached(&system, &detached(type_name), NOW).unwrap(),
+            json!({ "logged": false })
+        );
+        assert!(system.ops().is_empty());
+    }
+    let (_, system) = hosts(with_type(bare, UNPACK_LOG, json!({ "sha256": "old", "tool": "x" })), vec![]);
+    crate::on_unpack_detached(&system, &detached(UNPACK_PENDING), NOW).unwrap();
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "update", "id": ID, "types": { UNPACK_LOG: {
+            "sha256": "abc", "tool": "unknown", "at": NOW, "partCount": 0, "byteCount": 0, "notes": [ { "code": "discarded" } ],
+            "toolVersion": null, "total": null } } })]
+    );
+}

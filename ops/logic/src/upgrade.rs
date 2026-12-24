@@ -79,7 +79,7 @@
 //!     document whose records still wait for a drone writes nothing. Counted as `contentPending`
 //!     (`documents`, `removed`, `staled`, `cleared`). Before the step `tasks`, so that a record
 //!     removed takes its task along.
-//! 12. **Channel faults** ([`Step::ChannelFaults`], since 0.6.0-alpha.6): each channel with the
+//! 12. **Channel faults** ([`Step::ChannelFaults`], since 0.7.0-alpha.1): each channel with the
 //!     state `failing` or a fault field of an earlier version (`lastError`, `errorRun`,
 //!     `rejectedCases`, ...) gets its fault as `dms:ChannelFault` and its refused items as
 //!     `dms:RejectedCases`; the fields are emptied and `failing` becomes `active` (a channel that was
@@ -1987,7 +1987,7 @@ fn input_step(system: &dyn Host, run: &mut Run, type_: &str, id: &str, view: &Va
     Ok(false)
 }
 
-/// The step `channelFaults` (since 0.6.0-alpha.6): a channel with the state `failing` or a fault
+/// The step `channelFaults` (since 0.7.0-alpha.1): a channel with the state `failing` or a fault
 /// field of an earlier version gets its fault (`dms:ChannelFault`, from `lastError`, `errorRun` and
 /// the times; a `failing` channel keeps at least three errors, so its task stays) and its refused
 /// items (`dms:RejectedCases`) attached; the fields are emptied and `failing` becomes `active`, in
@@ -2365,6 +2365,10 @@ fn archive_hash(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
     Ok(false)
 }
 
+/// Orders of 50 deletions the step `openRuns` makes for the leftover parts of one record in a call
+/// (1000 parts); a record with more is finished by the next run.
+pub const STALE_BATCHES: usize = 20;
+
 /// Steps `openRuns`, `unpackPending` and `unpackLogs` (since 0.7.0) for one unpacking record: the
 /// record becomes the types at its archive and goes, in one order bound to the versions of the
 /// record and the archive as read.
@@ -2372,8 +2376,8 @@ fn archive_hash(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
 /// * `openRuns`: a run that was open (`partial`) or an archive that waited (`waiting`) gets
 ///   `dms:UnpackPending` for its current content; the parts of the run stay and are reconciled by
 ///   the next unpacking (those the step `archiveHashes` gave the current hash are kept). Leftover
-///   parts of earlier content (`stale`) are deleted first, at most 50 per call, those of the current
-///   content kept; then the archive gets `dms:UnpackPending` when it is still an archive.
+///   parts of earlier content (`stale`) are deleted first, 50 to an order and at most
+///   [`STALE_BATCHES`] orders per record in a call, those of the current content kept; then the archive gets `dms:UnpackPending` when it is still an archive.
 /// * `unpackPending`: a record not tried yet or failed: `dms:UnpackPending` for the current content.
 ///   A failure count of the record is not carried over: the kernel counts again.
 /// * `unpackLogs`: a record closed with `ok`, `empty` or `skipped`: `dms:UnpackLog` with the fields
@@ -2417,16 +2421,28 @@ fn unpack_types(system: &dyn Host, run: &mut Run, step: Step, record: &str, rv: 
     let mut ops = vec![];
     if step == Step::OpenRuns && at("unpackState").and_then(Value::as_str) == Some("stale") {
         let keep = current.clone();
-        let select = move |_: &str, pv: &Value| keep.is_none() || part_sha(pv) != keep.as_deref();
-        let parts = crate::parts::plan_delete_some(system, doc, crate::parts::PARTS_PER_CALL, &select)?;
-        run.report.types_parts_deleted += parts.deleted as u64;
-        if parts.more {
-            // the parts go first; the record stays in the step's search until none is left
-            system.order(&Value::Array(parts.ops))?;
+        // parts ordered deleted in an earlier batch of this call are not planned again
+        let gone: std::cell::RefCell<HashSet<String>> = Default::default();
+        let select = |pid: &str, pv: &Value| !gone.borrow().contains(pid) && (keep.is_none() || part_sha(pv) != keep.as_deref());
+        // the parts go first, 50 to an order, at most [`STALE_BATCHES`] orders for one record in a
+        // call; a record with more stays for the next run
+        let mut batches = 0;
+        loop {
+            let parts = crate::parts::plan_delete_some(system, doc, crate::parts::PARTS_PER_CALL, &select)?;
+            run.report.types_parts_deleted += parts.deleted as u64;
+            if !parts.more {
+                ops.extend(parts.ops);
+                break;
+            }
+            system.order(&Value::Array(parts.ops.clone()))?;
+            gone.borrow_mut()
+                .extend(parts.ops.iter().filter_map(|o| o["id"].as_str().map(String::from)));
             run.moved += 1;
-            return Ok(false);
+            batches += 1;
+            if batches >= STALE_BATCHES {
+                return Ok(false);
+            }
         }
-        ops.extend(parts.ops);
     }
     let pending = |ops: &mut Vec<Value>, run: &mut Run, sha: &str| {
         if has_failure(&dv) {

@@ -9,7 +9,9 @@
 //!   confirmed for. A part with another value (or none) belongs to earlier content.
 //!
 //! The transaction hook `checkArchives` ([`check_archives`]) holds the rules together at the end of
-//! every order that changed documents.
+//! every order that changed documents. The hook `onUnpackDetached` ([`on_unpack_detached`]) writes
+//! the log of an unpacking that ends without `finishUnpack`: when the kernel's failure list discards
+//! a failure, it detaches the failure type and `dms:UnpackPending` in one order.
 
 use serde_json::{Value, json};
 
@@ -92,6 +94,9 @@ pub fn pending_for(id: &str, view: &Value, sha: &str) -> Option<Value> {
 ///    `archiveSha256` of other content (parts without one, from versions before 0.7.0, are not
 ///    judged).
 ///
+/// An archive whose log of the current content says `discarded` (see [`on_unpack_detached`]) is not
+/// judged by rule 2: its parts of earlier content stay until a clerk's `retry`.
+///
 /// Otherwise it refuses the order with `dms.archive_without_work` or `dms.archive_earlier_parts`.
 /// Documents it cannot read are passed over. Answers `{checked}`: the archives judged.
 pub fn check_archives(system: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -124,6 +129,9 @@ pub fn check_archives(system: &dyn Host, params: &Value) -> Result<Value, String
                 "an archive with content carries neither its unpacking nor the log of its current content",
                 json!({ "id": id, "hint": "content of an archive is unpacked: leave dms:UnpackPending at it until dms:finishUnpack, or call dms:retry with what unpack" }),
             ));
+        }
+        if is_discarded(&view, sha) {
+            continue;
         }
         if let Some(part) = earlier_part(system, id, sha)? {
             return Err(error(
@@ -161,4 +169,72 @@ fn earlier_part(system: &dyn Host, id: &str, sha: &str) -> Result<Option<String>
         .filter(|v| !is_frozen(v) && part_sha(v).is_some_and(|s| s != sha))
         .find_map(|v| v.get("id").and_then(Value::as_str))
         .map(String::from))
+}
+
+/// The code of the note in a log the module writes when `dms:UnpackPending` was detached without
+/// `finishUnpack`, as when the kernel's failure list discards a failure.
+pub const NOTE_DISCARDED: &str = "discarded";
+
+/// Whether the archive's log is of content `sha` and says that the unpacking was discarded.
+pub fn is_discarded(view: &Value, sha: &str) -> bool {
+    log_sha(view) == Some(sha)
+        && attribute(view, UNPACK_LOG, "notes")
+            .and_then(Value::as_array)
+            .is_some_and(|n| n.iter().any(|x| x.get("code").and_then(Value::as_str) == Some(NOTE_DISCARDED)))
+}
+
+/// Whether the hook `onUnpackDetached` has anything to do for these parameters: only a detach of
+/// `dms:UnpackPending`. Lets the component answer every other detach without a carrier.
+pub fn detaches_pending(params: &Value) -> bool {
+    params.get("typeName").and_then(Value::as_str) == Some(UNPACK_PENDING)
+}
+
+/// `onUnpackDetached`, the hook after `detach` on `dms:Document`, as the carrier `system`: when
+/// `dms:UnpackPending` leaves an archive with content that is not frozen and carries neither the
+/// work type nor its failure any more, and no `dms:UnpackLog` of its current content stands, the
+/// unpacking ended without `finishUnpack`. That is the kernel's `discard` of a failure (it
+/// detaches `dms:UnpackPendingFailure` and `dms:UnpackPending` in one order), or a detach by
+/// someone with the right to. The hook writes the log of the current content in the same order:
+/// tool `unknown`, the parts and bytes of the current content counted, the note `discarded`. So the
+/// archive keeps its state, and `checkArchives` takes the order and every later one. `finishUnpack`
+/// writes its log before it detaches the work type, and content that is no archive or none at all
+/// needs no log: the hook writes nothing there. Answers `{logged}`.
+pub fn on_unpack_detached(system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
+    if !detaches_pending(params) {
+        return Ok(json!({ "logged": false }));
+    }
+    let Some(id) = params.get("id").and_then(Value::as_str) else {
+        return Ok(json!({ "logged": false }));
+    };
+    let view = match system.get(id) {
+        Ok(v) => v,
+        Err(e) if crate::is_not_found(&e) => return Ok(json!({ "logged": false })),
+        Err(e) => return Err(e),
+    };
+    if is_frozen(&view) || is_mail(&view) || !is_archive(media_type(&view)) || is_pending(&view) || has_failure(&view) {
+        return Ok(json!({ "logged": false }));
+    }
+    let Some(sha) = content_sha(&view).map(String::from) else {
+        return Ok(json!({ "logged": false }));
+    };
+    if log_sha(&view) == Some(sha.as_str()) {
+        return Ok(json!({ "logged": false }));
+    }
+    let (count, bytes, _) = crate::unpack::count_parts(system, id, &sha, &Default::default())?;
+    let mut values = serde_json::Map::new();
+    values.insert("sha256".into(), json!(sha));
+    values.insert("tool".into(), json!(crate::unpack::UNKNOWN_TOOL));
+    values.insert("at".into(), json!(now));
+    values.insert("partCount".into(), json!(count));
+    values.insert("byteCount".into(), json!(bytes));
+    values.insert("notes".into(), json!([{ "code": NOTE_DISCARDED }]));
+    let op = if has_type(&view, UNPACK_LOG) {
+        values.insert("toolVersion".into(), Value::Null);
+        values.insert("total".into(), Value::Null);
+        json!({ "op": "update", "id": id, "types": { UNPACK_LOG: values } })
+    } else {
+        json!({ "op": "attach", "id": id, "type": UNPACK_LOG, "values": values })
+    };
+    system.order(&json!([op]))?;
+    Ok(json!({ "logged": true }))
 }

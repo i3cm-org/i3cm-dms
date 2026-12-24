@@ -37,14 +37,17 @@
 //!    of earlier content (another `archiveSha256`, or none) that is not frozen is kept and
 //!    confirmed when `sha256` (the hex hash the upload answered) equals its `_content.sha256`, and
 //!    otherwise left to an upload, which deletes it with its own parts and replaces it (`replaced`
-//!    counts them); a frozen part with the same bytes is answered `kept`, with other bytes it
-//!    refuses as a duplicate. More than 50 to delete (parts inside replaced archives count): the
+//!    counts them); a frozen part with the same bytes is answered `kept` (a query and an upload
+//!    alike), with other bytes it refuses as a duplicate. More than 50 to delete (parts inside replaced archives count): the
 //!    call deletes 50 as the carrier and answers `{id, partsDeleted, partsMore: true}`, nothing else
 //!    written; the same call again goes on. `sha256` is the unpacker's word.
 //!
 //! Then, as the carrier `system`, in one order: the confirmations and the new parts (documents in
 //! the archive's first room, with `archivePath`, `archiveId` and `archiveSha256`, linked to the
-//! archive before their content from the caller's tickets). The content hook gives an archive
+//! archive before their content from the caller's tickets). The kernel nests parts of one type at
+//! most four levels below the outermost whole: a part deeper than that is refused (`partOf.too_deep`),
+//! answered as `dms.too_deep`, which the unpacker reports as a final failure; loose parts below
+//! that level are not offered yet. The content hook gives an archive
 //! among them its own `dms:UnpackPending` at once. At an archive that is not frozen the parts are
 //! linked as `container`: the kernel lists them in all rooms of the archive, they inherit its
 //! rights and go with it. A frozen archive carries no `dms:UnpackPending`; the loose form
@@ -285,9 +288,10 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, _now: &st
             (_, true, false, true) => {
                 kept.insert(p.path, e);
             }
-            // a query keeps what is there with the same bytes: a part of the current content, or a
-            // frozen one (which cannot be confirmed, and stays anyway)
-            (false, false, _, true) | (false, true, true, true) => {
+            // a query keeps what is there with the same bytes: a part of the current content; a
+            // frozen part with the same bytes is kept for a query and an upload alike (it cannot be
+            // confirmed or replaced, and stays anyway)
+            (false, false, _, true) | (_, _, true, true) => {
                 kept.insert(p.path, e);
             }
             // other bytes: a query leaves the part of earlier content to an upload or to
@@ -350,7 +354,7 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, _now: &st
     let result = if ops.is_empty() {
         json!({})
     } else {
-        system.order(&Value::Array(ops))?
+        system.order(&Value::Array(ops)).map_err(|e| too_deep(e, id))?
     };
     let out = parts
         .iter()
@@ -366,6 +370,20 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, _now: &st
         out["replaced"] = json!(replacing.deleted);
     }
     Ok(out)
+}
+
+/// The kernel's refusal of parts nested too deep (`partOf.too_deep`: parts of the same type nest at
+/// most four levels below the topmost whole) as `dms.too_deep`, which the unpacker reports to the
+/// kernel as a final failure; any other error as it is.
+fn too_deep(e: String, id: &str) -> String {
+    if crate::error_id(&e).as_deref() != Some("partOf.too_deep") {
+        return e;
+    }
+    error(
+        "dms.too_deep",
+        "the archive lies too deep in other archives for its files to be stored as parts",
+        json!({ "id": id, "hint": "parts nest at most four levels below the outermost archive: report the attempt with POST /v1/objects/{id}/fail, type dms:UnpackPending, final: true" }),
+    )
 }
 
 /// The local name of the `i`-th new part of archive `id`: unique in the call, whose orders and
@@ -536,7 +554,7 @@ fn notes(params: &Value) -> Result<Vec<Value>, String> {
 /// The parts (also loose parts) of archive `id` of content `sha`, not deleted in this call, and the
 /// size of their contents, page by page; `complete` is false when there were more than the pages
 /// read.
-fn count_parts(system: &dyn Host, id: &str, sha: &str, deleted: &HashSet<String>) -> Result<(i64, i64, bool), String> {
+pub(crate) fn count_parts(system: &dyn Host, id: &str, sha: &str, deleted: &HashSet<String>) -> Result<(i64, i64, bool), String> {
     let filter = format!("archiveId = {} and {ARCHIVE_SHA} = {}", quote(id), quote(sha));
     let mut count = 0i64;
     let mut bytes = 0i64;

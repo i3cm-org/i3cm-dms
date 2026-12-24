@@ -62,7 +62,7 @@ pub mod view;
 
 use serde_json::{Value, json};
 
-pub use archives::check_archives;
+pub use archives::{check_archives, on_unpack_detached};
 pub use channel::{adopt_channel, guard_channel, may_ingest, my_channels, report_channel, set_channel_state, upgrade_channels};
 pub use content::{guard_document, on_content};
 pub use fault::resolve_channel;
@@ -338,12 +338,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.archive_frozen"
         | "dms.archive_without_work"
         | "dms.archive_earlier_parts"
-        | "dms.outermost_in_progress"
-        | "dms.container_in_progress"
-        | "dms.archive_waiting"
         | "dms.content_changed"
         | "dms.md_present"
-        | "dms.unpack_stale"
         | "dms.not_renderable"
         | "dms.not_a_part"
         | "dms.part_follows_whole"
@@ -372,11 +368,10 @@ pub fn status_of(error_id: &str) -> u16 {
         // raised by `addParts` only since 0.6.0: `import` stores without `duplicateOf` instead
         | "dms.too_many_duplicates"
         | "dms.not_an_archive"
-        | "dms.too_many_parts"
         | "dms.container_chain"
-        | "dms.outermost_not_unpacked"
         | "dms.unpack_payload"
         | "dms.unpack_outcome"
+        | "dms.too_deep"
         | "dms.bad_parent" => 422,
         _ => 400,
     }

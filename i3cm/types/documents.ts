@@ -381,7 +381,7 @@ export class Image {
  * - `channelReaders`: the accounts and groups meant to read the channel's documents; the right itself
  *   comes from an assignment of `dms:channelReader` at the channel's room.
  * - `state`: `active`, `paused` (an administrator stopped the inbound direction) or `retired` (out
- *   of use; its documents stay). `failing` is deprecated (since 0.6.0-alpha.6): versions up to
+ *   of use; its documents stay). `failing` is deprecated (since 0.7.0-alpha.1): versions up to
  *   0.6.0-alpha.5 set it at three error reports in a row; the module no longer sets it, the step
  *   `channelFaults` of `dms:upgradeStock` turns it into `active` with a `dms:ChannelFault`, and it
  *   goes in a later version.
@@ -391,7 +391,7 @@ export class Image {
  *   three errors in a row or more; see the module's developer documentation.
  * - `lastImportAt`, `lastSeenAt`: the last import into the channel and the last report of an
  *   ingester (`dms:reportChannel`).
- * - Deprecated (since 0.6.0-alpha.6), only read: `failingSince`, `lastErrorAt`, `lastError`,
+ * - Deprecated (since 0.7.0-alpha.1), only read: `failingSince`, `lastErrorAt`, `lastError`,
  *   `lastErrorText`, `lastErrorBy`, `errorRun` (the last error and the error reports in a row) and
  *   `rejectedCases`, `rejectedOpen`, `lastRejectedAt` (the items refused), as versions up to
  *   0.6.0-alpha.5 kept them. The module no longer writes them; the step `channelFaults` of

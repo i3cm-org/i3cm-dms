@@ -160,6 +160,13 @@ impl Guest for Dms {
             // the transaction hook runs as the module's first carrier, `system`, already, and only
             // reads
             "checkArchives" => dms_logic::check_archives(&caller, &params),
+            // a hook after every detach on documents: only a detach of the unpacking's work type is
+            // looked at, as the carrier
+            "onUnpackDetached" if !dms_logic::archives::detaches_pending(&params) => Ok(json!({ "logged": false })),
+            "onUnpackDetached" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::on_unpack_detached(&Kernel(&system), &params, &now())
+            }
             "deleteChannel" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::delete_channel(&caller, &Kernel(&system), &params)
