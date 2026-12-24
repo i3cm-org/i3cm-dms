@@ -65,6 +65,19 @@ Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
 
 ### Added
 
+- **`count` in unpacking notes.** A note of `dms:UnpackLog.notes` and of `finishUnpack` is
+  `{code, path?, id?, count?}`; `count` is a non-negative integer (anything else is
+  `dms.bad_params`); the limit of 100 notes stays. A drone with more notes sends one summary note
+  `{code: "link.skipped.more", count: n}`.
+- **Drone contract 9** documents: which documents are offered (archive media types only, by media
+  type and not by extension); waiting on `lock.held` when another drone holds a write lock on the
+  outer archive; `dms.duplicate_part` for a frozen part with other bytes refuses the whole
+  `addParts` call, the drone sends the rest again and notes `part.kept_other_bytes`;
+  `done: "no_content"` for an archive without content; `dms.bad_params` and
+  `dms.unpack_payload` after parts were stored end in a failure without `final`, `rights.denied`
+  stops the drone; the `message` of a failure reported to the kernel carries only fixed codes
+  (`archive.too_large`, `archive.encrypted`, `archive.unknown_method`, `archive.damaged`,
+  `archive.unsupported`, `archive.limit`, `archive.hash_mismatch`), details go into `log`.
 - **7z archives.** `application/x-7z-compressed` is an archive media type like ZIP, tar and gzip:
   a document of that type gets `dms:UnpackPending` and is offered in `unpack`, and `addParts` and
   `finishUnpack` take it; `upgradeStock` (step `missingRecords`) gives 7z documents stored before

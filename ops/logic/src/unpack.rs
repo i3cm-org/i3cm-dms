@@ -62,8 +62,9 @@
 //!   before 0.7.0 are refused (`dms.unpack_outcome`): a failed attempt goes to the kernel;
 //! * `md` (the table of contents) only with `ok`; `mdplain` is cut by the module and refused as a
 //!   parameter; an earlier table of contents is replaced; no `data:` URI;
-//! * `notes`: at most 100 notes `{code, path?, id?}` for the log (`code` 1 to 100 characters, such
-//!   as `link.skipped` or `name.shortened`); `note`, the free text of versions before 0.7.0, is
+//! * `notes`: at most 100 notes `{code, path?, id?, count?}` for the log (`code` 1 to 100
+//!   characters, such as `link.skipped` or `name.shortened`; `count` a non-negative integer, such
+//!   as the entries a summary note stands for); `note`, the free text of versions before 0.7.0, is
 //!   kept as one note whose code is its text before the first `:` or `;`;
 //! * the same checks 2, 4 and 5 as `addParts`;
 //! * the parts and loose parts of earlier content (another `archiveSha256`, or none) are deleted
@@ -502,14 +503,14 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     Ok(out)
 }
 
-/// The notes for the log: `notes` (`{code, path?, id?}`, at most [`MAX_NOTES`]) and `note`, the free
+/// The notes for the log: `notes` (`{code, path?, id?, count?}`, at most [`MAX_NOTES`]) and `note`, the free
 /// text of versions before 0.7.0, as one more note whose code is its text up to the first `:` or `;`.
 fn notes(params: &Value) -> Result<Vec<Value>, String> {
     let bad = || {
         bad_param(
             "notes",
-            "notes are a list of {code, path?, id?}",
-            "give at most 100 notes, each with a code of 1 to 100 characters",
+            "notes are a list of {code, path?, id?, count?}",
+            "give at most 100 notes, each with a code of 1 to 100 characters and, if any, a count of 0 or more",
         )
     };
     let mut out = vec![];
@@ -518,7 +519,7 @@ fn notes(params: &Value) -> Result<Vec<Value>, String> {
         Some(Value::Array(list)) if list.len() <= MAX_NOTES => {
             for n in list {
                 let o = n.as_object().ok_or_else(bad)?;
-                if o.keys().any(|k| !matches!(k.as_str(), "code" | "path" | "id")) {
+                if o.keys().any(|k| !matches!(k.as_str(), "code" | "path" | "id" | "count")) {
                     return Err(bad());
                 }
                 let code = o
@@ -535,6 +536,13 @@ fn notes(params: &Value) -> Result<Vec<Value>, String> {
                             note[k] = json!(v);
                         }
                         Some(_) => return Err(bad()),
+                    }
+                }
+                match o.get("count") {
+                    None | Some(Value::Null) => {}
+                    Some(c) => {
+                        let c = c.as_i64().filter(|c| *c >= 0).ok_or_else(bad)?;
+                        note["count"] = json!(c);
                     }
                 }
                 out.push(note);

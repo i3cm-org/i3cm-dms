@@ -106,7 +106,9 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   failure is resolved in the failure list.
 - `dms:UnpackLog` (since 0.7.0): attached to an archive, the last unpacking
   that came through: `sha256`, `tool`, `toolVersion`, `at`, `partCount`,
-  `byteCount`, `total`, `notes` (a list of `{code, path?, id?}`). Moves with
+  `byteCount`, `total`, `notes` (a list of `{code, path?, id?, count?}`;
+  `count` is a non-negative integer, such as the entries a summary note
+  stands for). Moves with
   the archive. Written by `finishUnpack`, and by the hook `onUnpackDetached`
   with the note `discarded` (tool `unknown`) when the work type leaves the
   archive without `finishUnpack`, as at a discard in the failure list. A discard

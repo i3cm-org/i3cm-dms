@@ -299,6 +299,46 @@ fn finishing_writes_the_log_and_the_table_of_contents_and_ends_the_work() {
 }
 
 #[test]
+fn a_note_keeps_its_count_and_a_bad_count_is_refused() {
+    let (caller, system) = hosts(archive("application/zip", &[]), vec![]);
+    let mut p = finish("empty");
+    let mut notes: Vec<Value> = (0..99)
+        .map(|i| json!({ "code": "link.skipped", "path": format!("l{i}") }))
+        .collect();
+    notes.push(json!({ "code": "link.skipped.more", "count": 17 }));
+    p["notes"] = json!(notes);
+    finish_unpack(&caller, &system, &p, NOW).unwrap();
+    let ops = system.ops();
+    let stored = ops[0]["values"]["notes"].as_array().unwrap();
+    assert_eq!(stored.len(), 100);
+    assert_eq!(stored[99], json!({ "code": "link.skipped.more", "count": 17 }));
+    assert_eq!(stored[0], json!({ "code": "link.skipped", "path": "l0" }));
+
+    let (caller, system) = hosts(archive("application/zip", &[]), vec![]);
+    let mut p = finish("empty");
+    p["notes"] = json!([{ "code": "part.kept_other_bytes", "path": "a.txt", "id": "p-1", "count": 0 }]);
+    finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(
+        system.ops()[0]["values"]["notes"],
+        json!([{ "code": "part.kept_other_bytes", "path": "a.txt", "id": "p-1", "count": 0 }])
+    );
+
+    for bad in [json!(-1), json!(1.5), json!("3"), json!(true), json!([1])] {
+        let (caller, system) = hosts(archive("application/zip", &[]), vec![]);
+        let mut p = finish("empty");
+        p["notes"] = json!([{ "code": "link.skipped.more", "count": bad }]);
+        let e = finish_unpack(&caller, &system, &p, NOW).unwrap_err();
+        assert_eq!(err_id(&e), "dms.bad_params", "{bad}: {e}");
+        assert!(system.ops().is_empty());
+    }
+    let (caller, system) = hosts(archive("application/zip", &[]), vec![]);
+    let mut p = finish("empty");
+    let notes: Vec<Value> = (0..101).map(|_| json!({ "code": "link.skipped", "count": 1 })).collect();
+    p["notes"] = json!(notes);
+    assert_eq!(err_id(&finish_unpack(&caller, &system, &p, NOW).unwrap_err()), "dms.bad_params");
+}
+
+#[test]
 fn a_second_unpacking_replaces_the_log() {
     let view = with_type(
         archive("application/zip", &[]),

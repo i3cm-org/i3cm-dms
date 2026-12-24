@@ -326,7 +326,8 @@ export class UnpackPending {
  * - `partCount`, `byteCount`: the parts (also loose parts) stored or confirmed for that content and
  *   their size in bytes, counted by the module; `total`: the entries the archive lists, if reported.
  * - `notes`: what the unpacker or the module noted, each with a `code` (such as `link.skipped`,
- *   `name.shortened`, `dismissed`) and optionally the `path` in the archive and the `id` of a part.
+ *   `name.shortened`, `dismissed`) and optionally the `path` in the archive, the `id` of a part and
+ *   a `count` (such as the entries a summary note `link.skipped.more` stands for).
  */
 @ns("dms") @requires(Document) @movesWithHost
 export class UnpackLog {
@@ -337,7 +338,7 @@ export class UnpackLog {
   partCount!: Int;
   byteCount!: Int;
   total?: Int;
-  notes?: Struct<{ code: string; path?: string; id?: string }>[];
+  notes?: Struct<{ code: string; path?: string; id?: string; count?: Int }>[];
 }
 
 /**

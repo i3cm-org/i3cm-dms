@@ -509,7 +509,7 @@ The other cases, in short:
 
 | Version | Changes |
 |---|---|
-| 0.7.0-alpha.1 | Section 9: unpacking on the archive itself. The work list `needsUnpack` (on unpacking records) is replaced by `unpack` (on the work type `dms:UnpackPending` at the archive); the profile `dms:unpacker` writes the work type instead of records. `contentHash` is required in `addParts` and `finishUnpack`. `finishUnpack` takes only `ok` and `empty`: a failed attempt is reported to the kernel (`POST /v1/objects/{id}/fail`, `type: "dms:UnpackPending"`, `final` for an archive that cannot be read), which counts the attempts; `failed` and `skipped` are refused with `dms.unpack_outcome`. New: `notes` in `finishUnpack`; the errors `dms.failure_open` and the answer fields `partsDeleted`/`partsMore` in `addParts` for replaced parts. Gone: `unpackRun` and the reconciling by runs (parts carry `archiveSha256`), the waiting of inner archives (`dms.archive_waiting`, `dms.outermost_*`, `dms.container_in_progress`), `dms.unpack_stale`, the limits of a tree of archives (`dms.too_many_parts`), the answer field `tries`. Frozen archives are no longer unpacked. Sections 4 to 7 keep describing the unpacking before 0.7.0 for the transition, marked as such. Section 9.2 requires the drone to check the whole package before its first `addParts` (a known limit until module operations join transactions). New errors `dms.too_deep` (parts nested deeper than the kernel allows) and, for orders of others, `dms.archive_without_work` and `dms.archive_earlier_parts`. A failure discarded in the kernel's failure list leaves `dms:UnpackLog` with the note `discarded`. |
+| 0.7.0-alpha.1 | Section 9: unpacking on the archive itself. The work list `needsUnpack` (on unpacking records) is replaced by `unpack` (on the work type `dms:UnpackPending` at the archive); the profile `dms:unpacker` writes the work type instead of records. `contentHash` is required in `addParts` and `finishUnpack`. `finishUnpack` takes only `ok` and `empty`: a failed attempt is reported to the kernel (`POST /v1/objects/{id}/fail`, `type: "dms:UnpackPending"`, `final` for an archive that cannot be read), which counts the attempts; `failed` and `skipped` are refused with `dms.unpack_outcome`. New: `notes` in `finishUnpack`; the errors `dms.failure_open` and the answer fields `partsDeleted`/`partsMore` in `addParts` for replaced parts. Gone: `unpackRun` and the reconciling by runs (parts carry `archiveSha256`), the waiting of inner archives (`dms.archive_waiting`, `dms.outermost_*`, `dms.container_in_progress`), `dms.unpack_stale`, the limits of a tree of archives (`dms.too_many_parts`), the answer field `tries`. Frozen archives are no longer unpacked. Sections 4 to 7 keep describing the unpacking before 0.7.0 for the transition, marked as such. Section 9.2 requires the drone to check the whole package before its first `addParts` (a known limit until module operations join transactions). New errors `dms.too_deep` (parts nested deeper than the kernel allows) and, for orders of others, `dms.archive_without_work` and `dms.archive_earlier_parts`. A failure discarded in the kernel's failure list leaves `dms:UnpackLog` with the note `discarded`. Notes take an optional `count` (a summary note `link.skipped.more` beyond 100 notes); a frozen part with other bytes is noted `part.kept_other_bytes`; the `message` of a failure reported to the kernel carries only fixed `archive.*` codes; documented: which documents are offered, waiting on `lock.held` from a lock on the outer archive, `done: "no_content"`, and when `dms.bad_params`, `dms.unpack_payload` and `rights.denied` stop the drone. |
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
 | 0.6.0-alpha.5 | Section 4, `addParts`: an entry without `ticket` is a query (`path`, `sha256`, `size`, `mediaType`, `filename`?), answered `kept: true` (confirmed for the current run) or `needsUpload: true`; nothing created or deleted for it; uploads and queries mix in one call of at most 50 entries; an older `dms` refuses a query with `dms.bad_params`, `param` `ticket`. Section 6: new content no longer waits for a drone's lock (the known limit of 0.6.0-alpha.4 is gone): the record is stale, the drone on the earlier content gets `dms.content_changed`, the work lists offer the record by the document's mark `contentPending`, and the next call with the current content resets it. The mark is set and emptied by the module only (`dms.document_managed`). A record taken by the mark for a tool family that does not handle the current media type is answered `done: "content_changed"` (reset, nothing stored), a stale archive inside an unfinished one `done: "archive_waiting"`. Answers of `addParts` keep the order of `parts`; a query's `size` and `mediaType` are checked but not compared, a confirmed part counts with its stored size; a call of queries only resets a stale record and opens an attempt (a new version of the record), one that changes nothing writes nothing; `finishUnpack` `ok` only after every `needsUpload` entry is uploaded. |
@@ -560,6 +560,14 @@ needs `freeze` on every explicit type the document carries, so on `dms:UnpackLog
    is on the work type, and so on the archive): no record to read first. The kernel leaves out an
    archive with an open failure or in its waiting time after a failed attempt; a lock by this
    filter that expires while the work type hangs counts an attempt.
+
+   **Which documents are offered:** only those carrying `dms:UnpackPending`, and only documents of
+   an archive media type get it: `application/zip`, `application/x-zip-compressed`,
+   `application/x-tar`, `application/gzip`, `application/x-gzip`, `application/x-gtar`,
+   `application/x-compressed-tar` and `application/x-7z-compressed`. `dms` goes by the media type
+   alone: office and other formats that are ZIP inside but stored with their own media type (such
+   as DOCX, ODT, EPUB or JAR) are not offered, and a file stored as `application/zip` is unpacked
+   whatever its file name extension.
 2. **Read the archive** (`GET /v1/objects/<id>`): `sha256:` followed by the `sha256` of its
    `dms:UnpackPending` (which equals its `content.sha256`) is the `contentHash` of every call.
 3. **Upload the files, call `addParts`** in groups of at most 50, then **`finishUnpack`**, each with
@@ -569,8 +577,16 @@ needs `freeze` on every explicit type the document carries, so on `dms:UnpackLog
    "tool"?: "…", "toolVersion"?: "…", "log"?: "…"}`, then release the lock. `final: true` for an
    archive that cannot be read (encrypted, damaged, an unknown method, too large for the drone);
    without it the kernel counts the attempt (three in all) and offers the archive again after its
-   waiting time.
+   waiting time. The `message` carries only one of the fixed codes `archive.too_large`,
+   `archive.encrypted`, `archive.unknown_method`, `archive.damaged`, `archive.unsupported`,
+   `archive.limit` and `archive.hash_mismatch`, never a file name, path or other name from the
+   archive; details (such as the entry that failed) go into `log`.
 5. **Release the lock** after the last call.
+
+**A lock held on the outer archive.** A write lock on a whole locks its parts. When `addParts` on
+an inner archive is answered `lock.held` because another drone holds a write lock on the outer
+archive, the drone releases its own lock on the inner archive, reports nothing (no `fail`) and
+waits until the `expires` the answer names before it takes the inner archive again.
 
 **Required order of work.** Each call of `addParts` and `finishUnpack` is an order of its own:
 the kernel lets only orders join an explicit transaction, not module operations, so the parts of
@@ -617,6 +633,12 @@ section 4. What is new: `contentHash` is required; a part is matched by its path
 | a part of earlier content, other bytes, not frozen | the part is deleted with its own parts and replaced (`replaced`) | `needsUpload` |
 | a frozen part | same bytes: `kept`; other bytes: `dms.duplicate_part` | same bytes: `kept`; other bytes: `dms.duplicate_part` |
 
+**A frozen part with other bytes.** `dms.duplicate_part` refuses the whole call of `addParts`, not
+only the entries named in `params.existing`. The drone sends the other paths of the call again
+without those, and at the end finishes with `finishUnpack` `ok` and, for each such path, a note
+`{"code": "part.kept_other_bytes", "path": "<path>", "id": "<id of the part kept>"}`: the frozen
+part stays as it is, and the log says that the archive holds other bytes for that path.
+
 An archive among the new parts gets its own `dms:UnpackPending` at once and comes into the list
 `unpack`; nothing waits for the outer archive. `dms` sets no limit of its own on the parts of an
 archive or of a tree of archives; the drone keeps its own limits (and reports an archive beyond
@@ -631,7 +653,7 @@ them as a final failure).
 | 409 | `dms.content_changed` | `skip`, `content_changed` | new content: release the lock; the archive comes back with the new hash |
 | 409 | `dms.unpack_closed` | `skip`, `unpack_closed` | the archive carries no work type (unpacked meanwhile, or never up) |
 | 409 | `dms.failure_open` | `skip`, `unpack_closed` | the kernel's failure stands |
-| 409 | `dms.duplicate_part` | `stop` for the entries named in `existing`; send the rest again | — |
+| 409 | `dms.duplicate_part` | `stop` for the entries named in `existing`; send the rest again | the whole call is refused, nothing of it is stored |
 | 422 | `dms.not_an_archive` | `skip`, `not_an_archive` | — |
 | 422 | `dms.container_chain` | report the attempt to the kernel as `final` | a circle or a chain deeper than 16 |
 | 422 | `dms.too_deep` | report the attempt to the kernel as `final` | the kernel nests parts at most four levels below the outermost archive (`partOf.too_deep`); an archive that deep is not unpacked. Loose parts below that level follow in a later version |
@@ -641,7 +663,7 @@ them as a final failure).
 ```json
 {"id": "<archive id>", "contentHash": "sha256:<hex>", "outcome": "ok" | "empty",
  "tool"?: "…", "toolVersion"?: "…", "total"?: 12, "md"?: "…",
- "notes"?: [{"code": "link.skipped", "path"?: "…", "id"?: "…"}], "note"?: "…"}
+ "notes"?: [{"code": "link.skipped", "path"?: "…", "id"?: "…", "count"?: 3}], "note"?: "…"}
 ```
 
 Answer: `{"id", "parts", "bytes", "partsDeleted"?, "partsKept"?}`, or `{"id", "partsDeleted",
@@ -658,11 +680,25 @@ same call again.
   to the first `:` or `;`); `md`; `dms:UnpackPending` detached. The archive leaves the list.
 - `failed` and `skipped` are refused (422 `dms.unpack_outcome`, `stop`): report a failure to the
   kernel (9.2, step 4). There is no `tries` in the answer: the kernel counts.
+- **Notes** are `{code, path?, id?, count?}`: `code` 1 to 100 characters, `path` the path in the
+  archive, `id` a part, `count` a non-negative integer (other values are `dms.bad_params`). At most
+  100 notes are taken; a drone with more sends the first 99 and one summary note
+  `{"code": "link.skipped.more", "count": n}` with the number `n` of the notes left out. A frozen
+  part kept with other bytes is noted as `part.kept_other_bytes` (9.3).
+- **An archive without content**: one call of `finishUnpack` or `addParts` is answered
+  `done: "no_content"`, and `dms` takes `dms:UnpackPending` off the archive itself; the drone
+  releases its lock and reports nothing.
 
 The errors are those of `addParts`, and 422 `dms.unpack_outcome`, `dms.unpack_payload` (`stop`).
 
 ### 9.5 After the drone
 
+- **`dms.bad_params` or `dms.unpack_payload` after parts were stored** (an earlier `addParts` of
+  this attempt answered): the drone reports a failure to the kernel **without** `final`
+  (`POST /v1/objects/<id>/fail`, 9.2 step 4), releases its lock and stops working on the archive.
+  The error is the drone's own; the kernel offers the archive again after its waiting time.
+- **`rights.denied`** means stop: the account lacks a right that only an administrator can give;
+  the drone releases its lock and takes no more work of this kind until its profile is fixed.
 - **New content** of an archive moves its work type to the new hash (or attaches it); the parts of
   the earlier content stay until the next unpacking keeps the unchanged ones and deletes the others.
   A drone working on the earlier content gets `dms.content_changed`.
