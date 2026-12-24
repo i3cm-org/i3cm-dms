@@ -109,7 +109,10 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `byteCount`, `total`, `notes` (a list of `{code, path?, id?}`). Moves with
   the archive. Written by `finishUnpack`, and by the hook `onUnpackDetached`
   with the note `discarded` (tool `unknown`) when the work type leaves the
-  archive without `finishUnpack`, as at a discard in the failure list.
+  archive without `finishUnpack`, as at a discard in the failure list. A discard
+  deletes nothing: the parts stay until a clerk's `retry` or until the archive is
+  deleted. A clerk who detaches `dms:UnpackPending` directly (clerks may delete
+  it) discards the unpacking the same way; nothing appears in the failure list.
 
   **Rights on the facets (for other modules too).** The kernel checks every
   explicit type of an object: deleting an archive needs `delete` on

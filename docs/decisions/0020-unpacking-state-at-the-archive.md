@@ -61,9 +61,9 @@ stays when the archive gets new content, because the module cannot detach a type
 writes; it is resolved in the failure list.
 
 **Known limit until module operations can join transactions:** an unpacking is not atomic. The
-parts of a failed attempt stay stored and visible until a retry completes the unpacking or the
-failure is discarded (which writes the log with the note `discarded`; a clerk's `retry` clears the
-parts). Point 9 keeps this to transient failures after the first `addParts`.
+parts of a failed attempt stay stored and visible until a retry of the drone completes the
+unpacking. A discard deletes nothing: the parts of a failed attempt stay, under the log with the note `discarded`; only a clerk's `retry` (which starts the unpacking again) or deleting the archive removes them. A clerk who detaches the work type directly discards the unpacking the
+same way (accepted: clerks may discard failures anyway). Point 9 keeps this to transient failures after the first `addParts`.
 
 Deleting an archive needs `delete` on every explicit type it carries, freezing it `freeze` on every
 one: clerks get `delete` on the work type, the log and the failure type (which also lets them

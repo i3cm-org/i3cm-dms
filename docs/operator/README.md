@@ -140,8 +140,13 @@ failure of an archive in the kernel's failure list (`retry` or `discard`), which
   every `addParts` call is an order of its own. Drones check the whole package before their first
   `addParts` and report every business error as a final failure before anything is stored; after
   that only transient failures, and a retry queries first. Still, the parts of a failed attempt
-  stay visible until a retry completes the unpacking or the failure is discarded (which writes the
-  log with the note `discarded`; a clerk's `retry` clears the parts).
+  stay visible until a retry of the drone completes the unpacking. A discard deletes nothing: the
+  parts stay under the log with the note `discarded`; only a clerk's `retry` (which starts the
+  unpacking again) or deleting the archive removes them.
+- **A clerk who detaches the work type discards the unpacking.** Clerks may delete
+  `dms:UnpackPending` (needed to delete archives); detaching it directly leaves the log with the
+  note `discarded`, the archive is not unpacked, and nothing appears in the failure list. A clerk's
+  `retry` starts the unpacking again.
 - **A failure for good survives new content.** The kernel alone writes `dms:UnpackPendingFailure`,
   so `dms` cannot take it off when the archive gets new content: the archive is not unpacked again
   until the failure is resolved in the failure list (`GET /v1/failures`).

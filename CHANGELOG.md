@@ -48,7 +48,11 @@ Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
 - `addParts` answers a frozen part with the same bytes `kept` for an upload as for a query.
 - **Known limit:** module operations cannot join transactions in kernel 0.13.0; drones check the
   whole package before their first `addParts` (drone contract 9.2). Parts of a failed attempt stay
-  visible until a retry completes or the failure is discarded. A failure for good stays when the
+  visible until a retry of the drone completes the unpacking. A discard in the failure list deletes
+  nothing: the parts stay under the log with the note `discarded`; only a clerk's `retry` (which
+  starts the unpacking again) or deleting the archive removes them. A clerk who detaches
+  `dms:UnpackPending` directly (with the right to delete it) discards the unpacking the same way:
+  the module writes the `discarded` log, and nothing appears in the failure list. A failure for good stays when the
   archive gets new content; it is resolved in the kernel's failure list. An order that creates an
   archive and freezes it at once is refused (`object.no_freeze`).
 - Removed error ids (raised by no operation): `dms.unpack_stale`, `dms.archive_waiting`,
@@ -122,16 +126,6 @@ Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
   `lastRejectedAt`. They stay declared, read only, so that the step `channelFaults` can read them
   and its named filter may name `failing` (the kernel refuses a filter literal that is no value of
   the enumeration); the module no longer writes them. A later version removes them.
-
-### Fixed
-
-- **`skipped` keeps the parts of earlier content.** After new content of an archive, closing the
-  attempt with `skipped` deleted the parts of the earlier content that the attempt had not
-  confirmed. An unpacker that stops at the limit (`dms.too_many_parts`, note `archive.limit`)
-  never asks for the later parts, so parts with unchanged bytes were deleted. Now `skipped` with
-  the note `archive.limit` keeps them like `failed`; they stay until a later attempt deletes them
-  or a clerk calls `retry`, and the record counts only the parts of its own run. Any other
-  `skipped` deletes them as before.
 
 ## 0.6.0-alpha.5
 
