@@ -105,10 +105,12 @@ Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
   `addParts` call, the drone sends the rest again and notes `part.kept_other_bytes` for the
   paths a query found as frozen parts; `done: "no_content"` for an archive whose content was
   removed (the work type stays while a failure of the kernel is open); `dms.bad_params` and
-  `dms.unpack_payload` after parts were stored end in a failure without `final`, `rights.denied`
-  stops the drone; the `message` of a failure reported to the kernel carries only fixed codes
-  (`archive.too_large`, `archive.encrypted`, `archive.unknown_method`, `archive.damaged`,
-  `archive.unsupported`, `archive.limit`, `archive.hash_mismatch`), details go into `log`.
+  `dms.unpack_payload` after parts were stored end in a failure without `final` and stop the
+  whole drone, `rights.denied` stops the drone; the `message` of a failure reported to the kernel
+  carries only fixed codes (`archive.too_large`, `archive.encrypted`, `archive.unknown_method`,
+  `archive.damaged`, `archive.unsupported`, `archive.limit`, `archive.hash_mismatch`,
+  `unpack.crashed`, `unpack.killed`, `unpack.timeout`, `unpack.read_refused`, `unpack.bad_work`,
+  `unpack.interrupted`, `upload.staging_full`, `dms.too_deep`), details go into `log`.
 - **7z archives.** `application/x-7z-compressed` is an archive media type like ZIP, tar and gzip:
   a document of that type gets `dms:UnpackPending` and is offered in `unpack`, and `addParts` and
   `finishUnpack` take it; `upgradeStock` (step `missingRecords`) gives 7z documents stored before
