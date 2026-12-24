@@ -23,7 +23,12 @@ Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
 - **Imports into one channel are held one after the other by the kernel's `hold`** (`{"op":
   "hold", "id": <channel>}`), taken by the carrier before anything is written, instead of an
   update of `lastImportAt`: no version of the channel per import, no hook. It keeps the choice of
-  the original stable when the same file arrives twice at once.
+  the original stable when the same file arrives twice at once **within one channel**; the same
+  file arriving at once through two channels, or through `room` or the module room (no hold), can
+  still give two documents without `duplicateOf`, and later imports point to the older one. A
+  waiting import or report gets 409 `order.retry` after the kernel's 5 s lock wait and one repeat
+  of the server (wait, repeat with the same key); ingesters deliver into one channel one item at a
+  time.
 - **Channels keep no times.** `lastImportAt` and `lastSeenAt` of `dms:Channel` and `lastImportAt`
   of `dms:ScanSource` are no longer declared (the kernel drops nothing; nothing is to be carried
   over). `reportChannel` still checks `imported` but no longer keeps it and writes no time: a

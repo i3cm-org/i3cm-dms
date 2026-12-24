@@ -172,8 +172,11 @@ stored (since 0.7.0-alpha.1; before, a file already imported into the same
 channel or scan source was refused with `dms.duplicate`): the new document
 points to the original with `duplicateOf`, the oldest document with that
 content that is not itself a duplicate. Because imports into one channel are
-held one after the other, of two imports of the same file the later one points
-to the earlier one. Repeats of the same call are caught by the kernel's replay
+held one after the other, within one channel of two imports of the same file
+the later one points to the earlier one. Across channels, or with `room` or
+the module room (no hold), two imports of the same file at the same time can
+give two documents without `duplicateOf`; a later import points to the older
+one. Repeats of the same call are caught by the kernel's replay
 of the `Idempotency-Key` (24 hours), not by the module. No error of `import`
 names a content hash. Ids of other documents (`duplicateOf` in the result) are
 reported only when the caller may read them.

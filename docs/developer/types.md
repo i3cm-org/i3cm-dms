@@ -423,8 +423,8 @@ default view: they are left out of the default search and found with `all=true` 
 | `senders` | documents by sender |
 | `unfiled` | documents without a document date, still to be filed; parts of archives are left out |
 | `binders` | binders by first letter with their documents (`items`: count, folder `documents` and tab `documents`); a file copied into a binder's folder becomes a document in it, linked at `items`: the drop needs the right to write the binder and to create documents (up to 0.4.3 it linked at the document's `concerns`, and reading the binder was enough) |
-| `sources` | scan sources by first letter with location, last import and their imported documents (since 0.6.0-alpha.1 no longer kept current: see `channels`) |
-| `channels` | channels by kind with state, location, last import, last report and their documents (`arrivals`); up to 0.6.0-alpha.5 also the last error, errors in a row and refused items, now in the two views below |
+| `sources` | scan sources by first letter with location and their imported documents (the column `arrived` of their tab shows when each came; since 0.7.0-alpha.1 instead of the last import) (since 0.6.0-alpha.1 no longer kept current: see `channels`) |
+| `channels` | channels by kind with state, location and their documents (`arrivals`; the column `arrived` of their tab shows when each came, the newest is the last delivery; up to 0.6.0-alpha.5 also the last import and the last report); up to 0.6.0-alpha.5 also the last error, errors in a row and refused items, now in the two views below |
 | `channelFaults` | channels with a fault (`dms:ChannelFault`) by kind: name, state, last error with its text, since, last at, errors in a row, reporting ingester (since 0.7.0-alpha.1) |
 | `rejectedCases` | channels with items refused for good (`dms:RejectedCases`) by kind: name, state, items open, last reported (since 0.7.0-alpha.1) |
 | `rendering` | rendering records by outcome, then tool family, with tool, tries, figures, `imagesPending` and docling after an earlier stage (`doclingOutcome`, `doclingTries`, `doclingBacklog`, `doclingNote`); each with its document |
