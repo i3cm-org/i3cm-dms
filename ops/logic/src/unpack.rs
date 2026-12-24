@@ -553,9 +553,11 @@ fn notes(params: &Value) -> Result<Vec<Value>, String> {
         }
         Some(_) => return Err(bad()),
     }
-    // the deprecated free text: a known earlier reason, else `legacy.note`; the text is not kept
+    // the deprecated free text: a known earlier reason, else `legacy.note`; the text is not kept;
+    // not added beyond the limit or when its code is already among the notes
     if let Some(code) = opt_str(params, "note")?.and_then(crate::upgrade::legacy_note_code)
         && out.len() < MAX_NOTES
+        && !out.iter().any(|n| n["code"] == code)
     {
         out.push(json!({ "code": code }));
     }

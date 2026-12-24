@@ -3137,6 +3137,15 @@ fn a_dismissed_note_keeps_the_known_earlier_reason() {
     );
     assert_eq!(record_note_codes("dismissed; earlier: docs/a.pdf: crc error"), vec!["dismissed"]);
     assert_eq!(record_note_codes("dismissed"), vec!["dismissed"]);
+    assert_eq!(
+        record_note_codes("dismissed: y; earlier: dismissed: x; earlier: archive.limit"),
+        vec!["archive.limit", "dismissed"]
+    );
+    assert_eq!(
+        record_note_codes("dismissed: see; earlier: ticket; earlier: archive.encrypted"),
+        vec!["archive.encrypted", "dismissed"]
+    );
+    assert_eq!(record_note_codes("dismissed entries: a.txt"), vec![LEGACY_NOTE]);
     assert_eq!(record_note_codes("docs/a.pdf: crc error"), vec![LEGACY_NOTE]);
     assert_eq!(record_note_codes(""), Vec::<&str>::new());
     let objects = archive_with_record(

@@ -110,9 +110,10 @@ Nothing to run when the tenant is on 0.7.0-alpha.1 already: the `upgrade` hook (
 "0.7.0-alpha.1"`) finds nothing to change, and `upgradeStock` has nothing new to bring over. The
 version fixes how `upgradeStock` turns the free-text note of an unpacking record of 0.6 into a note
 of `dms:UnpackLog`: a known earlier reason (`archive.encrypted`, `archive.limit`) stays the note's
-code, any other text becomes the code `legacy.note`, and the text itself is not carried over (the
+code, any other text (`frozen` included) becomes the code `legacy.note`, and the text itself is not carried over (the
 record is deleted by the step, so the text is gone with it). Logs that 0.7.0-alpha.1 already wrote
-keep the code they got; the fix applies to records still to be brought over. A tenant coming from
+keep the code they got: such a code is not one of the fixed codes (it may contain `/`, white
+space or capitals) and carries at most the name of an entry of the archive; the fix applies to records still to be brought over. A tenant coming from
 0.6.0-alpha.5 follows [Upgrading to 0.7.0-alpha.1](#upgrading-to-070-alpha1) below, with this
 version.
 
@@ -149,7 +150,7 @@ no times.
    Counts in `unpackTypes`. Records still locked by a drone of the earlier contract are counted
    `open` (`openIds`): run the operation again once their locks have expired. The free-text note
    of a record is not carried over: a known earlier reason (`archive.encrypted`, `archive.limit`)
-   becomes a note's code in the log, any other note the code `legacy.note` (since 0.7.0-alpha.2;
+   becomes a note's code in the log, any other note (`frozen` included) the code `legacy.note` (since 0.7.0-alpha.2;
    0.7.0-alpha.1 took the text up to the first `:` or `;` as the code).
 4. **Start the drones again.**
 

@@ -703,7 +703,8 @@ same call again.
   named), the time, the parts and bytes of the current content as `dms` counts them, `total` and the
   notes (at most 100; `note`, the deprecated free text of section 4, becomes one note whose code is
   `archive.encrypted` or `archive.limit` when the text starts with that reason, else
-  `legacy.note`; the text itself is not kept, since 0.7.0-alpha.2, and 0.7.0-alpha.1 took the text
+  `legacy.note`, and is not added when 100 notes are given or its code is already among them; the
+  text itself is not kept, since 0.7.0-alpha.2, and 0.7.0-alpha.1 took the text
   up to the first `:` or `;` as the code); `md`; `dms:UnpackPending` detached. The archive leaves
   the list. Send `notes` with fixed codes instead of `note`; never put a name or path from the
   archive into a code.

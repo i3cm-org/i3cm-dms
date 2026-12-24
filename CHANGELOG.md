@@ -16,11 +16,13 @@ Requires kernel 0.13.0, as 0.7.0-alpha.1. Nothing to run when upgrading from 0.7
   to the first `:` or `;` as the code of a note of `dms:UnpackLog`, so a note that started with a name
   from the archive (as for a damaged archive) put that name into the code. Now a note whose
   leading word is a reason of earlier versions (`archive.encrypted`, `archive.limit`) keeps it as
-  the code; any other note becomes the code `legacy.note`. The text itself is not carried over:
+  the code; any other note (`frozen` included) becomes the code `legacy.note`. The text itself is not carried over:
   the log has no field for free text, and the record that held it is deleted by the step. Logs
-  that 0.7.0-alpha.1 already wrote keep the code they got.
+  that 0.7.0-alpha.1 already wrote keep the code they got (a code that is not one of the fixed
+  codes, for example with `/` or white space, carries an entry name).
   A note written by `dismiss` (`dismissed: …; earlier: …`) gives the note `dismissed` and, when
-  the earlier note was a known reason, that reason; no `legacy.note`.
+  the oldest earlier note was a known reason, that reason; no `legacy.note`. `finishUnpack` adds
+  the code of `note` only when it is not already among `notes`.
 - **`finishUnpack` no longer turns free text into a note's code.** The deprecated free-text
   parameter `note` became a note of `dms:UnpackLog` whose code was the text up to the first `:` or
   `;`, so a drone that put a name or path from the archive there put it into the code. It now goes

@@ -2546,14 +2546,16 @@ fn lead_word(note: &str) -> &str {
 
 /// The note codes an `unpackNote` of an unpacking record of versions before 0.7.0 gives in
 /// `dms:UnpackLog.notes`. A note written by `dismiss` (`dismissed[: <text>][; earlier: <note>]`)
-/// gives `dismissed`, and the earlier note's reason when that is a known earlier reason; its texts
-/// are dropped, and no `legacy.note`. Any other note gives [`legacy_note_code`].
+/// gives `dismissed`, and the reason of the oldest earlier note (the last `; earlier: `, so a
+/// dismissal after another keeps it) when that is a known earlier reason; its texts are dropped,
+/// and no `legacy.note`. Any other note gives [`legacy_note_code`].
 pub fn record_note_codes(note: &str) -> Vec<&'static str> {
-    if lead_word(note) != "dismissed" {
+    let t = note.trim();
+    if !(t == "dismissed" || t.starts_with("dismissed:") || t.starts_with("dismissed;")) {
         return legacy_note_code(note).into_iter().collect();
     }
     let mut codes = vec![];
-    if let Some((_, earlier)) = note.split_once("; earlier: ")
+    if let Some((_, earlier)) = t.rsplit_once("; earlier: ")
         && let Some(reason) = legacy_note_code(earlier).filter(|c| *c != LEGACY_NOTE)
     {
         codes.push(reason);

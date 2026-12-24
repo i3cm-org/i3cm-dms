@@ -323,6 +323,21 @@ fn the_free_text_note_gives_a_known_reason_or_legacy_note() {
 }
 
 #[test]
+fn the_free_text_note_adds_no_code_twice() {
+    let (caller, system) = hosts(archive("application/zip", &[]), vec![]);
+    let mut p = finish("empty");
+    p["notes"] = json!([{ "code": "archive.limit" }]);
+    p["note"] = json!("archive.limit: 3 GiB");
+    finish_unpack(&caller, &system, &p, NOW).unwrap();
+    let log = system
+        .ops()
+        .into_iter()
+        .find(|o| o["op"] == "attach" && o["type"] == UNPACK_LOG)
+        .expect("a log");
+    assert_eq!(log["values"]["notes"], json!([{ "code": "archive.limit" }]), "{log}");
+}
+
+#[test]
 fn a_note_keeps_its_count_and_a_bad_count_is_refused() {
     let (caller, system) = hosts(archive("application/zip", &[]), vec![]);
     let mut p = finish("empty");
