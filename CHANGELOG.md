@@ -24,8 +24,10 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 - **`skipped` keeps the parts of earlier content.** After new content of an archive, closing the
   attempt with `skipped` deleted the parts of the earlier content that the attempt had not
   confirmed. An unpacker that stops at the limit (`dms.too_many_parts`, note `archive.limit`)
-  never asks for the later parts, so parts with unchanged bytes were deleted. Now only `ok` and
-  `empty` delete them; `skipped` keeps them like `failed`.
+  never asks for the later parts, so parts with unchanged bytes were deleted. Now `skipped` with
+  the note `archive.limit` keeps them like `failed`; they stay until a later attempt deletes them
+  or a clerk calls `retry`, and the record counts only the parts of its own run. Any other
+  `skipped` deletes them as before.
 
 ## 0.6.0-alpha.5
 

@@ -234,6 +234,9 @@ given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock`
      the unpacking record and the parts are not reconciled.
    - After a reconciliation the tree counts of an outermost archive (`unpackTreeParts`,
      `unpackTreeBytes`) may count too little, by at most the subtree that was kept.
+   - An unpacking of new content that stops at the limit (`skipped`, `archive.limit`) keeps the
+     parts of the earlier content it never reached; the record counts only the parts of its own
+     run. A clerk's `retry` clears them.
    - An archive whose content flips from one version to another and back while an unpacker that
      holds no lock is at work can end `ok` with fewer parts. Unpackers hold the record's lock.
    - The names the attach empties and the ends the detach ends follow `tasks:Task` of the pinned

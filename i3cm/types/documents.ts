@@ -181,7 +181,7 @@ export class RenderRecord {
  * - `inputSha256`: as at `dms:RenderRecord`.
  * - `unpackRun`: counts the new contents of the archive; parts carry the run they were stored or
  *   confirmed in (`archiveRun`), so that the next unpacking keeps the unchanged parts of earlier
- *   content and deletes the others.
+ *   content and deletes the others (not when it fails or stops at the limit, `archive.limit`).
  * - `dismissed`: as at `dms:RenderRecord`, for an unpacking given up.
  * - `caughtUp`: as at `dms:RenderRecord`.
  */

@@ -1306,8 +1306,8 @@ records only:
    given up): catching up counts the record's
    `unpackRun` up, parts stored in a run carry it as `archiveRun`, `addParts`
    keeps a part with the same path and `sha256` and replaces the others it
-   is sent, and `finishUnpack` deletes the parts of earlier runs left over
-   (see the drone contract). An archive with parts whose new content is no
+   is sent, and `finishUnpack` deletes the parts of earlier runs left over,
+   not with `failed` or with `skipped` noted `archive.limit` (see the drone contract). An archive with parts whose new content is no
    archive gets an unpacking record with `unpackState = stale` when it has
    none, and its record is set `stale` when the rendering catches up; it stays off
    the unpackers' list until a clerk clears the parts with `retry`

@@ -203,7 +203,8 @@ creates and deletes no part. Its answer:
 Upload the files answered `needsUpload` in a later call (with their tickets). A part confirmed by a
 query counts for the current run only, under the same `contentHash`: at `finishUnpack` every part
 confirmed or uploaded in this run stays, every other part of an earlier run is a leftover and is
-deleted (in batches, `partsMore`). A confirmation of an older run has no effect: new content of the
+deleted (in batches, `partsMore`), except when the attempt ends `failed` or `skipped` with the
+note `archive.limit`. A confirmation of an older run has no effect: new content of the
 archive (a new run) needs a new confirmation, and a drone that takes the archive over after another
 one's lock expired starts with a query of its own. One call may mix queries and uploads.
 
@@ -231,7 +232,8 @@ the call deletes 50 and answers `{id, partsDeleted, partsMore: true}` with nothi
 send the same call again with a new `Idempotency-Key`. A frozen part of the earlier content cannot
 be confirmed or replaced and answers `dms.duplicate_part`, also with the same bytes. Known limit:
 `sha256` is taken on the unpacker's word and not compared with the stored bytes; an unpacker can
-store any parts anyway. The parts of the earlier content stay readable until the attempt closes.
+store any parts anyway. The parts of the earlier content stay readable until the attempt closes,
+and after `failed` or `skipped` with `archive.limit` until the next attempt that deletes them.
 
 **Repeat behaviour.** A part is identified by its path. Sending a path the archive has already
 refuses the whole call with `dms.duplicate_part`, listing `params.existing: [{path, id}]`. The
@@ -280,13 +282,15 @@ server).
 Answer: `{"id", "tries"}` or `{"id", "done"}`; after new content also `partsDeleted` and
 `partsKept`.
 
-**Parts of earlier content** (since 0.6.0-alpha.3). Closing with `ok` or `empty` after new
-content deletes the parts of the earlier content this attempt neither kept nor replaced (frozen
-ones stay), at most 50 per call. Since the next release `skipped` keeps them, like `failed`: a
-skipped attempt may have stopped early (`archive.limit` after `dms.too_many_parts`) and never
-asked for the later parts. With more, the answer is `{"id", "partsDeleted",
+**Parts of earlier content** (since 0.6.0-alpha.3). Closing with `ok`, `empty` or `skipped` after
+new content deletes the parts of the earlier content this attempt neither kept nor replaced (frozen
+ones stay), at most 50 per call. With more than 50, the answer is `{"id", "partsDeleted",
 "partsMore": true, "hint"}` and nothing else is written: send the same call again with a new
-`Idempotency-Key` until the answer has no `partsMore`. `failed` and `skipped` delete nothing. Known limit: an
+`Idempotency-Key` until the answer has no `partsMore`. `failed` deletes nothing, and since
+0.6.0-alpha.6 neither does `skipped` with the note `archive.limit`: an attempt that stopped at the
+limit (`dms.too_many_parts`) never asked for the later parts. Those parts stay until a later
+attempt deletes them or a clerk calls `retry`; the record's counts cover the parts of the current
+run only. Known limit: an
 archive whose content flips from one version to another and back while an unpacker without the
 record's lock is at work can end `ok` with fewer parts: hold the lock for the whole attempt.
 
@@ -492,4 +496,5 @@ The other cases, in short:
 |---|---|
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
+| 0.6.0-alpha.6 | Section 4, `finishUnpack`: `skipped` with the note `archive.limit` no longer deletes the parts of earlier content, like `failed`. |
 | 0.6.0-alpha.5 | Section 4, `addParts`: an entry without `ticket` is a query (`path`, `sha256`, `size`, `mediaType`, `filename`?), answered `kept: true` (confirmed for the current run) or `needsUpload: true`; nothing created or deleted for it; uploads and queries mix in one call of at most 50 entries; an older `dms` refuses a query with `dms.bad_params`, `param` `ticket`. Section 6: new content no longer waits for a drone's lock (the known limit of 0.6.0-alpha.4 is gone): the record is stale, the drone on the earlier content gets `dms.content_changed`, the work lists offer the record by the document's mark `contentPending`, and the next call with the current content resets it. The mark is set and emptied by the module only (`dms.document_managed`). A record taken by the mark for a tool family that does not handle the current media type is answered `done: "content_changed"` (reset, nothing stored), a stale archive inside an unfinished one `done: "archive_waiting"`. Answers of `addParts` keep the order of `parts`; a query's `size` and `mediaType` are checked but not compared, a confirmed part counts with its stored size; a call of queries only resets a stale record and opens an attempt (a new version of the record), one that changes nothing writes nothing; `finishUnpack` `ok` only after every `needsUpload` entry is uploaded. |

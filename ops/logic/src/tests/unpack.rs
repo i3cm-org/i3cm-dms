@@ -1462,7 +1462,8 @@ fn adding_parts_after_new_content_keeps_the_unchanged_ones() {
 
 /// Closing the attempt after new content deletes the parts of the earlier run that this run
 /// neither kept nor replaced, at most 50 per call (an answer with `partsMore` wrote nothing else);
-/// frozen ones stay; `failed` and `skipped` (which may have stopped early) leave them.
+/// frozen ones stay; `failed` and `skipped` at the limit (`archive.limit`) leave them, another
+/// `skipped` deletes them.
 #[test]
 fn finishing_after_new_content_deletes_the_parts_left_from_earlier_content() {
     let sha = "1".repeat(64);
@@ -1500,6 +1501,16 @@ fn finishing_after_new_content_deletes_the_parts_left_from_earlier_content() {
     .unwrap();
     assert!(system.ops().iter().all(|o| o["op"] != "delete"), "{:?}", system.ops());
     assert_eq!(caller.ops()[0]["types"][UR]["unpackOutcome"], "skipped");
+    // skipped for another reason (the new content cannot be read): the earlier parts go
+    let (caller, system) = reconciling(parts.clone(), rec.clone());
+    let out = finish_unpack(
+        &caller,
+        &system,
+        &json!({ "id": ID, "contentHash": "sha256:abc", "outcome": "skipped", "note": "archive.encrypted" }),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(out["partsDeleted"], 3, "{out}");
     // failed: nothing deleted
     let (caller, system) = reconciling(parts, json!({ "unpackRun": 2, "unpackOutcome": "partial", "unpackParts": 0 }));
     finish_unpack(

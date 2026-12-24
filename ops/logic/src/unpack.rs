@@ -71,8 +71,9 @@
 //! * `md` (the table of contents) only with `ok` or `skipped`; `mdplain` is cut by the module and
 //!   refused as a parameter; an earlier table of contents is replaced; no `data:` URI;
 //! * after new content of the archive (`unpackRun`), the parts of earlier content this run neither
-//!   kept nor replaced are deleted before the attempt closes, only with `ok` and `empty` (a run
-//!   that read every file; `skipped` and `failed` keep them), at most 50 per call: an answer `{id, partsDeleted, partsMore: true}` wrote nothing else and asks for the same
+//!   kept nor replaced are deleted before the attempt closes, except with `failed` and with
+//!   `skipped` noted `archive.limit` (an attempt that stopped at the limit never asked for the
+//!   later parts), at most 50 per call: an answer `{id, partsDeleted, partsMore: true}` wrote nothing else and asks for the same
 //!   call again; frozen ones stay (`partsKept`);
 //! * the same checks 2, 4 and 5 as `addParts`, at frozen archives as at others (without content:
 //!   `done: "no_content"`, deletes the archive's unpacking records (never a rendering record), no
@@ -486,11 +487,13 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     waiting_check(&state, view)?;
 
     // parts of earlier content this run neither kept nor replaced go before the attempt closes,
-    // in batches: an answer with `partsMore` asks for the same call again. Only a run that read
-    // every file (`ok`, `empty`) may judge a part as gone; `skipped` may have stopped early
-    // (`archive.limit`), so it keeps them like `failed`
+    // in batches: an answer with `partsMore` asks for the same call again. An attempt that stopped
+    // at the limit (`skipped`, `archive.limit`) never asked for the later parts, so it keeps them
+    // like `failed`
+    let stopped_at_limit = outcome == "skipped" && note == Some("archive.limit");
     let mut leftovers = crate::parts::Parts::default();
-    if matches!(outcome, "ok" | "empty")
+    if outcome != "failed"
+        && !stopped_at_limit
         && let Some(n) = state.attribute("unpackRun").and_then(Value::as_i64)
     {
         let select = |_: &str, pv: &Value| attribute(pv, DOCUMENT, "archiveRun").and_then(Value::as_i64) != Some(n);
