@@ -280,11 +280,13 @@ server).
 Answer: `{"id", "tries"}` or `{"id", "done"}`; after new content also `partsDeleted` and
 `partsKept`.
 
-**Parts of earlier content** (since 0.6.0-alpha.3). Closing with `ok`, `empty` or `skipped` after
-new content deletes the parts of the earlier content this attempt neither kept nor replaced
-(frozen ones stay), at most 50 per call. With more, the answer is `{"id", "partsDeleted",
+**Parts of earlier content** (since 0.6.0-alpha.3). Closing with `ok` or `empty` after new
+content deletes the parts of the earlier content this attempt neither kept nor replaced (frozen
+ones stay), at most 50 per call. Since the next release `skipped` keeps them, like `failed`: a
+skipped attempt may have stopped early (`archive.limit` after `dms.too_many_parts`) and never
+asked for the later parts. With more, the answer is `{"id", "partsDeleted",
 "partsMore": true, "hint"}` and nothing else is written: send the same call again with a new
-`Idempotency-Key` until the answer has no `partsMore`. `failed` deletes nothing. Known limit: an
+`Idempotency-Key` until the answer has no `partsMore`. `failed` and `skipped` delete nothing. Known limit: an
 archive whose content flips from one version to another and back while an unpacker without the
 record's lock is at work can end `ok` with fewer parts: hold the lock for the whole attempt.
 

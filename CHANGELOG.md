@@ -19,6 +19,14 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   archive is an inner archive: it waits until the outer archive is finished and counts towards
   the limit of archives inside an archive.
 
+### Fixed
+
+- **`skipped` keeps the parts of earlier content.** After new content of an archive, closing the
+  attempt with `skipped` deleted the parts of the earlier content that the attempt had not
+  confirmed. An unpacker that stops at the limit (`dms.too_many_parts`, note `archive.limit`)
+  never asks for the later parts, so parts with unchanged bytes were deleted. Now only `ok` and
+  `empty` delete them; `skipped` keeps them like `failed`.
+
 ## 0.6.0-alpha.5
 
 Requires kernel 0.12.7 or later and the module `tasks` 0.7.0-alpha.11 or later, as 0.6.0-alpha.4.
