@@ -4,7 +4,7 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
-## 0.7.0-alpha.1 (unreleased)
+## 0.7.0-alpha.1 (2026-12-24)
 
 Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
 
@@ -108,7 +108,7 @@ Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
   `dms.unpack_payload` after parts were stored end in a failure without `final` and stop the
   whole drone, `rights.denied` stops the drone; the `message` of a failure reported to the kernel
   carries only fixed codes (`archive.too_large`, `archive.encrypted`, `archive.unknown_method`,
-  `archive.damaged`, `archive.unsupported`, `archive.limit`, `archive.hash_mismatch`,
+  `archive.damaged`, `archive.unsupported`, `archive.hash_mismatch`,
   `unpack.crashed`, `unpack.killed`, `unpack.timeout`, `unpack.read_refused`, `unpack.bad_work`,
   `unpack.interrupted`, `upload.staging_full`, `dms.too_deep`), details go into `log`.
 - **7z archives.** `application/x-7z-compressed` is an archive media type like ZIP, tar and gzip:

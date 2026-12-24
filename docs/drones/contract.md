@@ -583,20 +583,19 @@ needs `freeze` on every explicit type the document carries, so on `dms:UnpackLog
 
    | `message` | Usual `final` | Meaning |
    |---|---|---|
-   | `archive.too_large` | yes | the archive is beyond the drone's size limits |
+   | `archive.too_large` | yes | beyond the drone's or the operator's size limits (disk, files, memory, CPU time, largest entry the kernel takes) |
    | `archive.encrypted` | yes | the archive or an entry is encrypted |
    | `archive.unknown_method` | yes | a compression method the drone does not know |
    | `archive.damaged` | yes | the archive cannot be read as a whole |
    | `archive.unsupported` | yes | a format or feature the drone does not handle |
-   | `archive.limit` | yes | beyond the drone's or the operator's limits (files, bytes, depth) |
-   | `archive.hash_mismatch` | yes | the bytes read do not match the `contentHash` |
-   | `unpack.crashed` | yes | the unpacker crashed on this archive |
-   | `unpack.killed` | no | the unpacker was stopped from outside |
-   | `unpack.timeout` | no | the unpacker ran out of time |
-   | `unpack.read_refused` | no | the content could not be read from the kernel |
-   | `unpack.bad_work` | yes | the work item itself is not usable |
-   | `unpack.interrupted` | no | the attempt was interrupted (as after `dms.bad_params` or `dms.unpack_payload`, 9.5) |
-   | `upload.staging_full` | no | the kernel's staging area for uploads is full |
+   | `archive.hash_mismatch` | no | the bytes read do not match the `contentHash` (a cut-off download can cause it; after three attempts it ends anyway) |
+   | `unpack.crashed` | yes | the unpacker crashed on this archive, e.g. a parser fault |
+   | `unpack.killed` | no | the unpacker was killed (signal 9, usually out of memory in the container) |
+   | `unpack.timeout` | no | the unpacker ran past its wall time |
+   | `unpack.read_refused` | no | the kernel refused to deliver the content (other than 404) |
+   | `unpack.bad_work` | no | the work type or the content names no valid hash (can resolve with the next content) |
+   | `unpack.interrupted` | no | the attempt was cut off after parts were sent (connection lost, or before a stop after `dms.bad_params` or `dms.unpack_payload`, 9.5) |
+   | `upload.staging_full` | no | the kernel's staging area stayed full for three attempts in a row (the first two times the drone only pauses, without a report) |
    | `dms.too_deep` | yes | answered by `addParts` (9.3) |
 5. **Release the lock** after the last call.
 
