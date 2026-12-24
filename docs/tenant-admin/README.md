@@ -262,10 +262,12 @@ The state `failing` is gone: a channel with errors stays `active` and carries a 
 `failing` under an earlier version become `active` with a fault through `upgradeStock` (step
 `channelFaults`) or at their next report. A channel adopted from another
 module gets no task of `dms`: the module that owns it runs its process and may attach its own task.
-While a fault or refused items are attached to a channel, the kernel keeps `dms:Channel` on it:
-the module that owns an adopted channel's object cannot detach `dms:Channel` itself; it gives the
-channel up through `dms` (until `dms` offers an operation for that, resolve the fault with
-`resolveChannel` and remove the refused items first).
+`dms` has no operation to give up an adopted channel. While a fault or refused items are attached,
+the kernel refuses to detach `dms:Channel`. Someone with `dms:intakeResponsible` (or a channel
+admin) first stops the ingester, resolves the fault (`resolveChannel`) and removes the refused
+items; then the owning module detaches `dms:Channel` or deletes its object. The ingester is
+stopped first because `reportChannel` still attaches a fault or refused items on a paused or
+retired channel.
 
 **Known limit:** a channel on another module's object (for example a mailbox) that lies in a room
 outside the module's rooms gets no intake task when it fails, because the module's carrier may not

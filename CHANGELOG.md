@@ -40,9 +40,12 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   `setChannelState`, `resolveChannel` or `import`.
 - Views `channelFaults` and `rejectedCases`; the profiles that read channels read both types,
   `intakeResponsible`, `channelAdmin` and `sourceAdmin` also clear refused items.
-- Both types require `dms:Channel`: while either is attached the kernel refuses to detach
-  `dms:Channel`. A module that owns an adopted channel's object gives the channel up through
-  `dms`, not by detaching `dms:Channel` itself.
+- Both types require `dms:Channel`. `dms` has no operation to give up an adopted channel. While a
+  fault or refused items are attached, the kernel refuses to detach `dms:Channel`. Someone with
+  `dms:intakeResponsible` (or a channel admin) first stops the ingester, resolves the fault
+  (`resolveChannel`) and removes the refused items; then the owning module detaches `dms:Channel` or
+  deletes its object. The ingester is stopped first because `reportChannel` still attaches a fault
+  or refused items on a paused or retired channel.
 
 ### Changed
 

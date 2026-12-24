@@ -276,11 +276,13 @@ below). Channels are never frozen.
 | `failingSince?`, `lastErrorAt?`, `lastError?`, `lastErrorText?`, `lastErrorBy?`, `errorRun?`, `rejectedCases?`, `rejectedOpen?`, `lastRejectedAt?` | deprecated since 0.6.0-alpha.6: where versions up to 0.6.0-alpha.5 kept the last error and the refused items. No longer written; `upgradeStock` moves them into the two types below and empties them. Read `dms:ChannelFault` and `dms:RejectedCases` instead |
 
 Since 0.6.0-alpha.6 two types of their own, attached to the channel and written by the module
-only, carry what goes wrong. Both require `dms:Channel`: while either is attached the kernel
-refuses to detach `dms:Channel` (`integrity.violated`). A module that owns an adopted channel's
-object therefore cannot detach `dms:Channel` itself while a fault or refused items are attached;
-it gives the channel up through `dms` (until `dms` offers an operation for that: resolve the fault
-with `resolveChannel` and remove the refused items first).
+only, carry what goes wrong. Both require `dms:Channel` (the kernel answers `integrity.violated`).
+`dms` has no operation to give up an adopted channel. While a fault or refused items are attached,
+the kernel refuses to detach `dms:Channel`. Someone with `dms:intakeResponsible` (or a channel
+admin) first stops the ingester, resolves the fault (`resolveChannel`) and removes the refused
+items; then the owning module detaches `dms:Channel` or deletes its object. The ingester is
+stopped first because `reportChannel` still attaches a fault or refused items on a paused or
+retired channel.
 
 | Type and attribute | Meaning |
 |---|---|
