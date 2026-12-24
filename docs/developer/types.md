@@ -212,7 +212,7 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   from outside, `assigned` (`Ref<Document, "assignedTo">[]`). A type without
   `@requires`: the module's carrier attaches it to an object of any type, also
   of another module, through the operations `assign` and `unassign` (see
-  [operations.md](operations.md#assign-and-unassign)), and detaches it again
+  [operations.md](operations.md#assign-unassign-and-assigned)), and detaches it again
   when it holds no document. `assigned` is a datum of the object, so assigning
   needs the right to write the object and to read the document, works for a
   frozen document as well (whose own `concerns` stays as it was frozen), and
@@ -220,13 +220,17 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   objects it is assigned to at the opposite end `assignedTo`. A frozen object
   keeps its documents as they were. `dms` knows only this type: a field for
   documents that another module declares on its own type is that module's
-  business, and `dms` neither reads nor writes it. People write it only
-  through the operations: `dms:reader` (and so `dms:clerk`) reads it, only the
-  carrier creates, writes and detaches it. **An assignment does not protect the
-  document from deletion:** deleting the document ends the link and gives the
-  object a new version; only while the object is frozen does the kernel refuse
-  to delete a document it holds. The object page shows no tab for the assigned
-  documents yet.
+  business, and `dms` neither reads nor writes it. No profile of people names
+  the type: only the carrier `keeper` reads, creates, writes and detaches it.
+  The kernel lets an identity read a whole object once it reads one part of
+  it, so a right of people on `dms:Documents` at the root room would let them
+  read every object that carries it. People list the assigned documents with
+  the operation `assigned`. **An assignment does not protect the document from
+  deletion:** deleting the document ends the link and gives the object a new
+  version; only while the object is frozen does the kernel refuse to delete a
+  document it holds. When the last assigned document is deleted, the type stays
+  attached and empty (the next `assign` links again). The object page shows no
+  tab for the assigned documents yet.
 
 ## Records
 

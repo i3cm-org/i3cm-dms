@@ -24,7 +24,8 @@
 //!   (new or ended `md`: `mdplain` cut from it, record in step), `onGone` (a deleted document: its
 //!   records go).
 //! * `assign` and `unassign` assign a document to an object of any type, frozen documents included,
-//!   through the type `dms:Documents` the carrier attaches to the object (see [`mod@assign`]).
+//!   through the type `dms:Documents` the carrier attaches to the object; `assigned` lists them
+//!   for the caller (see [`mod@assign`]).
 //! * `upgradeStock` brings the stock of earlier versions to the records as objects of their own,
 //!   one budgeted call at a time (see [`upgrade`]).
 //!
@@ -62,7 +63,7 @@ pub mod view;
 
 use serde_json::{Value, json};
 
-pub use assign::{assign, unassign};
+pub use assign::{assign, assigned, unassign};
 pub use channel::{adopt_channel, guard_channel, may_ingest, my_channels, report_channel, set_channel_state, upgrade_channels};
 pub use content::{guard_document, on_content};
 pub use fault::resolve_channel;
@@ -354,7 +355,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.document_managed"
         | "dms.sweep_locked"
         | "dms.channel_retired"
-        | "dms.target_frozen" => 409,
+        | "dms.target_frozen"
+        | "dms.target_busy" => 409,
         // `dms.bad_source` is raised by no operation since 0.6.0 (`dms.bad_channel`); kept for older callers
         "dms.bad_source" | "dms.bad_channel" | "dms.bad_target" | "dms.bad_document" | "dms.no_module_room" | "dms.no_record" | "rights.denied" => 404,
         "dms.render_mail"

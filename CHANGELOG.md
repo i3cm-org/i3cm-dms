@@ -46,18 +46,23 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   (`resolveChannel`) and removes the refused items; then the owning module detaches `dms:Channel` or
   deletes its object. The ingester is stopped first because `reportChannel` still attaches a fault
   or refused items on a paused or retired channel.
-- **Documents assigned from outside: `assign` and `unassign` `{id, document}`.** A document can
-  be assigned to an object of any type, also of another module, even when the document is frozen
-  (a frozen document cannot get a new `concerns`). The link lies at the object, in the new type
-  `dms:Documents` (`assigned`, the document's end `assignedTo`), which the module's carrier
-  attaches when needed and detaches when no document is left, in one order bound to the object's
-  version. Needs the right to write the object and to read the document; a frozen object is
-  refused (`dms.target_frozen`, 409); unknown or unreadable objects and documents are
-  `dms.bad_target` and `dms.bad_document` (404). Answer `{id, document, changed}`. `dms` knows
-  only `dms:Documents`; a field for documents on another module's own type stays that module's.
-  `dms:reader` reads the type, the carrier `keeper` reads, creates, writes and detaches it. An
-  assignment does not yet protect the document from deletion (deleting it ends the link, except
-  while the object is frozen), and the object page has no tab for these documents yet.
+- **Documents assigned from outside: `assign` and `unassign` `{id, document}`, `assigned {id,
+  offset?}`.** A document can be assigned to an object of any type, also of another module, even
+  when the document is frozen (a frozen document cannot get a new `concerns`). The link lies at the
+  object, in the new type `dms:Documents` (`assigned`, the document's end `assignedTo`), which only
+  the module's carrier reads and writes: it attaches the type when needed and detaches it when the
+  end holds no other document, in one order bound to the object's version. Needs the right to read
+  the object and the document and to write the object (before the attach every explicit type of
+  it; afterwards, for now, every type the caller can read). A frozen object is refused
+  (`dms.target_frozen`, 409); unknown or unreadable objects, rooms, groups, accounts and
+  assignments are `dms.bad_target` (404), unknown or unreadable documents `dms.bad_document`
+  (404); a lock or change meanwhile on an object without the type is `dms.target_busy` (409,
+  repeat). `assigned` lists the assigned documents the caller reads and counts the others. `dms`
+  knows only `dms:Documents`; a field for documents on another module's own type stays that
+  module's. No profile of people names the type (reading one part of an object reads the whole
+  object). An assignment does not yet protect the document from deletion (deleting it ends the
+  link, except while the object is frozen; the type then stays, empty), and the object page has no
+  tab for these documents yet.
 
 ### Changed
 

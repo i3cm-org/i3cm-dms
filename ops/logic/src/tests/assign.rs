@@ -1,38 +1,63 @@
-//! `assign` and `unassign`: documents assigned to an object of any type through `dms:Documents`.
+//! `assign`, `unassign` and `assigned`: documents assigned to an object of any type through
+//! `dms:Documents`.
 
 use serde_json::{Value, json};
 
 use super::fake::{Fake, atomically};
-use crate::{assign, unassign};
+use crate::{assign, assigned, unassign};
 
 /// An object of another module.
 const T: &str = "case-1";
 const DOC: &str = "doc-1";
 const DOC2: &str = "doc-2";
+const DOC3: &str = "doc-3";
 const CASE: &str = "other:Case";
+const SECRET: &str = "other:Secret";
+/// The version the caller reads; the carrier reads [`CARRIER_VERSION`] once the object carries
+/// `dms:Documents`. Different so that the tests show which one an order is bound to.
+const CALLER_VERSION: i64 = 5;
+const CARRIER_VERSION: i64 = 9;
 
-fn target(frozen: bool) -> Value {
-    json!({ "id": T, "types": [{ "type": CASE, "implied": false }], "references": {}, "_version": 5, "frozen": frozen })
+fn changed_error(id: &str) -> String {
+    json!({ "error_id": id, "description": "x", "params": { "id": T, "objects": [{ "id": T, "object": { "secret": 1 } }] }, "status": 409 })
+        .to_string()
+}
+
+/// The object as the caller reads it: `types` besides `other:Case`.
+fn target(frozen: bool, more: &[&str]) -> Value {
+    let mut types = vec![json!({ "type": CASE, "implied": false })];
+    types.extend(more.iter().map(|t| json!({ "type": t, "implied": false })));
+    json!({ "id": T, "types": types, "references": {}, "_version": CALLER_VERSION, "frozen": frozen })
 }
 
 fn document(id: &str, frozen: bool) -> Value {
     json!({ "id": id, "types": [{ "type": "dms:Document" }], "references": {}, "frozen": frozen })
 }
 
-/// The object carrying `dms:Documents` with `assigned`.
+/// The object carrying `dms:Documents` with `assigned`, as the carrier reads it.
 fn carrying(assigned: &[&str]) -> Value {
     json!({ "id": T, "types": [{ "type": CASE, "implied": false }, { "type": "dms:Documents", "implied": false }],
             "parts": [{ "type": "dms:Documents", "attributes": {} }],
-            "references": { "assigned": assigned }, "_version": 9, "frozen": false })
+            "references": { "assigned": assigned }, "_version": CARRIER_VERSION, "frozen": false })
 }
 
-/// A caller who reads the object as `view` and both documents, and may write `writes` on it.
+/// A caller who reads the object as `view`, the documents, and may write `writes` on it. It reads
+/// no `dms:Documents` (no profile of people names it).
 fn caller(view: Value, writes: &[&str]) -> Fake {
     let mut f = Fake::default()
         .with(T, view)
         .with(DOC, document(DOC, false))
-        .with(DOC2, document(DOC2, true));
+        .with(DOC2, document(DOC2, true))
+        .with(DOC3, document(DOC3, false));
     f.may_on = writes.iter().map(|t| (T.to_string(), format!("write@{t}"))).collect();
+    f
+}
+
+/// A caller whose `get` hides `other:Secret`, which the object carries: `may(id, "write")` still
+/// asks for it, as the kernel does.
+fn caller_without_secret(view: Value, writes: &[&str]) -> Fake {
+    let mut f = caller(view, writes);
+    f.reads = Some(vec![CASE.into(), "dms:Document".into(), "dms:Documents".into()]);
     f
 }
 
@@ -41,7 +66,8 @@ fn caller(view: Value, writes: &[&str]) -> Fake {
 fn carrier(object: Option<Value>, frozen_doc: bool) -> Fake {
     let mut f = Fake::default()
         .with(DOC, document(DOC, frozen_doc))
-        .with(DOC2, document(DOC2, true));
+        .with(DOC2, document(DOC2, true))
+        .with(DOC3, document(DOC3, false));
     if let Some(v) = object {
         f.views.insert(T.into(), v);
     }
@@ -70,8 +96,8 @@ fn error_id(e: &str) -> String {
 
 #[test]
 fn assign_attaches_documents_and_links() {
-    let c = caller(target(false), &[CASE]);
-    let s = carrier(Some(target(false)), false);
+    let c = caller(target(false, &[]), &[CASE]);
+    let s = carrier(None, false);
     let out = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap();
     assert_eq!(out, json!({ "id": T, "document": DOC, "changed": true }));
     assert_eq!(
@@ -79,14 +105,14 @@ fn assign_attaches_documents_and_links() {
         vec![json!({ "ops": [
             { "op": "attach", "id": T, "type": "dms:Documents", "values": {} },
             { "op": "link", "reference": "dms:Documents.assigned", "from": T, "to": DOC },
-        ], "expectVersions": { T: 5 } })]
+        ], "expectVersions": { T: CALLER_VERSION } })]
     );
     assert!(c.orders.borrow().is_empty(), "the caller writes nothing");
 }
 
 #[test]
 fn assign_to_an_object_carrying_documents_only_links() {
-    let c = caller(carrying(&[DOC2]), &[CASE]);
+    let c = caller(target(false, &[]), &[CASE]);
     let s = carrier(Some(carrying(&[DOC2])), false);
     let out = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap();
     assert_eq!(out["changed"], json!(true));
@@ -94,14 +120,14 @@ fn assign_to_an_object_carrying_documents_only_links() {
         s.orders.borrow().clone(),
         vec![
             json!({ "ops": [{ "op": "link", "reference": "dms:Documents.assigned", "from": T, "to": DOC }],
-                     "expectVersions": { T: 9 } })
+                     "expectVersions": { T: CARRIER_VERSION } })
         ]
     );
 }
 
 #[test]
 fn assign_twice_changes_nothing() {
-    let c = caller(carrying(&[DOC]), &[CASE]);
+    let c = caller(target(false, &[]), &[CASE]);
     let s = carrier(Some(carrying(&[DOC])), false);
     let out = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap();
     assert_eq!(out, json!({ "id": T, "document": DOC, "changed": false }));
@@ -110,36 +136,36 @@ fn assign_twice_changes_nothing() {
 
 #[test]
 fn assign_to_a_frozen_target_is_refused() {
-    let c = caller(target(true), &[CASE]);
+    let c = caller(target(true, &[]), &[CASE]);
     let s = carrier(None, false);
     let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
     assert_eq!(error_id(&e), "dms.target_frozen");
     assert!(e.contains("\"status\":409"), "{e}");
     assert!(s.orders.borrow().is_empty());
-    // the same for ending an assignment
     let e = atomically(&[&c, &s], || unassign(&c, &s, &params(DOC))).unwrap_err();
     assert_eq!(error_id(&e), "dms.target_frozen");
 }
 
+/// A frozen document is linked at the object like any other: the link is a datum of the object,
+/// and the document is not written.
 #[test]
-fn a_frozen_document_can_be_assigned() {
-    let c = caller(target(false), &[CASE]);
-    let s = carrier(Some(target(false)), true);
-    let out = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap();
-    assert_eq!(out["changed"], json!(true));
+fn a_frozen_document_is_linked_at_the_object_without_writing_it() {
+    let c = caller(target(false, &[]), &[CASE]);
+    let s = carrier(None, true);
+    atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap();
     let ops = s.ops();
     assert_eq!(
         ops[1],
         json!({ "op": "link", "reference": "dms:Documents.assigned", "from": T, "to": DOC })
     );
-    // and DOC2, frozen for both identities
+    assert!(ops.iter().all(|o| o["id"] != DOC), "{ops:?}");
     let out = atomically(&[&c, &s], || assign(&c, &s, &params(DOC2))).unwrap();
     assert_eq!(out["changed"], json!(true));
 }
 
 #[test]
 fn unassign_detaches_the_empty_facet() {
-    let c = caller(carrying(&[DOC]), &[CASE]);
+    let c = caller(target(false, &[]), &[CASE]);
     let s = carrier(Some(carrying(&[DOC])), false);
     let out = atomically(&[&c, &s], || unassign(&c, &s, &params(DOC))).unwrap();
     assert_eq!(out, json!({ "id": T, "document": DOC, "changed": true }));
@@ -148,26 +174,39 @@ fn unassign_detaches_the_empty_facet() {
         vec![json!({ "ops": [
             { "op": "unlink", "id": T, "end": "assigned", "target": DOC },
             { "op": "detach", "id": T, "type": "dms:Documents" },
-        ], "expectVersions": { T: 9 } })]
+        ], "expectVersions": { T: CARRIER_VERSION } })]
     );
 }
 
 #[test]
 fn unassign_keeps_the_facet_with_documents_left() {
-    let c = caller(carrying(&[DOC, DOC2]), &[CASE]);
+    let c = caller(target(false, &[]), &[CASE]);
     let s = carrier(Some(carrying(&[DOC, DOC2])), false);
     atomically(&[&c, &s], || unassign(&c, &s, &params(DOC))).unwrap();
     assert_eq!(
         s.orders.borrow().clone(),
-        vec![json!({ "ops": [{ "op": "unlink", "id": T, "end": "assigned", "target": DOC }], "expectVersions": { T: 9 } })]
+        vec![json!({ "ops": [{ "op": "unlink", "id": T, "end": "assigned", "target": DOC }], "expectVersions": { T: CARRIER_VERSION } })]
     );
+}
+
+/// The object view lists fewer documents than the end holds (it lists at most 100, and only those
+/// the reader reads): the module counts at the end and keeps the type.
+#[test]
+fn unassign_counts_at_the_end_not_in_the_view() {
+    let c = caller(target(false, &[]), &[CASE]);
+    let mut s = carrier(Some(carrying(&[DOC])), false);
+    s.ends_of.insert((T.into(), "assigned".into()), vec![DOC.into(), DOC3.into()]);
+    atomically(&[&c, &s], || unassign(&c, &s, &params(DOC))).unwrap();
+    assert_eq!(s.ops(), vec![json!({ "op": "unlink", "id": T, "end": "assigned", "target": DOC })]);
+    // and a document found only at the end counts as assigned
+    let out = atomically(&[&c, &s], || assign(&c, &s, &params(DOC3))).unwrap();
+    assert_eq!(out["changed"], json!(false));
 }
 
 #[test]
 fn unassign_of_a_document_not_assigned_changes_nothing() {
-    for view in [target(false), carrying(&[DOC2])] {
-        let c = caller(view.clone(), &[CASE]);
-        let carried = crate::view::has_type(&view, "dms:Documents").then_some(view);
+    for carried in [None, Some(carrying(&[DOC2]))] {
+        let c = caller(target(false, &[]), &[CASE]);
         let s = carrier(carried, false);
         let out = atomically(&[&c, &s], || unassign(&c, &s, &params(DOC))).unwrap();
         assert_eq!(out, json!({ "id": T, "document": DOC, "changed": false }));
@@ -178,22 +217,20 @@ fn unassign_of_a_document_not_assigned_changes_nothing() {
 #[test]
 fn assign_needs_write_on_the_target() {
     // a reader of the object
-    let c = caller(target(false), &[]);
+    let c = caller(target(false, &[]), &[]);
     let s = carrier(None, false);
     let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
     assert_eq!(error_id(&e), "rights.denied");
     let e = atomically(&[&c, &s], || unassign(&c, &s, &params(DOC))).unwrap_err();
     assert_eq!(error_id(&e), "rights.denied");
-    // write on every explicit type the caller sees
-    let two = json!({ "id": T, "types": [{ "type": CASE }, { "type": "other:Extra" }], "_version": 5 });
-    let c = caller(two.clone(), &[CASE]);
+    // write on every explicit type
+    let c = caller(target(false, &["other:Extra"]), &[CASE]);
     let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
     assert_eq!(error_id(&e), "rights.denied");
-    let c = caller(two, &[CASE, "other:Extra"]);
-    let s = carrier(None, false);
+    let c = caller(target(false, &["other:Extra"]), &[CASE, "other:Extra"]);
     atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap();
-    // `dms:Documents` itself and implied types do not count
-    let mut v = carrying(&[DOC2]);
+    // implied types do not count once the object carries the type
+    let mut v = target(false, &[]);
     v["types"]
         .as_array_mut()
         .unwrap()
@@ -202,7 +239,7 @@ fn assign_needs_write_on_the_target() {
     let s = carrier(Some(carrying(&[DOC2])), false);
     atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap();
     // an object the caller cannot read is unknown
-    let mut c = caller(target(false), &[CASE]);
+    let mut c = caller(target(false, &[]), &[CASE]);
     c.views.remove(T);
     let s = carrier(None, false);
     let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
@@ -211,19 +248,67 @@ fn assign_needs_write_on_the_target() {
     assert!(s.orders.borrow().is_empty());
 }
 
+/// A type of the object the caller cannot read: before the attach `may(id, "write")` asks for it,
+/// so a caller who cannot write it is refused. Once the object carries `dms:Documents` only the
+/// types the caller reads are asked: the current limit, until the kernel's `may` can leave out the
+/// module's own types.
+#[test]
+fn a_type_the_caller_cannot_read() {
+    let view = target(false, &[SECRET]);
+    let c = caller_without_secret(view.clone(), &[CASE]);
+    let s = carrier(None, false);
+    let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
+    assert_eq!(error_id(&e), "rights.denied");
+    let c = caller_without_secret(view.clone(), &[CASE, SECRET]);
+    atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap();
+    // attached: the hidden type is not asked (current behaviour)
+    let c = caller_without_secret(view, &[CASE]);
+    let s = carrier(Some(carrying(&[DOC2])), false);
+    let out = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap();
+    assert_eq!(out["changed"], json!(true));
+}
+
+/// A caller who sees no type of the object but `dms:Documents` is refused: no type is left to ask.
+#[test]
+fn only_documents_visible_is_no_right_to_write() {
+    let v = json!({ "id": T, "types": [{ "type": "dms:Documents", "implied": false }], "_version": CALLER_VERSION });
+    let c = caller(v, &[]);
+    let s = carrier(Some(carrying(&[DOC2])), false);
+    let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
+    assert_eq!(error_id(&e), "rights.denied");
+}
+
+/// Rooms, groups, accounts and assignments take no documents.
+#[test]
+fn objects_of_the_base_are_no_targets() {
+    for t in ["base:Room", "base:Group", "base:PersonAccount", "base:Assignment"] {
+        let v = json!({ "id": T, "types": [{ "type": t }], "_version": CALLER_VERSION });
+        let c = caller(v, &[t]);
+        let s = carrier(None, false);
+        let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
+        assert_eq!(error_id(&e), "dms.bad_target", "{t}");
+    }
+    // the kernel's own refusal of the attach, should the type not show
+    for kernel in ["assignment.fixed", "object.fixed_room"] {
+        let c = caller(target(false, &[]), &[CASE]);
+        let mut s = carrier(None, false);
+        s.fail_orders = Some(changed_error(kernel));
+        let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
+        assert_eq!(error_id(&e), "dms.bad_target", "{kernel}");
+    }
+}
+
 #[test]
 fn assign_needs_read_on_a_document() {
-    let mut c = caller(target(false), &[CASE]);
+    let mut c = caller(target(false, &[]), &[CASE]);
     c.views.remove(DOC);
     let s = carrier(None, false);
     let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
     assert_eq!(error_id(&e), "dms.bad_document");
     assert!(e.contains("\"status\":404"), "{e}");
-    // an object the caller reads that is no document
-    let c = caller(target(false), &[CASE]).with("x", json!({ "id": "x", "types": [{ "type": CASE }] }));
+    let c = caller(target(false, &[]), &[CASE]).with("x", json!({ "id": "x", "types": [{ "type": CASE }] }));
     let e = atomically(&[&c, &s], || assign(&c, &s, &params("x"))).unwrap_err();
     assert_eq!(error_id(&e), "dms.not_a_document");
-    // the object itself
     let e = atomically(&[&c, &s], || assign(&c, &s, &json!({ "id": T, "document": T }))).unwrap_err();
     assert_eq!(error_id(&e), "dms.bad_params");
     let e = atomically(&[&c, &s], || assign(&c, &s, &json!({ "id": T }))).unwrap_err();
@@ -231,29 +316,86 @@ fn assign_needs_read_on_a_document() {
     assert!(s.orders.borrow().is_empty());
 }
 
-/// Two calls at once: the order is bound to the version read, so the later one fails as a whole
-/// and is repeated; nothing of it is written.
+/// Two calls at once on an object that carries the type: the order is bound to the version the
+/// carrier read, the later call fails as a whole with `version.changed`, without the object states
+/// the carrier read.
 #[test]
 fn assign_bound_to_the_version_read_fails_cleanly() {
-    let c = caller(carrying(&[DOC2]), &[CASE]);
+    let c = caller(target(false, &[]), &[CASE]);
     let mut s = carrier(Some(carrying(&[DOC2])), false);
-    s.fail_orders = Some(r#"{"error_id":"version.changed","description":"changed","params":{},"status":409}"#.into());
+    s.fail_orders = Some(changed_error("version.changed"));
     let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
     assert_eq!(error_id(&e), "version.changed");
+    assert!(!e.contains("objects") && !e.contains("secret"), "{e}");
     assert!(s.orders.borrow().is_empty(), "the call is taken back");
     let e = atomically(&[&c, &s], || unassign(&c, &s, &params(DOC2))).unwrap_err();
     assert_eq!(error_id(&e), "version.changed");
 }
 
-/// The carrier holds every right the two operations use on `dms:Documents`, and readers read it.
+/// Before the attach the carrier cannot read the object, and the kernel answers a lock or a change
+/// meanwhile as `rights.denied` or `object.not_found`: the caller, who still reads and writes the
+/// object, gets `dms.target_busy` to repeat.
+#[test]
+fn a_refused_carrier_order_before_the_attach_is_target_busy() {
+    for kernel in ["rights.denied", "object.not_found"] {
+        let c = caller(target(false, &[]), &[CASE]);
+        let mut s = carrier(None, false);
+        s.fail_orders = Some(changed_error(kernel));
+        let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
+        assert_eq!(error_id(&e), "dms.target_busy", "{kernel}");
+        assert!(e.contains("\"status\":409"), "{e}");
+    }
+    // once the object carries the type, the kernel's error passes
+    let c = caller(target(false, &[]), &[CASE]);
+    let mut s = carrier(Some(carrying(&[DOC2])), false);
+    s.fail_orders = Some(changed_error("lock.held"));
+    let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
+    assert_eq!(error_id(&e), "lock.held");
+}
+
+/// An object read without a version is not written unbound.
+#[test]
+fn no_version_no_write() {
+    let mut v = target(false, &[]);
+    v.as_object_mut().unwrap().remove("_version");
+    let c = caller(v, &[CASE]);
+    let s = carrier(None, false);
+    let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
+    assert_eq!(error_id(&e), "dms.no_version");
+    assert!(s.orders.borrow().is_empty());
+}
+
+/// `assigned` lists the documents the caller reads by id and counts the others.
+#[test]
+fn assigned_lists_what_the_caller_reads() {
+    let mut c = caller(target(false, &[]), &[]);
+    c.views.remove(DOC3);
+    let s = carrier(Some(carrying(&[DOC, DOC2, DOC3])), false);
+    let out = assigned(&c, &s, &json!({ "id": T })).unwrap();
+    assert_eq!(out, json!({ "id": T, "documents": [DOC, DOC2], "hidden": 1, "next": 100 }));
+    let out = assigned(&c, &s, &json!({ "id": T, "offset": 100 })).unwrap();
+    assert_eq!(out, json!({ "id": T, "documents": [], "hidden": 0 }));
+    // an object without the type
+    let s = carrier(None, false);
+    let out = assigned(&c, &s, &json!({ "id": T })).unwrap();
+    assert_eq!(out, json!({ "id": T, "documents": [], "hidden": 0 }));
+    // an object the caller cannot read
+    c.views.remove(T);
+    let e = assigned(&c, &s, &json!({ "id": T })).unwrap_err();
+    assert_eq!(error_id(&e), "dms.bad_target");
+    let e = assigned(&c, &s, &json!({ "id": T, "offset": -1 })).unwrap_err();
+    assert!(e.contains("\"param\":\"offset\""), "{e}");
+    assert!(s.orders.borrow().is_empty());
+}
+
+/// Only the carrier holds rights on `dms:Documents`; no profile of people names it.
 #[test]
 fn profiles_carry_the_rights_on_documents() {
     let flat = super::module_flat();
     let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
     assert!(keeper.contains(r#"{ sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:Documents"], room: "root" }"#));
-    let reader = &flat[flat.find(r#"name: "reader""#).unwrap()..flat.find(r#"name: "clerk""#).unwrap()];
-    assert!(reader.contains(r#"{ sign: "+", art: ["read"], types: ["dms:Documents"], room: "root" }"#));
-    for op in ["assign", "unassign"] {
+    assert_eq!(flat.matches(r#""dms:Documents"]"#).count(), 1, "only keeper names dms:Documents");
+    for op in ["assign", "unassign", "assigned"] {
         assert!(flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["system"] }}"#)), "{op}");
         assert!(
             include_str!("../../../component/src/lib.rs").contains(&format!("\"{op}\" =>")),

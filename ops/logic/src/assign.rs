@@ -1,34 +1,60 @@
-//! Documents assigned to an object from outside: `assign {id, document}` and
-//! `unassign {id, document}`.
+//! Documents assigned to an object from outside: `assign {id, document}`,
+//! `unassign {id, document}` and the reading operation `assigned {id, offset?}`.
 //!
 //! A document names the objects it concerns in its own datum `concerns`; a frozen document keeps
 //! that list as it was frozen. To assign a document to an object later, frozen or not, the link is
 //! held by the object instead: the type `dms:Documents`, attached to any object, holds the
-//! documents assigned to it at `assigned` (their opposite end `assignedTo`). Linking there needs
-//! the right to write the object and to read the document, so it also works for a frozen document.
+//! documents assigned to it at `assigned` (their opposite end `assignedTo`). Only the module's
+//! carrier `system` reads and writes the type: no profile for people names it, because the kernel
+//! lets an identity read a whole object once it reads one part of it, and a right on
+//! `dms:Documents` at the root room would let people read every object of the tenant that carries
+//! it. People read the assignment through `assigned`.
 //!
 //! `dms` knows only `dms:Documents`. A field for documents that another module declares on its own
 //! type is that module's business: `dms` neither reads nor writes it.
 //!
-//! The caller's rights are checked first, in the caller's identity: the caller reads the object
-//! (otherwise `dms.bad_target`) and may write each explicit type of it the caller sees, apart from
-//! `dms:Documents` itself (otherwise `rights.denied`); the object is not frozen (otherwise
-//! `dms.target_frozen`); the caller reads the document (otherwise `dms.bad_document`), and it is a
-//! document (otherwise `dms.not_a_document`). Then the carrier `system` attaches `dms:Documents`
-//! when the object does not carry it yet and links the document; `unassign` ends the link and
-//! detaches `dms:Documents` when no document is left. Each write is one order bound to the
-//! object's version as read (`expectVersions`): two calls on one object at once do not both pass,
-//! the second fails with `version.changed` (or `rights.denied` while the carrier cannot read the
-//! object yet, as before the first attach) and is repeated as it stands.
+//! The caller's rights are checked first, in the caller's identity, in this order:
+//!
+//! 1. the caller reads the object, and it carries no type of the base that the caller sees (rooms,
+//!    groups, accounts, assignments, the module records of the base); otherwise `dms.bad_target`;
+//! 2. the caller may write the object (otherwise `rights.denied`): while it does not carry
+//!    `dms:Documents`, `may(id, "write")`, which asks for every explicit type, also those the
+//!    caller cannot read. Once it carries the type, that question would also ask for
+//!    `dms:Documents`, which no person may write; the module then asks `write` on each explicit
+//!    type the caller **can read**, apart from `dms:Documents` (at least one). A type the caller
+//!    cannot read is not asked there: this is the current limit, until the kernel's `may` can leave
+//!    out the calling module's own types;
+//! 3. the object is not frozen (otherwise `dms.target_frozen`);
+//! 4. the caller reads the document (otherwise `dms.bad_document`), and the module's carrier reads
+//!    it as a document (otherwise `dms.not_a_document`; the carrier reads every document that is
+//!    not hidden from it).
+//!
+//! Then the carrier attaches `dms:Documents` when the object does not carry it yet and links the
+//! document; `unassign` ends the link and detaches `dms:Documents` when the end holds no other
+//! document (counted page by page at the kernel's end, not from the object view, which lists at
+//! most 100). Each write is one order bound to the object's version as read (`expectVersions`).
+//! A call on an object without `dms:Documents` that meets a lock or a change of the object by
+//! someone else is told so by the kernel as `rights.denied` or `object.not_found` (the carrier
+//! cannot read the object yet); the module reads the object again as the caller and, when the
+//! caller still reads and writes it, answers `dms.target_busy` (repeat). Once the object carries
+//! the type, the kernel's `version.changed` and `lock.held` pass through, without the object
+//! states (`params.objects`) the carrier read.
 //!
 //! An assignment does not keep the document from being deleted: deleting a document ends its links
 //! at both ends, and the object gets a new version. Only a frozen object keeps its documents, as
-//! the kernel refuses to delete an object a frozen object points to through a datum end.
+//! the kernel refuses to delete an object a frozen object points to through a datum end. When the
+//! last assigned document is deleted, `dms:Documents` stays attached and empty; the next `assign`
+//! links again, `unassign` finds nothing to do.
 
 use serde_json::{Value, json};
 
-use crate::view::{all_ends, has_type, is_document, is_frozen};
-use crate::{DOCUMENTS, END_ASSIGNED, Host, LINK_DOCUMENTS_ASSIGNED, bad_param, error, required};
+use crate::view::{has_type, is_document, is_frozen};
+use crate::{DOCUMENTS, END_ASSIGNED, Host, LINK_DOCUMENTS_ASSIGNED, bad_param, error, error_id, is_not_found, required};
+
+/// Ids read per call of `ends`.
+const PAGE: u32 = 500;
+/// Assigned documents `assigned` checks per call.
+pub const ASSIGNED_PER_CALL: u32 = 100;
 
 /// What a call of `assign` or `unassign` is about, checked.
 struct Request {
@@ -39,7 +65,7 @@ struct Request {
     view: Value,
     /// The object carries `dms:Documents`.
     attached: bool,
-    /// The documents assigned so far.
+    /// The documents assigned so far, as far as the carrier reads them.
     assigned: Vec<String>,
 }
 
@@ -56,13 +82,13 @@ pub fn assign(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Va
         ops.push(json!({ "op": "attach", "id": r.id, "type": DOCUMENTS, "values": {} }));
     }
     ops.push(json!({ "op": "link", "reference": LINK_DOCUMENTS_ASSIGNED, "from": r.id, "to": r.document }));
-    system.order(&bound(&r, ops))?;
+    write(caller, system, &r, ops)?;
     Ok(answer(&r, true))
 }
 
 /// `unassign {id, document} -> {id, document, changed}`: the carrier ends the link at `assigned`
-/// and detaches `dms:Documents` when no document is left. `changed` is `false` when the document
-/// was not assigned (nothing is written).
+/// and detaches `dms:Documents` when no other document is left at the end. `changed` is `false`
+/// when the document was not assigned (nothing is written).
 pub fn unassign(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let r = check(caller, system, params)?;
     if !r.assigned.contains(&r.document) {
@@ -72,23 +98,129 @@ pub fn unassign(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<
     if r.assigned.iter().all(|d| *d == r.document) {
         ops.push(json!({ "op": "detach", "id": r.id, "type": DOCUMENTS }));
     }
-    system.order(&bound(&r, ops))?;
+    write(caller, system, &r, ops)?;
     Ok(answer(&r, true))
+}
+
+/// `assigned {id, offset?} -> {id, documents, hidden, next?}`: the documents assigned to an object
+/// the caller reads (otherwise `dms.bad_target`), read by the carrier and checked one by one in the
+/// caller's identity: `documents` the ids the caller reads, `hidden` the number of the others,
+/// without ids. At most [`ASSIGNED_PER_CALL`] links per call from `offset` (default 0); `next` is
+/// the offset of the next call, absent once a page came back empty.
+pub fn assigned(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    let id = required(params, "id", "give the id of the object")?.to_string();
+    let offset = match params.get("offset") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v
+            .as_u64()
+            .and_then(|o| u32::try_from(o).ok())
+            .ok_or_else(|| bad_param("offset", "expected a whole number from 0", "give the next of the last answer"))?,
+    };
+    match caller.get(&id) {
+        Ok(_) => {}
+        Err(e) if is_not_found(&e) => return Err(bad_target(&id)),
+        Err(e) => return Err(e),
+    }
+    let carried = carried(system, &id)?;
+    let page: Vec<String> = match carried {
+        Some(_) => crate::view::strings(Some(&system.ends(&id, END_ASSIGNED, offset, ASSIGNED_PER_CALL)?)),
+        None => vec![],
+    };
+    let mut documents = vec![];
+    let mut hidden = 0;
+    for d in &page {
+        match caller.get(d) {
+            Ok(_) => documents.push(d.clone()),
+            Err(e) if is_not_found(&e) => hidden += 1,
+            Err(e) => return Err(e),
+        }
+    }
+    let mut out = json!({ "id": id, "documents": documents, "hidden": hidden });
+    if !page.is_empty() {
+        out["next"] = json!(offset + ASSIGNED_PER_CALL);
+    }
+    Ok(out)
 }
 
 fn answer(r: &Request, changed: bool) -> Value {
     json!({ "id": r.id, "document": r.document, "changed": changed })
 }
 
-/// The ops bound to the version of the object read.
-fn bound(r: &Request, ops: Vec<Value>) -> Value {
-    match r.view.get("_version").filter(|v| v.is_number()) {
-        Some(v) => json!({ "ops": ops, "expectVersions": { r.id.as_str(): v } }),
-        None => Value::Array(ops),
+/// The carrier's order, bound to the version read, and what its refusal tells the caller.
+fn write(caller: &dyn Host, system: &dyn Host, r: &Request, ops: Vec<Value>) -> Result<(), String> {
+    let order = bound(r, ops)?;
+    let Err(e) = system.order(&order) else { return Ok(()) };
+    let id = error_id(&e);
+    match id.as_deref() {
+        // the kernel's refusals of an object that cannot carry the type
+        Some("assignment.fixed" | "object.fixed_room") => Err(bad_target(&r.id)),
+        // before the attach the carrier cannot read the object: a lock or a change by someone else
+        // comes as if the object were not there
+        Some("rights.denied" | "object.not_found")
+            if !r.attached && caller.get(&r.id).is_ok() && caller.may(&r.id, "write").unwrap_or(false) =>
+        {
+            Err(error(
+                "dms.target_busy",
+                "the object is locked or was changed meanwhile",
+                json!({ "id": r.id, "hint": "repeat the call" }),
+            ))
+        }
+        _ => Err(without_objects(e)),
     }
 }
 
-/// The checks shared by both operations, in the order of the module docs.
+/// A kernel error without the object states it may carry (`params.objects` of `version.changed`,
+/// as the carrier read them).
+fn without_objects(e: String) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(&e) else { return e };
+    let removed = v
+        .get_mut("params")
+        .and_then(Value::as_object_mut)
+        .and_then(|p| p.remove("objects"))
+        .is_some();
+    if removed { v.to_string() } else { e }
+}
+
+/// The ops bound to the version of the object read; an object read without a version is not
+/// written.
+fn bound(r: &Request, ops: Vec<Value>) -> Result<Value, String> {
+    match r.view.get("_version").filter(|v| v.is_number()) {
+        Some(v) => Ok(json!({ "ops": ops, "expectVersions": { r.id.as_str(): v } })),
+        None => Err(error(
+            "dms.no_version",
+            "the object was read without its version; nothing is written",
+            json!({ "id": r.id, "hint": "repeat the call; report it if it persists" }),
+        )),
+    }
+}
+
+/// The object as the carrier reads it, when it carries `dms:Documents` (before that the carrier
+/// cannot read an object of another module).
+fn carried(system: &dyn Host, id: &str) -> Result<Option<Value>, String> {
+    match system.get(id) {
+        Ok(v) if has_type(&v, DOCUMENTS) => Ok(Some(v)),
+        Ok(_) => Ok(None),
+        Err(e) if is_not_found(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Every id at the end `assigned` the carrier reads, page by page at the kernel's end. A page may
+/// come back short where the carrier cannot read an object, so only an empty page ends.
+fn all_assigned(system: &dyn Host, id: &str) -> Result<Vec<String>, String> {
+    let mut all = vec![];
+    let mut offset = 0;
+    loop {
+        let page = crate::view::strings(Some(&system.ends(id, END_ASSIGNED, offset, PAGE)?));
+        if page.is_empty() {
+            return Ok(all);
+        }
+        all.extend(page);
+        offset += PAGE;
+    }
+}
+
+/// The checks shared by `assign` and `unassign`, in the order of the module docs.
 fn check(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Request, String> {
     let id = required(params, "id", "give the id of the object to assign the document to")?.to_string();
     let document = required(params, "document", "give the id of the document")?.to_string();
@@ -99,19 +231,25 @@ fn check(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Request
             "give the id of another object as id",
         ));
     }
-    // the object, in the caller's identity
+    // 1: the object, in the caller's identity
     let target = match caller.get(&id) {
         Ok(v) => v,
-        Err(e) if crate::is_not_found(&e) => return Err(bad_target(&id)),
+        Err(e) if is_not_found(&e) => return Err(bad_target(&id)),
         Err(e) => return Err(e),
     };
-    if !may_write(caller, &id, &target)? {
+    if explicit_types(&target).iter().any(|t| t.starts_with("base:")) {
+        return Err(bad_target(&id));
+    }
+    let carried = carried(system, &id)?;
+    // 2: the right to write it
+    if !may_write(caller, &id, &target, carried.is_some())? {
         return Err(error(
             "rights.denied",
             "assigning documents to an object needs the right to write it",
             json!({ "id": id, "hint": "use an account that may write the object" }),
         ));
     }
+    // 3
     if is_frozen(&target) {
         return Err(error(
             "dms.target_frozen",
@@ -119,30 +257,23 @@ fn check(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Request
             json!({ "id": id, "hint": "assign documents to an object that is not frozen" }),
         ));
     }
-    // the document: read by the caller, a document as the carrier reads it
+    // 4: the document, read by the caller, a document as the carrier reads it
     match caller.get(&document) {
         Ok(_) => {}
-        Err(e) if crate::is_not_found(&e) => return Err(bad_document(&document)),
+        Err(e) if is_not_found(&e) => return Err(bad_document(&document)),
         Err(e) => return Err(e),
     }
     let doc = match system.get(&document) {
         Ok(v) => v,
-        Err(e) if crate::is_not_found(&e) => return Err(not_a_document(&document)),
+        Err(e) if is_not_found(&e) => return Err(not_a_document(&document)),
         Err(e) => return Err(e),
     };
     if !is_document(&doc) {
         return Err(not_a_document(&document));
     }
-    // the carrier reads the object once it carries `dms:Documents`, and only then
-    let carried = match system.get(&id) {
-        Ok(v) if has_type(&v, DOCUMENTS) => Some(v),
-        Ok(_) => None,
-        Err(e) if crate::is_not_found(&e) => None,
-        Err(e) => return Err(e),
-    };
     Ok(match carried {
         Some(v) => Request {
-            assigned: all_ends(system, &id, &v, END_ASSIGNED)?,
+            assigned: all_assigned(system, &id)?,
             id,
             document,
             view: v,
@@ -158,18 +289,29 @@ fn check(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Request
     })
 }
 
-/// Whether the caller may write the object: `write` on each explicit type of it the caller sees,
-/// apart from `dms:Documents`, which the module writes; at least one such type.
-fn may_write(caller: &dyn Host, id: &str, view: &Value) -> Result<bool, String> {
-    let types: Vec<&str> = view
-        .get("types")
+/// The explicit types of an object view (not the implied ones).
+fn explicit_types(view: &Value) -> Vec<&str> {
+    view.get("types")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|t| !t.get("implied").and_then(Value::as_bool).unwrap_or(false))
         .filter_map(|t| t.get("type").and_then(Value::as_str))
-        .filter(|t| *t != DOCUMENTS)
-        .collect();
+        .collect()
+}
+
+/// Whether the caller may write the object (see the module docs, step 2).
+fn may_write(caller: &dyn Host, id: &str, view: &Value, attached: bool) -> Result<bool, String> {
+    if caller.may(id, "write")? {
+        return Ok(true);
+    }
+    if !attached {
+        return Ok(false);
+    }
+    // TODO: ask `may(id, "write")` leaving out the module's own types (the option `exceptOwn` the
+    // kernel announced with its next interface version), which also covers the types the caller
+    // cannot read; until then only the types the caller reads are asked.
+    let types: Vec<&str> = explicit_types(view).into_iter().filter(|t| *t != DOCUMENTS).collect();
     if types.is_empty() {
         return Ok(false);
     }
@@ -184,8 +326,8 @@ fn may_write(caller: &dyn Host, id: &str, view: &Value) -> Result<bool, String> 
 fn bad_target(id: &str) -> String {
     error(
         "dms.bad_target",
-        "no object under this id",
-        json!({ "id": id, "hint": "give the id of an object you can read" }),
+        "no object under this id that documents can be assigned to",
+        json!({ "id": id, "hint": "give the id of an object you can read; rooms, groups, accounts and assignments take no documents" }),
     )
 }
 

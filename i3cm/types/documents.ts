@@ -447,8 +447,10 @@ export class Binder {
  * Every document shows the objects it is assigned to at the opposite end `assignedTo`. A frozen
  * object keeps its documents as they were. `concerns` stays the document's own list of the objects
  * it concerns. The module knows only this type: a field for documents that another module declares
- * on its own type is that module's business. An assignment does not keep the document from being
- * deleted: deleting it ends the link (except while the object is frozen).
+ * on its own type is that module's business. Only the carrier reads and writes it (a person who
+ * reads one part of an object reads the whole object); people list the assigned documents with
+ * `dms:assigned`. An assignment does not keep the document from being deleted: deleting it ends
+ * the link (except while the object is frozen); the type then stays attached, empty.
  */
 @ns("dms")
 export class Documents {

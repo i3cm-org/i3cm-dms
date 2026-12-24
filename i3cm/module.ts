@@ -21,9 +21,7 @@ export const module = { name: "dms", requires: ["base", "tasks"], mandatory: tru
 export const rooms: string[] = ["dms", "dms-work", "dms-nobody"];
 export const profiles: ProfileDef[] = [
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" },
-    /** the documents assigned to an object (`dms:Documents`), wherever the profile reads */
-    { sign: "+", art: ["read"], types: ["dms:Documents"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
   /**
    * Files documents; edits and deletes images but creates none (the renderers' images are
    * created by the module); reads the records of rendering and unpacking and starts the work again
@@ -187,7 +185,10 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" },
     /**
      * `assign` and `unassign`, after their checks: attach `dms:Documents` to an object of any type,
-     * wherever it lies, link and unlink its documents, and detach it when it holds none
+     * wherever it lies, link and unlink its documents, and detach it when it holds none; `assigned`
+     * reads it. Only this carrier profile names the type: a person who reads one part of an object
+     * reads the whole object, so a right of people on `dms:Documents` at the root room would let
+     * them read every object that carries it.
      */
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:Documents"], room: "root" },
     /** the rooms of scan sources and channels (`get` shows their ends `room` and `channelRoom`) and every room a document lies in (`file`) */
@@ -297,7 +298,8 @@ export const carriers: CarrierDef[] = [
  *   type that is not frozen, or end the assignment, for a caller who may write the object and read
  *   the document (also a frozen document): the carrier attaches `dms:Documents` to the object when
  *   needed, links or unlinks the document at `assigned` and detaches the type once it holds none,
- *   in one order bound to the object's version;
+ *   in one order bound to the object's version; `assigned {id, offset?}` lists the documents
+ *   assigned to an object the caller reads, those the caller reads by id, the others counted;
  * - `onContent`, `onText` and `onGone` are hooks: new content, a written or ended `md`, a deleted
  *   document (its records and its loose images and parts go);
  * - `upgradeStock {next?, retryFailed?, skipMdplain?, only?}` brings the stock of versions before
@@ -348,6 +350,7 @@ export const operations: OperationDef[] = [
   /** documents assigned to an object of any type through `dms:Documents` (also frozen documents) */
   { name: "assign", impersonates: ["system"] },
   { name: "unassign", impersonates: ["system"] },
+  { name: "assigned", impersonates: ["system"] },
   /** lifecycle hook: runs as the first carrier, `system`; links no readers (the step `readers` of `upgradeStock` grants) */
   { name: "upgradeChannels", hookOnly: true },
   /** hook after a link of a channel's readers: the readers' assignments, as `readers`; a removed reader's former scan-source link, as `system` */

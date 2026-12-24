@@ -132,6 +132,10 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::assign(&caller, &Kernel(&system), &params)
             }
+            "assigned" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::assigned(&caller, &Kernel(&system), &params)
+            }
             "unassign" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::unassign(&caller, &Kernel(&system), &params)
