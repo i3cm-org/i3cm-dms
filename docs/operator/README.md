@@ -25,7 +25,7 @@ render and unpack documents.
 | 0.6.0-alpha.5 (pre-release) | 0.12.7 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.1 (pre-release) | **0.13.0 or later** (`minKernel` 0.13.0; a pre-release 0.13.0-alpha.1 counts); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.2 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
-| 0.7.0-alpha.3 (not released yet) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.3 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -141,7 +141,11 @@ The order, per tenant:
    `dms:sourceReader` it cannot replace (at another room, at a frozen channel, of a holder that is
    gone, or of another origin such as the copy of an invited agent or a rule, which only its
    person, a tenant administrator or the kernel may end), counts them (`sourceAssignments.admin`,
-   `sourceAssignments.left`) and lists them in `unmigratableIds` of the last answer. Replace those
+   `sourceAssignments.left`) and lists them in `unmigratableIds` of the last answer. A
+   `dms:sourceReader` that an administrator assigned by hand to an invited agent counts as made by
+   hand: the step names the agent as a reader, and if the kernel refuses the new assignment for the
+   agent's account, the step leaves a failure mark for it after three tries; the old assignment
+   stays, so no access is lost. Replace it by hand like the others. Replace those
    by hand: assign `dms:channelAdmin` at the module room instead of `dms:sourceAdmin`, name the
    holder of a `dms:sourceReader` as a reader of the right channel (or assign what it needs), then
    end the old assignment (`DELETE /v1/assignments/<id>`).
@@ -157,9 +161,10 @@ most 32 archives).
 
 A tenant coming from a version before 0.6.0 still gets its scan sources made channels by the
 lifecycle hook `upgradeChannels`, which stays for that; then it runs `upgradeStock` as above, which
-brings the readers over (step `readers`) before it replaces the old assignments. Its stations can
-only be switched once the hook made the scan sources channels: until they are, their imports are
-refused.
+brings the readers over (step `readers`) before it replaces the old assignments. Such a tenant cannot switch
+its stations first, because its scan sources only become channels with the upgrade: imports with
+`source` work until the upgrade and are refused after it until the stations send `channel`, so plan
+a short pause of the intake for the switch.
 
 ## Upgrading to 0.7.0-alpha.2
 
