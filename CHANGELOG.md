@@ -32,6 +32,9 @@ Requires kernel 0.13.0, as 0.7.0-alpha.1. Nothing to run when upgrading from 0.7
 
 ### Changed
 
+- **Drone contract 9, failure codes:** `dms.container_chain` is listed with the fixed codes (final),
+  `archive.too_large` covers the nesting depth too, a 404 on reading the content means: release the
+  lock and report nothing; notes are fixed codes of the drone, for example `archive.zero_blocks`.
 - **New content of an archive waits for its unpacker** (since 0.7.0-alpha.1, documented now). The
   unpacker's lock lies on the archive itself, because its work type `dms:UnpackPending` is a part
   of the archive. Writing new content to an archive while it is being unpacked is answered
@@ -160,7 +163,7 @@ Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
   carries only fixed codes (`archive.too_large`, `archive.encrypted`, `archive.unknown_method`,
   `archive.damaged`, `archive.unsupported`, `archive.hash_mismatch`,
   `unpack.crashed`, `unpack.killed`, `unpack.timeout`, `unpack.read_refused`, `unpack.bad_work`,
-  `unpack.interrupted`, `upload.staging_full`, `dms.too_deep`), details go into `log`.
+  `unpack.interrupted`, `upload.staging_full`, `dms.too_deep`, `dms.container_chain`), details go into `log`.
 - **7z archives.** `application/x-7z-compressed` is an archive media type like ZIP, tar and gzip:
   a document of that type gets `dms:UnpackPending` and is offered in `unpack`, and `addParts` and
   `finishUnpack` take it; `upgradeStock` (step `missingRecords`) gives 7z documents stored before

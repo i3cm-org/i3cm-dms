@@ -586,7 +586,7 @@ needs `freeze` on every explicit type the document carries, so on `dms:UnpackLog
 
    | `message` | Usual `final` | Meaning |
    |---|---|---|
-   | `archive.too_large` | yes | beyond the drone's or the operator's size limits (disk, files, memory, CPU time, largest entry the kernel takes) |
+   | `archive.too_large` | yes | beyond the drone's or the operator's size limits (disk, files, nesting depth, memory, CPU time, largest entry the kernel takes) |
    | `archive.encrypted` | yes | the archive or an entry is encrypted |
    | `archive.unknown_method` | yes | a compression method the drone does not know |
    | `archive.damaged` | yes | the archive cannot be read as a whole |
@@ -595,11 +595,12 @@ needs `freeze` on every explicit type the document carries, so on `dms:UnpackLog
    | `unpack.crashed` | yes | the unpacker crashed on this archive, e.g. a parser fault |
    | `unpack.killed` | no | the unpacker was killed (signal 9, usually out of memory in the container) |
    | `unpack.timeout` | no | the unpacker ran past its wall time |
-   | `unpack.read_refused` | no | the kernel refused to deliver the content (other than 404) |
+   | `unpack.read_refused` | no | the kernel refused to deliver the content (other than 404; a 404 means the archive or its content is gone: release the lock and report nothing) |
    | `unpack.bad_work` | no | the work type or the content names no valid hash (can resolve with the next content) |
    | `unpack.interrupted` | no | the attempt was cut off after parts were sent (connection lost, or before a stop after `dms.bad_params` or `dms.unpack_payload`, 9.5) |
    | `upload.staging_full` | no | the kernel's staging area stayed full for three attempts in a row (the first two times the drone only pauses, without a report) |
    | `dms.too_deep` | yes | answered by `addParts` (9.3) |
+   | `dms.container_chain` | yes | answered by `addParts`: a circle or a chain of archives deeper than 16 (9.3) |
 5. **Release the lock** after the last call.
 
 **`lock.held`.** A lock on a whole covers its parts: any lock of another holder on an outer
@@ -714,7 +715,9 @@ same call again.
   archive, `id` a part, `count` a non-negative integer (other values are `dms.bad_params`). At most
   100 notes are taken; a drone with more sends the first 99 and one summary note
   `{"code": "link.skipped.more", "count": n}` with the number `n` of the notes left out. A frozen
-  part kept with other bytes is noted as `part.kept_other_bytes` (9.3).
+  part kept with other bytes is noted as `part.kept_other_bytes` (9.3). Other notes are fixed codes
+  of the drone's own (lower case, dots, underscores; never a name or path from the archive), for
+  example `archive.zero_blocks` for an input of zero blocks only that was read as an empty tar.
 - **An archive whose content was removed** (not an empty archive, which is `empty`): one call of
   `finishUnpack` or `addParts` is answered `done: "no_content"`, and `dms` takes
   `dms:UnpackPending` off the archive itself, but only when no failure of the kernel is open;
