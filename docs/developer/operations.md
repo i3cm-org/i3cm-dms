@@ -1291,10 +1291,15 @@ is not frozen. Only the module's carrier reads and writes `dms:Documents`.
 `assign` and `unassign` check first, in the caller's identity and in this
 order:
 
-1. the caller reads the object, and it shows no type of the base to the
-   caller (rooms, groups, accounts, assignments, the base's records); otherwise
-   `dms.bad_target` (404). The kernel's own refusal to attach to a room or an
-   assignment (`object.fixed_room`, `assignment.fixed`) is answered the same;
+1. the caller reads the object, and it shows none of the kernel's structural
+   types to the caller (in its types or, for another module's subtype such as
+   its settings, its parts): rooms, groups and group memberships, accounts (person, agent, drone) and drone configurations, delegations, assignments, modules, profiles and registered keys, person settings, module configurations and tenant settings, tokens and invitations, backup scopes, generators and their templates, hosts, deployments, registry entries and installs; otherwise
+   `dms.bad_target` (404). `base:Person` and `base:Company` are business
+   objects and take documents. The kernel's own refusals of the attach are
+   answered the same: `assignment.fixed`, `object.fixed_room`,
+   `personal.type_not_allowed` (an object in a person's own room),
+   `park.type_not_allowed` (an object in a module's park room) and
+   `base.managed` (a type only the kernel writes);
 2. the caller may write the object (otherwise `rights.denied`). While the
    object does not carry `dms:Documents`, the module asks the kernel
    `may(id, "write")`: write on every explicit type of the object, also those
@@ -1302,8 +1307,10 @@ order:
    for `dms:Documents` too, which no person may write; the module then asks
    for write on every explicit type of the object **the caller can read**,
    apart from `dms:Documents` (at least one). **Current limit:** a type of the
-   object the caller cannot read is not asked in that case. It goes when the
-   kernel's `may` can leave out the calling module's own types;
+   object the caller cannot read is not asked in that case. So once a document
+   is assigned to an object, a caller who may write a single type of it that
+   the caller reads may assign and unassign documents there, until the kernel
+   offers a write check that leaves out the module's own types;
 3. the object is not frozen (otherwise `dms.target_frozen`, 409);
 4. the caller reads the document (otherwise `dms.bad_document`, 404), and the
    module's carrier reads it as a document (otherwise `dms.not_a_document`; the
@@ -1314,9 +1321,13 @@ Then the carrier `system` writes, in one order bound to the object's version as
 read (`expectVersions`; an object read without a version is not written,
 `dms.no_version`): `assign` attaches `dms:Documents` when the object does not
 carry it and links the document at `assigned`; `unassign` unlinks it and
-detaches `dms:Documents` when the end holds no other document. The module
-counts the end page by page (`ends`), not from the object view, which lists at
-most 100 and only what the carrier reads. A document already assigned
+detaches `dms:Documents` when the end holds no other document the carrier
+reads. The module reads the end page by page (`ends`) rather than from the
+object view, which lists at most 100; `ends` too lists only what the carrier
+reads, so this is no full count. A document hidden from the carrier is not
+seen: an `unassign` of the last document it does see then asks for the
+detach, which the kernel refuses while a link is left, and the call fails;
+nothing is lost. A document already assigned
 (`assign`) or not assigned (`unassign`) answers `changed: false` and writes
 nothing, so both are repeatable.
 
@@ -1565,7 +1576,7 @@ next step) and `status` (the HTTP status).
 | `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes` or `ingestRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |
 | `dms.channel_retired` | 409 | `import`: the channel is retired |
-| `dms.bad_target` | 404 | since 0.6.0-alpha.6: `assign`, `unassign`, `assigned`: no object under `id`, or one the caller cannot read; `assign`, `unassign`: an object of the base (room, group, account, assignment) |
+| `dms.bad_target` | 404 | since 0.6.0-alpha.6: `assign`, `unassign`, `assigned`: no object under `id`, or one the caller cannot read; `assign`, `unassign`: an object of the kernel's structure (room, group, account, assignment, settings and the like; not persons and companies), or one the kernel refuses to attach to (`assignment.fixed`, `object.fixed_room`, `personal.type_not_allowed`, `park.type_not_allowed`, `base.managed`) |
 | `dms.bad_document` | 404 | since 0.6.0-alpha.6: `assign`, `unassign`: no document under `document`, or one the caller cannot read |
 | `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |
 | `dms.not_an_archive` | 422 | `addParts`, `finishUnpack`: the document has no unpacking record or is not an archive of `needsUnpack`; `retry` with `what: "unpack"`: the document is no archive and has no unpacking record |

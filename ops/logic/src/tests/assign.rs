@@ -278,23 +278,56 @@ fn only_documents_visible_is_no_right_to_write() {
     assert_eq!(error_id(&e), "rights.denied");
 }
 
-/// Rooms, groups, accounts and assignments take no documents.
+/// Objects of the kernel's own structure take no documents; persons and companies of the base are
+/// business objects and do.
 #[test]
-fn objects_of_the_base_are_no_targets() {
-    for t in ["base:Room", "base:Group", "base:PersonAccount", "base:Assignment"] {
+fn structural_objects_are_no_targets() {
+    for t in [
+        "base:Room",
+        "base:Group",
+        "base:PersonAccount",
+        "base:Assignment",
+        "base:Delegation",
+        "base:TenantSettings",
+    ] {
         let v = json!({ "id": T, "types": [{ "type": t }], "_version": CALLER_VERSION });
         let c = caller(v, &[t]);
         let s = carrier(None, false);
         let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
         assert_eq!(error_id(&e), "dms.bad_target", "{t}");
     }
-    // the kernel's own refusal of the attach, should the type not show
-    for kernel in ["assignment.fixed", "object.fixed_room"] {
+    // a module's settings: a subtype whose base part shows in `parts`
+    let v = json!({ "id": T, "types": [{ "type": "other:Settings" }], "parts": [{ "type": "base:PersonSettings", "attributes": {} }],
+                    "_version": CALLER_VERSION });
+    let c = caller(v, &["other:Settings"]);
+    let s = carrier(None, false);
+    let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
+    assert_eq!(error_id(&e), "dms.bad_target");
+    // the kernel's own refusals of the attach, should the type not show
+    for kernel in [
+        "assignment.fixed",
+        "object.fixed_room",
+        "personal.type_not_allowed",
+        "park.type_not_allowed",
+        "base.managed",
+    ] {
         let c = caller(target(false, &[]), &[CASE]);
         let mut s = carrier(None, false);
         s.fail_orders = Some(changed_error(kernel));
         let e = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap_err();
         assert_eq!(error_id(&e), "dms.bad_target", "{kernel}");
+    }
+}
+
+#[test]
+fn a_person_or_company_of_the_base_takes_documents() {
+    for t in ["base:Person", "base:Company"] {
+        let v = json!({ "id": T, "types": [{ "type": t, "implied": false }], "_version": CALLER_VERSION });
+        let c = caller(v, &[t]);
+        let s = carrier(None, false);
+        let out = atomically(&[&c, &s], || assign(&c, &s, &params(DOC))).unwrap();
+        assert_eq!(out["changed"], json!(true), "{t}");
+        assert_eq!(s.ops()[0]["op"], "attach");
     }
 }
 

@@ -15,15 +15,18 @@
 //!
 //! The caller's rights are checked first, in the caller's identity, in this order:
 //!
-//! 1. the caller reads the object, and it carries no type of the base that the caller sees (rooms,
-//!    groups, accounts, assignments, the module records of the base); otherwise `dms.bad_target`;
+//! 1. the caller reads the object, and it carries none of the kernel's structural types the caller
+//!    sees ([`STRUCTURAL`]: rooms, groups and memberships, accounts, delegations, assignments,
+//!    module records, settings, credentials, hosts); otherwise `dms.bad_target`. Persons and
+//!    companies of the base are business objects and take documents;
 //! 2. the caller may write the object (otherwise `rights.denied`): while it does not carry
 //!    `dms:Documents`, `may(id, "write")`, which asks for every explicit type, also those the
 //!    caller cannot read. Once it carries the type, that question would also ask for
 //!    `dms:Documents`, which no person may write; the module then asks `write` on each explicit
 //!    type the caller **can read**, apart from `dms:Documents` (at least one). A type the caller
-//!    cannot read is not asked there: this is the current limit, until the kernel's `may` can leave
-//!    out the calling module's own types;
+//!    cannot read is not asked there. So once a document is assigned to an object, a caller who
+//!    may write a single type of it that the caller reads may assign and unassign documents there,
+//!    until the kernel offers a write check that leaves out the module's own types;
 //! 3. the object is not frozen (otherwise `dms.target_frozen`);
 //! 4. the caller reads the document (otherwise `dms.bad_document`), and the module's carrier reads
 //!    it as a document (otherwise `dms.not_a_document`; the carrier reads every document that is
@@ -31,8 +34,9 @@
 //!
 //! Then the carrier attaches `dms:Documents` when the object does not carry it yet and links the
 //! document; `unassign` ends the link and detaches `dms:Documents` when the end holds no other
-//! document (counted page by page at the kernel's end, not from the object view, which lists at
-//! most 100). Each write is one order bound to the object's version as read (`expectVersions`).
+//! document the carrier reads (read page by page at the kernel's end, not from the object view,
+//! which lists at most 100; `ends` too lists only what the carrier reads, so a document hidden from
+//! the carrier is not seen, and the kernel then refuses the detach, which fails the call). Each write is one order bound to the object's version as read (`expectVersions`).
 //! A call on an object without `dms:Documents` that meets a lock or a change of the object by
 //! someone else is told so by the kernel as `rights.denied` or `object.not_found` (the carrier
 //! cannot read the object yet); the module reads the object again as the caller and, when the
@@ -152,8 +156,11 @@ fn write(caller: &dyn Host, system: &dyn Host, r: &Request, ops: Vec<Value>) -> 
     let Err(e) = system.order(&order) else { return Ok(()) };
     let id = error_id(&e);
     match id.as_deref() {
-        // the kernel's refusals of an object that cannot carry the type
-        Some("assignment.fixed" | "object.fixed_room") => Err(bad_target(&r.id)),
+        // the kernel's refusals of an object that cannot carry the type: an assignment, a room, an
+        // object in a person's own room or a module's park room, a type only the kernel writes
+        Some("assignment.fixed" | "object.fixed_room" | "personal.type_not_allowed" | "park.type_not_allowed" | "base.managed") => {
+            Err(bad_target(&r.id))
+        }
         // before the attach the carrier cannot read the object: a lock or a change by someone else
         // comes as if the object were not there
         Some("rights.denied" | "object.not_found")
@@ -237,7 +244,7 @@ fn check(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Request
         Err(e) if is_not_found(&e) => return Err(bad_target(&id)),
         Err(e) => return Err(e),
     };
-    if explicit_types(&target).iter().any(|t| t.starts_with("base:")) {
+    if structural(&target) {
         return Err(bad_target(&id));
     }
     let carried = carried(system, &id)?;
@@ -289,6 +296,51 @@ fn check(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Request
     })
 }
 
+/// The kernel's structural types: objects carrying one of them (or a subtype, seen in `parts`) take
+/// no documents. `base:Person` and `base:Company` are business objects and not listed.
+pub const STRUCTURAL: [&str; 27] = [
+    "base:Room",
+    "base:Carrier",
+    "base:Group",
+    "base:GroupMembership",
+    "base:Account",
+    "base:PersonAccount",
+    "base:AgentAccount",
+    "base:DroneAccount",
+    "base:DroneConfig",
+    "base:Delegation",
+    "base:Assignment",
+    "base:Module",
+    "base:Profile",
+    "base:Registered",
+    "base:PersonSettings",
+    "base:ModuleConfig",
+    "base:TenantSettings",
+    "base:Token",
+    "base:Invitation",
+    "base:BackupScope",
+    "base:Generator",
+    "base:GeneratorTemplate",
+    "base:TemplateContent",
+    "base:Host",
+    "base:Deployment",
+    "base:RegistryEntry",
+    "base:Install",
+];
+
+/// Whether the object view shows a structural type ([`STRUCTURAL`]) among its types or parts (a
+/// subtype of another module, e.g. a module's settings, shows its base part there).
+fn structural(view: &Value) -> bool {
+    ["types", "parts"].iter().any(|k| {
+        view.get(*k)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.get("type").and_then(Value::as_str))
+            .any(|t| STRUCTURAL.contains(&t))
+    })
+}
+
 /// The explicit types of an object view (not the implied ones).
 fn explicit_types(view: &Value) -> Vec<&str> {
     view.get("types")
@@ -308,9 +360,8 @@ fn may_write(caller: &dyn Host, id: &str, view: &Value, attached: bool) -> Resul
     if !attached {
         return Ok(false);
     }
-    // TODO: ask `may(id, "write")` leaving out the module's own types (the option `exceptOwn` the
-    // kernel announced with its next interface version), which also covers the types the caller
-    // cannot read; until then only the types the caller reads are asked.
+    // TODO: switch to a write check that skips the module's own types once the kernel offers one;
+    // it would also cover the types the caller cannot read, which are not asked here.
     let types: Vec<&str> = explicit_types(view).into_iter().filter(|t| *t != DOCUMENTS).collect();
     if types.is_empty() {
         return Ok(false);
@@ -327,7 +378,7 @@ fn bad_target(id: &str) -> String {
     error(
         "dms.bad_target",
         "no object under this id that documents can be assigned to",
-        json!({ "id": id, "hint": "give the id of an object you can read; rooms, groups, accounts and assignments take no documents" }),
+        json!({ "id": id, "hint": "give the id of an object you can read; rooms, groups, accounts, assignments and other objects of the kernel's own structure take no documents" }),
     )
 }
 

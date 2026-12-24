@@ -53,9 +53,11 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   the module's carrier reads and writes: it attaches the type when needed and detaches it when the
   end holds no other document, in one order bound to the object's version. Needs the right to read
   the object and the document and to write the object (before the attach every explicit type of
-  it; afterwards, for now, every type the caller can read). A frozen object is refused
-  (`dms.target_frozen`, 409); unknown or unreadable objects, rooms, groups, accounts and
-  assignments are `dms.bad_target` (404), unknown or unreadable documents `dms.bad_document`
+  it; afterwards, for now, every type the caller can read: a writer of a
+  single readable type may then assign and unassign). A frozen object is refused
+  (`dms.target_frozen`, 409); unknown or unreadable objects and objects of the kernel's
+  structure (rooms, groups, accounts, assignments, settings and the like; persons and companies
+  take documents) are `dms.bad_target` (404), unknown or unreadable documents `dms.bad_document`
   (404); a lock or change meanwhile on an object without the type is `dms.target_busy` (409,
   repeat). `assigned` lists the assigned documents the caller reads and counts the others. `dms`
   knows only `dms:Documents`; a field for documents on another module's own type stays that
