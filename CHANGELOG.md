@@ -8,7 +8,7 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 ### Changed
 
-- **No nesting limit of the module when unpacking.** The kernel nests parts at most four levels
+- **No business nesting limit of the module when unpacking.** The kernel nests parts at most four levels
   below the outermost archive. `addParts` now stores the files of an archive at the fourth level
   (or deeper) as loose parts: `containerOf` the archive they came from, `looseOf` its id, created
   and placed in the rooms of the outermost archive, so that its readers read them. The level is
@@ -16,21 +16,32 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   a loose part is a whole of its own, so the files of an archive among them are parts again.
   `dms.too_deep` should no longer occur; the mapping of the kernel's `partOf.too_deep` stays as a
   safety net. The calls of the unpacker are unchanged (drone contract 9.3 and 8).
-- **`dms.container_chain` means a circle only.** The chain of archives above an archive has no
-  length limit any more (before: 16); an archive met twice in it is refused as before (final).
-  Deleting the parts of an archive keeps its guard of 32 levels.
+- **`dms.container_chain` means a circle only; new `dms.nesting_limit`.** An archive met twice in
+  the chain of archives above an archive is refused with `dms.container_chain` as before (final),
+  in `addParts` and `finishUnpack`. A chain deeper than 16 is no longer refused; instead an archive
+  with 32 or more archives above it (counted along `container` and `containerOf`) is refused with
+  the new final error `dms.nesting_limit` (422, `params.length`, `params.max`). That is a technical
+  limit, not a business one: the walk that deletes the parts of an archive (when parts are
+  replaced, in `finishUnpack`, `retry` and `upgradeStock`) follows at most 32 levels, and each loose
+  part on the way costs the kernel one of its 16 rounds of hooks when the outermost archive is
+  deleted.
 - **An archive that contains itself is not unpacked again.** A new part whose content is that of
-  the archive or of an archive above it gets no `dms:UnpackPending` (the hook `checkArchives` lets
-  it stand without work), and `finishUnpack` adds the note `{code: "archive.recursive", path}` to
-  the log for each such part (drone contract 9.4).
+  the archive or of an archive above it gets no `dms:UnpackPending`; the content hook gives it a
+  `dms:UnpackLog` of its content instead (tool `unknown`, no parts, the note `archive.recursive`),
+  so `checkArchives`, `upgradeStock` and `retry` see its state. `finishUnpack` of the outer archive
+  adds the note `{code: "archive.recursive", path}` for each such part, after a `count.partial` of
+  its own (drone contract 9.3 and 9.4).
 
 ### Known limits
 
-- **Loose parts below the fourth level** are not deleted by the kernel with the outermost archive:
-  the hook `onGone` deletes them when the archive they came from goes with it (at most 50 per call,
-  the rest by `sweepRecords`). Filing the outermost archive leaves them in the earlier rooms until
-  `alignRooms` is called with the id of the archive they came from. Both follow when the kernel
-  offers it in a later version (operator guide, known limits).
+- **Filing the outermost archive leaves its deep loose parts behind.** After `file` moves it, the
+  loose parts below the fourth level stay readable in the old rooms and are not visible in the new
+  ones, until `alignRooms` is called with the id of each archive at the fourth level they came from.
+- **Deleting the outermost archive deletes its deep loose parts a step later and only 50 at a
+  time.** The kernel does not delete them with it; the hook `onGone` deletes them when the archive
+  they came from goes, at most 50 per archive and call; the rest stays until a
+  clerk runs `sweepRecords`. Both limits go once the kernel offers it in a later version (operator
+  guide, known limits).
 
 ## 0.7.0-alpha.2 (2026-12-24)
 

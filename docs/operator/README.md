@@ -178,12 +178,20 @@ failure of an archive in the kernel's failure list (`retry` or `discard`), which
   is refused (`object.no_freeze`): the work type holds it open. Freeze archives after unpacking.
 - **Loose parts below the fourth level.** The kernel nests parts at most four levels below the
   outermost archive; `dms` stores the files of an archive at the fourth level as loose parts, in the
-  rooms of the outermost archive. Unlike parts, they are not deleted by the kernel with the
-  outermost archive: the hook `onGone` deletes them when the archive they came from goes with it
-  (at most 50 per call; the rest by `dms:sweepRecords`). Filing the outermost archive into other
-  rooms leaves them in the earlier rooms until `dms:alignRooms` is called with the id of the archive
-  they came from. They take the rights of documents in their rooms, not the archive's, and a lock on
-  an archive above does not cover them.
+  rooms of the outermost archive. Unlike parts:
+  - **Filing the outermost archive leaves them behind.** After `file` moves the outermost archive
+    into other rooms, its deep loose parts stay readable in the old rooms and are not visible in the
+    new ones, until `dms:alignRooms` is called with the id of each archive at the fourth level they
+    came from (`file` aligns only the loose objects directly at the document it moves).
+  - **Deleting the outermost archive deletes them a step later.** The kernel does not delete them
+    with it; the hook `onGone` deletes them when the archive they came from goes with it, **at most
+    50 per archive and call**. Beyond 50 loose parts of one archive the rest stays (readable in its
+    rooms) until a clerk runs `dms:sweepRecords`.
+  - They take the rights of documents in their rooms, not the archive's, and a lock on an archive
+    above does not cover them.
+- **At most 32 archives nest.** An archive with 32 archives above it is not unpacked
+  (`dms.nesting_limit`, a final failure). This is a technical limit of replacing and deleting parts,
+  not a business one.
 - **New content waits for the unpacker.** The unpacker's lock lies on the archive itself (its work
   type is a part of the archive), so writing new content to an archive while it is being unpacked
   is answered `lock.held` until the unpacking ends or the lock expires (`params.expires`). Writers

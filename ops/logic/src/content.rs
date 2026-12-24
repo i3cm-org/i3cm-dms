@@ -14,9 +14,10 @@
 //!    current hash ([`pending_for`](crate::archives::pending_for)): attached, or moved to the new
 //!    hash when it carries one, nothing when its `dms:UnpackLog` is of this content (the same bytes
 //!    written again). An archive inside another gets its own at once, also while the outer one is
-//!    being unpacked, unless its content is that of an archive above it (an archive that contains
-//!    itself is not unpacked again). A document whose new content is no archive loses its `dms:UnpackPending`
-//!    (not while the kernel's failure of it stands, which requires it). An archive of a version
+//!    being unpacked, unless its content is that of an archive above it: an archive that contains
+//!    itself is not unpacked again; it gets a log of its content with no parts and the note
+//!    `archive.recursive` instead ([`recursive_log`](crate::archives::recursive_log)). A
+//!    document whose new content is no archive loses its `dms:UnpackPending` (not while the kernel's failure of it stands, which requires it). An archive of a version
 //!    before 0.7.0 that has its unpacking record and neither type is left to `dms:upgradeStock`,
 //!    unless its content was replaced. The work type is the archive's own type, not a record a
 //!    drone locks: whoever writes content writes past no lock of an unpacker.
@@ -63,7 +64,7 @@
 
 use serde_json::{Value, json};
 
-use crate::archives::{detach_pending, has_failure, is_pending, log_sha, pending_for, pending_sha};
+use crate::archives::{detach_pending, has_failure, is_pending, log_sha, pending_for, pending_sha, recursive_log};
 use crate::records::{
     CAUGHT_UP, CONTENT_PENDING, Input, compared_hash, find_records, judge, new_render_record, pending_media, record_media_type, renderable,
     unpackable,
@@ -76,7 +77,14 @@ use crate::{
 /// The mark of new content without a media type.
 const UNKNOWN_MEDIA: &str = "application/octet-stream";
 
+/// The content hook without the current time: as [`on_content_at`], a log it writes (for an
+/// archive that contains itself) bears the document's creation time.
 pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
+    on_content_at(host, params, None)
+}
+
+/// The content hook at the time `now` (RFC 3339), which a log it writes bears.
+pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Result<Value, String> {
     let id = params.get("id").and_then(Value::as_str).ok_or_else(|| {
         error(
             "dms.bad_params",
@@ -133,6 +141,8 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     // here first, the hook finds it
     let has_md = has_text(&view, TEXT_MD) && !replaced && !media_changed;
     let mut created = vec![];
+    // an archive that contains itself got a log instead of the work
+    let mut recursive = false;
     // a record made now is on the current content: while the mark stands it says so (`caughtUp`),
     // so that it does not keep the mark for the records of earlier content
     let caught = |mut new: Vec<Value>, type_: &str| {
@@ -191,8 +201,17 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     if !is_frozen(&view) && !is_mail(&view) {
         if let (true, Some(sha)) = (wants_unpack, new_hash) {
             let stock = !is_pending(&view) && log_sha(&view).is_none() && !unpacks.is_empty();
-            if (!stock || replaced)
-                && !crate::unpack::contains_itself(host, id, &view, sha)?
+            if crate::unpack::contains_itself(host, id, &view, sha)? {
+                // an archive that contains itself: a log of its content instead of the work, and
+                // the work of earlier content ended (the log first, so the detach hook finds it)
+                if let Some(op) = recursive_log(id, &view, sha, now) {
+                    ops.push(op);
+                    recursive = true;
+                }
+                if is_pending(&view) && !has_failure(&view) {
+                    ops.push(detach_pending(id));
+                }
+            } else if (!stock || replaced)
                 && let Some(op) = pending_for(id, &view, sha)
             {
                 ops.push(op);
@@ -225,6 +244,9 @@ pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     }
     if media_changed {
         out["mediaTypeChanged"] = json!(true);
+    }
+    if recursive {
+        out["recursive"] = json!(true);
     }
     if replaced && has_parts {
         out["parts"] = json!(if wants_unpack { "reconciledByUnpacking" } else { "stale" });

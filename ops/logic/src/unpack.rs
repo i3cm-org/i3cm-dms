@@ -30,8 +30,9 @@
 //! 3. an empty list of parts is `dms.bad_params`;
 //! 4. `contentHash` is required (`dms.bad_params`) and must be the archive's current content, which
 //!    is the content `dms:UnpackPending` names, else `dms.content_changed`;
-//! 5. the chain of archives above runs in no circle (`dms.container_chain`); dms sets no limit of its
-//!    own on its length;
+//! 5. the chain of archives above runs in no circle (`dms.container_chain`) and holds fewer than 32
+//!    archives (`dms.nesting_limit`, a technical limit of replacing and deleting parts, not one of
+//!    the business);
 //! 6. a path the archive has a part for already: a part of the current content (`archiveSha256`
 //!    the archive's hash) refuses an upload and a query with other bytes (`dms.duplicate_part`,
 //!    with `params.existing: [{path, id}]`), a query with the same bytes is answered `kept`; a part
@@ -487,6 +488,10 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
             json!({ "id": id, "parts": count, "hint": "report ok" }),
         ));
     }
+    // the partial count first: it is not to be crowded out by the notes of recursive parts
+    if !complete && notes.len() < MAX_NOTES {
+        notes.push(json!({ "code": NOTE_COUNT_PARTIAL }));
+    }
     for path in counted.recursive {
         if notes.len() >= MAX_NOTES {
             break;
@@ -494,9 +499,6 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
         if !notes.iter().any(|n| n["code"] == NOTE_RECURSIVE && n["path"] == path.as_str()) {
             notes.push(json!({ "code": NOTE_RECURSIVE, "path": path }));
         }
-    }
-    if !complete && notes.len() < MAX_NOTES {
-        notes.push(json!({ "code": NOTE_COUNT_PARTIAL }));
     }
 
     let mut values = Map::new();
@@ -803,8 +805,12 @@ struct Chain {
     shas: Vec<String>,
 }
 
-/// Check 5: the archives above `id` run in no circle (an id met twice is `dms.container_chain`).
-/// dms sets no limit of its own on the length of the chain.
+/// Check 5: the archives above `id` run in no circle (an id met twice is `dms.container_chain`),
+/// and fewer than [`MAX_DEPTH`](crate::parts::MAX_DEPTH) of them lie above it
+/// (`dms.nesting_limit`). That is no depth limit of the business but a technical one: the parts of
+/// an archive are deleted (when replaced, retried or cleared) by a walk of the tree that follows at
+/// most that many levels, and every loose part on the way costs the kernel a round of hooks when the
+/// outermost archive is deleted.
 fn chain(system: &dyn Host, id: &str, view: &Value) -> Result<Chain, String> {
     let mut out = Chain {
         level: 0,
@@ -822,6 +828,10 @@ fn chain(system: &dyn Host, id: &str, view: &Value) -> Result<Chain, String> {
                 json!({ "id": id, "at": c, "hint": "report the attempt to the kernel as final; a circle is unlinked by a clerk" }),
             ));
         }
+        let length = seen.len() - 1;
+        if length >= crate::parts::MAX_DEPTH {
+            return Err(nesting_limit(id, length));
+        }
         if counting && listed(&current, END_CONTAINER).contains(&c) {
             out.level += 1;
         } else {
@@ -836,6 +846,16 @@ fn chain(system: &dyn Host, id: &str, view: &Value) -> Result<Chain, String> {
         out.top_rooms = rooms_of(&current);
     }
     Ok(out)
+}
+
+/// More archives above `id` than the module nests: `dms.nesting_limit` (final).
+fn nesting_limit(id: &str, length: usize) -> String {
+    error(
+        "dms.nesting_limit",
+        "the archive lies too deep in other archives for its parts to be cleared again",
+        json!({ "id": id, "length": length, "max": crate::parts::MAX_DEPTH,
+                "hint": "a technical limit of replacing and deleting parts: report the attempt to the kernel as final" }),
+    )
 }
 
 /// Whether new content `sha` of document `view` is that of an archive above it (followed along

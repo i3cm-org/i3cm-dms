@@ -64,7 +64,7 @@ use serde_json::{Value, json};
 
 pub use archives::{check_archives, on_unpack_detached};
 pub use channel::{adopt_channel, guard_channel, may_ingest, my_channels, report_channel, set_channel_state, upgrade_channels};
-pub use content::{guard_document, on_content};
+pub use content::{guard_document, on_content, on_content_at};
 pub use fault::resolve_channel;
 pub use gone::on_gone;
 pub use import::import;
@@ -368,6 +368,7 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.too_many_duplicates"
         | "dms.not_an_archive"
         | "dms.container_chain"
+        | "dms.nesting_limit"
         | "dms.unpack_payload"
         | "dms.unpack_outcome"
         | "dms.too_deep"

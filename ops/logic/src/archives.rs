@@ -63,6 +63,38 @@ pub fn update_pending(id: &str, sha: &str) -> Value {
     json!({ "op": "update", "id": id, "types": { UNPACK_PENDING: { "sha256": sha } } })
 }
 
+/// The time of a log the content hook writes when it was given none: the document's creation, else
+/// this.
+const FALLBACK_TIME: &str = "1970-01-01T00:00:00Z";
+
+/// The log of an archive that contains itself: a part `id` whose content `sha` is that of an
+/// archive above it is not unpacked (it would be without end); instead it carries a log of that
+/// content with no parts and the note `archive.recursive`, so that `checkArchives`,
+/// `upgradeStock` and every other way that looks for work or a log see its state. Written at the
+/// time `now`, else at the document's creation. `None` when the log of that content stands.
+pub fn recursive_log(id: &str, view: &Value, sha: &str, now: Option<&str>) -> Option<Value> {
+    if log_sha(view).is_some_and(|l| l.eq_ignore_ascii_case(sha)) {
+        return None;
+    }
+    let at = now
+        .or_else(|| view.get("created_at").and_then(Value::as_str))
+        .unwrap_or(FALLBACK_TIME);
+    let mut values = serde_json::Map::new();
+    values.insert("sha256".into(), json!(sha));
+    values.insert("tool".into(), json!(crate::unpack::UNKNOWN_TOOL));
+    values.insert("at".into(), json!(at));
+    values.insert("partCount".into(), json!(0));
+    values.insert("byteCount".into(), json!(0));
+    values.insert("notes".into(), json!([{ "code": crate::unpack::NOTE_RECURSIVE }]));
+    Some(if has_type(view, UNPACK_LOG) {
+        values.insert("toolVersion".into(), Value::Null);
+        values.insert("total".into(), Value::Null);
+        json!({ "op": "update", "id": id, "types": { UNPACK_LOG: values } })
+    } else {
+        json!({ "op": "attach", "id": id, "type": UNPACK_LOG, "values": values })
+    })
+}
+
 /// Detaches `dms:UnpackPending` from archive `id`.
 pub fn detach_pending(id: &str) -> Value {
     json!({ "op": "detach", "id": id, "type": UNPACK_PENDING })
@@ -89,8 +121,9 @@ pub fn pending_for(id: &str, view: &Value, sha: &str) -> Option<Value> {
 /// 1. it carries `dms:UnpackPending`, its failure type, or a `dms:UnpackLog` of its current
 ///    content; an archive from a version before 0.7.0 that still has its unpacking record
 ///    (`dms:UnpackRecord`), or the attached `dms:UnpackAttempt` or `unpackState` of an earlier
-///    version, passes until `dms:upgradeStock` brought it over; so does a part whose content is that
-///    of an archive above it (an archive that contains itself, which is not unpacked again);
+///    version, passes until `dms:upgradeStock` brought it over (a part whose content is that of an
+///    archive above it carries a log of its content from the content hook, see
+///    [`recursive_log`]);
 /// 2. without `dms:UnpackPending` it has no part or loose part that is not frozen with an
 ///    `archiveSha256` of other content (parts without one, from versions before 0.7.0, are not
 ///    judged).
@@ -124,7 +157,7 @@ pub fn check_archives(system: &dyn Host, params: &Value) -> Result<Value, String
         if is_pending(&view) || has_failure(&view) {
             continue;
         }
-        if log_sha(&view) != Some(sha) && !earlier_version(system, id, &view)? && !crate::unpack::contains_itself(system, id, &view, sha)? {
+        if log_sha(&view) != Some(sha) && !earlier_version(system, id, &view)? {
             return Err(error(
                 "dms.archive_without_work",
                 "an archive with content carries neither its unpacking nor the log of its current content",

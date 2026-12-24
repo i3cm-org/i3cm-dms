@@ -348,8 +348,12 @@ Checked in this order, before anything is written:
    `derive` on it (`rights.denied`);
 3. `contentHash` is required and must be the archive's current content, which the work type names
    (`dms.content_changed`);
-4. the chain of archives above it runs in no circle (`dms.container_chain`); its length has no limit
-   of the module (before 0.7.0-alpha.3: 16);
+4. the chain of archives above it runs in no circle (`dms.container_chain`) and holds fewer than 32
+   archives (`dms.nesting_limit`, since 0.7.0-alpha.3; before, a chain deeper than 16 was
+   `dms.container_chain`). That is a technical limit, not a business one: the walk that deletes the
+   parts of an archive (replacing, `finishUnpack`, `retry`, `upgradeStock`) follows at most 32
+   levels, and each loose part on the way costs the kernel one of its 16 rounds of hooks when the
+   outermost archive is deleted;
 5. paths the archive has parts for: a part of the current content refuses an upload and a query
    of other bytes (`dms.duplicate_part`, `params.existing`); a query of the same bytes is `kept`. A
    part of earlier content (another `archiveSha256`, or none) that is not frozen is confirmed
@@ -361,10 +365,11 @@ Checked in this order, before anything is written:
 Then, as the carrier, in one order: the confirmations and the new parts (in the archive's first
 room, with `archivePath`, `archiveId` and `archiveSha256`, linked as `container` before their
 content). An archive among them gets its own `dms:UnpackPending` from the content hook at once,
-unless its content is that of the archive or of an archive above it (an archive that contains
-itself is not unpacked again; the hook `checkArchives` lets it stand without work).
-The module sets no limit of its own on the parts of an archive, a tree of archives or the depth of
-nesting. The kernel nests parts at most four levels below the outermost archive: the level of the
+unless its content is that of the archive or of an archive above it: an archive that contains
+itself is not unpacked again; the content hook gives it a `dms:UnpackLog` of its content instead
+(tool `unknown`, no parts, the note `archive.recursive`), so that `checkArchives`, `upgradeStock`
+and `retry` see its state. The module sets no limit of its own on the parts of an archive or a tree
+of archives, and on the depth of nesting only the technical one of point 4. The kernel nests parts at most four levels below the outermost archive: the level of the
 archive is counted along `container` up to the first `containerOf` or the outermost archive, and the
 files of an archive at the fourth level or deeper are loose parts (since 0.7.0-alpha.3):
 `containerOf` the archive, `looseOf` its id, created in the first room of the outermost archive of
@@ -1550,6 +1555,7 @@ next step) and `status` (the HTTP status).
 | `dms.channel_retired` | 409 | `import`: the channel is retired |
 | `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |
 | `dms.not_an_archive` | 422 | `addParts`, `finishUnpack`: the document's content is no archive media type; `retry` with `what: "unpack"`: the document is no archive and has no unpacking record |
+| `dms.nesting_limit` | 422 | since 0.7.0-alpha.3, `addParts`, `finishUnpack`: 32 archives or more lie above the archive (`params.length`, `params.max`); a technical limit of replacing and deleting parts, not a business limit; the unpacker reports the attempt as a final failure |
 | `dms.container_chain` | 422 | `addParts`, `finishUnpack`: the chain of archives runs in a circle (before 0.7.0-alpha.3 also: deeper than 16); deleting the parts of an archive (`addParts`, `finishUnpack`, hook `onContent`): the parts nest deeper than 32 or in a circle |
 | `dms.bad_parent` | 422 | `createScanSource`, `createChannel`: `parent` is not the module room |
 | `dms.unpack_outcome` | 422 | `finishUnpack`: `empty` for an archive with parts |

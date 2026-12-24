@@ -330,7 +330,8 @@ export class UnpackPending {
  *   their size in bytes, counted by the module; `total`: the entries the archive lists, if reported.
  * - `notes`: what the unpacker or the module noted, each with a `code` (such as `link.skipped`,
  *   `name.shortened`, `dismissed`, `archive.recursive` for a part whose content is that of the
- *   archive or of an archive above it, which is not unpacked again) and optionally the `path` in the archive, the `id` of a part and
+ *   archive or of an archive above it, which is not unpacked again and carries a log of its own
+ *   with that note and no parts) and optionally the `path` in the archive, the `id` of a part and
  *   a `count` (such as the entries a summary note `link.skipped.more` stands for). A log brought
  *   over by `upgradeStock` from an unpacking record of an earlier version carries the record's
  *   free-text note as `archive.encrypted` or `archive.limit` when it named one of them, else as
