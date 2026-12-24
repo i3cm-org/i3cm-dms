@@ -55,7 +55,7 @@ scan-source rooms directly below `dms` (`dms.bad_parent`), and `file` (see
   a room goes back to `dms` when it is removed. `dms` is the fallback room of the rule.
 - **`import` into a channel** still creates the document in the channel's room directly; the
   right to create documents is checked there by the kernel.
-- **`deleteScanSource`** and **`deleteChannel`** (built in 0.6.0-alpha.2) end the readers' links (and with them their
+- **`deleteScanSource`** (gone since 0.7.0-alpha.3) and **`deleteChannel`** (built in 0.6.0-alpha.2) end the readers' links (and with them their
   assignments), then deletes the source and its room, in one order. A source from which documents
   came is refused (`dms.source_in_use`): moving its documents back to `dms` in batches is left
   for later; until then they are filed or deleted first.
@@ -147,7 +147,8 @@ Built in 0.5.0-alpha.2 (see [developer/types.md](developer/types.md#records)). S
 - Records that 0.5.0-alpha.2 to alpha.4 left with `imagesPending`, and frozen archives they closed
   with the note `frozen`, are listed on the setup page, so that a clerk catches them up with
   `retry`.
-- `sourceAdmin` no longer deletes scan sources directly; `deleteScanSource` does it.
+- `sourceAdmin` no longer deletes scan sources directly; `deleteScanSource` does it (gone since
+  0.7.0-alpha.3, with `deleteChannel` in its place).
 
 ## Open questions
 

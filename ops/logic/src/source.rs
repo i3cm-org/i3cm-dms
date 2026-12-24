@@ -126,7 +126,9 @@ fn has_credentials(location: &str) -> bool {
 ///    caller cannot see, otherwise), may write it and is a channel admin (`create@dms:Channel` at
 ///    the module room; `rights.denied`);
 /// 2. a channel whose room the module made (an adopted channel is its module's; a channel without
-///    a room was not made by `createChannel`: `dms.bad_params`); not frozen (`object.frozen`);
+///    a room was not made by `createChannel`: `dms.bad_params`, except a scan source of an earlier
+///    version without `channelRoom`, whose own `room` counts as below); not frozen
+///    (`object.frozen`);
 /// 3. no document came from it or arrived through it (`source`, `channel`): `dms.source_in_use`
 ///    with the count, to be filed or deleted first. Anything else left in its room makes the
 ///    kernel refuse the deletion of the room, and with it the whole order.

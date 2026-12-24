@@ -18,6 +18,12 @@ name a room (`"room": "<room id>"`): the profile's rights then hold in that room
 it. Without a room they hold in the profile's own fixed room (for most profiles the root room, that
 is everywhere).
 
+**Mind the root room.** `reader`, `clerk` and `preparationResponsible` assigned without a room act
+at the root room: they then read every document of the tenant, also those in confidential rooms of
+other modules (a mail attachment lies where its mail lies). For ordinary readers and clerks, assign
+them at a branch of rooms (an office or a projects branch, for example), not at the root room.
+Rights at the root room are for administrators.
+
 A typical tenant uses:
 
 | Who | Profile |
@@ -155,7 +161,7 @@ readers and documents stay as they are.
    created in the channel's room. Imports into one channel run one after the other. A file
    imported twice is stored twice, the second document pointing to the first with `duplicateOf`.
    The former parameter `source` is refused with `dms.bad_params` since 0.7.0-alpha.3: switch
-   scanner stations to `channel` (see
+   scanner stations to `channel` before the upgrade (see
    [../operator/README.md](../operator/README.md#upgrading-to-070-alpha3)).
 4. A `clerk` files documents into further rooms with `file`; they stay in the channel's room as
    well (the module's filing rule holds a document of a channel in the channel's room while its
@@ -165,11 +171,12 @@ readers and documents stay as they are.
 **The deprecated profiles `dms:sourceReader` and `dms:sourceAdmin`.** Up to 0.7.0-alpha.2 the
 readers of a scan source held `dms:sourceReader` at its room, and `dms:sourceAdmin` was the former
 name of `dms:channelAdmin`. Both stay declared in 0.7.0-alpha.3 with the rights of
-`dms:channelReader` and `dms:channelAdmin`, so that nobody loses a right with the upgrade; do not
+`dms:channelReader` and `dms:channelAdmin`, so that no reader loses access to documents with the upgrade (a holder of `dms:sourceReader` at the room of a scan source frozen before 0.6.0, which never became a channel, no longer reads that scan-source object unless it holds `dms:reader`); do not
 assign them. The step `sourceAssignments` of `upgradeStock` replaces every assignment of
 `dms:sourceReader` at the room of a channel by `dms:channelReader` (the holder is named as a
 reader of the channel); it leaves, and lists as unmigratable, the assignments of
-`dms:sourceAdmin` and those of `dms:sourceReader` elsewhere. Replace these by hand: assign
+`dms:sourceAdmin`, those of `dms:sourceReader` elsewhere, and those of another origin (the copy of
+an invited agent, a rule), which only their person, a tenant administrator or the kernel may end. Replace these by hand: assign
 `dms:channelAdmin` (at the module room `dms`) instead of `dms:sourceAdmin`, and name the holder of
 a `dms:sourceReader` at another room where it belongs, then end the old assignment
 (`DELETE /v1/assignments/<assignment id>`). A later version removes both profiles; the kernel would

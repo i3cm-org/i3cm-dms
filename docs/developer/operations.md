@@ -1007,8 +1007,8 @@ The steps, in this order:
    channel `dms` made that is not frozen: its holder is linked at the channel's
    `channelReaders` (unlinked and linked again when it is named already), and
    the hook `keepReaders` makes the holder's `dms:channelReader` at the room
-   (unless it has one) and ends every assignment of it to `dms:sourceReader`
-   there, also one an administrator made, as the carrier `readers`. The
+   (unless it has one) and ends its assignments to `dms:sourceReader` there
+   made by the module or by an administrator, as the carrier `readers`. The
    assignment is gone then and drops out of the search: the step is safe to
    run again, and a second run writes nothing. The holder is named as a reader
    of the channel afterwards, which it was in effect. Left and counted, and
@@ -1017,12 +1017,16 @@ The steps, in this order:
    carriers may not hand on the rights of `dms:channelAdmin`, so an
    administrator assigns `dms:channelAdmin` instead and ends the old one), and
    one of `dms:sourceReader` at a room that is no room of a channel `dms` made,
-   with the profile's own rooms, at a frozen channel or of a holder that is
-   gone (`sourceAssignments.left`). Counted in `sourceAssignments.assignments`
+   with the profile's own rooms, at a frozen channel, of a holder that is
+   gone, or of another origin (the copy of an invited agent, a rule: only its
+   person, a tenant administrator or the kernel may end it, and the hook leaves
+   it too) (`sourceAssignments.left`). Counted in `sourceAssignments.assignments`
    and, after the order went through, `sourceAssignments.replaced`. Both
    profiles stay declared in this version, with the rights of
    `dms:channelReader` and `dms:channelAdmin` and none on `dms:ScanSource`, so
-   that nobody loses a right before the step ran; see
+   that no reader loses access to documents before the step ran (a holder at
+   the room of a scan source frozen before 0.6.0 no longer reads that object
+   unless it holds `dms:reader`); see
    [ADR 0022](../decisions/0022-scan-sources-become-channels.md).
 8. **Rooms** (since 0.6.0-alpha.2). Each document of a channel that lies in no
    channel's room and is not frozen is placed into its channel's room; the

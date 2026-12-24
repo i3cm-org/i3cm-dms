@@ -7,8 +7,8 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 ## 0.7.0-alpha.3 (unreleased)
 
 Requires kernel 0.13.0, as 0.7.0-alpha.2. The scan source becomes the channel: a scanner is a
-channel of kind `scanner` like any other. Upgrade, run `upgradeStock`, then switch the scanner
-stations from `source` to `channel` (see the upgrade notes below and
+channel of kind `scanner` like any other. Switch the scanner stations from `source` to `channel`
+first (taken since 0.6.0-alpha.1), then upgrade, then run `upgradeStock` (see the upgrade notes below and
 [docs/operator/README.md](docs/operator/README.md#upgrading-to-070-alpha3); why:
 [ADR 0022](docs/decisions/0022-scan-sources-become-channels.md)).
 
@@ -31,12 +31,13 @@ stations from `source` to `channel` (see the upgrade notes below and
 
 - **`dms:sourceReader` and `dms:sourceAdmin` are deprecated**, not to be assigned, with exactly
   the rights of `dms:channelReader` and `dms:channelAdmin` (none on scan sources). They stay
-  declared so that nobody loses a right with the upgrade; a later version removes them.
+  declared so that no reader loses access to documents with the upgrade (a holder of `dms:sourceReader` at the room of a scan source frozen before 0.6.0, which never became a channel, no longer reads that scan-source object unless it holds `dms:reader`); a later version removes them.
 - **`dms:ScanSource` and `dms:Document.source` are deprecated and only read**; frozen documents
   still show their channel through `source`.
-- `keepReaders`: a link at `channelReaders` also ends every `dms:sourceReader` of the holder at
-  the channel's room, also one an administrator made; an unlink ends the module's
-  `channelReader` and any `sourceReader` of the holder there.
+- `keepReaders`: a link at `channelReaders` also ends the holder's assignments of
+  `dms:sourceReader` at the channel's room made by the module or by an administrator (one of
+  another origin, such as the copy of an invited agent or a rule, is left); an unlink ends only
+  the `channelReader` and `sourceReader` assignments the module made there.
 
 ### Added
 
@@ -44,17 +45,27 @@ stations from `source` to `channel` (see the upgrade notes below and
   `dms:upgradeSourceAssignments` on `base:Assignment`): each assignment of `dms:sourceReader` at
   the room of a channel `dms` made becomes one of `dms:channelReader` (the holder is linked at the
   channel's `channelReaders`, the hook does the rest). Assignments of `dms:sourceAdmin`, and those
-  of `dms:sourceReader` it cannot place, are left and listed as unmigratable. Repeatable: a second
+  of `dms:sourceReader` it cannot place or may not end (another room, a frozen channel, a holder
+  gone, another origin such as the copy of an invited agent or a rule), are left and listed as
+  unmigratable. Repeatable: a second
   run writes nothing. The answer carries `sourceAssignments: {assignments, replaced, admin, left}`.
+
+### Documentation
+
+- The tenant administrator's guide warns that `reader`, `clerk` and `preparationResponsible`
+  assigned without a room act at the root room and read every document of the tenant, also in
+  confidential rooms of other modules: assign them at a branch of rooms for ordinary readers and
+  clerks; rights at the root room are for administrators.
 
 ### Upgrade notes
 
-1. Upgrade the module; the sync gives the deprecated profiles their new rights.
-2. Run `upgradeStock` until it answers without `more`. Replace by hand what it lists as
+1. Switch every scanner station from `source` to `channel` (same id) before the upgrade: `import`
+   takes `channel` since 0.6.0-alpha.1, so intake never stops. After the upgrade a station that
+   still sends `source` is refused.
+2. Upgrade the module; the sync gives the deprecated profiles their new rights.
+3. Run `upgradeStock` until it answers without `more`. Replace by hand what it lists as
    unmigratable: assign `dms:channelAdmin` instead of `dms:sourceAdmin`, name the holder of a
    remaining `dms:sourceReader` as a reader of the right channel, then end the old assignment.
-3. Switch every scanner station from `source` to `channel` (same id); a station that still sends
-   `source` is refused.
 
 ## 0.7.0-alpha.2 (2026-12-24)
 

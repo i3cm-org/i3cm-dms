@@ -1885,8 +1885,10 @@ fn readers_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
 /// One of `dms:sourceReader` at the room of a channel the module made (not frozen) is replaced:
 /// its holder is linked as a reader of the channel (unlinked and linked again when it is named
 /// already), and the module's hook on that link gives the holder `dms:channelReader` at the room
-/// (unless it has one) and ends every assignment of it to `dms:sourceReader` there, as the carrier
-/// `readers`; `system` grants and ends nothing itself. Once replaced, the assignment is gone and
+/// (unless it has one) and ends its assignments to `dms:sourceReader` there made by the module or
+/// by hand, as the carrier `readers`; `system` grants and ends nothing itself. One of another
+/// `origin` (the copy of an invited agent, a rule) is left: the kernel lets only its person, a
+/// tenant administrator or the kernel end it. Once replaced, the assignment is gone and
 /// drops out of the step's search, so the step is safe to run again. An assignment of
 /// `dms:sourceAdmin`, and one of `dms:sourceReader` the step cannot replace, is left and counted;
 /// returns that the step cannot bring it over (the first pass lists it as unmigratable), for an
@@ -1906,9 +1908,12 @@ fn source_assignment_step(system: &dyn Host, run: &mut Run, view: &Value) -> Res
         run.report.source_left += 1;
         Ok(true)
     };
-    if attribute(view, ASSIGNMENT, "profileRooms")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    // one of another origin (the copy of an invited agent, a rule) only its person, a tenant
+    // administrator or the kernel may end: the order would be refused
+    if crate::readers::Made::of(view) == crate::readers::Made::Other
+        || attribute(view, ASSIGNMENT, "profileRooms")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     {
         return left();
     }

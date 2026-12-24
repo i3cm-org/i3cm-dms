@@ -65,7 +65,10 @@ export const profiles: ProfileDef[] = [
    * source, with the rights of `channelReader`. The module no longer assigns it; `upgradeStock`
    * (step `sourceAssignments`) replaces its assignments at the rooms of channels by
    * `channelReader`. It stays declared until a later version empties and drops it: the kernel keeps
-   * a profile a module no longer declares, with its last rights and assignments.
+   * a profile a module no longer declares, with its last rights and assignments. No reader loses
+   * access to documents with the change; a holder at the room of a scan source frozen before 0.6.0
+   * (which never became a channel) no longer reads that scan-source object unless it holds
+   * `reader`.
    */
   { name: "sourceReader", assign: "data", rights: [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"], room: "dms-nobody" } ] },

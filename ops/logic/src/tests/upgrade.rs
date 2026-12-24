@@ -262,6 +262,7 @@ fn apply(f: &mut Fake) {
                                 f.views.get(x).is_some_and(|v| {
                                     v["parts"][0]["attributes"]["profile"] == crate::readers::SOURCE_READER
                                         && crate::view::rooms_of(v).contains(&room)
+                                        && crate::readers::Made::of(v) != crate::readers::Made::Other
                                 })
                             })
                             .collect();
@@ -3217,24 +3218,30 @@ fn assignment_of(id: &str, profile: &str, room: &str, holder: &str, by_module: b
 /// administrator made; a `dms:sourceReader` at the module room (no channel's room) and a
 /// `dms:sourceAdmin` for the group `g2`.
 fn source_stock() -> Fake {
+    source_stock_with(vec![])
+}
+
+/// [`source_stock`] with further assignments of `g1`.
+fn source_stock_with(extra: Vec<Value>) -> Fake {
     use crate::readers::{CHANNEL_READER, SOURCE_ADMIN, SOURCE_READER};
-    tenant(
-        vec![
-            json!({ "id": "r-dms", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-root"] } }),
-            with_room(scan_source("s1", true), "r-s1"),
-            json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"], "channel": ["s1"], "scanSource": ["s1"] } }),
-            channel_with("c1", "r-c1", &["g1"]),
-            json!({ "id": "r-c1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"], "channel": ["c1"] } }),
-            json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": { "assignments": ["a1", "a2", "a5"] } }),
-            json!({ "id": "g2", "types": [{ "type": "base:Group" }], "references": { "assignments": ["a3", "a4"] } }),
-            assignment_of("a1", SOURCE_READER, "r-s1", "g1", true),
-            assignment_of("a2", SOURCE_READER, "r-c1", "g1", false),
-            assignment_of("a3", SOURCE_READER, "r-dms", "g2", true),
-            assignment_of("a4", SOURCE_ADMIN, "r-dms", "g2", false),
-            assignment_of("a5", CHANNEL_READER, "r-c1", "g1", true),
-        ],
-        &[],
-    )
+    let mut g1 = vec![json!("a1"), json!("a2"), json!("a5")];
+    g1.extend(extra.iter().map(|a| a["id"].clone()));
+    let mut objects = vec![
+        json!({ "id": "r-dms", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-root"] } }),
+        with_room(scan_source("s1", true), "r-s1"),
+        json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"], "channel": ["s1"], "scanSource": ["s1"] } }),
+        channel_with("c1", "r-c1", &["g1"]),
+        json!({ "id": "r-c1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"], "channel": ["c1"] } }),
+        json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": { "assignments": g1 } }),
+        json!({ "id": "g2", "types": [{ "type": "base:Group" }], "references": { "assignments": ["a3", "a4"] } }),
+        assignment_of("a1", SOURCE_READER, "r-s1", "g1", true),
+        assignment_of("a2", SOURCE_READER, "r-c1", "g1", false),
+        assignment_of("a3", SOURCE_READER, "r-dms", "g2", true),
+        assignment_of("a4", SOURCE_ADMIN, "r-dms", "g2", false),
+        assignment_of("a5", CHANNEL_READER, "r-c1", "g1", true),
+    ];
+    objects.extend(extra);
+    tenant(objects, &[])
 }
 
 /// The assignments of `holder` at `room` with `profile`, as the views stand.
@@ -3281,6 +3288,28 @@ fn source_reader_assignments_become_channel_reader() {
         again["sourceAssignments"],
         json!({ "assignments": 2, "replaced": 0, "admin": 1, "left": 1 })
     );
+}
+
+/// An assignment of `dms:sourceReader` of another origin (the copy of an invited agent, a rule)
+/// is left and listed, also at a channel's room: the kernel lets only its person, a tenant
+/// administrator or the kernel end it, and the module's order would be refused. The hand-made one
+/// of the same holder at that room is still replaced, and the other stays.
+#[test]
+fn source_readers_of_another_origin_are_left() {
+    use crate::readers::SOURCE_READER;
+    let mut a6 = assignment_of("a6", SOURCE_READER, "r-c1", "g1", false);
+    a6["parts"][0]["attributes"]["origin"] = json!("agentCopy:acc-1");
+    let mut f = source_stock_with(vec![a6]);
+    let (total, _, _) = upgrade_all(&mut f);
+    assert_eq!(
+        total["sourceAssignments"],
+        json!({ "assignments": 5, "replaced": 2, "admin": 1, "left": 2 }),
+        "{total}"
+    );
+    assert!(f.views.contains_key("a6") && !f.views.contains_key("a2"));
+    assert_eq!(held(&f, "g1", "r-c1", SOURCE_READER), 1);
+    let ids = total["unmigratableIds"].as_array().cloned().unwrap_or_default();
+    assert!(ids.contains(&json!("a6")), "{total}");
 }
 
 /// The step writes only links of readers at the channel, as `system` (the hook on the link grants

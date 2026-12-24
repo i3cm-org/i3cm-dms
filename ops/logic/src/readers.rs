@@ -13,7 +13,9 @@
 //! that the kernel keeps its assignments until they are replaced, and never assigned by the module
 //! any more. Linking a reader ends every assignment of it to `dms:sourceReader` at the channel's
 //! room, also one an administrator made, once its `dms:channelReader` is there: the reader keeps
-//! what it read, under the profile that stays. Unlinking ends only the ones the module made.
+//! what it read, under the profile that stays. One of another `origin` (the copy of an invited
+//! agent, a rule) is left: the kernel lets the module not end it. Unlinking ends only the ones the
+//! module made.
 //!
 //! Finding what the module made reads every assignment of the holder (the kernel's filters
 //! cannot name a holder or a room by id): the cost grows with the assignments a group holds.
@@ -48,8 +50,31 @@ pub const SOURCE_READER: &str = "dms:sourceReader";
 /// module; `upgradeStock` reports its assignments.
 pub const SOURCE_ADMIN: &str = "dms:sourceAdmin";
 
-/// The assignments of `holder` at `room` with `profile`, as `(id, made by the module)`.
-fn assignments_at(grantor: &dyn Host, holder: &str, room: &str, profile: &str) -> Result<Vec<(String, bool)>, String> {
+/// Who made an assignment, by its `origin`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Made {
+    /// `module:dms`: the module's code.
+    Module,
+    /// No `origin`: a person through the kernel's API.
+    Hand,
+    /// Any other `origin` (the copy of an invited agent, a rule): the module leaves it alone; the
+    /// kernel lets only the person, a tenant administrator or the kernel itself end it.
+    Other,
+}
+
+impl Made {
+    /// The kind of the assignment `view`.
+    pub fn of(view: &Value) -> Made {
+        match attribute(view, ASSIGNMENT, "origin").and_then(Value::as_str) {
+            Some(ORIGIN) => Made::Module,
+            None | Some("") => Made::Hand,
+            Some(_) => Made::Other,
+        }
+    }
+}
+
+/// The assignments of `holder` at `room` with `profile`, as `(id, who made it)`.
+fn assignments_at(grantor: &dyn Host, holder: &str, room: &str, profile: &str) -> Result<Vec<(String, Made)>, String> {
     let Ok(view) = grantor.get(holder) else {
         // a holder the carrier cannot read (deleted meanwhile) has nothing to keep
         return Ok(vec![]);
@@ -62,7 +87,7 @@ fn assignments_at(grantor: &dyn Host, holder: &str, room: &str, profile: &str) -
             && rooms_of(&v).iter().any(|r| r == room)
             && !attribute(&v, ASSIGNMENT, "profileRooms").and_then(Value::as_bool).unwrap_or(false)
         {
-            out.push((a, is("origin", ORIGIN)));
+            out.push((a, Made::of(&v)));
         }
     }
     Ok(out)
@@ -88,12 +113,12 @@ pub fn revoke(grantor: &dyn Host, room: &str, holder: &str, profile: &str) -> Re
     end(grantor, room, holder, profile, true)
 }
 
-/// Ends the assignments of `profile` for `holder` at `room`, only those the module made with
-/// `ours_only`; how many.
+/// Ends the assignments of `profile` for `holder` at `room` that the module made, with `ours_only`
+/// those alone, else also those made by hand; never one of another origin; how many.
 fn end(grantor: &dyn Host, room: &str, holder: &str, profile: &str, ours_only: bool) -> Result<usize, String> {
     let ours: Vec<Value> = assignments_at(grantor, holder, room, profile)?
         .into_iter()
-        .filter(|(_, ours)| *ours || !ours_only)
+        .filter(|(_, made)| *made == Made::Module || (*made == Made::Hand && !ours_only))
         .map(|(id, _)| json!({ "op": "delete", "id": id }))
         .collect();
     let n = ours.len();

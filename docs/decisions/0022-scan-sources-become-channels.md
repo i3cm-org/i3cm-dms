@@ -43,22 +43,29 @@ Three facts of the kernel shape how the rest can go:
    read rights on scan sources for that; no other profile has a right on them any more.
 4. **The profiles leave in two steps.** In this version `dms:sourceReader` and `dms:sourceAdmin`
    stay declared, deprecated, with exactly the rights of `dms:channelReader` and
-   `dms:channelAdmin` (none on scan sources). Nobody loses a right with the upgrade, the
-   scan-source rights end at the sync, and the carrier `readers` can end `sourceReader`. The
+   `dms:channelAdmin` (none on scan sources). No reader loses access to documents with the
+   upgrade, the scan-source rights end at the sync, and the carrier `readers` can end
+   `sourceReader`. A holder of `sourceReader` at the room of a scan source frozen before 0.6.0,
+   which never became a channel, no longer reads that scan-source object unless it holds
+   `dms:reader`. The
    module no longer makes assignments of either.
 5. **`upgradeStock` replaces the assignments.** A new step `sourceAssignments` finds every
    assignment of the two profiles through a named filter on `base:Assignment`. For one of
    `sourceReader` at the room of a channel `dms` made, it links the holder at the channel's
    `channelReaders`; the hook `keepReaders` then makes the holder's `channelReader` at the room
-   and ends every `sourceReader` of the holder there, also one an administrator made. A replaced
+   and ends the holder's `sourceReader` there made by the module or by an administrator. A replaced
    assignment drops out of the search, so the step is safe to run again and writes nothing the
    second time. Assignments of `sourceAdmin`, and those of `sourceReader` the step cannot place
    (another room, a frozen channel, a holder that is gone, an assignment with the profile's own
-   rooms), are left, counted and listed as unmigratable: the module's carriers may not grant the
-   rights of `channelAdmin`, and a reader outside a channel's room needs a person's judgement.
+   rooms) or may not end (one of another origin, such as the copy of an invited agent or a rule,
+   which only its person, a tenant administrator or the kernel may end: the module's order would
+   be refused), are left, counted and listed as unmigratable: the module's carriers may not grant
+   the rights of `channelAdmin`, and a reader outside a channel's room needs a person's judgement.
+   The hook leaves assignments of another origin alone as well.
 6. **Removal later.** A later version removes the two profiles, `dms:ScanSource` and
-   `dms:Document.source`, once the stock of the tenants is through; the operator's upgrade notes
-   name the order: upgrade, run `upgradeStock`, switch the scanner stations to `channel`.
+   `dms:Document.source`, once the stock of the tenants is through. The operator's upgrade notes
+   name the order: switch the scanner stations to `channel` first (taken since 0.6.0-alpha.1, so
+   intake never stops), then upgrade, then run `upgradeStock`.
 
 ## Alternatives considered
 
@@ -78,11 +85,13 @@ Three facts of the kernel shape how the rest can go:
 
 ## Consequences
 
-- A tenant upgrades without a gap: readers keep reading through the deprecated profile until the
-  step has replaced it; they no longer read the deprecated scan-source part of the object.
+- A tenant upgrades without a gap: readers keep reading documents through the deprecated profile
+  until the step has replaced it; they no longer read the deprecated scan-source part of the
+  object, and a scan source frozen before 0.6.0 is read only through `dms:reader`.
 - An administrator has a short list of assignments to replace by hand (`sourceAdmin`, and readers
   outside channel rooms), named in the answer of `upgradeStock`.
-- A scanner station that still sends `source` stops working until it is switched to `channel`.
+- A scanner station that still sends `source` stops working until it is switched to `channel`;
+  switched before the upgrade, none does.
 - The holder of a replaced `sourceReader` is now named as a reader of the channel, which it was in
   effect; removing it there ends its reading, as for any reader.
 - The step depends on the kernel answering a module's named filter on `base:Assignment`; if a

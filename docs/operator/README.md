@@ -62,8 +62,8 @@ kind `scanner` with the same id.
    that object and let the tenant sync again.
 2. **Frozen scan sources** cannot take the new type. The hook leaves them; the kernel lists them
    as unmet requirements of the type (`requiresUnmet` in its upgrade report). An import into one
-   answers `dms.bad_channel`. Create a new channel for that scanner (`createScanSource`, or
-   `createChannel` for another kind) and configure the importer with its id; the old documents
+   answers `dms.bad_channel`. Create a new channel for that scanner (`createScanSource` up to
+   0.7.0-alpha.2, since then `createChannel` with `kind: "scanner"`; `createChannel` for another kind) and configure the importer with its id; the old documents
    stay where they are.
 3. **Run `upgradeStock` once more** (a clerk in the module room, as for 0.5): its step `channels`
    sets `channel` from `source` at documents that are not frozen. A tenant that ran it under 0.5
@@ -115,40 +115,45 @@ The scan source becomes the channel: a scanner is a channel of kind `scanner`. T
 type `dms:ScanSource` and the reference `dms:Document.source` stay declared, deprecated and only
 read (frozen documents carry only `source`). The profiles `dms:sourceReader` and `dms:sourceAdmin`
 stay declared too, deprecated, with the rights of `dms:channelReader` and `dms:channelAdmin` (none
-on scan sources any more), so that nobody loses a right with the upgrade; a later version removes
-them. Why in this order: [ADR 0022](../decisions/0022-scan-sources-become-channels.md).
+on scan sources any more), so that no reader loses access to documents with the upgrade (a holder of `dms:sourceReader` at the room of a scan source frozen before 0.6.0, which never became a channel, no longer reads that scan-source object unless it holds `dms:reader`); a later version removes them. Why in this
+order: [ADR 0022](../decisions/0022-scan-sources-become-channels.md).
 
 The order, per tenant:
 
-1. **Upgrade the module.** The `upgrade` hook (`from: "0.7.0-alpha.2"`) changes nothing in the
+1. **First switch the scanner stations from `source` to `channel`**, while the tenant still runs
+   0.7.0-alpha.2 or earlier: `import` takes `channel` since 0.6.0-alpha.1, and the value stays the
+   same (a scan source is a channel with the same id). Done in this order, intake never stops.
+   After the upgrade an importer that still sends `source` is refused with `dms.bad_params`
+   (`params.param: "source"`) and stores nothing, so a station that was missed fails loudly
+   instead of filing into the module room; whether it keeps the files and sends them again
+   depends on the station.
+2. **Upgrade the module.** The `upgrade` hook (`from: "0.7.0-alpha.2"`) changes nothing in the
    stock. With the sync the kernel gives the two deprecated profiles their new rights: readers that
-   hold `dms:sourceReader` at a scan source's room read on as before (documents, images, the
-   channel, its fault and refused items); only the deprecated scan-source part of the object they
-   no longer read.
-2. **Run `upgradeStock`** (a clerk in the module room or `dms:stockResponsible`, until the answer
+   hold `dms:sourceReader` at a channel's room read on as before (documents, images, the channel,
+   its fault and refused items); only the deprecated scan-source part of the object they no longer
+   read.
+3. **Run `upgradeStock`** (a clerk in the module room or `dms:stockResponsible`, until the answer
    has no `more`, as for every version). Its new step `sourceAssignments` replaces every
    assignment of `dms:sourceReader` at the room of a channel the module made by one of
    `dms:channelReader`: the holder is named as a reader of the channel and the module's hook makes
    the new assignment and ends the old one, also one made by hand. The step is safe to run again;
    a second run writes nothing. It leaves the assignments of `dms:sourceAdmin` and those of
    `dms:sourceReader` it cannot replace (at another room, at a frozen channel, of a holder that is
-   gone), counts them (`sourceAssignments.admin`, `sourceAssignments.left`) and lists them in
-   `unmigratableIds` of the last answer. Replace those by hand: assign `dms:channelAdmin` at the
-   module room instead of `dms:sourceAdmin`, name the holder of a `dms:sourceReader` as a reader of
-   the right channel (or assign what it needs), then end the old assignment
-   (`DELETE /v1/assignments/<id>`).
-3. **Then switch the scanner stations from `source` to `channel`.** An importer that still sends
-   `source` is refused with `dms.bad_params` (`params.param: "source"`) and stores nothing, so the
-   station fails loudly instead of filing into the module room. The value stays the same: a scan
-   source is a channel with the same id. Switch them right after the upgrade, before or after
-   step 2: the step does not depend on it. Until a station is switched its imports fail; whether it
-   keeps the files and sends them again depends on the station, so switch them promptly. New scanners are created with `createChannel`
-   (`{"name", "kind": "scanner", "location"?, "description"?}`) and get their readers by a channel
-   admin at `channelReaders`.
+   gone, or of another origin such as the copy of an invited agent or a rule, which only its
+   person, a tenant administrator or the kernel may end), counts them (`sourceAssignments.admin`,
+   `sourceAssignments.left`) and lists them in `unmigratableIds` of the last answer. Replace those
+   by hand: assign `dms:channelAdmin` at the module room instead of `dms:sourceAdmin`, name the
+   holder of a `dms:sourceReader` as a reader of the right channel (or assign what it needs), then
+   end the old assignment (`DELETE /v1/assignments/<id>`).
+
+New scanners are created with `createChannel` (`{"name", "kind": "scanner", "location"?,
+"description"?}`) and get their readers by a channel admin at `channelReaders`.
 
 A tenant coming from a version before 0.6.0 still gets its scan sources made channels by the
 lifecycle hook `upgradeChannels`, which stays for that; then it runs `upgradeStock` as above, which
-brings the readers over (step `readers`) before it replaces the old assignments.
+brings the readers over (step `readers`) before it replaces the old assignments. Its stations can
+only be switched once the hook made the scan sources channels: until they are, their imports are
+refused.
 
 ## Upgrading to 0.7.0-alpha.2
 

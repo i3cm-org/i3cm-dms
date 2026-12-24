@@ -479,7 +479,7 @@ channel of `dms` (whether a channel is adopted is decided by its room); `deleteC
 channel whose task part is not the module's (`dms.foreign_task`, 409).
 
 **Views.** The view `dms:channels` lists the channels by kind, with their state and their
-documents; it replaces the view `dms:sources` in time. Since 0.7.0-alpha.1 the views
+documents; it replaced the view `dms:sources` (gone since 0.7.0-alpha.3). Since 0.7.0-alpha.1 the views
 `dms:channelFaults` and `dms:rejectedCases` list the channels with a fault and with refused items. A kind may have a specialist view through
 the default view of its facet type: a mailbox opens in the mail module's view.
 
@@ -1134,6 +1134,16 @@ errors for a `failing` one, so that its task stays) and `dms:RejectedCases` (for
 empties the old fields and turns `failing` into `active`, in one order. Counted in
 `channelFaults`: `channels` (looked at), `faults`, `rejectedCases` (attached), `activated`. A run
 over a stock in step writes nothing.
+
+**Since 0.7.0-alpha.3:** a step `sourceAssignments`, after `readers`, replaces each assignment of
+the deprecated `dms:sourceReader` at the room of a channel made by `dms` that is not frozen by one
+of `dms:channelReader`: it links the holder at the channel's `channelReaders`, and the module's
+hook makes the new assignment and ends the old one (made by the module or by hand). Assignments of
+`dms:sourceAdmin`, and those of `dms:sourceReader` it cannot replace (another room, a frozen
+channel, a holder gone, the profile's own rooms, or another origin such as the copy of an invited
+agent or a rule), are left and listed as unmigratable. Counted in `sourceAssignments`:
+`assignments` (looked at), `replaced` (after the order went through), `admin`, `left`. A second
+run writes nothing.
 
 | Status | Error id or answer | Class | Attempt |
 |---|---|---|---|

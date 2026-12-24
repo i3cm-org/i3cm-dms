@@ -251,6 +251,25 @@ fn a_link_replaces_the_source_reader_and_an_unlink_ends_only_the_modules() {
     );
 }
 
+/// An assignment of `sourceReader` of another origin (the copy of an invited agent, a rule) is
+/// never ended by the hook: the kernel lets only its person, a tenant administrator or the kernel
+/// end it, and the refusal would abort the whole order.
+#[test]
+fn the_hook_leaves_source_readers_of_another_origin() {
+    for on in ["link", "unlink"] {
+        let f = host(vec![
+            channel(&["g1"], Some(ROOM), false),
+            holder("g1", &["a1", "a2", "a4"]),
+            assignment("a1", SOURCE_READER, ROOM, Some("agentCopy:acc-1")),
+            assignment("a2", SOURCE_READER, ROOM, Some("rule:r-1")),
+            assignment("a4", CHANNEL_READER, ROOM, None),
+        ]);
+        let out = keep_readers(&f, &f, &hook(on, "g1")).unwrap();
+        assert_eq!(out, json!({ "granted": 0, "revoked": 0 }), "{on}");
+        assert!(f.ops().is_empty(), "{on}: {:?}", f.ops());
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // the guard of `channelReaders` and of `dms:Document.channel`
 
