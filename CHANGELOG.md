@@ -18,6 +18,45 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 - Along with this, `retry` with `unpack` takes an earlier 7z document, and a 7z file inside an
   archive is an inner archive: it waits until the outer archive is finished and counts towards
   the limit of archives inside an archive.
+- **Channel faults as types of their own.** What goes wrong at a channel no longer lies in its
+  state and attributes but in two types attached to it, written by the module only:
+  `dms:ChannelFault` (`code`, `text`, `since`, `lastAt`, `reportedBy`, `run`: the run of errors
+  ingesters report) and `dms:RejectedCases` (`cases`, `open`, `reportedAt`: items refused for good,
+  at most 1,000 cases kept, `open` counts on). `reportChannel` with `error` attaches the fault or
+  counts it on; `reportChannel` with `ok` and an `import` into the channel that comes through take
+  it off. **Refused items are no longer lost with a success:** `dms:RejectedCases` stays when the
+  stream works again, until `intakeResponsible` or a channel admin clears it (removes the type, or
+  empties `cases` and sets `open` to 0).
+- **`resolveChannel {channel}`** declares a channel's fault resolved: the carrier takes the fault
+  and its intake task off; refused items stay. For callers who may write the channel (as
+  `setChannelState`). Answer `{channel, resolved, task?}`.
+- **Step `channelFaults` of `upgradeStock`** (named filter `upgradeChannelFaults`), before
+  `tasks`: each channel with the state `failing` or a fault field of an earlier version gets its
+  `dms:ChannelFault` (at least three errors for a `failing` one, so that its task stays) and
+  `dms:RejectedCases`, the fields emptied and `failing` turned into `active`, in one order; counted
+  in `channelFaults: {channels, faults, rejectedCases, activated}`. A channel the step has not
+  reached is brought over by its next `reportChannel`, `setChannelState`, `resolveChannel` or
+  `import`.
+- Views `channelFaults` and `rejectedCases`; the profiles that read channels read both types,
+  `intakeResponsible`, `channelAdmin` and `sourceAdmin` also clear refused items.
+
+### Changed
+
+- A report never changes a channel's state any more: a channel with errors stays `active` and
+  carries a fault; `errorRun` in the answer of `reportChannel` is the fault's `run` (0 without
+  one). The intake task follows the fault: attached at the third error in a row while the channel
+  is `active`, taken off with the fault; `setChannelState` to `paused` or `retired` takes it off
+  and leaves the fault, `active` again brings it back while the fault stands. `setChannelState`
+  with `active` no longer resets the error count (use `resolveChannel`).
+- The view `channels` no longer shows the last error, the errors in a row and the refused items.
+
+### Deprecated
+
+- The state `failing` of `dms:Channel` and its attributes `failingSince`, `lastErrorAt`,
+  `lastError`, `lastErrorText`, `lastErrorBy`, `errorRun`, `rejectedCases`, `rejectedOpen` and
+  `lastRejectedAt`. They stay declared, read only, so that the step `channelFaults` can read them
+  and its named filter may name `failing` (the kernel refuses a filter literal that is no value of
+  the enumeration); the module no longer writes them. A later version removes them.
 
 ### Fixed
 

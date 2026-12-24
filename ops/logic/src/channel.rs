@@ -5,7 +5,8 @@
 //! * `setChannelState {channel, state} -> {channel, state, previous}`: `active`, `paused` or
 //!   `retired`, written in the caller's identity (the kernel checks `write` on the channel).
 //! * `reportChannel {channel, ok | error, imported?, rejected?, ingester?} -> {channel, state,
-//!   errorRun}`: an ingester reports the health of its stream; the carrier writes the channel.
+//!   errorRun}`: an ingester reports the health of its stream; the carrier writes the channel, its
+//!   fault and its refused items (see [`crate::fault`]).
 //! * `myChannels {kind?} -> {items}`: the channels the caller may deliver into.
 //! * `mayIngest {channel} -> {ok}`: whether the caller may deliver into the channel; the one check
 //!   that `myChannels`, `reportChannel` and the import operations of other modules share.
@@ -25,8 +26,8 @@ use serde_json::{Map, Value, json};
 use crate::time::{parse_rfc3339, rfc3339};
 use crate::view::{attribute, has_type, is_frozen, listed};
 use crate::{
-    CHANNEL, DOCUMENT, END_CHANNEL, END_CHANNEL_ROOM, END_ROOM, Host, LINK_CHANNEL_ROOM, ROOM, SCAN_SOURCE, bad_param, error, opt_str,
-    required,
+    CHANNEL, CHANNEL_FAULT, DOCUMENT, END_CHANNEL, END_CHANNEL_ROOM, END_ROOM, Host, LINK_CHANNEL_ROOM, REJECTED_CASES, ROOM, SCAN_SOURCE,
+    bad_param, error, opt_str, required,
 };
 
 /// The most characters of a kind.
@@ -41,11 +42,9 @@ pub const MAX_REF: usize = 500;
 pub const MAX_INGESTER: usize = 64;
 /// The most refused items in one report.
 pub const MAX_REJECTED_PER_REPORT: usize = 100;
-/// The most refused items kept on a channel; beyond, `rejectedOpen` counts on without keeping the
-/// case (so a repeated report of such a case counts again).
+/// The most refused items kept on a channel; beyond, `open` of `dms:RejectedCases` counts on
+/// without keeping the case (so a repeated report of such a case counts again).
 pub const MAX_REJECTED_KEPT: usize = 1000;
-/// Error reports in a row that turn an `active` channel `failing`.
-pub const FAILING_AFTER: i64 = 3;
 /// The most entries in `ingestTypes` and in `ingestRooms`.
 pub const MAX_INGEST: usize = 10;
 /// The most channels `myChannels` lists.
@@ -59,6 +58,8 @@ pub const MAX_FROZEN_IDS: usize = 50;
 
 pub const STATE_ACTIVE: &str = "active";
 pub const STATE_PAUSED: &str = "paused";
+/// The state of a channel with three errors in a row up to 0.6.0-alpha.5; still declared, only read:
+/// the step `channelFaults` of `upgradeStock` turns it into `active` with a `dms:ChannelFault`.
 pub const STATE_FAILING: &str = "failing";
 pub const STATE_RETIRED: &str = "retired";
 /// The kind of the channels that scan sources become.
@@ -188,7 +189,8 @@ fn readable(caller: &dyn Host, id: &str) -> bool {
 }
 
 /// The error of an import into a paused or retired channel; `None` for a channel that takes
-/// documents (`active`, `failing`). Other modules' import operations answer the same.
+/// documents (`active`, also with a fault, and `failing` of earlier versions). Other modules' import
+/// operations answer the same.
 pub fn closed(ch: &Channel) -> Option<String> {
     match ch.state.as_str() {
         STATE_PAUSED => Some(error(
@@ -257,7 +259,7 @@ fn known_channel(system: &dyn Host, id: &str) -> Result<(Value, Channel), String
 
 /// The ops of one write of the carrier at the channel: with the version read, so that two reports
 /// at once do not lose a count (`version.changed`, which the client repeats).
-fn at_version(view: &Value, ops: Value) -> Value {
+pub fn at_version(view: &Value, ops: Value) -> Value {
     match view.get("_version").filter(|v| v.is_number()) {
         Some(v) => json!({ "ops": ops, "expectVersions": { view["id"].as_str().unwrap_or(""): v } }),
         None => ops,
@@ -265,18 +267,18 @@ fn at_version(view: &Value, ops: Value) -> Value {
 }
 
 /// `setChannelState {channel, state} -> {channel, state, previous}`.
-pub fn set_channel_state(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+pub fn set_channel_state(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
     let id = channel_param(params)?;
     let state = required(params, "state", "give active, paused or retired")?;
     if ![STATE_ACTIVE, STATE_PAUSED, STATE_RETIRED].contains(&state) {
         return Err(bad_param(
             "state",
             if state == STATE_FAILING {
-                "failing is set only by reports"
+                "failing is no state any more"
             } else {
                 "not a state"
             },
-            "give active, paused or retired; a channel turns failing through reportChannel",
+            "give active, paused or retired; a fault of the channel is resolved with resolveChannel",
         ));
     }
     let (view, ch) = read_channel(system, &id).ok_or_else(|| bad_channel(&id))?;
@@ -290,20 +292,19 @@ pub fn set_channel_state(caller: &dyn Host, system: &dyn Host, params: &Value) -
             json!({ "channel": id, "hint": "use an account with the profile dms:channelAdmin" }),
         ));
     }
-    if ch.state != state {
-        let mut values = Map::new();
-        values.insert("state".into(), json!(state));
-        if state == STATE_ACTIVE {
-            values.insert("errorRun".into(), json!(0));
-        }
-        if attribute(&view, CHANNEL, "failingSince").is_some() {
-            values.insert("failingSince".into(), Value::Null);
-        }
-        caller.order(&json!([{ "op": "update", "id": id, "types": { CHANNEL: values } }]))?;
+    // the fields of an earlier version first, as the carrier (`failing` becomes `active` with a
+    // fault): the caller's write then sets the state from there
+    let current = match crate::fault::migrate(system, &id, &view, now, true)? {
+        Some(v) => Channel::of(&v).map_or_else(|| ch.state.clone(), |c| c.state),
+        None => ch.state.clone(),
+    };
+    if current != state {
+        caller.order(&json!([{ "op": "update", "id": id, "types": { CHANNEL: { "state": state } } }]))?;
     }
-    // the task of a failing channel goes when it leaves `failing` (also when it is retired while
-    // failing); a task left over by a direct write of `state` goes here too. Planned from a fresh
-    // read after the caller's write, in an order of the carrier's own
+    // the fault stays; its task is carried only while the channel is `active`: it goes when the
+    // channel is paused or retired and comes back when it is active again. A task left over by a
+    // direct write of `state` goes here too. Planned from a fresh read after the caller's write,
+    // in an order of the carrier's own
     let task = crate::task::sync(system, crate::task::Kind::Channel, &id)?;
     let mut out = json!({ "channel": id, "state": state, "previous": ch.state });
     crate::task::answer(&mut out, task);
@@ -440,52 +441,59 @@ pub fn report_channel(caller: &dyn Host, system: &dyn Host, params: &Value, now:
         ));
     }
 
-    let run = attribute(&view, CHANNEL, "errorRun").and_then(Value::as_i64).unwrap_or(0);
+    // the fields of an earlier version first: the report counts on from the fault they held
+    let view = crate::fault::migrate(system, &id, &view, now, true)?.unwrap_or(view);
+    let fault = crate::fault::Fault::of(&view);
     let mut values = Map::new();
     values.insert("lastSeenAt".into(), json!(now));
     if imported > 0 {
         values.insert("lastImportAt".into(), json!(now));
     }
-    let mut state = ch.state.clone();
-    let error_run = match &error_of {
-        Some((code, text)) => {
-            values.insert("lastErrorAt".into(), json!(now));
-            values.insert("lastError".into(), json!(code));
-            values.insert("lastErrorText".into(), text.as_ref().map_or(Value::Null, |t| json!(t)));
-            values.insert("lastErrorBy".into(), ingester.as_ref().map_or(Value::Null, |i| json!(i)));
-            if state == STATE_ACTIVE && run + 1 >= FAILING_AFTER {
-                state = STATE_FAILING.into();
-            }
-            run + 1
+    // nothing new at the channel itself (a report repeated within the same second): no update
+    let mut ops: Vec<Value> = vec![];
+    if !values
+        .iter()
+        .all(|(k, v)| attribute(&view, CHANNEL, k).unwrap_or(&Value::Null) == v)
+    {
+        ops.push(json!({ "op": "update", "id": id, "types": { CHANNEL: values } }));
+    }
+    // the fault: attached at the first error, counted on and kept current with every further one,
+    // taken off by a report that the stream works
+    let error_run = match (&error_of, &fault) {
+        (Some((code, text)), None) => {
+            let f = crate::fault::Fault {
+                code: code.clone(),
+                text: text.clone(),
+                since: now.to_string(),
+                last_at: now.to_string(),
+                reported_by: ingester.clone(),
+                run: 1,
+            };
+            ops.push(json!({ "op": "attach", "id": id, "type": CHANNEL_FAULT, "values": f.values() }));
+            1
         }
-        None => {
-            if state == STATE_FAILING {
-                state = STATE_ACTIVE.into();
-            }
+        (Some((code, text)), Some(f)) => {
+            let run = f.run.max(0) + 1;
+            let mut v = Map::new();
+            v.insert("code".into(), json!(code));
+            v.insert("text".into(), text.as_ref().map_or(Value::Null, |t| json!(t)));
+            v.insert("lastAt".into(), json!(now));
+            v.insert("reportedBy".into(), ingester.as_ref().map_or(Value::Null, |i| json!(i)));
+            v.insert("run".into(), json!(run));
+            ops.push(json!({ "op": "update", "id": id, "types": { CHANNEL_FAULT: v } }));
+            run
+        }
+        (None, Some(_)) => {
+            ops.push(crate::fault::detach_fault(&id));
             0
         }
+        (None, None) => 0,
     };
-    if error_run != run || attribute(&view, CHANNEL, "errorRun").is_none() {
-        values.insert("errorRun".into(), json!(error_run));
-    }
-    if state != ch.state {
-        values.insert("state".into(), json!(state));
-    }
-    // since when the channel fails: set when it turns failing, ended when it leaves
-    if state == STATE_FAILING && ch.state != STATE_FAILING {
-        values.insert("failingSince".into(), json!(now));
-    } else if state != STATE_FAILING && attribute(&view, CHANNEL, "failingSince").is_some() {
-        values.insert("failingSince".into(), Value::Null);
-    }
+    // refused items: merged into `dms:RejectedCases`, which stays until a person clears it
     if !rejected.is_empty() {
-        let mut cases: Vec<Value> = attribute(&view, CHANNEL, "rejectedCases")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let held = crate::fault::rejected_of(&view);
+        let (mut cases, mut open) = held.clone().unwrap_or_default();
         let mut added = false;
-        let mut open = attribute(&view, CHANNEL, "rejectedOpen")
-            .and_then(Value::as_i64)
-            .unwrap_or(cases.len() as i64);
         for r in &rejected {
             let known = cases.iter().any(|c| {
                 c.get("code").and_then(Value::as_str) == Some(r.code.as_str())
@@ -509,25 +517,21 @@ pub fn report_channel(caller: &dyn Host, system: &dyn Host, params: &Value, now:
         }
         // a report repeated after a lost answer adds no case: nothing about refusals changes
         if added {
-            values.insert("rejectedCases".into(), json!(cases));
-            values.insert("rejectedOpen".into(), json!(open));
-            values.insert("lastRejectedAt".into(), json!(now));
+            ops.push(if held.is_some() {
+                json!({ "op": "update", "id": id, "types": { REJECTED_CASES: { "cases": cases, "open": open, "reportedAt": now } } })
+            } else {
+                crate::fault::attach_rejected(&id, &cases, open, Some(now))
+            });
         }
     }
-    // nothing new (a report repeated within the same second): no write, no version
-    let unchanged = values
-        .iter()
-        .all(|(k, v)| attribute(&view, CHANNEL, k).unwrap_or(&Value::Null) == v);
-    if !unchanged {
-        system.order(&at_version(
-            &view,
-            json!([{ "op": "update", "id": id, "types": { CHANNEL: values.clone() } }]),
-        ))?;
+    if !ops.is_empty() {
+        system.order(&at_version(&view, Value::Array(ops)))?;
     }
-    // the task of a failing channel, from a fresh read after the report's write: attached when it
-    // turns failing, its subject kept current while it fails, detached when it leaves `failing`;
-    // a task write the carrier may not make is skipped, the report is kept
+    // the task of the fault, from a fresh read after the report's write: attached from the third
+    // error in a row on, its subject kept current, detached with the fault; a task write the
+    // carrier may not make is skipped, the report is kept
     let task = crate::task::sync(system, crate::task::Kind::Channel, &id)?;
+    let state = Channel::of(&view).map_or(ch.state, |c| c.state);
     let mut out = json!({ "channel": id, "state": state, "errorRun": error_run });
     crate::task::answer(&mut out, task);
     Ok(out)

@@ -34,9 +34,23 @@
     <div><span data-label="location"></span>: <span data-attr="location"></span></div>
     <div><span data-label="lastImport"></span>: <span data-attr="lastImport"></span></div>
     <div><span data-label="lastSeen"></span>: <span data-attr="lastSeen"></span></div>
-    <div><span data-label="lastError"></span>: <span data-attr="lastError"></span> (<span data-attr="errorRun"></span>)</div>
-    <div><span data-label="rejectedOpen"></span>: <span data-attr="rejectedOpen"></span></div>
     <div><span data-label="documentCount"></span>: <span data-attr="documentCount"></span></div>
+  </div>
+</template>
+<template data-aspect="channelFaults" data-type="dms:ChannelFault">
+  <div class="dms-channel">
+    <div><span data-label="state"></span>: <span data-attr="state"></span></div>
+    <div><span data-label="code"></span>: <span data-attr="code"></span> (<span data-attr="run"></span>)</div>
+    <div><span data-label="text"></span>: <span data-attr="text"></span></div>
+    <div><span data-label="since"></span>: <span data-attr="since"></span></div>
+    <div><span data-label="lastAt"></span>: <span data-attr="lastAt"></span></div>
+  </div>
+</template>
+<template data-aspect="rejectedCases" data-type="dms:RejectedCases">
+  <div class="dms-channel">
+    <div><span data-label="state"></span>: <span data-attr="state"></span></div>
+    <div><span data-label="open"></span>: <span data-attr="open"></span></div>
+    <div><span data-label="reportedAt"></span>: <span data-attr="reportedAt"></span></div>
   </div>
 </template>
 <template data-aspect="sources" data-type="dms:Document">

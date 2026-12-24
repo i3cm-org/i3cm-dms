@@ -75,9 +75,15 @@
 //!     document whose records still wait for a drone writes nothing. Counted as `contentPending`
 //!     (`documents`, `removed`, `staled`, `cleared`). Before the step `tasks`, so that a record
 //!     removed takes its task along.
-//! 12. **Tasks** (the step `tasks`, since 0.6.0-alpha.3, in four parts: [`Step::TaskChannels`],
-//!     [`Step::TaskRenderRecords`], [`Step::TaskUnpackRecords`], [`Step::TaskMarks`]): each failing
-//!     channel whose room the module made, each rendering or unpacking record whose work is given
+//! 12. **Channel faults** ([`Step::ChannelFaults`], since 0.6.0-alpha.6): each channel with the
+//!     state `failing` or a fault field of an earlier version (`lastError`, `errorRun`,
+//!     `rejectedCases`, ...) gets its fault as `dms:ChannelFault` and its refused items as
+//!     `dms:RejectedCases`; the fields are emptied and `failing` becomes `active` (a channel that was
+//!     `failing` keeps at least three errors, so its task stays). Counted as `channelFaults`
+//!     (`channels`, `faults`, `rejectedCases`, `activated`). Before the step `tasks`.
+//! 13. **Tasks** (the step `tasks`, since 0.6.0-alpha.3, in four parts: [`Step::TaskChannels`],
+//!     [`Step::TaskRenderRecords`], [`Step::TaskUnpackRecords`], [`Step::TaskMarks`]): each channel
+//!     with a fault of three errors or more whose room the module made, each rendering or unpacking record whose work is given
 //!     up and each final failure mark gets the task (`tasks:Task`) of its responsible role, or its
 //!     subject brought up to date (see [`crate::task`]). Parts of someone else (`foreign`), parts of the module
 //!     with a parent, subtasks or a recurrence (`blocked`), writes the carrier may not make
@@ -269,6 +275,7 @@ pub enum Step {
     InputUnpackRecords,
     ContentHash,
     ContentPending,
+    ChannelFaults,
     TaskChannels,
     TaskRenderRecords,
     TaskUnpackRecords,
@@ -277,7 +284,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 19] = [
+    pub const ALL: [Step; 20] = [
         Step::ClearFailures,
         Step::RenderRecords,
         Step::UnpackAttempts,
@@ -292,6 +299,7 @@ impl Step {
         Step::InputUnpackRecords,
         Step::ContentHash,
         Step::ContentPending,
+        Step::ChannelFaults,
         Step::TaskChannels,
         Step::TaskRenderRecords,
         Step::TaskUnpackRecords,
@@ -313,6 +321,7 @@ impl Step {
             Step::Rooms => "rooms",
             Step::ContentHash => "contentHash",
             Step::ContentPending => "contentPending",
+            Step::ChannelFaults => "channelFaults",
             Step::InputRenderRecords => "inputRenderRecords",
             Step::InputUnpackRecords => "inputUnpackRecords",
             Step::TaskChannels => "taskChannels",
@@ -351,6 +360,7 @@ impl Step {
             Step::Rooms => (DOCUMENT, Some("@dms:upgradeRoom")),
             Step::ContentHash => (DOCUMENT, Some("@dms:upgradeContentHash")),
             Step::ContentPending => (DOCUMENT, Some("@dms:upgradeContentPending")),
+            Step::ChannelFaults => (CHANNEL, Some("@dms:upgradeChannelFaults")),
             Step::InputRenderRecords => (RENDER_RECORD, Some("@dms:upgradeInputRender")),
             Step::InputUnpackRecords => (UNPACK_RECORD, Some("@dms:upgradeInputUnpack")),
             Step::TaskChannels => (CHANNEL, Some("@dms:upgradeTaskChannels")),
@@ -913,7 +923,14 @@ pub struct Report {
     pub input_replaced: u64,
     /// Records whose document is gone or has no content hash: left.
     pub input_without_content: u64,
-    /// Objects looked at in the step `tasks`: failing channels, records given up, final marks.
+    /// Channels looked at in the step `channelFaults`: with the fields of an earlier version.
+    pub faults_channels: u64,
+    /// Of these, the faults (`dms:ChannelFault`) and refused items (`dms:RejectedCases`) attached,
+    /// and the channels turned from `failing` to `active`.
+    pub faults_attached: u64,
+    pub faults_rejected: u64,
+    pub faults_activated: u64,
+    /// Objects looked at in the step `tasks`: channels with a fault, records given up, final marks.
     pub tasks_channels: u64,
     pub tasks_render_records: u64,
     pub tasks_unpack_records: u64,
@@ -995,6 +1012,10 @@ impl Report {
                              "filled": self.input_filled, "replaced": self.input_replaced, "withoutContent": self.input_without_content },
             "contentPending": { "documents": self.pending_documents, "removed": self.pending_removed,
                                 "staled": self.pending_staled, "cleared": self.pending_cleared },
+            "channelFaults": {
+                "channels": self.faults_channels, "faults": self.faults_attached,
+                "rejectedCases": self.faults_rejected, "activated": self.faults_activated,
+            },
             "tasks": {
                 "channels": self.tasks_channels, "renderRecords": self.tasks_render_records,
                 "unpackRecords": self.tasks_unpack_records, "marks": self.tasks_marks,
@@ -1655,6 +1676,7 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usi
         Step::Rooms => room_step(system, run, id, &view).map(|s| (0, s)),
         Step::ContentHash => content_hash_step(system, run, id, &view).map(|s| (0, s)),
         Step::ContentPending => pending_step(system, run, id).map(|s| (0, s)),
+        Step::ChannelFaults => fault_step(system, run, id, &view).map(|s| (0, s)),
         Step::InputRenderRecords => input_step(system, run, RENDER_RECORD, id, &view).map(|s| (0, s)),
         Step::InputUnpackRecords => input_step(system, run, UNPACK_RECORD, id, &view).map(|s| (0, s)),
         Step::TaskChannels | Step::TaskRenderRecords | Step::TaskUnpackRecords | Step::TaskMarks => {
@@ -1906,6 +1928,31 @@ fn input_step(system: &dyn Host, run: &mut Run, type_: &str, id: &str, view: &Va
     Ok(false)
 }
 
+/// The step `channelFaults` (since 0.6.0-alpha.6): a channel with the state `failing` or a fault
+/// field of an earlier version gets its fault (`dms:ChannelFault`, from `lastError`, `errorRun` and
+/// the times; a `failing` channel keeps at least three errors, so its task stays) and its refused
+/// items (`dms:RejectedCases`) attached; the fields are emptied and `failing` becomes `active`, in
+/// one order ([`crate::fault::legacy_ops`]). The channel then drops out of the step's search. A
+/// fault without any time of its own takes the channel's last report, else its creation.
+fn fault_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
+    run.report.faults_channels += 1;
+    let fallback = attribute(view, CHANNEL, "lastSeenAt")
+        .and_then(Value::as_str)
+        .or_else(|| view.get("created_at").and_then(Value::as_str))
+        .unwrap_or(FALLBACK_TIME)
+        .to_string();
+    let (ops, done) = crate::fault::legacy_ops(id, view, &fallback, true);
+    order(system, run, ops)?;
+    run.report.faults_attached += u64::from(done.fault);
+    run.report.faults_rejected += u64::from(done.rejected);
+    run.report.faults_activated += u64::from(done.activated);
+    Ok(false)
+}
+
+/// The time of a fault of an earlier version that names none, on a channel without a report and
+/// without a creation time in its view.
+const FALLBACK_TIME: &str = "1970-01-01T00:00:00Z";
+
 /// Counts what a task operation did.
 fn count_task(run: &mut Run, outcome: task::Outcome) {
     use task::Outcome as O;
@@ -1920,8 +1967,8 @@ fn count_task(run: &mut Run, outcome: task::Outcome) {
     }
 }
 
-/// The step `tasks` (since 0.6.0-alpha.3), in four parts: failing channels whose room the module
-/// made, rendering and unpacking records given up, and final failure marks get the task of their
+/// The step `tasks` (since 0.6.0-alpha.3), in four parts: channels with a fault whose room the
+/// module made, rendering and unpacking records given up, and final failure marks get the task of their
 /// role, or their subject brought up to date; nothing is written where the task is in step. A task
 /// part of someone else is left and counted (`foreign`). Returns whether the step cannot bring the
 /// object over (never: an object without a task of its own is no failure).

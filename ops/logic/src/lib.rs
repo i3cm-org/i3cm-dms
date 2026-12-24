@@ -9,8 +9,10 @@
 //!   when the rendering succeeded, images (created by the carrier `system`) and `md`.
 //! * `createChannel` creates an inbound channel with its own room; `createScanSource`, the former
 //!   way, a channel of kind `scanner` with its scan source and readers. `setChannelState`,
-//!   `reportChannel`, `myChannels`, `mayIngest` and `adoptChannel` work on channels, and the
-//!   lifecycle hook `upgradeChannels` makes every scan source a channel (see [`channel`]).
+//!   `reportChannel`, `resolveChannel`, `myChannels`, `mayIngest` and `adoptChannel` work on
+//!   channels, and the lifecycle hook `upgradeChannels` makes every scan source a channel (see
+//!   [`channel`]); faults and refused items lie in types of their own on the channel (see
+//!   [`fault`]).
 //! * `addParts` and `finishUnpack` store what an unpacker takes out of an archive: its files as parts
 //!   of it, the record of the attempt (`dms:UnpackRecord`) and the table of contents.
 //! * `file` places a document in a room, or moves it between rooms, for a clerk of both rooms;
@@ -36,6 +38,7 @@
 pub mod channel;
 pub mod content;
 pub mod docling;
+pub mod fault;
 pub mod file;
 pub mod gone;
 pub mod import;
@@ -58,6 +61,7 @@ use serde_json::{Value, json};
 
 pub use channel::{adopt_channel, guard_channel, may_ingest, my_channels, report_channel, set_channel_state, upgrade_channels};
 pub use content::{guard_document, on_content};
+pub use fault::resolve_channel;
 pub use gone::on_gone;
 pub use import::import;
 pub use loose::align_rooms;
@@ -84,6 +88,10 @@ pub const UNPACK: &str = "dms:UnpackAttempt";
 pub const SCAN_SOURCE: &str = "dms:ScanSource";
 /// An inbound channel; a scan source is a facet of it since 0.6.0.
 pub const CHANNEL: &str = "dms:Channel";
+/// The fault of an inbound channel, attached to it (see [`fault`]).
+pub const CHANNEL_FAULT: &str = "dms:ChannelFault";
+/// The items ingesters reported as finally refused, attached to the channel (see [`fault`]).
+pub const REJECTED_CASES: &str = "dms:RejectedCases";
 pub const ROOM: &str = "base:Room";
 pub const BINDER: &str = "dms:Binder";
 pub const RENDER_RECORD: &str = "dms:RenderRecord";

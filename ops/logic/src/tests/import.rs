@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::fake::Fake;
-use crate::import;
+use crate::{Host, import};
 
 const NOW: &str = "2026-11-28T21:30:00Z";
 const SRC: &str = "5c0e0000-0000-4000-8000-000000000001";
@@ -476,11 +476,11 @@ fn import_into_a_channel() {
 }
 
 /// A paused channel answers `dms.channel_paused` (409, `wait`), a retired one
-/// `dms.channel_retired` (409, `stop`), before anything is written; a failing channel takes
-/// documents (conformance `import-channel-paused`, `import-channel-retired`,
-/// `report-failing-goes-on`).
+/// `dms.channel_retired` (409, `stop`), before anything is written; a channel with a fault takes
+/// documents, and so does one `failing` under an earlier version (conformance
+/// `import-channel-paused`, `import-channel-retired`, `report-failing-goes-on`).
 #[test]
-fn paused_and_retired_channels_take_nothing_failing_ones_do() {
+fn paused_and_retired_channels_take_nothing_faulty_ones_do() {
     for (state, id) in [("paused", "dms.channel_paused"), ("retired", "dms.channel_retired")] {
         let (caller, mut system) = hosts(vec![]);
         system.views.insert(SRC.into(), channel_view(state));
@@ -495,6 +495,86 @@ fn paused_and_retired_channels_take_nothing_failing_ones_do() {
     let (caller, mut system) = hosts(vec![]);
     system.views.insert(SRC.into(), channel_view("failing"));
     assert_eq!(import(&caller, &system, &params(), NOW).unwrap(), json!({ "id": DOC }));
+    let (caller, mut system) = hosts(vec![]);
+    system.views.insert(SRC.into(), with_fault(channel_view("active"), 5));
+    assert_eq!(import(&caller, &system, &params(), NOW).unwrap(), json!({ "id": DOC }));
+}
+
+/// A part of type `t` attached to a view.
+fn with_part(mut v: Value, t: &str, attrs: Value) -> Value {
+    v["types"].as_array_mut().unwrap().push(json!({ "type": t }));
+    v["parts"].as_array_mut().unwrap().push(json!({ "type": t, "attributes": attrs }));
+    v
+}
+
+fn with_fault(v: Value, run: i64) -> Value {
+    with_part(
+        v,
+        "dms:ChannelFault",
+        json!({ "code": "scanner.offline", "since": NOW, "lastAt": NOW, "run": run }),
+    )
+}
+
+/// An import into a channel that comes through takes the channel's fault off in the carrier's
+/// order, and its task in an order of its own from a fresh read; refused items stay. A channel
+/// `failing` under an earlier version gets its fields emptied, without a fault, and keeps its
+/// refused items in `dms:RejectedCases`. A channel without a fault gets no further write.
+#[test]
+fn an_import_takes_the_fault_and_the_task_off() {
+    let room_view = json!({ "id": ROOM, "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } });
+    let task = json!({ "subject": "s", "status": "open", "role": "dms:intakeResponsible" });
+    let faulty = with_part(
+        with_part(with_fault(channel_view("active"), 3), "tasks:Task", task.clone()),
+        "dms:RejectedCases",
+        json!({ "cases": [{ "code": "x", "ref": "a" }], "open": 1 }),
+    );
+    let (caller, mut system) = hosts(vec![]);
+    system.views.insert(SRC.into(), faulty);
+    system.views.insert(ROOM.into(), room_view.clone());
+    system.rooms = json!({ "dms": "r-dms" });
+    system.live = true;
+    import(&caller, &system, &params(), NOW).unwrap();
+    let first = system.orders.borrow()[0].clone();
+    assert_eq!(
+        first,
+        json!([
+            { "op": "update", "id": SRC, "types": { "dms:Channel": { "lastImportAt": NOW } } },
+            { "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC },
+            { "op": "detach", "id": SRC, "type": "dms:ChannelFault" },
+        ])
+    );
+    assert!(system.ops().contains(&json!({ "op": "detach", "id": SRC, "type": "tasks:Task" })));
+    let now = system.get(SRC).unwrap();
+    assert!(crate::view::has_type(&now, "dms:RejectedCases"));
+    assert!(!crate::view::has_type(&now, "dms:ChannelFault") && !crate::view::has_type(&now, "tasks:Task"));
+
+    // the fields of an earlier version: emptied in the same order, no fault attached first
+    let mut legacy = with_part(channel_view("failing"), "tasks:Task", task);
+    legacy["parts"][0]["attributes"]["errorRun"] = json!(3);
+    legacy["parts"][0]["attributes"]["rejectedCases"] = json!([{ "code": "x", "ref": "a" }]);
+    legacy["parts"][0]["attributes"]["rejectedOpen"] = json!(1);
+    let (caller, mut system) = hosts(vec![]);
+    system.views.insert(SRC.into(), legacy);
+    system.views.insert(ROOM.into(), room_view);
+    system.rooms = json!({ "dms": "r-dms" });
+    system.live = true;
+    import(&caller, &system, &params(), NOW).unwrap();
+    let first = system.orders.borrow()[0].clone();
+    assert_eq!(
+        first[0],
+        json!({ "op": "update", "id": SRC, "types": { "dms:Channel": { "state": "active", "errorRun": null, "rejectedCases": null, "rejectedOpen": null } } })
+    );
+    assert_eq!(
+        first[1],
+        json!({ "op": "attach", "id": SRC, "type": "dms:RejectedCases", "values": { "cases": [{ "code": "x", "ref": "a" }], "open": 1, "reportedAt": null } })
+    );
+    assert!(!system.ops().iter().any(|o| o["type"] == "dms:ChannelFault"));
+    assert!(system.ops().contains(&json!({ "op": "detach", "id": SRC, "type": "tasks:Task" })));
+
+    // no fault: the carrier's order as before, nothing else
+    let (caller, system) = hosts(vec![]);
+    import(&caller, &system, &params(), NOW).unwrap();
+    assert!(!system.ops().iter().any(|o| o["op"] == "detach"));
 }
 
 /// An id that is no channel (an unconverted, frozen scan source; any other object), a channel

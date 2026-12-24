@@ -141,12 +141,12 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   made by `createChannel`, wherever it lies for a channel adopted from another
   module. `name`, `kind` (searchable, free: `scanner`, `folder`, `upload`,
   `mailbox`, `phone`, …), `description`, `location`, `channelReaders`,
-  `state` (`active`, `paused`, `failing`, `retired`), the last import, report
-  and error (`lastImportAt`, `lastSeenAt`, `lastErrorAt`, `lastError`,
-  `lastErrorText`, `lastErrorBy`, `errorRun`), the refused items
-  (`rejectedCases`, `rejectedOpen`, `lastRejectedAt`), and
+  `state` (`active`, `paused`, `retired`), the last import and report
+  (`lastImportAt`, `lastSeenAt`), and
   `ingestTypes`/`ingestRooms` (what an ingester must be allowed to create
-  where). A document points to its channel at `channel` (opposite end
+  where). A fault of the stream and the items refused for good lie in types
+  of their own on the channel, `dms:ChannelFault` and `dms:RejectedCases`
+  (below). A document points to its channel at `channel` (opposite end
   `arrivals`). The module writes `channelRoom`, `kind`, `ingestTypes` and
   `ingestRooms` as its carrier only (see
   [operations.md](operations.md#channels-since-060-alpha1)). The ends carry
@@ -158,10 +158,35 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `dms:channelReader` (`dms:sourceReader` at a scan source) at `channelRoom`,
   made by the module, and a document with `channel` lies in the channel's room
   by the placement rule `documentsAtChannel`.
-  Since 0.6.0-alpha.3 `failingSince` holds when the channel turned `failing`
-  (written by `reportChannel`, emptied when it leaves `failing`), and a
-  channel whose room the module made carries a task (`tasks:Task`, role
-  `dms:intakeResponsible`) while it is failing (see [Tasks](#tasks-since-060-alpha3)).
+  A channel whose room the module made carries a task (`tasks:Task`, role
+  `dms:intakeResponsible`) while it is `active` and its fault counts three
+  errors in a row or more (see [Tasks](#tasks-since-060-alpha3)).
+  **Deprecated since 0.6.0-alpha.6:** the state `failing` and the fields
+  `failingSince`, `lastErrorAt`, `lastError`, `lastErrorText`, `lastErrorBy`,
+  `errorRun`, `rejectedCases`, `rejectedOpen`, `lastRejectedAt`, in which
+  versions up to 0.6.0-alpha.5 kept faults and refused items. The module no
+  longer writes them; the step `channelFaults` of `upgradeStock` moves them
+  into the two types, turns `failing` into `active` and empties them, and
+  `reportChannel`, `setChannelState`, `resolveChannel` and `import` do the same
+  for a channel the step has not reached yet. They stay declared (read only)
+  so that the step can read them, and `failing` stays a value of the
+  enumeration because the step's named filter compares with it (the kernel
+  refuses a literal that is no value of the enumeration). Both go in a later
+  version, once the stock is through.
+- `dms:ChannelFault` (since 0.6.0-alpha.6, requires `dms:Channel`): the run of
+  errors ingesters report. `code` (searchable), `text`, `reportedBy`: the last
+  error; `since`: the first error of the run, `lastAt` the last one; `run`:
+  the error reports in a row. `reportChannel` attaches it at the first error
+  and counts it on; a report `ok`, an `import` into the channel that comes
+  through, and `resolveChannel` take it off. Written by the module's carrier
+  only; channel readers, channel admins and `dms:intakeResponsible` read it.
+- `dms:RejectedCases` (since 0.6.0-alpha.6, requires `dms:Channel`): the items
+  ingesters reported as refused for good (`reportChannel` with `rejected`).
+  `cases` (`code`, the sender's key `ref`, never content; `at` and `ingester`
+  if reported; merged by `code` and `ref`, at most 1,000), `open` (counts on
+  beyond the cases kept), `reportedAt`. It stays when the stream works again
+  (unlike the fault): `dms:intakeResponsible` and channel admins clear it by
+  detaching the type or emptying `cases` and setting `open` to 0.
 - `dms:ScanSource`: a scanner or watched folder with its own room (`room`),
   directly below the module room. Since 0.6.0-alpha.1 a facet that requires
   `dms:Channel`: every scan source is a channel of kind `scanner` with the
@@ -275,7 +300,7 @@ The views "Open" and "By role" of the module `tasks` list them as well.
 
 | Filter | Type | Tasks |
 |---|---|---|
-| `intakeTasks` | `tasks:Task` | role `dms:intakeResponsible`: failing channels made by `dms` |
+| `intakeTasks` | `tasks:Task` | role `dms:intakeResponsible`: channels made by `dms` with a fault of three errors or more |
 | `preparationTasks` | `tasks:Task` | role `dms:preparationResponsible`: rendering and unpacking records given up |
 | `stockTasks` | `tasks:Task` | role `dms:stockResponsible`: final failure marks of `upgradeStock` |
 
@@ -293,7 +318,7 @@ recurrence or a parent. The writer is the carrier `system`, which reads the
 
 | Object | Open while | Role |
 |---|---|---|
-| `dms:Channel` whose room lies directly under the module room | `state` is `failing` | `dms:intakeResponsible` |
+| `dms:Channel` whose room lies directly under the module room | `state` is `active` and its `dms:ChannelFault` has `run` 3 or more (or `state` is `failing` of an earlier version not yet brought over) | `dms:intakeResponsible` |
 | `dms:RenderRecord` | `hasMd` false, `mdOutcome` `failed` with `mdTries` 3 or more at the last stage of its media type (`docling`, `convert` or `text`; not a PDF's text layer, which hands on to docling); a failure of docling after an earlier stage leaves the earlier `md` and gives nothing up | `dms:preparationResponsible` |
 | `dms:UnpackRecord` | no `unpackState`, `unpackOutcome` `failed` with `unpackTries` 3 or more | `dms:preparationResponsible` |
 | `dms:UpgradeFailure` | `tries` 3 or more (final), no `acceptedAt` | `dms:stockResponsible` |
@@ -360,7 +385,9 @@ default view: they are left out of the default search and found with `all=true` 
 | `unfiled` | documents without a document date, still to be filed; parts of archives are left out |
 | `binders` | binders by first letter with their documents (`items`: count, folder `documents` and tab `documents`); a file copied into a binder's folder becomes a document in it, linked at `items`: the drop needs the right to write the binder and to create documents (up to 0.4.3 it linked at the document's `concerns`, and reading the binder was enough) |
 | `sources` | scan sources by first letter with location, last import and their imported documents (since 0.6.0-alpha.1 no longer kept current: see `channels`) |
-| `channels` | channels by kind with state, location, last import, last report, last error, errors in a row, refused items and their documents (`arrivals`) |
+| `channels` | channels by kind with state, location, last import, last report and their documents (`arrivals`); up to 0.6.0-alpha.5 also the last error, errors in a row and refused items, now in the two views below |
+| `channelFaults` | channels with a fault (`dms:ChannelFault`) by kind: name, state, last error with its text, since, last at, errors in a row, reporting ingester (since 0.6.0-alpha.6) |
+| `rejectedCases` | channels with items refused for good (`dms:RejectedCases`) by kind: name, state, items open, last reported (since 0.6.0-alpha.6) |
 | `rendering` | rendering records by outcome, then tool family, with tool, tries, figures, `imagesPending` and docling after an earlier stage (`doclingOutcome`, `doclingTries`, `doclingBacklog`, `doclingNote`); each with its document |
 | `untextured` | rendering records of documents still without `md` that some renderer can handle (filter `needsMd`), each with its document |
 

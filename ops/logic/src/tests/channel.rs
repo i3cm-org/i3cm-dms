@@ -2,10 +2,11 @@ use serde_json::{Value, json};
 
 use super::fake::{Fake, atomically};
 use super::source::{keeper, room_maker, source_admin};
-use crate::channel::{FAILING_AFTER, MAX_LISTED, MAX_REJECTED_KEPT};
+use crate::channel::{MAX_LISTED, MAX_REJECTED_KEPT};
+use crate::fault::TASK_AFTER;
 use crate::{
     Host, adopt_channel, create_channel, create_scan_source, guard_channel, import, may_ingest, my_channels, report_channel,
-    set_channel_state, upgrade_channels,
+    resolve_channel, set_channel_state, upgrade_channels,
 };
 
 const NOW: &str = "2026-12-19T10:00:00Z";
@@ -28,6 +29,44 @@ fn with_attrs(mut v: Value, attrs: Value) -> Value {
         v["parts"][0]["attributes"][k] = x.clone();
     }
     v
+}
+
+/// A part of type `t` with `attrs` attached to a view.
+fn with_part(mut v: Value, t: &str, attrs: Value) -> Value {
+    v["types"].as_array_mut().unwrap().push(json!({ "type": t }));
+    v["parts"].as_array_mut().unwrap().push(json!({ "type": t, "attributes": attrs }));
+    v
+}
+
+/// The channel with a fault of `run` errors in a row, the last `imap.auth` at `NOW`.
+fn with_fault(v: Value, run: i64) -> Value {
+    with_part(
+        v,
+        "dms:ChannelFault",
+        json!({ "code": "imap.auth", "since": "2026-12-18T10:00:00Z", "lastAt": NOW, "run": run }),
+    )
+}
+
+/// The values the carrier's operations give `t` (an attach or an update), the last of them.
+fn written(system: &Fake, t: &str) -> Option<Value> {
+    system.ops().into_iter().rev().find_map(|o| {
+        if o["op"] == "attach" && o["type"] == t {
+            Some(o["values"].clone())
+        } else {
+            o["types"].get(t).cloned()
+        }
+    })
+}
+
+/// The attributes of part `t` of the channel as the live carrier reads it now; `None` without it.
+fn part_now(system: &Fake, t: &str) -> Option<Value> {
+    let v = system.get(CH).unwrap();
+    v["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["type"] == t)
+        .map(|p| p["attributes"].clone())
 }
 
 fn system_with(views: Vec<Value>) -> Fake {
@@ -207,63 +246,92 @@ fn admin_of(id: &str) -> Fake {
 fn set_channel_state_writes_in_the_callers_identity() {
     let system = system_with(vec![channel(CH, "S", "scanner", "active", Some(ROOM))]);
     let caller = admin_of(CH);
-    let out = set_channel_state(&caller, &system, &json!({ "channel": CH, "state": "paused" })).unwrap();
+    let out = set_channel_state(&caller, &system, &json!({ "channel": CH, "state": "paused" }), NOW).unwrap();
     assert_eq!(out, json!({ "channel": CH, "state": "paused", "previous": "active" }));
     assert_eq!(
         caller.ops(),
         vec![json!({ "op": "update", "id": CH, "types": { "dms:Channel": { "state": "paused" } } })]
     );
     assert!(system.ops().is_empty());
-    // active again also ends the run of errors; a retired channel may be made active again
-    for from in ["failing", "retired", "paused"] {
-        let system = system_with(vec![with_attrs(
-            channel(CH, "S", "scanner", from, Some(ROOM)),
-            json!({ "errorRun": 5 }),
-        )]);
+    // a retired channel may be made active again; only the state is written, a fault stays (it is
+    // resolved with resolveChannel)
+    for from in ["retired", "paused"] {
+        let system = system_with(vec![with_fault(channel(CH, "S", "scanner", from, Some(ROOM)), 5)]);
         let caller = admin_of(CH);
-        let out = set_channel_state(&caller, &system, &json!({ "channel": CH, "state": "active" })).unwrap();
+        let out = set_channel_state(&caller, &system, &json!({ "channel": CH, "state": "active" }), NOW).unwrap();
         assert_eq!(out["previous"], from);
-        assert_eq!(caller.ops()[0]["types"]["dms:Channel"], json!({ "state": "active", "errorRun": 0 }));
+        assert_eq!(
+            caller.ops(),
+            vec![json!({ "op": "update", "id": CH, "types": { "dms:Channel": { "state": "active" } } })]
+        );
+        assert!(system.ops().is_empty(), "{:?}", system.ops());
     }
+    // a channel `failing` under an earlier version: the carrier brings its fields over first
+    // (`active` with its fault), then the caller sets the state
+    let system = system_with(vec![with_attrs(
+        channel(CH, "S", "scanner", "failing", Some(ROOM)),
+        json!({ "errorRun": 5, "lastError": "imap.auth", "lastErrorAt": NOW }),
+    )]);
+    let caller = admin_of(CH);
+    let out = set_channel_state(&caller, &system, &json!({ "channel": CH, "state": "paused" }), NOW).unwrap();
+    assert_eq!(out, json!({ "channel": CH, "state": "paused", "previous": "failing" }));
+    assert_eq!(
+        system.ops()[..2],
+        [
+            json!({ "op": "update", "id": CH, "types": { "dms:Channel": { "state": "active", "errorRun": null, "lastError": null, "lastErrorAt": null } } }),
+            json!({ "op": "attach", "id": CH, "type": "dms:ChannelFault", "values": { "code": "imap.auth", "text": null, "since": NOW, "lastAt": NOW, "reportedBy": null, "run": 5 } }),
+        ]
+    );
+    assert_eq!(
+        caller.ops(),
+        vec![json!({ "op": "update", "id": CH, "types": { "dms:Channel": { "state": "paused" } } })]
+    );
+    // made active from `failing`: the carrier's write was enough
+    let system = system_with(vec![channel(CH, "S", "scanner", "failing", Some(ROOM))]);
+    let caller = admin_of(CH);
+    let out = set_channel_state(&caller, &system, &json!({ "channel": CH, "state": "active" }), NOW).unwrap();
+    assert_eq!(out["previous"], "failing");
+    assert!(caller.ops().is_empty());
 }
 
 #[test]
 fn set_channel_state_is_idempotent() {
     let system = system_with(vec![channel(CH, "S", "scanner", "retired", Some(ROOM))]);
     let caller = admin_of(CH);
-    let out = set_channel_state(&caller, &system, &json!({ "channel": CH, "state": "retired" })).unwrap();
+    let out = set_channel_state(&caller, &system, &json!({ "channel": CH, "state": "retired" }), NOW).unwrap();
     assert_eq!(out, json!({ "channel": CH, "state": "retired", "previous": "retired" }));
     assert!(caller.ops().is_empty());
 }
 
-/// `failing` is set only by reports (conformance `channel-state-failing`); unknown states, unknown
+/// `failing` is no state any more (conformance `channel-state-failing`); unknown states, unknown
 /// channels and callers without the right are refused before anything is written.
 #[test]
 fn set_channel_state_refusals() {
     let system = system_with(vec![channel(CH, "S", "scanner", "active", Some(ROOM))]);
     let caller = admin_of(CH);
     for state in [json!("failing"), json!("closed"), json!(3)] {
-        let e = set_channel_state(&caller, &system, &json!({ "channel": CH, "state": state })).unwrap_err();
+        let e = set_channel_state(&caller, &system, &json!({ "channel": CH, "state": state }), NOW).unwrap_err();
         assert!(
             e.contains("\"dms.bad_params\"") && e.contains("\"param\":\"state\"") && e.contains("\"status\":400"),
             "{e}"
         );
     }
-    let e = set_channel_state(&caller, &system, &json!({ "state": "paused" })).unwrap_err();
+    let e = set_channel_state(&caller, &system, &json!({ "state": "paused" }), NOW).unwrap_err();
     assert!(e.contains("\"param\":\"channel\""), "{e}");
     let e = set_channel_state(
         &caller,
         &system,
         &json!({ "channel": "c4a00000-0000-4000-8000-000000000099", "state": "paused" }),
+        NOW,
     )
     .unwrap_err();
     assert!(e.contains("\"dms.bad_channel\"") && e.contains("\"status\":404"), "{e}");
     // who cannot read the channel learns no more than for an unknown id; who reads it but may
     // not write it gets rights.denied
-    let e = set_channel_state(&Fake::default(), &system, &json!({ "channel": CH, "state": "paused" })).unwrap_err();
+    let e = set_channel_state(&Fake::default(), &system, &json!({ "channel": CH, "state": "paused" }), NOW).unwrap_err();
     assert!(e.contains("\"dms.bad_channel\"") && e.contains("\"status\":404"), "{e}");
     let reader = Fake::default().with(CH, json!({ "id": CH }));
-    let e = set_channel_state(&reader, &system, &json!({ "channel": CH, "state": "paused" })).unwrap_err();
+    let e = set_channel_state(&reader, &system, &json!({ "channel": CH, "state": "paused" }), NOW).unwrap_err();
     assert!(e.contains("\"rights.denied\"") && e.contains("\"status\":404"), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty() && reader.ops().is_empty());
 }
@@ -275,8 +343,8 @@ fn report(system: &Fake, p: Value) -> Result<Value, String> {
     report_channel(&importer(&[ROOM]), system, &p, NOW)
 }
 
-/// A success: `lastSeenAt`, the run of errors ended (conformance `report-ok`), with the version
-/// read, so that two reports at once lose no count.
+/// A success: `lastSeenAt` (conformance `report-ok`), with the version read, so that two reports at
+/// once lose no count.
 #[test]
 fn report_ok() {
     let system = system_with(vec![channel(CH, "S", "scanner", "active", Some(ROOM))]);
@@ -284,66 +352,118 @@ fn report_ok() {
     assert_eq!(out, json!({ "channel": CH, "state": "active", "errorRun": 0 }));
     assert_eq!(
         system.orders.borrow()[0],
-        json!({ "ops": [{ "op": "update", "id": CH, "types": { "dms:Channel": { "lastSeenAt": NOW, "errorRun": 0 } } }],
+        json!({ "ops": [{ "op": "update", "id": CH, "types": { "dms:Channel": { "lastSeenAt": NOW } } }],
                 "expectVersions": { CH: 4 } })
+    );
+    assert_eq!(system.orders.borrow().len(), 1);
+}
+
+/// The first error report attaches the fault (`dms:ChannelFault`) in the report's order; the
+/// channel's state stays `active`, and one error is no task.
+#[test]
+fn a_first_error_attaches_the_fault() {
+    let system = system_with(vec![channel(CH, "S", "scanner", "active", Some(ROOM))]);
+    let p = json!({ "channel": CH, "error": { "code": "scanner.offline", "text": "no answer" }, "ingester": "desk-1" });
+    let out = report(&system, p).unwrap();
+    assert_eq!(out, json!({ "channel": CH, "state": "active", "errorRun": 1 }));
+    assert_eq!(
+        system.orders.borrow()[0],
+        json!({ "ops": [
+            { "op": "update", "id": CH, "types": { "dms:Channel": { "lastSeenAt": NOW } } },
+            { "op": "attach", "id": CH, "type": "dms:ChannelFault",
+              "values": { "code": "scanner.offline", "text": "no answer", "since": NOW, "lastAt": NOW, "reportedBy": "desk-1", "run": 1 } },
+        ], "expectVersions": { CH: 4 } })
+    );
+    assert_eq!(system.orders.borrow().len(), 1, "no task at the first error");
+}
+
+/// Error reports in a row count the fault on and keep its last error current (conformance
+/// `report-failing-goes-on`; the import into a channel with a fault is in the tests of `import`);
+/// the state never changes; a success from any ingester takes the fault off.
+#[test]
+fn errors_in_a_row_count_on_the_fault_and_a_success_takes_it_off() {
+    const LATER: &str = "2026-12-19T11:00:00Z";
+    let system = system_with(vec![channel(CH, "S", "scanner", "active", Some(ROOM))]);
+    let caller = importer(&[ROOM]);
+    for n in 1..=TASK_AFTER + 1 {
+        let at = if n == 1 { NOW } else { LATER };
+        let p = json!({ "channel": CH, "error": { "code": "scanner.offline", "text": "no answer" }, "ingester": "desk-1" });
+        let out = report_channel(&caller, &system, &p, at).unwrap();
+        assert_eq!(out, json!({ "channel": CH, "state": "active", "errorRun": n }));
+    }
+    let f = part_now(&system, "dms:ChannelFault").unwrap();
+    assert_eq!(
+        (f["code"].clone(), f["since"].clone(), f["lastAt"].clone(), f["run"].clone()),
+        (json!("scanner.offline"), json!(NOW), json!(LATER), json!(TASK_AFTER + 1))
+    );
+    // no ingester and no text named: both emptied
+    let out = report_channel(&caller, &system, &json!({ "channel": CH, "error": { "code": "imap.auth" } }), LATER).unwrap();
+    assert_eq!(out["errorRun"], TASK_AFTER + 2);
+    let u = written(&system, "dms:ChannelFault").unwrap();
+    assert_eq!(
+        u,
+        json!({ "code": "imap.auth", "text": null, "lastAt": LATER, "reportedBy": null, "run": TASK_AFTER + 2 })
+    );
+    assert_eq!(part_now(&system, "dms:Channel").unwrap()["state"], "active");
+    // a success from any ingester ends it
+    let out = report_channel(
+        &caller,
+        &system,
+        &json!({ "channel": CH, "ok": true, "ingester": "service" }),
+        LATER,
+    )
+    .unwrap();
+    assert_eq!(out, json!({ "channel": CH, "state": "active", "errorRun": 0 }));
+    assert!(
+        system
+            .ops()
+            .contains(&json!({ "op": "detach", "id": CH, "type": "dms:ChannelFault" }))
+    );
+    assert_eq!(part_now(&system, "dms:ChannelFault"), None);
+    // a fault attached again names every attribute (the kernel would bring back earlier values)
+    report_channel(&caller, &system, &json!({ "channel": CH, "error": { "code": "x" } }), LATER).unwrap();
+    assert_eq!(
+        written(&system, "dms:ChannelFault").unwrap(),
+        json!({ "code": "x", "text": null, "since": LATER, "lastAt": LATER, "reportedBy": null, "run": 1 })
     );
 }
 
-/// Three error reports in a row turn an active channel failing (conformance
-/// `report-failing-goes-on`; the import into the failing channel is in the tests of `import`); a
-/// success turns it back.
-#[test]
-fn errors_in_a_row_turn_a_channel_failing_and_a_success_back() {
-    let mut view = channel(CH, "S", "scanner", "active", Some(ROOM));
-    for n in 1..=FAILING_AFTER {
-        let system = system_with(vec![view.clone()]);
-        let p = json!({ "channel": CH, "error": { "code": "scanner.offline", "text": "no answer" }, "ingester": "desk-1" });
-        let out = report(&system, p).unwrap();
-        let expected = if n < FAILING_AFTER { "active" } else { "failing" };
-        assert_eq!(out, json!({ "channel": CH, "state": expected, "errorRun": n }));
-        let u = update_of(&system);
-        assert_eq!(
-            (
-                u["lastErrorAt"].clone(),
-                u["lastError"].clone(),
-                u["lastErrorText"].clone(),
-                u["lastErrorBy"].clone()
-            ),
-            (json!(NOW), json!("scanner.offline"), json!("no answer"), json!("desk-1"))
-        );
-        view = with_attrs(view, json!({ "errorRun": n, "state": expected }));
-    }
-    // one more error keeps it failing and counts on
-    let system = system_with(vec![view.clone()]);
-    let out = report(&system, json!({ "channel": CH, "error": { "code": "scanner.offline" } })).unwrap();
-    assert_eq!(out, json!({ "channel": CH, "state": "failing", "errorRun": FAILING_AFTER + 1 }));
-    assert_eq!(update_of(&system)["lastErrorBy"], Value::Null, "no ingester named: cleared");
-    // a success from any ingester ends it
-    let system = system_with(vec![view]);
-    let out = report(&system, json!({ "channel": CH, "ok": true, "ingester": "service" })).unwrap();
-    assert_eq!(out, json!({ "channel": CH, "state": "active", "errorRun": 0 }));
-    assert_eq!(update_of(&system)["state"], "active");
-}
-
-/// A paused or retired channel keeps its state; the report is recorded and the answer's state
-/// tells the ingester to hold its items (conformance `report-paused`).
+/// A paused or retired channel keeps its state; the report is recorded (its fault counted on or
+/// taken off) and the answer's state tells the ingester to hold its items (conformance
+/// `report-paused`).
 #[test]
 fn paused_and_retired_channels_keep_their_state() {
     for state in ["paused", "retired"] {
-        let system = system_with(vec![with_attrs(
-            channel(CH, "S", "scanner", state, Some(ROOM)),
-            json!({ "errorRun": 2 }),
-        )]);
+        let system = system_with(vec![with_fault(channel(CH, "S", "scanner", state, Some(ROOM)), 2)]);
         let out = report(&system, json!({ "channel": CH, "ok": true })).unwrap();
         assert_eq!(out, json!({ "channel": CH, "state": state, "errorRun": 0 }));
-        let system = system_with(vec![with_attrs(
-            channel(CH, "S", "scanner", state, Some(ROOM)),
-            json!({ "errorRun": 2 }),
-        )]);
+        assert_eq!(part_now(&system, "dms:ChannelFault"), None);
+        let system = system_with(vec![with_fault(channel(CH, "S", "scanner", state, Some(ROOM)), 2)]);
         let out = report(&system, json!({ "channel": CH, "error": { "code": "imap.auth" } })).unwrap();
         assert_eq!(out, json!({ "channel": CH, "state": state, "errorRun": 3 }));
-        assert!(update_of(&system).get("state").is_none());
+        assert!(written(&system, "dms:Channel").unwrap().get("state").is_none());
     }
+}
+
+/// A report on a channel `failing` under an earlier version brings its fields over first (`active`
+/// with its fault) and counts on from there.
+#[test]
+fn a_report_brings_the_fields_of_an_earlier_version_over() {
+    let system = system_with(vec![with_attrs(
+        channel(CH, "S", "scanner", "failing", Some(ROOM)),
+        json!({ "errorRun": 4, "lastError": "imap.auth", "lastErrorAt": "2026-12-18T10:00:00Z", "failingSince": "2026-12-18T09:00:00Z",
+                "rejectedCases": [{ "code": "x", "ref": "a" }], "rejectedOpen": 1 }),
+    )]);
+    let out = report(&system, json!({ "channel": CH, "error": { "code": "imap.auth" } })).unwrap();
+    assert_eq!(out, json!({ "channel": CH, "state": "active", "errorRun": 5 }));
+    let c = part_now(&system, "dms:Channel").unwrap();
+    assert_eq!(c, json!({ "name": "S", "kind": "scanner", "state": "active", "lastSeenAt": NOW }));
+    let f = part_now(&system, "dms:ChannelFault").unwrap();
+    assert_eq!((f["since"].clone(), f["run"].clone()), (json!("2026-12-18T09:00:00Z"), json!(5)));
+    assert_eq!(
+        part_now(&system, "dms:RejectedCases").unwrap(),
+        json!({ "cases": [{ "code": "x", "ref": "a" }], "open": 1, "reportedAt": null })
+    );
 }
 
 #[test]
@@ -356,14 +476,15 @@ fn imported_sets_the_last_import() {
     assert!(update_of(&system).get("lastImportAt").is_none());
 }
 
-/// Refused items are merged by code and ref into the channel's cases and counted in
-/// `rejectedOpen`; a report repeated after a lost answer adds nothing; they leave the state and the
-/// run of errors alone.
+/// Refused items are merged by code and ref into `cases` of `dms:RejectedCases` (attached at the
+/// first) and counted in `open`; a report repeated after a lost answer adds nothing; they leave the
+/// state and the fault alone.
 #[test]
 fn rejected_items_are_merged_and_counted() {
-    let view = with_attrs(
-        channel(CH, "S", "mailbox", "active", Some(ROOM)),
-        json!({ "errorRun": 1, "rejectedCases": [{ "code": "dms.concern_not_readable", "ref": "<a@x>" }], "rejectedOpen": 1 }),
+    let view = with_part(
+        with_fault(channel(CH, "S", "mailbox", "active", Some(ROOM)), 1),
+        "dms:RejectedCases",
+        json!({ "cases": [{ "code": "dms.concern_not_readable", "ref": "<a@x>" }], "open": 1 }),
     );
     let system = system_with(vec![view]);
     let p = json!({ "channel": CH, "error": { "code": "imap.connect" }, "ingester": "addon", "rejected": [
@@ -373,19 +494,20 @@ fn rejected_items_are_merged_and_counted() {
     ] });
     let out = report(&system, p).unwrap();
     assert_eq!(out, json!({ "channel": CH, "state": "active", "errorRun": 2 }));
-    let u = update_of(&system);
+    let u = written(&system, "dms:RejectedCases").unwrap();
     assert_eq!(
-        u["rejectedCases"],
+        u["cases"],
         json!([
             { "code": "dms.concern_not_readable", "ref": "<a@x>" },
             { "code": "dms.concern_not_readable", "ref": "<b@x>", "at": "2026-12-17T15:00:00Z", "ingester": "addon" },
         ])
     );
-    assert_eq!((u["rejectedOpen"].clone(), u["lastRejectedAt"].clone()), (json!(2), json!(NOW)));
+    assert_eq!((u["open"].clone(), u["reportedAt"].clone()), (json!(2), json!(NOW)));
     // the same report again adds nothing
-    let view = with_attrs(
+    let view = with_part(
         channel(CH, "S", "mailbox", "active", Some(ROOM)),
-        json!({ "rejectedCases": u["rejectedCases"], "rejectedOpen": 2 }),
+        "dms:RejectedCases",
+        json!({ "cases": u["cases"], "open": 2 }),
     );
     let system = system_with(vec![view]);
     report(
@@ -393,15 +515,15 @@ fn rejected_items_are_merged_and_counted() {
         json!({ "channel": CH, "ok": true, "rejected": [{ "code": "dms.concern_not_readable", "ref": "<b@x>" }] }),
     )
     .unwrap();
-    let u = update_of(&system);
-    assert!(u.get("rejectedOpen").is_none() && u.get("rejectedCases").is_none(), "{u}");
+    assert_eq!(written(&system, "dms:RejectedCases"), None);
     // beyond the cases kept, the count goes on
     let full: Vec<Value> = (0..MAX_REJECTED_KEPT)
         .map(|i| json!({ "code": "x", "ref": format!("r{i}") }))
         .collect();
-    let view = with_attrs(
+    let view = with_part(
         channel(CH, "S", "mailbox", "active", Some(ROOM)),
-        json!({ "rejectedCases": full, "rejectedOpen": MAX_REJECTED_KEPT }),
+        "dms:RejectedCases",
+        json!({ "cases": full, "open": MAX_REJECTED_KEPT }),
     );
     let system = system_with(vec![view]);
     report(
@@ -409,9 +531,45 @@ fn rejected_items_are_merged_and_counted() {
         json!({ "channel": CH, "ok": true, "rejected": [{ "code": "x", "ref": "new" }] }),
     )
     .unwrap();
-    let u = update_of(&system);
-    assert_eq!(u["rejectedCases"].as_array().unwrap().len(), MAX_REJECTED_KEPT);
-    assert_eq!(u["rejectedOpen"], MAX_REJECTED_KEPT as u64 + 1);
+    let u = written(&system, "dms:RejectedCases").unwrap();
+    assert_eq!(u["cases"].as_array().unwrap().len(), MAX_REJECTED_KEPT);
+    assert_eq!(u["open"], MAX_REJECTED_KEPT as u64 + 1);
+    // the first refused item attaches the type, with every attribute named
+    let system = system_with(vec![channel(CH, "S", "mailbox", "active", Some(ROOM))]);
+    report(
+        &system,
+        json!({ "channel": CH, "ok": true, "rejected": [{ "code": "x", "ref": "a" }] }),
+    )
+    .unwrap();
+    assert!(
+        system
+            .ops()
+            .contains(&json!({ "op": "attach", "id": CH, "type": "dms:RejectedCases",
+        "values": { "cases": [{ "code": "x", "ref": "a" }], "open": 1, "reportedAt": NOW } }))
+    );
+}
+
+/// Refused items stay when the stream works again (a person clears them); only the fault goes.
+#[test]
+fn refused_items_stay_when_the_stream_works_again() {
+    let view = with_part(
+        with_fault(channel(CH, "S", "mailbox", "active", Some(ROOM)), 2),
+        "dms:RejectedCases",
+        json!({ "cases": [{ "code": "x", "ref": "a" }], "open": 1 }),
+    );
+    let system = system_with(vec![view]);
+    report(&system, json!({ "channel": CH, "ok": true })).unwrap();
+    assert_eq!(part_now(&system, "dms:ChannelFault"), None);
+    assert_eq!(
+        part_now(&system, "dms:RejectedCases"),
+        Some(json!({ "cases": [{ "code": "x", "ref": "a" }], "open": 1 }))
+    );
+    assert!(
+        !system
+            .ops()
+            .iter()
+            .any(|o| o["type"] == "dms:RejectedCases" || o["types"].get("dms:RejectedCases").is_some())
+    );
 }
 
 #[test]
@@ -1185,7 +1343,7 @@ fn the_hook_goes_on_in_sections_with_the_carriers_rights() {
 #[test]
 fn module_declares_channels() {
     let flat = super::module_flat();
-    for op in ["setChannelState", "reportChannel", "myChannels", "mayIngest"] {
+    for op in ["setChannelState", "reportChannel", "resolveChannel", "myChannels", "mayIngest"] {
         assert!(flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["system"] }}"#)), "{op}");
     }
     assert!(flat.contains(r#"{ name: "createChannel", impersonates: ["rooms", "system"] }"#));
@@ -1234,6 +1392,7 @@ fn module_declares_channels() {
         "createChannel",
         "setChannelState",
         "reportChannel",
+        "resolveChannel",
         "myChannels",
         "mayIngest",
         "adoptChannel",
@@ -1305,16 +1464,42 @@ fn module_declares_channels() {
         types.contains(r#"@ns("dms") @noFreeze @defaultView({ icon: "channel.svg", views: ["dms:channels"] }) export class Channel {"#)
     );
     assert!(types.contains(r#"channel?: Ref<Channel, "arrivals", "0..n">;"#));
+    // `failing` stays declared while the stock may still carry it: the named filters of the upgrade
+    // compare with it, and the kernel refuses a literal that is no value of the enumeration
     assert!(types.contains(r#"@indexed state!: Enum<"active" | "paused" | "failing" | "retired">;"#));
+    // the fault and the refused items: facets of the channel, written by the module's carrier only
+    assert!(types.contains(r#"@ns("dms") @requires(Channel) export class ChannelFault {"#));
+    assert!(types.contains(r#"@ns("dms") @requires(Channel) export class RejectedCases {"#));
+    assert!(keeper.contains(
+        r#"{ sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:ChannelFault", "dms:RejectedCases"], room: "root" }"#
+    ));
+    let profiles = &flat[flat.find("export const profiles").unwrap()..flat.find("export const carriers").unwrap()];
+    assert_eq!(
+        profiles
+            .matches(r#""create", "write", "delete"], types: ["dms:ChannelFault""#)
+            .count(),
+        1,
+        "only the carrier attaches a fault"
+    );
+    assert!(!profiles.contains(r#""create"], types: ["dms:RejectedCases""#));
+    assert!(profile("intakeResponsible").contains(r#"{ sign: "+", art: ["read"], types: ["dms:ChannelFault"], room: "root" }"#));
+    assert!(
+        profile("intakeResponsible")
+            .contains(r#"{ sign: "+", art: ["read", "write", "delete"], types: ["dms:RejectedCases"], room: "root" }"#)
+    );
+    for reader in ["channelReader", "sourceReader", "readerGrantor"] {
+        assert!(profile(reader).contains(r#""dms:ChannelFault", "dms:RejectedCases"]"#), "{reader}");
+    }
 }
 
 /// A report that changes nothing (repeated within the same second, no new refused case) writes
 /// nothing; a time of a refused case is kept in UTC with seconds.
 #[test]
 fn a_report_without_news_writes_nothing_and_times_are_utc() {
-    let view = with_attrs(
-        channel(CH, "S", "mailbox", "active", Some(ROOM)),
-        json!({ "lastSeenAt": NOW, "errorRun": 0, "rejectedCases": [{ "code": "x", "ref": "a" }], "rejectedOpen": 1 }),
+    let view = with_part(
+        with_attrs(channel(CH, "S", "mailbox", "active", Some(ROOM)), json!({ "lastSeenAt": NOW })),
+        "dms:RejectedCases",
+        json!({ "cases": [{ "code": "x", "ref": "a" }], "open": 1 }),
     );
     let system = system_with(vec![view]);
     let out = report(
@@ -1328,7 +1513,10 @@ fn a_report_without_news_writes_nothing_and_times_are_utc() {
     let system = system_with(vec![channel(CH, "S", "mailbox", "active", Some(ROOM))]);
     let p = json!({ "channel": CH, "ok": true, "rejected": [{ "code": "x", "ref": "b", "at": "2026-12-17T16:30:00.250+01:00" }] });
     report(&system, p).unwrap();
-    assert_eq!(update_of(&system)["rejectedCases"][0]["at"], "2026-12-17T15:30:00Z");
+    assert_eq!(
+        written(&system, "dms:RejectedCases").unwrap()["cases"][0]["at"],
+        "2026-12-17T15:30:00Z"
+    );
 }
 
 /// `truncated` when the cap cuts the list.
@@ -1976,6 +2164,8 @@ fn keeper_reads() -> Vec<String> {
         "dms:Document",
         "dms:Image",
         "dms:Channel",
+        "dms:ChannelFault",
+        "dms:RejectedCases",
         "dms:ScanSource",
         "dms:Binder",
         "dms:RenderRecord",
@@ -2080,12 +2270,17 @@ fn task_ops(system: &Fake) -> Vec<Value> {
         .collect()
 }
 
-/// A channel dms made turns failing at the third error report in a row: the carrier attaches the
-/// task of `dms:intakeResponsible` in the same order, with a one-line subject naming the channel
-/// and since when it fails; later reports keep the subject current; a report that the stream works
-/// again takes the task off.
+/// The subject of the task of channel "Scanner 2" with the fault of [`with_fault`] at `run`.
+fn subject_at(run: i64) -> String {
+    format!("Channel \"Scanner 2\" failing since 2026-12-18T10:00:00Z; {run} errors in a row, last imap.auth at {NOW}")
+}
+
+/// A channel dms made gets the task of `dms:intakeResponsible` at the third error report in a row,
+/// in an order of the carrier's own after the report's, with a one-line subject naming the channel
+/// and since when its errors run; later reports keep the subject current; a report that the stream
+/// works again takes fault and task off.
 #[test]
-fn a_failing_channel_carries_the_task_of_the_intake_role() {
+fn the_third_error_attaches_the_task() {
     let room = "r-ch-own";
     let report_error = |system: &Fake| {
         report_channel(
@@ -2096,57 +2291,130 @@ fn a_failing_channel_carries_the_task_of_the_intake_role() {
         )
         .unwrap()
     };
-    let v = with_attrs(channel(CH, "Scanner 2", "folder", "active", Some(room)), json!({ "errorRun": 2 }));
+    let v = with_fault(channel(CH, "Scanner 2", "folder", "active", Some(room)), 2);
     let mut system = tenant_with(v.clone(), room);
     system.live = true;
-    assert_eq!(report_error(&system)["state"], "failing");
-    let subject = format!("Channel \"Scanner 2\" failing since {NOW}; 3 errors in a row, last imap.auth at {NOW}");
-    assert_eq!(update_of(&system)["failingSince"], json!(NOW));
+    let out = report_error(&system);
+    assert_eq!(
+        (out["state"].clone(), out["errorRun"].clone(), out["task"].clone()),
+        (json!("active"), json!(3), json!("attached"))
+    );
     assert_eq!(
         task_ops(&system),
-        vec![crate::task::attach_ops(CH, &subject, "dms:intakeResponsible")[0].clone()]
+        vec![crate::task::attach_ops(CH, &subject_at(3), "dms:intakeResponsible")[0].clone()]
     );
     // the report's order, bound to the version read, then the task's own, planned from a fresh read
     assert_eq!(system.orders.borrow().len(), 2);
     assert_eq!(system.orders.borrow()[0]["expectVersions"][CH], json!(4));
 
     // the next error: the subject follows
-    let failing = with_attrs(
-        channel(CH, "Scanner 2", "folder", "failing", Some(room)),
-        json!({ "errorRun": 3, "failingSince": NOW, "lastError": "imap.auth", "lastErrorAt": NOW }),
-    );
-    let mut system = tenant_with(with_task(failing.clone(), "dms:intakeResponsible", &subject), room);
+    let faulty = with_fault(channel(CH, "Scanner 2", "folder", "active", Some(room)), 3);
+    let mut system = tenant_with(with_task(faulty.clone(), "dms:intakeResponsible", &subject_at(3)), room);
     system.live = true;
     report_error(&system);
     assert_eq!(
         task_ops(&system),
-        vec![json!({ "op": "update", "id": CH, "types": { "tasks:Task": { "subject": subject.replace("3 errors", "4 errors") } } })]
+        vec![json!({ "op": "update", "id": CH, "types": { "tasks:Task": { "subject": subject_at(4) } } })]
     );
-    // the stream works again: active, the task comes off, failingSince ends
-    let mut system = tenant_with(with_task(failing.clone(), "dms:intakeResponsible", &subject), room);
+    // the stream works again: fault and task come off
+    let mut system = tenant_with(with_task(faulty.clone(), "dms:intakeResponsible", &subject_at(3)), room);
     system.live = true;
     report_channel(&importer(&[room]), &system, &json!({ "channel": CH, "ok": true }), NOW).unwrap();
-    assert_eq!(update_of(&system)["failingSince"], Value::Null);
-    assert!(update_of(&system).get("failingSince").is_some());
+    assert!(
+        system
+            .ops()
+            .contains(&json!({ "op": "detach", "id": CH, "type": "dms:ChannelFault" }))
+    );
     assert_eq!(task_ops(&system), vec![json!({ "op": "detach", "id": CH, "type": "tasks:Task" })]);
 
-    // set back by hand (paused, retired, active) while failing: the task comes off as well
-    for state in ["paused", "retired", "active"] {
-        let mut system = tenant_with(with_task(failing.clone(), "dms:intakeResponsible", &subject), room);
+    // paused or retired: the task comes off, the fault stays
+    for state in ["paused", "retired"] {
+        let mut system = tenant_with(with_task(faulty.clone(), "dms:intakeResponsible", &subject_at(3)), room);
         let mut caller = Fake {
             may_on: vec![(CH.into(), "write@dms:Channel".into())],
             ..Fake::default()
         }
         .with(CH, json!({ "id": CH }));
         system.share_live(&mut caller);
-        set_channel_state(&caller, &system, &json!({ "channel": CH, "state": state })).unwrap();
-        assert_eq!(caller.ops()[0]["types"]["dms:Channel"]["failingSince"], Value::Null, "{state}");
+        set_channel_state(&caller, &system, &json!({ "channel": CH, "state": state }), NOW).unwrap();
         assert_eq!(
             task_ops(&system),
             vec![json!({ "op": "detach", "id": CH, "type": "tasks:Task" })],
             "{state}"
         );
+        assert!(part_now(&system, "dms:ChannelFault").is_some(), "{state}");
     }
+    // active again with its fault: the task comes back
+    let paused = with_fault(channel(CH, "Scanner 2", "folder", "paused", Some(room)), 3);
+    let mut system = tenant_with(paused, room);
+    let mut caller = Fake {
+        may_on: vec![(CH.into(), "write@dms:Channel".into())],
+        ..Fake::default()
+    }
+    .with(CH, json!({ "id": CH }));
+    system.share_live(&mut caller);
+    let out = set_channel_state(&caller, &system, &json!({ "channel": CH, "state": "active" }), NOW).unwrap();
+    assert_eq!(out["task"], "attached");
+}
+
+/// `resolveChannel` takes fault and task off, for a caller who may write the channel; refused items
+/// stay. A channel without a fault answers `resolved: false` and writes nothing. Unknown channels
+/// and channels the caller cannot read are `dms.bad_channel`, a reader without the right to write
+/// gets `rights.denied`, before anything is written.
+#[test]
+fn resolve_channel_takes_both_off() {
+    let room = "r-ch-own";
+    let v = with_part(
+        with_task(
+            with_fault(channel(CH, "Scanner 2", "folder", "active", Some(room)), 4),
+            "dms:intakeResponsible",
+            &subject_at(4),
+        ),
+        "dms:RejectedCases",
+        json!({ "cases": [{ "code": "x", "ref": "a" }], "open": 1 }),
+    );
+    let mut system = tenant_with(v.clone(), room);
+    system.live = true;
+    let out = resolve_channel(&admin_of(CH), &system, &json!({ "channel": CH }), NOW).unwrap();
+    assert_eq!(out, json!({ "channel": CH, "resolved": true, "task": "detached" }));
+    assert_eq!(
+        system.orders.borrow()[0],
+        json!({ "ops": [{ "op": "detach", "id": CH, "type": "dms:ChannelFault" }], "expectVersions": { CH: 4 } })
+    );
+    assert_eq!(task_ops(&system), vec![json!({ "op": "detach", "id": CH, "type": "tasks:Task" })]);
+    assert!(part_now(&system, "dms:RejectedCases").is_some());
+    // again: nothing to resolve
+    let out = resolve_channel(&admin_of(CH), &system, &json!({ "channel": CH }), NOW).unwrap();
+    assert_eq!(out, json!({ "channel": CH, "resolved": false }));
+    // a channel `failing` under an earlier version: its fields are emptied, no fault attached
+    let legacy = with_attrs(
+        channel(CH, "Scanner 2", "folder", "failing", Some(room)),
+        json!({ "errorRun": 3, "lastError": "imap.auth", "lastErrorAt": NOW }),
+    );
+    let mut system = tenant_with(with_task(legacy, "dms:intakeResponsible", "old"), room);
+    system.live = true;
+    let out = resolve_channel(&admin_of(CH), &system, &json!({ "channel": CH }), NOW).unwrap();
+    assert_eq!(out, json!({ "channel": CH, "resolved": true, "task": "detached" }));
+    assert!(!system.ops().iter().any(|o| o["op"] == "attach"), "{:?}", system.ops());
+    assert_eq!(part_now(&system, "dms:Channel").unwrap()["state"], "active");
+    // refusals
+    let system = system_with(vec![with_fault(channel(CH, "S", "scanner", "active", Some(ROOM)), 4)]);
+    let e = resolve_channel(&admin_of(CH), &system, &json!({}), NOW).unwrap_err();
+    assert!(e.contains("\"param\":\"channel\""), "{e}");
+    let e = resolve_channel(
+        &admin_of(CH),
+        &system,
+        &json!({ "channel": "c4a00000-0000-4000-8000-000000000099" }),
+        NOW,
+    )
+    .unwrap_err();
+    assert!(e.contains("\"dms.bad_channel\"") && e.contains("\"status\":404"), "{e}");
+    let e = resolve_channel(&Fake::default(), &system, &json!({ "channel": CH }), NOW).unwrap_err();
+    assert!(e.contains("\"dms.bad_channel\""), "{e}");
+    let reader = Fake::default().with(CH, json!({ "id": CH }));
+    let e = resolve_channel(&reader, &system, &json!({ "channel": CH }), NOW).unwrap_err();
+    assert!(e.contains("\"rights.denied\""), "{e}");
+    assert!(system.ops().is_empty());
 }
 
 /// No task on an adopted channel (its module runs the process and may attach its own), and a task
@@ -2162,32 +2430,31 @@ fn the_task_of_a_failing_channel_leaves_others_alone() {
         )
         .unwrap()
     };
-    let v = with_attrs(
-        channel(CH, "info@", "mailbox", "active", Some(ADOPTED_ROOM)),
-        json!({ "errorRun": 2 }),
-    );
+    let v = with_fault(channel(CH, "info@", "mailbox", "active", Some(ADOPTED_ROOM)), 2);
     let system = tenant_with(v, ADOPTED_ROOM);
-    assert_eq!(report_error(&system, ADOPTED_ROOM)["state"], "failing");
+    assert_eq!(report_error(&system, ADOPTED_ROOM)["errorRun"], 3);
     assert!(task_ops(&system).is_empty(), "{:?}", system.ops());
 
     let room = "r-ch-own";
-    for state in ["active", "failing"] {
-        let v = with_attrs(channel(CH, "Scanner", "folder", state, Some(room)), json!({ "errorRun": 2 }));
+    for v in [
+        with_fault(channel(CH, "Scanner", "folder", "active", Some(room)), 2),
+        with_attrs(channel(CH, "Scanner", "folder", "failing", Some(room)), json!({ "errorRun": 2 })),
+    ] {
         let system = tenant_with(with_task(v.clone(), "mail:owner", "theirs"), room);
         report_error(&system, room);
-        assert!(task_ops(&system).is_empty(), "{state}: {:?}", system.ops());
+        assert!(task_ops(&system).is_empty(), "{:?}", system.ops());
         let system = tenant_with(with_task(v, "mail:owner", "theirs"), room);
         report_channel(&importer(&[room]), &system, &json!({ "channel": CH, "ok": true }), NOW).unwrap();
-        assert!(task_ops(&system).is_empty(), "{state}: {:?}", system.ops());
+        assert!(task_ops(&system).is_empty(), "{:?}", system.ops());
     }
 }
 
 /// A task write the carrier may not make (no right on `tasks:Task`, or no module `tasks`) never
-/// stops the report: the channel turns failing all the same, and the answer says `denied`.
+/// stops the report: the fault counts on all the same, and the answer says `denied`.
 #[test]
 fn a_report_is_kept_when_the_task_cannot_be_written() {
     let room = "r-ch-own";
-    let v = with_attrs(channel(CH, "Scanner 2", "folder", "active", Some(room)), json!({ "errorRun": 2 }));
+    let v = with_fault(channel(CH, "Scanner 2", "folder", "active", Some(room)), 2);
     let mut system = tenant_with(v, room);
     system.live = true;
     system.tasks_denied = true;
@@ -2200,31 +2467,29 @@ fn a_report_is_kept_when_the_task_cannot_be_written() {
         )
     })
     .unwrap();
-    assert_eq!((out["state"].clone(), out["task"].clone()), (json!("failing"), json!("denied")));
-    assert_eq!(update_of(&system)["state"], "failing");
+    assert_eq!((out["errorRun"].clone(), out["task"].clone()), (json!(3), json!("denied")));
+    assert_eq!(part_now(&system, "dms:ChannelFault").unwrap()["run"], 3);
     assert!(task_ops(&system).is_empty());
 }
 
-/// A task closed under an earlier version of `tasks` while the channel still fails is opened again
-/// (a task with a role ends only by its detach); it goes when the channel works again; a new
-/// failure after that gets a fresh task.
+/// A task closed under an earlier version of `tasks` while the channel still has its fault is
+/// opened again (a task with a role ends only by its detach); it goes when the stream works again;
+/// three errors after that get a fresh task.
 /// A task whose role someone rewrote (the kernel's commit hooks do not stop that yet) is not the
 /// module's any more: left and counted.
 #[test]
 fn a_closed_task_is_opened_again_and_a_new_failure_gets_a_fresh_one() {
     let room = "r-ch-own";
-    let failing = with_attrs(
-        channel(CH, "Scanner 2", "folder", "failing", Some(room)),
-        json!({ "errorRun": 3, "failingSince": NOW, "lastError": "imap.auth", "lastErrorAt": NOW }),
-    );
+    let faulty = with_fault(channel(CH, "Scanner 2", "folder", "active", Some(room)), 3);
     let report = |system: &Fake, body: Value| {
         let mut b = body;
         b["channel"] = json!(CH);
         report_channel(&importer(&[room]), system, &b, NOW).unwrap()
     };
     for closed in ["done", "cancelled"] {
-        let mut v = with_task(failing.clone(), "dms:intakeResponsible", "old");
-        v["parts"][1]["attributes"]["status"] = json!(closed);
+        let mut v = with_task(faulty.clone(), "dms:intakeResponsible", "old");
+        let task = v["parts"].as_array().unwrap().len() - 1;
+        v["parts"][task]["attributes"]["status"] = json!(closed);
         let mut system = tenant_with(v, room);
         system.live = true;
         let out = report(&system, json!({ "error": { "code": "imap.auth" } }));
@@ -2245,7 +2510,7 @@ fn a_closed_task_is_opened_again_and_a_new_failure_gets_a_fresh_one() {
         assert_eq!(attach.len(), 1, "{:?}", system.ops());
         assert_eq!(attach[0]["values"]["status"], "open");
     }
-    let mut system = tenant_with(with_task(failing, "dms:preparationResponsible", "rewritten"), room);
+    let mut system = tenant_with(with_task(faulty, "dms:preparationResponsible", "rewritten"), room);
     system.live = true;
     let out = report(&system, json!({ "error": { "code": "imap.auth" } }));
     assert_eq!(out["task"], "foreign");

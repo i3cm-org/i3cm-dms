@@ -144,7 +144,7 @@ separate features:
 of `dms`.
 
 Since 0.6.0-alpha.1: `reportChannel` and `myChannels` join **ingest**, `createChannel` and `setChannelState` join
-**admin** (section [3.3](#33-channels)).
+**admin** (section [3.3](#33-channels)); since 0.6.0-alpha.6 `resolveChannel` joins **admin**.
 
 A third feature set, **drone**, has its own contract ([../drones/contract.md](../drones/contract.md)).
 
@@ -270,11 +270,23 @@ below). Channels are never frozen.
 | `ingestTypes?`, `ingestRooms?` | what an ingester must be allowed to do to deliver into the channel: create an object of every type in `ingestTypes` (absent: `dms:Document`) in every room in `ingestRooms` (absent: the channel's `channelRoom`). No read right is required: an ingester may be blind. Absent on channels made with `createChannel`; set by `adoptChannel`, for a mailbox the mail module's types and the rooms in which its import actually creates mails. Checked by `mayIngest`, read by `myChannels`. A type that needs a host type (a facet) must be named together with its host: alone it can never be created, so no ingester could ever deliver into the channel; the module cannot check this at run time. |
 | (managed) | `channelRoom`, `kind`, `ingestTypes` and `ingestRooms` decide who may deliver into the channel: only the module's carriers set them (in `createChannel`, `createScanSource`, `adoptChannel` and the upgrade). Any other change of them (an update that repeats the current value passes), a link or unlink of `channelRoom` (also for a channel the same order creates: a channel a writer creates directly has no room and takes nothing), attaching `dms:Channel` to an existing object, and a create of a channel together with types other than `dms:ScanSource`, with ingest lists, or of the kind `mailbox` (or `scanner` without `dms:ScanSource`) answer `dms.channel_managed` (409, `stop`). |
 | `channelReaders` | the accounts and groups that read the channel's documents: since 0.6.0-alpha.2 the module gives each of them an assignment of `dms:channelReader` (`dms:sourceReader` at a scan source) at the channel's room, and ends it when the reader is removed or the channel is deleted through `deleteChannel` or `deleteScanSource`. Set only on channels with a room made by `dms` (directly under the module room), and only by a channel admin (`create@dms:Channel` at the module room); any other link answers `dms.channel_managed` (409), a caller who cannot see the channel gets the kernel's answer for an unknown object. An adopted channel has no readers here: who reads it is answered by the module that owns the object. An invited agent cannot name readers (the kernel refuses module code to create rights for it). |
-| `state` | `active`, `paused`, `failing` or `retired`; searchable |
+| `state` | `active`, `paused` or `retired`; searchable. `failing` was a state up to 0.6.0-alpha.5 and is deprecated: the module no longer sets it, and `upgradeStock` turns it into `active` with a fault |
 | `lastImportAt?` | written by the module on each `import` into the channel, and by `reportChannel` with `imported` above 0 (for modules with an import operation of their own) |
 | `lastSeenAt?` | the last report of the ingester (`reportChannel`) |
-| `lastErrorAt?`, `lastError?`, `lastErrorText?`, `errorRun?` | the last error reported: its time, its code (searchable), its text, and the number of consecutive failed reports; `lastErrorBy?` the reporting ingester, if named |
-| `rejectedOpen?`, `lastRejectedAt?` | the number of finally refused items collected in the channel's open task for refusals, and when the last one was reported (`reportChannel` with `rejected`); written by the module |
+| `failingSince?`, `lastErrorAt?`, `lastError?`, `lastErrorText?`, `lastErrorBy?`, `errorRun?`, `rejectedCases?`, `rejectedOpen?`, `lastRejectedAt?` | deprecated since 0.6.0-alpha.6: where versions up to 0.6.0-alpha.5 kept the last error and the refused items. No longer written; `upgradeStock` moves them into the two types below and empties them. Read `dms:ChannelFault` and `dms:RejectedCases` instead |
+
+Since 0.6.0-alpha.6 two types of their own, attached to the channel and written by the module
+only, carry what goes wrong:
+
+| Type and attribute | Meaning |
+|---|---|
+| `dms:ChannelFault` | the stream reports errors; attached at the first error report, taken off by a report `ok`, an `import` into the channel that comes through, or `resolveChannel` |
+| `code`, `text?`, `reportedBy?` | the last error reported: its code (searchable), its text, the reporting ingester if named |
+| `since`, `lastAt` | the first and the last error of the run |
+| `run` | the error reports in a row |
+| `dms:RejectedCases` | items reported as finally refused (`reportChannel` with `rejected`); stays when the stream works again, until a person clears it (detaches the type, or empties `cases` and sets `open` to 0) |
+| `cases?` | the cases (`code`, the sender's key `ref`, `at?`, `ingester?`), merged by `code` and `ref`, at most 1,000 |
+| `open`, `reportedAt?` | the number of items open (counts on beyond the cases kept), and when the last one was reported |
 
 A document shows its channel at `channel`; a channel shows its documents at the opposite end
 `arrivals`.
@@ -342,7 +354,7 @@ channel**, whatever the source: it is configured with the id of its channel and 
   (the scanner is offline, the folder cannot be read, the mailbox refuses the login). It does
   **not** report a broken stream by failing imports, and it never makes up an import to signal it.
   An error of a single item (a bad message, a file too large) is not a stream error: it never
-  goes to `lastError`. An item that the system **finally refuses** (a final `skip`, for example
+  goes to the channel's fault. An item that the system **finally refuses** (a final `skip`, for example
   `dms.concern_not_readable`: the importer cannot read an object named in `concerns`) is reported
   as well, in the list `rejected` of `reportChannel`, so that a person sees it (see Tasks below). A
   `stop` such as `rights.denied` on the target room concerns the configuration, not the item: it is
@@ -350,8 +362,8 @@ channel**, whatever the source: it is configured with the id of its channel and 
 - A report is cheap and never waits for later processing; storing never waits for it either
   (section [3.0](#30-storing-never-waits)). A failed report never holds up storing: whatever
   class it gets, the ingester goes on with its items, and the next poll reports again.
-- **Preflight, in addition to section 1:** the configured channel exists and is `active` or
-  `failing`. An account that may read the channel (`dms:channelReader` at its room) reads it with
+- **Preflight, in addition to section 1:** the configured channel exists and is `active` (with
+  or without a fault; `failing` under a version up to 0.6.0-alpha.5). An account that may read the channel (`dms:channelReader` at its room) reads it with
   `GET /v1/objects/<channel id>` and checks `state`. An importer reads nothing; it learns the same
   from the first `reportChannel` answer (`state`) or the first `import`: `dms.bad_channel` and
   `dms.channel_retired` are `stop`, `dms.channel_paused` is `wait`.
@@ -360,13 +372,13 @@ channel**, whatever the source: it is configured with the id of its channel and 
 
 | State | Set by | `import` | Meaning |
 |---|---|---|---|
-| `active` | `createChannel`, `setChannelState`, `reportChannel` after a success | accepted | the stream works |
-| `failing` | `reportChannel` after 3 consecutive error reports | accepted | the stream reports errors; documents that still arrive are stored |
+| `active` | `createChannel`, `setChannelState` | accepted | the channel is in use; a fault (`dms:ChannelFault`) says whether its stream reports errors, and documents that still arrive are stored |
+| `failing` (up to 0.6.0-alpha.5) | `reportChannel` after 3 consecutive error reports | accepted | deprecated: since 0.6.0-alpha.6 a report never changes the state, and `upgradeStock` turns `failing` into `active` with a fault |
 | `paused` | `setChannelState` | 409 `dms.channel_paused`, `wait` | an administrator stopped the channel for a while |
 | `retired` | `setChannelState` | 409 `dms.channel_retired`, `stop` | the channel is out of use; its documents stay |
 
-`reportChannel` switches only between `active` and `failing`; it never changes `paused` or
-`retired`. `paused` stops only the inbound direction: a module that also sends through the channel
+`reportChannel` never changes the state (up to 0.6.0-alpha.5 it switched between `active` and
+`failing`). `paused` stops only the inbound direction: a module that also sends through the channel
 (a mailbox) may go on sending while it is paused; a `retired` channel does neither. A module's own
 import operation (the mail module's import, for example) checks `paused` and `retired` itself and
 answers with the same error ids, `dms.channel_paused` and `dms.channel_retired`, so that a client
@@ -379,13 +391,13 @@ its own:
 an object that needs a person gets the task module's facet and so appears in the central task
 list; its state is kept once, on the object. A task goes to the role responsible for its process;
 who holds the role is set per tenant. The role's profile (section 2) brings the read rights the
-task needs; the task facet grants none. The reasons are the object's own attributes (for a channel
-`state`, `channelReaders`, `rejectedOpen`); `dms` writes the task's message from them, keeps it current,
+task needs; the task facet grants none. The reasons are the object's own attributes and types (for
+a channel its fault, `dms:ChannelFault`, and its refused items, `dms:RejectedCases`); `dms` writes the task's message from them, keeps it current,
 and removes the facet when nothing is open any more, so one object carries at most one task.
 
 | Process | Role | Becomes a task | Ends |
 |---|---|---|---|
-| inbound channels | `dms:intakeResponsible` | a channel that turns `failing`; a channel without readers; items reported as `rejected` (the cases, code and the sender's key, never content, collected on the channel: at most one task per channel, updated with each report) | `active` again, readers named, the refusals resolved by a person |
+| inbound channels | `dms:intakeResponsible` | a channel whose fault counts three errors in a row; a channel without readers; items reported as `rejected` (the cases, code and the sender's key, never content, collected on the channel: at most one task per channel, updated with each report) | `active` again, readers named, the refusals resolved by a person |
 | rendering and unpacking | `dms:preparationResponsible` | a record whose drones gave up: `failed` at the third try, or an unpacking left `partial` | `retry`, or the document is deleted |
 | stock upgrade | `dms:stockResponsible` | an object `upgradeStock` marked as failed | a later `upgradeStock` moves it |
 
@@ -398,12 +410,15 @@ reporting.
 after the module's write that opens or settles the object, computed from the object as it is then:
 
 - a channel whose room `dms` made turns `failing`: role `dms:intakeResponsible`, subject with the
-  channel's name, since when it fails (`failingSince`, new), the errors in a row, the last error
-  code and the refused items open; kept current by `reportChannel`; detached when the channel
-  leaves `failing` (`reportChannel` with `ok`, `setChannelState` to `active`, `paused` or
-  `retired`: a channel retired while failing loses its task). Adopted channels get no task of
-  `dms`: the module that owns the object runs its process and may attach its own. Channels
-  without readers and refused items alone open no task yet;
+  channel's name, since when it fails, the errors in a row, the last error code and the refused
+  items open; kept current by `reportChannel`. Since 0.6.0-alpha.6 the task follows the fault: it
+  is attached once `dms:ChannelFault` counts three errors in a row while the channel is `active`
+  ("since" is the first error of the run), and detached with the fault (`reportChannel` with `ok`,
+  an `import` that comes through, `resolveChannel`); `setChannelState` to `paused` or `retired`
+  takes it off and leaves the fault, `active` again brings it back while the fault stands (up to
+  0.6.0-alpha.5 it followed the state `failing`). Adopted channels get no task of `dms`: the
+  module that owns the object runs its process and may attach its own. Channels without readers
+  and refused items alone open no task yet;
 - a rendering or unpacking given up (the third failed try at the last stage; a PDF's text layer
   hands on to docling, and a failure of docling after an earlier stage keeps the earlier `md`):
   role `dms:preparationResponsible`, at the record (never at the document, which may be frozen),
@@ -416,7 +431,8 @@ after the module's write that opens or settles the object, computed from the obj
   (since 0.6.0-alpha.4) detaches it.
 
 **Accepting without fixing** (since 0.6.0-alpha.4). Each task has an operation that settles its
-object without fixing the cause: `setChannelState` with `paused` or `retired` for a channel;
+object without fixing the cause: `resolveChannel {channel}` (since 0.6.0-alpha.6) or
+`setChannelState` with `paused` or `retired` for a channel;
 `dismiss {id, what: "render" | "unpack", note?}` for a rendering or unpacking given up (the
 record is closed as `skipped` with the note `dismissed` and the flag `dismissed`, bound to the
 record's version; same callers as `retry`; a second call answers the same; work that is not
@@ -442,7 +458,7 @@ a module could catch). The attach writes the type with its role in one operation
 `tasks:Task` empty (up to kernel 0.12.8 a part attached again brings back the earlier one's
 values); the detach first ends every link of the task part (people may link assignees,
 escalation or related objects; up to kernel 0.12.8 a type with links cannot be detached); updates
-write only `subject`. The module writes no status but `open`. The answers of `reportChannel`, `setChannelState`, `render`, `addParts`, `finishUnpack`,
+write only `subject`. The module writes no status but `open`. The answers of `reportChannel`, `setChannelState`, `resolveChannel`, `import` (never: it answers as before), `render`, `addParts`, `finishUnpack`,
 `retry` and of the text hook carry `task` when a task was looked at: `attached`, `updated`,
 `detached`, `foreign`, `blocked` or `denied` (`leftClosed` until 0.6.0-alpha.3). Role holders find the tasks in the
 views "Open" and "By role" of `tasks` and through the named filters `@dms:intakeTasks`,
@@ -451,7 +467,8 @@ channel of `dms` (whether a channel is adopted is decided by its room); `deleteC
 channel whose task part is not the module's (`dms.foreign_task`, 409).
 
 **Views.** The view `dms:channels` lists the channels by kind, with their state and their
-documents; it replaces the view `dms:sources` in time. A kind may have a specialist view through
+documents; it replaces the view `dms:sources` in time. Since 0.6.0-alpha.6 the views
+`dms:channelFaults` and `dms:rejectedCases` list the channels with a fault and with refused items. A kind may have a specialist view through
 the default view of its facet type: a mailbox opens in the mail module's view.
 
 **Errors and classes.** The channel errors set the following classes; none of them is a skip
@@ -461,7 +478,7 @@ reason.
 |---|---|---|---|
 | `dms.channel_paused` (409) | `import`, and the import operations of modules with their own channels | `wait` | repeat later with the same `Idempotency-Key`; the item stays pending |
 | `dms.channel_retired` (409) | `import`, and the import operations of modules with their own channels | `stop` | the configuration names a channel that is out of use |
-| `dms.bad_channel` (404) | `import`, `reportChannel`, `setChannelState` | `stop` | the channel does not exist, is not visible, or has no room |
+| `dms.bad_channel` (404) | `import`, `reportChannel`, `setChannelState`, `resolveChannel` | `stop` | the channel does not exist, is not visible, or has no room |
 
 ## 4. Operations
 
@@ -566,15 +583,18 @@ the import creates a new document with `duplicateOf`.
 | 404 | `dms.bad_channel` | `stop` (the configured channel does not exist, is not visible, or has no room; replaces `dms.bad_source`, also for the alias `source`; also a channel whose `ingestTypes` lack `dms:Document`: it takes its documents through its own module's import) | — |
 | 404 | `rights.denied` | `stop` (the caller may not deliver into the channel: checked before the channel's state, so an import never tells someone without the right whether a channel is paused. A create right that holds only under a condition counts as not given, as in `myChannels`. An id that names no channel still answers `dms.bad_channel`: channel ids are random UUIDs, so this tells an importer only whether an id it already holds is a channel) | — |
 
-A `failing` channel takes imports as usual.
+A channel with a fault takes imports as usual, and so did a `failing` one up to 0.6.0-alpha.5.
+Since 0.6.0-alpha.6 an import that comes through takes the channel's fault off (and its task with
+it, in an order of its own); refused items stay. The answer does not change.
 
 #### `reportChannel` (since 0.6.0-alpha.1)
 
 Reports the health of a channel's stream (see [3.3](#33-channels)). Needs the
 right to deliver into the channel (as `mayIngest` decides it) or to create documents in the
 channel's room (`create` on `dms:Document` there: `dms:importer`, or another module's importer
-profile whose documents are documents of `dms`); the module writes the channel as its carrier.
-At most 1,000 refused cases are kept at a channel; beyond that `rejectedOpen` still counts.
+profile whose documents are documents of `dms`); the module writes the channel, its fault and its
+refused items as its carrier. At most 1,000 refused cases are kept at a channel; beyond that
+`open` of `dms:RejectedCases` still counts.
 
 ```json
 {"channel": "<channel id>", "ok": true, "imported"?: 12}
@@ -588,16 +608,16 @@ example `imap.connect`, `imap.auth`, `imap.folder_missing`, `oauth.expired`, `gr
 `scanner.offline`, `thunderbird.folder_missing` (lowercase letters, digits, `.`, `_`, `-`; at most 64 characters); `text` is a
 message for people (at most 1,000 characters, no credentials). Only errors of the **stream** are
 reported here: an error that concerns one item (a bad message, a file too large) belongs to that
-item's own answer and never to `lastError`.
+item's own answer and never to the channel's fault.
 
 `rejected` (optional, with `ok` or `error`) lists items that were **finally refused** since the last
 report: per case the error `code` of a final `skip` the ingester got (`dms.concern_not_readable`, …), `ref`,
 the item's key at the sender (a Message-ID, a file name, a path; at most 500 characters, never
 content or credentials), and optionally `at` (any RFC 3339 time; kept in UTC with seconds). At most 100 cases per report; the ingester sends more
-in the next report. `dms` adds them to the channel's task for refusals (section 3.3),
-merging cases with the same `code` and `ref` (a report repeated after a lost answer adds nothing),
-and counts them in `rejectedOpen`, and sets `lastRejectedAt`; they do not touch `errorRun` or the
-state. Items still being retried are not reported. A report with `rejected` is still a report:
+in the next report. `dms` adds them to `cases` of the channel's `dms:RejectedCases` (attached at
+the first), merging cases with the same `code` and `ref` (a report repeated after a lost answer adds
+nothing), counts them in `open` and sets `reportedAt`; they do not touch the fault or the state,
+and they stay when the stream works again, until a person clears them. Items still being retried are not reported. A report with `rejected` is still a report:
 the ingester does not wait for it, and storing goes on.
 
 `imported` (optional, an integer of 0 or more) is the number of documents the ingester stored
@@ -608,28 +628,33 @@ example); `dms:import` sets `lastImportAt` itself, so an ingester that uses it m
 
 Answer: `{"channel": "<channel id>", "state": "active", "errorRun": 0}`.
 
-- Every report sets `lastSeenAt`. **Silence is never an error:** a channel does not turn `failing`
+- Every report sets `lastSeenAt`. **Silence is never an error:** a channel gets no fault
   because no report came (an ingester may run only while a desktop program is open).
 - Several ingesters may serve one channel (a desktop add-on and a background service, say). A
   report may name its sender in the optional `ingester` (at most 64 characters), which is kept with the last error
-  (`lastErrorBy`) and with each refused case. `errorRun` counts per channel, not per ingester: a
-  success from one ingester resets it.
-- An error report sets `lastErrorAt`, `lastError`, `lastErrorText` and counts `errorRun` up; at
-  the third error in a row an `active` channel becomes `failing`.
-- A success report sets `errorRun` to 0 and makes a `failing` channel `active` again.
-- Since 0.6.0-alpha.3 turning `failing` sets `failingSince`, and at a channel whose room `dms`
-  made the same order attaches the task of `dms:intakeResponsible`; later reports keep its subject
-  current, and leaving `failing` empties `failingSince` and takes the task off (section 3.3,
-  Tasks).
+  (`reportedBy` of the fault) and with each refused case. The run of errors counts per channel,
+  not per ingester: a success from one ingester ends it.
+- An error report attaches `dms:ChannelFault` (`run` 1, `since` and `lastAt` now) or, at a channel
+  that has one, writes `code`, `text`, `lastAt`, `reportedBy` and counts `run` up. The state stays
+  (up to 0.6.0-alpha.5 the third error in a row made an `active` channel `failing`).
+- A success report takes the fault off (up to 0.6.0-alpha.5: `errorRun` to 0, `failing` back to
+  `active`). An `import` into the channel that comes through takes it off as well.
+- `errorRun` in the answer is the fault's `run` after the report, 0 without a fault.
+- At a channel whose room `dms` made, the third error in a row attaches the task of
+  `dms:intakeResponsible` in an order of its own; later reports keep its subject current, and
+  the fault's end takes the task off (section 3.3, Tasks).
+- A channel that still carries `failing` or the fields of 0.6.0-alpha.5 is brought over first
+  (as by `upgradeStock`), and the report counts on from the fault they held.
 - A `paused` or `retired` channel keeps its state; the report is still recorded, and the answer's
   `state` tells the ingester that it should not store now.
-- It never waits for later processing and writes only the channel; a report that changes
-  nothing (a repeat within the same second, no new refused case) writes nothing.
+- It never waits for later processing and writes only the channel and its two types; a report
+  that changes nothing (an `ok` repeated within the same second at a channel without a fault, no
+  new refused case) writes nothing.
 
 **Repeat behaviour.** A report is an observation, not an item: send a new `Idempotency-Key` with
 each report. A replay with the same key changes nothing; a lost answer is not repeated, the next
-poll reports again. A repeated error report without a stored answer counts once more in
-`errorRun`.
+poll reports again. A repeated error report without a stored answer counts once more in the
+fault's `run`.
 
 | Status | Error id or answer | Class | Attempt |
 |---|---|---|---|
@@ -816,12 +841,13 @@ by name.
 {"channel": "<channel id>", "state": "paused"}
 ```
 
-`state` is `active`, `paused` or `retired`; `failing` is set only by `reportChannel`. Needs
+`state` is `active`, `paused` or `retired`; `failing` is no state any more. Needs
 the right to write the channel (`dms:channelAdmin`, `dms:intakeResponsible`); the change is
-written in the caller's identity. Leaving `failing` empties `failingSince` and takes the channel's
-task off, written by the module's carrier in the same call (since 0.6.0-alpha.3). Setting `active` also sets `errorRun` to 0 (a channel whose stream still
-fails turns `failing` again after three error reports). A retired channel may be set `active`
-again.
+written in the caller's identity. Since 0.6.0-alpha.6 it leaves the channel's fault as it is (use
+`resolveChannel`): `paused` and `retired` take the channel's task off, `active` brings it back
+while the fault counts three errors or more, written by the module's carrier in the same call.
+A channel that still carries `failing` or the fields of 0.6.0-alpha.5 is brought over first (as
+by `upgradeStock`); `previous` names the state read. A retired channel may be set `active` again.
 
 Answer: `{"channel": "<channel id>", "state": "paused", "previous": "active"}`.
 
@@ -834,6 +860,32 @@ answers success.
 | 404 | `dms.bad_channel` | `stop` (also for a channel the caller cannot read) | — |
 | 404 | `rights.denied` | base: `skip`, `rights_denied`, with the base's stop threshold (a channel the caller reads but may not write) | — |
 | 400 | `dms.bad_params` (`state: "failing"` or an unknown state) | `stop` | — |
+| 409 | `lock.held` | base reading (section 6) | no |
+
+#### `resolveChannel` (since 0.6.0-alpha.6)
+
+```json
+{"channel": "<channel id>"}
+```
+
+Declares the channel's fault resolved: the module's carrier takes `dms:ChannelFault` off (bound to
+the version read) and the task of `dms:intakeResponsible` with it. Refused items
+(`dms:RejectedCases`) stay. Needs the right to write the channel (`dms:channelAdmin`,
+`dms:intakeResponsible`), as `setChannelState`. A channel that still carries `failing` or the
+fields of 0.6.0-alpha.5 gets them emptied, without a fault.
+
+Answer: `{"channel": "<channel id>", "resolved": true, "task"?: "detached"}`; `resolved` is
+`false` when the channel had no fault.
+
+**Repeat behaviour.** Idempotent: a second call finds no fault and answers `resolved: false`.
+
+| Status | Error id or answer | Class | Attempt |
+|---|---|---|---|
+| 200 | `{channel, resolved, task?}` | `done` | — |
+| 404 | `dms.bad_channel` | `stop` (also for a channel the caller cannot read) | — |
+| 404 | `rights.denied` | base: `skip`, `rights_denied` (a channel the caller reads but may not write) | — |
+| 400 | `dms.bad_params` (no `channel`) | `stop` | — |
+| 409 | `version.changed` | base reading: a report came at the same time; repeat | no |
 | 409 | `lock.held` | base reading (section 6) | no |
 
 #### `adoptChannel` (since 0.6.0-alpha.1; between modules only)
@@ -1056,12 +1108,21 @@ operation.
 left, `contentHash.otherMethod`). It changes only the current version: earlier versions, and
 backups of them, keep the old value; only the kernel's redaction removes it from the history
 (see the operator guide). A further step, `tasks` (parts `taskChannels`, `taskRenderRecords`,
-`taskUnpackRecords`, `taskMarks`), gives the failing channels made by `dms`, the records given up
+`taskUnpackRecords`, `taskMarks`), gives the failing channels made by `dms` (since 0.6.0-alpha.6:
+those whose fault counts three errors or more), the records given up
 and the final failure marks of the stock their task (section [3.3](#33-channels), Tasks), or brings
 its subject up to date. Counted in `tasks`: `channels`, `renderRecords`, `unpackRecords`, `marks`
 (looked at), `attached`, `updated`, `detached`, `foreign` (an open object whose task part has a
 role outside `dms`, left as it is). A run over a stock in step writes nothing. A failure mark that
 turns final in a run gets its task in the same order as the mark.
+
+**Since 0.6.0-alpha.6:** a step `channelFaults`, before `tasks`, brings each channel that still
+carries the state `failing` or the fault fields of 0.6.0-alpha.5 over: it attaches
+`dms:ChannelFault` (for a channel that was `failing` or counted errors in a row; at least three
+errors for a `failing` one, so that its task stays) and `dms:RejectedCases` (for refused items),
+empties the old fields and turns `failing` into `active`, in one order. Counted in
+`channelFaults`: `channels` (looked at), `faults`, `rejectedCases` (attached), `activated`. A run
+over a stock in step writes nothing.
 
 | Status | Error id or answer | Class | Attempt |
 |---|---|---|---|
@@ -1215,7 +1276,8 @@ each case's name:
 | `import-bad-channel` | `import` with `channel` | 404 `dms.bad_channel` | `stop` |
 | `import-duplicate-same-channel` | `import` with `channel` | 409 `dms.duplicate`, `params.existing` | `duplicate`, existing id kept, ticket marked used |
 | `report-ok` | `reportChannel` with `ok: true` | 200 `{channel, state: "active", errorRun: 0}` | `done` |
-| `report-failing-goes-on` | `reportChannel` with `error`, then `import` | 200 `{state: "failing", errorRun: 3}`, then 200 `{id}` | `done` for both: storing goes on |
+| `report-failing-goes-on` | `reportChannel` with `error` three times, then `import` | 200 `{state: "active", errorRun: 3}` (up to 0.6.0-alpha.5 `state: "failing"`), then 200 `{id}` | `done` for both: storing goes on |
+| `resolve-channel` | `resolveChannel` at a channel with a fault | 200 `{channel, resolved: true}`, then `reportChannel` with `ok` answers `errorRun: 0` | `done` |
 | `report-paused` | `reportChannel` with `ok: true` | 200 `{state: "paused"}` | items held (`wait`), no import sent |
 | `report-bad-channel` | `reportChannel` | 404 `dms.bad_channel` | `stop` |
 | `channel-state-failing` | `setChannelState` with `state: "failing"` | 400 `dms.bad_params` | `stop` |

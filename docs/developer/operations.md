@@ -458,7 +458,18 @@ their parameters, answers and errors in the client contract
   the caller's identity (the right to write the channel).
 - `reportChannel` `{channel, ok | error, imported?, ingester?, rejected?}` →
   `{channel, state, errorRun}`, written by the carrier with the version read,
-  so that two reports at once lose no count.
+  so that two reports at once lose no count. Since 0.6.0-alpha.6 the state is
+  never changed by a report: an `error` attaches `dms:ChannelFault` (`run` 1)
+  or counts it on (`code`, `text`, `lastAt`, `reportedBy` of the last error,
+  `since` of the first), `ok` takes it off; `errorRun` in the answer is its
+  `run` (0 without a fault). `rejected` merges into `dms:RejectedCases`
+  (attached at the first item), which stays until a person clears it.
+- `resolveChannel` `{channel}` → `{channel, resolved, task?}` (since
+  0.6.0-alpha.6): for a caller who may write the channel (as
+  `setChannelState`; `dms.bad_channel` for a channel the caller cannot read,
+  `rights.denied` for a reader without the right to write). The carrier takes
+  `dms:ChannelFault` off with the version read, and the task with it;
+  `resolved` says whether there was a fault. Refused items stay.
 - `myChannels` `{kind?}` → `{items, truncated?}`, `mayIngest` `{channel}` → `{ok}`.
 - `adoptChannel` `{id, kind, name, room, ingestTypes?, ingestRooms?}` →
   `{id, room, adopted}`. First, before any parameter: the caller is a module
@@ -477,17 +488,25 @@ their parameters, answers and errors in the client contract
   the room is not among its rooms (since 0.6.0-alpha.3). A task part
   (`tasks:Task`) at the object is no type of an owner: it does not count
   as a type outside `dms`.
-- **Tasks** (since 0.6.0-alpha.3). `reportChannel` writes `failingSince` when
-  the channel turns `failing` and empties it when it leaves; at a channel whose
-  room `dms` made it attaches, updates or detaches the task of
-  `dms:intakeResponsible` in the same order. `setChannelState` to another state
-  than `failing` takes the task off (and empties `failingSince`) through the
-  carrier, after the caller's write, in the same call; a channel retired while
-  failing loses its task as well. Adopted channels get no task of `dms`.
+- **Tasks** (since 0.6.0-alpha.3; by the fault since 0.6.0-alpha.6). At a
+  channel whose room `dms` made, the task of `dms:intakeResponsible` is
+  attached once the fault counts three errors in a row and the channel is
+  `active`, its subject kept current with each report, and detached with the
+  fault (`reportChannel` with `ok`, `import`, `resolveChannel`), each in an
+  order of the carrier's own after the write. `setChannelState` to `paused` or
+  `retired` takes the task off and leaves the fault; `active` again brings the
+  task back while the fault stands. Adopted channels get no task of `dms`.
 - `import` takes `channel` (alias `source`): a channel whose `ingestTypes` lack
   `dms:Document` is `dms.bad_channel`; the right to deliver is checked before
   the state; it links `dms:Document.channel` and sets `lastImportAt` of the
-  channel.
+  channel. Since 0.6.0-alpha.6 an import that comes through takes the channel's
+  fault off in the same order, and its task after it.
+- **Fields of earlier versions** (since 0.6.0-alpha.6). A channel that still
+  carries `failing` or a fault field of 0.6.0-alpha.5 or earlier is brought
+  over (as by the step `channelFaults` of `upgradeStock`) by the carrier,
+  bound to the version read, before `reportChannel`, `setChannelState` or
+  `resolveChannel` write; `import` and `resolveChannel` empty the fields
+  without attaching the fault they end.
 - The hook `guardChannel` (phase `before`, on `create` and `update` of
   `dms:Channel` and on `link` and `unlink` at its end `channelRoom`) refuses
   writers other than the module's carriers that change `kind`, `ingestTypes`
@@ -978,9 +997,23 @@ The steps, in this order:
    counted (`contentHash.otherMethod`), not as unmigratable. Only the current
    version changes: earlier versions, and backups of them, keep the old value;
    only the kernel's redaction removes it from the history.
-11. **Tasks** (since 0.6.0-alpha.3), in four parts `taskChannels`,
-   `taskRenderRecords`, `taskUnpackRecords` and `taskMarks`: each failing
-   channel whose room `dms` made, each record given up and each final failure
+11. **Channel faults** (since 0.6.0-alpha.6, `channelFaults`). Each channel
+   with the state `failing` or a fault field of an earlier version
+   (`failingSince`, `lastErrorAt`, `lastError`, `lastErrorText`,
+   `lastErrorBy`, `errorRun`, `rejectedCases`, `rejectedOpen`,
+   `lastRejectedAt`) gets, in one order: the fields emptied and `failing`
+   turned into `active`; a `dms:ChannelFault` when it was `failing` or counted
+   errors in a row (`code` from `lastError`, `unknown` without one; `since` from
+   `failingSince`, else `lastErrorAt`; `run` from `errorRun`, at least 3 for a
+   channel that was `failing`, so that its task stays); a `dms:RejectedCases`
+   when it had refused items. A task the channel carries stays. Counted in
+   `channelFaults`: `channels` (looked at), `faults`, `rejectedCases`
+   (attached) and `activated`. Before step 12, so that the tasks are planned
+   from the faults.
+12. **Tasks** (since 0.6.0-alpha.3), in four parts `taskChannels`,
+   `taskRenderRecords`, `taskUnpackRecords` and `taskMarks`: each channel
+   with a fault of three errors or more (or still `failing`) whose room `dms`
+   made, each record given up and each final failure
    mark gets its task (`tasks:Task`, see [types.md](types.md#tasks-since-060-alpha3)),
    or its subject brought up to date; a task in step writes nothing, so a
    second run writes nothing. Counted in `tasks`: `channels`, `renderRecords`,
@@ -992,7 +1025,7 @@ The steps, in this order:
    0.6.0-alpha.3 it was left and counted as `leftClosed`). Marks accepted with
    `acceptFailure` are not in the step. Adopted
    channels are looked at and get none. The lifecycle hook writes no tasks.
-12. **Report** (`report`). Counts the final failure marks (below) for the last
+13. **Report** (`report`). Counts the final failure marks (below) for the last
    answer. It only reads, in a call of its own: a call that handled objects
    ends before it (`next` names the step `report`), so that a slow report
    never takes the last section's work back with it. It reads at most 1000
@@ -1015,7 +1048,8 @@ over drops out of it:
 | 8 | `dms:upgradeRoom` | documents with `channel` that lie in no channel's room (`not(_room.channel.exists())`), not frozen |
 | 9 | `dms:upgradeInputRender`, `dms:upgradeInputUnpack` | records without `inputSha256` |
 | 10 | `dms:upgradeContentHash` | documents with `contentHash`, not frozen |
-| 11 | `dms:upgradeTaskChannels`, `dms:upgradeTaskRenderRecords`, `dms:upgradeTaskUnpackRecords`, `dms:upgradeTaskMarks` | failing channels with a room (the step passes over adopted ones), records given up, final marks; they stay in the search while open, and a pass ends when nothing is written |
+| 11 | `dms:upgradeChannelFaults` | channels with `state = 'failing'` or a fault field of an earlier version |
+| 12 | `dms:upgradeTaskChannels`, `dms:upgradeTaskRenderRecords`, `dms:upgradeTaskUnpackRecords`, `dms:upgradeTaskMarks` | channels with a room and a fault of three errors or more, or still `failing` (the step passes over adopted channels and those not `active`), records given up, final marks; they stay in the search while open, and a pass ends when nothing is written |
 
 A query may follow reference ends only through a named filter alone, so
 these are named filters, not expressions of the operation. Frozen
@@ -1425,7 +1459,7 @@ next step) and `status` (the HTTP status).
 | `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes` or `ingestRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |
 | `dms.channel_retired` | 409 | `import`: the channel is retired |
-| `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel) |
+| `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`, `resolveChannel`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel) |
 | `dms.not_an_archive` | 422 | `addParts`, `finishUnpack`: the document has no unpacking record or is not an archive of `needsUnpack`; `retry` with `what: "unpack"`: the document is no archive and has no unpacking record |
 | `dms.too_many_parts` | 422 | `addParts`: the tree of the outermost archive would exceed 10,000 parts or 4 GiB; `finishUnpack`: more archives inside to release than it can page through |
 | `dms.outermost_not_unpacked` | 422 | `addParts`: an archive inside another whose outermost archive has no unpacking record |

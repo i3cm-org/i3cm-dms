@@ -326,19 +326,23 @@ export class Image {
  *   in `ingestRooms` (room ids; empty: `channelRoom`). No read right is needed. Set by `dms:adoptChannel`.
  * - `channelReaders`: the accounts and groups meant to read the channel's documents; the right itself
  *   comes from an assignment of `dms:channelReader` at the channel's room.
- * - `state`: `active`, `paused` (an administrator stopped the inbound direction), `failing` (three
- *   error reports in a row) or `retired` (out of use; its documents stay).
- * - `failingSince`: when the channel turned `failing` (written by `dms:reportChannel`), ended when
- *   it leaves `failing`; empty for a channel that turned failing before the module kept it.
- * - A channel whose room the module made carries a task (`tasks:Task`, role
- *   `dms:intakeResponsible`) while it is `failing`; see the module's developer documentation.
+ * - `state`: `active`, `paused` (an administrator stopped the inbound direction) or `retired` (out
+ *   of use; its documents stay). `failing` is deprecated (since 0.6.0-alpha.6): versions up to
+ *   0.6.0-alpha.5 set it at three error reports in a row; the module no longer sets it, the step
+ *   `channelFaults` of `dms:upgradeStock` turns it into `active` with a `dms:ChannelFault`, and it
+ *   goes in a later version.
+ * - A fault of the stream lies in `dms:ChannelFault`, items refused for good in
+ *   `dms:RejectedCases`, both attached to the channel. A channel whose room the module made carries
+ *   a task (`tasks:Task`, role `dms:intakeResponsible`) while it is `active` and its fault counts
+ *   three errors in a row or more; see the module's developer documentation.
  * - `lastImportAt`, `lastSeenAt`: the last import into the channel and the last report of an
  *   ingester (`dms:reportChannel`).
- * - `lastErrorAt`, `lastError`, `lastErrorText`, `lastErrorBy`, `errorRun`: the last error of the
- *   stream reported (time, code, text, the reporting ingester) and the error reports in a row.
- * - `rejectedCases`, `rejectedOpen`, `lastRejectedAt`: items ingesters reported as finally refused
- *   (`code`, the sender's key `ref`, never content), merged by `code` and `ref`; the number open
- *   and when the last one was reported. A person resolves them by emptying the list and the count.
+ * - Deprecated (since 0.6.0-alpha.6), only read: `failingSince`, `lastErrorAt`, `lastError`,
+ *   `lastErrorText`, `lastErrorBy`, `errorRun` (the last error and the error reports in a row) and
+ *   `rejectedCases`, `rejectedOpen`, `lastRejectedAt` (the items refused), as versions up to
+ *   0.6.0-alpha.5 kept them. The module no longer writes them; the step `channelFaults` of
+ *   `dms:upgradeStock` moves them into `dms:ChannelFault` and `dms:RejectedCases` and empties them.
+ *   They go in a later version.
  * Every document that arrived through the channel points to it with `channel` (end `arrivals`).
  */
 @ns("dms") @noFreeze @defaultView({ icon: "channel.svg", views: ["dms:channels"] })
@@ -363,6 +367,43 @@ export class Channel {
   rejectedCases?: Struct<{ code: string; ref: string; at?: DateTime; ingester?: string }>[];
   rejectedOpen?: Int;
   lastRejectedAt?: DateTime;
+}
+
+/**
+ * The fault of an inbound channel: the run of errors its ingesters report (`dms:reportChannel`
+ * with `error`), attached to the channel at the first error and written by the module only.
+ * - `code`, `text`, `reportedBy`: the last error reported (its code, searchable; its text, never
+ *   credentials; the reporting ingester, if named).
+ * - `since`: the first error of the run; `lastAt`: the last one.
+ * - `run`: the error reports in a row. From three on, a channel whose room the module made carries
+ *   the task of `dms:intakeResponsible` while it is `active`.
+ * Taken off, with its task, by a report that the stream works (`ok`), by an import into the channel
+ * that comes through, and by `dms:resolveChannel`.
+ */
+@ns("dms") @requires(Channel)
+export class ChannelFault {
+  @indexed code!: string;
+  text?: string;
+  since!: DateTime;
+  lastAt!: DateTime;
+  reportedBy?: string;
+  run!: Int;
+}
+
+/**
+ * The items ingesters reported as refused for good at an inbound channel (`dms:reportChannel` with
+ * `rejected`), attached to the channel and written by the module.
+ * - `cases`: the items (`code`, the sender's key `ref`, never content; `at` and `ingester` if
+ *   reported), merged by `code` and `ref`, at most 1,000; beyond, `open` counts on.
+ * - `open`: the number of items open; `reportedAt`: when the last one was reported.
+ * It stays when the stream works again: a person clears it by detaching the type, or by emptying
+ * `cases` and setting `open` to 0.
+ */
+@ns("dms") @requires(Channel)
+export class RejectedCases {
+  cases?: Struct<{ code: string; ref: string; at?: DateTime; ingester?: string }>[];
+  open!: Int;
+  reportedAt?: DateTime;
 }
 
 /**

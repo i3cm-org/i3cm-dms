@@ -6,7 +6,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * Requires the module `tasks` 0.7.0-alpha.11 or later (the attribute `role` of `tasks:Task`, set
  * only by the carrier of the module whose type the object carries, and its checks right after
  * each operation; the named filter `tasks:open` without `done` and `cancelled`; the refusal of
- * links under a task with a role): the module attaches `tasks:Task` to failing channels, records
+ * links under a task with a role): the module attaches `tasks:Task` to channels with a fault, records
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
@@ -43,13 +43,13 @@ export const profiles: ProfileDef[] = [
    * an assignment without a room acts at the empty placeholder room `dms-nobody` and reads nothing.
    */
   { name: "channelReader", assign: "data", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel"], room: "dms-nobody" } ] },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"], room: "dms-nobody" } ] },
   /**
    * The former name of `channelReader`, kept for one release: reads the documents (with their images) of one scan source and the source, as a channel and as a scan source.
    * Assigned at the room of the scan source; without a room it reads nothing.
    */
   { name: "sourceReader", assign: "data", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ScanSource"], room: "dms-nobody" } ] },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ScanSource", "dms:ChannelFault", "dms:RejectedCases"], room: "dms-nobody" } ] },
   /**
    * For renderers that produce `md` from the content: read documents and images everywhere (also
    * attachments in other modules' rooms) and the rendering records, their work items, which they
@@ -79,6 +79,9 @@ export const profiles: ProfileDef[] = [
     rights: [
     { sign: "+", art: ["read", "write", "create"], types: ["dms:Channel"], room: "dms" },
     { sign: "+", art: ["read", "write", "create"], types: ["dms:ScanSource"], room: "dms" },
+    /** the fault of a channel (resolved through `resolveChannel`) and its refused items, which a person clears */
+    { sign: "+", art: ["read"], types: ["dms:ChannelFault"], room: "dms" },
+    { sign: "+", art: ["read", "write", "delete"], types: ["dms:RejectedCases"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /** The former name of `channelAdmin`, kept for one release, with the same rights. */
   { name: "sourceAdmin",
@@ -86,12 +89,17 @@ export const profiles: ProfileDef[] = [
     rights: [
     { sign: "+", art: ["read", "write", "create"], types: ["dms:Channel"], room: "dms" },
     { sign: "+", art: ["read", "write", "create"], types: ["dms:ScanSource"], room: "dms" },
+    /** the fault of a channel (resolved through `resolveChannel`) and its refused items, which a person clears */
+    { sign: "+", art: ["read"], types: ["dms:ChannelFault"], room: "dms" },
+    { sign: "+", art: ["read", "write", "delete"], types: ["dms:RejectedCases"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /**
    * The role responsible for the inbound channels: reads every channel (also those other modules
    * adopted, whose rooms lie outside the module room) and the accounts and groups named as its
    * readers; writes its description and location; reports, pauses and retires it through
-   * `setChannelState`. Naming readers grants them and is for channel admins; the room
+   * `setChannelState`; reads its fault (`dms:ChannelFault`) and resolves it through
+   * `resolveChannel`; reads the items refused at it (`dms:RejectedCases`) and clears them by
+   * detaching the type or emptying `cases` and `open`. Naming readers grants them and is for channel admins; the room
    * (`channelRoom`), the kind and what an ingester must be allowed to do (`ingestTypes`,
    * `ingestRooms`) are written by the module only (hook `guardChannel`).
    */
@@ -99,8 +107,10 @@ export const profiles: ProfileDef[] = [
     selfService: "pausing and retiring channels and resolving their tasks; it names no readers, which grants rights and is for channel admins",
     rights: [
     { sign: "+", art: ["read", "write"], types: ["dms:Channel"], room: "root" },
+    { sign: "+", art: ["read"], types: ["dms:ChannelFault"], room: "root" },
+    { sign: "+", art: ["read", "write", "delete"], types: ["dms:RejectedCases"], room: "root" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" },
-    /** the tasks of failing channels the module made (named filter `intakeTasks`) */
+    /** the tasks of channels with a fault the module made (named filter `intakeTasks`) */
     { sign: "+", art: ["read", "write"], types: ["tasks:Task"], room: "dms" } ] },
   /**
    * The role responsible for rendering and unpacking: reads the records in the work room, with
@@ -152,6 +162,12 @@ export const profiles: ProfileDef[] = [
      */
     { sign: "+", art: ["read", "create", "write"], types: ["dms:Channel"], room: "root" },
     /**
+     * the fault of a channel and its refused items: attached, kept and taken off by
+     * `reportChannel`, `import` and `resolveChannel`, brought over from the fields of earlier
+     * versions (`upgradeStock`), deleted with their channel (`deleteChannel`)
+     */
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:ChannelFault", "dms:RejectedCases"], room: "root" },
+    /**
      * `adoptChannel` takes only module carriers as callers: agent accounts with `base:Registered`
      * (rights hold per part of an object, so both parts need their own right)
      */
@@ -177,7 +193,7 @@ export const profiles: ProfileDef[] = [
     /** `upgradeStock` finds the readers of a channel without their assignment (it grants none itself) */
     { sign: "+", art: ["read"], types: ["base:Assignment"], room: "root" },
     /**
-     * the tasks of the module's processes: attached to failing channels in the rooms the module
+     * the tasks of the module's processes: attached to channels with a fault in the rooms the module
      * made (under `dms`), and to records given up and final failure marks (in `dms-work`); kept
      * up to date and detached again; deleting such an object deletes its task part with it
      */
@@ -202,7 +218,7 @@ export const profiles: ProfileDef[] = [
     selfService: "held only by the module's carrier, which grants only the reader profiles of a channel to the readers the channel names",
     rights: [
     { sign: "+", art: ["grant", "read"], types: ["base:Assignment"], room: "root" },
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ScanSource"], room: "root" },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ScanSource", "dms:ChannelFault", "dms:RejectedCases"], room: "root" },
     { sign: "+", art: ["read"], types: ["base:Carrier", "base:Room"], room: "root" } ] },
 ];
 
@@ -241,7 +257,10 @@ export const carriers: CarrierDef[] = [
  * - `setChannelState {channel, state}` pauses, retires or activates a channel, for a caller who may
  *   write it; `reportChannel {channel, ok | error, imported?, rejected?, ingester?}` records an
  *   ingester's report on the stream, for a caller who may deliver into the channel (`mayIngest`, or
- *   create documents in its room); `myChannels {kind?}` lists the channels the caller may deliver
+ *   create documents in its room): an error attaches the fault (`dms:ChannelFault`) or counts it
+ *   on, `ok` takes it off, refused items go to `dms:RejectedCases`; `resolveChannel {channel}` takes
+ *   the fault and its task off, for a caller who may write the channel; an `import` into a channel
+ *   takes its fault off as well; `myChannels {kind?}` lists the channels the caller may deliver
  *   into; `mayIngest {channel}` answers whether the caller may (for other modules, which call it
  *   before they import); `adoptChannel {id, kind, name, room, ingestTypes?, ingestRooms?}` makes an
  *   object of another module a channel with the same id, for a module carrier who may write the
@@ -272,8 +291,9 @@ export const carriers: CarrierDef[] = [
  * - `upgradeStock {next?, retryFailed?, skipMdplain?, only?}` brings the stock of versions before
  *   0.5 over (records as objects of their own, the backlog of docling, `mdplain`, binders over
  *   `items`), and sets `channel` from `source` on the documents of scan sources stored before 0.6.0
- *   that are not frozen, gives the readers of channels missing assignments and places documents
- *   into their channel's room, for a clerk in the module room or the role responsible for the
+ *   that are not frozen, gives the readers of channels missing assignments, places documents
+ *   into their channel's room and moves the faults and refused items of channels into
+ *   `dms:ChannelFault` and `dms:RejectedCases`, for a clerk in the module room or the role responsible for the
  *   stock, with `more` and `next` to go on. Each step finds its
  *   work through a named filter below (`upgrade…`); a run goes in passes, a later pass only over
  *   the steps that left objects open, and ends at a pass without progress or after ten passes. A
@@ -299,6 +319,7 @@ export const operations: OperationDef[] = [
   { name: "createChannel", impersonates: ["rooms", "system"] },
   { name: "setChannelState", impersonates: ["system"] },
   { name: "reportChannel", impersonates: ["system"] },
+  { name: "resolveChannel", impersonates: ["system"] },
   { name: "myChannels", impersonates: ["system"] },
   { name: "mayIngest", impersonates: ["system"] },
   { name: "adoptChannel", impersonates: ["system"] },
@@ -527,12 +548,19 @@ export const filters: Record<string, FilterDef> = {
   /** Documents with the mark of new content (step 11, `contentPending`): settled, records of a kind the media type no longer has removed. */
   upgradeContentPending: { type: "dms:Document", where: "contentPending.exists()" },
   /**
-   * The step `tasks` of `upgradeStock` (step 12): failing channels with a room (the code passes over
-   * adopted ones), rendering records given up (no `md`, failed three times at the last stage of
+   * Channels with the state `failing` or a fault field of an earlier version (step 12,
+   * `channelFaults`): their fault and refused items go to `dms:ChannelFault` and
+   * `dms:RejectedCases`, the fields are emptied.
+   */
+  upgradeChannelFaults: { type: "dms:Channel", where: "state = 'failing' or failingSince.exists() or lastErrorAt.exists() or lastError.exists() or lastErrorText.exists() or lastErrorBy.exists() or errorRun.exists() or rejectedCases.exists() or rejectedOpen.exists() or lastRejectedAt.exists()" },
+  /**
+   * The step `tasks` of `upgradeStock` (step 13): channels with a room and a fault of three errors
+   * in a row or more, or still `failing` from an earlier version (the code passes over adopted
+   * ones and channels that are not active), rendering records given up (no `md`, failed three times at the last stage of
    * their media type: not a PDF's text layer, not the former family `ocr`), unpacking records
    * given up, final failure marks.
    */
-  upgradeTaskChannels: { type: "dms:Channel", where: "state = 'failing' and channelRoom.exists()" },
+  upgradeTaskChannels: { type: "dms:Channel", where: "((run.exists() and not(run < 3)) or state = 'failing') and channelRoom.exists()" },
   upgradeTaskRenderRecords: { type: "dms:RenderRecord", where: `hasMd = false and mdOutcome = 'failed' and not(mdTries < 3)
     and mdStage in ('docling', 'convert', 'text') and not(mdStage = 'text' and mediaType = 'application/pdf')` },
   upgradeTaskUnpackRecords: { type: "dms:UnpackRecord", where: `unpackState.empty() and unpackOutcome = 'failed' and not(unpackTries < 3)` },

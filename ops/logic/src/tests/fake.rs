@@ -272,10 +272,15 @@ impl Fake {
             }
             // the step `tasks`: as the catalog states them (the agreement of the two record filters
             // with the code is a test of its own)
+            // `((run.exists() and not(run < 3)) or state = 'failing') and channelRoom.exists()`
             "TaskChannels" => {
-                crate::view::attribute(v, crate::CHANNEL, "state").and_then(Value::as_str) == Some("failing")
+                let run = crate::view::attribute(v, crate::CHANNEL_FAULT, "run").and_then(Value::as_i64);
+                (run.is_some_and(|r| r >= 3)
+                    || crate::view::attribute(v, crate::CHANNEL, "state").and_then(Value::as_str) == Some("failing"))
                     && v["references"]["channelRoom"].as_array().is_some_and(|a| !a.is_empty())
             }
+            // `state = 'failing' or <a fault field of an earlier version>.exists()`
+            "ChannelFaults" => crate::view::has_type(v, crate::CHANNEL) && crate::fault::has_legacy(v),
             "TaskRenderRecords" => crate::task::given_up(crate::RENDER_RECORD, |n| crate::view::attribute(v, crate::RENDER_RECORD, n)),
             "TaskUnpackRecords" => crate::task::given_up(crate::UNPACK_RECORD, |n| crate::view::attribute(v, crate::UNPACK_RECORD, n)),
             "TaskMarks" => {

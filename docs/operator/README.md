@@ -102,6 +102,27 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
+## Upgrading to 0.6.0-alpha.6
+
+At the sync of the tenant the channel gains two types of its own, `dms:ChannelFault` (the run of
+errors ingesters report) and `dms:RejectedCases` (items refused for good, which stay until a person
+clears them), and the operation `resolveChannel`. The state `failing` and the channel's fields
+`failingSince`, `lastErrorAt`, `lastError`, `lastErrorText`, `lastErrorBy`, `errorRun`,
+`rejectedCases`, `rejectedOpen` and `lastRejectedAt` are deprecated: still declared, so that the
+sync changes no column, but no longer written; a later version removes them.
+
+Run `upgradeStock` after the sync (as `dms:stockResponsible`). Its new step **`channelFaults`**,
+before `tasks`, brings each channel with `failing` or one of those fields over in one order: a
+`dms:ChannelFault` for a channel that was `failing` or counted errors in a row (at least three
+errors for a `failing` one, so that its intake task stays), a `dms:RejectedCases` for refused
+items, the fields emptied and `failing` turned into `active`. It reports
+`channelFaults: {channels, faults, rejectedCases, activated}`; a second run writes nothing. A
+channel the step has not reached yet is brought over by its next `reportChannel`,
+`setChannelState`, `resolveChannel` or `import`, so ingesters need no pause. Ingesters need no
+change either: a report's answer keeps `state` and `errorRun`, only `state` no longer turns
+`failing`. Clients that read `failing`, `lastError` or `errorRun` at the channel read
+`dms:ChannelFault` instead.
+
 ## Upgrading to 0.6.0-alpha.5
 
 Nothing to run. At the sync of the tenant documents gain the optional attribute `contentPending`
@@ -126,8 +147,8 @@ drone is left and stays marked. Running the step on a stock without marks writes
 
 **Known limit, intake tasks.** A channel on another module's object (for example a mailbox) that
 lies in a room outside the module's rooms gets no intake task when it fails: the module's carrier
-may not attach `tasks:Task` there. Error counting, the state `failing` and the channel views work
-as usual. A kernel change is planned to lift this.
+may not attach `tasks:Task` there. Error counting, the channel's fault (the state `failing` up to
+0.6.0-alpha.5) and the channel views work as usual. A kernel change is planned to lift this.
 
 **Who runs `sweepRecords` and `upgradeStock`, and how to get past a lock.** The module schedules
 neither. Today an operator or an agent account with `dms:clerk` in the module room

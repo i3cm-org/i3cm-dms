@@ -117,3 +117,10 @@ take the new type, are skipped and reported.
   nothing. A load check in CI runs the kernel's model checks on the module's part.
 - See the client contract ([../clients/contract.md](../clients/contract.md), section 3.3) for the
   wire.
+- **Amended in 0.6.0-alpha.6:** the fault of a stream and the items refused for good are no longer
+  attributes and a state of the channel but two types attached to it, `dms:ChannelFault` (taken
+  off when the stream works again or by `resolveChannel`) and `dms:RejectedCases` (kept until a
+  person clears it). A report no longer changes `state`; `failing` and the old fields are
+  deprecated and moved over by the step `channelFaults` of `upgradeStock`. The state of a channel
+  now says only whether it is in use (`active`, `paused`, `retired`); whether its stream works is
+  told by the fault, and a fault no longer outlives a success while refused items do.

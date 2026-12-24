@@ -310,11 +310,13 @@ fn profiles_have_no_conditions() {
     let reader = &code[code.find(r#"name: "sourceReader""#).unwrap()..code.find(r#"name: "renderer""#).unwrap()];
     assert_eq!(reader.matches("{ sign:").count(), 1, "one right");
     assert!(reader.contains(
-        r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ScanSource"], room: "dms-nobody" }"#
+        r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ScanSource", "dms:ChannelFault", "dms:RejectedCases"], room: "dms-nobody" }"#
     ));
     let reader = &code[code.find(r#"name: "channelReader""#).unwrap()..code.find(r#"name: "sourceReader""#).unwrap()];
     assert_eq!(reader.matches("{ sign:").count(), 1, "one right");
-    assert!(reader.contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel"], room: "dms-nobody" }"#));
+    assert!(reader.contains(
+        r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"], room: "dms-nobody" }"#
+    ));
     assert!(flat.contains(&format!(
         r#"export const rooms: string[] = ["dms", "{}", "{}"];"#,
         crate::WORK_ROOM,

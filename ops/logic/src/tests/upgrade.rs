@@ -470,6 +470,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "contentHash": { "cleared": 1, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
             "contentPending": { "documents": 0, "removed": 0, "staled": 0, "cleared": 0 },
+            "channelFaults": { "channels": 0, "faults": 0, "rejectedCases": 0, "activated": 0 },
             "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0 },
             "frozenSkipped": 4,
             "doclingBacklog": 5,
@@ -587,6 +588,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "contentHash": { "cleared": 0, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
             "contentPending": { "documents": 0, "removed": 0, "staled": 0, "cleared": 0 },
+            "channelFaults": { "channels": 0, "faults": 0, "rejectedCases": 0, "activated": 0 },
             "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0 },
             "frozenSkipped": 2,
             "doclingBacklog": 0,
@@ -606,7 +608,7 @@ fn every_step_is_repeatable_on_its_own() {
     for step in Step::ALL.into_iter().filter(|s| *s != Step::Report) {
         let mut f = if step == Step::ContentPending {
             pending_stock()
-        } else if step.name().starts_with("task") {
+        } else if step.name().starts_with("task") || step == Step::ChannelFaults {
             task_stock()
         } else if step.name().starts_with("input") {
             input_stock()
@@ -2354,7 +2356,7 @@ fn the_step_tasks_gives_open_objects_their_task_once() {
     assert_eq!(
         task("cf"),
         Some(
-            json!({ "subject": "Channel \"cf\" failing; 4 errors in a row, last imap.auth at 2026-01-02T03:04:05Z",
+            json!({ "subject": "Channel \"cf\" failing since 2026-01-02T03:04:05Z; 4 errors in a row, last imap.auth at 2026-01-02T03:04:05Z",
                      "status": "open", "role": "dms:intakeResponsible" })
         )
     );
@@ -2396,6 +2398,94 @@ fn the_step_tasks_gives_open_objects_their_task_once() {
         json!({ "channels": 4, "renderRecords": 1, "unpackRecords": 1, "marks": 1,
                 "attached": 0, "updated": 0, "detached": 0, "foreign": 1, "blocked": 0, "denied": 0 })
     );
+}
+
+/// The step `channelFaults`: a `failing` channel of an earlier version gets its fault (at least
+/// three errors, so its task stays) and becomes `active`; a channel with errors in a row but not
+/// failing gets its fault with its count; refused items go to `dms:RejectedCases`; a channel with
+/// only an empty run of errors loses the field; every fault field is emptied; a second run writes
+/// nothing.
+#[test]
+fn failing_channels_of_the_stock_get_their_fault() {
+    let with = |mut v: Value, attrs: Value| {
+        for (k, x) in attrs.as_object().unwrap() {
+            v["parts"][0]["attributes"][k] = x.clone();
+        }
+        v
+    };
+    let room = |id: &str| json!({ "id": id, "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } });
+    let mut f = tenant(
+        vec![
+            room("r-c1"),
+            room("r-c2"),
+            room("r-c3"),
+            room("r-c4"),
+            with_task(
+                with(
+                    channel_with("c1", "r-c1", &[]),
+                    json!({ "state": "failing", "errorRun": 2, "failingSince": "2026-01-01T00:00:00Z", "lastError": "imap.auth",
+                            "lastErrorText": "login refused", "lastErrorAt": TRIED, "lastErrorBy": "addon",
+                            "rejectedCases": [{ "code": "x", "ref": "a" }], "rejectedOpen": 1, "lastRejectedAt": TRIED }),
+                ),
+                "dms:intakeResponsible",
+                "old",
+            ),
+            with(
+                channel_with("c2", "r-c2", &[]),
+                json!({ "errorRun": 1, "lastError": "scanner.offline", "lastErrorAt": TRIED }),
+            ),
+            with(channel_with("c3", "r-c3", &[]), json!({ "errorRun": 0, "lastSeenAt": TRIED })),
+            channel_with("c4", "r-c4", &[]),
+        ],
+        &[],
+    );
+    let (out, _, _) = upgrade_all(&mut f);
+    assert_eq!(
+        out["channelFaults"],
+        json!({ "channels": 3, "faults": 2, "rejectedCases": 1, "activated": 1 })
+    );
+    let part = |id: &str, t: &str| {
+        f.views[id]["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["type"] == t)
+            .map(|p| p["attributes"].clone())
+    };
+    assert_eq!(
+        part("c1", "dms:ChannelFault"),
+        Some(
+            json!({ "code": "imap.auth", "text": "login refused", "since": "2026-01-01T00:00:00Z", "lastAt": TRIED,
+                     "reportedBy": "addon", "run": 3 })
+        )
+    );
+    assert_eq!(
+        part("c1", "dms:RejectedCases"),
+        Some(json!({ "cases": [{ "code": "x", "ref": "a" }], "open": 1, "reportedAt": TRIED }))
+    );
+    assert_eq!(
+        part("c1", "dms:Channel"),
+        Some(json!({ "name": "c1", "kind": "folder", "state": "active" }))
+    );
+    // its task stays, with the subject of its fault
+    assert_eq!(
+        part("c1", "tasks:Task").unwrap()["subject"],
+        format!("Channel \"c1\" failing since 2026-01-01T00:00:00Z; 3 errors in a row, last imap.auth at {TRIED}; 1 item refused")
+    );
+    assert_eq!(
+        part("c2", "dms:ChannelFault"),
+        Some(json!({ "code": "scanner.offline", "since": TRIED, "lastAt": TRIED, "run": 1 }))
+    );
+    assert_eq!(part("c2", "tasks:Task"), None, "one error is no task");
+    assert_eq!(part("c3", "dms:ChannelFault"), None);
+    assert_eq!(
+        part("c3", "dms:Channel"),
+        Some(json!({ "name": "c3", "kind": "folder", "state": "active", "lastSeenAt": TRIED }))
+    );
+    assert_eq!(part("c4", "dms:ChannelFault"), None);
+    let (again, _, orders) = upgrade_all(&mut f);
+    assert_eq!(orders, 0, "{again}");
+    assert_eq!(again["channelFaults"]["channels"], 0);
 }
 
 /// A real failure that makes a mark final attaches the task in the same order as the mark; a run

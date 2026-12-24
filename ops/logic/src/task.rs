@@ -4,7 +4,7 @@
 //!
 //! | kind | object | open when | role |
 //! |---|---|---|---|
-//! | [`Kind::Channel`] | `dms:Channel` whose room the module made | `state = failing` | `dms:intakeResponsible` |
+//! | [`Kind::Channel`] | `dms:Channel` whose room the module made | `state = active` and a `dms:ChannelFault` with `run` of three or more (or `state = failing` of an earlier version) | `dms:intakeResponsible` |
 //! | [`Kind::Render`] | `dms:RenderRecord` | given up: no `md`, the last stage of its media type failed three times | `dms:preparationResponsible` |
 //! | [`Kind::Unpack`] | `dms:UnpackRecord` | given up: `failed` three times, no `unpackState` | `dms:preparationResponsible` |
 //! | [`Kind::Mark`] | `dms:UpgradeFailure` | final: `tries` of three or more, not accepted | `dms:stockResponsible` |
@@ -38,7 +38,7 @@ use crate::{CHANNEL, Host, RENDER_RECORD, UNPACK_RECORD, UPGRADE_FAILURE};
 
 /// The type of a task part, of the module `tasks`.
 pub const TASK: &str = "tasks:Task";
-/// The responsible role of a failing inbound channel.
+/// The responsible role of an inbound channel with a fault.
 pub const ROLE_INTAKE: &str = "dms:intakeResponsible";
 /// The responsible role of rendering and unpacking given up.
 pub const ROLE_PREPARATION: &str = "dms:preparationResponsible";
@@ -161,9 +161,13 @@ pub fn wanted(system: &dyn Host, kind: Kind, view: &Value) -> Option<String> {
     let attr = |n: &str| attribute(view, t, n);
     match kind {
         Kind::Channel => {
-            let failing = attr("state").and_then(Value::as_str) == Some(crate::channel::STATE_FAILING);
+            let state = attr("state").and_then(Value::as_str).unwrap_or(crate::channel::STATE_ACTIVE);
+            // a fault from the third error in a row on, while the channel takes documents; the
+            // state `failing` of an earlier version until its fields are brought over
+            let faulty = crate::fault::Fault::of(view).is_some_and(|f| f.run >= crate::fault::TASK_AFTER);
+            let open = (faulty && state == crate::channel::STATE_ACTIVE) || state == crate::channel::STATE_FAILING;
             let room = listed(view, crate::END_CHANNEL_ROOM).into_iter().next();
-            (failing && room.is_some_and(|r| crate::channel::is_dms_room(system, &r))).then(|| channel_subject_of(view, &Map::new()))
+            (open && room.is_some_and(|r| crate::channel::is_dms_room(system, &r))).then(|| channel_subject_of(view))
         }
         // a record of a kind the document's new media type no longer has waits for no one: it goes
         // with the next sweep, and its task comes off now
@@ -355,12 +359,12 @@ fn quoted(name: &str) -> String {
     format!("\"{n}\"")
 }
 
-/// What dms knows of a failing channel, for its subject.
+/// What dms knows of a channel with a fault, for its subject.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Failing<'a> {
     pub name: &'a str,
-    /// When it turned `failing` (`failingSince`); unknown for a channel that turned failing before
-    /// the module kept it.
+    /// When the run of errors began (`since` of the fault); unknown for a channel that turned
+    /// failing under an earlier version that did not keep it.
     pub since: Option<&'a str>,
     pub error_run: i64,
     pub last_error: Option<&'a str>,
@@ -368,8 +372,9 @@ pub struct Failing<'a> {
     pub rejected_open: i64,
 }
 
-/// The subject of a failing channel: `Channel "Scanner 2" failing since 2026-12-18T10:00:00Z; 4
-/// errors in a row, last imap.auth at 2026-12-19T08:00:00Z; 2 items refused`.
+/// The subject of a channel with a fault: `Channel "Scanner 2" failing since
+/// 2026-12-18T10:00:00Z; 4 errors in a row, last imap.auth at 2026-12-19T08:00:00Z; 2 items
+/// refused`.
 pub fn channel_subject(f: &Failing) -> String {
     let mut s = format!(
         "Channel {} failing",
@@ -399,25 +404,31 @@ pub fn channel_subject(f: &Failing) -> String {
     one_line(&s)
 }
 
-/// The subject of a channel as read (`view`), with `values` written over it in the same order.
-pub fn channel_subject_of(view: &Value, values: &Map<String, Value>) -> String {
-    let get = |n: &str| -> Option<Value> {
-        match values.get(n) {
-            Some(v) => (!v.is_null()).then(|| v.clone()),
-            None => attribute(view, crate::CHANNEL, n).cloned(),
-        }
+/// The subject of a channel as read: its name, its fault (`dms:ChannelFault`, or the fields of an
+/// earlier version not yet brought over) and the refused items open (`dms:RejectedCases`, or the
+/// count of an earlier version).
+pub fn channel_subject_of(view: &Value) -> String {
+    let s = |t: &str, n: &str| attribute(view, t, n).and_then(Value::as_str).map(String::from);
+    let i = |t: &str, n: &str| attribute(view, t, n).and_then(Value::as_i64);
+    let name = s(crate::CHANNEL, "name").unwrap_or_default();
+    // the fields of an earlier version read as the fault they become, so that the subject stays
+    // the same once they are brought over
+    let fault = crate::fault::Fault::of(view).or_else(|| crate::fault::legacy_fault(view, ""));
+    let (since, run, last, at) = match &fault {
+        Some(f) => (Some(f.since.clone()), f.run, Some(f.code.clone()), Some(f.last_at.clone())),
+        None => (None, 0, None, None),
     };
-    let name = get("name").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-    let since = get("failingSince").and_then(|v| v.as_str().map(String::from));
-    let last = get("lastError").and_then(|v| v.as_str().map(String::from));
-    let at = get("lastErrorAt").and_then(|v| v.as_str().map(String::from));
+    let rejected_open = crate::fault::rejected_of(view)
+        .map(|(_, open)| open)
+        .or_else(|| i(crate::CHANNEL, "rejectedOpen"))
+        .unwrap_or(0);
     channel_subject(&Failing {
         name: &name,
         since: since.as_deref(),
-        error_run: get("errorRun").and_then(|v| v.as_i64()).unwrap_or(0),
+        error_run: run,
         last_error: last.as_deref(),
         last_error_at: at.as_deref(),
-        rejected_open: get("rejectedOpen").and_then(|v| v.as_i64()).unwrap_or(0),
+        rejected_open,
     })
 }
 

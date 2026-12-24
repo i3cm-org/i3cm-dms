@@ -46,9 +46,9 @@ assignment names, and in the rooms below it.
 | `unpacker` | root; records in `dms-work` | reads documents; `derive` on documents; reads and writes unpacking records. Cannot create or change documents (parts go through `addParts`); it writes unpacking records, the counts of the limits included, so give it only to trusted unpackers |
 | `importer` | `dms` | creates documents in the module room and so in the rooms of channels and scan sources (there only through `channel` in `import`); reads nothing |
 | `sourceAdmin` | `dms` | reads, writes and creates channels and scan sources and names their readers (which grants them, since 0.6.0-alpha.2); deletes them through `deleteChannel` and `deleteScanSource` only; reads accounts and groups. Since 0.6.0-alpha.1 the same as `channelAdmin`, kept for one release |
-| `channelAdmin` | `dms` | as `sourceAdmin` (since 0.6.0-alpha.1): needed for `createChannel`, `createScanSource` (which creates `dms:Channel+dms:ScanSource`) and `setChannelState` |
+| `channelAdmin` | `dms` | as `sourceAdmin` (since 0.6.0-alpha.1): needed for `createChannel`, `createScanSource` (which creates `dms:Channel+dms:ScanSource`), `setChannelState` and `resolveChannel` (since 0.6.0-alpha.6; channel admins read faults and read, clear and remove refused items in `dms`) |
 | `channelReader` | `dms-nobody` (empty) | reads documents, images and channels. Meant to be assigned at the room of a channel (since 0.6.0-alpha.1); `sourceReader` reads channels as well |
-| `intakeResponsible` | root | reads every channel and writes its name, description and location (its readers too until 0.6.0-alpha.1; naming readers grants and is for channel admins since 0.6.0-alpha.2); sets the state through `setChannelState`; reads accounts and groups (since 0.6.0-alpha.1). Room, kind and `ingestTypes`/`ingestRooms` are written by the module only. Since 0.6.0-alpha.3 reads and writes the tasks (`tasks:Task`) in `dms`: those of failing channels |
+| `intakeResponsible` | root | reads every channel and writes its name, description and location (its readers too until 0.6.0-alpha.1; naming readers grants and is for channel admins since 0.6.0-alpha.2); sets the state through `setChannelState`; reads accounts and groups (since 0.6.0-alpha.1). Room, kind and `ingestTypes`/`ingestRooms` are written by the module only. Since 0.6.0-alpha.3 reads and writes the tasks (`tasks:Task`) in `dms`: those of failing channels. Since 0.6.0-alpha.6 reads the faults of channels (`dms:ChannelFault`), resolves them with `resolveChannel`, and reads, clears and removes their refused items (`dms:RejectedCases`) |
 | `preparationResponsible` | root; records in `dms-work` | reads rendering and unpacking records (with their earlier versions), documents and images (since 0.6.0-alpha.1); since 0.6.0-alpha.2 calls `retry` itself for documents with a record of that kind. **It reads every document and image of the tenant**, in every room: give it only to people who may see all documents. Since 0.6.0-alpha.3 reads and writes the tasks (`tasks:Task`) in `dms-work`: those of renderings and unpackings given up |
 | `stockResponsible` | `dms-work`; `dms` | reads the failure marks of `upgradeStock` (since 0.6.0-alpha.1); since 0.6.0-alpha.2 calls `upgradeStock` itself; the module recognises it by `create` on the failure marks in `dms-work`, which no other profile shipped carries: whoever holds that right may run the upgrade. Its holders may also create failure marks, and the upgrade passes over every object that has one. Since 0.6.0-alpha.3 reads and writes the tasks (`tasks:Task`) in `dms-work`: those of final failure marks |
 
@@ -236,20 +236,36 @@ person and takes it off when the need is gone. A task names a **role**, not a pe
 
 | Task | Role | Attached to | Subject (example) | Taken off when |
 |---|---|---|---|---|
-| a channel made by `dms` is failing (three error reports in a row) | `dms:intakeResponsible` | the channel | `Channel "Scanner 2" failing since 2026-12-18T10:00:00Z; 4 errors in a row, last imap.auth at …` | the channel works again (`reportChannel` with `ok`) or is set to `active`, `paused` or `retired` (`setChannelState`) |
+| a channel made by `dms` is failing (its fault counts three error reports in a row) | `dms:intakeResponsible` | the channel | `Channel "Scanner 2" failing since 2026-12-18T10:00:00Z; 4 errors in a row, last imap.auth at …` | the fault ends: the channel works again (`reportChannel` with `ok`, or an `import` that comes through) or someone calls `resolveChannel`; also while the channel is `paused` or `retired` (`setChannelState`; `active` again brings the task back while the fault stands). Up to 0.6.0-alpha.5 also `setChannelState` with `active` |
 | a rendering given up (the last stage failed three times) | `dms:preparationResponsible` | the document's rendering record | `Rendering of document <id> given up: stage docling failed 3 times` | `retry`, `dismiss` (since 0.6.0-alpha.4), a later success, `md` written another way, or the record goes with its document |
 | an unpacking given up (failed three times) | `dms:preparationResponsible` | the archive's unpacking record | `Unpacking of document <id> given up: failed 3 times` | `retry`, `dismiss` (since 0.6.0-alpha.4), a later success, or the record goes with its archive |
 | an object `upgradeStock` passes over for good (failed three times) | `dms:stockResponsible` | the failure mark | `Stock upgrade passes over <id> in step binders after 3 failures: rights.denied` | `retryFailed`, `acceptFailure` (since 0.6.0-alpha.4), or the mark is deleted |
 
 Subjects name ids, never a document's title or file name: a task may be read by people who may not
 read the document. The subject of a failing channel follows each error report. Retiring a channel
-while it fails takes its task off: a retired channel needs no one. A channel adopted from another
+while it fails takes its task off: a retired channel needs no one.
+
+**Faults and refused items** (since 0.6.0-alpha.6). What goes wrong at a channel lies in two types
+of their own on it, which the module writes:
+
+- `dms:ChannelFault`: the stream reports errors (the last error's code and text, since when, how
+  many in a row). It comes with the first error report and goes when the stream works again or
+  someone calls `resolveChannel {channel}`. The view `dms:channelFaults` lists the channels that
+  have one.
+- `dms:RejectedCases`: items the system refused for good (a message naming an object the importer
+  cannot read, say). They **stay when the stream works again**, until a person has looked at them:
+  `intakeResponsible` or a channel admin clears them by removing the type from the channel (or
+  emptying `cases` and setting `open` to 0). The view `dms:rejectedCases` lists them.
+
+The state `failing` is gone: a channel with errors stays `active` and carries a fault. Channels
+`failing` under an earlier version become `active` with a fault through `upgradeStock` (step
+`channelFaults`) or at their next report. A channel adopted from another
 module gets no task of `dms`: the module that owns it runs its process and may attach its own task.
 
 **Known limit:** a channel on another module's object (for example a mailbox) that lies in a room
 outside the module's rooms gets no intake task when it fails, because the module's carrier may not
-attach `tasks:Task` there. Error counting, the state `failing` and the channel views work as usual;
-find such channels by their state. A kernel change is planned to lift this.
+attach `tasks:Task` there. Error counting, the fault and the channel views work as usual;
+find such channels in the view `dms:channelFaults`. A kernel change is planned to lift this.
 
 **Only the module's own role is the module's.** A task part whose role is not the one of its kind
 (another module's, one attached by hand, or one whose role someone changed) is left as it is,
@@ -298,8 +314,9 @@ while its object is still open is opened again (`open`), and comes off the same 
 **Accepting a problem without fixing it** (since 0.6.0-alpha.4). Each task has an operation that
 settles its object and so takes the task off, without fixing the cause:
 
-- a failing channel: `setChannelState` with `paused` (to look at it later) or `retired` (the
-  channel is given up), for `intakeResponsible` or a channel admin;
+- a failing channel: `resolveChannel {channel}` (since 0.6.0-alpha.6: the fault is declared
+  resolved; a new error starts a new one), or `setChannelState` with `paused` (to look at it
+  later) or `retired` (the channel is given up), for `intakeResponsible` or a channel admin;
 - a rendering or unpacking given up: `dismiss {id, what, note?}` (`id` the document's, `what`
   `render` or `unpack`), for `preparationResponsible` or a clerk in a room of the document. The
   record is closed as `skipped` with the note `dismissed`, the caller's note and the flag

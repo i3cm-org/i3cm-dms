@@ -74,14 +74,43 @@ export const channels = aspect("channels", {
     "dms:Channel": {
       attributes: {
         name: "name", kind: "kind", state: "state", location: "location", lastImport: "lastImportAt",
-        lastSeen: "lastSeenAt", lastError: "lastError", errorRun: "errorRun", rejectedOpen: "rejectedOpen",
-        documentCount: "arrivals.count()",
+        lastSeen: "lastSeenAt", documentCount: "arrivals.count()",
       },
       subNodes: { arrivals: { path: "arrivals" } },
       tabs: { arrivals: { path: "arrivals", columns: { title: "title", date: "documentDate", sender: "sender", file: "_content.filename" } } },
     },
     "dms:Document": documentNode,
     "dms:Image": imageNode,
+  },
+});
+
+/**
+ * Inbound channels with a fault (`dms:ChannelFault`), by kind: the channel's name and state, the
+ * last error, since when and how often in a row. A fault goes with the next report that the stream
+ * works, an import into the channel, or `resolveChannel`.
+ */
+export const channelFaults = aspect("channelFaults", {
+  entry: { type: "dms:ChannelFault", groupBy: ["kind"] },
+  nodes: {
+    "dms:ChannelFault": {
+      attributes: {
+        name: "name", state: "state", code: "code", text: "text", since: "since", lastAt: "lastAt",
+        run: "run", reportedBy: "reportedBy",
+      },
+    },
+  },
+});
+
+/**
+ * Inbound channels with items refused for good (`dms:RejectedCases`), by kind: how many are open
+ * and when the last one was reported. A person clears them once they are dealt with.
+ */
+export const rejectedCases = aspect("rejectedCases", {
+  entry: { type: "dms:RejectedCases", groupBy: ["kind"] },
+  nodes: {
+    "dms:RejectedCases": {
+      attributes: { name: "name", state: "state", open: "open", reportedAt: "reportedAt" },
+    },
   },
 });
 

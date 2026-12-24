@@ -118,11 +118,15 @@ impl Guest for Dms {
             }
             "setChannelState" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::set_channel_state(&caller, &Kernel(&system), &params)
+                dms_logic::set_channel_state(&caller, &Kernel(&system), &params, &now())
             }
             "reportChannel" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::report_channel(&caller, &Kernel(&system), &params, &now())
+            }
+            "resolveChannel" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::resolve_channel(&caller, &Kernel(&system), &params, &now())
             }
             "myChannels" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
