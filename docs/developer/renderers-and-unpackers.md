@@ -12,9 +12,10 @@ the filters and records in [types.md](types.md#records).
 
 ## The work item is a record
 
-Each document a renderer can handle has a **rendering record** (`dms:RenderRecord`), each archive
-an **unpacking record** (`dms:UnpackRecord`): objects of their own in the work room `dms-work`,
-created by the module with the content. The work lists select records, and an agent locks
+Each document a renderer can handle has a **rendering record** (`dms:RenderRecord`), an object
+of its own in the work room `dms-work`, created by the module with the content. (Archives had an
+unpacking record, `dms:UnpackRecord`, before 0.7.0; since then an unpacker locks the archive
+itself, see [Unpacker loop](#unpacker-loop).) The work lists select records, and an agent locks
 records, not documents. A record names its document in `documentId` (and at the end `document`);
 the operations take the id of the **document**.
 
@@ -27,7 +28,7 @@ calls `retry` for them; until then `render` refuses them with `dms.not_renderabl
 | Agent | Profile | What it can do |
 |---|---|---|
 | renderer | `dms:renderer` | read documents and images in every room; read and write rendering records; `derive` on documents |
-| unpacker | `dms:unpacker` | read documents in every room; read and write unpacking records; `derive` on documents |
+| unpacker | `dms:unpacker` | read documents in every room; read and write the work type `dms:UnpackPending` (since 0.7.0; before: unpacking records); read `dms:UnpackLog`; `derive` on documents |
 
 `derive` is the kernel's right to write the derived texts of a document (`md` and `mdplain`), also
 when the document is frozen. Neither profile can change a document's attributes, content or other
@@ -172,60 +173,60 @@ holds a lock on the **document** itself (a clerk editing it), the module's write
 
 ## Unpacker loop
 
-1. **Lock records** from `needsUnpack` (ZIP, tar, gzip, 7z). Refresh the lock
-   (`POST /v1/locks/{id}/refresh`) during a long run of `addParts`.
-2. **Read the archive** named in `documentId`; keep `content.sha256` and whether it is `frozen`.
-3. **A frozen archive** is unpacked like any other: its files become loose parts (objects of
-   their own in the rooms of the archive, see
-   [Loose images and parts](operations.md#loose-images-and-parts)); nothing changes for you.
-   `addParts` with an empty `parts` list is `dms.bad_params` at every archive, and neither
-   `addParts` nor `finishUnpack` answers `done: "frozen_archive"` any more (versions 0.5.0-alpha.2
-   to alpha.4 closed frozen archives that way; a clerk puts them back into the list with
-   `retry`).
-4. **Take the files out** and upload each one; keep its pickup ticket.
-5. **Store them in groups** of up to 50 with `addParts` (path, media type, size, `ticket`), with
-   `contentHash` of the archive as read. It is optional, but without it a changed archive is not
-   detected. Paths already stored are refused with `dms.duplicate_part` and listed: leave them out
-   and send the rest again. If the archive waits for an outer archive (`dms.archive_waiting`,
-   `dms.outermost_in_progress`, `dms.container_in_progress`), release the lock without a report:
-   the archive comes back to the list when the outer one is finished.
-   `{id, done: "no_content"}` (from `addParts` or `finishUnpack`): the archive's content was
-   removed; its unpacking records are deleted (never a rendering record), nothing of the call is
-   stored. Release the lock and take the next record; new content brings the archive back with a
-   new record. If the same content comes back, the parts stored before the removal stay: you get
-   `dms.duplicate_part` for them and leave them out, and a clerk can clear them with `retry`
-   (`what: "unpack"`).
-6. **Close the attempt** with `finishUnpack`: `ok`, `empty`, `skipped` (with a reason such as
-   `archive.encrypted` or `archive.limit`) or `failed`. With `ok` or `skipped` it may carry a table
-   of contents as `md` (no `mdplain`). Release the lock as for renderers.
-7. Parts are documents like any other and appear in the renderers' lists. An archive inside an
-   archive gets its own record with `waiting` until the outer one is closed, then joins the list.
+Since 0.7.0 (kernel 0.13.0 or later) the work item of an unpacker is the **archive itself**: it
+carries the work type `dms:UnpackPending` until it is unpacked. The full rules are in the drone
+contract, [section 9](../drones/contract.md#9-unpacking-since-070); an unpacker written for an
+earlier version (`needsUnpack`, records) does not work against 0.7.0.
+
+1. **Lock archives** from the filter `unpack` (ZIP, tar, gzip, 7z):
+   `POST /v1/locks {"filter": "@dms:unpack", "limit": 5}`. The answer names the archives. Refresh
+   the lock (`POST /v1/locks/{id}/refresh`) during a long run of `addParts`.
+2. **Read the archive**; keep `sha256:` and the `sha256` of its `dms:UnpackPending` as
+   `contentHash` (it equals the content's hash).
+3. **Take the files out** and upload each one; keep its pickup ticket. A file you may have stored
+   before (an archive unpacked again after new content) can be asked for first: an entry without
+   `ticket`, with `sha256`, answers `kept` or `needsUpload`.
+4. **Store them in groups** of up to 50 with `addParts` (path, media type, size, `ticket`), with
+   `contentHash` (required). Each part gets `archiveSha256`, the archive's hash. Parts of earlier
+   content with the same bytes are kept, with other bytes replaced. Paths of the current content
+   stored already are refused with `dms.duplicate_part` and listed: leave them out and send the
+   rest again. An archive among the files gets its own work type at once and joins the list.
+5. **Close** with `finishUnpack`: `ok` (with the table of contents as `md`) or `empty`. The module
+   deletes the parts of earlier content (an answer with `partsMore: true` asks for the same call
+   again), writes `dms:UnpackLog` (with your `notes`, such as `link.skipped`) and detaches the work
+   type. Release the lock.
+6. **A failed attempt** is reported to the kernel, not to the module:
+   `POST /v1/objects/{id}/fail {"type": "dms:UnpackPending", "message": "…"}`, with `"final": true`
+   when the archive cannot be read (encrypted, damaged, beyond your limits). The kernel counts the
+   attempts (three) and offers the archive again after its waiting time; after the last one, or a
+   final report, it attaches `dms:UnpackPendingFailure` and the archive leaves the list until the
+   failure is resolved in the kernel's failure list.
+7. `{id, done: "no_content"}` or `{id, done: "document_gone"}`: release the lock and take the
+   next archive. `dms.content_changed`: the archive got new content; release the lock, it comes
+   back with the new hash.
+
+**Limits.** The module sets none of its own on the parts of an archive or a tree of archives; the
+kernel's limits of an order apply. Keep your own limits (parts, bytes, depth) and report an archive
+beyond them as a final failure. The sizes are your word, so give the profile to trusted agents
+only.
+
+**Frozen archives** are not unpacked since 0.7.0. Loose parts that earlier versions created at
+frozen archives stay.
 
 **`dms.too_many_images`.** `render` refuses a document with more than 500 images of an earlier
 `md` to delete (frozen ones do not count), and counts no try: the record stays in its list.
 Release the lock without a report and skip the document; a clerk clears its images with `retry`,
 and it comes back to the list.
 
-**`dms.unpack_stale`.** `addParts` and `finishUnpack` refuse a record marked `stale`: parts of the
-archive's earlier content are still to be cleared. Release the lock without a report; a clerk
-clears the archive with `retry`, and it comes back to the list.
-
-**Counts and limits.** The record of the archive counts its own parts (`unpackParts`,
-`unpackBytes`). The counts of the whole tree (`unpackTreeParts`, `unpackTreeBytes`) stand only at
-the record of the **outermost** archive; an archive inside adds to them there. The tree of an
-outermost archive holds at most 10,000 parts and 4 GiB. Beyond that, close the archive with
-`skipped` and the note `archive.limit`. The sizes are the unpacker's word, so give the profile to
-trusted agents only.
-
 ## What the module does after you
 
 - When `md` is written (by you, or any other way), the module cuts `mdplain` and sets `hasMd` at
   the record; when `md` is ended, the record is reset and the document comes back into its list.
 - New content of a document ends its `md` and `mdplain`, deletes its images and resets its record:
-  the document comes back into its list. For an archive the module deletes up to 50 of its parts
-  per order; if parts are left over (or frozen parts kept), the record is marked `stale` and stays
-  off the list until a clerk has cleared it with `retry`.
-- Deleting a document deletes its records and its loose images and parts. It fails with `lock.held` while you hold the lock on
+  the document comes back into its list. An archive gets `dms:UnpackPending` for the new content;
+  its parts stay until the next unpacking keeps the unchanged ones and deletes the others.
+- Deleting a document deletes its records and its loose images and parts (the work type and the
+  log of an archive go with it). It fails with `lock.held` while you hold the lock on
   one of them, also when the document goes as a part of its archive or as an attachment of its
   mail: release locks you do not need.
 - To render or unpack a document again, a clerk calls `retry`.

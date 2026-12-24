@@ -89,7 +89,24 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `contentPending` (another record is still on earlier content, or the
   document was frozen before the mark could be emptied); the work lists then
   go by its own fields. Emptying the mark empties it too.
-- `dms:UnpackRecord`: the unpacking record of an archive, in the work room.
+- `dms:UnpackPending` (since 0.7.0): attached to an archive that is to be
+  unpacked; `sha256` (indexed) names the content to unpack. A work type that
+  holds the archive open for freezing (`@noFreeze`), moves with it
+  (`@movesWithHost`) and is a processing type of the kernel (`@retries(3)`,
+  `@failureContext("unpack")`): the kernel generates
+  `dms:UnpackPendingFailure`, attaches it after the last failed attempt and
+  alone writes it. Attached with new content, by `retry` and by
+  `upgradeStock`, detached by `finishUnpack`.
+- `dms:UnpackLog` (since 0.7.0): attached to an archive, the last unpacking
+  that came through: `sha256`, `tool`, `toolVersion`, `at`, `partCount`,
+  `byteCount`, `total`, `notes` (a list of `{code, path?, id?}`). Moves with
+  the archive.
+- `archiveSha256` (since 0.7.0, indexed) at a part: the hash of the archive's
+  content the part was stored or confirmed for; replaces `archiveRun`, which
+  `upgradeStock` ends (deprecated).
+- `dms:UnpackRecord` (deprecated since 0.7.0: `upgradeStock` turns the records
+  of documents that are not frozen into `dms:UnpackPending` and
+  `dms:UnpackLog`; those of frozen documents stay, only read): the unpacking record of an archive, in the work room.
   `documentId` and `document` as above. `unpackState` is `waiting` while the
   archive lies in another that is not finished, and `stale` while parts of
   earlier content are still to be cleared (`retry`). `unpackOutcome` is
@@ -248,7 +265,7 @@ the lists like any other.
 | `needsMd` | `dms:RenderRecord` | the records of the first four lists, in one condition; for overview and figures, not for locking |
 | `needsMdDoclingAfter` | `dms:RenderRecord` | docling after an earlier stage, current work: PDFs with `md` from their text layer (judged `ok` or `poor`), and PDFs and images with `md` from OCR of an earlier version judged `ok` or `poor`; not tried by docling yet or `failed` fewer than three times; no record of the backlog |
 | `needsMdDoclingBacklog` | `dms:RenderRecord` | docling after an earlier stage, backlog: PDFs and images with `md` whose record is marked `doclingBacklog`, whatever their stage; not tried by docling yet or `failed` fewer than three times |
-| `needsUnpack` | `dms:UnpackRecord` | archives (ZIP, tar, gzip, 7z: `application/zip`, `application/x-zip-compressed`, `application/x-tar`, `application/gzip`, `application/x-gzip`, `application/x-gtar`, `application/x-compressed-tar`, `application/x-7z-compressed`) without `unpackState`, not unpacked yet or `failed` fewer than three times; for unpackers |
+| `unpack` | `dms:UnpackPending` | archives (ZIP, tar, gzip, 7z: `application/zip`, `application/x-zip-compressed`, `application/x-tar`, `application/gzip`, `application/x-gzip`, `application/x-gtar`, `application/x-compressed-tar`, `application/x-7z-compressed`) to be unpacked; the kernel leaves out those with an open failure or in their waiting time; for unpackers (since 0.7.0; replaces `needsUnpack`) |
 | `stored` | `dms:Document` | every document with content; only for the hook `onGone` |
 
 A record is in a family's list while its document has no `md`
@@ -286,12 +303,10 @@ docling renderer takes from the backlog only while `needsMdDoclingAfter` is
 empty (see
 [renderers-and-unpackers.md](renderers-and-unpackers.md#docling-after-an-earlier-stage)).
 
-An unpacker locks unpacking records. `needsUnpack` never offers a record that
-is `partial` (parts are being added, or an attempt was interrupted), `waiting`
-(the archive lies in another that is not finished; it joins the list when the
-outer one is finished) or `stale` (leftover parts of earlier content). A clerk
-has such an archive unpacked again with `retry`, or the archive gets new
-content.
+An unpacker locks archives by `unpack` (since 0.7.0). An archive leaves the list
+when `finishUnpack` detaches its work type, or when the kernel attaches its
+failure; an interrupted unpacking is offered again once the lock expires (the
+kernel counts that as an attempt).
 
 **Tasks of the module** (since 0.6.0-alpha.3): the open tasks the module
 attached, per responsible role: `role = 'dms:…' and @tasks:open`, the named

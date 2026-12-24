@@ -6,6 +6,44 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 ## Unreleased
 
+Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
+
+### Changed (unpacking on the archive itself)
+
+- **The state of an unpacking lies at the archive.** An archive that is not frozen and has content
+  carries the new work type `dms:UnpackPending {sha256}` until it is unpacked; `finishUnpack`
+  writes the new `dms:UnpackLog` (`sha256`, `tool`, `toolVersion`, `at`, `partCount`, `byteCount`,
+  `total`, `notes`) and detaches the work type. Parts carry the new `archiveSha256`, the archive's
+  content they belong to. The module creates no unpacking records any more.
+- **Work list `unpack`** on `dms:UnpackPending` replaces `needsUnpack`; unpackers lock archives,
+  not records. The profile `dms:unpacker` reads and writes `dms:UnpackPending` and reads
+  `dms:UnpackLog` instead of unpacking records. **Drones must switch with the module.**
+- **Failures are the kernel's.** A failed attempt is reported with `POST /v1/objects/{id}/fail`
+  (`type: "dms:UnpackPending"`, `final` for an archive that cannot be read); the kernel counts three
+  attempts and attaches `dms:UnpackPendingFailure`, resolved in its failure list. `finishUnpack`
+  refuses `failed` and `skipped` (`dms.unpack_outcome`); `dismiss` with `what: "unpack"` is refused
+  with a hint to the failure list; `retry` refuses an open failure (`dms.failure_open`).
+- **`addParts` and `finishUnpack`** require `contentHash`; parts are kept, confirmed, replaced or
+  deleted by `archiveSha256` instead of runs; `finishUnpack` takes `notes`, counts the parts and
+  bytes itself and answers without `tries`.
+- **No waiting, no tree limits.** An archive inside another gets its own work at once; the limits of
+  10,000 parts and 4 GiB per tree and the errors `dms.too_many_parts`, `dms.archive_waiting`,
+  `dms.outermost_*`, `dms.container_in_progress`, `dms.unpack_stale` are no longer answered.
+- **Frozen archives are not unpacked**; `retry` refuses them (`dms.archive_frozen`).
+- **Transaction hook `checkArchives`** refuses an order that leaves an archive with content without
+  its unpacking (`dms.archive_without_work`) or without its work type but with parts of earlier
+  content (`dms.archive_earlier_parts`).
+- **`upgradeStock`** gets the steps `archiveHashes`, `openRuns`, `unpackPending` and `unpackLogs`
+  (named filters `upgradeArchiveHashes`, `upgradeOpenRuns`, `upgradeUnpackPending`,
+  `upgradeUnpackLogs`; counters `unpackTypes`; run after the task steps of records), step
+  `missingRecords` gives archives without any unpacking state `dms:UnpackPending`, and the steps
+  `unpackAttempts`/`unpackStates` give an archive that is not frozen its types directly instead of
+  a record. Parts left over from earlier content (`stale`) get no `archiveSha256`. Pause the
+  unpacking drones before the run.
+- Deprecated, still declared: `dms:UnpackRecord`, `dms:UnpackAttempt`, `unpackState`, `archiveRun`.
+- Drone contract 0.7.0: [docs/drones/contract.md](docs/drones/contract.md), section 9; decision
+  [0020](docs/decisions/0020-unpacking-state-at-the-archive.md).
+
 ### Added
 
 - **7z archives.** `application/x-7z-compressed` is an archive media type like ZIP, tar and gzip:

@@ -403,7 +403,8 @@ offers `skipMdplain`. With `skipMdplain`, a paused run on that stock finished in
 - `GET /v1/types/dms:Rendition/objects` and `GET /v1/types/dms:UnpackAttempt/objects` list the
   documents that still carry an old record: only frozen documents should be left;
 - `GET /v1/types/dms:RenderRecord/objects?where=@dms:needsMdDoclingBacklog` lists the backlog,
-  `GET /v1/types/dms:UnpackRecord/objects?where=@dms:needsUnpack` the archives to unpack;
+  `GET /v1/types/dms:UnpackPending/objects?where=@dms:unpack` the archives to unpack (since
+  0.7.0), `GET /v1/failures` those whose unpacking failed for good;
 - the view `binders` lists the documents of each binder; a binder that shows fewer than its end
   `documents` holds was frozen.
 

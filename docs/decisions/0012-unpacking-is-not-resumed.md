@@ -28,3 +28,10 @@ unpacking record (`waiting`, and `stale` for leftover parts of earlier content);
 away, because an archive with parts has a `partial` record, which the list leaves out. Point 2
 holds: an interrupted attempt is not resumed; a clerk starts it again with `retry`, which deletes
 the parts in batches. Agents lock records now, so a lock no longer takes the archive's parts.
+
+## Update for 0.7.0
+
+Superseded by [0020](0020-unpacking-state-at-the-archive.md): the state of the unpacking lies at the
+archive (`dms:UnpackPending`, `dms:UnpackLog`), the kernel counts failed attempts, and an archive
+whose work type is still attached is simply offered again: an interrupted unpacking is picked up by
+the next lock, and its parts are kept or replaced by their `archiveSha256`.
