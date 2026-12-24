@@ -550,9 +550,10 @@ export const filters: Record<string, FilterDef> = {
   /**
    * Channels with the state `failing` or a fault field of an earlier version (step 12,
    * `channelFaults`): their fault and refused items go to `dms:ChannelFault` and
-   * `dms:RejectedCases`, the fields are emptied.
+   * `dms:RejectedCases`, the fields are emptied. The list of structures `rejectedCases` cannot be
+   * filtered; earlier versions wrote it only together with `rejectedOpen`, which finds it.
    */
-  upgradeChannelFaults: { type: "dms:Channel", where: "state = 'failing' or failingSince.exists() or lastErrorAt.exists() or lastError.exists() or lastErrorText.exists() or lastErrorBy.exists() or errorRun.exists() or rejectedCases.exists() or rejectedOpen.exists() or lastRejectedAt.exists()" },
+  upgradeChannelFaults: { type: "dms:Channel", where: "state = 'failing' or failingSince.exists() or lastErrorAt.exists() or lastError.exists() or lastErrorText.exists() or lastErrorBy.exists() or errorRun.exists() or rejectedOpen.exists() or lastRejectedAt.exists()" },
   /**
    * The step `tasks` of `upgradeStock` (step 13): channels with a room and a fault of three errors
    * in a row or more, or still `failing` from an earlier version (the code passes over adopted
