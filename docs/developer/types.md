@@ -46,10 +46,12 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `finishUnpack` the archives inside through `archiveId`: a clerk who changes it
   hides a part from both. The `md` of an archive is its table of contents.
   `unpackState` at the document is kept from earlier versions only; the module
-  ends it and no longer writes it. `archiveRun` (since 0.6.0-alpha.3) at a part
-  is the `unpackRun` of its archive's record when it was stored or kept: parts
-  of an earlier run are reconciled by the next unpacking (a query of `addParts`
-  confirms one too). `contentPending` (since 0.6.0-alpha.5), set by the module,
+  ends it and no longer writes it. `archiveSha256` (since 0.7.0-alpha.1) at a
+  part is the hash of the archive's content it was stored or confirmed for:
+  parts of earlier content are reconciled by the next unpacking (a query of
+  `addParts` confirms one too). `archiveRun` (0.6.0-alpha.3 to 0.6.0-alpha.5,
+  deprecated) was the `unpackRun` of the archive's record; `upgradeStock` ends
+  it. `contentPending` (since 0.6.0-alpha.5), set by the module,
   is the media type of new content the document's records have not caught up
   with: the content hook sets it instead of writing a record, the work lists
   offer the records by it, and the module empties it once no record is left
@@ -96,20 +98,37 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `@failureContext("unpack")`): the kernel generates
   `dms:UnpackPendingFailure`, attaches it after the last failed attempt and
   alone writes it. Attached with new content, by `retry` and by
-  `upgradeStock`, detached by `finishUnpack`.
+  `upgradeStock`, detached by `finishUnpack` (and with the failure by the
+  kernel's `discard`). Because of `@noFreeze` an order that creates an archive
+  with content and freezes it at once is refused (`object.no_freeze`). A
+  failure for good stays when the archive gets new content: only the kernel
+  writes the failure type, so the archive is unpacked again only after the
+  failure is resolved in the failure list.
 - `dms:UnpackLog` (since 0.7.0): attached to an archive, the last unpacking
   that came through: `sha256`, `tool`, `toolVersion`, `at`, `partCount`,
   `byteCount`, `total`, `notes` (a list of `{code, path?, id?}`). Moves with
-  the archive.
+  the archive. Written by `finishUnpack`, and by the hook `onUnpackDetached`
+  with the note `discarded` (tool `unknown`) when the work type leaves the
+  archive without `finishUnpack`, as at a discard in the failure list.
+
+  **Rights on the facets (for other modules too).** The kernel checks every
+  explicit type of an object: deleting an archive needs `delete` on
+  `dms:Document` and on each of `dms:UnpackPending`, `dms:UnpackLog` and
+  `dms:UnpackPendingFailure` it carries (clerks and the carrier have it);
+  freezing one needs `freeze` on each explicit type it carries, so a module
+  that freezes documents of `dms` needs `freeze` on `dms:UnpackLog` (and on
+  `dms:UnpackPendingFailure`) as well; moving one needs `place`/`remove` on the
+  failure type (the work type and the log move with their host).
 - `archiveSha256` (since 0.7.0, indexed) at a part: the hash of the archive's
   content the part was stored or confirmed for; replaces `archiveRun`, which
   `upgradeStock` ends (deprecated).
 - `dms:UnpackRecord` (deprecated since 0.7.0: `upgradeStock` turns the records
   of documents that are not frozen into `dms:UnpackPending` and
   `dms:UnpackLog`; those of frozen documents stay, only read): the unpacking record of an archive, in the work room.
-  `documentId` and `document` as above. `unpackState` is `waiting` while the
-  archive lies in another that is not finished, and `stale` while parts of
-  earlier content are still to be cleared (`retry`). `unpackOutcome` is
+  `documentId` and `document` as above. Before 0.7.0-alpha.1: `unpackState` was
+  `waiting` while the archive lay in another that was not finished, and `stale`
+  while parts of earlier content were still to be cleared (`retry`); since then
+  only records of frozen archives remain, read only. `unpackOutcome` is
   `partial` while parts are being added, then `ok`, `empty` (no files),
   `skipped` (reason in `unpackNote`, e.g. `archive.encrypted`, `archive.limit`,
   or `frozen` for a frozen archive that 0.5.0-alpha.2 to alpha.4 did not unpack,
@@ -119,8 +138,8 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   tree of archives inside it. `unpackTries` counts finished attempts;
   `unpackTriedAt`, `unpackTool`, `unpackToolVersion`, `unpackTotal` (entries the
   archive lists) describe the last one. `inputSha256` as at the rendering
-  record; `unpackRun` (since 0.6.0-alpha.3) counts the contents of the archive
-  that replaced parts were stored for, empty before the first replacement.
+  record; `unpackRun` (0.6.0-alpha.3 to 0.6.0-alpha.5) counted the contents of
+  the archive that replaced parts were stored for.
   Both records carry `dismissed` (since 0.6.0-alpha.4): true when `dismiss`
   closed the work given up as `skipped`; only `dismiss` sets it, and every
   reset of the record and every later result empties it. Who and when is in
@@ -178,7 +197,7 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   A channel whose room the module made carries a task (`tasks:Task`, role
   `dms:intakeResponsible`) while it is `active` and its fault counts three
   errors in a row or more (see [Tasks](#tasks-since-060-alpha3)).
-  **Deprecated since 0.6.0-alpha.6:** the state `failing` and the fields
+  **Deprecated since 0.7.0-alpha.1:** the state `failing` and the fields
   `failingSince`, `lastErrorAt`, `lastError`, `lastErrorText`, `lastErrorBy`,
   `errorRun`, `rejectedCases`, `rejectedOpen`, `lastRejectedAt`, in which
   versions up to 0.6.0-alpha.5 kept faults and refused items. The module no
@@ -190,14 +209,14 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   enumeration because the step's named filter compares with it (the kernel
   refuses a literal that is no value of the enumeration). Both go in a later
   version, once the stock is through.
-- `dms:ChannelFault` (since 0.6.0-alpha.6, requires `dms:Channel`): the run of
+- `dms:ChannelFault` (since 0.7.0-alpha.1, requires `dms:Channel`): the run of
   errors ingesters report. `code` (searchable), `text`, `reportedBy`: the last
   error; `since`: the first error of the run, `lastAt` the last one; `run`:
   the error reports in a row. `reportChannel` attaches it at the first error
   and counts it on; a report `ok`, an `import` into the channel that comes
   through, and `resolveChannel` take it off. Written by the module's carrier
   only; channel readers, channel admins and `dms:intakeResponsible` read it.
-- `dms:RejectedCases` (since 0.6.0-alpha.6, requires `dms:Channel`): the items
+- `dms:RejectedCases` (since 0.7.0-alpha.1, requires `dms:Channel`): the items
   ingesters reported as refused for good (`reportChannel` with `rejected`).
   `cases` (`code`, the sender's key `ref`, never content; `at` and `ingester`
   if reported; merged by `code` and `ref`, at most 1,000), `open` (counts on
@@ -401,8 +420,8 @@ default view: they are left out of the default search and found with `all=true` 
 | `binders` | binders by first letter with their documents (`items`: count, folder `documents` and tab `documents`); a file copied into a binder's folder becomes a document in it, linked at `items`: the drop needs the right to write the binder and to create documents (up to 0.4.3 it linked at the document's `concerns`, and reading the binder was enough) |
 | `sources` | scan sources by first letter with location, last import and their imported documents (since 0.6.0-alpha.1 no longer kept current: see `channels`) |
 | `channels` | channels by kind with state, location, last import, last report and their documents (`arrivals`); up to 0.6.0-alpha.5 also the last error, errors in a row and refused items, now in the two views below |
-| `channelFaults` | channels with a fault (`dms:ChannelFault`) by kind: name, state, last error with its text, since, last at, errors in a row, reporting ingester (since 0.6.0-alpha.6) |
-| `rejectedCases` | channels with items refused for good (`dms:RejectedCases`) by kind: name, state, items open, last reported (since 0.6.0-alpha.6) |
+| `channelFaults` | channels with a fault (`dms:ChannelFault`) by kind: name, state, last error with its text, since, last at, errors in a row, reporting ingester (since 0.7.0-alpha.1) |
+| `rejectedCases` | channels with items refused for good (`dms:RejectedCases`) by kind: name, state, items open, last reported (since 0.7.0-alpha.1) |
 | `rendering` | rendering records by outcome, then tool family, with tool, tries, figures, `imagesPending` and docling after an earlier stage (`doclingOutcome`, `doclingTries`, `doclingBacklog`, `doclingNote`); each with its document |
 | `untextured` | rendering records of documents still without `md` that some renderer can handle (filter `needsMd`), each with its document |
 

@@ -23,6 +23,7 @@ render and unpack documents.
 | 0.6.0-alpha.3 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.9 or later** | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.4 (pre-release) | 0.12.7 or later; **requires the module `tasks` 0.7.0-alpha.11 or later** | `i3cm:module@0.11.0` |
 | 0.6.0-alpha.5 (pre-release) | 0.12.7 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.1 (pre-release) | **0.13.0 or later** (`minKernel` 0.13.0; a pre-release 0.13.0-alpha.1 counts); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -102,7 +103,54 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.6.0-alpha.6
+## Upgrading to 0.7.0-alpha.1
+
+The version follows 0.6.0-alpha.5 (there was no 0.6.0-alpha.6): the kernel runs the module's
+`upgrade` hook with `from: "0.6.0-alpha.5"`. It needs **kernel 0.13.0** (the pre-release
+0.13.0-alpha.1 counts) and brings two changes: the unpacking lies at the archive itself, and the
+faults of channels are types of their own.
+
+### Unpacking on the archive
+
+1. **Pause the unpacking drones** (`paused` at their drone configuration) before the sync, and
+   deploy drones of the drone contract 0.7.0 (section 9 of [../drones/contract.md](../drones/contract.md))
+   before you start them again: the work list `needsUnpack` is gone, unpackers take archives from
+   `unpack` (`dms:UnpackPending`) and report failures to the kernel. Old drones lose their
+   work list; new drones find nothing against an older `dms`.
+2. **At the sync** the documents gain `dms:UnpackPending`, `dms:UnpackLog` and `archiveSha256`; the
+   kernel generates `dms:UnpackPendingFailure`. Nothing is written yet. `dms:UnpackRecord`,
+   `dms:UnpackAttempt`, `unpackState` and `archiveRun` stay declared, deprecated.
+3. **Run `upgradeStock`** (as `dms:stockResponsible` or a clerk in the module room) until it ends.
+   Its steps `archiveHashes`, `openRuns`, `unpackPending` and `unpackLogs` (after the task steps of
+   records) turn each unpacking record of an archive that is not frozen into the work type or the
+   log at the archive, give the parts the hash of the archive's content where the record tells it,
+   and delete the record. **Parts left over from earlier content (`stale` records) are deleted
+   automatically** by the step `openRuns`, 50 to an order, those of the current content kept; you
+   need no `retry` for them. Records of frozen archives stay, only read (`unpackTypes.frozen`).
+   Counts in `unpackTypes`.
+4. **Start the drones again.**
+
+Clerks gain `delete` on `dms:UnpackPending`, `dms:UnpackLog` and `dms:UnpackPendingFailure`:
+deleting a document checks every explicit type it carries. With it a clerk may also resolve the
+failure of an archive in the kernel's failure list (`retry` or `discard`), which is intended.
+
+**Known limits of 0.7.0-alpha.1:**
+
+- **No atomic unpacking.** Module operations cannot join `/v1/transactions` in kernel 0.13.0, so
+  every `addParts` call is an order of its own. Drones check the whole package before their first
+  `addParts` and report every business error as a final failure before anything is stored; after
+  that only transient failures, and a retry queries first. Still, the parts of a failed attempt
+  stay visible until a retry completes the unpacking or the failure is discarded (which writes the
+  log with the note `discarded`; a clerk's `retry` clears the parts).
+- **A failure for good survives new content.** The kernel alone writes `dms:UnpackPendingFailure`,
+  so `dms` cannot take it off when the archive gets new content: the archive is not unpacked again
+  until the failure is resolved in the failure list (`GET /v1/failures`).
+- **Frozen archives are not unpacked**, and an order that creates an archive and freezes it at once
+  is refused (`object.no_freeze`): the work type holds it open. Freeze archives after unpacking.
+- Parts nested more than four levels below the outermost archive are refused by the kernel
+  (`dms.too_deep`, a final failure of the drone); loose parts below that level follow later.
+
+### Faults of channels
 
 At the sync of the tenant the channel gains two types of its own, `dms:ChannelFault` (the run of
 errors ingesters report) and `dms:RejectedCases` (items refused for good, which stay until a person
@@ -211,7 +259,8 @@ given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock`
 2. **At the sync of the tenant** nothing is written: the lifecycle hook attaches no tasks. The
    carrier `system` gains the rights on `tasks:Task` in `dms` and `dms-work`, and the three role
    profiles read and write it there. The records gain `inputSha256`, unpacking records
-   `unpackRun` and documents `archiveRun` (all optional).
+   `unpackRun` and documents `archiveRun` (all optional; `unpackRun` and `archiveRun` are no
+   longer used since 0.7.0-alpha.1).
 3. **Run `upgradeStock` soon** (a clerk in the module room, or a holder of
    `dms:stockResponsible`). Until it has run, the content hook tells new content at a record of
    an earlier version through the document's deprecated `contentHash`; that is why the step
@@ -250,7 +299,8 @@ given up to `dms:preparationResponsible`, a final failure mark of `upgradeStock`
    document without any record whose content is replaced keeps its old `md`. Same bytes written
    again no longer restart any work. Parts of an archive's earlier content stay readable until
    the next unpacking reconciles them, or until a clerk acts (`unpackState = stale`, or an
-   unpacking given up). More known limits:
+   unpacking given up). More known limits (of the unpacking before 0.7.0-alpha.1; since then see
+   [Upgrading to 0.7.0-alpha.1](#upgrading-to-070-alpha1)):
    - The same bytes under a changed media type only reset the rendering record (and end `md`);
      the unpacking record and the parts are not reconciled.
    - After a reconciliation the tree counts of an outermost archive (`unpackTreeParts`,

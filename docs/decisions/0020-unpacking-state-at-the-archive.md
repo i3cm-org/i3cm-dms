@@ -36,6 +36,13 @@ order.
    its unpacking (the work type, its failure, or a log of its current content), or without the work
    type but with parts of earlier content.
 7. Frozen archives are not unpacked. Archives frozen before 0.7.0 keep their records, read only.
+8. When the work type leaves an archive without `finishUnpack` (the kernel's `discard` of a failure
+   detaches the failure type and the work type in one order), a hook after the detach writes
+   `dms:UnpackLog` of the current content with the note `discarded`; such a log is not held to the
+   rule on parts of earlier content.
+9. The drone checks the whole package before its first `addParts` and reports every business error
+   as a final failure before anything is stored; after that only transient failures, and a retry
+   queries first and uploads only what is missing.
 
 ## Alternatives considered
 
@@ -49,7 +56,19 @@ order.
 
 Drones and the module switch together (the work list `needsUnpack` is gone). The stock is brought
 over by `upgradeStock` (steps `archiveHashes`, `openRuns`, `unpackPending`, `unpackLogs`), with the
-drones paused. A failure for good stays when the archive gets new content, because the module
-cannot detach a type the kernel alone writes; it is resolved in the failure list. This supersedes
+drones paused; leftover parts of earlier content are deleted by the upgrade. A failure for good
+stays when the archive gets new content, because the module cannot detach a type the kernel alone
+writes; it is resolved in the failure list.
+
+**Known limit until module operations can join transactions:** an unpacking is not atomic. The
+parts of a failed attempt stay stored and visible until a retry completes the unpacking or the
+failure is discarded (which writes the log with the note `discarded`; a clerk's `retry` clears the
+parts). Point 9 keeps this to transient failures after the first `addParts`.
+
+Deleting an archive needs `delete` on every explicit type it carries, freezing it `freeze` on every
+one: clerks get `delete` on the work type, the log and the failure type (which also lets them
+resolve such failures), and a module that freezes documents of `dms` needs `freeze` on the log and
+the failure type. An order that creates an archive and freezes it at once is refused
+(`object.no_freeze`). This supersedes
 points 1 and 2 of [0012](0012-unpacking-is-not-resumed.md) and the limits on the tree of
 [0006](0006-archive-files-are-parts.md).

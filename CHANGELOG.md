@@ -4,7 +4,7 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
-## Unreleased
+## 0.7.0-alpha.1 (unreleased)
 
 Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
 
@@ -41,21 +41,41 @@ Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
   a record. Parts left over from earlier content (`stale`) get no `archiveSha256`. Pause the
   unpacking drones before the run.
 - Deprecated, still declared: `dms:UnpackRecord`, `dms:UnpackAttempt`, `unpackState`, `archiveRun`.
+- **Rights:** clerks gain `delete` on `dms:UnpackPending`, `dms:UnpackLog` and
+  `dms:UnpackPendingFailure` (deleting a document checks every explicit type; it also lets a clerk
+  resolve such failures in the kernel's failure list), the carrier `delete` on
+  `dms:UnpackPendingFailure`.
+- `addParts` answers a frozen part with the same bytes `kept` for an upload as for a query.
+- **Known limit:** module operations cannot join transactions in kernel 0.13.0; drones check the
+  whole package before their first `addParts` (drone contract 9.2). Parts of a failed attempt stay
+  visible until a retry completes or the failure is discarded. A failure for good stays when the
+  archive gets new content; it is resolved in the kernel's failure list. An order that creates an
+  archive and freezes it at once is refused (`object.no_freeze`).
+- Removed error ids (raised by no operation): `dms.unpack_stale`, `dms.archive_waiting`,
+  `dms.outermost_in_progress`, `dms.container_in_progress`, `dms.outermost_not_unpacked`,
+  `dms.too_many_parts`.
+- The version is 0.7.0-alpha.1 (there was no 0.6.0-alpha.6; what earlier notes called
+  0.6.0-alpha.6 is part of this version).
 - Drone contract 0.7.0: [docs/drones/contract.md](docs/drones/contract.md), section 9; decision
   [0020](docs/decisions/0020-unpacking-state-at-the-archive.md).
 
 ### Added
 
 - **7z archives.** `application/x-7z-compressed` is an archive media type like ZIP, tar and gzip:
-  a document of that type gets an unpacking record and is offered in `needsUnpack`, and
-  `addParts` and `finishUnpack` take it. `upgradeStock` (step 3, `dms:upgradeMissingRecord`) gives
-  7z documents stored before an unpacking record. `dms` knows archives by their media type only;
-  an unpacker that cannot read 7z reports the archive as failed or skipped as for any other
-  archive it cannot open. Deploy an unpacker that reads 7z before running `upgradeStock`;
-  otherwise the earlier 7z documents fail three times and wait for `retry`.
-- Along with this, `retry` with `unpack` takes an earlier 7z document, and a 7z file inside an
-  archive is an inner archive: it waits until the outer archive is finished and counts towards
-  the limit of archives inside an archive.
+  a document of that type gets `dms:UnpackPending` and is offered in `unpack`, and `addParts` and
+  `finishUnpack` take it; `upgradeStock` (step `missingRecords`) gives 7z documents stored before
+  the work type. `dms` knows archives by their media type only; an unpacker that cannot read 7z
+  reports a final failure to the kernel, as for any other archive it cannot open. Deploy an
+  unpacker that reads 7z before running `upgradeStock`; otherwise the earlier 7z documents end in
+  the kernel's failure list. `retry` with `unpack` takes an earlier 7z document, and a 7z file
+  inside an archive is an inner archive with its own work type.
+- **Hook `onUnpackDetached`** (after a detach on documents): when the kernel's failure list
+  discards a failure (failure type and `dms:UnpackPending` detached in one order), the module
+  writes `dms:UnpackLog` of the current content with the note `discarded`, so that later orders on
+  the archive are not refused.
+- **`dms.too_deep`** (422) from `addParts`: the kernel refused parts nested more than four levels
+  below the outermost archive (`partOf.too_deep`); the unpacker reports a final failure. Loose
+  parts below that level follow in a later version.
 - **Channel faults as types of their own.** What goes wrong at a channel no longer lies in its
   state and attributes but in two types attached to it, written by the module only:
   `dms:ChannelFault` (`code`, `text`, `since`, `lastAt`, `reportedBy`, `run`: the run of errors

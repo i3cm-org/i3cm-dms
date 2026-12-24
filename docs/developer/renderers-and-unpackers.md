@@ -183,7 +183,11 @@ earlier version (`needsUnpack`, records) does not work against 0.7.0.
    the lock (`POST /v1/locks/{id}/refresh`) during a long run of `addParts`.
 2. **Read the archive**; keep `sha256:` and the `sha256` of its `dms:UnpackPending` as
    `contentHash` (it equals the content's hash).
-3. **Take the files out** and upload each one; keep its pickup ticket. A file you may have stored
+3. **Check the whole package first**, before anything is stored: that it opens (not encrypted, a
+   method you know, not damaged) and stays within your limits and the operator's (files, bytes,
+   depth). Report every such error as a final failure (step 6) now: after the first `addParts`
+   the parts are stored, and module operations cannot run in one transaction yet.
+   **Then take the files out** and upload each one; keep its pickup ticket. A file you may have stored
    before (an archive unpacked again after new content) can be asked for first: an entry without
    `ticket`, with `sha256`, answers `kept` or `needsUpload`.
 4. **Store them in groups** of up to 50 with `addParts` (path, media type, size, `ticket`), with
@@ -200,7 +204,12 @@ earlier version (`needsUnpack`, records) does not work against 0.7.0.
    when the archive cannot be read (encrypted, damaged, beyond your limits). The kernel counts the
    attempts (three) and offers the archive again after its waiting time; after the last one, or a
    final report, it attaches `dms:UnpackPendingFailure` and the archive leaves the list until the
-   failure is resolved in the kernel's failure list.
+   failure is resolved in the kernel's failure list. After your first `addParts` report only
+   transient failures (no `final`); on the next attempt ask for the files first (entries without
+   `ticket`) and upload only those answered `needsUpload`. A discard in the failure list leaves
+   the archive with `dms:UnpackLog` noted `discarded`; the parts of the failed attempt stay until a
+   clerk's `retry`. `dms.too_deep` (the kernel nests parts at most four levels below the outermost
+   archive) is a final failure.
 7. `{id, done: "no_content"}` or `{id, done: "document_gone"}`: release the lock and take the
    next archive. `dms.content_changed`: the archive got new content; release the lock, it comes
    back with the new hash.
