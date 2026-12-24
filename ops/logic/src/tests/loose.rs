@@ -480,8 +480,9 @@ fn retry_render_deletes_loose_images() {
     assert!(!ops.iter().any(|o| o["op"] == "delete" && (o["id"] == "i1" || o["id"] == "l2")));
 }
 
-/// `retry unpack` at a frozen archive deletes its loose parts and keeps the frozen parts; a loose
-/// part bound to another archive is not deleted (`dms.not_a_part`).
+/// Clearing the parts of a frozen archive (the walk of `onGone`, `finishUnpack` and `retry`) deletes
+/// its loose parts and keeps the frozen parts; a loose part bound to another archive is not deleted
+/// (`dms.not_a_part`). `retry unpack` refuses a frozen archive since 0.7.0.
 #[test]
 fn retry_unpack_deletes_loose_parts() {
     let view = json!({ "id": ID, "frozen": true, "rooms": ["r-a"], "types": [{ "type": "dms:Document" }],
@@ -506,25 +507,14 @@ fn retry_unpack_deletes_loose_parts() {
     };
     let clerk = caller(&[("r-a", CLERK)]);
     let system = base(json!({ "containerOf": [ID] }));
-    let out = retry(&clerk, &system, &json!({ "id": ID, "what": "unpack" })).unwrap();
-    assert_eq!(out, json!({ "id": ID, "kept": 1 }));
+    let e = retry(&clerk, &system, &json!({ "id": ID, "what": "unpack" })).unwrap_err();
+    assert_eq!(error_of(&e)["error_id"], "dms.archive_frozen");
+    let out = crate::parts::delete_parts(&system, ID, 50).unwrap();
+    assert_eq!(out.kept, 1);
     assert!(system.ops().contains(&json!({ "op": "delete", "id": "lp" })));
     let system = base(json!({ "containerOf": ["another"] }));
-    let e = retry(&clerk, &system, &json!({ "id": ID, "what": "unpack" })).unwrap_err();
+    let e = crate::parts::delete_parts(&system, ID, 50).unwrap_err();
     assert!(e.contains("\"dms.not_a_part\""), "{e}");
-    // a frozen archive closed by an earlier version, without parts: back in the work list
-    let mut view = view.clone();
-    view["references"] = json!({});
-    let mut system = Fake::new(view).with("urec", rec.clone());
-    system.query_items.push(rec.clone());
-    let out = retry(&clerk, &system, &json!({ "id": ID, "what": "unpack" })).unwrap();
-    assert_eq!(out, json!({ "id": ID, "kept": 0 }));
-    let update = &system.ops()[0];
-    assert_eq!(
-        (update["id"].as_str(), &update["types"]["dms:UnpackRecord"]["unpackNote"]),
-        (Some("urec"), &Value::Null)
-    );
-    assert_eq!(update["types"]["dms:UnpackRecord"]["unpackOutcome"], Value::Null);
 }
 
 /// A loose part of `ID` in `rooms`.
@@ -613,7 +603,8 @@ fn objects_linked_by_others_are_never_deleted() {
         .map(|o| o["id"].clone())
         .collect();
     assert_eq!(deleted, vec![json!("l1")]);
-    // retry unpack: a part linked by containerOf without the mark stays, and is no error
+    // the parts of a frozen archive: a part linked by containerOf without the mark stays, and is
+    // no error
     let view = json!({ "id": ID, "frozen": true, "rooms": ["r-a"], "types": [{ "type": "dms:Document" }],
                        "content": { "sha256": "abc", "mediaType": "application/zip" },
                        "references": { "looseParts": ["lp", "xp"] } });
@@ -638,7 +629,8 @@ fn objects_linked_by_others_are_never_deleted() {
         system.views.insert(i.into(), v);
     }
     system.views.get_mut(ID).unwrap()["references"]["looseParts"] = json!(["lp", "xp", "xn", "xf", "xb"]);
-    retry(&clerk, &system, &json!({ "id": ID, "what": "unpack" })).unwrap();
+    system.me = CARRIER_ACCOUNT.into();
+    crate::parts::delete_parts(&system, ID, 50).unwrap();
     let ops = system.ops();
     assert!(ops.contains(&json!({ "op": "delete", "id": "lp" })));
     assert!(
@@ -648,7 +640,7 @@ fn objects_linked_by_others_are_never_deleted() {
     );
     // the archive's own loose part bound in both forms stays an error
     system.views.get_mut("lp").unwrap()["references"]["container"] = json!([ID]);
-    let e = retry(&clerk, &system, &json!({ "id": ID, "what": "unpack" })).unwrap_err();
+    let e = crate::parts::delete_parts(&system, ID, 50).unwrap_err();
     assert_eq!(error_of(&e)["error_id"], "dms.bad_binding");
     // onGone: looseOf set by a user on their own object
     let mut system = Fake::default();

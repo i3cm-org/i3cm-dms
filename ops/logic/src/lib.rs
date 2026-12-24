@@ -13,28 +13,31 @@
 //!   channels, and the lifecycle hook `upgradeChannels` makes every scan source a channel (see
 //!   [`channel`]); faults and refused items lie in types of their own on the channel (see
 //!   [`fault`]).
-//! * `addParts` and `finishUnpack` store what an unpacker takes out of an archive: its files as parts
-//!   of it, the record of the attempt (`dms:UnpackRecord`) and the table of contents.
+//! * `addParts` and `finishUnpack` store what an unpacker takes out of an archive that carries
+//!   `dms:UnpackPending`: its files as parts of it, the log of the unpacking (`dms:UnpackLog`) and
+//!   the table of contents (see [`archives`]); the transaction hook `checkArchives` holds the rules
+//!   of archives together.
 //! * `file` places a document in a room, or moves it between rooms, for a clerk of both rooms;
 //!   the carrier `system` moves it.
 //! * `retry` starts rendering or unpacking of a document again; `sweepRecords` deletes records
 //!   whose document is gone, and loose images and parts whose whole is gone.
 //! * `alignRooms` puts the loose images and parts of documents into the rooms of their whole.
-//! * Hooks: `onContent` (new content: records, `contentHash`, derived results discarded), `onText`
+//! * Hooks: `onContent` (new content: records, `dms:UnpackPending` of an archive, derived results discarded), `onText`
 //!   (new or ended `md`: `mdplain` cut from it, record in step), `onGone` (a deleted document: its
 //!   records go).
 //! * `upgradeStock` brings the stock of earlier versions to the records as objects of their own,
 //!   one budgeted call at a time (see [`upgrade`]).
 //!
-//! The records of rendering and unpacking are objects of their own in the work room, one per
-//! document and kind, found by `documentId` (`records`). They are the renderers' and unpackers'
-//! work items, also for frozen documents, whose derived texts `md` and `mdplain` the module writes
-//! with the right `derive`.
+//! The records of rendering are objects of their own in the work room, one per document, found by
+//! `documentId` (`records`). They are the renderers' work items, also for frozen documents, whose
+//! derived texts `md` and `mdplain` the module writes with the right `derive`. The records of
+//! unpacking of versions before 0.7.0 are only read and brought over by `upgradeStock`.
 //!
 //! Images and parts of a frozen document cannot become parts of it: they are created in the
 //! **loose form** ([`loose`]), as objects of their own with a plain reference to the whole and the
 //! mark `looseOf`, placed by the module in the rooms of the whole.
 
+pub mod archives;
 pub mod channel;
 pub mod content;
 pub mod docling;
@@ -59,6 +62,7 @@ pub mod view;
 
 use serde_json::{Value, json};
 
+pub use archives::{check_archives, on_unpack_detached};
 pub use channel::{adopt_channel, guard_channel, may_ingest, my_channels, report_channel, set_channel_state, upgrade_channels};
 pub use content::{guard_document, on_content};
 pub use fault::resolve_channel;
@@ -95,7 +99,14 @@ pub const REJECTED_CASES: &str = "dms:RejectedCases";
 pub const ROOM: &str = "base:Room";
 pub const BINDER: &str = "dms:Binder";
 pub const RENDER_RECORD: &str = "dms:RenderRecord";
+/// The unpacking record of versions before 0.7.0: only read, brought over by `upgradeStock`.
 pub const UNPACK_RECORD: &str = "dms:UnpackRecord";
+/// Work to do at an archive: unpack its content (see [`archives`]).
+pub const UNPACK_PENDING: &str = "dms:UnpackPending";
+/// The failure type the kernel generates for `dms:UnpackPending` and attaches after the last attempt.
+pub const UNPACK_FAILURE: &str = "dms:UnpackPendingFailure";
+/// The last unpacking of an archive that came through.
+pub const UNPACK_LOG: &str = "dms:UnpackLog";
 /// The mark of an object that `upgradeStock` passed over because writing it failed.
 pub const UPGRADE_FAILURE: &str = "dms:UpgradeFailure";
 
@@ -323,12 +334,12 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.not_given_up"
         | "dms.not_final"
         | "dms.unpack_closed"
-        | "dms.outermost_in_progress"
-        | "dms.container_in_progress"
-        | "dms.archive_waiting"
+        | "dms.failure_open"
+        | "dms.archive_frozen"
+        | "dms.archive_without_work"
+        | "dms.archive_earlier_parts"
         | "dms.content_changed"
         | "dms.md_present"
-        | "dms.unpack_stale"
         | "dms.not_renderable"
         | "dms.not_a_part"
         | "dms.part_follows_whole"
@@ -357,11 +368,10 @@ pub fn status_of(error_id: &str) -> u16 {
         // raised by `addParts` only since 0.6.0: `import` stores without `duplicateOf` instead
         | "dms.too_many_duplicates"
         | "dms.not_an_archive"
-        | "dms.too_many_parts"
         | "dms.container_chain"
-        | "dms.outermost_not_unpacked"
         | "dms.unpack_payload"
         | "dms.unpack_outcome"
+        | "dms.too_deep"
         | "dms.bad_parent" => 422,
         _ => 400,
     }

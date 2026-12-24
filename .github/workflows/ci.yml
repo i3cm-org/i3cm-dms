@@ -21,9 +21,10 @@ jobs:
       tag-runner: github                 # tag builds on GitHub-hosted runners
       rust-toolchain: stable
       typecat: true
-      # The kernel the module is built against: the tag of release 0.12.7 (commit 4e234f9). The
-      # component still uses WIT i3cm:module@0.11.0, which that kernel keeps running.
-      kernel-ref: v0.12.7
+      # The kernel the module is built against: the tag of pre-release 0.13.0-alpha.1 (commit 8276f94),
+      # which counts as release 0.13.0 for minKernel. The component still uses WIT
+      # i3cm:module@0.11.0, which that kernel keeps running.
+      kernel-ref: v0.13.0-alpha.1
       # The required module tasks (the oldest release the module supports; the same package as in
       # kernel-model below): its types are in the catalog the module is checked against.
       module-deps: |
@@ -31,8 +32,9 @@ jobs:
 
   # Loads the module's part into the kernel's model, whose checks (hook ends, paths, profiles)
   # typecat leaves to the kernel. minKernel in i3cm/module.ts, kernel-ref above, the kernel tag
-  # here and the rev of i3cm-core in tools/catalog-check/Cargo.toml name the same release; the job
-  # fails when they drift apart.
+  # here and the rev of i3cm-core in tools/catalog-check/Cargo.toml name the same release (a
+  # pre-release tag v<minKernel>-<pre> counts as release minKernel); the job fails when they drift
+  # apart.
   kernel-model:
     runs-on: ubuntu-latest
     steps:
@@ -45,7 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: i3cm-org/i3cm-base
-          ref: v0.12.7
+          ref: v0.13.0-alpha.1
           path: .i3cm-kernel
           persist-credentials: false
       - name: Same kernel everywhere
@@ -54,8 +56,9 @@ jobs:
           have=$(git -C .i3cm-kernel rev-parse HEAD)
           [ "$want" = "$have" ] || { echo "::error::tools/catalog-check uses $want, the kernel tag is $have"; exit 1; }
           min=$(sed -n 's/.*minKernel: "\([0-9.]*\)".*/\1/p' i3cm/module.ts)
-          refs=$(sed -n 's/^ *\(kernel-ref\|ref\): \(v[0-9.]*\).*/\2/p' .github/workflows/ci.yml | sort -u)
-          [ "$refs" = "v$min" ] || { echo "::error::minKernel $min, kernel refs in ci.yml: $refs"; exit 1; }
+          refs=$(sed -n 's/^ *\(kernel-ref\|ref\): \(v[0-9][0-9a-z.-]*\).*/\2/p' .github/workflows/ci.yml | sort -u)
+          [ "$(printf '%s\n' "$refs" | wc -l)" = 1 ] || { echo "::error::kernel refs in ci.yml differ: $refs"; exit 1; }
+          [ "${refs%%-*}" = "v$min" ] || { echo "::error::minKernel $min, kernel refs in ci.yml: $refs"; exit 1; }
       - name: Catalog with the module's part
         env:
           # the required module tasks, the same package as module-deps of the job ci

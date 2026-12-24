@@ -155,8 +155,8 @@ fn retry_render_creates_a_missing_record_or_refuses() {
     assert_eq!(status_of("dms.not_renderable"), 409);
 }
 
-/// Unpacking again, many parts: a batch within the budget, the record says `stale` and the answer
-/// `more`; the table of contents stays until the parts are cleared.
+/// Unpacking again, many parts: a batch within the budget and the answer `more`; nothing else is
+/// written while parts remain.
 #[test]
 fn retry_unpack_clears_the_parts_batch_by_batch() {
     let ids: Vec<String> = (1..=60).map(|i| format!("p{i}")).collect();
@@ -170,18 +170,14 @@ fn retry_unpack_clears_the_parts_batch_by_batch() {
     let out = run(&clerk("r-a"), &system, "unpack").unwrap();
     assert_eq!(out, json!({ "id": ID, "kept": 0, "more": true }));
     let ops = system.ops();
-    assert_eq!(
-        ops[0],
-        json!({ "op": "update", "id": UREC, "types": { UR: { "unpackState": "stale" } } })
-    );
-    assert_eq!(ops.iter().filter(|o| o["op"] == "delete").count(), 50);
-    assert!(ops.iter().all(|o| o["op"] != "text"), "md stays while parts remain");
+    assert_eq!(ops.len(), 50);
+    assert!(ops.iter().all(|o| o["op"] == "delete"), "md stays while parts remain: {ops:?}");
 }
 
-/// The last batch: the texts end, the record is reset (back in the work list), what earlier
-/// versions attached goes.
+/// The last batch: the work type for the current content, the texts end, the record and what
+/// earlier versions attached go.
 #[test]
-fn retry_unpack_resets_the_record_once_the_parts_are_gone() {
+fn retry_unpack_attaches_the_work_once_the_parts_are_gone() {
     let mut view = doc("application/zip", &["dms:md", "dms:mdplain"], json!({ "parts": ["p1"] }));
     view["types"].as_array_mut().unwrap().push(json!({ "type": "dms:UnpackAttempt" }));
     view["parts"][0]["attributes"]["unpackState"] = json!("started");
@@ -194,48 +190,41 @@ fn retry_unpack_resets_the_record_once_the_parts_are_gone() {
     assert_eq!(
         system.ops(),
         vec![
-            json!({ "op": "update", "id": UREC, "types": { UR: reset_unpack_values(None, Some("abc")) } }),
             json!({ "op": "delete", "id": "p1" }),
-            json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null }),
+            json!({ "op": "delete", "id": UREC }),
             json!({ "op": "detach", "id": ID, "type": "dms:UnpackAttempt" }),
             json!({ "op": "update", "id": ID, "types": { "dms:Document": { "unpackState": null } } }),
+            json!({ "op": "attach", "id": ID, "type": "dms:UnpackPending", "values": { "sha256": "abc" } }),
+            json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null }),
         ]
     );
 }
 
-/// Frozen parts are kept: a new unpacking would meet their paths, so the record is closed with
-/// `skipped` and the table of contents stays.
+/// Frozen parts are kept and counted; the work is attached all the same (a new unpacking keeps a
+/// frozen part of the same bytes).
 #[test]
-fn retry_unpack_with_frozen_parts_closes_the_record() {
-    let system = carrier(
-        doc("application/zip", &["dms:md"], json!({ "parts": ["p1", "p2"] })),
-        vec![record(UR, UREC, ID, json!({ "unpackOutcome": "ok" }))],
-    )
-    .with("p1", part("p1", ID, false))
-    .with("p2", part("p2", ID, true));
+fn retry_unpack_keeps_frozen_parts() {
+    let system = carrier(doc("application/zip", &["dms:md"], json!({ "parts": ["p1", "p2"] })), vec![])
+        .with("p1", part("p1", ID, false))
+        .with("p2", part("p2", ID, true));
     assert_eq!(run(&clerk("r-a"), &system, "unpack").unwrap(), json!({ "id": ID, "kept": 1 }));
     let ops = system.ops();
-    assert_eq!(
-        ops[0],
-        json!({ "op": "update", "id": UREC, "types": { UR: { "unpackState": null, "unpackOutcome": "skipped", "unpackNote": "frozen parts kept: 1",
-                "dismissed": null } } })
-    );
     assert!(ops.contains(&json!({ "op": "delete", "id": "p1" })));
     assert!(!ops.contains(&json!({ "op": "delete", "id": "p2" })));
-    assert!(ops.iter().all(|o| o["op"] != "text"));
+    assert!(
+        ops.iter().any(|o| o["op"] == "attach" && o["type"] == "dms:UnpackPending"),
+        "{ops:?}"
+    );
 }
 
 #[test]
-fn retry_unpack_creates_a_missing_record_and_refuses_documents_that_are_no_archives() {
+fn retry_unpack_attaches_missing_work_and_refuses_documents_that_are_no_archives() {
     let caller = clerk("r-a");
     let system = carrier(doc("application/zip", &[], json!({})), vec![]);
     run(&caller, &system, "unpack").unwrap();
     assert_eq!(
         system.ops(),
-        vec![
-            json!({ "op": "create", "ref": "dms-ur-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { UR: { "inputSha256": "abc", "documentId": ID, "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 } } }),
-            json!({ "op": "link", "reference": "dms:UnpackRecord.document", "from": "dms-ur-00000000-0000-0000-0000-000000000001", "to": ID }),
-        ]
+        vec![json!({ "op": "attach", "id": ID, "type": "dms:UnpackPending", "values": { "sha256": "abc" } })]
     );
     let system = carrier(doc("application/pdf", &["dms:md"], json!({})), vec![]);
     let e = run(&caller, &system, "unpack").unwrap_err();
@@ -524,6 +513,7 @@ fn retry_takes_the_task_off_a_record_given_up() {
     run(&clerk("r-a"), &system, "render").unwrap();
     assert!(!system.ops().iter().any(|o| o["type"] == "tasks:Task"), "{:?}", system.ops());
 
+    // an unpacking record of an earlier version given up goes, its task part with it
     let mut system = carrier(
         doc("application/zip", &[], json!({})),
         vec![with_task(
@@ -539,11 +529,7 @@ fn retry_takes_the_task_off_a_record_given_up() {
     system.live = true;
     run(&clerk("r-a"), &system, "unpack").unwrap();
     let ops = system.ops();
-    assert_eq!(ops[0]["op"], "update");
-    assert!(
-        ops.contains(&json!({ "op": "detach", "id": UREC, "type": "tasks:Task" })),
-        "{ops:?}"
-    );
+    assert!(ops.contains(&json!({ "op": "delete", "id": UREC })), "{ops:?}");
 }
 
 /// `dismiss` accepts a rendering or unpacking given up without trying again: the record is closed
@@ -588,34 +574,19 @@ fn dismiss_closes_a_record_given_up_and_takes_its_task_off() {
         assert!(!super::filters::record_in(list, &rv["parts"][0]["attributes"]), "{list}");
     }
 
-    // unpacking, without a note
-    let mut system = carrier(
+    // unpacking: since 0.7.0 resolved in the kernel's failure list, the record stays as it is
+    let system = carrier(
         doc("application/zip", &[], json!({})),
-        vec![with_task(
-            record(
-                UR,
-                UREC,
-                ID,
-                json!({ "unpackOutcome": "failed", "unpackTries": 3, "unpackParts": 0, "unpackBytes": 0 }),
-            ),
-            "dms:preparationResponsible",
+        vec![record(
+            UR,
+            UREC,
+            ID,
+            json!({ "unpackOutcome": "failed", "unpackTries": 3, "unpackParts": 0, "unpackBytes": 0 }),
         )],
     );
-    system.live = true;
-    let out = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "unpack" })).unwrap();
-    assert_eq!(out["task"], "detached");
-    let ops = system.ops();
-    assert_eq!(
-        ops[0],
-        json!({ "op": "update", "id": UREC, "types": { UR: { "unpackOutcome": "skipped", "unpackNote": "dismissed",
-                "dismissed": true } } })
-    );
-    assert!(
-        ops.contains(&json!({ "op": "detach", "id": UREC, "type": "tasks:Task" })),
-        "{ops:?}"
-    );
-    let rv = system.state.borrow()[UREC].clone();
-    assert!(!crate::task::given_up(UR, |n| crate::view::attribute(&rv, UR, n)));
+    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "unpack" })).unwrap_err();
+    assert!(e.contains("\"dms.not_given_up\""), "{e}");
+    assert!(system.ops().is_empty());
 
     // another module's task part: the record is dismissed, the part stays
     let mut system = carrier(
@@ -639,7 +610,7 @@ fn dismiss_refusals() {
     assert_eq!(status_of("dms.not_given_up"), 409);
     assert!(system.ops().is_empty());
     let system = carrier(doc("application/pdf", &[], json!({})), vec![]);
-    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "unpack" })).unwrap_err();
+    let e = dismiss(&clerk("r-a"), &system, &json!({ "id": ID, "what": "render" })).unwrap_err();
     assert!(e.contains("\"dms.no_record\""), "{e}");
 
     let given_up = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3 });

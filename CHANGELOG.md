@@ -4,20 +4,82 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
-## Unreleased
+## 0.7.0-alpha.1 (unreleased)
+
+Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
+
+### Changed (unpacking on the archive itself)
+
+- **The state of an unpacking lies at the archive.** An archive that is not frozen and has content
+  carries the new work type `dms:UnpackPending {sha256}` until it is unpacked; `finishUnpack`
+  writes the new `dms:UnpackLog` (`sha256`, `tool`, `toolVersion`, `at`, `partCount`, `byteCount`,
+  `total`, `notes`) and detaches the work type. Parts carry the new `archiveSha256`, the archive's
+  content they belong to. The module creates no unpacking records any more.
+- **Work list `unpack`** on `dms:UnpackPending` replaces `needsUnpack`; unpackers lock archives,
+  not records. The profile `dms:unpacker` reads and writes `dms:UnpackPending` and reads
+  `dms:UnpackLog` instead of unpacking records. **Drones must switch with the module.**
+- **Failures are the kernel's.** A failed attempt is reported with `POST /v1/objects/{id}/fail`
+  (`type: "dms:UnpackPending"`, `final` for an archive that cannot be read); the kernel counts three
+  attempts and attaches `dms:UnpackPendingFailure`, resolved in its failure list. `finishUnpack`
+  refuses `failed` and `skipped` (`dms.unpack_outcome`); `dismiss` with `what: "unpack"` is refused
+  with a hint to the failure list; `retry` refuses an open failure (`dms.failure_open`).
+- **`addParts` and `finishUnpack`** require `contentHash`; parts are kept, confirmed, replaced or
+  deleted by `archiveSha256` instead of runs; `finishUnpack` takes `notes`, counts the parts and
+  bytes itself and answers without `tries`.
+- **No waiting, no tree limits.** An archive inside another gets its own work at once; the limits of
+  10,000 parts and 4 GiB per tree and the errors `dms.too_many_parts`, `dms.archive_waiting`,
+  `dms.outermost_*`, `dms.container_in_progress`, `dms.unpack_stale` are no longer answered.
+- **Frozen archives are not unpacked**; `retry` refuses them (`dms.archive_frozen`).
+- **Transaction hook `checkArchives`** refuses an order that leaves an archive with content without
+  its unpacking (`dms.archive_without_work`) or without its work type but with parts of earlier
+  content (`dms.archive_earlier_parts`).
+- **`upgradeStock`** gets the steps `archiveHashes`, `openRuns`, `unpackPending` and `unpackLogs`
+  (named filters `upgradeArchiveHashes`, `upgradeOpenRuns`, `upgradeUnpackPending`,
+  `upgradeUnpackLogs`; counters `unpackTypes`; run after the task steps of records), step
+  `missingRecords` gives archives without any unpacking state `dms:UnpackPending`, and the steps
+  `unpackAttempts`/`unpackStates` give an archive that is not frozen its types directly instead of
+  a record. Parts left over from earlier content (`stale`) get no `archiveSha256`. Pause the
+  unpacking drones before the run.
+- Deprecated, still declared: `dms:UnpackRecord`, `dms:UnpackAttempt`, `unpackState`, `archiveRun`.
+- **Rights:** clerks gain `delete` on `dms:UnpackPending`, `dms:UnpackLog` and
+  `dms:UnpackPendingFailure` (deleting a document checks every explicit type; it also lets a clerk
+  resolve such failures in the kernel's failure list), the carrier `delete` on
+  `dms:UnpackPendingFailure`.
+- `addParts` answers a frozen part with the same bytes `kept` for an upload as for a query.
+- **Known limit:** module operations cannot join transactions in kernel 0.13.0; drones check the
+  whole package before their first `addParts` (drone contract 9.2). Parts of a failed attempt stay
+  visible until a retry of the drone completes the unpacking. A discard in the failure list deletes
+  nothing: the parts stay under the log with the note `discarded`; only a clerk's `retry` (which
+  starts the unpacking again) or deleting the archive removes them. A clerk who detaches
+  `dms:UnpackPending` directly (with the right to delete it) discards the unpacking the same way:
+  the module writes the `discarded` log, and nothing appears in the failure list. A failure for good stays when the
+  archive gets new content; it is resolved in the kernel's failure list. An order that creates an
+  archive and freezes it at once is refused (`object.no_freeze`).
+- Removed error ids (raised by no operation): `dms.unpack_stale`, `dms.archive_waiting`,
+  `dms.outermost_in_progress`, `dms.container_in_progress`, `dms.outermost_not_unpacked`,
+  `dms.too_many_parts`.
+- The version is 0.7.0-alpha.1 (there was no 0.6.0-alpha.6; what earlier notes called
+  0.6.0-alpha.6 is part of this version).
+- Drone contract 0.7.0: [docs/drones/contract.md](docs/drones/contract.md), section 9; decision
+  [0020](docs/decisions/0020-unpacking-state-at-the-archive.md).
 
 ### Added
 
 - **7z archives.** `application/x-7z-compressed` is an archive media type like ZIP, tar and gzip:
-  a document of that type gets an unpacking record and is offered in `needsUnpack`, and
-  `addParts` and `finishUnpack` take it. `upgradeStock` (step 3, `dms:upgradeMissingRecord`) gives
-  7z documents stored before an unpacking record. `dms` knows archives by their media type only;
-  an unpacker that cannot read 7z reports the archive as failed or skipped as for any other
-  archive it cannot open. Deploy an unpacker that reads 7z before running `upgradeStock`;
-  otherwise the earlier 7z documents fail three times and wait for `retry`.
-- Along with this, `retry` with `unpack` takes an earlier 7z document, and a 7z file inside an
-  archive is an inner archive: it waits until the outer archive is finished and counts towards
-  the limit of archives inside an archive.
+  a document of that type gets `dms:UnpackPending` and is offered in `unpack`, and `addParts` and
+  `finishUnpack` take it; `upgradeStock` (step `missingRecords`) gives 7z documents stored before
+  the work type. `dms` knows archives by their media type only; an unpacker that cannot read 7z
+  reports a final failure to the kernel, as for any other archive it cannot open. Deploy an
+  unpacker that reads 7z before running `upgradeStock`; otherwise the earlier 7z documents end in
+  the kernel's failure list. `retry` with `unpack` takes an earlier 7z document, and a 7z file
+  inside an archive is an inner archive with its own work type.
+- **Hook `onUnpackDetached`** (after a detach on documents): when the kernel's failure list
+  discards a failure (failure type and `dms:UnpackPending` detached in one order), the module
+  writes `dms:UnpackLog` of the current content with the note `discarded`, so that later orders on
+  the archive are not refused.
+- **`dms.too_deep`** (422) from `addParts`: the kernel refused parts nested more than four levels
+  below the outermost archive (`partOf.too_deep`); the unpacker reports a final failure. Loose
+  parts below that level follow in a later version.
 - **Channel faults as types of their own.** What goes wrong at a channel no longer lies in its
   state and attributes but in two types attached to it, written by the module only:
   `dms:ChannelFault` (`code`, `text`, `since`, `lastAt`, `reportedBy`, `run`: the run of errors
@@ -64,16 +126,6 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   `lastRejectedAt`. They stay declared, read only, so that the step `channelFaults` can read them
   and its named filter may name `failing` (the kernel refuses a filter literal that is no value of
   the enumeration); the module no longer writes them. A later version removes them.
-
-### Fixed
-
-- **`skipped` keeps the parts of earlier content.** After new content of an archive, closing the
-  attempt with `skipped` deleted the parts of the earlier content that the attempt had not
-  confirmed. An unpacker that stops at the limit (`dms.too_many_parts`, note `archive.limit`)
-  never asks for the later parts, so parts with unchanged bytes were deleted. Now `skipped` with
-  the note `archive.limit` keeps them like `failed`; they stay until a later attempt deletes them
-  or a clerk calls `retry`, and the record counts only the parts of its own run. Any other
-  `skipped` deletes them as before.
 
 ## 0.6.0-alpha.5
 

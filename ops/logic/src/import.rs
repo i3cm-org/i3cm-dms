@@ -29,7 +29,7 @@
 //!    caller may read them. Beyond [`DUPLICATE_PAGES`] pages of documents with the same content the
 //!    search stops: the document is stored without `duplicateOf` (a limit of the module never
 //!    refuses an item), and only the pages read are checked for the same channel.
-//! 5. An import that stored its document ends the channel's fault (since 0.6.0-alpha.6), as the
+//! 5. An import that stored its document ends the channel's fault (since 0.7.0-alpha.1), as the
 //!    carrier from a fresh read of the channel, bound to its version ([`crate::fault::end_by_import`]):
 //!    `dms:ChannelFault` taken off, the fields of an earlier version emptied (their fault is not
 //!    attached first; refused items, `dms:RejectedCases`, stay), then the task in an order of its

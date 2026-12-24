@@ -263,30 +263,6 @@ pub(super) fn record_in(name: &'static str, record: &Value) -> bool {
     matches(&named(&[name])[0].1, &doc)
 }
 
-/// Whether an unpacking record (its attributes, with the document's mark as
-/// `document.contentPending`) is in `needsUnpack`.
-pub(super) fn unpack_in(record: &Value) -> bool {
-    let text = |k: &str| record.get(k).and_then(Value::as_str);
-    let doc = Doc {
-        md: false,
-        media: "application/zip",
-        rendition: None,
-        unpack: text("unpackOutcome").map(|o| {
-            (
-                o,
-                record.get("unpackTries").and_then(Value::as_i64).unwrap_or(0),
-                record.get("unpackParts").and_then(Value::as_i64).unwrap_or(0),
-            )
-        }),
-        state: text("unpackState"),
-        docling: None,
-        backlog: None,
-        pending: text("document.contentPending"),
-        caught: record.get("caughtUp").and_then(Value::as_bool),
-    };
-    matches(&named(&["needsUnpack"])[0].1, &doc)
-}
-
 /// The work lists a document belongs in, written out from the ladder: a fresh PDF goes to its text
 /// layer, any other fresh document to the family that handles its media type (an image and an
 /// Office file to docling); a failure below three tries goes back to its family; after its text
@@ -399,52 +375,6 @@ fn work_lists_take_the_documents_of_the_ladder() {
     assert!(checked > 1000, "{checked}");
 }
 
-/// The unpackers' work list, on the unpacking records (only archives have one): not unpacked yet or
-/// failed fewer than three times, without `unpackState` (`waiting`, `stale`). The filter names no
-/// media type of the record; only the document's mark `contentPending` (new content) names the
-/// archive types, see [`a_marked_document_is_offered_by_its_new_media_type`].
-#[test]
-fn needs_unpack_takes_archives_until_they_are_closed() {
-    let (_, f) = named(&["needsUnpack"]).pop().unwrap();
-    assert!(crate::tests::module_src().contains("  needsUnpack: { type: \"dms:UnpackRecord\", where: `"));
-    assert!(!f.contains("_content") && !f.contains("mediaType"), "{f}");
-    let mut states = vec![None];
-    for outcome in ["partial", "ok", "empty", "skipped", "failed"] {
-        for tries in 0..=3 {
-            for parts in [0, 49, 50] {
-                states.push(Some((outcome, tries, parts)));
-            }
-        }
-    }
-    let mut taken = 0;
-    for state in [None, Some("waiting"), Some("stale")] {
-        for u in &states {
-            let doc = Doc {
-                md: false,
-                media: "application/zip",
-                rendition: None,
-                unpack: *u,
-                state,
-                docling: None,
-                backlog: None,
-                pending: None,
-                caught: None,
-            };
-            // a record with parts being added (`partial`), waiting for its archive or with
-            // leftover parts is never offered
-            let want = state.is_none()
-                && match u {
-                    None => true,
-                    Some(("failed", t, _)) => *t < 3,
-                    Some(_) => false,
-                };
-            assert_eq!(matches(&f, &doc), want, "{state:?} {u:?}");
-            taken += usize::from(want);
-        }
-    }
-    assert_eq!(taken, 1 + 3 * 3);
-}
-
 /// The kernel refuses a filter with more than this many terms (`filter.too_complex`).
 const MAX_TERMS: usize = 32;
 
@@ -468,8 +398,8 @@ fn every_filter_stays_within_the_kernels_term_limit() {
     }
     assert_eq!(
         seen,
-        LISTS.len() + 5,
-        "the five render lists, the two of docling after, needsUnpack and the two records given up"
+        LISTS.len() + 4,
+        "the five render lists, the two of docling after and the two records given up"
     );
 }
 
@@ -842,26 +772,13 @@ fn a_marked_document_is_offered_by_its_new_media_type() {
         doc.pending = Some("application/octet-stream");
         assert!(lists(&doc).is_empty(), "{old:?}");
     }
-    // the unpackers: an archive's record by the mark, whatever its state and outcome
-    let given_up = json!({ "unpackOutcome": "failed", "unpackTries": 3, "unpackParts": 0 });
-    assert!(!unpack_in(&given_up));
-    for (state, outcome) in [
-        (None, Some("partial")),
-        (Some("waiting"), None),
-        (Some("stale"), Some("ok")),
-        (None, Some("failed")),
-    ] {
-        let mut r = json!({ "unpackTries": 3, "document.contentPending": "application/zip" });
-        if let Some(s) = state {
-            r["unpackState"] = json!(s);
-        }
-        if let Some(o) = outcome {
-            r["unpackOutcome"] = json!(o);
-        }
-        assert!(unpack_in(&r), "{r}");
-        r["document.contentPending"] = json!("application/x-7z-compressed");
-        assert!(unpack_in(&r), "a 7z archive: {r}");
-        r["document.contentPending"] = json!("application/pdf");
-        assert!(!unpack_in(&r), "not an archive any more: {r}");
-    }
+}
+
+/// The unpackers' work list since 0.7.0: the work type at the archive, no condition of the module's
+/// own (the kernel leaves out failed archives and those in their waiting time).
+#[test]
+fn the_unpackers_list_is_the_work_type() {
+    let src = crate::tests::module_src();
+    assert!(src.contains("  unpack: { type: \"dms:UnpackPending\", where: \"sha256.exists()\" },"));
+    assert!(!src.contains("needsUnpack:"));
 }

@@ -260,28 +260,35 @@ fn replaced_content_ends_only_present_texts_and_keeps_mail_texts() {
 /// A 7z archive is an archive like ZIP or tar (dms knows archives by their media type only): new
 /// content of that type gets an unpacking record.
 #[test]
-fn a_7z_archive_gets_an_unpacking_record() {
+fn a_7z_archive_gets_its_unpacking_work() {
     let f = with_records(Fake::new(view(None, "application/x-7z-compressed", &[], &[], false)), vec![rrec()]);
     let out = run(&f);
     assert_eq!(out["records"], json!(["unpack"]));
     let ops = f.ops();
     assert!(ops.contains(&mark("application/x-7z-compressed")));
-    assert!(ops.iter().any(|o| o["op"] == "create" && o["types"].get(UR).is_some()), "{ops:?}");
+    assert!(ops.contains(&pending("bbbb")), "{ops:?}");
+    assert!(
+        !ops.iter().any(|o| o["op"] == "create" && o["types"].get(UR).is_some()),
+        "no unpacking record: {ops:?}"
+    );
 }
 
-/// New content of another kind: the record of the kind it now has is created; the one of the kind
-/// the document no longer has stays until the new one catches up, which deletes it.
+/// The work type for the content `sha` of `ID`.
+fn pending(sha: &str) -> Value {
+    json!({ "op": "attach", "id": ID, "type": "dms:UnpackPending", "values": { "sha256": sha } })
+}
+
+/// New content of another kind: an archive now, it gets its unpacking work; the rendering record
+/// of the kind the document no longer has stays until it catches up, which deletes it.
 #[test]
-fn replaced_content_of_another_kind_creates_the_new_record() {
+fn replaced_content_of_another_kind_attaches_the_work() {
     let f = with_records(Fake::new(view(None, "application/zip", &[], &[], false)), vec![rrec()]);
     let out = run(&f);
     assert_eq!(out["records"], json!(["unpack"]));
     let ops = f.ops();
     no_record_written(&ops);
     assert!(ops.contains(&mark("application/zip")));
-    assert!(ops.contains(
-        &json!({ "op": "create", "ref": "dms-ur-00000000-0000-0000-0000-000000000001", "room": "dms-work", "types": { UR: { "inputSha256": "bbbb", "documentId": ID, "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0, "caughtUp": true } } })
-    ));
+    assert!(ops.contains(&pending("bbbb")), "{ops:?}");
 }
 
 #[test]
@@ -385,10 +392,10 @@ fn parts_of_an_archive_that_is_none_any_more_wait_for_a_clerk() {
     assert!(f.ops().contains(&mark("application/pdf")));
 }
 
-/// An archive inside another that is not finished waits: first content and new content alike.
+/// An archive inside another gets its own work at once, whatever the state of the outer one.
 #[test]
-fn an_archive_inside_an_unfinished_archive_waits() {
-    for (outer, waits) in [(None, true), (Some("partial"), true), (Some("ok"), false), (Some("failed"), false)] {
+fn an_archive_inside_another_gets_its_work_at_once() {
+    for outer in [None, Some("partial"), Some("ok"), Some("failed")] {
         let mut attrs = json!({});
         if let Some(o) = outer {
             attrs["unpackOutcome"] = json!(o);
@@ -397,28 +404,9 @@ fn an_archive_inside_an_unfinished_archive_waits() {
         v["references"]["container"] = json!([TOP]);
         let f = with_records(Fake::new(v), vec![record(UR, "urec-top", TOP, attrs.clone())]);
         run(&f);
-        let created = f.ops().into_iter().find(|o| o["op"] == "create").unwrap();
-        assert_eq!(created["types"][UR].get("unpackState").is_some(), waits, "{outer:?}");
-
-        let mut v = view(None, "application/zip", &[], &[], false);
-        v["references"]["container"] = json!([TOP]);
-        let f = with_records(
-            Fake::new(v),
-            vec![
-                record(UR, "urec-top", TOP, attrs),
-                record(UR, UREC, ID, json!({ "unpackState": "waiting" })),
-            ],
-        );
-        run(&f);
-        // an archive with a record keeps it: new content does not write it
-        no_record_written(&f.ops());
+        assert!(f.ops().contains(&pending("bbbb")), "{outer:?}: {:?}", f.ops());
+        assert!(f.ops().iter().all(|o| !o.to_string().contains("waiting")));
     }
-    // in a container without a record (not an archive the module unpacks): no waiting
-    let mut v = view(None, "application/zip", &[], &[], false);
-    v["references"]["container"] = json!([TOP]);
-    let f = Fake::new(v);
-    run(&f);
-    assert!(f.ops().iter().all(|o| !o.to_string().contains("waiting")));
 }
 
 /// A part of `container` without parts of its own.
@@ -596,11 +584,10 @@ fn a_record_of_an_earlier_version_tells_new_content_by_the_old_content_hash() {
     }
 }
 
-/// Parts without an unpacking record (it went with earlier content) and new content that is no
-/// archive: a record with `stale` is created, so that a clerk clears the parts; only when the
-/// content was replaced.
+/// An archive with parts whose new content is no archive, without an unpacking record: the parts
+/// stay for a clerk's `retry`; no record is created since 0.7.0.
 #[test]
-fn parts_without_a_record_and_content_that_is_no_archive_get_a_stale_record() {
+fn parts_of_content_that_is_no_archive_wait_for_a_clerk_without_a_record() {
     let mut v = view(None, "application/pdf", &[], &[], false);
     v["references"]["parts"] = json!(["p1"]);
     let f = with_records(Fake::new(v.clone()).with("p1", part_view("p1", ID)), vec![rrec()]);
@@ -610,23 +597,12 @@ fn parts_without_a_record_and_content_that_is_no_archive_get_a_stale_record() {
         (json!("stale"), json!(true)),
         "{out}"
     );
-    let create = f
-        .ops()
-        .into_iter()
-        .find(|o| o["op"] == "create" && o["types"].get(UR).is_some())
-        .expect("a record");
-    assert_eq!(create["types"][UR]["unpackState"], "stale");
-    assert_eq!(create["types"][UR]["unpackRun"], 1);
-    // the same bytes written again: nothing was replaced, no record
-    let same = record(
-        RR,
-        RREC,
-        ID,
-        json!({ "mediaType": "application/pdf", "hasMd": false, "mdTries": 0, "inputSha256": "bbbb" }),
+    assert!(
+        f.ops().iter().all(|o| o["op"] != "create" || o["types"].get(UR).is_none()),
+        "{:?}",
+        f.ops()
     );
-    let f = with_records(Fake::new(v).with("p1", part_view("p1", ID)), vec![same]);
-    run(&f);
-    assert!(f.ops().iter().all(|o| o["op"] != "create"), "{:?}", f.ops());
+    assert!(f.ops().iter().all(|o| o["op"] != "delete"), "{:?}", f.ops());
 }
 
 fn image(id: &str, frozen: bool) -> Value {

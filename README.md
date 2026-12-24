@@ -312,9 +312,10 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
 
 The work lists select **records**, not documents: `needsMdTextLayer`,
 `needsMdDocling`, `needsMdConvert`, `needsMdText` and the overview `needsMd`
-on `dms:RenderRecord`, `needsUnpack`
-on `dms:UnpackRecord`. Agents lock records by them and read the document
-through `documentId`. Frozen documents are in the lists like any other. The
+on `dms:RenderRecord`; renderers lock records by them and read the document
+through `documentId`. Unpackers lock archives by `unpack`, on the work type
+`dms:UnpackPending` at the archive (since 0.7.0; before, `needsUnpack` on
+`dms:UnpackRecord`). Frozen documents are in the lists like any other. The
 filter `needsMdplain` is gone with `setMdplain`; `stored` (every document with
 content) serves the hook `onGone`. Details and the PDF ladder:
 [docs/developer/types.md](docs/developer/types.md#named-filters).
@@ -441,7 +442,7 @@ Errors are JSON objects with `error_id`, `description`, `params`, `hint` and
 | `dms.bad_parent` | 422 | `createScanSource`: `parent` is not the module room |
 | `dms.reserved_room` | 409 | `file`, `import`: the room is `dms-nobody`, the work room `dms-work`, or the room of a scan source |
 | `dms.not_renderable` | 409 | `render`: the document has no rendering record (no tool family handles its media type, or the document has no record yet: use `retry`); `retry`: no tool family handles the document's media type |
-| `dms.unpack_stale` | 409 | `addParts`, `finishUnpack`: leftover parts of earlier content are still to be cleared (`retry`) |
+| `dms.too_deep` | 422 | `addParts`: parts would nest deeper than the kernel allows (four levels below the outermost archive); the unpacker reports a final failure |
 | `dms.part_follows_whole` | 409 | `file`: a part lies where its whole lies |
 | `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
 | `dms.not_a_document` | 409 | `file`, `alignRooms`: only documents are filed or aligned |

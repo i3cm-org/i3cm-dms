@@ -108,12 +108,25 @@ fn module_declares_carriers_operations_and_hook() {
     // images come from the renderers through the module; a clerk edits and deletes them only
     assert!(clerk.contains(r#"{ sign: "+", art: ["write", "delete"], types: ["dms:Image"], room: "root" }"#));
     assert_eq!(clerk.matches("dms:Image").count(), 1, "the clerk names images once: no create");
-    // the unpacker records attempts and creates nothing; the carrier creates and deletes parts only
+    // the unpacker locks and fails the work type and creates nothing; the carrier creates and
+    // deletes parts only
     let unpacker = &flat[flat.find(r#"name: "unpacker""#).unwrap()..flat.find(r#"name: "importer""#).unwrap()];
     assert_eq!(unpacker.matches("dms:Document").count(), 1, "the unpacker names documents once");
     assert!(unpacker.contains(r#"{ sign: "+", art: ["read", "derive"], types: ["dms:Document"], room: "root" }"#));
-    assert!(unpacker.contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:UnpackRecord"], room: "dms-work" }"#));
-    assert_eq!(unpacker.matches(r#"sign: "+""#).count(), 2, "two rights");
+    assert!(unpacker.contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:UnpackPending"], room: "root" }"#));
+    assert!(unpacker.contains(r#"{ sign: "+", art: ["read"], types: ["dms:UnpackLog"], room: "root" }"#));
+    assert!(!unpacker.contains("dms:UnpackRecord"), "no records of unpacking any more");
+    assert_eq!(unpacker.matches(r#"sign: "+""#).count(), 3, "three rights");
+    // the transaction hook, run once at the end of an order
+    assert!(flat.contains(r#"{ name: "checkArchives", hookOnly: true }"#));
+    assert!(flat.contains(
+        r#"{ type: "dms:Document", phase: "transaction", on: ["create", "content", "attach", "detach", "part"], op: "checkArchives" }"#
+    ));
+    assert!(component.contains(r#""checkArchives" =>"#));
+    // the hook after a detach that writes the log of a discarded unpacking
+    assert!(flat.contains(r#"{ name: "onUnpackDetached", impersonates: ["system"], hookOnly: true }"#));
+    assert!(flat.contains(r#"{ type: "dms:Document", on: "detach", phase: "after", op: "onUnpackDetached" }"#));
+    assert!(component.contains(r#""onUnpackDetached" =>"#));
     // the carrier deletes documents without a condition; the code deletes only parts of the archive
     assert!(flat.contains(r#"{ sign: "+", art: ["delete"], types: ["dms:Document"], room: "root" }"#));
     // the core checks a conditional create of a carrier in a module operation at the end of the
@@ -322,9 +335,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.6.0-alpha.5", minKernel: "0.12.7""#));
+    assert!(flat.contains(r#"version: "0.7.0-alpha.1", minKernel: "0.13.0""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.6.0-alpha.5""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.7.0-alpha.1""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's
@@ -535,7 +548,14 @@ fn work_lists_leave_out_no_frozen_document() {
             "{name}"
         );
     }
-    assert!(flat.contains(r#"needsUnpack: { type: "dms:UnpackRecord", where: `"#));
+    // the unpackers' work list is on the work type at the archive, which holds it open for freezing
+    assert!(flat.contains(r#"unpack: { type: "dms:UnpackPending", where: "sha256.exists()" }"#));
+    assert!(!flat.contains("needsUnpack"));
+    let from = types.find("export class UnpackPending {").expect("UnpackPending");
+    let deco = &types[types[..from].rfind("@ns(").unwrap()..from];
+    for d in ["@noFreeze", "@movesWithHost", "@retries(3)", "@failureContext(\"unpack\")"] {
+        assert!(deco.contains(d), "UnpackPending {d}");
+    }
 }
 
 /// The kernel the module is built and checked against is the one it requires: `minKernel`, the
@@ -546,7 +566,9 @@ fn the_kernel_versions_agree() {
     let module = include_str!("../../../i3cm/module.ts");
     let min = module.split(r#"minKernel: ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
     let ci = include_str!("../../../.github/workflows/ci.yml");
-    let tag = format!("v{min}");
+    // a pre-release of the kernel counts as its release: `minKernel` 0.13.0 accepts 0.13.0-alpha.1,
+    // which the CI pins
+    let tag = format!("v{min}-alpha.1");
     let refs: Vec<&str> = ci
         .lines()
         .filter_map(|l| {
@@ -559,7 +581,7 @@ fn the_kernel_versions_agree() {
     let check = include_str!("../../../tools/catalog-check/Cargo.toml");
     let rev = check.split(r#"rev = ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
     assert!(
-        ci.contains(&format!("{min} (commit {})", &rev[..7])),
+        ci.contains(&format!("{min}-alpha.1 (commit {})", &rev[..7])),
         "ci.yml names the commit of {tag} that tools/catalog-check uses ({rev})"
     );
 }
@@ -608,4 +630,88 @@ fn module_title_in_both_languages() {
         );
         assert!(!lang.contains("dms-inbox--"));
     }
+}
+
+/// The types a profile has the art `art` on at the root room, as `module.ts` declares them.
+fn arts_at_root(profile: &str, next: &str, art: &str) -> Vec<String> {
+    let flat = module_flat();
+    let section = &flat[flat.find(&format!(r#"name: "{profile}""#)).unwrap()..flat.find(&format!(r#"name: "{next}""#)).unwrap()];
+    let mut out = vec![];
+    for right in section.split(r#"{ sign: "+", art: ["#).skip(1) {
+        let (arts, rest) = right.split_once(']').unwrap();
+        if !arts.split(", ").any(|a| a == format!("\"{art}\"")) || !rest.contains(r#"room: "root""#) {
+            continue;
+        }
+        let types = rest.split_once("types: [").unwrap().1.split_once(']').unwrap().0;
+        out.extend(types.split(", ").map(|t| t.trim_matches('"').to_string()));
+    }
+    out
+}
+
+/// Deleting a document checks every explicit type it carries: a clerk who may delete documents may
+/// delete an archive with each type of its unpacking (the work type, the log, the kernel's failure),
+/// and so may the carrier, which deletes parts and archives.
+#[test]
+fn a_clerk_and_the_carrier_may_delete_an_archive_with_each_facet() {
+    let facets = ["dms:UnpackPending", "dms:UnpackLog", "dms:UnpackPendingFailure"];
+    for (profile, next) in [("clerk", "channelReader"), ("keeper", "roomMaker")] {
+        let deletes = arts_at_root(profile, next, "delete");
+        assert!(deletes.iter().any(|t| t == "dms:Document"), "{profile}: {deletes:?}");
+        for f in facets {
+            assert!(
+                deletes.iter().any(|t| t == f),
+                "{profile} may delete an archive carrying {f}: {deletes:?}"
+            );
+        }
+    }
+}
+
+/// Every arm of the component that impersonates a carrier belongs to an operation that declares the
+/// carrier in `impersonates`: otherwise the kernel refuses the impersonation
+/// (`module.impersonate_denied`) and aborts the order the operation or hook runs in.
+#[test]
+fn every_impersonation_of_the_component_is_declared() {
+    let component = include_str!("../../component/src/lib.rs");
+    let flat = module_flat();
+    let body = &component[component.find("let result = match op.as_str() {").expect("the dispatch")..];
+    let body = &body[..body.find("other => Err(").expect("the end of the dispatch")];
+    // the arms in order: an arm starts at a line whose first token is a quoted operation name
+    let mut arms: Vec<(String, String)> = vec![];
+    for line in body.lines() {
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix('"')
+            && let Some((name, after)) = rest.split_once('"')
+            && (after.trim_start().starts_with("=>") || after.trim_start().starts_with("if "))
+        {
+            arms.push((name.to_string(), String::new()));
+        }
+        if let Some((_, code)) = arms.last_mut() {
+            code.push_str(line);
+            code.push('\n');
+        }
+    }
+    assert!(arms.len() > 20, "{} arms", arms.len());
+    let carriers = [
+        ("CARRIER_SYSTEM", "system"),
+        ("CARRIER_ROOMS", "rooms"),
+        ("CARRIER_READERS", "readers"),
+    ];
+    let mut checked = 0;
+    for (name, code) in &arms {
+        let start = flat
+            .find(&format!(r#"{{ name: "{name}""#))
+            .unwrap_or_else(|| panic!("{name} is declared in module.ts"));
+        let decl = &flat[start..start + flat[start..].find('}').unwrap()];
+        for (konst, carrier) in carriers {
+            if code.contains(&format!("impersonate({konst})")) {
+                checked += 1;
+                let declared = decl
+                    .split_once("impersonates: [")
+                    .map(|(_, r)| r.split_once(']').unwrap().0.contains(&format!("\"{carrier}\"")))
+                    .unwrap_or(false);
+                assert!(declared, "{name} impersonates {carrier} but declares: {decl}");
+            }
+        }
+    }
+    assert!(checked > 20, "{checked} impersonations checked");
 }

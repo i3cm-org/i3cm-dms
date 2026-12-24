@@ -1,4 +1,4 @@
-import { ns, defaultView, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, indexed, searchable, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, Struct, AnyObject } from "@i3cm/lib";
+import { ns, defaultView, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, movesWithHost, retries, failureContext, indexed, searchable, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, Struct, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 
 /**
@@ -57,8 +57,16 @@ export class Document {
   /** Id of the archive (`container`), kept by the module so that the parts of an archive can be searched. */
   @indexed archiveId?: string;
   /**
-   * Of a part: the unpacking run of its archive it was stored or confirmed in (the archive's
-   * `unpackRun`), set by the module; parts of an earlier run are reconciled by the next unpacking.
+   * Of a part (also a loose part): the hex SHA-256 of the archive's content it was stored or
+   * confirmed for, set by the module. A part whose value differs from the archive's current content
+   * (or that has none, as parts stored before 0.7.0 may) belongs to earlier content: the next
+   * unpacking keeps it when it is unchanged and deletes it otherwise.
+   */
+  @indexed archiveSha256?: string;
+  /**
+   * Deprecated (since 0.7.0), only read: the unpacking run a part was stored or confirmed in, as
+   * versions before 0.7.0 wrote it. The step `archiveHashes` of `dms:upgradeStock` turns it into
+   * `archiveSha256` and empties it; it goes in a later version.
    */
   archiveRun?: Int;
   /** Loose part of a frozen archive: the archive. */
@@ -66,9 +74,9 @@ export class Document {
   /** Of a loose part: the id of its archive, set by the module; never changed. */
   @indexed looseOf?: string;
   /**
-   * Of an archive, written by versions before 0.5.0-alpha.2: `started` once it had parts, `waiting`
-   * until the archive it is a part of was finished. Only read and ended now; the unpacking record
-   * (`dms:UnpackRecord`) carries the state.
+   * Deprecated. Of an archive, written by versions before 0.5.0-alpha.2: `started` once it had
+   * parts, `waiting` until the archive it is a part of was finished. Only read and ended now; since
+   * 0.7.0 `dms:UnpackPending` and `dms:UnpackLog` carry the state of an unpacking.
    */
   @indexed unpackState?: Enum<"waiting" | "started">;
   /**
@@ -163,6 +171,12 @@ export class RenderRecord {
 }
 
 /**
+ * Deprecated (since 0.7.0): versions before 0.7.0 kept the unpacking of an archive in this record.
+ * Since 0.7.0 an archive carries `dms:UnpackPending` while it is to be unpacked and `dms:UnpackLog`
+ * once it was; the module creates no record any more, and the steps `openRuns`, `unpackPending` and
+ * `unpackLogs` of `dms:upgradeStock` turn the records of documents that are not frozen into those
+ * types and delete them. The record of a frozen document stays as it is and is only read. As
+ * versions before 0.7.0 described it:
  * Record of unpacking one archive: the unpackers' work item, an object of its own in the work
  * room. Created with the archive's content by the module; an unpacker locks it through the named
  * filter `needsUnpack` and stores parts with `dms:addParts` and `dms:finishUnpack`. Never frozen.
@@ -260,8 +274,9 @@ export class Rendition {
 }
 
 /**
- * Record of unpacking an archive, attached to it by versions before 0.5.0-alpha.2. Only read and
- * detached now; its successor is `dms:UnpackRecord`.
+ * Deprecated: record of unpacking an archive, attached to it by versions before 0.5.0-alpha.2. Only
+ * read and detached now; its successor was `dms:UnpackRecord`, which is in turn replaced by
+ * `dms:UnpackPending` and `dms:UnpackLog` since 0.7.0. A frozen document keeps it for good.
  * - `unpackOutcome`: `partial` while parts are being added; `ok`, `empty` and `skipped` (reason in
  *   `unpackNote`) close it; `failed` keeps an archive without parts open until the third try. An
  *   interrupted attempt stays `partial` for a clerk.
@@ -284,6 +299,45 @@ export class UnpackAttempt {
   unpackToolVersion?: string;
   unpackTotal?: Int;
   unpackNote?: string;
+}
+
+/**
+ * Work to do: unpack the archive whose content has the hex SHA-256 `sha256`. Attached by the module
+ * to an archive (ZIP, tar, gzip, 7z) that is not frozen, when its content arrives or is replaced, by
+ * `dms:retry` and by `dms:upgradeStock`; detached by `dms:finishUnpack` once the parts are stored.
+ * An unpacker finds the archives to unpack through the named filter `unpack` and locks them there.
+ * While it hangs at an archive, or at a part of one, the archive cannot be frozen. The kernel counts
+ * the failed attempts (reported with `POST /v1/objects/{id}/fail`, or a lock by the filter that
+ * expired): after three, or at once for an attempt reported as final, it attaches the failure type
+ * `dms:UnpackPendingFailure` (failure context `dms:unpack`), and the archive leaves the filter until
+ * the failure is resolved through the kernel's failure list.
+ */
+@ns("dms") @requires(Document) @noFreeze @movesWithHost @retries(3) @failureContext("unpack")
+export class UnpackPending {
+  @indexed sha256!: string;
+}
+
+/**
+ * The last unpacking of an archive that came through (`dms:finishUnpack`), written by the module;
+ * freezes with the archive.
+ * - `sha256`: the hex SHA-256 of the content unpacked. An archive with content carries
+ *   `dms:UnpackPending`, its failure type, or an `UnpackLog` with the hash of its current content.
+ * - `tool`, `toolVersion`: the unpacker; `at`: when the unpacking was finished.
+ * - `partCount`, `byteCount`: the parts (also loose parts) stored or confirmed for that content and
+ *   their size in bytes, counted by the module; `total`: the entries the archive lists, if reported.
+ * - `notes`: what the unpacker or the module noted, each with a `code` (such as `link.skipped`,
+ *   `name.shortened`, `dismissed`) and optionally the `path` in the archive and the `id` of a part.
+ */
+@ns("dms") @requires(Document) @movesWithHost
+export class UnpackLog {
+  sha256!: string;
+  tool!: string;
+  toolVersion?: string;
+  at!: DateTime;
+  partCount!: Int;
+  byteCount!: Int;
+  total?: Int;
+  notes?: Struct<{ code: string; path?: string; id?: string }>[];
 }
 
 /**
@@ -327,7 +381,7 @@ export class Image {
  * - `channelReaders`: the accounts and groups meant to read the channel's documents; the right itself
  *   comes from an assignment of `dms:channelReader` at the channel's room.
  * - `state`: `active`, `paused` (an administrator stopped the inbound direction) or `retired` (out
- *   of use; its documents stay). `failing` is deprecated (since 0.6.0-alpha.6): versions up to
+ *   of use; its documents stay). `failing` is deprecated (since 0.7.0-alpha.1): versions up to
  *   0.6.0-alpha.5 set it at three error reports in a row; the module no longer sets it, the step
  *   `channelFaults` of `dms:upgradeStock` turns it into `active` with a `dms:ChannelFault`, and it
  *   goes in a later version.
@@ -337,7 +391,7 @@ export class Image {
  *   three errors in a row or more; see the module's developer documentation.
  * - `lastImportAt`, `lastSeenAt`: the last import into the channel and the last report of an
  *   ingester (`dms:reportChannel`).
- * - Deprecated (since 0.6.0-alpha.6), only read: `failingSince`, `lastErrorAt`, `lastError`,
+ * - Deprecated (since 0.7.0-alpha.1), only read: `failingSince`, `lastErrorAt`, `lastError`,
  *   `lastErrorText`, `lastErrorBy`, `errorRun` (the last error and the error reports in a row) and
  *   `rejectedCases`, `rejectedOpen`, `lastRejectedAt` (the items refused), as versions up to
  *   0.6.0-alpha.5 kept them. The module no longer writes them; the step `channelFaults` of

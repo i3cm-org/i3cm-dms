@@ -20,7 +20,7 @@ New records start from [the template](0000-template.md).
 | [0009](0009-renderings-per-tool-family-and-a-ladder.md) | Renderings are recorded per tool family, and a PDF climbs a ladder | accepted |
 | [0010](0010-new-content-discards-derived-results.md) | New content discards what was derived from the old content | accepted |
 | [0011](0011-importer-creates-but-does-not-read.md) | The importer may create documents but reads nothing | accepted |
-| [0012](0012-unpacking-is-not-resumed.md) | An interrupted unpacking is not resumed automatically | accepted |
+| [0012](0012-unpacking-is-not-resumed.md) | An interrupted unpacking is not resumed automatically | accepted; superseded in part by 0020 |
 | [0013](0013-frozen-documents-keep-their-references.md) | Frozen documents keep their references; later links are held by the linking side | proposed |
 | [0014](0014-derive-for-renderers-and-unpackers.md) | Renderers and unpackers get the right `derive`, not write rights | accepted |
 | [0015](0015-images-and-parts-of-frozen-documents.md) | Images and parts of frozen documents are objects of their own | accepted |
@@ -28,3 +28,4 @@ New records start from [the template](0000-template.md).
 | [0017](0017-records-are-objects-of-their-own.md) | Records of rendering and unpacking are objects of their own | accepted |
 | [0018](0018-the-stock-moves-in-one-repeatable-hook.md) | The stock of earlier versions moves through one repeatable, budgeted operation that leaves frozen objects alone | proposed |
 | [0019](0019-inbound-channels.md) | Documents arrive through inbound channels, of which scan sources are one kind | proposed |
+| [0020](0020-unpacking-state-at-the-archive.md) | The unpacking of an archive is a state of the archive itself | proposed |
