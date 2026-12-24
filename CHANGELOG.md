@@ -46,6 +46,18 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   (`resolveChannel`) and removes the refused items; then the owning module detaches `dms:Channel` or
   deletes its object. The ingester is stopped first because `reportChannel` still attaches a fault
   or refused items on a paused or retired channel.
+- **Documents assigned from outside: `assign` and `unassign` `{id, document}`.** A document can
+  be assigned to an object of any type, also of another module, even when the document is frozen
+  (a frozen document cannot get a new `concerns`). The link lies at the object, in the new type
+  `dms:Documents` (`assigned`, the document's end `assignedTo`), which the module's carrier
+  attaches when needed and detaches when no document is left, in one order bound to the object's
+  version. Needs the right to write the object and to read the document; a frozen object is
+  refused (`dms.target_frozen`, 409); unknown or unreadable objects and documents are
+  `dms.bad_target` and `dms.bad_document` (404). Answer `{id, document, changed}`. `dms` knows
+  only `dms:Documents`; a field for documents on another module's own type stays that module's.
+  `dms:reader` reads the type, the carrier `keeper` reads, creates, writes and detaches it. An
+  assignment does not yet protect the document from deletion (deleting it ends the link, except
+  while the object is frozen), and the object page has no tab for these documents yet.
 
 ### Changed
 

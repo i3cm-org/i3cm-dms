@@ -128,6 +128,14 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::resolve_channel(&caller, &Kernel(&system), &params, &now())
             }
+            "assign" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::assign(&caller, &Kernel(&system), &params)
+            }
+            "unassign" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::unassign(&caller, &Kernel(&system), &params)
+            }
             "myChannels" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::my_channels(&caller, &Kernel(&system), &params)

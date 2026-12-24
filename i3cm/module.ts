@@ -21,7 +21,9 @@ export const module = { name: "dms", requires: ["base", "tasks"], mandatory: tru
 export const rooms: string[] = ["dms", "dms-work", "dms-nobody"];
 export const profiles: ProfileDef[] = [
   { name: "reader", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:ScanSource", "dms:Binder"], room: "root" },
+    /** the documents assigned to an object (`dms:Documents`), wherever the profile reads */
+    { sign: "+", art: ["read"], types: ["dms:Documents"], room: "root" } ] },
   /**
    * Files documents; edits and deletes images but creates none (the renderers' images are
    * created by the module); reads the records of rendering and unpacking and starts the work again
@@ -183,6 +185,11 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:UpgradeFailure"], room: "dms-work" },
     { sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" },
+    /**
+     * `assign` and `unassign`, after their checks: attach `dms:Documents` to an object of any type,
+     * wherever it lies, link and unlink its documents, and detach it when it holds none
+     */
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:Documents"], room: "root" },
     /** the rooms of scan sources and channels (`get` shows their ends `room` and `channelRoom`) and every room a document lies in (`file`) */
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     /** the readers of a scan source become the readers of its channel (upgrade): linking reads the target */
@@ -286,6 +293,11 @@ export const carriers: CarrierDef[] = [
  *   for the same callers, accepts a rendering or unpacking given up without trying again: the record
  *   is closed as `skipped` with the note `dismissed`, and its task comes off; `sweepRecords {after?}` deletes records whose document is gone,
  *   and loose images and parts whose whole is gone, for a clerk in the module room;
+ * - `assign {id, document}` and `unassign {id, document}` assign a document to an object of any
+ *   type that is not frozen, or end the assignment, for a caller who may write the object and read
+ *   the document (also a frozen document): the carrier attaches `dms:Documents` to the object when
+ *   needed, links or unlinks the document at `assigned` and detaches the type once it holds none,
+ *   in one order bound to the object's version;
  * - `onContent`, `onText` and `onGone` are hooks: new content, a written or ended `md`, a deleted
  *   document (its records and its loose images and parts go);
  * - `upgradeStock {next?, retryFailed?, skipMdplain?, only?}` brings the stock of versions before
@@ -333,6 +345,9 @@ export const operations: OperationDef[] = [
   { name: "onGone", impersonates: ["system"], hookOnly: true },
   { name: "upgradeStock", impersonates: ["system"] },
   { name: "acceptFailure", impersonates: ["system"] },
+  /** documents assigned to an object of any type through `dms:Documents` (also frozen documents) */
+  { name: "assign", impersonates: ["system"] },
+  { name: "unassign", impersonates: ["system"] },
   /** lifecycle hook: runs as the first carrier, `system`; links no readers (the step `readers` of `upgradeStock` grants) */
   { name: "upgradeChannels", hookOnly: true },
   /** hook after a link of a channel's readers: the readers' assignments, as `readers`; a removed reader's former scan-source link, as `system` */

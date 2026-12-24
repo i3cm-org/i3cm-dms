@@ -23,6 +23,8 @@
 //! * Hooks: `onContent` (new content: records, `contentHash`, derived results discarded), `onText`
 //!   (new or ended `md`: `mdplain` cut from it, record in step), `onGone` (a deleted document: its
 //!   records go).
+//! * `assign` and `unassign` assign a document to an object of any type, frozen documents included,
+//!   through the type `dms:Documents` the carrier attaches to the object (see [`mod@assign`]).
 //! * `upgradeStock` brings the stock of earlier versions to the records as objects of their own,
 //!   one budgeted call at a time (see [`upgrade`]).
 //!
@@ -35,6 +37,7 @@
 //! **loose form** ([`loose`]), as objects of their own with a plain reference to the whole and the
 //! mark `looseOf`, placed by the module in the rooms of the whole.
 
+pub mod assign;
 pub mod channel;
 pub mod content;
 pub mod docling;
@@ -59,6 +62,7 @@ pub mod view;
 
 use serde_json::{Value, json};
 
+pub use assign::{assign, unassign};
 pub use channel::{adopt_channel, guard_channel, may_ingest, my_channels, report_channel, set_channel_state, upgrade_channels};
 pub use content::{guard_document, on_content};
 pub use fault::resolve_channel;
@@ -94,6 +98,8 @@ pub const CHANNEL_FAULT: &str = "dms:ChannelFault";
 pub const REJECTED_CASES: &str = "dms:RejectedCases";
 pub const ROOM: &str = "base:Room";
 pub const BINDER: &str = "dms:Binder";
+/// The documents assigned to an object from outside, attached to it (see [`mod@assign`]).
+pub const DOCUMENTS: &str = "dms:Documents";
 pub const RENDER_RECORD: &str = "dms:RenderRecord";
 pub const UNPACK_RECORD: &str = "dms:UnpackRecord";
 /// The mark of an object that `upgradeStock` passed over because writing it failed.
@@ -119,8 +125,12 @@ pub const LINK_IMAGE_OF: &str = "dms:Image.of";
 pub const LINK_CONTAINER_OF: &str = "dms:Document.containerOf";
 /// A document in a binder (a datum of the binder).
 pub const LINK_BINDER_ITEMS: &str = "dms:Binder.items";
+/// A document assigned to an object (a datum of the object's `dms:Documents`).
+pub const LINK_DOCUMENTS_ASSIGNED: &str = "dms:Documents.assigned";
 
 pub const END_IMAGES: &str = "images";
+/// End of an object's `dms:Documents` at the documents assigned to it.
+pub const END_ASSIGNED: &str = "assigned";
 pub const END_PARTS: &str = "parts";
 pub const END_CONTAINER: &str = "container";
 pub const END_SOURCE: &str = "source";
@@ -343,9 +353,10 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.channel_managed"
         | "dms.document_managed"
         | "dms.sweep_locked"
-        | "dms.channel_retired" => 409,
+        | "dms.channel_retired"
+        | "dms.target_frozen" => 409,
         // `dms.bad_source` is raised by no operation since 0.6.0 (`dms.bad_channel`); kept for older callers
-        "dms.bad_source" | "dms.bad_channel" | "dms.no_module_room" | "dms.no_record" | "rights.denied" => 404,
+        "dms.bad_source" | "dms.bad_channel" | "dms.bad_target" | "dms.bad_document" | "dms.no_module_room" | "dms.no_record" | "rights.denied" => 404,
         "dms.render_mail"
         | "dms.bad_stage"
         | "dms.stage_mismatch"

@@ -144,7 +144,8 @@ separate features:
 of `dms`.
 
 Since 0.6.0-alpha.1: `reportChannel` and `myChannels` join **ingest**, `createChannel` and `setChannelState` join
-**admin** (section [3.3](#33-channels)); since 0.6.0-alpha.6 `resolveChannel` joins **admin**.
+**admin** (section [3.3](#33-channels)); since 0.6.0-alpha.6 `resolveChannel` joins **admin**, and `assign` and `unassign`
+(section [4.1](#41-ingest)) join **ingest**.
 
 A third feature set, **drone**, has its own contract ([../drones/contract.md](../drones/contract.md)).
 
@@ -733,6 +734,42 @@ document's rooms: if it lies in `room` and not in `from`, the item is `done`.
 | 404 | `rights.denied` | `skip`, `rights_denied` (rights may differ per document), with the base's stop threshold | — |
 | 400 | `dms.bad_params` with `param = "from"` after a lost answer | check the rooms, see above | — |
 
+#### `assign` and `unassign` (since 0.6.0-alpha.6)
+
+```json
+{"id": "<object id>", "document": "<document id>"}
+```
+
+`assign` assigns a document to an object of any type, also of another module; `unassign` ends the
+assignment. The link lies at the object, in the type `dms:Documents` (`assigned`; the document
+shows the object at `assignedTo`), which the module's carrier attaches when needed and detaches
+when no document is left. Needs the right to read the object and to write each of its explicit
+types the caller sees (`dms:Documents` apart), and to read the document. The object must not be
+frozen; the document may be. The carrier writes in one order bound to the object's version.
+`dms` knows only `dms:Documents`: a field for documents on another module's own type is written
+through that module.
+
+Answer: `{"id": "<object id>", "document": "<document id>", "changed": true}`; `changed` is
+`false` when there was nothing to do (already assigned, or not assigned).
+
+An assignment does not protect the document from deletion: deleting the document ends the link
+(the object gets a new version), except while the object is frozen.
+
+**Repeat behaviour.** Idempotent: a repeat finds the document assigned (or not) and answers
+`changed: false`.
+
+| Status | Error id or answer | Class | Attempt |
+|---|---|---|---|
+| 200 | `{id, document, changed}` | `done` | — |
+| 404 | `dms.bad_target` | `stop` (also for an object the caller cannot read) | — |
+| 404 | `dms.bad_document` | `stop` (also for a document the caller cannot read) | — |
+| 409 | `dms.not_a_document` | `stop` | — |
+| 409 | `dms.target_frozen` | `stop`: the object is frozen | — |
+| 404 | `rights.denied` | base: `skip`, `rights_denied` (an object the caller reads but may not write); also a conflict with another call while the object carried no `dms:Documents` yet: repeat once | — |
+| 400 | `dms.bad_params` (no `id` or `document`, or both the same) | `stop` | — |
+| 409 | `version.changed` | base reading: another call wrote the object at the same time; repeat | no |
+| 409 | `lock.held` | base reading (section 6) | no |
+
 ### 4.2 drone
 
 The operations of the feature drone are described in the drone contract
@@ -1315,4 +1352,5 @@ each case's name:
 | 0.6.0-alpha.3 | Duplicates by `_content.sha256` (the search reads every document the carrier reads, other modules' documents with a type of `dms` included); `contentHash` deprecated and no longer written; steps `contentHash` and `inputSha256` of `upgradeStock`. `inputSha256` at records: the same bytes written again start nothing; new content no longer deletes images or parts in the hook (parts reconciled by `addParts` with `sha256` and `finishUnpack`, see the drone contract). Requires the module `tasks` 0.7.0-alpha.9 or later. `addParts` and `finishUnpack` require `contentHash`; replaced parts are deleted in batches (`partsMore`); new content deletes the earlier `md`'s images; a record of an earlier version is compared through the deprecated `contentHash`. Review round: each task write is its own order from a fresh read; only the role of its kind is the module's; nobody closes a task with a role (`tasks` 0.7.0-alpha.8 refuses it), and one closed under an earlier `tasks` stays closed while the object is open; subjects carry ids, no titles; a task the carrier may not write is skipped; `deleteChannel` refuses a foreign task part (`dms.foreign_task`); `adoptChannel` answers a room of another channel the object does not lie in like any other such room. Tasks (`tasks:Task`) for the three roles: failing channels made by `dms` (`failingSince` new), renderings and unpackings given up (at the record), final failure marks; detached when the object is no longer open, never before a delete; task parts of other roles untouched. Named filters `intakeTasks`, `preparationTasks`, `stockTasks`. Step `tasks` of `upgradeStock`. A task part does not make a channel another module's. `adoptChannel` reads the object with both identities and, when neither lists `room`, attaches first and checks again. Differences from the design: channels without readers and refused items alone open no task, an unpacking left `partial` opens none, and a mark's task ends with the mark. |
 | 0.6.0-alpha.4 | A task with a role ends only by its detach: a task of the module closed under an earlier `tasks` is opened again while its object is open (`leftClosed` is gone from the answers and counts). New operations `dismiss` (a rendering or unpacking given up is closed as `skipped`, its task comes off) and `acceptFailure` (a final failure mark gets `acceptedAt`, its task comes off). The view `dms:inbox` is now `dms:unfiled` ("To file"); `#a=dms:inbox` links and paths under the old name break. Profiles carry `assign` hints. Requires `tasks` 0.7.0-alpha.11 or later. |
 | 0.6.0-alpha.5 | The mark `contentPending` of new content on documents, set and emptied by the module only (`dms.document_managed`, 409, for anyone else). `sweepRecords` settles marked documents last (`pending:`; `staled`, `marksCleared`). Drone operations: see the drone contract. |
+| 0.6.0-alpha.6: assigned documents | `assign` and `unassign` (feature **ingest**): a document is assigned to an object of any type through the type `dms:Documents` at the object, also a frozen document; the object must not be frozen (`dms.target_frozen`); `dms.bad_target`, `dms.bad_document`. No delete protection through an assignment yet. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |
