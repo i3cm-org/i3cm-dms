@@ -107,8 +107,9 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 
 The version follows 0.6.0-alpha.5 (there was no 0.6.0-alpha.6): the kernel runs the module's
 `upgrade` hook with `from: "0.6.0-alpha.5"`. It needs **kernel 0.13.0** (the pre-release
-0.13.0-alpha.1 counts) and brings two changes: the unpacking lies at the archive itself, and the
-faults of channels are types of their own.
+0.13.0-alpha.1 counts) and brings three changes: the unpacking lies at the archive itself, the
+faults of channels are types of their own, and duplicates are always stored while channels keep
+no times.
 
 ### Unpacking on the archive
 
@@ -175,6 +176,21 @@ channel the step has not reached yet is brought over by its next `reportChannel`
 change either: a report's answer keeps `state` and `errorRun`, only `state` no longer turns
 `failing`. Clients that read `failing`, `lastError` or `errorRun` at the channel read
 `dms:ChannelFault` instead.
+
+### Duplicates and channel times
+
+- **Every duplicate is stored.** `import` no longer refuses a file already imported through the
+  same channel or scan source (`dms.duplicate`): it stores the document with `duplicateOf`
+  pointing to the original. Ingesters that counted on the refusal to drop repeats store them now;
+  repeats of one call within 24 hours are still caught by the `Idempotency-Key`. Tell the
+  operators of ingesters before the upgrade.
+- **Channels keep no times.** `lastImportAt` and `lastSeenAt` of `dms:Channel` and `lastImportAt`
+  of `dms:ScanSource` are no longer declared; the sync drops nothing (the values stay in the
+  database, unread), and there is nothing to run. The views show the last delivery as the column
+  `arrived` of the documents of a channel or scan source. Clients that read these attributes get
+  nothing and must not write them (`attribute.unknown`).
+- **Imports into one channel are held one after the other** by the kernel's `hold`, which needs
+  kernel 0.13.0 and `write` on the channel for the module's carrier (it has it).
 
 ## Upgrading to 0.6.0-alpha.5
 

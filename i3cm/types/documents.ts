@@ -389,8 +389,8 @@ export class Image {
  *   `dms:RejectedCases`, both attached to the channel. A channel whose room the module made carries
  *   a task (`tasks:Task`, role `dms:intakeResponsible`) while it is `active` and its fault counts
  *   three errors in a row or more; see the module's developer documentation.
- * - `lastImportAt`, `lastSeenAt`: the last import into the channel and the last report of an
- *   ingester (`dms:reportChannel`).
+ * - The channel carries no times of its own (since 0.7.0-alpha.1; `lastImportAt` and `lastSeenAt`
+ *   are no longer declared): its last delivery is the newest document at its end `arrivals`.
  * - Deprecated (since 0.7.0-alpha.1), only read: `failingSince`, `lastErrorAt`, `lastError`,
  *   `lastErrorText`, `lastErrorBy`, `errorRun` (the last error and the error reports in a row) and
  *   `rejectedCases`, `rejectedOpen`, `lastRejectedAt` (the items refused), as versions up to
@@ -411,8 +411,6 @@ export class Channel {
   channelReaders!: Ref<Carrier, "readableChannels">[];
   @indexed state!: Enum<"active" | "paused" | "failing" | "retired">;
   failingSince?: DateTime;
-  lastImportAt?: DateTime;
-  lastSeenAt?: DateTime;
   lastErrorAt?: DateTime;
   @indexed lastError?: string;
   lastErrorText?: string;
@@ -463,16 +461,16 @@ export class RejectedCases {
 /**
  * A scan source (a scanner or a watched folder): a facet of the inbound channel of kind `scanner`
  * on the same object. Since 0.6.0 the channel's attributes count (`dms:Channel`: `name`,
- * `location`, `room`, `readers`, `lastImportAt`, ...); the attributes below are those of 0.5,
- * kept for one release so that the stock upgrade can copy them to the channel, and read only.
- * `dms:createScanSource` still fills them.
+ * `location`, `room`, `readers`, ...); the attributes below are those of 0.5, kept for one release
+ * so that the stock upgrade can copy them to the channel, and read only. `dms:createScanSource`
+ * still fills them. `lastImportAt` is no longer declared (since 0.7.0-alpha.1): the last import is
+ * the newest document at the end `imports`.
  */
 @ns("dms") @requires(Channel) @defaultView({ icon: "scan-source.svg", views: ["dms:sources"] })
 export class ScanSource {
   @indexed name!: string;
   location?: string;
   description?: string;
-  lastImportAt?: DateTime;
   room!: Ref<Room, "scanSource", "0..1">;
   readers!: Ref<Carrier, "readableScanSources">[];
 }

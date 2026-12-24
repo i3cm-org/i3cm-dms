@@ -2591,7 +2591,7 @@ fn failing_channels_of_the_stock_get_their_fault() {
                 channel_with("c2", "r-c2", &[]),
                 json!({ "errorRun": 1, "lastError": "scanner.offline", "lastErrorAt": TRIED }),
             ),
-            with(channel_with("c3", "r-c3", &[]), json!({ "errorRun": 0, "lastSeenAt": TRIED })),
+            with(channel_with("c3", "r-c3", &[]), json!({ "errorRun": 0, "location": "/srv/in" })),
             channel_with("c4", "r-c4", &[]),
         ],
         &[],
@@ -2637,7 +2637,7 @@ fn failing_channels_of_the_stock_get_their_fault() {
     assert_eq!(part("c3", "dms:ChannelFault"), None);
     assert_eq!(
         part("c3", "dms:Channel"),
-        Some(json!({ "name": "c3", "kind": "folder", "state": "active", "lastSeenAt": TRIED }))
+        Some(json!({ "name": "c3", "kind": "folder", "state": "active", "location": "/srv/in" }))
     );
     assert_eq!(part("c4", "dms:ChannelFault"), None);
     let (again, _, orders) = upgrade_all(&mut f);

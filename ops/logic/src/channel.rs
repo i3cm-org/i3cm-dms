@@ -408,16 +408,17 @@ pub fn report_channel(caller: &dyn Host, system: &dyn Host, params: &Value, now:
             Some((code.to_string(), text))
         }
     };
-    let imported = match params.get("imported") {
-        None | Some(Value::Null) => 0,
-        Some(v) => v.as_u64().ok_or_else(|| {
-            bad_param(
-                "imported",
-                "not a whole number of 0 or more",
-                "give the number of documents stored since the last report",
-            )
-        })?,
-    };
+    // `imported` is still checked but no longer kept (since 0.7.0-alpha.1): the channel carries no
+    // times; its last delivery is its newest document
+    if let Some(v) = params.get("imported").filter(|v| !v.is_null())
+        && v.as_u64().is_none()
+    {
+        return Err(bad_param(
+            "imported",
+            "not a whole number of 0 or more",
+            "give the number of documents stored since the last report",
+        ));
+    }
     let ingester = opt_str(params, "ingester")?.map(String::from);
     if ingester.as_ref().is_some_and(|i| i.chars().count() > MAX_INGESTER) {
         return Err(bad_param(
@@ -444,19 +445,9 @@ pub fn report_channel(caller: &dyn Host, system: &dyn Host, params: &Value, now:
     // the fields of an earlier version first: the report counts on from the fault they held
     let view = crate::fault::migrate(system, &id, &view, now, true)?.unwrap_or(view);
     let fault = crate::fault::Fault::of(&view);
-    let mut values = Map::new();
-    values.insert("lastSeenAt".into(), json!(now));
-    if imported > 0 {
-        values.insert("lastImportAt".into(), json!(now));
-    }
-    // nothing new at the channel itself (a report repeated within the same second): no update
+    // the report writes no time at the channel (since 0.7.0-alpha.1): a report that the stream works
+    // on a channel without a fault writes nothing
     let mut ops: Vec<Value> = vec![];
-    if !values
-        .iter()
-        .all(|(k, v)| attribute(&view, CHANNEL, k).unwrap_or(&Value::Null) == v)
-    {
-        ops.push(json!({ "op": "update", "id": id, "types": { CHANNEL: values } }));
-    }
     // the fault: attached at the first error, counted on and kept current with every further one,
     // taken off by a report that the stream works
     let error_run = match (&error_of, &fault) {
@@ -1269,7 +1260,7 @@ impl Adopted {
 
 /// The lifecycle hook `upgradeChannels` (`activate` and `upgrade`), as the carrier `system`: every
 /// scan source becomes a channel of kind `scanner` with the same id, its name, location,
-/// description, last import and room copied; frozen scan sources are left and reported.
+/// description and room copied; frozen scan sources are left and reported.
 /// The readers are not linked here: linking a reader grants it an assignment, and the lifecycle
 /// hook grants nothing; the step `readers` of `upgradeStock` links them from the scan source's
 /// `readers`. Idempotent: a scan source that is a channel already is passed over. Works in
@@ -1347,7 +1338,7 @@ pub fn scan_source_ops(system: &dyn Host, id: &str, view: &Value) -> Result<(Vec
     values.insert("name".into(), json!(name));
     values.insert("kind".into(), json!(KIND_SCANNER));
     values.insert("state".into(), json!(STATE_ACTIVE));
-    for f in ["location", "description", "lastImportAt"] {
+    for f in ["location", "description"] {
         if let Some(v) = attribute(view, SCAN_SOURCE, f) {
             values.insert(f.into(), v.clone());
         }

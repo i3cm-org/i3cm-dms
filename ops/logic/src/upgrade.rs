@@ -1992,14 +1992,11 @@ fn input_step(system: &dyn Host, run: &mut Run, type_: &str, id: &str, view: &Va
 /// the times; a `failing` channel keeps at least three errors, so its task stays) and its refused
 /// items (`dms:RejectedCases`) attached; the fields are emptied and `failing` becomes `active`, in
 /// one order ([`crate::fault::legacy_ops`]). The channel then drops out of the step's search. A
-/// fault without any time of its own takes the channel's last report, else its creation.
+/// fault without any time of its own takes the channel's creation (the time of the last report is
+/// no longer declared since 0.7.0-alpha.1, so the kernel does not read it).
 fn fault_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
     run.report.faults_channels += 1;
-    let fallback = attribute(view, CHANNEL, "lastSeenAt")
-        .and_then(Value::as_str)
-        .or_else(|| view.get("created_at").and_then(Value::as_str))
-        .unwrap_or(FALLBACK_TIME)
-        .to_string();
+    let fallback = view.get("created_at").and_then(Value::as_str).unwrap_or(FALLBACK_TIME).to_string();
     let (ops, done) = crate::fault::legacy_ops(id, view, &fallback, true);
     // bound to the version read: a report or an import that brought the channel over meanwhile
     // makes the order fail (`version.changed`), the call ends and the next pass finds the channel

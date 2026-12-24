@@ -155,7 +155,8 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "write"], types: ["tasks:Task"], room: "dms-work" } ] },
   /**
    * Only for the module's carrier `system`: acts inside the module's operations and hooks, which
-   * check what callers may do: duplicate search, `lastImportAt`, links to sources and originals,
+   * check what callers may do: duplicate search, holding a channel during an import, links to
+   * sources and originals,
    * removing the deprecated `contentHash` (`dms:upgradeStock`), the texts and images of renderers (`derive` for the texts of frozen documents),
    * deleting the images of an earlier `md` when a document is rendered again, and discarding
    * derived results when the content is replaced; creates the parts of archives and deletes them
@@ -176,7 +177,8 @@ export const profiles: ProfileDef[] = [
     rights: [
     { sign: "+", art: ["read", "write"], types: ["dms:Document", "dms:ScanSource"], room: "root" },
     /**
-     * channels: links a new one to its room, keeps `lastImportAt` and what ingesters report, and
+     * channels: links a new one to its room, holds one during an import into it (`hold` needs
+     * `write`), keeps what ingesters report, and
      * attaches `dms:Channel` to scan sources (upgrade) and to the objects of other modules
      * (`adoptChannel`), wherever these lie
      */
@@ -263,8 +265,9 @@ export const carriers: CarrierDef[] = [
  * Code in `ops/` (WebAssembly component):
  * - `import {ticket, mediaType, filename?, channel?, source?, room?, title?, documentDate?, sender?, concerns?}`
  *   stores a file as a document in an inbound channel (its room; `source` is the former name), a room or
- *   the module room; refuses a file already in the same channel (`dms.duplicate`), otherwise links
- *   duplicates to the original (none beyond 10,000 documents with the content); a paused channel answers
+ *   the module room; imports into one channel run one after the other (the carrier holds the channel);
+ *   a file whose content is already stored is stored again, also in the same channel, and linked to
+ *   the original (none beyond 10,000 documents with the content); a paused channel answers
  *   `dms.channel_paused`, a retired one `dms.channel_retired`; `ticket` is a pickup ticket; the module's
  *   reserved rooms and the rooms of channels are refused as `room` (`dms.reserved_room`);
  * - `render {id, contentHash, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?,

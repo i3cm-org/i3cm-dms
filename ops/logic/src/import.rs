@@ -14,26 +14,30 @@
 //!    `channel`). Objects named in `concerns` that the caller cannot read refuse the import before
 //!    anything is written (`dms.concern_not_readable`). The former parameter `upload` is refused
 //!    (`dms.bad_params`).
-//! 2. In the caller's identity first, so that the kernel checks the caller's rights before the
-//!    module touches anything: the document with its attributes, its content from the pickup
-//!    ticket and its links to `concerns`.
-//! 3. As the carrier: `lastImportAt` of the channel (the kernel holds the channel until the order
-//!    ends, so imports into one channel run one after the other and the duplicate check below sees
-//!    every import committed before) and the link `channel`. The module writes no `contentHash`
-//!    any more (since 0.6.0-alpha.3).
+//! 2. As the carrier, for an import into a channel: `hold` on the channel (since 0.7.0-alpha.1;
+//!    kernel 0.13.0), before anything is written. The kernel locks the channel until the order
+//!    ends without writing it, so imports into one channel run one after the other and the
+//!    duplicate search below sees every import committed before: the original a duplicate points
+//!    to does not depend on which of two parallel imports comes first. Holding writes nothing and
+//!    runs no hook.
+//! 3. In the caller's identity, so that the kernel checks the caller's rights before the module
+//!    writes anything: the document with its attributes, its content from the pickup ticket and its
+//!    links to `concerns`. Then, as the carrier, the link `channel`. The module writes no
+//!    `contentHash` any more (since 0.6.0-alpha.3), and no time at the channel (since
+//!    0.7.0-alpha.1): the last delivery is the newest document at the channel's end `arrivals`.
 //! 4. Duplicates by the kernel's content hash (`_content.sha256`, hex; the content of every
-//!    document, mails left out), searched as the carrier page by page: one in the same channel
-//!    (by `channel`, or by `source` for documents stored before 0.6.0) refuses the import
-//!    (`dms.duplicate`, the order is rolled back and the ticket stays valid); otherwise the document
-//!    points to the original with `duplicateOf`. Ids of other documents are reported only when the
-//!    caller may read them. Beyond [`DUPLICATE_PAGES`] pages of documents with the same content the
-//!    search stops: the document is stored without `duplicateOf` (a limit of the module never
-//!    refuses an item), and only the pages read are checked for the same channel.
+//!    document, mails left out), searched as the carrier page by page. A file whose content is
+//!    already stored is always stored again (since 0.7.0-alpha.1 also in the same channel; earlier
+//!    versions refused that with `dms.duplicate`): the new document points to the original with
+//!    `duplicateOf`. Ids of other documents are reported only when the caller may read them. Beyond
+//!    [`DUPLICATE_PAGES`] pages of documents with the same content the search stops: the document is
+//!    stored without `duplicateOf` (a limit of the module never refuses an item). A repeated call
+//!    is caught by the kernel's replay of its `Idempotency-Key`, not by the module.
 //! 5. An import that stored its document ends the channel's fault (since 0.7.0-alpha.1), as the
 //!    carrier from a fresh read of the channel, bound to its version ([`crate::fault::end_by_import`]):
 //!    `dms:ChannelFault` taken off, the fields of an earlier version emptied (their fault is not
 //!    attached first; refused items, `dms:RejectedCases`, stay), then the task in an order of its
-//!    own. An import refused in step 4 leaves the fault and the task.
+//!    own.
 
 use serde_json::{Map, Value, json};
 
@@ -41,9 +45,8 @@ use crate::channel::{bad_channel, closed, may_deliver, not_for_documents, read_c
 use crate::time::{is_date, parse_rfc3339};
 use crate::view::{listed, strings};
 use crate::{
-    CHANNEL, DOCUMENT, END_CHANNEL, END_DUPLICATE, END_SOURCE, Host, LINK_CHANNEL, LINK_CONCERNS, LINK_DUPLICATE, MAIL_MEDIA_TYPE,
-    bad_param, channel_room, created, error, id_list, is_channel_room, media_type_param, module_room, opt_str, reserved_room,
-    reserved_rooms, ticket,
+    DOCUMENT, END_DUPLICATE, Host, LINK_CHANNEL, LINK_CONCERNS, LINK_DUPLICATE, MAIL_MEDIA_TYPE, bad_param, channel_room, created, error,
+    id_list, is_channel_room, media_type_param, module_room, opt_str, reserved_room, reserved_rooms, ticket,
 };
 
 /// Documents with the same content read per page and at most this many pages.
@@ -169,7 +172,12 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         }
     }
 
-    // 2: the document in the caller's identity
+    // 2: serialize per channel, before anything is written
+    if let Some(c) = channel {
+        system.order(&json!([{ "op": "hold", "id": c }]))?;
+    }
+
+    // 3: the document in the caller's identity
     let mut attrs = Map::new();
     attrs.insert("title".into(), json!(title(title_param, filename, now)));
     if let Some(d) = document_date {
@@ -193,12 +201,9 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     }
     let doc = created(&caller.order(&Value::Array(ops))?, doc_ref)?;
 
-    // 3: serialize per channel, link it, and the duplicate key, as the carrier
+    // ... and its channel, as the carrier
     if let Some(c) = channel {
-        system.order(&json!([
-            { "op": "update", "id": c, "types": { CHANNEL: { "lastImportAt": now } } },
-            { "op": "link", "reference": LINK_CHANNEL, "from": doc, "to": c },
-        ]))?;
+        system.order(&json!([{ "op": "link", "reference": LINK_CHANNEL, "from": doc, "to": c }]))?;
     }
     let view = system.get(&doc)?;
     let sha = view
@@ -208,19 +213,8 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_hexdigit()))
         .ok_or_else(|| error("dms.no_hash", "the kernel reported no hash for the content", json!({ "id": doc })))?;
 
-    // 4: duplicates
+    // 4: duplicates, always stored
     let (others, complete) = duplicates(system, sha, &doc)?;
-    if let Some(c) = channel
-        && let Some(same) = others
-            .iter()
-            .find(|v| [END_CHANNEL, END_SOURCE].iter().any(|e| listed(v, e).iter().any(|s| s == c)))
-    {
-        let mut p = json!({ "hint": "the document was already imported into this channel; nothing to do" });
-        if let Some(id) = same.get("id").and_then(Value::as_str).filter(|id| caller.get(id).is_ok()) {
-            p["existing"] = json!(id);
-        }
-        return Err(error("dms.duplicate", "the file was already imported into this channel", p));
-    }
     let mut out = json!({ "id": doc });
     // beyond the limit the original is not known for sure: stored without `duplicateOf`
     if let Some(original) = original(&others).filter(|_| complete) {

@@ -49,14 +49,17 @@ export const binders = aspect("binders", {
   },
 });
 
-/** Scan sources by first letter, with their imported documents as sub-nodes and tab. */
+/**
+ * Scan sources by first letter, with their imported documents as sub-nodes and tab; the tab's
+ * column `arrived` (sortable) shows the last import, which the source no longer keeps itself.
+ */
 export const sources = aspect("sources", {
   entry: { type: "dms:ScanSource", groupBy: ["name.substring(0, 1).upper()"] },
   nodes: {
     "dms:ScanSource": {
-      attributes: { name: "name", location: "location", lastImport: "lastImportAt", documentCount: "imports.count()" },
+      attributes: { name: "name", location: "location", documentCount: "imports.count()" },
       subNodes: { imports: { path: "imports" } },
-      tabs: { imports: { path: "imports", columns: { title: "title", date: "documentDate", sender: "sender", file: "_content.filename" } } },
+      tabs: { imports: { path: "imports", columns: { title: "title", date: "documentDate", sender: "sender", file: "_content.filename", arrived: "_createdAt" } } },
     },
     "dms:Document": documentNode,
     "dms:Image": imageNode,
@@ -66,18 +69,18 @@ export const sources = aspect("sources", {
 /**
  * Inbound channels by kind, with their state and the documents that arrived through them
  * (`arrivals`; documents of a scan source stored before 0.6.0 show once `upgradeStock` set their
- * `channel`).
+ * `channel`). The channel keeps no times: the last delivery is the newest document, shown by the
+ * column `arrived` of the tab `arrivals` (sortable).
  */
 export const channels = aspect("channels", {
   entry: { type: "dms:Channel", groupBy: ["kind"] },
   nodes: {
     "dms:Channel": {
       attributes: {
-        name: "name", kind: "kind", state: "state", location: "location", lastImport: "lastImportAt",
-        lastSeen: "lastSeenAt", documentCount: "arrivals.count()",
+        name: "name", kind: "kind", state: "state", location: "location", documentCount: "arrivals.count()",
       },
       subNodes: { arrivals: { path: "arrivals" } },
-      tabs: { arrivals: { path: "arrivals", columns: { title: "title", date: "documentDate", sender: "sender", file: "_content.filename" } } },
+      tabs: { arrivals: { path: "arrivals", columns: { title: "title", date: "documentDate", sender: "sender", file: "_content.filename", arrived: "_createdAt" } } },
     },
     "dms:Document": documentNode,
     "dms:Image": imageNode,

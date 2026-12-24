@@ -227,8 +227,8 @@ pub fn migrate(system: &dyn Host, id: &str, view: &Value, now: &str, keep_fault:
 /// `dms:ChannelFault` taken off, in one order of the carrier bound to the version read. Returns
 /// whether the task is to be brought in step (a fault taken off, `failing` made `active`).
 ///
-/// The read comes after the import's update of `lastImportAt`, which holds the channel until the
-/// call ends: a report or another import waits, so the version read stays the version written.
+/// The read comes after the import's `hold` on the channel, which locks it until the call ends: a
+/// report or another import waits, so the version read stays the version written.
 /// Should it change all the same, the bound order fails with `version.changed` and the call with
 /// it (the kernel aborts the whole call on any failed order, so the error cannot be caught and
 /// retried); the client repeats the import as for every `version.changed`.

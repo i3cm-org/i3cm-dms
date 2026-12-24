@@ -168,7 +168,9 @@ module room, and its documents lie there.
    `GET /v1/assignments?carrier=<id>` shows the module's ones with the origin `module:dms`.
 3. The importer agent gets `dms:importer` and calls `import` with `source` set to the id of the
    scan source. The document is created in the source's room. Imports into one source run one
-   after the other; a file imported twice from the same source is refused as a duplicate.
+   after the other. A file imported twice is stored twice, the second document pointing to the
+   first with `duplicateOf` (up to 0.6.0-alpha.5 it was refused when it came from the same
+   source).
 4. A `clerk` files documents into further rooms with `file`; they stay in the source's room as
    well (since 0.6.0-alpha.2 the module's filing rule holds a document of a channel in the
    channel's room while its `channel` is set). A document goes into a binder through the binder's reference `items` (writing the

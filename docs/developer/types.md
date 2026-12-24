@@ -180,10 +180,11 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   made by `createChannel`, wherever it lies for a channel adopted from another
   module. `name`, `kind` (searchable, free: `scanner`, `folder`, `upload`,
   `mailbox`, `phone`, …), `description`, `location`, `channelReaders`,
-  `state` (`active`, `paused`, `retired`), the last import and report
-  (`lastImportAt`, `lastSeenAt`), and
+  `state` (`active`, `paused`, `retired`), and
   `ingestTypes`/`ingestRooms` (what an ingester must be allowed to create
-  where). A fault of the stream and the items refused for good lie in types
+  where). No times: since 0.7.0-alpha.1 `lastImportAt` and `lastSeenAt` are no
+  longer declared; the last delivery is the newest document at `arrivals`. A
+  fault of the stream and the items refused for good lie in types
   of their own on the channel, `dms:ChannelFault` and `dms:RejectedCases`
   (below). A document points to its channel at `channel` (opposite end
   `arrivals`). The module writes `channelRoom`, `kind`, `ingestTypes` and
@@ -230,9 +231,10 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   directly below the module room. Since 0.6.0-alpha.1 a facet that requires
   `dms:Channel`: every scan source is a channel of kind `scanner` with the
   same id; its own attributes and the view `sources` stay for this version and
-  are no longer kept current (new imports set the channel's `lastImportAt` and
-  the document's `channel`); they go in the next version. `name`, `location` (shown only, never
-  credentials), `description`, `lastImportAt`; `readers` names the accounts and
+  are no longer kept current (new imports set the document's `channel`); they
+  go in the next version. `name`, `location` (shown only, never credentials),
+  `description` (`lastImportAt` is no longer declared since 0.7.0-alpha.1);
+  `readers` names the accounts and
   groups meant to read its documents. In this version `readers` gives no right
   by itself: they read through an assignment of `sourceReader` at the source's
   room (see [../tenant-admin/README.md](../tenant-admin/README.md#scan-sources)).

@@ -76,14 +76,15 @@ fn the_callers_order_comes_before_any_write_of_the_carrier() {
     let orders = system.orders.borrow();
     assert_eq!(
         orders[0],
-        json!([
-            { "op": "update", "id": SRC, "types": { "dms:Channel": { "lastImportAt": NOW } } },
-            { "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC },
-        ]),
-        "serialize per channel before the duplicate search"
+        json!([{ "op": "hold", "id": SRC }]),
+        "serialize per channel before anything is written"
     );
-    // no `contentHash` any more: duplicates by the kernel's content hash
-    assert_eq!(orders.len(), 1);
+    assert_eq!(
+        orders[1],
+        json!([{ "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC }])
+    );
+    // no `contentHash` and no time at the channel any more
+    assert_eq!(orders.len(), 2);
     assert_eq!(
         system.queries.borrow()[0]["where"],
         "_content.sha256 = 'abc' and not(_content.mediaType = 'message/rfc822')"
@@ -108,7 +109,11 @@ fn a_caller_without_rights_never_reaches_the_carriers_writes() {
     let mut p = params();
     p.as_object_mut().unwrap().remove("concerns");
     assert_eq!(import(&Denied, &system, &p, NOW).unwrap_err(), "rights.denied");
-    assert!(system.ops().is_empty(), "no lock and no write of the carrier");
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "hold", "id": SRC })],
+        "the channel held, no write of the carrier"
+    );
 }
 
 #[test]
@@ -160,19 +165,23 @@ fn duplicates_are_found_by_the_kernels_content_hash() {
     );
 }
 
+/// A file already imported from the same scan source is stored again and points to the original,
+/// reported only if readable: nothing refuses a duplicate any more.
 #[test]
-fn duplicate_from_the_same_source_is_refused_with_the_id_only_if_readable() {
+fn a_duplicate_from_the_same_source_is_stored_with_the_original_only_if_readable() {
     let (caller, system) = hosts(vec![other("old", "2026-01-01T00:00:00Z", Some(SRC), None)]);
-    let e = import(&caller, &system, &params(), NOW).unwrap_err();
-    assert!(
-        e.contains("dms.duplicate") && e.contains("hint") && !e.contains("\"existing\""),
-        "{e}"
+    assert_eq!(import(&caller, &system, &params(), NOW).unwrap(), json!({ "id": DOC }));
+    assert_eq!(
+        system.ops().last().unwrap(),
+        &json!({ "op": "link", "reference": "dms:Document.duplicateOf", "from": DOC, "to": "old" })
     );
 
     let (caller, system) = hosts(vec![other("old", "2026-01-01T00:00:00Z", Some(SRC), None)]);
     let caller = caller.with("old", json!({ "id": "old" }));
-    let e = import(&caller, &system, &params(), NOW).unwrap_err();
-    assert!(e.contains("\"existing\":\"old\""), "{e}");
+    assert_eq!(
+        import(&caller, &system, &params(), NOW).unwrap(),
+        json!({ "id": DOC, "duplicateOf": "old" })
+    );
 }
 
 #[test]
@@ -182,7 +191,8 @@ fn duplicates_beyond_the_first_page_are_found() {
         .collect();
     others.push(other("same", "2026-01-03T00:00:00Z", Some(SRC), Some("o000")));
     let (caller, system) = hosts(others);
-    assert!(import(&caller, &system, &params(), NOW).unwrap_err().contains("dms.duplicate"));
+    import(&caller, &system, &params(), NOW).unwrap();
+    assert_eq!(system.ops().last().unwrap()["to"], "o000");
     assert!(system.queries.borrow().len() >= 3, "paged");
 }
 
@@ -326,7 +336,8 @@ fn concerns_the_caller_cannot_read_are_refused_before_anything_is_written() {
 
 #[test]
 fn errors_carry_hint_and_status() {
-    let (caller, system) = hosts(vec![other("old", "2026-01-01T00:00:00Z", Some(SRC), None)]);
+    let (caller, mut system) = hosts(vec![]);
+    system.views.insert(SRC.into(), channel_view("paused"));
     let e: Value = serde_json::from_str(&import(&caller, &system, &params(), NOW).unwrap_err()).unwrap();
     assert_eq!(e["status"], 409);
     assert!(e["hint"].is_string() && e["params"]["hint"].is_string());
@@ -393,8 +404,8 @@ fn import_refuses_upload_and_passes_the_ticket_on() {
 #[test]
 fn no_error_of_import_names_a_hash() {
     let mut errors = vec![];
-    let (caller, system) = hosts(vec![other("old", "2026-01-01T00:00:00Z", Some(SRC), None)]);
-    let caller = caller.with("old", json!({ "id": "old" }));
+    let (caller, mut system) = hosts(vec![other("old", "2026-01-01T00:00:00Z", Some(SRC), None)]);
+    system.views.insert(SRC.into(), channel_view("retired"));
     errors.push(import(&caller, &system, &params(), NOW).unwrap_err());
     let (caller, mut system) = hosts(vec![]);
     system.views.insert(SRC.into(), json!({ "id": SRC, "references": {} }));
@@ -451,7 +462,8 @@ fn import_refuses_the_room_of_a_scan_source() {
 }
 
 /// `channel` with a document id of a channel: the document goes to the channel's room, the
-/// carrier sets `lastImportAt` of the channel and links `channel` (conformance `import-channel-ok`).
+/// carrier holds the channel, writes no time at it and links `channel` (conformance
+/// `import-channel-ok`).
 #[test]
 fn import_into_a_channel() {
     let (caller, system) = hosts(vec![]);
@@ -460,12 +472,10 @@ fn import_into_a_channel() {
     p["channel"] = json!(SRC);
     assert_eq!(import(&caller, &system, &p, NOW).unwrap(), json!({ "id": DOC }));
     assert_eq!(caller.ops()[0]["room"], ROOM);
+    assert_eq!(system.orders.borrow()[0], json!([{ "op": "hold", "id": SRC }]));
     assert_eq!(
-        system.orders.borrow()[0],
-        json!([
-            { "op": "update", "id": SRC, "types": { "dms:Channel": { "lastImportAt": NOW } } },
-            { "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC },
-        ])
+        system.orders.borrow()[1],
+        json!([{ "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC }])
     );
     assert!(!system.ops().iter().any(|o| o["reference"] == "dms:Document.source"));
     // `source` and `channel` naming the same channel are taken
@@ -536,8 +546,8 @@ fn open_task() -> Value {
 }
 
 /// An import into a channel that stores its document takes the channel's fault off: the carrier's
-/// order of step 3 stays as it was (it holds the channel), then an order of its own from a fresh
-/// read, bound to the channel's version, and the task after it; refused items stay. A channel
+/// orders before stay as they were (the channel held, the link `channel`), then an order of its
+/// own from a fresh read, bound to the channel's version, and the task after it; refused items stay. A channel
 /// `failing` under an earlier version gets its fields emptied, without a fault, and keeps its
 /// refused items in `dms:RejectedCases`. A channel without a fault gets no further write.
 #[test]
@@ -550,15 +560,13 @@ fn an_import_takes_the_fault_and_the_task_off() {
     let (caller, system) = live_hosts(faulty);
     import(&caller, &system, &params(), NOW).unwrap();
     let orders = system.orders.borrow().clone();
-    assert_eq!(
-        orders[0],
-        json!([
-            { "op": "update", "id": SRC, "types": { "dms:Channel": { "lastImportAt": NOW } } },
-            { "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC },
-        ])
-    );
+    assert_eq!(orders[0], json!([{ "op": "hold", "id": SRC }]));
     assert_eq!(
         orders[1],
+        json!([{ "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC }])
+    );
+    assert_eq!(
+        orders[2],
         json!({ "ops": [{ "op": "detach", "id": SRC, "type": "dms:ChannelFault" }], "expectVersions": { SRC: 7 } })
     );
     assert!(system.ops().contains(&json!({ "op": "detach", "id": SRC, "type": "tasks:Task" })));
@@ -573,7 +581,7 @@ fn an_import_takes_the_fault_and_the_task_off() {
     legacy["parts"][0]["attributes"]["rejectedOpen"] = json!(1);
     let (caller, system) = live_hosts(legacy);
     import(&caller, &system, &params(), NOW).unwrap();
-    let second = system.orders.borrow()[1].clone();
+    let second = system.orders.borrow()[2].clone();
     assert_eq!(
         second["ops"][0],
         json!({ "op": "update", "id": SRC, "types": { "dms:Channel": { "state": "active", "errorRun": null, "rejectedCases": null, "rejectedOpen": null } } })
@@ -585,10 +593,10 @@ fn an_import_takes_the_fault_and_the_task_off() {
     assert!(!system.ops().iter().any(|o| o["type"] == "dms:ChannelFault"));
     assert!(system.ops().contains(&json!({ "op": "detach", "id": SRC, "type": "tasks:Task" })));
 
-    // no fault: the carrier's order as before, nothing else
+    // no fault: the carrier's orders as before, nothing else
     let (caller, system) = hosts(vec![]);
     import(&caller, &system, &params(), NOW).unwrap();
-    assert_eq!(system.orders.borrow().len(), 1);
+    assert_eq!(system.orders.borrow().len(), 2);
 }
 
 /// Two imports into a channel with a fault: the second finds the fault gone (the first took it off,
@@ -601,29 +609,29 @@ fn a_second_import_after_the_fault_is_gone_still_links_its_document() {
     let before = system.orders.borrow().len();
     assert_eq!(import(&caller, &system, &params(), NOW).unwrap(), json!({ "id": DOC }));
     let orders = system.orders.borrow();
-    assert_eq!(orders.len(), before + 1, "only the order of step 3: {:?}", &orders[before..]);
+    assert_eq!(orders.len(), before + 2, "only the hold and the link: {:?}", &orders[before..]);
+    assert_eq!(orders[before], json!([{ "op": "hold", "id": SRC }]));
     assert_eq!(
-        orders[before],
-        json!([
-            { "op": "update", "id": SRC, "types": { "dms:Channel": { "lastImportAt": NOW } } },
-            { "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC },
-        ])
+        orders[before + 1],
+        json!([{ "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC }])
     );
 }
 
-/// An import refused as a duplicate in its channel stores nothing, so it leaves the channel's fault
-/// and its task as they are.
+/// A duplicate in its own channel is stored like any document, so it takes the channel's fault and
+/// its task off as well.
 #[test]
-fn a_duplicate_import_leaves_the_fault_and_the_task() {
+fn a_duplicate_import_takes_the_fault_and_the_task_off() {
     let dup = other("d-old", "2026-01-01T00:00:00Z", Some(SRC), None);
     let (caller, mut system) = live_hosts(with_part(with_fault(channel_view("active"), 4), "tasks:Task", open_task()));
     system.query_items.push(dup);
-    let e = import(&caller, &system, &params(), NOW).unwrap_err();
-    assert!(e.contains("dms.duplicate"), "{e}");
+    assert_eq!(import(&caller, &system, &params(), NOW).unwrap(), json!({ "id": DOC }));
     let ops = system.ops();
-    assert!(!ops.iter().any(|o| o["op"] == "detach"), "{ops:?}");
+    assert!(
+        ops.contains(&json!({ "op": "link", "reference": "dms:Document.duplicateOf", "from": DOC, "to": "d-old" })),
+        "{ops:?}"
+    );
     let now = system.get(SRC).unwrap();
-    assert!(crate::view::has_type(&now, "dms:ChannelFault") && crate::view::has_type(&now, "tasks:Task"));
+    assert!(!crate::view::has_type(&now, "dms:ChannelFault") && !crate::view::has_type(&now, "tasks:Task"));
 }
 
 /// An id that is no channel (an unconverted, frozen scan source; any other object), a channel
@@ -669,8 +677,8 @@ fn channel_parameters_are_checked() {
     assert!(caller.ops().is_empty() && system.ops().is_empty());
 }
 
-/// The same content in the same channel is `dms.duplicate`, found by `channel` and, for documents
-/// stored before 0.6.0, by `source` (conformance `import-duplicate-same-channel`).
+/// The same content in the same channel is stored and points to the original, found by `channel`
+/// and, for documents stored before 0.6.0, by `source` (conformance `import-duplicate-same-channel`).
 #[test]
 fn duplicates_in_the_same_channel_by_channel_or_source() {
     let by_channel = json!({ "id": "old", "created_at": "2026-01-01T00:00:00Z", "content": { "sha256": "abc", "mediaType": "application/pdf" }, "references": { "channel": [SRC] } });
@@ -681,8 +689,11 @@ fn duplicates_in_the_same_channel_by_channel_or_source() {
         let mut p = params();
         p.as_object_mut().unwrap().remove("source");
         p["channel"] = json!(SRC);
-        let e = import(&caller, &system, &p, NOW).unwrap_err();
-        assert!(e.contains("\"dms.duplicate\"") && e.contains("\"existing\":\"old\""), "{e}");
+        assert_eq!(
+            import(&caller, &system, &p, NOW).unwrap(),
+            json!({ "id": DOC, "duplicateOf": "old" })
+        );
+        assert_eq!(system.ops().last().unwrap()["to"], "old");
     }
     // another channel: stored, pointing to the original
     let (caller, system) = hosts(vec![
@@ -713,7 +724,7 @@ fn import_refuses_the_room_of_a_channel() {
 }
 
 /// More than 10,000 documents with the same content no longer refuse the import: the document is
-/// stored without `duplicateOf`; a document of the same channel among those read still refuses it.
+/// stored without `duplicateOf`, also with a document of the same channel among those read.
 #[test]
 fn beyond_the_duplicate_limit_the_document_is_stored_without_duplicate_of() {
     let n = crate::import::DUPLICATE_PAGES * 100 + 5;
@@ -736,7 +747,8 @@ fn beyond_the_duplicate_limit_the_document_is_stored_without_duplicate_of() {
         "the search stops at the limit"
     );
     let (caller, system) = hosts(many(true));
-    assert!(import(&caller, &system, &params(), NOW).unwrap_err().contains("\"dms.duplicate\""));
+    assert_eq!(import(&caller, &system, &params(), NOW).unwrap(), json!({ "id": DOC }));
+    assert!(!system.ops().iter().any(|o| o["reference"] == "dms:Document.duplicateOf"));
 }
 
 /// A channel of another module whose import creates other types takes no documents of
@@ -849,5 +861,90 @@ fn nothing_writes_content_hash() {
     assert!(
         writes[0].contains("upgrade.rs") && writes[0].contains("\"contentHash\": null"),
         "{writes:#?}"
+    );
+}
+
+/// An import into a channel holds the channel as the carrier before anything is written: the hold
+/// is the carrier's first order, it writes nothing at the channel (no time), and it needs `write` on
+/// one of the channel's types. A lock someone else holds on the channel refuses the import before
+/// the caller wrote anything. Without a channel nothing is held.
+#[test]
+fn an_import_holds_its_channel() {
+    let (caller, mut system) = hosts(vec![]);
+    system.rights = Some(vec![
+        "write@dms:Channel".into(),
+        "write@dms:Document".into(),
+        "read@dms:Channel".into(),
+        "read@dms:ScanSource".into(),
+        "read@dms:Document".into(),
+    ]);
+    import(&caller, &system, &params(), NOW).unwrap();
+    let ops = system.ops();
+    assert_eq!(ops[0], json!({ "op": "hold", "id": SRC }));
+    assert!(
+        !ops.iter().any(|o| o["id"] == SRC && o["op"] != "hold"),
+        "nothing written at the channel: {ops:?}"
+    );
+
+    // without a write right on the channel's types the kernel refuses the hold
+    let (caller, mut system) = hosts(vec![]);
+    system.rights = Some(vec!["write@dms:Document".into(), "read@dms:Channel".into()]);
+    let e = import(&caller, &system, &params(), NOW).unwrap_err();
+    assert!(e.contains("\"rights.denied\"") && e.contains("\"art\":\"write\""), "{e}");
+    assert!(caller.ops().is_empty());
+
+    // a lock of someone else on the channel: refused before the caller writes
+    let (caller, mut system) = hosts(vec![]);
+    system.fail_at = Some((SRC.into(), crate::error("lock.held", "the object is locked", json!({ "id": SRC }))));
+    let e = import(&caller, &system, &params(), NOW).unwrap_err();
+    assert!(e.contains("lock.held"), "{e}");
+    assert!(caller.ops().is_empty());
+
+    // no channel, nothing held
+    let (caller, system) = hosts(vec![]);
+    import(
+        &caller,
+        &system,
+        &json!({ "ticket": "u", "mediaType": "image/png", "room": "r1" }),
+        NOW,
+    )
+    .unwrap();
+    assert!(!system.ops().iter().any(|o| o["op"] == "hold"), "{:?}", system.ops());
+}
+
+/// Two imports of the same file into one channel, one after the other as the hold makes them run:
+/// the second sees the first (committed with its link `channel`) and points to it; both are stored.
+#[test]
+fn two_imports_into_one_channel_see_each_other() {
+    // the first import: no other document with the content yet
+    let (caller, system) = hosts(vec![]);
+    assert_eq!(import(&caller, &system, &params(), NOW).unwrap(), json!({ "id": DOC }));
+    assert_eq!(system.ops()[0], json!({ "op": "hold", "id": SRC }));
+    assert!(!system.ops().iter().any(|o| o["reference"] == "dms:Document.duplicateOf"));
+
+    // the second waited for the first: its search finds the first document in the same channel
+    const SECOND: &str = "doc-second";
+    let mut caller = Fake::default()
+        .creating(json!({ "dms-import": SECOND }))
+        .with("c1", json!({ "id": "c1" }))
+        .with("c2", json!({ "id": "c2" }))
+        .with(DOC, json!({ "id": DOC }));
+    caller.may = vec!["create@dms:Document".into()];
+    let mut second_view = doc_view();
+    second_view["id"] = json!(SECOND);
+    let mut system = Fake::default().with(SRC, source_view()).with(SECOND, second_view);
+    system.query_items = vec![
+        json!({ "id": DOC, "created_at": NOW, "content": { "sha256": "abc", "mediaType": "application/pdf" }, "references": { "channel": [SRC] } }),
+        json!({ "id": SECOND, "created_at": "2026-11-28T21:30:01Z", "content": { "sha256": "abc", "mediaType": "application/pdf" }, "references": { "channel": [SRC] } }),
+    ];
+    assert_eq!(
+        import(&caller, &system, &params(), "2026-11-28T21:30:01Z").unwrap(),
+        json!({ "id": SECOND, "duplicateOf": DOC })
+    );
+    let ops = system.ops();
+    assert_eq!(ops[0], json!({ "op": "hold", "id": SRC }));
+    assert_eq!(
+        ops.last().unwrap(),
+        &json!({ "op": "link", "reference": "dms:Document.duplicateOf", "from": SECOND, "to": DOC })
     );
 }

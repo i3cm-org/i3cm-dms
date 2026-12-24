@@ -157,18 +157,25 @@ an id is the room of a channel). `title` defaults to the file name, else to
 object ids, each of which the caller must be able to read.
 
 The document is created in the caller's identity, so the caller needs the
-right to create documents in that room. With a source, the document is linked
-to it and `lastImportAt` is set; imports into one source run one after the
-other. Since 0.6.0-alpha.3 no `contentHash` is written (the attribute is
-deprecated).
+right to create documents in that room. With a channel (or source), the
+carrier first holds the channel with the kernel's `hold` (`{"op": "hold",
+"id": <channel>}`, kernel 0.13.0; since 0.7.0-alpha.1, before that it updated
+`lastImportAt`): the channel is locked until the call ends, without a version
+or a hook, so imports into one channel run one after the other. Then the
+document is linked to the channel. No time is written at the channel; its last
+delivery is its newest document. Since 0.6.0-alpha.3 no `contentHash` is
+written (the attribute is deprecated).
 
 Duplicates are found by the kernel's content hash (`_content.sha256 = '<hex>'`,
-mails left out; before 0.6.0-alpha.3 by `contentHash`). A file already imported from the same
-source is refused with `dms.duplicate` (the ticket stays valid). No error of
-`import` names a content hash. Otherwise
-the new document points to the original with `duplicateOf`: the oldest
-document with that content that is not itself a duplicate. Ids of other
-documents (`duplicateOf` in the result, `params.existing` in the error) are
+mails left out; before 0.6.0-alpha.3 by `contentHash`). A duplicate is always
+stored (since 0.7.0-alpha.1; before, a file already imported into the same
+channel or scan source was refused with `dms.duplicate`): the new document
+points to the original with `duplicateOf`, the oldest document with that
+content that is not itself a duplicate. Because imports into one channel are
+held one after the other, of two imports of the same file the later one points
+to the earlier one. Repeats of the same call are caught by the kernel's replay
+of the `Idempotency-Key` (24 hours), not by the module. No error of `import`
+names a content hash. Ids of other documents (`duplicateOf` in the result) are
 reported only when the caller may read them.
 
 ### `render`
@@ -450,11 +457,17 @@ their parameters, answers and errors in the client contract
   task back while the fault stands. Adopted channels get no task of `dms`.
 - `import` takes `channel` (alias `source`): a channel whose `ingestTypes` lack
   `dms:Document` is `dms.bad_channel`; the right to deliver is checked before
-  the state; it links `dms:Document.channel` and sets `lastImportAt` of the
-  channel. Since 0.7.0-alpha.1 an import that stores its document (not one refused
-  as `dms.duplicate`) takes the channel's fault off afterwards, in an order of the
-  carrier's own from a fresh read of the channel bound to its version (the update of
-  `lastImportAt` holds the channel until the call ends), and its task after it.
+  the state; the carrier holds the channel (`hold`, since 0.7.0-alpha.1; before,
+  it set `lastImportAt`) and links `dms:Document.channel`. Since 0.7.0-alpha.1
+  an import that stores its document (every import that comes through,
+  duplicates included) takes the channel's fault off afterwards, in an order of
+  the carrier's own from a fresh read of the channel bound to its version (the
+  hold keeps the channel until the call ends), and its task after it.
+- **No times at the channel** (since 0.7.0-alpha.1). `lastImportAt` and
+  `lastSeenAt` are no longer declared; `reportChannel` writes no time (it still
+  checks `imported`), and a success at a channel without a fault writes
+  nothing. The last delivery is the newest document at the end `arrivals`
+  (column `arrived` of the view `channels`).
 - **Fields of earlier versions** (since 0.7.0-alpha.1). A channel that still
   carries `failing` or a fault field of 0.6.0-alpha.5 or earlier is brought
   over (as by the step `channelFaults` of `upgradeStock`) by the carrier,
@@ -1478,7 +1491,7 @@ next step) and `status` (the HTTP status).
 | `dms.no_record` | 404 | `retry` (caller no clerk in the document's rooms), `dismiss`: the document has no record of that kind of work (`params.what`) |
 | `dms.no_module_room` | 404 | the module room `dms` is missing in this tenant |
 | `rights.denied` | 404 | `render`: the caller may not write the document's record or lacks `derive` on the document; `addParts`, `finishUnpack`: the caller may not write `dms:UnpackPending` at the archive or lacks `derive` on it; `retry`: the caller is no clerk in a room of the document (for a gone document: in the module room); `sweepRecords`: the caller is no clerk in the module room; `file`: the caller is no clerk in `room` or `from`, may not write a document that is not frozen, or may not write a loose image or part of the document (`params.at`) |
-| `dms.duplicate` | 409 | `import`: the file was already imported from this scan source (`params.existing`, if readable) |
+| `dms.duplicate` | 409 | no longer answered since 0.7.0-alpha.1 (`import` stores every duplicate); up to 0.6.0-alpha.5 `import`: the file was already imported from this channel or scan source (`params.existing`, if readable) |
 | `dms.duplicate_part` | 409 | `addParts`: the archive has parts for some of the paths already (`params.existing`) |
 | `dms.unpack_closed` | 409 | `addParts`, `finishUnpack`: the archive carries no `dms:UnpackPending` (unpacked, or not up for unpacking); to unpack it again a clerk calls `retry` with `what: "unpack"`. Removed in 0.7.0-alpha.1 (raised by no operation any more): `dms.unpack_stale`, `dms.outermost_in_progress`, `dms.container_in_progress`, `dms.archive_waiting`, `dms.too_many_parts`, `dms.outermost_not_unpacked` |
 | `dms.content_changed` | 409 | `render`, `addParts`, `finishUnpack`: the document has other content than `contentHash` names |

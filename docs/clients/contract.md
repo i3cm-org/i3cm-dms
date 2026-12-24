@@ -214,7 +214,7 @@ contract; `dms` only says which of its answers set which class.
 | Class | Meaning for the item |
 |---|---|
 | `done` | the item is finished. A replayed answer (`Idempotent-Replay: true`) is `done` with the flag `replayed`. |
-| `duplicate` | the item is finished and the server already had its content. The kernel never reports duplicates (an upload does not tell whether the content exists); the `dms` adapter sets this class from `dms.duplicate` (nothing stored) and from `duplicateOf` in the answer of `import` (stored, pointing to the original), and per part from `dms.duplicate_part`. A replayed answer of this kind stays `duplicate`, with the flag `replayed`. |
+| `duplicate` | the item is finished and the server already had its content. The kernel never reports duplicates (an upload does not tell whether the content exists); the `dms` adapter sets this class from `duplicateOf` in the answer of `import` (stored, pointing to the original), and per part from `dms.duplicate_part`. Since 0.7.0-alpha.1 a duplicate is always stored; up to 0.6.0-alpha.5 `import` refused one from the same channel or scan source with `dms.duplicate` (409, nothing stored), and an adapter that talks to such a version still maps that answer to `duplicate`. A replayed answer of this kind stays `duplicate`, with the flag `replayed`. |
 | `skip` | the item is not done and the client stops working on it; the **skip reason** (section 5) says whether it is `pending` (it comes back by itself or after a clerk acts) or `final` |
 | `retry` | repeat the same call with the same `Idempotency-Key`; **consumes an attempt** of the client's retry budget (the kernel's contract sets the budget and the back-off) |
 | `wait` | repeat the same call later; **does not consume an attempt** |
@@ -271,8 +271,7 @@ below). Channels are never frozen.
 | (managed) | `channelRoom`, `kind`, `ingestTypes` and `ingestRooms` decide who may deliver into the channel: only the module's carriers set them (in `createChannel`, `createScanSource`, `adoptChannel` and the upgrade). Any other change of them (an update that repeats the current value passes), a link or unlink of `channelRoom` (also for a channel the same order creates: a channel a writer creates directly has no room and takes nothing), attaching `dms:Channel` to an existing object, and a create of a channel together with types other than `dms:ScanSource`, with ingest lists, or of the kind `mailbox` (or `scanner` without `dms:ScanSource`) answer `dms.channel_managed` (409, `stop`). |
 | `channelReaders` | the accounts and groups that read the channel's documents: since 0.6.0-alpha.2 the module gives each of them an assignment of `dms:channelReader` (`dms:sourceReader` at a scan source) at the channel's room, and ends it when the reader is removed or the channel is deleted through `deleteChannel` or `deleteScanSource`. Set only on channels with a room made by `dms` (directly under the module room), and only by a channel admin (`create@dms:Channel` at the module room); any other link answers `dms.channel_managed` (409), a caller who cannot see the channel gets the kernel's answer for an unknown object. An adopted channel has no readers here: who reads it is answered by the module that owns the object. An invited agent cannot name readers (the kernel refuses module code to create rights for it). |
 | `state` | `active`, `paused` or `retired`; searchable. `failing` was a state up to 0.6.0-alpha.5 and is deprecated: the module no longer sets it, and `upgradeStock` turns it into `active` with a fault |
-| `lastImportAt?` | written by the module on each `import` into the channel, and by `reportChannel` with `imported` above 0 (for modules with an import operation of their own) |
-| `lastSeenAt?` | the last report of the ingester (`reportChannel`) |
+| (no times) | since 0.7.0-alpha.1 a channel keeps no times of its own: `lastImportAt` and `lastSeenAt` (the last import and the last report up to 0.6.0-alpha.5) are no longer declared, so the kernel neither returns nor accepts them. The last delivery is the newest document at the channel's end `arrivals` (`_createdAt`; the column `arrived` of the view `dms:channels`) |
 | `failingSince?`, `lastErrorAt?`, `lastError?`, `lastErrorText?`, `lastErrorBy?`, `errorRun?`, `rejectedCases?`, `rejectedOpen?`, `lastRejectedAt?` | deprecated since 0.7.0-alpha.1: where versions up to 0.6.0-alpha.5 kept the last error and the refused items. No longer written; `upgradeStock` moves them into the two types below and empties them. Read `dms:ChannelFault` and `dms:RejectedCases` instead |
 
 Since 0.7.0-alpha.1 two types of their own, attached to the channel and written by the module
@@ -514,13 +513,21 @@ before, by the attribute `contentHash`) among all documents of the tenant, mails
 redaction that replaces a document's content rewrites that hash, so the redacted content no longer
 finds the document. "All documents" means every object with `dms:Document` the module's carrier
 reads, so a document of another module that carries a type of `dms` (a mail attachment, for
-example) can be the original that `duplicateOf` points to:
+example) can be the original that `duplicateOf` points to.
 
-- **Same scan source:** a document with the same content was already imported from `source`. The
-  call fails with `dms.duplicate` (409); nothing is written, the ticket stays valid (and simply
-  expires). `params.existing` names the earlier document if the caller may read it.
-- **Other source, or no source:** the document is created and points to the oldest original with
-  `duplicateOf`. The answer carries `duplicateOf` only if the caller may read the original.
+**A duplicate is always stored** (since 0.7.0-alpha.1): the document is created and points to the
+oldest original with `duplicateOf`, whether the original came through the same channel (or scan
+source), another one or none. The answer carries `duplicateOf` only if the caller may read the
+original. Imports into one channel run one after the other (the module holds the channel for the
+call), so of two imports of the same file the later one always points to the earlier one.
+
+*Transition.* Up to 0.6.0-alpha.5 a file whose content was already imported through the same
+channel or scan source was refused with `dms.duplicate` (409): nothing was written, the ticket
+stayed valid, and `params.existing` named the earlier document if the caller could read it. A
+client that may meet such a version keeps mapping `dms.duplicate` to `duplicate` (nothing stored,
+release the ticket as below); against 0.7.0-alpha.1 and later it never gets it. A client that
+relied on the refusal to drop repeats of the same file must now leave that to the
+`Idempotency-Key` (below) or check before uploading.
 
 **Repeat behaviour.** Within 24 hours of the first request, a repeat with the same
 `Idempotency-Key` and the same body (the same, now spent, ticket included) returns the stored
@@ -528,13 +535,15 @@ answer with `Idempotent-Replay: true`: an import is **safely repeatable for 24 h
 first call failed, nothing was written, the key is free and the ticket still valid, so the
 repeat simply runs. Without the stored answer (key older than 24 hours, or none sent) the earlier
 ticket is spent if the first call succeeded, so the repeat gets `ticket.invalid`. After uploading
-again: with `source` the repeat answers `dms.duplicate` (the earlier import happened, the item is
-done); **without `source`, a second document is created** with `duplicateOf`. Clients therefore
+again, **a second document is created** with `duplicateOf`, also with `channel` or `source`
+(up to 0.6.0-alpha.5 a repeat into the same channel or scan source answered `dms.duplicate`). The
+`Idempotency-Key` is the only guard against storing the same item twice. Clients therefore
 always send an `Idempotency-Key`, keep key and body in their resume store until they have the
 answer, and resume within 24 hours.
 
-**Tickets after a duplicate.** A ticket of a call answered `dms.duplicate` stays unused. Unused
-tickets count against the kernel's staging limit (`upload.staging_full`: 8 GiB per account,
+**Tickets after a duplicate.** Since 0.7.0-alpha.1 every duplicate is stored, so its ticket is
+used like any other. Against a version up to 0.6.0-alpha.5, a ticket of a call answered
+`dms.duplicate` stays unused. Unused tickets count against the kernel's staging limit (`upload.staging_full`: 8 GiB per account,
 64 GiB per tenant, open sessions included; also `ticket.too_many`), so a mass import with many
 duplicates can fill it within a day. Since kernel 0.12.7 the client releases such a ticket with
 `POST /v1/tickets/release` `{"ticket": "tk_…"}` (only the account that owns it; another gets 404
@@ -548,16 +557,17 @@ whether the content is there already: `GET /v1/types/dms:Document/objects?where=
 `_content.sha256 = '<hex>'` (the 64 digits, without `sha256:`; the field is part of the kernel's
 filter language). The filter only finds documents the caller may read, and **`dms:importer` reads
 no documents**: a plain importer cannot make the check. It needs an account that reads the
-target, for a scan source `dms:sourceReader` at the source's room. If a hit is linked to the same
-scan source (its reference `source`), the import would answer `dms.duplicate`: the client records
-the item as `duplicate` and uploads nothing. A hit from another source does not spare the upload:
-the import creates a new document with `duplicateOf`.
+target, for a scan source `dms:sourceReader` at the source's room. Since 0.7.0-alpha.1 the import
+stores every duplicate, so a hit only tells the client that the content is there: whether it then
+skips the item (records it as `duplicate` and uploads nothing) or imports it anyway (a new document
+with `duplicateOf`) is the client's choice. Up to 0.6.0-alpha.5 a hit linked to the same scan
+source (its reference `source`) meant the import would answer `dms.duplicate`.
 
 | Status | Error id or answer | Class | Attempt |
 |---|---|---|---|
 | 200 | `{id}` | `done` | — |
-| 200 | `{id, duplicateOf}` | `duplicate` (a new document was stored; it points to the original of another source, named in `duplicateOf`) | — |
-| 409 | `dms.duplicate` (`params.existing?`) | `duplicate` (nothing stored; mark the ticket used) | — |
+| 200 | `{id, duplicateOf}` | `duplicate` (a new document was stored; it points to the original, named in `duplicateOf`, from the same channel or another) | — |
+| 409 | `dms.duplicate` (`params.existing?`) | `duplicate` (nothing stored; release the ticket). Only from versions up to 0.6.0-alpha.5; since 0.7.0-alpha.1 never answered | — |
 | 409 | `ticket.invalid` | kernel's contract: upload again, repeat | yes |
 | 409 | `dms.reserved_room` | `stop` (the configured `room` is reserved) | — |
 | 404 | `dms.bad_source` | `stop` (the configured source does not exist or has no room) | — |
@@ -572,14 +582,17 @@ the import creates a new document with `duplicateOf`.
 - `channel` (a channel's id) replaces `source`. Give `channel` **or** `room`, or neither. `source`
   stays accepted as an alias for one release; `source` and `channel` with different ids are
   `dms.bad_params`.
-- The duplicate rule "same scan source" becomes **same channel**: the call fails with
-  `dms.duplicate` if a document with the same content already belongs to the channel (by
-  `channel`, or by `source` for documents stored before 0.6.0). The pre-check above then looks
-  for `channel` or `source` equal to the channel, and needs `dms:channelReader` at the channel's
-  room.
-- Each import sets the channel's `lastImportAt` and links `channel` (not `source`, also when the
-  alias `source` is sent). The room of a channel is refused as `room` (`dms.reserved_room`), as
-  the room of a scan source.
+- Up to 0.6.0-alpha.5 the duplicate rule "same scan source" became **same channel**: the call
+  failed with `dms.duplicate` if a document with the same content already belonged to the channel
+  (by `channel`, or by `source` for documents stored before 0.6.0). Since 0.7.0-alpha.1 such a
+  document is stored with `duplicateOf` (see above). The pre-check above looks for `channel` or
+  `source` equal to the channel, and needs `dms:channelReader` at the channel's room.
+- Each import links `channel` (not `source`, also when the alias `source` is sent). Up to
+  0.6.0-alpha.5 it also set the channel's `lastImportAt`; since 0.7.0-alpha.1 it holds the channel
+  until the call ends instead (the kernel's `hold`, kernel 0.13.0), which writes nothing: imports
+  into one channel run one after the other, and a report or another import on the same channel
+  waits for the call (at most the kernel's order limit). The room of a channel is refused as
+  `room` (`dms.reserved_room`), as the room of a scan source.
 - New outcomes:
 
 | Status | Error id or answer | Class | Attempt |
@@ -591,8 +604,9 @@ the import creates a new document with `duplicateOf`.
 
 A channel with a fault takes imports as usual, and so did a `failing` one up to 0.6.0-alpha.5.
 Since 0.7.0-alpha.1 an import that stores its document takes the channel's fault off (and its task with
-it, in an order of its own); refused items stay. An import refused as `dms.duplicate` leaves both.
-The answer does not change.
+it, in an order of its own); refused items stay. A duplicate is stored as well, so it takes the
+fault off too (up to 0.6.0-alpha.5 an import refused as `dms.duplicate` left both). The answer does
+not change.
 
 #### `reportChannel` (since 0.6.0-alpha.1)
 
@@ -628,15 +642,17 @@ and they stay when the stream works again, until a person clears them. Items sti
 the ingester does not wait for it, and storing goes on.
 
 `imported` (optional, an integer of 0 or more) is the number of documents the ingester stored
-since its last report. With `imported` above 0 the report sets `lastImportAt`. This is for modules
-whose own import operation stores documents instead of `dms:import` (the mail module's import, for
-example); `dms:import` sets `lastImportAt` itself, so an ingester that uses it may leave
-`imported` out.
+since its last report. It is still checked (a value that is no whole number of 0 or more is
+`dms.bad_params`) but, since 0.7.0-alpha.1, no longer kept: the channel's last delivery is its
+newest document. Up to 0.6.0-alpha.5 a value above 0 set `lastImportAt`. An ingester may leave it
+out.
 
 Answer: `{"channel": "<channel id>", "state": "active", "errorRun": 0}`.
 
-- Every report sets `lastSeenAt`. **Silence is never an error:** a channel gets no fault
-  because no report came (an ingester may run only while a desktop program is open).
+- A report writes no time at the channel (up to 0.6.0-alpha.5 every report set `lastSeenAt`): a
+  success at a channel without a fault and without new refused items writes nothing. **Silence is
+  never an error:** a channel gets no fault because no report came (an ingester may run only while
+  a desktop program is open).
 - Several ingesters may serve one channel (a desktop add-on and a background service, say). A
   report may name its sender in the optional `ingester` (at most 64 characters), which is kept with the last error
   (`reportedBy` of the fault) and with each refused case. The run of errors counts per channel,
@@ -654,9 +670,9 @@ Answer: `{"channel": "<channel id>", "state": "active", "errorRun": 0}`.
   (as by `upgradeStock`), and the report counts on from the fault they held.
 - A `paused` or `retired` channel keeps its state; the report is still recorded, and the answer's
   `state` tells the ingester that it should not store now.
-- It never waits for later processing and writes only the channel and its two types; a report
-  that changes nothing (an `ok` repeated within the same second at a channel without a fault, no
-  new refused case) writes nothing.
+- It never waits for later processing and writes only the channel's two types (and, for the fields
+  of an earlier version, the channel); a report that changes nothing (an `ok` at a channel without
+  a fault, no new refused case) writes nothing.
 
 **Repeat behaviour.** A report is an observation, not an item: send a new `Idempotency-Key` with
 each report. A replay with the same key changes nothing; a lost answer is not repeated, the next
@@ -976,7 +992,7 @@ must not reuse `channelRoom` or `channelReaders`. The kernel names a link hook's
 name and refuses a hook on an end name several references of one object share, so such a reuse
 would break the hooks of both modules. The guard of `dms` watches only `channelRoom`. Attribute
 names are a related case: a facet type with attributes of the same name as `dms:Channel`'s (`name`,
-`description`, `location`, `lastImportAt`, …) may hit the kernel's check for ambiguous attribute
+`description`, `location`, …) may hit the kernel's check for ambiguous attribute
 paths (`path.ambiguous`, "several attachable types have this attribute") wherever a path names
 such an attribute without its type. A facet module checks its part together with `dms` against
 the kernel's model checks (the server's `catalog check`, or `Model::from_json` of the kernel's
@@ -1244,9 +1260,9 @@ The other cases, in short:
 |---|---|---|---|
 | `import-ok` | `import` with ticket and source | 200 `{id}` | `done` |
 | `import-duplicate-other-source` | `import` | 200 `{id, duplicateOf}` | `duplicate`, new id and original kept |
-| `import-duplicate-same-source` | `import` with source | 409 `dms.duplicate`, `params.existing` | `duplicate`, existing id kept, ticket marked used |
-| `import-duplicate-same-source-unreadable` | `import` with source | 409 `dms.duplicate`, no `params.existing` | `duplicate`, no id |
-| `import-ticket-spent` | repeated `import` with source, key older than 24 hours | 409 `ticket.invalid` | upload again, repeat; then `duplicate` |
+| `import-duplicate-same-source` | `import` with source | 200 `{id, duplicateOf}` (up to 0.6.0-alpha.5: 409 `dms.duplicate`, `params.existing`) | `duplicate`, new id and original kept (from an older version: existing id kept, ticket released) |
+| `import-duplicate-same-source-unreadable` | `import` with source | 200 `{id}` without `duplicateOf` (up to 0.6.0-alpha.5: 409 `dms.duplicate`, no `params.existing`) | `done` (from an older version: `duplicate`, no id) |
+| `import-ticket-spent` | repeated `import` with source, key older than 24 hours | 409 `ticket.invalid` | upload again, repeat; then `duplicate` (a second document) |
 | `import-replayed` | repeated `import` with `$key` and the same body | 200 `{id}`, `Idempotent-Replay: true` | `done`, `replayed` (in full above) |
 | `import-unknown-422` | `import` | 422 with an unknown `dms.*` id | `skip` (pending), id named in the report |
 | `import-not-json` | `import` | 502 with a body that is not JSON | the kernel's contract by status |
@@ -1282,7 +1298,7 @@ each case's name:
 | `import-channel-paused` | `import` with `channel` | 409 `dms.channel_paused`, then 200 `{id}` | `wait`, repeat with `$key`, no attempt; then `done` |
 | `import-channel-retired` | `import` with `channel` | 409 `dms.channel_retired` | `stop` |
 | `import-bad-channel` | `import` with `channel` | 404 `dms.bad_channel` | `stop` |
-| `import-duplicate-same-channel` | `import` with `channel` | 409 `dms.duplicate`, `params.existing` | `duplicate`, existing id kept, ticket marked used |
+| `import-duplicate-same-channel` | `import` with `channel` | 200 `{id, duplicateOf}` (up to 0.6.0-alpha.5: 409 `dms.duplicate`, `params.existing`) | `duplicate`, new id and original kept |
 | `report-ok` | `reportChannel` with `ok: true` | 200 `{channel, state: "active", errorRun: 0}` | `done` |
 | `report-failing-goes-on` | `reportChannel` with `error` three times, then `import` | 200 `{state: "active", errorRun: 3}` (up to 0.6.0-alpha.5 `state: "failing"`), then 200 `{id}` | `done` for both: storing goes on |
 | `resolve-channel` | `resolveChannel` at a channel with a fault | 200 `{channel, resolved: true}`, then `reportChannel` with `ok` answers `errorRun: 0` | `done` |
@@ -1315,4 +1331,5 @@ each case's name:
 | 0.6.0-alpha.3 | Duplicates by `_content.sha256` (the search reads every document the carrier reads, other modules' documents with a type of `dms` included); `contentHash` deprecated and no longer written; steps `contentHash` and `inputSha256` of `upgradeStock`. `inputSha256` at records: the same bytes written again start nothing; new content no longer deletes images or parts in the hook (parts reconciled by `addParts` with `sha256` and `finishUnpack`, see the drone contract). Requires the module `tasks` 0.7.0-alpha.9 or later. `addParts` and `finishUnpack` require `contentHash`; replaced parts are deleted in batches (`partsMore`); new content deletes the earlier `md`'s images; a record of an earlier version is compared through the deprecated `contentHash`. Review round: each task write is its own order from a fresh read; only the role of its kind is the module's; nobody closes a task with a role (`tasks` 0.7.0-alpha.8 refuses it), and one closed under an earlier `tasks` stays closed while the object is open; subjects carry ids, no titles; a task the carrier may not write is skipped; `deleteChannel` refuses a foreign task part (`dms.foreign_task`); `adoptChannel` answers a room of another channel the object does not lie in like any other such room. Tasks (`tasks:Task`) for the three roles: failing channels made by `dms` (`failingSince` new), renderings and unpackings given up (at the record), final failure marks; detached when the object is no longer open, never before a delete; task parts of other roles untouched. Named filters `intakeTasks`, `preparationTasks`, `stockTasks`. Step `tasks` of `upgradeStock`. A task part does not make a channel another module's. `adoptChannel` reads the object with both identities and, when neither lists `room`, attaches first and checks again. Differences from the design: channels without readers and refused items alone open no task, an unpacking left `partial` opens none, and a mark's task ends with the mark. |
 | 0.6.0-alpha.4 | A task with a role ends only by its detach: a task of the module closed under an earlier `tasks` is opened again while its object is open (`leftClosed` is gone from the answers and counts). New operations `dismiss` (a rendering or unpacking given up is closed as `skipped`, its task comes off) and `acceptFailure` (a final failure mark gets `acceptedAt`, its task comes off). The view `dms:inbox` is now `dms:unfiled` ("To file"); `#a=dms:inbox` links and paths under the old name break. Profiles carry `assign` hints. Requires `tasks` 0.7.0-alpha.11 or later. |
 | 0.6.0-alpha.5 | The mark `contentPending` of new content on documents, set and emptied by the module only (`dms.document_managed`, 409, for anyone else). `sweepRecords` settles marked documents last (`pending:`; `staled`, `marksCleared`). Drone operations: see the drone contract. |
+| 0.7.0-alpha.1 (duplicates and channel times) | **Contract change for ingesters:** `import` stores every duplicate, also one from the same channel or scan source, with `duplicateOf` pointing to the oldest original; `dms.duplicate` is no longer answered (older versions still answer it; adapters keep mapping it). Repeats are caught only by the `Idempotency-Key` (24 hours). Imports into one channel are serialised by the kernel's `hold` on the channel (kernel 0.13.0). `dms:Channel` drops `lastImportAt` and `lastSeenAt`, `dms:ScanSource` drops `lastImportAt`: the last delivery is the newest document of the channel (column `arrived` of the views `dms:channels` and `dms:sources`); `reportChannel` still checks `imported` but keeps nothing of it and writes no time. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |
