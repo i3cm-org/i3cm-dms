@@ -371,7 +371,7 @@ Closes the unpacking with `ok` (every file is a part) or `empty` (no files; refu
 the current content, `dms.unpack_outcome`). `failed` and `skipped` are refused
 (`dms.unpack_outcome`, with the hint to report the attempt to the kernel). Checked as `addParts`
 (points 2 to 4). `md`, the table of contents, only with `ok` (`dms.unpack_payload`); no `data:`
-URI; `mdplain` is refused as a parameter. `notes`: at most 100 `{code, path?, id?}`; `note`, the
+URI; `mdplain` is refused as a parameter. `notes`: at most 100 `{code, path?, id?, count?}` (`count` an integer of 0 or more); `note`, the
 free text of earlier versions, becomes a note whose code is its text up to the first `:` or `;`.
 
 First the parts and loose parts of earlier content go (frozen ones stay, `partsKept`), at most 50

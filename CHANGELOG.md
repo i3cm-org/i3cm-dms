@@ -100,10 +100,11 @@ Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts).
   `dms.bad_params`); the limit of 100 notes stays. A drone with more notes sends one summary note
   `{code: "link.skipped.more", count: n}`.
 - **Drone contract 9** documents: which documents are offered (archive media types only, by media
-  type and not by extension); waiting on `lock.held` when another drone holds a write lock on the
-  outer archive; `dms.duplicate_part` for a frozen part with other bytes refuses the whole
-  `addParts` call, the drone sends the rest again and notes `part.kept_other_bytes`;
-  `done: "no_content"` for an archive without content; `dms.bad_params` and
+  type and not by extension); `lock.held` from any lock of another holder on the archive or an outer
+  archive is never reported (release, wait until `expires`); `dms.duplicate_part` for a frozen part with other bytes refuses the whole
+  `addParts` call, the drone sends the rest again and notes `part.kept_other_bytes` for the
+  paths a query found as frozen parts; `done: "no_content"` for an archive whose content was
+  removed (the work type stays while a failure of the kernel is open); `dms.bad_params` and
   `dms.unpack_payload` after parts were stored end in a failure without `final`, `rights.denied`
   stops the drone; the `message` of a failure reported to the kernel carries only fixed codes
   (`archive.too_large`, `archive.encrypted`, `archive.unknown_method`, `archive.damaged`,
