@@ -6,7 +6,7 @@ use super::fake::{Fake, atomically};
 use crate::mdplain::{Plain, cut};
 use crate::upgrade::{
     Cursor, DOCUMENTS_PER_SECTION, LEGACY_NOTE, NOTE_STAGE_UNKNOWN, Run, Step, carried_render_values, carried_unpack_state,
-    carried_unpack_values, legacy_note_code, section, upgrade_stock,
+    carried_unpack_values, legacy_note_code, record_note_codes, section, upgrade_stock,
 };
 
 const PDF: &str = "application/pdf";
@@ -3125,4 +3125,34 @@ fn only_runs_no_step_of_the_unpacking() {
         at("taskUnpackRecords") < at("archiveHashes") && at("unpackLogs") < at("taskMarks"),
         "{steps:?}"
     );
+}
+
+/// A note written by `dismiss` gives `dismissed` and the known reason of its earlier note, nothing
+/// of its texts and no `legacy.note`.
+#[test]
+fn a_dismissed_note_keeps_the_known_earlier_reason() {
+    assert_eq!(record_note_codes("dismissed: too big; earlier: archive.limit: 3 GiB"), vec!["archive.limit", "dismissed"]);
+    assert_eq!(record_note_codes("dismissed; earlier: docs/a.pdf: crc error"), vec!["dismissed"]);
+    assert_eq!(record_note_codes("dismissed"), vec!["dismissed"]);
+    assert_eq!(record_note_codes("docs/a.pdf: crc error"), vec![LEGACY_NOTE]);
+    assert_eq!(record_note_codes(""), Vec::<&str>::new());
+    let objects = archive_with_record(
+        "z8",
+        "u8",
+        json!({ "unpackOutcome": "skipped", "dismissed": true,
+                "unpackNote": "dismissed: secret/plan.pdf broken; earlier: archive.encrypted",
+                "unpackTries": 1, "unpackTool": "bsdtar", "unpackTriedAt": "2026-01-02T03:04:05Z" }),
+    );
+    let mut f = tenant(objects, &[]);
+    upgrade_all(&mut f);
+    let log = f.views["z8"]["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["type"] == "dms:UnpackLog")
+        .map(|p| p["attributes"].clone())
+        .expect("a log");
+    let codes: Vec<&str> = log["notes"].as_array().unwrap().iter().map(|n| n["code"].as_str().unwrap()).collect();
+    assert_eq!(codes, vec!["archive.encrypted", "skipped", "dismissed"]);
+    assert!(!log.to_string().contains("secret/plan.pdf"));
 }

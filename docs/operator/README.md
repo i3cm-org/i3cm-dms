@@ -150,7 +150,7 @@ no times.
    `open` (`openIds`): run the operation again once their locks have expired. The free-text note
    of a record is not carried over: a known earlier reason (`archive.encrypted`, `archive.limit`)
    becomes a note's code in the log, any other note the code `legacy.note` (since 0.7.0-alpha.2;
-   0.7.0-alpha.1 took the text up to the first `:` as the code).
+   0.7.0-alpha.1 took the text up to the first `:` or `;` as the code).
 4. **Start the drones again.**
 
 Clerks gain `delete` on `dms:UnpackPending`, `dms:UnpackLog` and `dms:UnpackPendingFailure`:

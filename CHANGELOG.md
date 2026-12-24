@@ -4,7 +4,7 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
-## 0.7.0-alpha.2 (unreleased)
+## 0.7.0-alpha.2 (2026-12-24)
 
 Requires kernel 0.13.0, as 0.7.0-alpha.1. Nothing to run when upgrading from 0.7.0-alpha.1: the
 `upgrade` hook finds nothing to change, and `upgradeStock` has nothing new to bring over.
@@ -13,12 +13,14 @@ Requires kernel 0.13.0, as 0.7.0-alpha.1. Nothing to run when upgrading from 0.7
 
 - **`upgradeStock` no longer turns free text into a note's code.** The step `unpackLogs` (and the
   steps `unpackAttempts`/`unpackStates`) took the free-text `unpackNote` of an unpacking record up
-  to the first `:` as the code of a note of `dms:UnpackLog`, so a note that started with a name
+  to the first `:` or `;` as the code of a note of `dms:UnpackLog`, so a note that started with a name
   from the archive (as for a damaged archive) put that name into the code. Now a note whose
   leading word is a reason of earlier versions (`archive.encrypted`, `archive.limit`) keeps it as
   the code; any other note becomes the code `legacy.note`. The text itself is not carried over:
   the log has no field for free text, and the record that held it is deleted by the step. Logs
   that 0.7.0-alpha.1 already wrote keep the code they got.
+  A note written by `dismiss` (`dismissed: …; earlier: …`) gives the note `dismissed` and, when
+  the earlier note was a known reason, that reason; no `legacy.note`.
 - **`finishUnpack` no longer turns free text into a note's code.** The deprecated free-text
   parameter `note` became a note of `dms:UnpackLog` whose code was the text up to the first `:` or
   `;`, so a drone that put a name or path from the archive there put it into the code. It now goes

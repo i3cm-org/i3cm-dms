@@ -504,8 +504,10 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     Ok(out)
 }
 
-/// The notes for the log: `notes` (`{code, path?, id?, count?}`, at most [`MAX_NOTES`]) and `note`, the free
-/// text of versions before 0.7.0, as one more note whose code is its text up to the first `:` or `;`.
+/// The notes for the log: `notes` (`{code, path?, id?, count?}`, at most [`MAX_NOTES`]) and `note`, the
+/// deprecated free text of versions before 0.7.0, as one more note whose code is a known earlier
+/// reason when the text starts with one, else `legacy.note` ([`crate::upgrade::legacy_note_code`]);
+/// the text itself is not kept.
 fn notes(params: &Value) -> Result<Vec<Value>, String> {
     let bad = || {
         bad_param(

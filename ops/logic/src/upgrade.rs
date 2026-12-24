@@ -2381,8 +2381,9 @@ pub const STALE_BATCHES: usize = 20;
 ///   A failure count of the record is not carried over: the kernel counts again.
 /// * `unpackLogs`: a record closed with `ok`, `empty` or `skipped`: `dms:UnpackLog` with the fields
 ///   of the record (the tool, or `unknown`; the time of the last try, else the record's creation;
-///   `partCount`, `byteCount`, `total`; the note as a note's code ([`legacy_note_code`]: a known
-///   earlier reason, else `legacy.note`), `skipped` and `dismissed` as notes). A record on content other than the current gets `dms:UnpackPending` instead.
+///   `partCount`, `byteCount`, `total`; the note as a note's code ([`record_note_codes`]: a known
+///   earlier reason, else `legacy.note`; a note of `dismiss` gives `dismissed` and the known reason
+///   of its earlier note), `skipped` and `dismissed` as notes). A record on content other than the current gets `dms:UnpackPending` instead.
 ///
 /// A record whose document is gone, has no content or is no archive goes without more. A record of
 /// a frozen document stays (only read): counted as `frozen` and unmigratable. Returns whether the
@@ -2502,13 +2503,15 @@ pub fn log_values(rv: &Value, sha: &str) -> Value {
         v.insert("total".into(), t.clone());
     }
     let mut notes = vec![];
-    if let Some(code) = at("unpackNote").and_then(Value::as_str).and_then(legacy_note_code) {
+    let codes = at("unpackNote").and_then(Value::as_str).map(record_note_codes).unwrap_or_default();
+    let dismissed = codes.contains(&"dismissed") || at("dismissed").and_then(Value::as_bool) == Some(true);
+    for code in codes.into_iter().filter(|c| *c != "dismissed") {
         notes.push(json!({ "code": code }));
     }
     if at("unpackOutcome").and_then(Value::as_str) == Some("skipped") && !notes.iter().any(|n| n["code"] == "skipped") {
         notes.push(json!({ "code": "skipped" }));
     }
-    if at("dismissed").and_then(Value::as_bool) == Some(true) && !notes.iter().any(|n| n["code"] == "dismissed") {
+    if dismissed && !notes.iter().any(|n| n["code"] == "dismissed") {
         notes.push(json!({ "code": "dismissed" }));
     }
     if !notes.is_empty() {
@@ -2532,15 +2535,31 @@ pub fn legacy_note_code(note: &str) -> Option<&'static str> {
     if note.is_empty() {
         return None;
     }
-    let lead = note.split([':', ';', ' ', '\t', '\n', '\r']).next().unwrap_or("");
-    let shaped = lead.split_once('.').is_some_and(|(head, tail)| {
-        !head.is_empty()
-            && head.bytes().all(|b| b.is_ascii_lowercase())
-            && tail
-                .split('.')
-                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
-    });
-    Some(LEGACY_REASONS.into_iter().find(|r| shaped && *r == lead).unwrap_or(LEGACY_NOTE))
+    let lead = lead_word(note);
+    Some(LEGACY_REASONS.into_iter().find(|r| *r == lead).unwrap_or(LEGACY_NOTE))
+}
+
+/// The leading word of a note: up to the first `:`, `;` or white space.
+fn lead_word(note: &str) -> &str {
+    note.trim().split([':', ';', ' ', '\t', '\n', '\r']).next().unwrap_or("")
+}
+
+/// The note codes an `unpackNote` of an unpacking record of versions before 0.7.0 gives in
+/// `dms:UnpackLog.notes`. A note written by `dismiss` (`dismissed[: <text>][; earlier: <note>]`)
+/// gives `dismissed`, and the earlier note's reason when that is a known earlier reason; its texts
+/// are dropped, and no `legacy.note`. Any other note gives [`legacy_note_code`].
+pub fn record_note_codes(note: &str) -> Vec<&'static str> {
+    if lead_word(note) != "dismissed" {
+        return legacy_note_code(note).into_iter().collect();
+    }
+    let mut codes = vec![];
+    if let Some((_, earlier)) = note.split_once("; earlier: ")
+        && let Some(reason) = legacy_note_code(earlier).filter(|c| *c != LEGACY_NOTE)
+    {
+        codes.push(reason);
+    }
+    codes.push("dismissed");
+    codes
 }
 
 /// Whether two `mdplain` texts are the same but for a byte order mark, line endings (`\r\n`, `\r`),
