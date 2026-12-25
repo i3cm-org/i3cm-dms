@@ -144,23 +144,8 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             room
         }
         None => match room_param {
-            Some(r) => {
-                // the reserved rooms, and the room of a channel or a scan source: documents come
-                // into it only through `channel`, else its readers would read what does not stem
-                // from it. The carrier reads the room for every caller, as an importer does not
-                // read it. Only a caller that may create documents in the room is told so; for any
-                // other caller the kernel refuses the create, the same for a room that does not
-                // exist, so no answer tells it that the room exists.
-                if caller.may(r, &format!("create@{DOCUMENT}")).unwrap_or(false) {
-                    if system.get(r).is_ok_and(|v| is_channel_room(system, r, &v)) {
-                        return Err(channel_room("room", r));
-                    }
-                    if reserved_rooms(system)?.iter().any(|x| x == r) {
-                        return Err(reserved_room("room", r));
-                    }
-                }
-                r.to_string()
-            }
+            // checked after the caller's create (step 3)
+            Some(r) => r.to_string(),
             None => module_room(caller)?,
         },
     };
@@ -226,6 +211,25 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         ops.push(json!({ "op": "link", "reference": LINK_CONCERNS, "from": doc_ref, "to": c }));
     }
     let doc = created(&caller.order(&Value::Array(ops))?, doc_ref)?;
+    // the reserved rooms, and the room of a channel or a scan source: documents come into it only
+    // through `channel`, else its readers would read what does not stem from it. Checked as the
+    // carrier (an importer does not read the room), after the caller's create in the same order:
+    // only a caller the kernel let create there learns it, and the refusal takes the create back
+    // (one order, no savepoints). A room the caller may not create in, or that does not exist, is
+    // the kernel's refusal of the create, the same for both. Fails closed: every created document
+    // in such a room fails the call.
+    if channel.is_none()
+        && let Some(r) = room_param
+    {
+        // the room exists (the create went through); a read that fails fails the call
+        let rv = system.get(r)?;
+        if is_channel_room(system, r, &rv) {
+            return Err(channel_room("room", r));
+        }
+        if reserved_rooms(system)?.iter().any(|x| x == r) {
+            return Err(reserved_room("room", r));
+        }
+    }
 
     // ... and its channel, as the carrier
     if let Some(c) = channel {

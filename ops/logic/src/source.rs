@@ -151,17 +151,24 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> R
     };
     let view = system.get(id).map_err(|_| not_found())?;
     let admin = module_room(system).is_ok_and(|m| caller.may(&m, &format!("create@{CHANNEL}")).unwrap_or(false));
-    let writes = caller.may(id, &format!("write@{CHANNEL}"))?;
-    if !admin || !writes {
-        return Err(error(
+    let denied = || {
+        error(
             "rights.denied",
             "deleting a channel needs the right to write it and the profile dms:channelAdmin",
             json!({ "id": id, "hint": "use an account with the profile dms:channelAdmin" }),
-        ));
+        )
+    };
+    if !admin {
+        return Err(denied());
     }
+    // `write@dms:Channel` only of an object that carries the type: the kernel answers `false` for
+    // any other, so an object that is no channel is said so first (the caller reads it)
     let Some(channel) = crate::channel::Channel::of(&view) else {
         return Err(bad_param("id", "not a channel", "give the id of a channel"));
     };
+    if !caller.may(id, &format!("write@{CHANNEL}"))? {
+        return Err(denied());
+    }
     // a scan source of an earlier version whose room another channel took has no `channelRoom`:
     // its own `room`, when that room names it and no channel links it
     let is_source = has_type(&view, SCAN_SOURCE);

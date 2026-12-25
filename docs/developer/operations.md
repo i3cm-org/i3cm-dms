@@ -44,12 +44,13 @@ any right or state is looked at: `object.not_found` (404, `params: {id}`, no
 hint) for documents (helpers `not_found`, `read_as_caller` and `read_both` in
 `lib.rs`), the operation's answer for an unknown channel or mark otherwise.
 `document_gone` is answered only from what the caller reads of its own work: a
-renderer that reads a rendering record of the id it may write (`render`), an
-unpacker that reads a part with the archive's id in `archiveId` and has
-`write@dms:UnpackPending` and `derive` on it (`addParts`, `finishUnpack`), a
+renderer that reads a rendering record of the id it may write (`render`), a
 clerk in the module room or the preparation responsible who reads a record of
 the id (`retry`, `dismiss`). Records are deleted only when the carrier does not
-see the document either.
+see the document either; a caller that reads a record can therefore tell a
+deleted document from an unreadable one by the healing, which tells it nothing
+the record does not name already. `addParts` and `finishUnpack` answer a gone
+archive always `object.not_found`: its work state went with it.
 
 
 | `done` | situation | what the module did |
@@ -366,10 +367,10 @@ Checked in this order, before anything is written:
    of at least 0; `filename` a plain file name (default: the last segment of `path`); `ticket` a
    pickup ticket (`upload` is refused); without `ticket` the entry is a query and needs `sha256`
    (64 hex digits);
-2. the archive: the caller reads it (else `done: "document_gone"` for an unpacker that reads a
-   part already stored from it, `object.not_found` for anyone else, since 0.7.0-alpha.10); the
-   caller has `write@dms:UnpackPending` and `derive` on it (`rights.denied`, asked before the
-   state since 0.7.0-alpha.10); no content → `done: "no_content"` (its `dms:UnpackPending` is
+2. the archive: the caller reads it (else `object.not_found`, also for a deleted archive, since
+   0.7.0-alpha.10); the caller has `derive` on it, and `write@dms:UnpackPending` when the archive
+   carries the type (the kernel answers a right on one type `false` for an object without it)
+   (`rights.denied`, asked before the state since 0.7.0-alpha.10); no content → `done: "no_content"` (its `dms:UnpackPending` is
    detached); an archive media type, else `dms.not_an_archive`; it carries `dms:UnpackPending`,
    else `dms.unpack_closed`; no `dms:UnpackPendingFailure`, else `dms.failure_open`;
 3. `contentHash` is required and must be the archive's current content, which the work type names

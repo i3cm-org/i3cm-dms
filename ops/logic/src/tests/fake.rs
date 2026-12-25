@@ -684,6 +684,28 @@ impl Host for Fake {
             return Ok(false);
         }
         let listed = |art: &str| self.may.iter().any(|a| a == art) || self.may_on.iter().any(|(i, a)| i == id && a == art);
+        // the types of the object as this identity reads it (also as an open order changed it)
+        let types: Vec<String> = self
+            .state
+            .borrow()
+            .get(id)
+            .filter(|v| self.live && !v.is_null())
+            .cloned()
+            .or_else(|| self.views.get(id).cloned())
+            .and_then(|v| v.get("types").and_then(Value::as_array).cloned())
+            .map(|a| a.iter().filter_map(|t| t["type"].as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        // as the kernel: a right on one type (`read@T`, `write@T`, `history@T`) is `false` for an
+        // object that does not carry the type, itself or as the supertype of one of its types,
+        // whatever the identity's rights; tasks have their own rule below. A view without types
+        // (or none: the test does not care about the object) carries any type
+        let one_type = ["read@", "write@", "history@"].iter().find_map(|p| art.strip_prefix(p));
+        if let Some(t) = one_type.filter(|_| !types.is_empty() && !art.ends_with(&format!("@{}", crate::task::TASK))) {
+            let is_a = |x: &str| x == t || SUPERTYPES.iter().any(|(sub, sup)| *sub == x && *sup == t);
+            if !types.iter().any(|x| is_a(x)) {
+                return Ok(false);
+            }
+        }
         if listed(art) {
             return Ok(true);
         }
@@ -694,20 +716,12 @@ impl Host for Fake {
             });
         }
         // as the kernel: `write` asks for each explicit type of the object, `write@ns:Type` for one
-        // type the object carries
-        let types: Vec<String> = self
-            .views
-            .get(id)
-            .and_then(|v| v.get("types").and_then(Value::as_array))
-            .map(|a| a.iter().filter_map(|t| t["type"].as_str().map(String::from)).collect())
-            .unwrap_or_default();
+        // type the object carries (checked above)
         if art == "write" {
             return Ok(!types.is_empty() && types.iter().all(|t| listed(&format!("write@{t}"))));
         }
-        if let Some(t) = art.strip_prefix("write@") {
-            // a view without types (the test does not care) carries any type
-            let is_a = |x: &str| x == t || SUPERTYPES.iter().any(|(sub, sup)| *sub == x && *sup == t);
-            return Ok(listed("write") && (types.is_empty() || types.iter().any(|x| is_a(x))));
+        if art.starts_with("write@") {
+            return Ok(listed("write"));
         }
         Ok(false)
     }

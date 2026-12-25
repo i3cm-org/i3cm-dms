@@ -913,7 +913,11 @@ fn unseen(caller: &dyn Host, system: &dyn Host, state: &RecordState) -> Result<O
         Err(e) if !crate::is_not_found(&e) => return Err(e),
         Err(_) => {}
     }
-    let mine = find_record_ids(caller, state.type_, &state.id).unwrap_or_default();
+    let mine = match find_record_ids(caller, state.type_, &state.id) {
+        Ok(m) => m,
+        Err(e) if crate::is_not_found(&e) => vec![],
+        Err(e) => return Err(e),
+    };
     let own = mine.iter().any(|r| caller.may(r, "write").unwrap_or(false));
     if !own {
         return Err(crate::not_found(&state.id));

@@ -1234,8 +1234,10 @@ pub fn accept_failure(caller: &dyn Host, system: &dyn Host, params: &Value, now:
         )
     };
     // a mark the caller cannot read is answered as an id that is no mark
-    if caller.get(id).is_err() {
-        return Err(not_a_mark());
+    match caller.get(id) {
+        Ok(_) => {}
+        Err(e) if is_not_found(&e) => return Err(not_a_mark()),
+        Err(e) => return Err(e),
     }
     let mark = match system.get(id) {
         Ok(v) if has_type(&v, UPGRADE_FAILURE) => v,

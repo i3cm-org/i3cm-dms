@@ -47,12 +47,23 @@ fn hosts(others: Vec<Value>) -> (Fake, Fake) {
         .with("c2", json!({ "id": "c2" }));
     caller.may = vec!["create@dms:Document".into()];
     let mut system = Fake::default().with(SRC, source_view()).with(DOC, doc_view());
+    // the plain rooms the tests import into: the carrier reads them after the caller's create
+    for r in ["r", "r1", "r2", "room-project", "room-dms", "room-nobody", "room-work"] {
+        system
+            .views
+            .insert(r.into(), json!({ "id": r, "types": [{ "type": "base:Room" }], "references": {} }));
+    }
     system.query_items = std::iter::once(
         json!({ "id": DOC, "created_at": NOW, "content": { "sha256": "abc", "mediaType": "application/pdf" }, "references": {} }),
     )
     .chain(others)
     .collect();
     (caller, system)
+}
+
+/// `import` in one order: an error takes back what the call ordered, as the kernel does.
+fn in_order(caller: &Fake, system: &Fake, p: &Value) -> Result<Value, String> {
+    super::fake::atomically(&[caller, system], || import(caller, system, p, NOW))
 }
 
 fn params() -> Value {
@@ -121,7 +132,7 @@ fn unknown_sources_and_sources_without_room_get_one_answer() {
     let (caller, mut system) = hosts(vec![]);
     let mut p = params();
     p["channel"] = json!("5c0e0000-0000-4000-8000-000000000099");
-    let e1 = import(&caller, &system, &p, NOW).unwrap_err();
+    let e1 = in_order(&caller, &system, &p).unwrap_err();
     system.views.insert(SRC.into(), json!({ "id": SRC, "references": {} }));
     let e2 = import(&caller, &system, &params(), NOW).unwrap_err();
     assert!(e1.contains("dms.bad_channel") && e2.contains("dms.bad_channel"), "{e1} {e2}");
@@ -248,7 +259,7 @@ fn when_all_duplicates_point_to_an_original_that_one_is_taken() {
 fn without_a_source_nothing_is_refused_and_the_room_defaults_to_the_module_room() {
     let (caller, system) = hosts(vec![other("old", "2026-01-01T00:00:00Z", None, None)]);
     let p = json!({ "ticket": "u", "mediaType": "image/png", "room": "r1" });
-    let out = import(&caller, &system, &p, NOW).unwrap();
+    let out = in_order(&caller, &system, &p).unwrap();
     assert_eq!(out["id"], DOC);
     assert_eq!(caller.ops()[0]["room"], "r1");
     assert_eq!(caller.ops()[0]["types"]["dms:Document"]["title"], "Document 2026-11-28");
@@ -300,7 +311,7 @@ fn parameters_are_checked_before_anything_is_read_or_written() {
         (json!({ "ticket": "u", "mediaType": "a/b", "source": SRC, "room": "r" }), "source"),
         (json!({ "ticket": "u", "mediaType": "a/b", "source": "not-an-id" }), "source"),
     ] {
-        let e = import(&caller, &system, &p, NOW).unwrap_err();
+        let e = in_order(&caller, &system, &p).unwrap_err();
         assert!(e.contains(&format!("\"param\":\"{param}\"")), "{param}: {e}");
     }
     assert!(caller.ops().is_empty() && system.ops().is_empty());
@@ -310,7 +321,7 @@ fn parameters_are_checked_before_anything_is_read_or_written() {
 fn title_and_date_are_taken_over() {
     let (caller, system) = hosts(vec![]);
     let p = json!({ "ticket": "u", "mediaType": "a/b", "room": "r", "title": " Invoice ", "documentDate": "2024-02-29", "sender": "ACME" });
-    import(&caller, &system, &p, NOW).unwrap();
+    in_order(&caller, &system, &p).unwrap();
     assert_eq!(
         caller.ops()[0]["types"]["dms:Document"],
         json!({ "title": "Invoice", "documentDate": "2024-02-29", "sender": "ACME" })
@@ -359,7 +370,7 @@ fn import_refuses_the_reserved_rooms() {
         caller.rooms = rooms.clone();
         system.rooms = rooms;
         let p = json!({ "ticket": "tk_1", "mediaType": "application/pdf", "room": room });
-        let e = import(&caller, &system, &p, NOW).unwrap_err();
+        let e = in_order(&caller, &system, &p).unwrap_err();
         assert!(
             e.contains("\"dms.reserved_room\"") && e.contains("\"status\":409") && e.contains("hint"),
             "{room}: {e}"
@@ -371,7 +382,7 @@ fn import_refuses_the_reserved_rooms() {
     caller.rooms = json!({ "dms": "room-dms", "dms-nobody": "room-nobody" });
     system.rooms = caller.rooms.clone();
     let p = json!({ "ticket": "tk_1", "mediaType": "application/pdf", "room": "room-project" });
-    import(&caller, &system, &p, NOW).unwrap();
+    in_order(&caller, &system, &p).unwrap();
     assert_eq!(caller.ops()[0]["room"], "room-project");
 }
 
@@ -382,7 +393,7 @@ fn import_refuses_upload_and_passes_the_ticket_on() {
     let (caller, system) = hosts(vec![]);
     let mut p = params();
     p["upload"] = json!("tk_1");
-    let e = import(&caller, &system, &p, NOW).unwrap_err();
+    let e = in_order(&caller, &system, &p).unwrap_err();
     assert!(
         e.contains("\"dms.bad_params\"") && e.contains("\"param\":\"upload\"") && e.contains("ticket"),
         "{e}"
@@ -414,10 +425,10 @@ fn no_error_of_import_names_a_hash() {
     let (caller, system) = hosts(vec![]);
     let mut p = params();
     p["concerns"] = json!(["c9"]);
-    errors.push(import(&caller, &system, &p, NOW).unwrap_err());
+    errors.push(in_order(&caller, &system, &p).unwrap_err());
     let mut p = params();
     p["upload"] = json!("x");
-    errors.push(import(&caller, &system, &p, NOW).unwrap_err());
+    errors.push(in_order(&caller, &system, &p).unwrap_err());
     let (mut caller, mut system) = hosts(vec![]);
     caller.rooms = json!({ "dms-nobody": "room-nobody" });
     system.rooms = caller.rooms.clone();
@@ -447,14 +458,17 @@ fn import_refuses_the_room_of_a_scan_source() {
         json!({ "id": ROOM, "types": [{ "type": "base:Room" }], "references": { "scanSource": [SRC], "channel": [SRC] } }),
     );
     let p = json!({ "ticket": "tk_1", "mediaType": "application/pdf", "room": ROOM });
-    // a caller without any right at the room (an importer cannot read rooms, so `may` answers
-    // false there) is refused all the same: the carrier reads the room
-    let e = import(&caller, &system, &p, NOW).unwrap_err();
-    assert!(e.contains("\"dms.reserved_room\"") && e.contains("\"status\":409"), "{e}");
+    // a caller the kernel does not let create there gets the kernel's refusal of the create, as
+    // for a room that does not exist: nothing tells it what the room is
+    caller.rights = Some(vec![]);
+    let e = in_order(&caller, &system, &p).unwrap_err();
+    assert!(e.contains("\"rights.denied\"") && !e.contains("reserved"), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
-    // with the right to create documents there, the same
+    // with the right to create documents there, the module's refusal, after the create, which
+    // the refusal takes back
+    caller.rights = None;
     caller.may_on.push((ROOM.into(), "create@dms:Document".into()));
-    let e = import(&caller, &system, &p, NOW).unwrap_err();
+    let e = in_order(&caller, &system, &p).unwrap_err();
     assert!(e.contains("\"dms.reserved_room\"") && e.contains("\"status\":409"), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
     // with channel, the same room is where the document goes
@@ -470,7 +484,7 @@ fn import_into_a_channel() {
     let (caller, system) = hosts(vec![]);
     let mut p = params();
     p["channel"] = json!(SRC);
-    assert_eq!(import(&caller, &system, &p, NOW).unwrap(), json!({ "id": DOC }));
+    assert_eq!(in_order(&caller, &system, &p).unwrap(), json!({ "id": DOC }));
     assert_eq!(caller.ops()[0]["room"], ROOM);
     assert_eq!(system.orders.borrow()[0], json!([{ "op": "hold", "id": SRC }]));
     assert_eq!(
@@ -658,7 +672,7 @@ fn channel_parameters_are_checked() {
         (json!({ "ticket": "u", "mediaType": "a/b", "channel": "not-an-id" }), "channel"),
         (json!({ "ticket": "u", "mediaType": "a/b", "channel": 5 }), "channel"),
     ] {
-        let e = import(&caller, &system, &p, NOW).unwrap_err();
+        let e = in_order(&caller, &system, &p).unwrap_err();
         assert!(
             e.contains(&format!("\"param\":\"{param}\"")) && e.contains("dms.bad_params"),
             "{param}: {e}"
@@ -678,10 +692,7 @@ fn duplicates_in_the_same_channel_by_channel_or_source() {
         let caller = caller.with("old", json!({ "id": "old" }));
         let mut p = params();
         p["channel"] = json!(SRC);
-        assert_eq!(
-            import(&caller, &system, &p, NOW).unwrap(),
-            json!({ "id": DOC, "duplicateOf": "old" })
-        );
+        assert_eq!(in_order(&caller, &system, &p).unwrap(), json!({ "id": DOC, "duplicateOf": "old" }));
         assert_eq!(system.ops().last().unwrap()["to"], "old");
     }
     // another channel: stored, pointing to the original
@@ -707,7 +718,7 @@ fn import_refuses_the_room_of_a_channel() {
         json!({ "id": "ch", "types": [{ "type": "dms:Channel" }], "references": { "channelRoom": ["room-ch"] } }),
     );
     let p = json!({ "ticket": "tk_1", "mediaType": "application/pdf", "room": "room-ch" });
-    let e = import(&caller, &system, &p, NOW).unwrap_err();
+    let e = in_order(&caller, &system, &p).unwrap_err();
     assert!(e.contains("\"dms.reserved_room\""), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
 }
@@ -801,7 +812,7 @@ fn import_refuses_the_parameter_source() {
         for (k, v) in extra.as_object().unwrap() {
             p[k] = v.clone();
         }
-        let e = import(&caller, &system, &p, NOW).unwrap_err();
+        let e = in_order(&caller, &system, &p).unwrap_err();
         assert!(
             e.contains("\"dms.bad_params\"") && e.contains("\"param\":\"source\"") && e.contains("\"status\":400") && e.contains("channel"),
             "{extra}: {e}"
@@ -814,7 +825,7 @@ fn import_refuses_the_parameter_source() {
     let (caller, system) = hosts(vec![]);
     let mut p = params();
     p["source"] = Value::Null;
-    assert_eq!(import(&caller, &system, &p, NOW).unwrap(), json!({ "id": DOC }));
+    assert_eq!(in_order(&caller, &system, &p).unwrap(), json!({ "id": DOC }));
     assert_eq!(caller.ops()[0]["room"], ROOM);
 }
 
@@ -825,7 +836,7 @@ fn import_refuses_types_of_other_modules() {
     let (caller, system) = hosts(vec![]);
     let mut p = params();
     p["types"] = json!(["mail:Mail"]);
-    let e = import(&caller, &system, &p, NOW).unwrap_err();
+    let e = in_order(&caller, &system, &p).unwrap_err();
     assert!(e.contains("\"dms.bad_params\"") && e.contains("\"types\""), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
 }

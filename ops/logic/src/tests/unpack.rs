@@ -62,7 +62,9 @@ fn stored(id: &str, path: &str, sha: &str, archive_sha: Option<&str>, frozen: bo
 
 /// The unpacker (reads the archive, writes its work type, has `derive`) and the carrier.
 fn hosts(view: Value, parts: Vec<Value>) -> (Fake, Fake) {
-    let mut caller = Fake::new(json!({ "id": ID }));
+    // the caller reads the archive with its types: the kernel answers a right on one type only
+    // for an object that carries it
+    let mut caller = Fake::new(view.clone());
     caller.may_on = vec![(ID.into(), format!("write@{UNPACK_PENDING}")), (ID.into(), "derive".into())];
     let mut system = Fake::new(view).creating(json!({ PART0: "part-0", PART1: "part-1" }));
     system.me = CARRIER_ACCOUNT.into();
@@ -162,24 +164,16 @@ fn an_archive_not_up_for_unpacking_is_refused() {
 
 #[test]
 fn a_gone_archive_or_one_without_content_is_done() {
-    // gone before a part was stored: nothing tells it from an unknown id
+    // a gone archive leaves nothing to tell it by: the answer for an unknown id, also with parts
     let (mut caller, mut system) = hosts(archive("application/zip", &[]), vec![]);
     system.views.clear();
     caller.views.clear();
     let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
     assert_eq!(e, crate::not_found(ID));
-    // gone after: the unpacker reads a part it stored and has its rights there
-    let p = stored("p-1", "a.pdf", "sha-a", Some("abc"), false);
-    caller.query_items.push(p.clone());
+    caller.query_items.push(stored("p-1", "a.pdf", "sha-a", Some("abc"), false));
     caller.typed_queries = true;
-    let e = add_parts(&caller, &system, &params(vec![part("b.pdf", 1)]), NOW).unwrap_err();
-    assert_eq!(e, crate::not_found(ID), "without the unpacker's rights at the part");
-    caller.may_on.push(("p-1".into(), format!("write@{UNPACK_PENDING}")));
-    caller.may_on.push(("p-1".into(), "derive".into()));
-    let out = add_parts(&caller, &system, &params(vec![part("b.pdf", 1)]), NOW).unwrap();
-    assert_eq!(out, json!({ "id": ID, "done": "document_gone" }));
-    let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
-    assert_eq!(out, json!({ "id": ID, "done": "document_gone" }));
+    let e = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap_err();
+    assert_eq!(e, crate::not_found(ID));
     assert!(system.ops().is_empty() && caller.ops().is_empty());
     let mut view = archive("application/zip", &[]);
     view.as_object_mut().unwrap().remove("content");
@@ -187,6 +181,27 @@ fn a_gone_archive_or_one_without_content_is_done() {
     let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
     assert_eq!(out, json!({ "id": ID, "done": "no_content" }));
     assert_eq!(system.ops(), vec![json!({ "op": "detach", "id": ID, "type": UNPACK_PENDING })]);
+}
+
+/// A closed archive (no `dms:UnpackPending` any more, for example the repeat of a `finishUnpack`
+/// whose answer was lost) is `dms.unpack_closed` for the full unpacker profile: the kernel answers
+/// `write@dms:UnpackPending` `false` there, so the module does not ask it.
+#[test]
+fn a_closed_archive_is_closed_for_the_unpacker() {
+    let closed = without(archive("application/zip", &[]), UNPACK_PENDING);
+    let (mut caller, system) = hosts(closed.clone(), vec![]);
+    caller.views.insert(ID.into(), closed);
+    let e = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.unpack_closed", "{e}");
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.unpack_closed", "{e}");
+    assert!(system.ops().is_empty());
+    // a document that is no archive
+    let pdf = without(archive("application/pdf", &[]), UNPACK_PENDING);
+    let (mut caller, system) = hosts(pdf.clone(), vec![]);
+    caller.views.insert(ID.into(), pdf);
+    let e = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.not_an_archive", "{e}");
 }
 
 #[test]

@@ -98,7 +98,7 @@ use serde_json::{Map, Value, json};
 
 use crate::archives::{ARCHIVE_SHA, detach_pending, has_failure, is_pending, part_sha, pending_sha};
 use crate::loose::{LOOSE_OF, MAX_PART_LEVEL, is_loose_of, part_form, place_in_rest};
-use crate::records::{DONE_DOCUMENT_GONE, DONE_NO_CONTENT, check_content, done};
+use crate::records::{DONE_NO_CONTENT, check_content, done};
 use crate::render::{has_data_uri, is_plain_name};
 use crate::view::{attribute, container_of, content_sha, has_type, is_frozen, listed, media_type, rooms_of};
 use crate::{
@@ -183,28 +183,32 @@ enum Start {
 /// Check 2 of `addParts` and `finishUnpack`.
 ///
 /// The archive is read as the caller first: an id the caller cannot read (unknown, deleted, or not
-/// readable for it) is [`crate::not_found`], the same answer for all three. Nothing of a deleted
-/// archive is left that the caller reads (its work type and log were parts of it), so a deleted
-/// archive is told from an unknown id only by what the caller reads itself: see [`unseen`].
+/// readable for it) is [`crate::not_found`], the same answer for all three, and for every caller.
+/// Nothing of a deleted archive is left to tell it by (its work type and log were parts of it), so
+/// a gone archive is always `object.not_found`, never `done: "document_gone"`. The caller's rights
+/// come before the archive's state: `derive` first; `write` on `dms:UnpackPending` as soon as the
+/// carrier's view shows the type attached (the kernel answers a right on one type `false` for an
+/// object that does not carry it, so it is not asked of a closed archive).
 fn start(caller: &dyn Host, system: &dyn Host, id: &str) -> Result<Start, String> {
-    match caller.get(id) {
-        Ok(_) => {}
-        Err(e) if is_not_found(&e) => return unseen(caller, id).map(Start::Answer),
-        Err(e) => return Err(e),
-    }
-    // the caller's rights before anything of the archive's state is told
-    if !caller.may(id, &format!("write@{UNPACK_PENDING}"))? || !caller.may(id, "derive")? {
-        return Err(error(
+    crate::read_as_caller(caller, id)?;
+    let denied = || {
+        error(
             "rights.denied",
             "unpacking needs the right to write dms:UnpackPending and derive on the archive",
             json!({ "id": id, "hint": "use the account of a drone with the profile dms:unpacker" }),
-        ));
+        )
+    };
+    if !caller.may(id, "derive")? {
+        return Err(denied());
     }
     let view = match system.get(id) {
         Ok(v) => v,
         Err(e) if is_not_found(&e) => return Err(crate::not_found(id)),
         Err(e) => return Err(e),
     };
+    if is_pending(&view) && !caller.may(id, &format!("write@{UNPACK_PENDING}"))? {
+        return Err(denied());
+    }
     let Some(sha) = content_sha(&view).map(String::from) else {
         // content removed since the work was attached: nothing to unpack
         if is_pending(&view) && !has_failure(&view) {
@@ -236,28 +240,6 @@ fn start(caller: &dyn Host, system: &dyn Host, id: &str) -> Result<Start, String
         view,
         sha,
     }))
-}
-
-/// An archive the caller cannot read: unknown, deleted, or not readable for it. With a part of it
-/// that the caller reads (`archiveId` the id) and the unpacker's rights on that part (`write` on
-/// `dms:UnpackPending` and `derive`), the archive was there and the caller unpacked it:
-/// `done: "document_gone"`. Every other caller, and an unpacker before the first part is stored,
-/// gets [`crate::not_found`], the answer for an unknown id. Unpackers read every document, so for
-/// them an archive they cannot read is a deleted one; the answer depends only on what the caller
-/// reads, never on the archive.
-fn unseen(caller: &dyn Host, id: &str) -> Result<Value, String> {
-    let filter = json!({ "where": format!("archiveId = {}", quote(id)), "limit": 1 });
-    let part = caller
-        .query(DOCUMENT, &filter)
-        .ok()
-        .and_then(|f| f["items"].get(0).and_then(|v| v["id"].as_str()).map(String::from));
-    let unpacker = |p: &str| -> bool {
-        caller.may(p, &format!("write@{UNPACK_PENDING}")).unwrap_or(false) && caller.may(p, "derive").unwrap_or(false)
-    };
-    match part {
-        Some(p) if unpacker(&p) => Ok(done(id, DONE_DOCUMENT_GONE)),
-        _ => Err(crate::not_found(id)),
-    }
 }
 
 /// The unpacking failed for good: the kernel's failure stands until it is resolved.

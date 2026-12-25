@@ -18,13 +18,22 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
     to a clerk in the module room) and an unreadable document with `object.not_found`;
   - `render` added the hint `check the id` to an unknown id;
   - `addParts` and `finishUnpack` answered an unknown id `done: "document_gone"`, even to an
-    account without the unpacker profile, and an unreadable archive `object.not_found`; they now
-    also ask the unpacker's rights before telling the archive's state (`dms.not_an_archive`,
-    `dms.unpack_closed`, `dms.failure_open`, `done: "no_content"`);
+    account without the unpacker profile, and an unreadable archive `object.not_found`; a gone
+    archive is now always `object.not_found`. They ask `derive` before telling the archive's state
+    (`dms.not_an_archive`, `dms.unpack_closed`, `dms.failure_open`, `done: "no_content"`), and
+    `write` on `dms:UnpackPending` once the archive carries the type (the kernel answers that
+    right `false` at an archive without it, so a closed archive stays `dms.unpack_closed` for the
+    unpacker);
   - `import` answered a channel the caller can neither read nor deliver into with `rights.denied`
     or the channel's type, and an unknown one with `dms.bad_channel`; it now answers
-    `dms.bad_channel` for both. A `room` given to `import` is checked for being a channel's or a
-    reserved room only for a caller that may create documents there;
+    `dms.bad_channel` for both;
+  - `import` with `room` told any caller whether the room is a channel's or a reserved room. The
+    room is now checked as the carrier after the caller's create, in the same order, and the
+    refusal takes the create back: a caller the kernel does not let create there gets the
+    kernel's refusal of the create (as for a room that does not exist), not `dms.channel_room` or
+    `dms.reserved_room`;
+  - `retry` and `dismiss` on a document the caller reads but the module's carrier cannot read
+    answer `object.not_found` (before: the kernel's error of the carrier's read);
   - `acceptFailure` accepted a failure mark the caller cannot read; it now answers as for an id
     that is no mark.
   `file`, `alignRooms`, `releaseFromChannel`, `returnToChannel` and `deleteChannel` answer with
@@ -34,14 +43,17 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 ### Fixed
 
-- **`done: "document_gone"` only for the drone or clerk whose work it ends.** It is answered when
-  the caller cannot read the document but reads its own work item: the renderer a rendering
-  record it may write (`render`), the unpacker a part already stored from the archive with the
-  unpacker's rights on it (`addParts`, `finishUnpack`), a clerk in the module room or the
-  preparation responsible a record of the document (`retry`, `dismiss`). Records are deleted only
-  when the module's carrier does not see the document either. Otherwise a deleted document
-  answers `object.not_found`; drones with their profile read every document and read that 404 as
-  `done` (drone contract, section 4, "Gone documents").
+- **`done: "document_gone"` only for the renderer or clerk whose work it ends.** It is answered
+  when the caller cannot read the document but reads its own work item: the renderer a rendering
+  record it may write (`render`), a clerk in the module room or the preparation responsible a
+  record of the document (`retry`, `dismiss`). Records are deleted only when the module's carrier
+  does not see the document either, so such a caller can tell a deleted document from an
+  unreadable one by the healing; the record names the document anyway. Otherwise a deleted
+  document answers `object.not_found`, and `addParts` and `finishUnpack` always do; drones with
+  their profile read every document and read that 404 as `done` (drone contract, section 4,
+  "Gone documents").
+- **`deleteChannel` says "not a channel" before asking `write@dms:Channel`**, which the kernel
+  answers `false` for an object without the type.
 - **`object.not_found` raised by the module carries status 404** in its error (400 before).
 
 ## 0.7.0-alpha.9 (2026-12-25)

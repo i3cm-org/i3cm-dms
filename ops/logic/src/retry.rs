@@ -110,12 +110,12 @@ pub fn check_retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
 fn unseen(caller: &dyn Host, system: &dyn Host, id: &str, what: What) -> Result<Retry, String> {
     let mut records = vec![];
     for t in [RENDER_RECORD, UNPACK_RECORD] {
-        records.extend(
-            crate::records::find_record_ids(caller, t, id)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|r| (r, t)),
-        );
+        let found = match crate::records::find_record_ids(caller, t, id) {
+            Ok(f) => f,
+            Err(e) if is_not_found(&e) => vec![],
+            Err(e) => return Err(e),
+        };
+        records.extend(found.into_iter().map(|r| (r, t)));
     }
     let entitled = !records.is_empty()
         && (is_clerk_in(caller, &module_room(caller)?)?

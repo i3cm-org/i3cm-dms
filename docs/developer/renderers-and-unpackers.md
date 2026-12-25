@@ -213,8 +213,8 @@ earlier version (`needsUnpack`, records) does not work against 0.7.0.
    clerk's `retry`. `dms.too_deep` is a final failure; it should not occur since 0.7.0-alpha.3
    (see nesting below).
 7. `{id, done: "no_content"}` or `{id, done: "document_gone"}`: release the lock and take the
-   next archive. Since 0.7.0-alpha.10 an archive deleted before its first part was stored answers
-   `object.not_found` (404): read it the same. `dms.content_changed`: the archive got new content; release the lock, it comes
+   next archive. Since 0.7.0-alpha.10 a deleted archive answers `object.not_found` (404) instead
+   of `done: "document_gone"`: read it the same. `dms.content_changed`: the archive got new content; release the lock, it comes
    back with the new hash.
 
 **Nesting.** The kernel nests parts at most four levels below the outermost archive. The files of
