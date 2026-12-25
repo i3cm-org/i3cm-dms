@@ -4,6 +4,28 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.14 (unreleased)
+
+### Fixed
+
+- **Deleting objects with an open task under `tasks` 0.8.** From `tasks` 0.8 an open task, or one
+  with a role, carries the marks `tasks:Open` and, once escalated, `tasks:Escalation`; the kernel
+  asks `delete` on every type of an object it deletes, the marks included, which the module's
+  carrier does not hold. Every delete of the module that can meet a task part (its own task on a
+  channel in `deleteChannel`, on rendering and unpacking records, on failure marks of
+  `upgradeStock`; and a task anyone attached to a document, a part of an archive or an image) was
+  refused, and with it the whole order. Now the same order takes `tasks:Task` off first, with its
+  links, right before the delete (the marks go with it), from the object as read immediately
+  before. Nothing else changes: the task went with its object before, and does now. A task with the
+  role of another module, or with a parent, subtasks or a recurrence, is not taken off (the rules
+  of `tasks` refuse it to the module's carrier); `deleteChannel` still refuses a channel with a
+  task that is not the module's (`dms.foreign_task`). Works with `tasks` 0.7 as well. The counts
+  of deleted objects (`deleted`, `partsDeleted`) count deletions only.
+- **The marks of a task are no type of another module.** `deleteChannel`, `adoptChannel`,
+  `releaseChannel`, `releaseFromChannel` and `returnToChannel` no longer take `tasks:Open` or `tasks:Escalation` on
+  an object (as a caller who reads them sees it) for a type by which another module owns it; like
+  `tasks:Task`, they belong to the task part.
+
 ## 0.7.0-alpha.13 (2026-12-25)
 
 ### Changed

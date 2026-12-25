@@ -14,7 +14,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.13", minKernel: "0.13.0" };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.14", minKernel: "0.13.0" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -242,7 +242,8 @@ export const profiles: ProfileDef[] = [
     /**
      * the tasks of the module's processes: attached to channels with a fault in the rooms the module
      * made (under `dms`), and to records given up and final failure marks (in `dms-work`); kept
-     * up to date and detached again; deleting such an object deletes its task part with it
+     * up to date and detached again; before deleting an object with a task part (also one someone
+     * else attached to a document, part or image in these rooms) the same order detaches it
      */
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["tasks:Task"], room: "dms" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["tasks:Task"], room: "dms-work" } ] },

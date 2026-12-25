@@ -400,8 +400,14 @@ of the object's kind is the module's: a task part with another role, or a task
 of the module with a parent, subtasks or a recurrence, is never written,
 detached or doubled. A write the carrier may not make (`may` refuses
 `create`, `write` or `delete` on `tasks:Task`) is skipped; the object's own
-write stands. An object deleted takes its task part with it; the module orders
-no `detach` before a delete. The document itself never carries a task of
+write stands. An object deleted takes its task part with it: since
+0.7.0-alpha.14 the module orders the `detach` of `tasks:Task` (with its links)
+right before the delete, in the same order, from the object as read
+immediately before; from `tasks` 0.8 an open task carries the marks
+`tasks:Open` and `tasks:Escalation`, which the kernel would ask `delete` on and
+which go with the detach. A task with the role of another module, or with a
+parent, subtasks or a recurrence, is left to the delete alone (`tasks` would
+refuse its detach). The document itself never carries a task of
 `dms`: it may be frozen, the records are `@noFreeze`.
 
 The attach writes `tasks:Task` with its `role` in one operation (`tasks`

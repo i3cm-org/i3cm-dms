@@ -749,7 +749,8 @@ errors in the client contract
   (`object.frozen`), without documents at `imports` or `arrivals`
   (`dms.source_in_use`, `documents`), without a task part that is not the
   module's (`dms.foreign_task`, since 0.6.0-alpha.3; the module's own task goes
-  with the channel), without a type of another module (since 0.7.0-alpha.5,
+  with the channel, since 0.7.0-alpha.14 detached in the same order right before
+  the delete), without a type of another module (since 0.7.0-alpha.5,
   `dms.channel_foreign_type`, 409, naming `type`: another module's carrier
   attached it to the channel; the kernel asks `delete` on every explicit type
   both to delete an object and to detach a type, and the module's carrier holds

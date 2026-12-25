@@ -254,7 +254,7 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
     let records = find_records(system, RENDER_RECORD, id)?;
     // without content there is nothing to render: the record goes, the texts stay
     if !view.get("content").is_some_and(Value::is_object) {
-        let ops: Vec<Value> = records.iter().map(|(r, _)| json!({ "op": "delete", "id": r })).collect();
+        let ops: Vec<Value> = records.iter().flat_map(|(r, rv)| crate::task::delete_ops(r, rv)).collect();
         if !ops.is_empty() {
             system.order(&Value::Array(ops)).map_err(locked)?;
         }
@@ -285,8 +285,8 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
             ));
         }
     }
-    for (r, _) in records.iter().skip(1) {
-        ops.push(json!({ "op": "delete", "id": r }));
+    for (r, rv) in records.iter().skip(1) {
+        ops.extend(crate::task::delete_ops(r, rv));
     }
     ops.extend(crate::mdplain::end_md_texts(id, view));
     let mut kept = 0;
@@ -305,7 +305,7 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
         if is_frozen(&iv) {
             kept += 1;
         } else {
-            ops.push(json!({ "op": "delete", "id": image }));
+            ops.extend(crate::task::delete_ops(&image, &iv));
         }
     }
     if has_type(view, RENDITION) && !is_frozen(view) {
@@ -353,7 +353,7 @@ fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
         return Ok(json!({ "id": id, "kept": parts.kept, "more": true }));
     }
     // the records and the attached state of versions before 0.7.0 go
-    ops.extend(records.iter().map(|(r, _)| json!({ "op": "delete", "id": r })));
+    ops.extend(records.iter().flat_map(|(r, rv)| crate::task::delete_ops(r, rv)));
     if has_type(view, UNPACK) {
         ops.push(json!({ "op": "detach", "id": id, "type": UNPACK }));
     }
@@ -615,7 +615,7 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
                 Some(d) => gone(system, d)?,
             };
             if orphan {
-                ops.push(json!({ "op": "delete", "id": record }));
+                ops.extend(crate::task::read_delete_ops(system, record));
             } else if let (Some(d), false) = (document, *linked) {
                 // a record whose end `document` was ended while its document is there: the work
                 // lists read the document's mark of new content only through that end, so it gets
@@ -648,7 +648,7 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             if is_frozen(&view) {
                 kept += 1;
             } else {
-                ops.push(json!({ "op": "delete", "id": o }));
+                ops.extend(crate::task::delete_ops(o, &view));
             }
         }
         page.next

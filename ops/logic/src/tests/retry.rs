@@ -488,8 +488,9 @@ fn with_task(mut v: Value, role: &str) -> Value {
 }
 
 /// Starting the work again takes the task of a rendering or unpacking given up off its record, in
-/// the same order as the reset; another module's task part stays; a record deleted by
-/// `sweepRecords` takes its task part with it (no detach before the delete).
+/// the same order as the reset; another module's task part stays; a record that `retry` deletes
+/// takes its task part with it, detached first in the same order (the mark `tasks:Open` of
+/// `tasks` 0.8 goes with it; the kernel refuses the delete of an object that still carries it).
 #[test]
 fn retry_takes_the_task_off_a_record_given_up() {
     let given_up = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3 });
@@ -530,6 +531,70 @@ fn retry_takes_the_task_off_a_record_given_up() {
     run(&clerk("r-a"), &system, "unpack").unwrap();
     let ops = system.ops();
     assert!(ops.contains(&json!({ "op": "delete", "id": UREC })), "{ops:?}");
+}
+
+/// A record with an open task of `tasks` 0.8: the task part and its mark `tasks:Open`.
+fn with_open_task(v: Value, role: &str) -> Value {
+    let mut v = with_task(v, role);
+    v["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Open" }));
+    v
+}
+
+/// The detach of the task part of `id`, then its delete.
+fn detached_and_deleted(id: &str) -> Vec<Value> {
+    let mut ops = crate::task::detach_ops(id);
+    ops.push(json!({ "op": "delete", "id": id }));
+    ops
+}
+
+/// `retry` deletes a record given up whose task is open under `tasks` 0.8: the task part is
+/// detached right before the delete, in the same order, for a rendering record of a document
+/// without content and for an unpacking record of an earlier version; a part with an open task
+/// someone attached goes the same way.
+#[test]
+fn retry_detaches_an_open_task_before_deleting_a_record() {
+    let given_up = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3 });
+    let mut view = doc("application/pdf", &[], json!({}));
+    view["content"] = Value::Null;
+    let mut system = carrier(
+        view,
+        vec![with_open_task(record(RR, RREC, ID, given_up), "dms:preparationResponsible")],
+    );
+    // without the detach the fake kernel refuses the delete
+    let e = crate::Host::order(&system, &json!([{ "op": "delete", "id": RREC }])).unwrap_err();
+    assert!(e.contains("tasks:Open"), "{e}");
+    system.poisoned.set(false);
+    system.orders.borrow_mut().clear();
+    system.live = true;
+    let out = run(&clerk("r-a"), &system, "render").unwrap();
+    assert_eq!(out, json!({ "id": ID, "done": "no_content" }));
+    assert_eq!(system.ops(), detached_and_deleted(RREC));
+
+    let mut system = carrier(
+        doc("application/zip", &[], json!({ "parts": ["p1"] })),
+        vec![with_open_task(
+            record(
+                UR,
+                UREC,
+                ID,
+                json!({ "unpackOutcome": "failed", "unpackTries": 3, "unpackParts": 0, "unpackBytes": 0 }),
+            ),
+            "dms:preparationResponsible",
+        )],
+    )
+    .with("p1", {
+        // a task of an earlier version of `tasks`, without a role, open
+        let mut p = part("p1", ID, false);
+        p["parts"] = json!([]);
+        with_open_task(p, "")
+    });
+    system.live = true;
+    run(&clerk("r-a"), &system, "unpack").unwrap();
+    let ops = system.ops();
+    let mut want = detached_and_deleted("p1");
+    want.extend(detached_and_deleted(UREC));
+    assert_eq!(ops[..want.len()].to_vec(), want, "{ops:?}");
+    assert_eq!(crate::task::deletions(&ops), 2);
 }
 
 /// `dismiss` accepts a rendering or unpacking given up without trying again: the record is closed

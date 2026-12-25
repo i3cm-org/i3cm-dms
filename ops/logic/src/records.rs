@@ -600,7 +600,7 @@ pub fn settle_ops(system: &dyn Host, id: &str, caught: &[&str]) -> Result<(Vec<V
     ] {
         for (r, rv) in find_records(system, kind, id)? {
             if kind == UNPACK_RECORD && since_types && !caught.contains(&r.as_str()) {
-                ops.push(json!({ "op": "delete", "id": r }));
+                ops.extend(crate::task::delete_ops(&r, &rv));
                 done.removed += 1;
             } else if wanted {
                 let up = caught_up(&r, &rv, kind, caught, &document);
@@ -633,7 +633,7 @@ pub fn settle_ops(system: &dyn Host, id: &str, caught: &[&str]) -> Result<(Vec<V
                     ops.push(json!({ "op": "update", "id": r, "types": { kind: { CAUGHT_UP: true } } }));
                 }
             } else {
-                ops.push(json!({ "op": "delete", "id": r }));
+                ops.extend(crate::task::delete_ops(&r, &rv));
                 done.removed += 1;
             }
         }
@@ -835,7 +835,7 @@ pub fn heal_gone(system: &dyn Host, id: &str) -> Result<Value, String> {
     let mut ops = vec![];
     for type_ in [RENDER_RECORD, UNPACK_RECORD] {
         for r in find_record_ids(system, type_, id)? {
-            ops.push(json!({ "op": "delete", "id": r }));
+            ops.extend(crate::task::read_delete_ops(system, &r));
         }
     }
     order(system, ops)?;
@@ -848,7 +848,7 @@ pub fn extra_record_ops(state: &RecordState) -> Vec<Value> {
         .records
         .iter()
         .skip(1)
-        .map(|(r, _)| json!({ "op": "delete", "id": r }))
+        .flat_map(|(r, rv)| crate::task::delete_ops(r, rv))
         .collect()
 }
 

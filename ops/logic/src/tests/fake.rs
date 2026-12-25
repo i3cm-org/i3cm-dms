@@ -152,6 +152,9 @@ pub struct Fake {
     pub detached: Rc<RefCell<Detached>>,
 }
 
+// the marks `tasks` 0.8 puts on an open task (`@requires(Task)`), detached with `tasks:Task`
+use crate::task::TASK_MARKS;
+
 /// The values of detached types, by object id and type.
 pub type Detached = HashMap<(String, String), serde_json::Map<String, Value>>;
 
@@ -898,6 +901,7 @@ impl Host for Fake {
                 }
             }
         }
+        self.check_task_marks(ops)?;
         self.check_rights(real)?;
         if self.live {
             self.apply(real)?;
@@ -916,6 +920,46 @@ impl Host for Fake {
 }
 
 impl Fake {
+    /// The marks of an open task from `tasks` 0.8 ([`TASK_MARKS`]): the kernel asks `delete` on
+    /// every type of an object it deletes, the marks included, which no carrier of `dms` holds. A
+    /// `delete` of an object that carries one is refused (`rights.denied`, with `art`, `type` and
+    /// `op_index`) unless the same order detached `tasks:Task` from it before (the marks go with
+    /// it, as `tasks` detaches them).
+    fn check_task_marks(&self, ops: &Value) -> Result<(), String> {
+        let mut detached: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (i, op) in ops
+            .get("ops")
+            .unwrap_or(ops)
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            let Some(id) = op["id"].as_str() else { continue };
+            match op["op"].as_str() {
+                Some("detach") if op["type"] == crate::task::TASK => {
+                    detached.insert(id.to_string());
+                }
+                Some("delete") if !detached.contains(id) => {
+                    let mark = self
+                        .current(id)
+                        .and_then(|v| TASK_MARKS.iter().find(|m| crate::view::has_type(&v, m)).copied());
+                    if let Some(m) = mark {
+                        self.poisoned.set(true);
+                        return Err(error(
+                            "rights.denied",
+                            "no delete on a type of the object",
+                            json!({ "id": id, "art": "delete", "type": m, "op_index": i }),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Makes this identity and `other` live with one shared state, as two identities of one call:
     /// what one orders, the other reads. This identity's objects (`views`, and the records among its
     /// `query_items`) are known to both.
@@ -1072,9 +1116,11 @@ impl Fake {
                         ));
                     }
                     self.keep_detached(id, t, &v);
+                    // `tasks` detaches its marks with the task, in the same order
+                    let marks: &[&str] = if t == crate::task::TASK { &TASK_MARKS } else { &[] };
                     for key in ["types", "parts"] {
                         if let Some(a) = v[key].as_array_mut() {
-                            a.retain(|x| x["type"] != t);
+                            a.retain(|x| x["type"] != t && !marks.iter().any(|m| x["type"] == *m));
                         }
                     }
                 }

@@ -36,6 +36,7 @@ render and unpack documents.
 | 0.7.0-alpha.11 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.12 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.13 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.14 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later; needed with `tasks` 0.8 | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -115,9 +116,23 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.7.0-alpha.13
+## Upgrading to 0.7.0-alpha.14
 
 > Not released yet; describes the state of the main line.
+
+From 0.7.0-alpha.13: upgrade the module; no data changes, no new rights and no new `upgradeStock`
+step. Upgrade `dms` to this version before, or together with, the module `tasks` 0.8: from that
+version an open task carries marks of `tasks` (`tasks:Open`, `tasks:Escalation`) that the module's
+carrier may not delete, and earlier versions of `dms` failed to delete any of their objects that
+carried an open task (a channel in `deleteChannel`, a record, a failure mark in `upgradeStock`
+with `retryFailed`, a part of an archive, an image of an earlier `md`). This version takes
+`tasks:Task` off in the same order before such a delete; it works with `tasks` 0.7 as well.
+Such a refusal wrote nothing (the kernel aborts the whole order): repeat the call that failed
+after the upgrade. A task with the role of another module, or one with a parent, subtasks or a
+recurrence, is still not taken off: a delete of its object stays refused until its owner takes it
+off. From an earlier version: first follow the section for 0.7.0-alpha.13.
+
+## Upgrading to 0.7.0-alpha.13
 
 From 0.7.0-alpha.12: upgrade the module; no data changes and no new `upgradeStock` step. The id
 lists of `upgradeStock` (`failedIds`, `unmarkedIds`, `openIds`, `unmigratableIds`) now name only

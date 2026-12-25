@@ -472,3 +472,36 @@ fn a_given_up_record_of_a_kind_the_new_content_has_not_loses_its_task() {
     host.views.insert("d9".into(), document("application/pdf"));
     assert_eq!(plan(&host, Kind::Render, "rr1", &rec).1, Outcome::Updated);
 }
+
+/// What goes in front of a delete: the detach of a task part (its links first) when the carrier
+/// can take it off; nothing without a part, for the role of another module, or for a part with a
+/// parent, subtasks or a recurrence. The delete itself follows.
+#[test]
+fn a_task_part_is_detached_before_a_delete_where_the_carrier_may() {
+    use crate::task::{before_delete, delete_ops, deletions, detach_ops};
+    let delete = json!({ "op": "delete", "id": "m1" });
+    assert!(before_delete("m1", &mark(None)).is_empty());
+    assert_eq!(delete_ops("m1", &mark(None)), vec![delete.clone()]);
+    for role in [Some(ROLE_STOCK), Some("dms:otherRole"), Some(" "), None] {
+        let mut t = json!({ "subject": "s", "status": "open" });
+        if let Some(r) = role {
+            t["role"] = json!(r);
+        }
+        let mut want = detach_ops("m1");
+        assert_eq!(before_delete("m1", &mark(Some(t.clone()))), want, "{role:?}");
+        want.push(delete.clone());
+        let ops = delete_ops("m1", &mark(Some(t)));
+        assert_eq!(ops, want, "{role:?}");
+        assert_eq!(deletions(&ops), 1);
+    }
+    // the role of another module: only its carrier takes the task off
+    assert!(before_delete("m1", &mark(Some(json!({ "subject": "s", "status": "open", "role": "mail:owner" })))).is_empty());
+    // a parent, subtasks, a recurrence: `tasks` refuses the detach
+    let mut linked = mark(Some(json!({ "subject": "s", "status": "open", "role": ROLE_STOCK })));
+    linked["references"] = json!({ "subtasks": ["t2"] });
+    assert!(before_delete("m1", &linked).is_empty());
+    let recurring = mark(Some(
+        json!({ "subject": "s", "status": "open", "role": ROLE_STOCK, "recurrence": { "every": "week" } }),
+    ));
+    assert!(before_delete("m1", &recurring).is_empty());
+}

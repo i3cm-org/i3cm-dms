@@ -178,12 +178,13 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
             match host.get(&image) {
                 Ok(iv) if is_frozen(&iv) => images_kept += 1,
                 Err(e) if crate::is_not_found(&e) => {}
-                Ok(_) => images.push(image),
+                Ok(iv) => images.push((image, iv)),
                 Err(e) => return Err(e),
             }
         }
-        for image in &images {
-            ops.push(json!({ "op": "delete", "id": image }));
+        // a task part someone attached to an image is detached first, in the same order
+        for (image, iv) in &images {
+            ops.extend(crate::task::delete_ops(image, iv));
         }
     }
     let has_parts = !listed(&view, END_PARTS).is_empty() || !listed(&view, END_LOOSE_PARTS).is_empty();

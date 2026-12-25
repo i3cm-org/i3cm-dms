@@ -557,16 +557,18 @@ pub fn check_loose_writes(caller: &dyn Host, id: &str, taken: &[String]) -> Resu
 
 /// The deletions of the loose objects of a whole `id` that is gone (hook `onGone`): images and
 /// documents with `looseOf` equal to `id` that the carrier created, found by query as `system`, at
-/// most `limit`; frozen ones are left out (deleting them would fail the whole order).
+/// most `limit` deletions; frozen ones are left out (deleting them would fail the whole order). A
+/// task part on one is detached first, in the same order (not counted).
 pub fn loose_deletions(system: &dyn Host, id: &str, limit: usize) -> Result<Vec<Value>, String> {
     let mut ops = vec![];
+    let mut deleted = 0;
     let me = system.me()?;
     let filter = format!("{LOOSE_OF} = {}", quote(id));
     for type_ in [IMAGE, DOCUMENT] {
         let mut after: Option<String> = None;
         // frozen ones are passed over; a few pages at most
         for _ in 0..GONE_PAGES {
-            if ops.len() >= limit {
+            if deleted >= limit {
                 return Ok(ops);
             }
             let mut q = json!({ "where": filter, "limit": GONE_PAGE });
@@ -581,7 +583,7 @@ pub fn loose_deletions(system: &dyn Host, id: &str, limit: usize) -> Result<Vec<
                 .flatten()
                 .filter_map(|v| v.get("id").and_then(Value::as_str))
             {
-                if ops.len() >= limit {
+                if deleted >= limit {
                     return Ok(ops);
                 }
                 let view = match system.get(o) {
@@ -590,7 +592,8 @@ pub fn loose_deletions(system: &dyn Host, id: &str, limit: usize) -> Result<Vec<
                     Err(e) => return Err(e),
                 };
                 if is_loose_of(&view, id, &me) && !is_frozen(&view) {
-                    ops.push(json!({ "op": "delete", "id": o }));
+                    ops.extend(crate::task::delete_ops(o, &view));
+                    deleted += 1;
                 }
             }
             match page.get("next").and_then(Value::as_str) {

@@ -137,8 +137,13 @@ fn has_credentials(location: &str) -> bool {
 ///    with the count, to be filed or deleted first. Anything else left in its room makes the
 ///    kernel refuse the deletion of the room, and with it the whole order.
 ///
+/// A task part that is not the module's (another role, or none), or the module's with a `parent`,
+/// subtasks or a `recurrence`, is refused (`dms.foreign_task`): whoever attached it takes it off.
+///
 /// The order ends the links to the readers first (the module's hook ends their assignments at the
-/// room), then deletes the channel and its room. An assignment someone else made at the room makes
+/// room), detaches the module's own task of a channel with a fault (with it go the marks `tasks`
+/// 0.8 puts on an open task, which the carrier may not delete), then deletes the channel and its
+/// room. An assignment someone else made at the room makes
 /// the deletion of the room fail with the kernel's refusal: nothing is deleted then. The room of a
 /// scan source without `channelRoom` is taken from its `room` only when that room names this
 /// source at `scanSource` and no channel links it.
@@ -200,7 +205,8 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> R
         return Err(error("object.frozen", &format!("the {what} is frozen"), json!({ "id": id })));
     }
     // a task part of someone else (another role, or none) would go with the channel: refused; the
-    // module's own task of a failing channel goes with it
+    // module's own task of a failing channel goes with it, detached in the same order before the
+    // delete (from `tasks` 0.8 an open task carries marks the carrier may not delete)
     if matches!(
         crate::task::held(&view, crate::task::ROLE_INTAKE),
         crate::task::Held::Foreign | crate::task::Held::Blocked
@@ -231,22 +237,23 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> R
         .iter()
         .map(|r| json!({ "op": "unlink", "id": id, "end": crate::END_CHANNEL_READERS, "target": r }))
         .collect();
+    ops.extend(crate::task::before_delete(id, &view));
+    // a type neither identity reads (the kernel shows a type only to its readers): the kernel's
+    // refusal names it, but only a refusal of the channel's own delete (the kernel names the
+    // operation that failed, `op_index`) is about the channel's types
+    let at = ops.len();
     ops.push(json!({ "op": "delete", "id": id }));
     if let Some(r) = &room {
         ops.push(json!({ "op": "delete", "id": r }));
     }
-    // a type neither identity reads (the kernel shows a type only to its readers): the kernel's
-    // refusal names it, but only a refusal of the channel's own delete (the kernel names the
-    // operation that failed, `op_index`) is about the channel's types
-    let at = readers.len();
     system
         .order(&Value::Array(ops))
         .map_err(|e| denied_type(&e, at).map_or(e, |t| foreign_on_channel(id, &t)))?;
     Ok(json!({ "id": id, "room": room, "readers": readers.len() }))
 }
 
-/// An explicit type of the view outside `dms` and the base, not the task part (a task is handled
-/// on its own): a type another module attached to a channel.
+/// An explicit type of the view outside `dms` and the base, not the task part or its marks (a task
+/// is handled on its own): a type another module attached to a channel.
 fn attached_type(view: &Value) -> Option<String> {
     crate::channel::module_types(view, true)
         .into_iter()
@@ -265,8 +272,8 @@ fn denied_type(e: &str, at: usize) -> Option<String> {
         && p.get("art").and_then(Value::as_str) == Some("delete")
         && !t.starts_with("dms:")
         && !t.starts_with("base:")
-        && t != crate::task::TASK)
-        .then(|| t.to_string())
+        && !crate::task::is_task_type(t))
+    .then(|| t.to_string())
 }
 
 fn foreign_on_channel(id: &str, t: &str) -> String {

@@ -24,12 +24,21 @@
 //!
 //! **What the module leaves.** Only a part with the role of the object's kind is the module's. Any
 //! other part (another role, also another role of `dms`, or none) is someone else's: never changed
-//! or detached, and none is attached beside it (an object has one task part); counted as
-//! `foreign`. A part of the module that has a `parent`, subtasks or a `recurrence` would be refused
+//! or detached while the object stays, and none is attached beside it (an object has one task
+//! part); counted as `foreign`. A part of the module that has a `parent`, subtasks or a `recurrence` would be refused
 //! by the rules of `tasks`: left as it is, counted as `blocked`. A write the carrier may not make
 //! (no right, or no module `tasks`) is skipped and counted as `denied`: the task never stops the
-//! state of the object from being written. Deleting an object deletes its task part with it; the
-//! module does not detach before a delete. All writes go as the carrier `system`.
+//! state of the object from being written. All writes go as the carrier `system`.
+//!
+//! **Before a delete.** Wherever the module deletes an object that can carry a task part (its
+//! records, failure marks and channels, and documents, parts and images, to which anyone may have
+//! attached a task), the same order detaches `tasks:Task` first ([`before_delete`]), from the view
+//! read immediately before the delete: from `tasks` 0.8 an open task carries marks the kernel would
+//! ask `delete` on, and the detach takes them with it. The part goes with its object as before;
+//! only the order of the steps is new. A part `tasks` does not let the carrier detach (the role of
+//! another module, a `parent`, subtasks, a `recurrence`) is left to the delete alone. Because the
+//! view is read after every task write of the call, no detach is ordered twice. `deleteChannel`
+//! still refuses a channel with a part that is not the module's (`dms.foreign_task`).
 
 use serde_json::{Map, Value, json};
 
@@ -38,6 +47,14 @@ use crate::{CHANNEL, Host, RENDER_RECORD, UNPACK_RECORD, UPGRADE_FAILURE};
 
 /// The type of a task part, of the module `tasks`.
 pub const TASK: &str = "tasks:Task";
+/// The marks `tasks` (from 0.8) attaches beside an open or escalated task part and detaches with
+/// it (`@requires(Task)`): parts of the task, which name no owner of the object either.
+pub const TASK_MARKS: [&str; 2] = ["tasks:Open", "tasks:Escalation"];
+
+/// Whether `t` is the task part or one of its marks ([`TASK_MARKS`]).
+pub fn is_task_type(t: &str) -> bool {
+    t == TASK || TASK_MARKS.contains(&t)
+}
 /// The responsible role of an inbound channel with a fault.
 pub const ROLE_INTAKE: &str = "dms:intakeResponsible";
 /// The responsible role of rendering and unpacking given up.
@@ -283,6 +300,59 @@ pub fn detach_ops(id: &str) -> Vec<Value> {
     let mut ops: Vec<Value> = TASK_ENDS.iter().map(|e| json!({ "op": "unlink", "id": id, "end": e })).collect();
     ops.push(json!({ "op": "detach", "id": id, "type": TASK }));
     ops
+}
+
+/// The operations to put in front of the delete of object `id`, read as `view` immediately before
+/// (after every order of the call that changed its task part): the detach of its task part
+/// ([`detach_ops`]) when it carries one the module's carrier can take off. From `tasks` 0.8 an
+/// open task, or one with a role, carries the marks `tasks:Open` (and `tasks:Escalation` once
+/// escalated), and the kernel asks `delete` on every type of an object it deletes, the marks
+/// included, which the carrier does not hold; a detach of `tasks:Task` takes the marks with it, in
+/// the same order. With `tasks` 0.7 the detach is just as valid.
+///
+/// Empty without a task part, and for a part that `tasks` would not let the carrier detach: one
+/// with the role of another module (only that module's carrier takes it off), or one with a
+/// `parent`, subtasks or a `recurrence`. Then the delete goes alone, as before, and the kernel
+/// decides. A part the carrier cannot see is not in its view and is not detached either.
+pub fn before_delete(id: &str, view: &Value) -> Vec<Value> {
+    let part = view
+        .get("parts")
+        .and_then(Value::as_array)
+        .is_some_and(|p| p.iter().any(|x| x.get("type").and_then(Value::as_str) == Some(TASK)));
+    if !part && !has_type(view, TASK) {
+        return vec![];
+    }
+    let role = attribute(view, TASK, "role").and_then(Value::as_str).unwrap_or("").trim();
+    if !role.is_empty() && !role.starts_with("dms:") {
+        return vec![];
+    }
+    let recurrence = attribute(view, TASK, "recurrence").is_some_and(|v| !v.is_null());
+    if recurrence || ["parent", "subtasks"].iter().any(|e| !listed(view, e).is_empty()) {
+        return vec![];
+    }
+    detach_ops(id)
+}
+
+/// The delete of object `id`, read as `view` immediately before, with [`before_delete`] in front
+/// of it.
+pub fn delete_ops(id: &str, view: &Value) -> Vec<Value> {
+    let mut ops = before_delete(id, view);
+    ops.push(json!({ "op": "delete", "id": id }));
+    ops
+}
+
+/// As [`delete_ops`] for an object known only by its id (found by a query): read as `system`
+/// first. An object that cannot be read gives the delete alone, as before.
+pub fn read_delete_ops(system: &dyn Host, id: &str) -> Vec<Value> {
+    match system.get(id) {
+        Ok(view) => delete_ops(id, &view),
+        Err(_) => vec![json!({ "op": "delete", "id": id })],
+    }
+}
+
+/// The deletions among `ops`: what a caller counts as deleted (a detach in front is none).
+pub fn deletions(ops: &[Value]) -> usize {
+    ops.iter().filter(|o| o["op"] == "delete").count()
 }
 
 /// The attach of the module's task: the type with its role in one operation (`tasks` checks right

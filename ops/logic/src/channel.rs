@@ -641,7 +641,7 @@ pub fn carrier_module(system: &dyn Host, account: &str) -> Option<String> {
 pub const FACET_CREATE_KEYS: [&str; 5] = ["name", "kind", "state", "description", "location"];
 
 /// The explicit types of an object view outside `dms` (those in `types`, not the implied ones of
-/// `parts`), without the task part (`tasks:Task`), which names no owner: the types by which
+/// `parts`), without the task part (`tasks:Task`) and its marks, which name no owner: the types by which
 /// another module owns the object (`adoptChannel`, and the channel of `releaseFromChannel` and
 /// `returnToChannel`).
 ///
@@ -654,7 +654,7 @@ pub(crate) fn module_types(view: &Value, skip_implied: bool) -> Vec<String> {
         .flatten()
         .filter(|t| !(skip_implied && t.get("implied").and_then(Value::as_bool) == Some(true)))
         .filter_map(|t| t.get("type").and_then(Value::as_str))
-        .filter(|t| !t.starts_with("dms:") && *t != crate::task::TASK)
+        .filter(|t| !t.starts_with("dms:") && !crate::task::is_task_type(t))
         .map(String::from)
         .collect()
 }
