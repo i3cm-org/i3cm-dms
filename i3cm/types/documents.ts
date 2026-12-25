@@ -339,7 +339,8 @@ export class UnpackPending {
  *   archive or of an archive above it, which is not unpacked again and carries a log of its own
  *   with that note and no parts; the same for an archive whose chain of archives above runs in a
  *   circle; `archive.nesting_limit` in such a log of an archive with 32 archives or more above it,
- *   which is not unpacked either) and optionally the `path` in the archive, the `id` of a part and
+ *   which is not unpacked either; the log of the outer archive names each such part with its
+ *   `path` under the same code) and optionally the `path` in the archive, the `id` of a part and
  *   a `count` (such as the entries a summary note `link.skipped.more` stands for). A log brought
  *   over by `upgradeStock` from an unpacking record of an earlier version carries the record's
  *   free-text note as `archive.encrypted` or `archive.limit` when it named one of them, else as

@@ -225,7 +225,9 @@ notes it as `archive.recursive` with its path. An archive whose chain of archive
 circle contains itself as well: it gets the same log, and work armed otherwise is refused with
 `dms.container_chain` (final, `params.note: "archive.recursive"`). When the archive above such a
 part gets new content and the part is kept, the log is judged again: no longer recursive, it is
-detached and the part gets its work.
+detached and the part gets its work. Since 0.7.0-alpha.7 `finishUnpack` of the outer archive also
+notes each part with the log `archive.recursive` from a circle as `archive.recursive`, and each
+part with the log `archive.nesting_limit` as `archive.nesting_limit`, each with its path.
 
 **Limits.** The module sets none of its own on the parts of an archive or a tree of archives; the
 kernel's limits of an order apply. The depth of nesting has one technical limit: an archive with 32

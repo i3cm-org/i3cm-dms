@@ -73,9 +73,9 @@ const FALLBACK_TIME: &str = "1970-01-01T00:00:00Z";
 /// archives above runs in a circle): it would be unpacked without end. `archive.nesting_limit` for
 /// an archive with 32 archives or more above it, whose unpacking would be refused with
 /// `dms.nesting_limit`. With the log `checkArchives`, `upgradeStock` and every other way that looks
-/// for work or a log see its state.
-/// at the time `now`, else at the document's creation. `None` when a log of that content stands:
-/// one of an unpacking, or one written instead of the work with the same note.
+/// for work or a log see its state. Written at the time `now`, else at the document's creation.
+/// `None` when a log of that content stands: one of an unpacking, or one written instead of the
+/// work with the same note.
 pub fn skip_log(id: &str, view: &Value, sha: &str, now: Option<&str>, note: &str) -> Option<Value> {
     if log_sha(view).is_some_and(|l| l.eq_ignore_ascii_case(sha)) && skip_note(view, sha).is_none_or(|n| n == note) {
         return None;
