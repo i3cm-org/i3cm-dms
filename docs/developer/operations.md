@@ -766,7 +766,11 @@ errors in the client contract
 `{id, room, from?}` → `{id, rooms, placed?, removed?, more?, next?, skipped?}`
 
 Places the document `id` in one more room (`room`), or, with `from`, moves it
-from `from` to `room`. `rooms` lists the document's rooms afterwards. Checked
+from `from` to `room`. `rooms` lists the document's rooms afterwards. A
+document with `channel` stays in its channel's room whatever `file` or the
+kernel's `move` does (placement rule `documentsAtChannel`): they only add a
+room, and the channel's readers keep reading it; only a module that adopted
+the channel takes a document out, with `releaseFromChannel`. Checked
 in this order, before anything is written:
 
 1. The caller and the module's carrier read the document (else

@@ -159,8 +159,8 @@ left of them gives nothing from then on, whatever its origin.
    and `ids` lists the first 50 of them the calling account can read (all of them: the named filter
    `dms:upgradeSourceAssignments`). They give nothing, but the
    tenant's administration should end them (assign what the holder needs instead: `channelAdmin`,
-   or name the holder as a reader of the right channel). A later version stops declaring both
-   profiles; the kernel then keeps them, still without rights.
+   or name the holder as a reader of the right channel). Both profiles stay declared, without
+   rights (see the changelog of 0.7.0-alpha.14).
 
 `dms:ScanSource` and `dms:Document.source` stay declared and only read, for frozen documents. From
 an earlier version: first follow the section for 0.7.0-alpha.11.

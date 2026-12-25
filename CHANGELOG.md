@@ -4,6 +4,17 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.14 (unreleased)
+
+### Documentation
+
+- A document of a channel always stays in the channel's room (placement rule
+  `documentsAtChannel`): `file` and the kernel's `move` only add a room, and only a module that
+  adopted the channel takes a document out (`releaseFromChannel`).
+- The deprecated profiles `dms:sourceReader` and `dms:sourceAdmin` stay declared without rights: a
+  module that stops declaring a profile leaves its last rights in force in the kernel, so they are
+  not removed (ADR 0022, no. 6).
+
 ## 0.7.0-alpha.13 (2026-12-25)
 
 ### Changed

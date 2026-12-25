@@ -156,6 +156,12 @@ their rooms may change and delete them. Room ids come from the kernel:
 `GET /v1/rooms` names the module rooms and `root`, `GET /v1/rooms/{id}/children` lists the rooms
 below one.
 
+**A document of a channel always stays in the channel's room.** The placement rule
+`documentsAtChannel` holds every document with `channel` in that channel's room. `file` (also with
+`from`) and the kernel's `move` therefore only add another room: the document lies in both rooms
+afterwards, and the channel's readers keep reading it. This is by design. Only a module that adopted
+the channel can take a document out of it, with `releaseFromChannel`.
+
 ## Scan sources
 
 Since 0.7.0-alpha.3 a scanner or watched folder is a channel of kind `scanner`, like any other
@@ -207,8 +213,9 @@ named filter `dms:upgradeSourceAssignments` (on `base:Assignment`) finds; `unmig
 `dms:sourceAdmin` without `dms:channelAdmin` no longer administers channels; assign
 `dms:channelAdmin`, name a reader at the channel, or assign `dms:reader` instead. The last answer of `upgradeStock` counts what is
 left of both (`deprecatedProfiles: {sourceReader, sourceAdmin, ids?}`; `ids` are the first 50 the
-calling account can read); end those assignments. A later version stops declaring both profiles;
-the kernel then keeps them, without rights.
+calling account can read); end those assignments. Both profiles stay declared, without rights: a
+module that stops declaring a profile leaves its last rights in force in the kernel, so they are
+not removed.
 
 **Warnings for this version:**
 

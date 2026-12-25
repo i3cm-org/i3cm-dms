@@ -810,6 +810,12 @@ with an id by hand.
 Places a document in one more room, or moves it with `from`. Needs a clerk in `room` (and
 `from`).
 
+**A document of a channel always stays in the channel's room.** The placement rule
+`documentsAtChannel` holds every document with `channel` in that channel's room. `file` (also with
+`from`) and the kernel's `move` therefore only add another room: the document lies in both rooms
+afterwards, and the channel's readers keep reading it. This is by design. Only a module that adopted
+the channel can take a document out of it, with `releaseFromChannel`.
+
 ```json
 {"id": "<document id>", "room": "<room id>", "from"?: "<room id>"}
 ```

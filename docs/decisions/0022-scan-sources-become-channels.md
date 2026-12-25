@@ -80,6 +80,13 @@ Three facts of the kernel shape how the rest can go:
    dropping them would take the origin of a frozen document out of the API, and a frozen reference
    cannot be moved to `channel`.
 
+   *Note (after 0.7.0-alpha.13):* the deprecated profiles stay declared without rights; a module that stops declaring a profile
+   leaves its last rights in force in the kernel, so they are not removed. A tenant that jumped from
+   0.7.0-alpha.11 or earlier to a version without the declarations would keep their old rights for
+   good, with nothing left to end them. They stay declared, empty, for as long as `dms:ScanSource`
+   and `dms:Document.source` stay, together with the step `sourceAssignments`, its named filter
+   and the replacement in the hook `keepReaders`.
+
 ## Alternatives considered
 
 - **Drop the two profiles now.** The kernel would keep them with their old rights, scan-source
