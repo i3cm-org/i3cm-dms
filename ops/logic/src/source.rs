@@ -129,7 +129,11 @@ fn has_credentials(location: &str) -> bool {
 ///    a room was not made by `createChannel`: `dms.bad_params`, except a scan source of an earlier
 ///    version without `channelRoom`, whose own `room` counts as below); not frozen
 ///    (`object.frozen`);
-/// 3. no document came from it or arrived through it (`source`, `channel`): `dms.source_in_use`
+/// 3. no type of another module attached to it (`dms.channel_foreign_type`, 409, naming the type,
+///    as the caller or the carrier reads it, or as the kernel's refusal of the order names it): the
+///    kernel asks `delete` on every explicit type both to delete an object and to detach a type,
+///    and the carrier holds that right on no type of another module;
+/// 4. no document came from it or arrived through it (`source`, `channel`): `dms.source_in_use`
 ///    with the count, to be filed or deleted first. Anything else left in its room makes the
 ///    kernel refuse the deletion of the room, and with it the whole order.
 ///
@@ -142,9 +146,9 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> R
     let what = "channel";
     let id = required(params, "id", "give the id of the channel")?;
     let not_found = || error("object.not_found", "no such object", json!({ "id": id }));
-    if caller.get(id).is_err() {
+    let Ok(seen) = caller.get(id) else {
         return Err(not_found());
-    }
+    };
     let view = system.get(id).map_err(|_| not_found())?;
     let admin = module_room(system).is_ok_and(|m| caller.may(&m, &format!("create@{CHANNEL}")).unwrap_or(false));
     let writes = caller.may(id, &format!("write@{CHANNEL}"))?;
@@ -200,6 +204,12 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> R
             json!({ "id": id, "hint": "whoever attached the task takes it off (detach tasks:Task), then delete the channel" }),
         ));
     }
+    // a type of another module attached to the channel: the carrier may neither delete the object
+    // nor detach that type (the kernel asks `delete` on every explicit type for both), so the order
+    // would fail with a bare refusal. Named here, as the caller or the carrier reads it
+    if let Some(t) = attached_type(&seen).or_else(|| attached_type(&view)) {
+        return Err(foreign_on_channel(id, &t));
+    }
     let documents = all_ends(system, id, &view, END_IMPORTS)?.len() + all_ends(system, id, &view, END_ARRIVALS)?.len();
     if documents > 0 {
         return Err(error(
@@ -218,6 +228,40 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> R
     if let Some(r) = &room {
         ops.push(json!({ "op": "delete", "id": r }));
     }
-    system.order(&Value::Array(ops))?;
+    // a type neither identity reads (the kernel shows a type only to its readers): the kernel's
+    // refusal names it
+    system
+        .order(&Value::Array(ops))
+        .map_err(|e| denied_type(&e).map_or(e, |t| foreign_on_channel(id, &t)))?;
     Ok(json!({ "id": id, "room": room, "readers": readers.len() }))
+}
+
+/// An explicit type of the view outside `dms` and the base, not the task part (a task is handled
+/// on its own): a type another module attached to a channel.
+fn attached_type(view: &Value) -> Option<String> {
+    crate::channel::module_types(view, true)
+        .into_iter()
+        .find(|t| !t.starts_with("base:"))
+}
+
+/// The type of a kernel refusal to delete (`rights.denied` with `art` `delete`) when it is a type
+/// of another module.
+fn denied_type(e: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(e).ok()?;
+    let p = v.get("params")?;
+    let t = p.get("type").and_then(Value::as_str)?;
+    (v.get("error_id").and_then(Value::as_str) == Some("rights.denied")
+        && p.get("art").and_then(Value::as_str) == Some("delete")
+        && !t.starts_with("dms:")
+        && !t.starts_with("base:")
+        && t != crate::task::TASK)
+        .then(|| t.to_string())
+}
+
+fn foreign_on_channel(id: &str, t: &str) -> String {
+    error(
+        "dms.channel_foreign_type",
+        "the channel carries a type of another module, which the module may neither detach nor delete",
+        json!({ "id": id, "type": t, "hint": "a tenant administrator (or the module that owns the type) detaches that type from the channel, then delete the channel again" }),
+    )
 }

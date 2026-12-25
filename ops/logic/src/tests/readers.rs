@@ -475,6 +475,53 @@ fn delete_channel_only_for_channels_of_dms() {
     assert!(adopted.orders.borrow().is_empty());
 }
 
+/// A channel made by dms to which another module attached a type of its own: neither the carrier's
+/// delete nor a detach would pass the kernel (`delete` on every explicit type), so the call names
+/// the type for the tenant administrator (`dms.channel_foreign_type`, 409), whether the caller or
+/// the carrier reads it, or only the kernel's refusal of the order names it. Other refusals of the
+/// order pass unchanged.
+#[test]
+fn delete_channel_names_a_type_of_another_module() {
+    let with_mailbox = || {
+        let mut v = channel(&[], Some(ROOM), false);
+        v["types"].as_array_mut().unwrap().push(json!({ "type": "mail:Mailbox" }));
+        v
+    };
+    // the caller reads the type
+    let mut caller = admin();
+    caller.views.insert(CH.into(), with_mailbox());
+    let system = host(vec![channel(&[], Some(ROOM), false)]);
+    let e = delete_channel(&caller, &system, &json!({ "id": CH })).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "dms.channel_foreign_type", "{e}");
+    assert_eq!(v["status"], 409);
+    assert_eq!(v["params"]["type"], "mail:Mailbox");
+    assert!(v["hint"].as_str().unwrap().contains("tenant administrator"), "{e}");
+    assert!(system.orders.borrow().is_empty());
+    // the carrier reads it
+    let system = host(vec![with_mailbox()]);
+    let e = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap_err();
+    assert!(e.contains("\"dms.channel_foreign_type\""), "{e}");
+    assert!(system.orders.borrow().is_empty());
+    // neither reads it: the kernel's refusal names it
+    let denied = |t: &str| crate::error("rights.denied", "not allowed or not found", json!({ "art": "delete", "type": t }));
+    let mut system = host(vec![channel(&[], Some(ROOM), false)]);
+    system.fail_orders = Some(denied("mail:Mailbox"));
+    let e = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap_err();
+    assert!(e.contains("\"dms.channel_foreign_type\"") && e.contains("mail:Mailbox"), "{e}");
+    for t in ["dms:Channel", "base:Room"] {
+        let mut system = host(vec![channel(&[], Some(ROOM), false)]);
+        system.fail_orders = Some(denied(t));
+        let e = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap_err();
+        assert!(e.contains("\"rights.denied\"") && !e.contains("channel_foreign_type"), "{t}: {e}");
+    }
+    // the module's own intake task is no type of another module
+    let mut v = channel(&[], Some(ROOM), false);
+    v["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+    let e = delete_channel(&admin(), &host(vec![v]), &json!({ "id": CH }));
+    assert!(e.as_ref().map_or_else(|e| !e.contains("channel_foreign_type"), |_| true), "{e:?}");
+}
+
 /// A channel with readers is not deleted directly (a hook cannot end their assignments then): the
 /// guard points to deleteChannel; without readers, or for the module's carrier, it passes; a
 /// stranger is left to the kernel.

@@ -950,6 +950,8 @@ fn mail_tenant() -> Fake {
         json!({ "id": "acct-person", "types": [{ "type": "base:Person" }, { "type": "base:PersonAccount" }], "references": {} }),
     );
     f.unknown_types = vec!["mail:Nope".into()];
+    // the module room; the rooms above lie elsewhere
+    f.rooms = json!({ "dms": "r-dms" });
     // the mailbox as the carrier of dms reads it (with every room it lies in)
     f.views.insert(
         MB.into(),
@@ -2128,7 +2130,57 @@ fn an_adopted_channel_moves_to_its_objects_new_room() {
         .views
         .insert("room-mb".into(), room_view("room-mb", json!({ "parent": ["r-dms"] })));
     let e = adopt_channel(&mail_carrier(), &system, &p).unwrap_err();
-    assert!(e.contains("does not change"), "{e}");
+    assert!(e.contains("\"param\":\"id\"") && e.contains("not adopted"), "{e}");
+    assert!(system.orders.borrow().is_empty());
+}
+
+/// A channel made by dms (`createChannel`) to which another module's carrier attached a type of
+/// its own is never adopted: neither a repeat with its current room (which would set the ingest
+/// lists) nor one with another room. A room the carrier cannot read fails the call as well; nothing
+/// is written.
+#[test]
+fn a_channel_made_by_dms_is_not_adopted_whatever_it_carries() {
+    let made = || {
+        let mut system = mail_tenant();
+        system.views.insert(
+            "room-mb".into(),
+            room_view("room-mb", json!({ "parent": ["r-dms"], "channel": [MB] })),
+        );
+        let mut mb = channel(MB, "Scanner", "scanner", "active", Some("room-mb"));
+        mb["rooms"] = json!(["room-mb", "room-new"]);
+        mb["types"].as_array_mut().unwrap().insert(0, json!({ "type": "mail:Mailbox" }));
+        system.views.insert(MB.into(), mb);
+        system.views.insert("room-new".into(), room_view("room-new", json!({})));
+        system
+    };
+    for (room, lists) in [("room-mb", true), ("room-mb", false), ("room-new", true), ("room-other", false)] {
+        let system = made();
+        let mut p = adopt_params();
+        p["room"] = json!(room);
+        if !lists {
+            p.as_object_mut().unwrap().remove("ingestTypes");
+            p.as_object_mut().unwrap().remove("ingestRooms");
+        }
+        let e = adopt_channel(&mail_carrier(), &system, &p).unwrap_err();
+        assert!(
+            e.contains("\"dms.bad_params\"") && e.contains("\"param\":\"id\"") && e.contains("not adopted"),
+            "{room}: {e}"
+        );
+        assert!(system.orders.borrow().is_empty(), "{room}");
+    }
+    // the room cannot be read: no "no" by default
+    let mut system = made();
+    system.fail_get = vec!["room-mb".into()];
+    let e = adopt_channel(&mail_carrier(), &system, &adopt_params()).unwrap_err();
+    assert!(e.contains("kernel.unavailable"), "{e}");
+    assert!(system.orders.borrow().is_empty());
+    // the same object with a room of its own module is adopted as before
+    let mut system = made();
+    system
+        .views
+        .insert("room-mb".into(), room_view("room-mb", json!({ "channel": [MB] })));
+    let out = adopt_channel(&mail_carrier(), &system, &adopt_params()).unwrap();
+    assert_eq!(out, json!({ "id": MB, "room": "room-mb", "adopted": false }));
 }
 
 /// The room check reads the object's rooms as the carrier of dms: a module carrier that reads no

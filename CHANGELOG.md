@@ -4,6 +4,33 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.5 (unreleased)
+
+### Fixed
+
+- **`adoptChannel` never adopts a channel `dms` made.** Another module's carrier could attach a
+  facet type of its own to a channel of `createChannel` and then call `adoptChannel` with the
+  channel's current room: it passed the check that it writes its own types and reached the repeat
+  path, which set `ingestTypes` and `ingestRooms` and so opened the channel to that module's
+  ingesters. An object that is a channel already and whose room lies directly under the module
+  room is now refused with `dms.bad_params` (`param` `id`) on every path, before anything is
+  written; a room the carrier cannot read fails the call. The former refusal "the room of a
+  channel made by dms does not change" (`param` `room`) is gone with it. Legitimate adoptions are
+  unchanged: they never link such a room.
+- **`deleteChannel` names a type of another module.** A channel of `createChannel` that carries
+  another module's type could not be deleted, and the call answered with the kernel's bare
+  `rights.denied`: the kernel asks `delete` on every explicit type both to delete an object and
+  to detach a type, and the module's carrier holds it on no type of another module. The call now
+  answers `dms.channel_foreign_type` (409, new) with the type and a hint: a tenant administrator,
+  or the module that owns the type, detaches it, then `deleteChannel` again.
+- **`alignRooms` after `releaseFromChannel` in the same order.** The filing rule's placement in
+  the channel's room ends only at the end of the order, so the loose objects of a released
+  document stayed in the channel's room. A channel's room in which only the filing rule holds a
+  document that no longer links to that channel no longer counts.
+- `guardChannel` documents that attaching another module's facet type to an existing channel
+  runs no hook of `dms:Channel` (the kernel runs the create hooks of the attached type only);
+  the operations above close the gap instead.
+
 ## 0.7.0-alpha.4 (2026-12-25)
 
 ### Added

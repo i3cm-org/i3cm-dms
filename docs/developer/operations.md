@@ -477,6 +477,16 @@ errors in the client contract
   the room is not among its rooms (since 0.6.0-alpha.3). A task part
   (`tasks:Task`) at the object is no type of an owner: it does not count
   as a type outside `dms`.
+- **Channels `dms` made are never adopted** (since 0.7.0-alpha.5). An object
+  that is a channel already and whose room lies directly under the module
+  room (a channel of `createChannel`) is refused with `dms.bad_params`
+  (`param` `id`) on every path, before anything is written: also when another
+  module's carrier attached a type of its own to it, which would otherwise let
+  that module rewrite `ingestTypes` and `ingestRooms` and so decide who
+  delivers into the channel. A room the carrier cannot read fails the call with
+  the kernel's error. Adoption never links such a room (the rules of the room
+  refuse the root room, the rooms of `dms` and the rooms `dms` made), so no
+  legitimate adopter meets this refusal.
 - **Tasks** (since 0.6.0-alpha.3; by the fault since 0.7.0-alpha.1). At a
   channel whose room `dms` made, the task of `dms:intakeResponsible` is
   attached once the fault counts three errors in a row and the channel is
@@ -542,6 +552,12 @@ errors in the client contract
   channel a room or ingest lists. Updates without a managed attribute always
   go on to the kernel. An attach
   compares nothing and is refused for every writer but the carriers.
+  The kernel runs the create hooks of the attached type only (and those of its
+  supertypes): attaching another module's facet type to an existing channel
+  runs no hook of `dms:Channel`, so the guard cannot refuse it. Such a type
+  gives that module no hold on a channel `dms` made: `adoptChannel`,
+  `releaseFromChannel` and `returnToChannel` refuse it, and `deleteChannel`
+  names the type (`dms.channel_foreign_type`).
 - The ends of `dms:Channel` are `channelRoom` and `channelReaders`. The kernel
   names a link hook's end by its bare name and refuses a hook whose end
   several references of one object share (`path.ambiguous`); a scan source,
@@ -623,7 +639,14 @@ errors in the client contract
   (`object.frozen`), without documents at `imports` or `arrivals`
   (`dms.source_in_use`, `documents`), without a task part that is not the
   module's (`dms.foreign_task`, since 0.6.0-alpha.3; the module's own task goes
-  with the channel). One order: unlink every reader (the hook
+  with the channel), without a type of another module (since 0.7.0-alpha.5,
+  `dms.channel_foreign_type`, 409, naming `type`: another module's carrier
+  attached it to the channel; the kernel asks `delete` on every explicit type
+  both to delete an object and to detach a type, and the module's carrier holds
+  it on no type of another module, so `dms` can neither detach nor delete it.
+  A tenant administrator, or the module that owns the type, detaches it; then
+  `deleteChannel` again. The type is found in the caller's view or the
+  carrier's, else in the kernel's refusal of the order). One order: unlink every reader (the hook
   revokes), delete the channel, delete its room. `keeper` deletes channels (and
   the deprecated scan source on the same object) everywhere and rooms in `dms`;
   `channelAdmin` does not delete either directly.
@@ -902,6 +925,13 @@ nothing out of step changes nothing.
   kernel lists the ends, so the next call goes on there instead of reading the
   first ones again. Pass `next` unchanged; repeat until there is no `more`.
   `at` must be a whole number (`dms.bad_params`).
+- **A channel the document just left** (since 0.7.0-alpha.5). Later in the
+  order of `releaseFromChannel`, the document still lies in the channel's room
+  by the filing rule: the kernel ends that placement only at the end of the
+  order. A channel's room in which the document's `placements` name origin
+  `rule` only, while the document no longer links to that channel, does not
+  count; the loose objects leave it. A view without `placements` keeps every
+  room.
 - **`{id}` aligns only the loose objects directly at `id`** (`looseImages`,
   `looseParts`). It does not go to the parts of `id` (they follow their whole
   through the kernel) nor to loose objects of the loose objects: only a loose
@@ -1762,6 +1792,7 @@ next step) and `status` (the HTTP status).
 | `dms.not_released` | 409 | since 0.7.0-alpha.4, `returnToChannel`: the document was not released from `channel` (`params.id`; `params.channel`, the channel it was released from, when the caller may read it) |
 | `dms.frozen_in_channel` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`, `returnToChannel`: the document is frozen and takes no link or unlink of `channel` (`params.id`); release a document before it is frozen |
 | `dms.no_placements` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`: the kernel's view of the document names no `placements`, so the module cannot tell whether the document lies in the channel's room by a placement of its own (`params.id`) |
+| `dms.channel_foreign_type` | 409 | since 0.7.0-alpha.5, `deleteChannel`: the channel carries a type of another module (`params.id`, `params.type`), which the module may neither detach nor delete; a tenant administrator detaches it, then `deleteChannel` again |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |
 | `dms.channel_retired` | 409 | `import`, `returnToChannel` (since 0.7.0-alpha.4): the channel is retired |
 | `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`, `releaseFromChannel`, `returnToChannel`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |

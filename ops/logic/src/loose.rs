@@ -371,7 +371,9 @@ impl Alignment {
 
 /// `alignRooms {id, at?} | {ids: [id, …], at?} -> {placed, removed, more?: true, next?, skipped?}`:
 /// puts the loose objects of each document named into the rooms of that document and takes them
-/// out of the others. Each id must be a document the caller reads (`object.not_found` for one the
+/// out of the others. A channel's room in which only the filing rule holds a document that no
+/// longer links to that channel (later in the order of `releaseFromChannel`) does not count
+/// ([`following_rooms`]). Each id must be a document the caller reads (`object.not_found` for one the
 /// caller cannot read, `dms.not_a_document` for another object; nothing moves then); that is the
 /// only check: the call only mirrors where the whole lies. `{id}` aligns the loose objects
 /// directly at `id`, not those of its parts or of its loose objects; a loose object frozen later
@@ -439,7 +441,15 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
         if loose.is_empty() {
             continue;
         }
-        alignment.add(system, &me, i, &rooms_of(view), &loose, if k == 0 { at } else { 0 }, ALIGN_PER_CALL)?;
+        alignment.add(
+            system,
+            &me,
+            i,
+            &following_rooms(system, view),
+            &loose,
+            if k == 0 { at } else { 0 },
+            ALIGN_PER_CALL,
+        )?;
         if alignment.more {
             rest = ids[k..].to_vec();
             break;
@@ -455,6 +465,31 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
         };
     }
     Ok(out)
+}
+
+/// The rooms the loose objects of a document follow ([`align_rooms`]): the rooms it lies in, without
+/// the room of a channel it no longer links to when the filing rule alone holds it there. Within
+/// the order of `releaseFromChannel` the link `channel` has ended, but the kernel ends the rule's
+/// placement in the channel's room only at the end of the order: the room still shows in `rooms`
+/// with `placements` of origin `rule` only. A view without `placements` keeps every room.
+fn following_rooms(system: &dyn Host, view: &Value) -> Vec<String> {
+    let rooms = rooms_of(view);
+    if view.get("placements").and_then(Value::as_array).is_none() {
+        return rooms;
+    }
+    let rule_only = |r: &str| {
+        let origins = crate::release::origins_in(view, r);
+        !origins.is_empty() && origins.iter().all(|o| o == "rule")
+    };
+    // the rooms of the channels the document links to: there the rule's placement holds
+    let linked: Vec<String> = listed(view, crate::END_CHANNEL)
+        .iter()
+        .filter_map(|c| crate::channel::read_channel(system, c).and_then(|(_, ch)| ch.room))
+        .collect();
+    rooms
+        .into_iter()
+        .filter(|r| !(rule_only(r) && !linked.contains(r) && system.get(r).is_ok_and(|rv| crate::is_channel_room(system, r, &rv))))
+        .collect()
 }
 
 /// Whether the caller is a clerk in one of `rooms` (the rooms a document lies in): such a caller

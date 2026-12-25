@@ -169,6 +169,50 @@ fn align_rooms_mirrors_the_rooms_of_the_whole() {
     assert!(system.ops().is_empty());
 }
 
+/// Later in the order of `releaseFromChannel` the document still lies in the channel's room by the
+/// filing rule, though its link `channel` has ended: `alignRooms` takes the loose objects out of
+/// that room all the same. While the link holds, where the document has a placement of its own,
+/// and for a view without `placements`, the room counts.
+#[test]
+fn align_rooms_leaves_out_the_room_of_a_channel_the_document_left() {
+    let setup = |linked: bool, origin: &str| {
+        let mut system = carrier(&["r-ch", "r-b"], 0, &[]);
+        system.views.insert(
+            "r-ch".into(),
+            json!({ "id": "r-ch", "types": [{ "type": "base:Room" }], "references": { "channel": ["c1"] } }),
+        );
+        system.views.insert(
+            "c1".into(),
+            json!({ "id": "c1", "types": [{ "type": "dms:Channel" }],
+                    "parts": [{ "type": "dms:Channel", "attributes": { "name": "c", "kind": "mailbox", "state": "active" } }],
+                    "references": { "channelRoom": ["r-ch"] } }),
+        );
+        let d = system.views.get_mut(ID).unwrap();
+        d["placements"] = json!([{ "room": "r-ch", "origin": origin }, { "room": "r-b", "origin": "own" }]);
+        d["references"]["looseImages"] = json!(["l1"]);
+        if linked {
+            d["references"]["channel"] = json!(["c1"]);
+        }
+        system.views.insert("l1".into(), loose_image("l1", &["r-ch", "r-b"]));
+        system
+    };
+    let reader = Fake::new(json!({ "id": ID }));
+    let system = setup(false, "rule");
+    let out = align_rooms(&reader, &system, &json!({ "id": ID })).unwrap();
+    assert_eq!(out, json!({ "placed": 0, "removed": 1 }));
+    assert_eq!(system.ops(), vec![json!({ "op": "remove", "id": "l1", "room": "r-ch" })]);
+    for (linked, origin) in [(true, "rule"), (false, "own")] {
+        let system = setup(linked, origin);
+        let out = align_rooms(&reader, &system, &json!({ "id": ID })).unwrap();
+        assert_eq!(out, json!({ "placed": 0, "removed": 0 }), "{linked} {origin}");
+        assert!(system.ops().is_empty());
+    }
+    let mut system = setup(false, "rule");
+    system.views.get_mut(ID).unwrap().as_object_mut().unwrap().remove("placements");
+    let out = align_rooms(&reader, &system, &json!({ "id": ID })).unwrap();
+    assert_eq!(out, json!({ "placed": 0, "removed": 0 }));
+}
+
 /// `{id}` aligns the loose objects directly at the document, not those of its parts.
 #[test]
 fn align_rooms_does_not_go_through_parts() {

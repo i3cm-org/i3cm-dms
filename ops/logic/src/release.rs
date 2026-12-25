@@ -144,6 +144,18 @@ fn own_placement(view: &Value, id: &str, room: &str) -> Result<bool, String> {
         .any(|x| x.get("room").and_then(Value::as_str) == Some(room) && x.get("origin").and_then(Value::as_str) == Some("own")))
 }
 
+/// The origins of the document's placements in `room` (`own`, `rule`, `whole`, …), as the kernel's
+/// `placements` name them; none for a view without `placements`.
+pub(crate) fn origins_in(view: &Value, room: &str) -> Vec<String> {
+    view.get("placements")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|x| x.get("room").and_then(Value::as_str) == Some(room))
+        .map(|x| x.get("origin").and_then(Value::as_str).unwrap_or("").to_string())
+        .collect()
+}
+
 /// `releaseFromChannel {id, room} -> {id, channel, room, placed?, removed?, more?, next?, skipped?}`.
 ///
 /// In this order: the caller is the carrier of another module; the caller and the carrier read the

@@ -687,8 +687,10 @@ fn denied_adopt() -> String {
 /// module's object becomes a channel with the same id. In this order, before anything else is
 /// looked at: the caller must be a module carrier (no account of a person or agent) and allowed to
 /// write the object (an unknown object answers the same `rights.denied`). The object must carry no
-/// type of `dms` (a document is no channel), and `room` must be a room it lies in whose end
-/// `channel` is free or names the object. The carrier `system` attaches `dms:Channel` and links the
+/// type of `dms` (a document is no channel) and be no channel the module made (one whose room lies
+/// directly under the module room, [`dms_room_checked`]: `dms.bad_params` with `param` `id`, also
+/// when another module attached a type of its own to it), and `room` must be a room it lies in
+/// whose end `channel` is free or names the object. The carrier `system` attaches `dms:Channel` and links the
 /// room, which stays where it lies. For an object that is a channel already with a room, only
 /// `ingestTypes` and `ingestRooms` change, and only when given (`adopted: false`). A channel without
 /// a room (one its module's carrier created together with its facet type) gets its room linked
@@ -752,6 +754,20 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         ));
     }
     let existing = read_channel(system, &id);
+    // a channel dms made (`createChannel`, its room directly under the module room) is never
+    // adopted, on any path and before anything is written: another module's type attached to it
+    // names no owner, and the ingest lists decide who delivers into the channel. A room that cannot
+    // be read fails the call (no "no" by default). The rooms an adoption links are never such
+    // rooms ([`room_rules`]), so no legitimate adopter meets this
+    if let Some(r) = existing.as_ref().and_then(|(_, ch)| ch.room.as_deref())
+        && dms_room_checked(system, r)?
+    {
+        return Err(error(
+            "dms.bad_params",
+            "a channel made by dms is not adopted",
+            json!({ "param": "id", "hint": "adopt an object of your own module; channels made by createChannel stay the module's and change through its operations" }),
+        ));
+    }
     let lists = || {
         let mut values = Map::new();
         if let Some(t) = &types {
@@ -762,27 +778,16 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         }
         values
     };
-    // a repeat with the same room (or for a channel the module made, whose room never changes):
-    // only the lists
-    if let Some((view, ch)) = existing.as_ref().filter(|(_, ch)| ch.room.is_some()) {
-        let current = ch.room.clone().unwrap_or_default();
-        if current != room && is_dms_room(system, &current) {
-            return Err(bad_param(
-                "room",
-                "the room of a channel made by dms does not change",
-                "leave out a new room; adopt only objects of your own module",
-            ));
+    // a repeat with the same room: only the lists (a channel the module made was refused above)
+    if let Some((view, _)) = existing.as_ref().filter(|(_, ch)| ch.room.as_deref() == Some(room.as_str())) {
+        let values = lists();
+        if !values.is_empty() {
+            system.order(&at_version(
+                view,
+                json!([{ "op": "update", "id": id, "types": { CHANNEL: values } }]),
+            ))?;
         }
-        if current == room {
-            let values = lists();
-            if !values.is_empty() {
-                system.order(&at_version(
-                    view,
-                    json!([{ "op": "update", "id": id, "types": { CHANNEL: values } }]),
-                ))?;
-            }
-            return Ok(json!({ "id": id, "room": current, "adopted": false }));
-        }
+        return Ok(json!({ "id": id, "room": room, "adopted": false }));
     }
     let lies_in = check_adopt_room(system, &object, &id, &room)?;
     // an object that is a channel already is read by the carrier with every room it lies in
@@ -1149,6 +1154,13 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
                 ok
             }
         }
+        // the kernel runs the create hooks of the attached type only (and of its supertypes): an
+        // attach of `dms:Channel`, or of a type that extends it, comes here. Attaching another
+        // module's facet type (one that requires `dms:Channel`) to an existing channel runs no
+        // hook of `dms:Channel`, so this hook cannot refuse it: `adoptChannel` refuses channels
+        // the module made whatever types they carry, `releaseFromChannel` and `returnToChannel`
+        // act only at adopted channels, and `deleteChannel` names such a type to the tenant
+        // administrator
         "create" if op["op"] == "attach" => Err(managed("attach")),
         // a new object of another module's facet type that requires `dms:Channel` (the kernel
         // checks the requirement at the end of each order, so the channel comes in the create):

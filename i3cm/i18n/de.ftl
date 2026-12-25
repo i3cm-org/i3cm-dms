@@ -116,6 +116,7 @@ dms-error-in_channel = Das Dokument gehört schon zu einem Kanal; zuerst aus ihm
 dms-error-not_released = Das Dokument wurde nicht aus diesem Kanal entlassen.
 dms-error-frozen_in_channel = Ein eingefrorenes Dokument wird weder aus seinem Kanal entlassen noch in ihn zurückgegeben.
 dms-error-no_placements = Der Kern hat nicht gemeldet, warum das Dokument in seinen Räumen liegt.
+dms-error-channel_foreign_type = Der Kanal trägt einen Typ eines anderen Moduls; die Administration des Mandanten entfernt diesen Typ, bevor der Kanal gelöscht wird.
 dms-error-not_renderable = Keine Werkzeugfamilie bearbeitet den Medientyp des Dokuments, oder das Dokument hat noch keinen Eintrag (retry verwenden).
 dms-error-unpack_stale = Teile des früheren Inhalts des Archivs sind noch abzuräumen.
 dms-error-bad_binding = Ein Bild oder Teil ist in beiden Formen an sein Ganzes gebunden; ein Sachbearbeiter löst eine davon.
