@@ -118,8 +118,6 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 
 ## Upgrading to 0.7.0-alpha.14
 
-> Not released yet; describes the state of the main line.
-
 From 0.7.0-alpha.13: upgrade the module; no data changes, no new rights and no new `upgradeStock`
 step. Upgrade `dms` to this version before, or together with, the module `tasks` 0.8: from that
 version an open task carries marks of `tasks` (`tasks:Open`, `tasks:Escalation`) that the module's
