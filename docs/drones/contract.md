@@ -515,6 +515,7 @@ The other cases, in short:
 | 0.7.0-alpha.2 | No change of the calls. Section 9.3: `dms.too_deep` stated precisely: an archive at the fourth level below the outermost archive ends with a final failure, and this version stores no loose parts below that level (they come in a later version). Section 9.4: the deprecated free-text `note` of `finishUnpack` becomes the code `archive.encrypted` or `archive.limit` when it starts with that reason, else `legacy.note`; its text is no longer kept as a code. Section 9.5: since the drone's lock lies on the archive, new content of an archive waits for it (the writer gets `lock.held`); the drone meets `dms.content_changed` only for content changed outside its lock. Section 6 marks its rule that new content never waits for a drone as one for renderers, and for unpackers only before 0.7.0. |
 | 0.7.0-alpha.3 | No change of the calls. Section 9.3: below the fourth level `dms` stores the files of an archive as loose parts (`containerOf`, in the rooms of the outermost archive); `dms.too_deep` should no longer occur. `dms.container_chain` means a circle only (before: also a chain deeper than 16); the new final error `dms.nesting_limit` refuses an archive with 32 or more archives above it, a technical limit of replacing and deleting parts. A part whose content is that of the archive or of an archive above it gets no `dms:UnpackPending` but a log of its content with the note `archive.recursive`; `finishUnpack` of the outer archive notes it as `archive.recursive` with its path (9.4). |
 | 0.7.0-alpha.7 | No change of the calls. Section 9.3: an archive with 32 archives or more above it, and an archive whose chain above runs in a circle, get no `dms:UnpackPending` but a log of their content with the note `archive.nesting_limit` or `archive.recursive`; `dms.container_chain` carries `params.note: "archive.recursive"`; deleting parts deeper than 32 levels is answered `dms.nesting_limit` instead of `dms.container_chain` (both final). A part with the log `archive.recursive` that is kept for new content of the outer archive and no longer contains itself comes into the list `unpack`. Section 9.4: `finishUnpack` also notes parts with the log `archive.nesting_limit`, and parts with the log `archive.recursive` from a circle, each with its path. |
+| 0.7.0-alpha.9 | No change of the calls. Section 9.2: on kernel 0.13.0-alpha.3 and later a drone may run one archive's unpacking in one kernel transaction (`POST /v1/transactions`, `addParts` and `finishUnpack` with `?transaction=<id>`); rules for it (any `dms` error aborts it except temporary conflicts, a ticket is used once, `fail` only after the end, the object limit counts rendering records, mapping of `tx.too_large` and `tx.expired`, inner archives one after another). The path without a transaction stays valid. |
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
 | 0.6.0-alpha.5 | Section 4, `addParts`: an entry without `ticket` is a query (`path`, `sha256`, `size`, `mediaType`, `filename`?), answered `kept: true` (confirmed for the current run) or `needsUpload: true`; nothing created or deleted for it; uploads and queries mix in one call of at most 50 entries; an older `dms` refuses a query with `dms.bad_params`, `param` `ticket`. Section 6: new content no longer waits for a drone's lock (the known limit of 0.6.0-alpha.4 is gone): the record is stale, the drone on the earlier content gets `dms.content_changed`, the work lists offer the record by the document's mark `contentPending`, and the next call with the current content resets it. The mark is set and emptied by the module only (`dms.document_managed`). A record taken by the mark for a tool family that does not handle the current media type is answered `done: "content_changed"` (reset, nothing stored), a stale archive inside an unfinished one `done: "archive_waiting"`. Answers of `addParts` keep the order of `parts`; a query's `size` and `mediaType` are checked but not compared, a confirmed part counts with its stored size; a call of queries only resets a stale record and opens an attempt (a new version of the record), one that changes nothing writes nothing; `finishUnpack` `ok` only after every `needsUpload` entry is uploaded. |
@@ -613,9 +614,15 @@ or on an archive above it, the drone reads `params.expires` from the answer, rel
 lock, reports nothing (no `fail`, the attempt is not counted) and waits until that time before it
 takes the archive again. A `lock.held` naming the drone's own account is handled as in section 6.
 
-**Required order of work.** Each call of `addParts` and `finishUnpack` is an order of its own:
-the kernel lets only orders join an explicit transaction, not module operations, so the parts of
-one unpacking are not stored all at once. A drone of this contract therefore **must**:
+**Two ways to run an unpacking.** Without a transaction, each call of `addParts` and
+`finishUnpack` is an order of its own, and the parts of one unpacking are not stored all at once.
+Since kernel 0.13.0-alpha.3 (0.13.0-alpha.2 was published without images) a drone may instead run
+the unpacking of one archive in one kernel transaction: `POST /v1/transactions`, then `addParts`
+and `finishUnpack` with `?transaction=<id>`, then end it. The calls are the same; `dms` needs no
+change. The parts, the log and the work of inner archives become visible together when the
+transaction ends. Both ways are valid.
+
+**Required order of work, both ways.** A drone of this contract **must**:
 
 1. **Read and check the whole package before the first `addParts`**: that it opens (not encrypted,
    a method the drone knows, not damaged), and that it stays within the drone's and the operator's
@@ -624,15 +631,32 @@ one unpacking are not stored all at once. A drone of this contract therefore **m
 2. **After the first `addParts`, report only transient failures** (a timeout, a lost connection):
    `fail` without `final`; a `lock.held` is never reported, see the paragraph above. The kernel offers the archive again after its waiting time.
 3. **On a retry, query first**: send the entries without `ticket` (with `sha256`) and upload only
-   those answered `needsUpload`; parts stored by the failed attempt are answered `kept`.
+   those answered `needsUpload`; parts stored by an earlier attempt are answered `kept`.
 
-**Known limit until module operations can join transactions:** the parts of a failed attempt stay
-stored and visible until a retry of the drone completes the unpacking (which keeps them, or deletes
-those of other bytes). A discard deletes nothing: the parts stay, under the log with the note
-`discarded`; only a clerk's `retry` (which starts the unpacking again) or deleting the archive
-removes them. The calls of one unpacking are bound together by the drone's
-lock and by `contentHash`; once the kernel lets module operations join a transaction, a drone may
-run the whole unpacking in one (`POST /v1/transactions`), without a change of these calls.
+**Rules for an unpacking in a transaction:**
+
+1. **Any error of `dms` aborts the transaction**, except the temporary conflicts `lock.held`,
+   `order.retry`, `tenant.busy` and `value.reserved`. That includes `dms.duplicate_part`: the
+   drone starts the unpacking again in a new transaction (or without one).
+2. **A ticket belongs to the transaction after its first use.** After a lost answer, send the entry
+   again as a query (no `ticket`, with `sha256`), never the ticket again (`ticket.invalid`).
+3. **Report `fail` only after the transaction was rolled back or aborted**: while it is open the
+   archive is write-locked by it.
+4. **Mind the kernel's object limit per transaction** (100,000 by default). It counts the rendering
+   records the content hook makes for the parts as well, about two objects per renderable part:
+   check the package against about half of the limit before the first `addParts`.
+5. **Map the transaction's end to the failure report:** `tx.too_large` is `archive.too_large`
+   (final), `tx.expired` is `unpack.timeout` (not final), any other abort is `unpack.interrupted`
+   (not final).
+6. **Inner archives of one tree run one after another:** the transaction locks the whole, so a
+   drone working on another archive of the same tree meanwhile gets `lock.held` (handled as above).
+
+**Known limit without a transaction:** the parts of a failed attempt stay stored and visible until a
+retry of the drone completes the unpacking (which keeps them, or deletes those of other bytes). A
+discard deletes nothing: the parts stay, under the log with the note `discarded`; only a clerk's
+`retry` (which starts the unpacking again) or deleting the archive removes them. The calls of one
+unpacking are bound together by the drone's lock and by `contentHash`. In a transaction, an
+aborted or rolled-back attempt leaves nothing behind.
 
 ### 9.3 `addParts`
 

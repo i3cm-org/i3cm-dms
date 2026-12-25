@@ -23,6 +23,14 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 ### Changed
 
+- **Drone contract: unpacking in one kernel transaction (docs).** Section 9.2 of the drone contract
+  no longer says that module operations cannot join a transaction. On kernel 0.13.0-alpha.3 and
+  later a drone may run one archive's unpacking in one kernel transaction (`addParts` and
+  `finishUnpack` with `?transaction=<id>`), with no change of the calls; the parts, the log and
+  the inner work become visible together. The section gives the rules for it (errors that abort,
+  tickets after a lost answer, `fail` only after the end, the object limit, mapping the
+  transaction's end to failures, inner archives one after another). The path without a
+  transaction stays valid.
 - **Documented: invited agents cannot end readers' assignments.** On kernels from 0.13.0-alpha.2
   an order an agent a person invited started may not end assignments. Unlinking a reader of a
   channel, `deleteChannel` of a channel with readers and `releaseChannel` of a channel with
