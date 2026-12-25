@@ -4,6 +4,24 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.13 (unreleased)
+
+### Security
+
+- **`upgradeStock` lists only ids the caller can read.** Its steps find objects as the module's
+  carrier, tenant-wide, and its answers listed their ids whatever the caller could read: a clerk
+  or stock responsible with a narrower view learned ids of documents, records, marks and other
+  objects outside it. Now `failedIds`, `unmarkedIds`, `openIds` and `unmigratableIds` keep only
+  the ids the caller reads (a read as the caller, any type; a failed read lists nothing). The
+  counts are unchanged and tenant-wide: an object the caller cannot read is counted, not listed.
+  Each list is the first ones the caller reads among the first 50 found; at most 100 ids are read
+  per call for this. (0.7.0-alpha.12 did this for assignments in `unmigratableIds` only.)
+
+### Changed
+
+- CI checks the module against kernel 0.13.0-alpha.4 (was 0.13.0-alpha.1); `minKernel` stays
+  0.13.0.
+
 ## 0.7.0-alpha.12 (2026-12-25)
 
 ### Changed

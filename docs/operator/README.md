@@ -35,6 +35,7 @@ render and unpack documents.
 | 0.7.0-alpha.10 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.11 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.12 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.13 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -114,9 +115,17 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.7.0-alpha.12
+## Upgrading to 0.7.0-alpha.13
 
 > Not released yet; describes the state of the main line.
+
+From 0.7.0-alpha.12: upgrade the module; no data changes and no new `upgradeStock` step. The id
+lists of `upgradeStock` (`failedIds`, `unmarkedIds`, `openIds`, `unmigratableIds`) now name only
+objects the calling account can read; the counts are unchanged and cover the whole tenant. To see
+every id, call it with an account that reads the whole tenant (for example a clerk at the root
+room). From an earlier version: first follow the section for 0.7.0-alpha.12.
+
+## Upgrading to 0.7.0-alpha.12
 
 From 0.7.0-alpha.11. The deprecated profiles `dms:sourceReader` and `dms:sourceAdmin` stay declared
 but give no rights any more: at the sync the kernel replaces their rights, and every assignment

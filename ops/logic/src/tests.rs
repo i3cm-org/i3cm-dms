@@ -343,9 +343,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.7.0-alpha.12", minKernel: "0.13.0""#));
+    assert!(flat.contains(r#"version: "0.7.0-alpha.13", minKernel: "0.13.0""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.7.0-alpha.12""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.7.0-alpha.13""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's
@@ -574,9 +574,9 @@ fn the_kernel_versions_agree() {
     let module = include_str!("../../../i3cm/module.ts");
     let min = module.split(r#"minKernel: ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
     let ci = include_str!("../../../.github/workflows/ci.yml");
-    // a pre-release of the kernel counts as its release: `minKernel` 0.13.0 accepts 0.13.0-alpha.1,
+    // a pre-release of the kernel counts as its release: `minKernel` 0.13.0 accepts 0.13.0-alpha.4,
     // which the CI pins
-    let tag = format!("v{min}-alpha.1");
+    let tag = format!("v{min}-alpha.4");
     let refs: Vec<&str> = ci
         .lines()
         .filter_map(|l| {
@@ -589,7 +589,7 @@ fn the_kernel_versions_agree() {
     let check = include_str!("../../../tools/catalog-check/Cargo.toml");
     let rev = check.split(r#"rev = ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
     assert!(
-        ci.contains(&format!("{min}-alpha.1 (commit {})", &rev[..7])),
+        ci.contains(&format!("{min}-alpha.4 (commit {})", &rev[..7])),
         "ci.yml names the commit of {tag} that tools/catalog-check uses ({rev})"
     );
 }

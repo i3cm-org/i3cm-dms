@@ -1225,6 +1225,14 @@ lists no assignment the caller cannot read (still counted in `unmigratable`). Th
 reports and only reads; it goes over calls like the count of the marks (at most 1,000 objects read
 per call), and `next` carries it as `deprecated`. Pass `next` on unchanged as before.
 
+**Since 0.7.0-alpha.13, id lists name only what the caller reads.** The steps find their objects
+as the module's carrier, tenant-wide, and the counts (`failed`, `failures.unmarked`, `open`,
+`unmigratable`) stay theirs. The lists `failedIds`, `unmarkedIds`, `openIds` and
+`unmigratableIds`, of every answer, keep only the ids the caller can read (a read of any type; a
+read that fails lists nothing): an object the caller cannot read is counted, not listed. Each list
+is the first ones the caller reads among the first 50 found, and the module reads at most 100 ids
+per call for this (an id beyond them is not listed). A list left empty is not in the answer.
+
 | Status | Error id or answer | Class | Attempt |
 |---|---|---|---|
 | 200 | `more: true` | call again with `next` | no |
@@ -1424,4 +1432,5 @@ each case's name:
 | 0.7.0-alpha.8 (2026-12-25) | `releaseChannel` between modules: the module that adopted a channel gives it up (section 3.3, "Giving a channel up"), with `dryRun` for its delete dialog. New error `dms.channel_active` (409); readers and released documents end in pages of 100 (`more`, `next`). `dms.source_in_use` and `dms.channel_foreign_documents` now carry status 409, as this contract named them; the module answered 400 before. |
 | 0.7.0-alpha.10 (2026-12-25) | **Security:** an id the caller cannot read (unknown, deleted, or not readable for it) gets one answer in every operation, before the caller's rights and the object's state (section 1, "Unknown and unreadable ids"): `object.not_found` (404, `params: {id}`, no hint) for documents. Before, `retry` and `dismiss` answered an unknown id with `rights.denied` or `done: "document_gone"` and an unreadable one with `object.not_found`, `render` added the hint `check the id` to an unknown id, `addParts` and `finishUnpack` answered an unknown id `done: "document_gone"` even to an account without the unpacker profile, `import` answered a channel the caller cannot read with `rights.denied` and an unknown one with `dms.bad_channel`, `import` with `room` told any caller whether the room is reserved or a channel's (now checked after the caller's create, so a caller without the right to create there gets the kernel's refusal), and `acceptFailure` accepted a mark the caller cannot read. `retry` and `dismiss` answer `done: "document_gone"` only to a clerk in the module room or the preparation responsible who reads a record of the document. `object.not_found` raised by the module carries status 404 (400 before). |
 | 0.7.0-alpha.12 (2026-12-25) | `dms:sourceReader` and `dms:sourceAdmin` give no rights (section 2). `upgradeStock`: the last answer adds `deprecatedProfiles: {sourceReader, sourceAdmin, ids?}`, and `next` may carry `deprecated` in the step that reports. `unmigratableIds` lists no assignment the caller cannot read. |
+| 0.7.0-alpha.13 (unreleased) | **Security:** `upgradeStock` lists in `failedIds`, `unmarkedIds`, `openIds` and `unmigratableIds` only ids the caller can read (section 4.3); the counts stay tenant-wide. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

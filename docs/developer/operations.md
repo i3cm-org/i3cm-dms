@@ -1793,13 +1793,22 @@ step `report`) `failed` is the number of final marks and `failedIds` their
 first 50 objects, and `open` and `openIds` (first 50) name the objects the
 last pass left open (locked, or failed fewer than three times, or unmarked),
 `unmigratable` and `unmigratableIds` what cannot be brought over (above),
-`passes` the number of passes (since 0.7.0-alpha.12 `unmigratableIds` lists no
-assignment the caller cannot read; it is still counted), and `deprecatedProfiles` (since
+`passes` the number of passes, and `deprecatedProfiles` (since
 0.7.0-alpha.12) `{sourceReader, sourceAdmin, ids?}`: the assignments left of
 the two deprecated profiles, and the first 50 of them the caller can read (one
 it cannot read is counted, not listed). To check
 the result, see
 [../operator/README.md](../operator/README.md#upgrading-from-04).
+
+**Id lists** (since 0.7.0-alpha.13; 0.7.0-alpha.12 for assignments in
+`unmigratableIds`): `failedIds`, `unmarkedIds`, `openIds` and
+`unmigratableIds` keep, in every answer, only the ids the caller reads (`get`
+as the caller, any type; a failed read lists nothing). The counts stay those
+of the steps, which read as the carrier `system`, tenant-wide: an object the
+caller cannot read is counted, not listed. Each list is the first ones the
+caller reads among the first 50 found; at most 100 ids are read per call for
+this, an id in two lists once, and an id beyond them is not listed. An empty
+list is left out of the answer.
 
 ### `acceptFailure` (since 0.6.0-alpha.4)
 

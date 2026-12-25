@@ -1438,7 +1438,49 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
             }
         }
     }
+    list_readable(caller, &mut out);
     Ok(out)
+}
+
+/// Reads of the caller per call that decide which ids an answer lists ([`list_readable`]).
+pub const MAX_CALLER_READS: usize = 100;
+
+/// The id lists of an answer (`failedIds`, `unmarkedIds`, `openIds`, `unmigratableIds`) keep only
+/// the ids the caller reads (`get`, any type; a failed read lists nothing). The steps find the
+/// objects as the carrier `system`, tenant-wide, and the counts stay theirs: an object the caller
+/// cannot read is counted, not listed. Each list holds the first [`MAX_FAILED_IDS`] found, so it
+/// names the first ones the caller reads among those. At most [`MAX_CALLER_READS`] reads per call
+/// (an id in two lists is read once); an id beyond them is not listed. `deprecatedProfiles.ids`
+/// comes from a query as the caller and is readable already.
+pub(crate) fn list_readable(caller: &dyn Host, out: &mut Value) {
+    let mut seen: HashMap<String, bool> = HashMap::new();
+    for key in ["failedIds", "unmarkedIds", "openIds", "unmigratableIds"] {
+        let Some(ids) = out.get(key).and_then(Value::as_array).cloned() else {
+            continue;
+        };
+        let mut kept: Vec<Value> = vec![];
+        for id in ids.iter().filter_map(Value::as_str) {
+            let readable = match seen.get(id) {
+                Some(r) => *r,
+                None if seen.len() < MAX_CALLER_READS => {
+                    let r = caller.get(id).is_ok();
+                    seen.insert(id.to_string(), r);
+                    r
+                }
+                None => false,
+            };
+            if readable {
+                kept.push(json!(id));
+            }
+        }
+        if let Some(o) = out.as_object_mut() {
+            if kept.is_empty() {
+                o.remove(key);
+            } else {
+                o.insert(key.to_string(), Value::Array(kept));
+            }
+        }
+    }
 }
 
 /// The number of real failures after which an object's mark is final: every later step and run
@@ -1500,26 +1542,15 @@ fn report(caller: &dyn Host, system: &dyn Host, run: &mut Run, mut cursor: Curso
     } else {
         vec![]
     };
-    // an assignment the caller cannot read is counted, not listed (the step `sourceAssignments`
-    // found it as the carrier)
-    let mut unmigratable = cursor.unmigratable.clone();
-    unmigratable.ids.retain(|id| !hidden_assignment(caller, system, id));
     run.end = Some(End {
         failed: tally,
         open: cursor.open.clone(),
-        unmigratable,
+        unmigratable: cursor.unmigratable.clone(),
         passes: cursor.pass,
         deprecated: left,
         deprecated_ids,
     });
     Ok(None)
-}
-
-/// Whether `id` is an assignment (read as the carrier `system`) that the caller cannot read: the
-/// last answer counts it among `unmigratable` but does not list it. A failed read of the caller
-/// counts as not readable.
-fn hidden_assignment(caller: &dyn Host, system: &dyn Host, id: &str) -> bool {
-    system.get(id).is_ok_and(|v| has_type(&v, crate::readers::ASSIGNMENT)) && caller.get(id).is_err()
 }
 
 /// The report's count of the assignments left of the deprecated profiles `dms:sourceReader` and

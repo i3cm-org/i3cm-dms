@@ -108,6 +108,10 @@ pub struct Fake {
     /// when `base:Room` is among the types (rights at the root room: all rooms), else only the rooms
     /// of `room_reads`.
     pub reads: Option<Vec<String>>,
+    /// When set, `get` of an id this identity has no view of answers a bare object (`{id}`)
+    /// instead of `object.not_found`: a caller that reads every object of the tenant, for the id
+    /// lists of `upgradeStock`.
+    pub reads_all_ids: bool,
     /// With `reads` and without `base:Room` among them: the rooms this identity may read `base:Room`
     /// in or has an assignment in, decided per room, as the kernel lists an object's rooms.
     pub room_reads: Vec<String>,
@@ -470,6 +474,7 @@ impl Host for Fake {
         let mut v = live
             .or_else(|| self.views.get(id).cloned())
             .or_else(plain_image)
+            .or_else(|| self.reads_all_ids.then(|| json!({ "id": id, "types": [] })))
             .ok_or_else(|| error("object.not_found", "no object under this id", json!({ "id": id })))?;
         if let Some(rooms) = self.moved.borrow().get(id) {
             v["rooms"] = json!(rooms);

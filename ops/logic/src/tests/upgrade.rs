@@ -21,6 +21,14 @@ const TRIED: &str = "2026-01-02T03:04:05Z";
 /// A clerk in the module room `r-dms`.
 fn clerk() -> Fake {
     Fake {
+        reads_all_ids: true,
+        ..strict_clerk()
+    }
+}
+
+/// A clerk in the module room who reads only the objects of its own views.
+fn strict_clerk() -> Fake {
+    Fake {
         rooms: json!({ "dms": "r-dms" }),
         room_ids: vec!["r-dms".into()],
         may_on: vec![("r-dms".into(), "create@dms:Binder".into())],
@@ -1484,14 +1492,64 @@ fn the_report_reads_the_marks_in_calls_of_their_own() {
     );
     assert_eq!(next["tally"]["ids"].as_array().unwrap().len(), crate::upgrade::MAX_FAILED_IDS);
     assert_eq!(Cursor::from_state(&next).unwrap().to_state(), next);
-    let out = upgrade_stock(&c, &f, &json!({ "next": next })).unwrap();
+    let out = upgrade_stock(&c, &f, &json!({ "next": next.clone() })).unwrap();
     assert!(out.get("next").is_none() && out.get("more").is_none());
     assert_eq!((out["failed"].clone(), out["open"].clone()), (json!(1200), json!(0)));
     let ids = out["failedIds"].as_array().unwrap();
     assert_eq!((ids.len(), ids[0].clone(), ids[49].clone()), (50, json!("o0001"), json!("o0050")));
+    // a caller who reads none of the objects: the same count, no list
+    let hidden = upgrade_stock(&strict_clerk(), &f, &json!({ "next": next })).unwrap();
+    assert_eq!(hidden["failed"], json!(1200), "{hidden}");
+    assert!(hidden.get("failedIds").is_none(), "{hidden}");
     let mut empty = tenant(vec![], &[]);
     let d = drive(&mut empty, json!({}), |_| {});
     assert_eq!((d.last["failed"].clone(), d.last["open"].clone()), (json!(0), json!(0)));
+}
+
+/// Every id list of an answer keeps only the ids the caller reads; the counts stay as they are.
+/// An id in two lists is read once, and at most [`crate::upgrade::MAX_CALLER_READS`] ids are read
+/// per call: one beyond them is not listed.
+#[test]
+fn id_lists_name_only_what_the_caller_reads() {
+    let mut caller = strict_clerk();
+    for id in ["f1", "u1", "o1", "x1", "both"] {
+        caller.views.insert(id.into(), json!({ "id": id, "types": [] }));
+    }
+    let mut out = json!({
+        "failed": 3, "failedIds": ["f1", "f2", "both"],
+        "failures": { "marked": 0, "cleared": 0, "unmarked": 2 }, "unmarkedIds": ["u1", "u2"],
+        "open": 2, "openIds": ["o2", "both", "o1"],
+        "unmigratable": 2, "unmigratableIds": ["x2", "x1"],
+    });
+    crate::upgrade::list_readable(&caller, &mut out);
+    assert_eq!(
+        out,
+        json!({
+            "failed": 3, "failedIds": ["f1", "both"],
+            "failures": { "marked": 0, "cleared": 0, "unmarked": 2 }, "unmarkedIds": ["u1"],
+            "open": 2, "openIds": ["both", "o1"],
+            "unmigratable": 2, "unmigratableIds": ["x1"],
+        })
+    );
+    // a list of which the caller reads nothing goes; `both` was read once
+    let gets = |c: &Fake, id: &str| c.trace.borrow().iter().filter(|t| *t == &format!("get {id}")).count();
+    assert_eq!(gets(&caller, "both"), 1);
+    let mut out = json!({ "open": 1, "openIds": ["o2"] });
+    crate::upgrade::list_readable(&caller, &mut out);
+    assert_eq!(out, json!({ "open": 1 }));
+    // the budget of reads: 150 readable ids in three lists, only the first 100 are read and listed
+    let all = clerk();
+    all.trace.borrow_mut().clear();
+    let ids = |p: &str| (0..50).map(|i| format!("{p}{i:02}")).collect::<Vec<_>>();
+    let mut out = json!({ "failedIds": ids("f"), "openIds": ids("o"), "unmigratableIds": ids("x") });
+    crate::upgrade::list_readable(&all, &mut out);
+    assert_eq!(out["failedIds"].as_array().unwrap().len(), 50);
+    assert_eq!(out["openIds"].as_array().unwrap().len(), 50);
+    assert!(out.get("unmigratableIds").is_none(), "{out}");
+    assert_eq!(
+        all.trace.borrow().iter().filter(|t| t.starts_with("get ")).count(),
+        crate::upgrade::MAX_CALLER_READS
+    );
 }
 
 /// `next` is checked strictly: the position of 0.5.1 (`skip`, no `pass`) and anything malformed is
@@ -3370,7 +3428,7 @@ fn source_stock_with(extra: Vec<Value>) -> Fake {
 
 /// A clerk who reads the assignments among `ids` (as `f` holds them).
 fn reading_assignments(f: &Fake, ids: &[&str]) -> Fake {
-    let mut c = clerk();
+    let mut c = strict_clerk();
     for id in ids {
         c.views.insert(id.to_string(), f.views[*id].clone());
     }
@@ -3483,7 +3541,7 @@ fn the_report_counts_what_is_left_of_the_deprecated_profiles() {
     assert_eq!(last["unmigratable"], 2, "{last}");
     assert_eq!(last["unmigratableIds"], json!(["a4"]), "{last}");
     // a caller who reads neither: both counted, none listed
-    let (none, _, _) = upgrade_all(&mut f);
+    let (none, _, _) = upgrade_all_as(&strict_clerk(), &mut f);
     assert_eq!(none["unmigratable"], 2, "{none}");
     assert!(none.get("unmigratableIds").is_none(), "{none}");
     // nothing left: zero counts, no ids, and the caller is not asked

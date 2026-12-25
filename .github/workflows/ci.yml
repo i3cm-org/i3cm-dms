@@ -21,10 +21,10 @@ jobs:
       tag-runner: github                 # tag builds on GitHub-hosted runners
       rust-toolchain: stable
       typecat: true
-      # The kernel the module is built against: the tag of pre-release 0.13.0-alpha.1 (commit 8276f94),
+      # The kernel the module is built against: the tag of pre-release 0.13.0-alpha.4 (commit 1af1628),
       # which counts as release 0.13.0 for minKernel. The component still uses WIT
       # i3cm:module@0.11.0, which that kernel keeps running.
-      kernel-ref: v0.13.0-alpha.1
+      kernel-ref: v0.13.0-alpha.4
       # The required module tasks (the oldest release the module supports; the same package as in
       # kernel-model below): its types are in the catalog the module is checked against.
       module-deps: |
@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: i3cm-org/i3cm-base
-          ref: v0.13.0-alpha.1
+          ref: v0.13.0-alpha.4
           path: .i3cm-kernel
           persist-credentials: false
       - name: Same kernel everywhere
