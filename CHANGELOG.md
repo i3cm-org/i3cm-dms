@@ -13,14 +13,19 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   When the archive above got new content and `addParts` kept the part for it (same path, same
   bytes), the log stayed and described a circle that was gone. The confirmation now judges the
   log again: no longer recursive, the log is detached and the part gets `dms:UnpackPending` for its
-  content, as a fresh archive does; while the circle holds, the log stays. The content hook does
-  the same when the part's content is written again.
+  content, as a fresh archive does; while the circle holds, the log stays; when another note holds,
+  the log is rewritten and work armed meanwhile ends. Only archive parts that show a log are read
+  again. The content hook does the same when the part's content is written again. Known limit:
+  parts deeper inside a kept part are not judged again; a clerk's `dms:retry` gives them their
+  work.
 - **An archive at the nesting limit gets a log at once.** An archive with 32 archives or more
   above it got `dms:UnpackPending` and failed only when the unpacker called `addParts`
   (`dms.nesting_limit`). The content hook now gives it a `dms:UnpackLog` of its content instead
   (tool `unknown`, no parts, the new note `archive.nesting_limit`), and no work; `checkArchives`
   lets it stand. Work armed otherwise (a clerk's `dms:retry`) is still refused with
-  `dms.nesting_limit`.
+  `dms.nesting_limit`. `finishUnpack` of the outer archive notes such parts as
+  `{code: "archive.nesting_limit", path}`, and parts with the log `archive.recursive` from a circle
+  as `archive.recursive`.
 - **A circle of archives is an archive that contains itself.** The content hook ended its search
   for an archive that contains itself at a circle (an archive met twice above it) and gave the
   archive its work, which `addParts` then refused with a generic circle error. Such an archive now

@@ -162,6 +162,9 @@ struct Existing {
     /// The archive content the part belongs to (`archiveSha256`).
     archive_sha: Option<String>,
     frozen: bool,
+    /// The part is an archive that may carry a log written instead of the work: an archive media
+    /// type, and `dms:UnpackLog` among its types when the query item lists them.
+    may_skip: bool,
 }
 
 /// An archive up for unpacking, as the carrier read it.
@@ -359,10 +362,12 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
                 ops.push(json!({ "op": "update", "id": e.id, "types": { DOCUMENT: { ARCHIVE_SHA: a.sha, "archiveRun": null } } }));
                 // a part that carries a log instead of the work (it contained itself, or lay too
                 // deep) is judged again: the archive's content above it is another now
-                match system.get(&e.id) {
-                    Ok(pv) => ops.extend(crate::archives::rejudge(system, &e.id, &pv, Some(now))?),
-                    Err(err) if is_not_found(&err) => {}
-                    Err(err) => return Err(err),
+                if e.may_skip {
+                    match system.get(&e.id) {
+                        Ok(pv) => ops.extend(crate::archives::rejudge(system, &e.id, &pv, Some(now))?),
+                        Err(err) if is_not_found(&err) => {}
+                        Err(err) => return Err(err),
+                    }
                 }
             }
             continue;
@@ -507,12 +512,17 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     if !complete && notes.len() < MAX_NOTES {
         notes.push(json!({ "code": NOTE_COUNT_PARTIAL }));
     }
-    for path in counted.recursive {
+    let skipped = counted
+        .recursive
+        .iter()
+        .map(|p| (NOTE_RECURSIVE, p))
+        .chain(counted.limited.iter().map(|p| (NOTE_NESTING_LIMIT, p)));
+    for (code, path) in skipped {
         if notes.len() >= MAX_NOTES {
             break;
         }
-        if !notes.iter().any(|n| n["code"] == NOTE_RECURSIVE && n["path"] == path.as_str()) {
-            notes.push(json!({ "code": NOTE_RECURSIVE, "path": path }));
+        if !notes.iter().any(|n| n["code"] == code && n["path"] == path.as_str()) {
+            notes.push(json!({ "code": code, "path": path }));
         }
     }
 
@@ -614,8 +624,12 @@ pub(crate) struct Counted {
     pub bytes: i64,
     /// False when there were more parts than the pages read.
     pub complete: bool,
-    /// The paths of the parts whose content is one of the hashes asked for.
+    /// The paths of the parts whose content is one of the hashes asked for, or that carry a log
+    /// with `archive.recursive` written instead of the work (a circle of archives).
     pub recursive: Vec<String>,
+    /// The paths of the parts that carry a log with `archive.nesting_limit` written instead of the
+    /// work.
+    pub limited: Vec<String>,
 }
 
 /// The parts (also loose parts) of archive `id` of content `sha`, not deleted in this call, and the
@@ -626,6 +640,7 @@ pub(crate) fn count_parts(system: &dyn Host, id: &str, sha: &str, deleted: &Hash
     let mut count = 0i64;
     let mut bytes = 0i64;
     let mut recursive = vec![];
+    let mut limited = vec![];
     let mut after: Option<String> = None;
     for _ in 0..PAGES {
         let mut q = json!({ "where": filter, "limit": PAGE });
@@ -642,10 +657,15 @@ pub(crate) fn count_parts(system: &dyn Host, id: &str, sha: &str, deleted: &Hash
             }
             count += 1;
             bytes = bytes.saturating_add(item.get("content").and_then(|c| c.get("size")).and_then(Value::as_i64).unwrap_or(0));
-            if content_sha(item).is_some_and(|s| loops.iter().any(|l| l.eq_ignore_ascii_case(s)))
-                && let Some(p) = attribute(item, DOCUMENT, "archivePath").and_then(Value::as_str)
-            {
+            let Some(p) = attribute(item, DOCUMENT, "archivePath").and_then(Value::as_str) else {
+                continue;
+            };
+            // the log a part carries instead of the work, when the query item shows its types
+            let skip = content_sha(item).and_then(|s| crate::archives::skip_note(item, s));
+            if content_sha(item).is_some_and(|s| loops.iter().any(|l| l.eq_ignore_ascii_case(s))) || skip == Some(NOTE_RECURSIVE) {
                 recursive.push(p.to_string());
+            } else if skip == Some(NOTE_NESTING_LIMIT) {
+                limited.push(p.to_string());
             }
         }
         match page.get("next").and_then(Value::as_str) {
@@ -656,6 +676,7 @@ pub(crate) fn count_parts(system: &dyn Host, id: &str, sha: &str, deleted: &Hash
                     bytes,
                     complete: true,
                     recursive,
+                    limited,
                 });
             }
         }
@@ -665,6 +686,7 @@ pub(crate) fn count_parts(system: &dyn Host, id: &str, sha: &str, deleted: &Hash
         bytes,
         complete: false,
         recursive,
+        limited,
     })
 }
 
@@ -966,6 +988,11 @@ fn existing(system: &dyn Host, id: &str, view: &Value, parts: &[NewPart]) -> Res
                     sha256: content_sha(item).map(String::from),
                     archive_sha: part_sha(item).map(String::from),
                     frozen: is_frozen(item),
+                    may_skip: is_archive(media_type(item))
+                        && item
+                            .get("types")
+                            .and_then(Value::as_array)
+                            .is_none_or(|_| has_type(item, UNPACK_LOG)),
                 });
             }
         }

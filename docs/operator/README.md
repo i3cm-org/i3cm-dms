@@ -29,6 +29,7 @@ render and unpack documents.
 | 0.7.0-alpha.4 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.5 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.6 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.7 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -108,9 +109,19 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.7.0-alpha.6
+## Upgrading to 0.7.0-alpha.7
 
 > Not released yet; describes the state of the main line.
+
+From 0.7.0-alpha.6: upgrade the module; no data changes and no `upgradeStock` step. For unpacking
+drones two answers change: deleting the parts of an archive whose tree nests deeper than 32
+levels is answered `dms.nesting_limit` instead of `dms.container_chain` (both final), and
+`dms.container_chain` carries `params.note: "archive.recursive"`. An archive with 32 archives or
+more above it gets no work any more but a `dms:UnpackLog` with the new note
+`archive.nesting_limit`, and an archive in a circle of archives one with `archive.recursive`. From
+an earlier version: first follow the section for 0.7.0-alpha.6.
+
+## Upgrading to 0.7.0-alpha.6
 
 From 0.7.0-alpha.5: upgrade the module, then run `upgradeStock` (with `next` as long as it answers
 `more`) until nothing is open. Its new steps `movedDocuments` and `movedChannels` take the
@@ -277,9 +288,11 @@ failure of an archive in the kernel's failure list (`retry` or `discard`), which
     rooms) until a clerk runs `dms:sweepRecords`.
   - They take the rights of documents in their rooms, not the archive's, and a lock on an archive
     above does not cover them.
-- **At most 32 archives nest.** An archive with 32 archives above it is not unpacked
-  (`dms.nesting_limit`, a final failure). This is a technical limit of replacing and deleting parts,
-  not a business one.
+- **At most 32 archives nest.** An archive with 32 archives above it is not unpacked: since
+  0.7.0-alpha.7 it gets no work but a `dms:UnpackLog` of its content with the note
+  `archive.nesting_limit`. Only work armed otherwise (a clerk's `dms:retry`) fails with
+  `dms.nesting_limit` (final). This is a technical limit of replacing and deleting parts, not a
+  business one.
 - **New content waits for the unpacker.** The unpacker's lock lies on the archive itself (its work
   type is a part of the archive), so writing new content to an archive while it is being unpacked
   is answered `lock.held` until the unpacking ends or the lock expires (`params.expires`). Writers

@@ -1296,7 +1296,72 @@ fn a_kept_part_has_its_recursive_log_judged_again() {
     let mut system = nested(system, &["outer"], &["room-a"]);
     system.views.get_mut("outer").unwrap()["content"]["sha256"] = json!(outer);
     add_parts(&caller, &system, &params(vec![query("self.zip", &outer)]), NOW).unwrap();
-    assert_eq!(system.ops(), vec![confirm]);
+    assert_eq!(system.ops(), vec![confirm.clone()]);
+    // only an archive that shows a log is read again: an archive part without one, and a part of
+    // another media type, are confirmed without a read
+    let mut plain = zip_part("self", &earlier);
+    plain["parts"][0]["attributes"]["archiveSha256"] = json!("old");
+    let mut pdf = recursive(&earlier);
+    pdf["content"]["mediaType"] = json!("application/pdf");
+    for p in [plain, pdf] {
+        let (caller, system) = hosts(archive("application/zip", &["self"]), vec![p]);
+        add_parts(&caller, &system, &params(vec![query("self.zip", &earlier)]), NOW).unwrap();
+        assert_eq!(system.ops(), vec![confirm.clone()]);
+        assert!(
+            !system.trace.borrow().iter().any(|t| t == "get self"),
+            "{:?}",
+            system.trace.borrow()
+        );
+    }
+}
+
+/// When another note holds than the one of the log a part carries instead of the work, the log is
+/// rewritten with it at the time given, and work armed meanwhile ends, as in the content hook.
+#[test]
+fn a_rejudged_log_with_another_note_ends_the_work() {
+    let names: Vec<String> = (0..32).map(|i| format!("c{i:02}")).collect();
+    let above: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut p = with_type(zip_part("self", "x1"), UNPACK_LOG, skip_log_values("x1", "archive.recursive"));
+    p = with_type(p, UNPACK_PENDING, json!({ "sha256": "x1" }));
+    p["references"] = json!({ "container": ["c00"] });
+    let (_, system) = hosts(archive("application/zip", &[]), vec![]);
+    let system = nested(system, &above, &["room-t"]);
+    let ops = crate::archives::rejudge(&system, "self", &p, Some(NOW)).unwrap();
+    assert_eq!(
+        ops,
+        vec![
+            json!({ "op": "update", "id": "self", "types": { UNPACK_LOG: {
+                "sha256": "x1", "tool": "unknown", "at": NOW, "partCount": 0, "byteCount": 0,
+                "notes": [ { "code": "archive.nesting_limit" } ], "toolVersion": null, "total": null } } }),
+            json!({ "op": "detach", "id": "self", "type": UNPACK_PENDING }),
+        ]
+    );
+    // the same note: nothing
+    let mut same = with_type(zip_part("self", "x1"), UNPACK_LOG, skip_log_values("x1", "archive.nesting_limit"));
+    same["references"] = json!({ "container": ["c00"] });
+    assert!(crate::archives::rejudge(&system, "self", &same, Some(NOW)).unwrap().is_empty());
+}
+
+/// `finishUnpack` notes, besides the parts whose content is that of an archive above, the parts
+/// that carry a log instead of the work: `archive.recursive` (a circle of archives) and
+/// `archive.nesting_limit`, each with its path.
+#[test]
+fn finish_unpack_notes_the_parts_with_a_log_instead_of_the_work() {
+    let (caller, system) = hosts(
+        archive("application/zip", &[]),
+        vec![
+            with_type(zip_part("circle", "f1"), UNPACK_LOG, skip_log_values("f1", "archive.recursive")),
+            with_type(zip_part("deep", "f2"), UNPACK_LOG, skip_log_values("f2", "archive.nesting_limit")),
+            zip_part("other", "f3"),
+        ],
+    );
+    finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    let log = system.ops().into_iter().find(|o| o["type"] == UNPACK_LOG).unwrap();
+    assert_eq!(
+        log["values"]["notes"],
+        json!([ { "code": "archive.recursive", "path": "circle.zip" }, { "code": "archive.nesting_limit", "path": "deep.zip" } ]),
+        "{log}"
+    );
 }
 
 /// The content hook judges a log written instead of the work again when the same content is

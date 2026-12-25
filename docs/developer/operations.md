@@ -383,8 +383,12 @@ the work at once (since 0.7.0-alpha.7; before, it got `dms:UnpackPending` and it
 with `dms.nesting_limit`). Such a log is judged again when what lies above may have changed: a
 part of earlier content that is kept and confirmed for the archive's new content, and the same
 content written again. When nothing stands in the way any more, the log is detached and
-`dms:UnpackPending` attached, as for a fresh archive; when the note still holds, the log stays
-(since 0.7.0-alpha.7). The module sets no limit of its own on the parts of an archive or a tree
+`dms:UnpackPending` attached, as for a fresh archive; when the note still holds, the log stays;
+when another note holds, the log is rewritten with it and work armed meanwhile ends (since
+0.7.0-alpha.7). Known limit: only the kept part itself is judged again, not the archives inside
+it. A deeper part whose log `archive.recursive` named the earlier content of the outer archive
+keeps that stale log while the archives between are kept unchanged; a clerk's `dms:retry` with
+`what: "unpack"` at that part gives it its work. The module sets no limit of its own on the parts of an archive or a tree
 of archives, and on the depth of nesting only the technical one of point 4. The kernel nests parts at most four levels below the outermost archive: the level of the
 archive is counted along `container` up to the first `containerOf` or the outermost archive, and the
 files of an archive at the fourth level or deeper are loose parts (since 0.7.0-alpha.3):
@@ -413,7 +417,9 @@ named), `toolVersion`, `at`, `partCount` and `byteCount` (the parts of the curre
 sizes of their contents, counted by the module), `total` and `notes`; `md`; `dms:UnpackPending`
 detached. To the notes the module adds `{code: "archive.recursive", path}` for each part of the
 current content whose content is that of the archive or of an archive above it (since
-0.7.0-alpha.3; within the 100 notes).
+0.7.0-alpha.3; within the 100 notes), and, since 0.7.0-alpha.7, for each part that carries a log
+with `archive.recursive` (a circle of archives), and `{code: "archive.nesting_limit", path}` for
+each part that carries a log with that note.
 
 ### Scanners (since 0.7.0-alpha.3)
 
@@ -1883,8 +1889,8 @@ next step) and `status` (the HTTP status).
 | `dms.channel_retired` | 409 | `import`, `returnToChannel` (since 0.7.0-alpha.4): the channel is retired |
 | `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`, `releaseFromChannel`, `returnToChannel`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |
 | `dms.not_an_archive` | 422 | `addParts`, `finishUnpack`: the document's content is no archive media type; `retry` with `what: "unpack"`: the document is no archive and has no unpacking record |
-| `dms.nesting_limit` | 422 | since 0.7.0-alpha.3, `addParts`, `finishUnpack`: 32 archives or more lie above the archive (`params.length`, `params.max`); a technical limit of replacing and deleting parts, not a business limit; the unpacker reports the attempt as a final failure. Since 0.7.0-alpha.7 also deleting the parts of an archive (`addParts`, `finishUnpack`, `retry`): the parts nest deeper than 32 (`params.max`) |
-| `dms.container_chain` | 422 | `addParts`, `finishUnpack`: the archive contains itself, the chain of archives runs in a circle (`params.note: "archive.recursive"` since 0.7.0-alpha.7; before 0.7.0-alpha.3 also: deeper than 16); deleting the parts of an archive (`addParts`, `finishUnpack`, `retry`): the parts nest in a circle (before 0.7.0-alpha.7 also: deeper than 32) |
+| `dms.nesting_limit` | 422 | since 0.7.0-alpha.3, `addParts`, `finishUnpack`: 32 archives or more lie above the archive (`params.length`, `params.max`); a technical limit of replacing and deleting parts, not a business limit; the unpacker reports the attempt as a final failure. Since 0.7.0-alpha.7 also deleting the parts of an archive (`addParts`, `finishUnpack`, `retry`, `upgradeStock`): the parts nest deeper than 32 (`params.max`) |
+| `dms.container_chain` | 422 | `addParts`, `finishUnpack`: the archive contains itself, the chain of archives runs in a circle (`params.note: "archive.recursive"` since 0.7.0-alpha.7; before 0.7.0-alpha.3 also: deeper than 16); deleting the parts of an archive (`addParts`, `finishUnpack`, `retry`, `upgradeStock`): the parts nest in a circle (before 0.7.0-alpha.7 also: deeper than 32) |
 | `dms.bad_parent` | 422 | `createChannel` (before 0.7.0-alpha.3 also `createScanSource`): `parent` is not the module room |
 | `dms.unpack_outcome` | 422 | `finishUnpack`: `empty` for an archive with parts |
 | `dms.unpack_payload` | 422 | `finishUnpack`: a table of contents with another outcome than `ok` |

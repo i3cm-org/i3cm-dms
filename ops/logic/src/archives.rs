@@ -67,18 +67,13 @@ pub fn update_pending(id: &str, sha: &str) -> Value {
 /// this.
 const FALLBACK_TIME: &str = "1970-01-01T00:00:00Z";
 
-/// The log of an archive that contains itself: a part `id` whose content `sha` is that of an
-/// archive above it is not unpacked (it would be without end); instead it carries a log of that
-/// content with no parts and the note `archive.recursive`, so that `checkArchives`,
-/// `upgradeStock` and every other way that looks for work or a log see its state. Written at the
-/// time `now`, else at the document's creation. `None` when the log of that content stands.
-pub fn recursive_log(id: &str, view: &Value, sha: &str, now: Option<&str>) -> Option<Value> {
-    skip_log(id, view, sha, now, crate::unpack::NOTE_RECURSIVE)
-}
-
 /// The log of an archive that is not unpacked, written instead of `dms:UnpackPending`: content
-/// `sha`, the tool `unknown`, no parts and the one note `note` (`archive.recursive`, see
-/// [`recursive_log`], or `archive.nesting_limit` for an archive with 32 archives or more above it),
+/// `sha`, the tool `unknown`, no parts and the one note `note`. `archive.recursive` for an archive
+/// that contains itself (a part whose content is that of an archive above it, or whose chain of
+/// archives above runs in a circle): it would be unpacked without end. `archive.nesting_limit` for
+/// an archive with 32 archives or more above it, whose unpacking would be refused with
+/// `dms.nesting_limit`. With the log `checkArchives`, `upgradeStock` and every other way that looks
+/// for work or a log see its state.
 /// at the time `now`, else at the document's creation. `None` when a log of that content stands:
 /// one of an unpacking, or one written instead of the work with the same note.
 pub fn skip_log(id: &str, view: &Value, sha: &str, now: Option<&str>, note: &str) -> Option<Value> {
@@ -140,7 +135,14 @@ pub fn rejudge(host: &dyn Host, id: &str, view: &Value, now: Option<&str>) -> Re
     }
     Ok(match crate::unpack::above(host, id, view, sha)?.note() {
         Some(note) if note == old => vec![],
-        Some(note) => skip_log(id, view, sha, now, note).into_iter().collect(),
+        // another note: the log rewritten, and work armed meanwhile ended, as the content hook does
+        Some(note) => {
+            let mut ops: Vec<Value> = skip_log(id, view, sha, now, note).into_iter().collect();
+            if is_pending(view) && !has_failure(view) {
+                ops.push(detach_pending(id));
+            }
+            ops
+        }
         None if is_pending(view) => vec![],
         None => rearm(id, sha),
     })
@@ -179,7 +181,7 @@ pub fn pending_for(id: &str, view: &Value, sha: &str) -> Option<Value> {
 ///    (`dms:UnpackRecord`), or the attached `dms:UnpackAttempt` or `unpackState` of an earlier
 ///    version, passes until `dms:upgradeStock` brought it over (a part whose content is that of an
 ///    archive above it carries a log of its content from the content hook, see
-///    [`recursive_log`]);
+///    [`skip_log`]);
 /// 2. without `dms:UnpackPending` it has no part or loose part that is not frozen with an
 ///    `archiveSha256` of other content (parts without one, from versions before 0.7.0, are not
 ///    judged).

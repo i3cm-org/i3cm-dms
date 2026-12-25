@@ -17,7 +17,7 @@
 //!    being unpacked, unless its content is that of an archive above it: an archive that contains
 //!    itself (its content is that of an archive above it, or the chain of archives above meets an
 //!    archive twice) is not unpacked again; it gets a log of its content with no parts and the
-//!    note `archive.recursive` instead ([`recursive_log`](crate::archives::recursive_log)). An
+//!    note `archive.recursive` instead ([`skip_log`](crate::archives::skip_log)). An
 //!    archive with 32 archives or more above it, whose unpacking would be refused with
 //!    `dms.nesting_limit`, gets such a log with the note `archive.nesting_limit` instead
 //!    ([`skip_log`](crate::archives::skip_log)). Such a log that no longer holds when the same
@@ -82,8 +82,9 @@ use crate::{
 /// The mark of new content without a media type.
 const UNKNOWN_MEDIA: &str = "application/octet-stream";
 
-/// The content hook without the current time: as [`on_content_at`], a log it writes (for an
-/// archive that contains itself) bears the document's creation time.
+/// The content hook without the current time: as [`on_content_at`], a log it writes instead of the
+/// work (for an archive that contains itself or lies 32 archives deep) bears the document's
+/// creation time.
 pub fn on_content(host: &dyn Host, params: &Value) -> Result<Value, String> {
     on_content_at(host, params, None)
 }

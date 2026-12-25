@@ -6,7 +6,7 @@ use super::fake::{Fake, atomically};
 use crate::mdplain::{Plain, cut};
 use crate::upgrade::{
     Cursor, DOCUMENTS_PER_SECTION, LEGACY_NOTE, NOTE_STAGE_UNKNOWN, Run, Step, carried_render_values, carried_unpack_state,
-    carried_unpack_values, legacy_note_code, record_note_codes, section, upgrade_stock,
+    carried_unpack_values, legacy_note_code, record_note_codes, section, upgrade_stock, upgrade_stock_at,
 };
 
 const PDF: &str = "application/pdf";
@@ -3520,4 +3520,47 @@ fn frozen_documents_still_show_their_channel_through_source() {
     clerk.views = f.views.clone();
     assert_eq!(crate::view::listed(&clerk.get("d0").unwrap(), "source"), vec!["s0".to_string()]);
     assert!(crate::view::has_type(&clerk.get("s0").unwrap(), crate::SCAN_SOURCE));
+}
+
+/// A log the content hook writes within `upgradeStock` bears the time of the call: a part whose
+/// content was replaced before 0.6.0-alpha.3 by that of the archive above it gets, from the step
+/// `inputSha256`, the log `archive.recursive` at the time passed to `upgrade_stock_at`.
+#[test]
+fn a_log_written_by_upgrade_stock_bears_the_time_of_the_call() {
+    const AT: &str = "2026-12-25T12:00:00Z";
+    let outer = doc("outer", Some(ZIP));
+    let mut part = doc("zp", Some(ZIP));
+    part["content"]["sha256"] = json!("sha-outer");
+    part["created_at"] = json!("2026-01-01T00:00:00Z");
+    part["parts"][0]["attributes"]["contentHash"] = json!("sha256:old");
+    part["references"] = json!({ "container": ["outer"] });
+    let mut f = tenant(
+        vec![
+            outer,
+            part,
+            record(
+                "urz",
+                "dms:UnpackRecord",
+                json!({ "documentId": "zp", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 }),
+            ),
+        ],
+        &[],
+    );
+    let c = clerk();
+    let mut params = json!({});
+    let mut logs = vec![];
+    for _ in 0..1000 {
+        let out = upgrade_stock_at(&c, &f, &params, Some(AT)).unwrap();
+        logs.extend(f.ops().into_iter().filter(|o| o["id"] == "zp" && o["type"] == crate::UNPACK_LOG));
+        apply(&mut f);
+        match out.get("next") {
+            Some(n) => params = json!({ "next": n }),
+            None => break,
+        }
+    }
+    assert!(!logs.is_empty(), "no log written");
+    for log in &logs {
+        assert_eq!(log["values"]["at"], json!(AT), "{log}");
+        assert_eq!(log["values"]["notes"], json!([ { "code": "archive.recursive" } ]), "{log}");
+    }
 }
