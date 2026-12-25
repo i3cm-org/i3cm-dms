@@ -14,7 +14,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.7", minKernel: "0.13.0" };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.8", minKernel: "0.13.0" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -343,6 +343,11 @@ export const carriers: CarrierDef[] = [
  *   carries (an adopted channel), from that module's code, which places in `room` and removes from
  *   `from` in its own identity; frozen documents, the rooms of channels and the reserved rooms are
  *   refused;
+ * - `releaseChannel {id, dryRun?}` gives an adopted channel up, for the carrier of the module that
+ *   adopted it (writing its own types there), once the channel is paused or retired and no
+ *   document is linked to it: the carrier ends the readers' links, the fault with its task, the
+ *   refused items, the links to released documents and the room link, and detaches
+ *   `dms:Channel`; the object and its room stay; `dryRun` only counts;
  * - `alignRooms {id, at?} | {ids, at?}` puts the loose images and parts of documents into the rooms
  *   of their whole, for any reader of the documents (50 movements and 500 reads per call, `next`
  *   to go on); a module that moves frozen documents of this module calls it afterwards;
@@ -400,6 +405,7 @@ export const operations: OperationDef[] = [
   { name: "file", impersonates: ["system"] },
   { name: "releaseFromChannel", impersonates: ["system"] },
   { name: "returnToChannel", impersonates: ["system"] },
+  { name: "releaseChannel", impersonates: ["system"] },
   { name: "retry", impersonates: ["system"] },
   { name: "dismiss", impersonates: ["system"] },
   { name: "sweepRecords", impersonates: ["system"] },

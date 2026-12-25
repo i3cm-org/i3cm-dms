@@ -2866,9 +2866,9 @@ fn a_closed_task_is_opened_again_and_a_new_failure_gets_a_fresh_one() {
 
 /// `dms:ChannelFault` and `dms:RejectedCases` require `dms:Channel`: the kernel refuses to detach
 /// `dms:Channel` while either is attached (`integrity.violated`, `type.precondition`), and takes it
-/// once both are off in the same order. The module itself never orders a detach of `dms:Channel`
-/// or of its facet `dms:ScanSource` (it deletes a channel whole), so no path of its own runs into
-/// the refusal.
+/// once both are off in the same order. The module orders a detach of `dms:Channel` only in
+/// `releaseChannel`, after both parts in the same order (see `tests::release_channel`), and never
+/// one of its facet `dms:ScanSource` (it deletes a scan source whole).
 #[test]
 fn the_channel_type_stays_while_its_parts_are_attached() {
     let ch = with_part(
@@ -2899,7 +2899,13 @@ fn the_channel_type_stays_while_its_parts_are_attached() {
             continue;
         }
         let src = std::fs::read_to_string(&path).unwrap();
+        let releases = path.file_name().is_some_and(|n| n == "release.rs");
+        let mut channel_detaches = 0;
         for line in src.lines().filter(|l| l.contains("\"detach\"")) {
+            if releases && line.contains("\"type\": CHANNEL }") {
+                channel_detaches += 1;
+                continue;
+            }
             for t in [
                 "\"type\": CHANNEL }",
                 "\"type\": CHANNEL,",
@@ -2910,5 +2916,6 @@ fn the_channel_type_stays_while_its_parts_are_attached() {
                 assert!(!line.contains(t), "{}: {line}", path.display());
             }
         }
+        assert_eq!(channel_detaches, usize::from(releases), "{}", path.display());
     }
 }

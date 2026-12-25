@@ -4,6 +4,28 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.8 (unreleased)
+
+### Added
+
+- **`releaseChannel {id, dryRun?}`: a module gives an adopted channel up.** A module that adopted
+  its object as a channel (`adoptChannel`) had no way back: `dms:ChannelFault` and
+  `dms:RejectedCases` blocked detaching `dms:Channel`, and deleting the object needs `delete` on
+  every type, which the module's carrier lacks for the types of `dms`. The carrier of that module
+  (writing its own types on the object, at a channel `dms` did not make) now calls
+  `releaseChannel`; the channel must be `paused` or `retired` (new error `dms.channel_active`, 409)
+  and no document may be linked to it (`dms.source_in_use`, 409). In one order the carrier of
+  `dms` ends the readers' links (their assignments end with them), the fault with the module's
+  task, the refused items, the links to documents released from the channel and the room link,
+  and detaches `dms:Channel`; the object and its room stay. The answer counts the refused items,
+  readers and released documents; a second call answers `released: false`. `dryRun: true` writes
+  nothing and answers the counts and what would refuse the call, for the module's delete dialog.
+
+### Fixed
+
+- **`dms.source_in_use` and `dms.channel_foreign_documents` answer 409.** The client contract named
+  both as conflicts (409); the module gave them status 400.
+
 ## 0.7.0-alpha.7 (2026-12-25)
 
 ### Fixed

@@ -968,6 +968,94 @@ document counts again for all three. The answers name `placed`, `removed`,
 `skipped`, `more` and `next` as `file` does, only at a document with loose
 parts of its own; align the rest with `alignRooms` and `next`.
 
+### `releaseChannel` (since 0.7.0-alpha.8)
+
+`releaseChannel` `{id, dryRun?}` → `{id, released, rejectedCases, readers, releasedDocuments, task?}`
+
+A module that adopted a channel (`adoptChannel`) gives it up again, for
+example before it deletes its object: everything of `dms` on the object goes,
+the object, its own types and its room stay. Without it the module could
+neither detach `dms:Channel` (the parts `dms:ChannelFault` and
+`dms:RejectedCases` require it, and the module's carrier holds no right on
+them) nor delete the object (the kernel asks `delete` on every explicit type,
+and the module's carrier holds it on no type of `dms`).
+
+**Who calls.** As for `releaseFromChannel`: only the carrier of another
+module, from its own operation on a handle of its carrier (declared with
+`impersonates: ["system"]`), at a channel that carries an explicit, not
+implied type of that module's namespace and whose room is not one `dms` made.
+In addition the caller reads the object and may write each of its types
+outside `dms`, as `adoptChannel` asks. Everyone else, also at a channel made by
+`createChannel` with the caller's type attached, at an object the caller
+cannot read and at an unknown id, gets the same `rights.denied` (404) before
+anything is written. A channel made by `dms` goes with `deleteChannel`.
+
+```rust
+// in the operation of the module `demo` that deletes its object
+let system = conn.impersonate("system")?;
+let preview = system.call("dms:releaseChannel", &json!({ "id": object, "dryRun": true }).to_string())?;
+// ... after the person confirmed: pause the channel if needed, then
+system.call("dms:releaseChannel", &json!({ "id": object }).to_string())?;
+// detach the module's own facet type (it requires dms:Channel) in the same call, then delete
+```
+
+Checked in this order, after the caller:
+
+1. An object without `dms:Channel` (released already, or never a channel)
+   answers `{id, released: false, rejectedCases: 0, readers: 0,
+   releasedDocuments: 0}` and writes nothing: a repeat is harmless. The
+   carrier of `dms` no longer sees such an object, so the module cannot tell a
+   released channel from an object that never was one.
+2. The channel is not frozen (`object.frozen`).
+3. The channel takes no deliveries any more: its state is `paused` or
+   `retired` (`dms.channel_active`, 409, with `id` and `state`; also for
+   `failing` of a version up to 0.6.0-alpha.5). Pause it first with
+   `setChannelState`.
+4. No document is linked to the channel at `channel` (its end `arrivals`, read
+   as the carrier of `dms` and as the caller, so documents of the caller's own
+   types count too): `dms.source_in_use` (409, `documents`). These documents
+   lie in the channel's room by the filing rule `documentsAtChannel`, which
+   stops with the channel; the kernel then takes the rule's placements back and
+   puts a document whose last placement that was into the rule's fallback, the
+   module room `dms`. Take them out first with `releaseFromChannel` (into a
+   room of the module) or delete them. A clerk's `file` does not help: the
+   link `channel` belongs to the module's carriers. A frozen document takes no
+   unlink of `channel` and is not released, so a channel with frozen documents
+   stays a channel.
+
+The documents released from the channel (`channelReleased`) do not refuse the
+call: they lie in rooms of their own and only lose the way back
+(`returnToChannel` then answers `dms.not_released`), as when a channel is
+deleted.
+
+Then, held as `import` holds a channel and in one order of the carrier
+`system`, bound to the version read: the links to the readers end first (the
+hook `keepReaders` ends the assignments the module made, at the room that is
+still linked), then the fault (`dms:ChannelFault`, as a successful import ends
+it) with the module's task part (`dms:intakeResponsible`; a task part of
+someone else stays, and a part the carrier may not detach is answered as
+`task: "denied"`), the refused items (`dms:RejectedCases`), the links to the
+released documents, the link to the room (`channelRoom`) and last
+`dms:Channel` itself, with every attribute of earlier versions. The answer
+counts what went: `rejectedCases` (the refused items kept), `readers` and
+`releasedDocuments`, and `task: "detached"` when the module's task came off.
+
+**The facet type stays the caller's.** A facet type of the module that
+requires `dms:Channel` must go in the same call (before or after
+`releaseChannel`): the kernel checks `@requires` at the end of the order and
+otherwise refuses the whole call (`integrity.violated`, `type.precondition`).
+The object needs a type of its own besides (the last type cannot be
+detached). The calling carrier needs `delete` on its facet type to detach it.
+
+**`dryRun: true`** writes nothing (no hold either) and refuses nothing for the
+state or the documents. It answers `{id, dryRun: true, released: false, state,
+fault, rejectedCases, readers, releasedDocuments, documents, blockedBy}`:
+`fault` whether the channel has an open fault, `documents` the documents
+linked at `channel`, and `blockedBy` the error ids a call without `dryRun`
+would answer (`object.frozen`, `dms.channel_active`, `dms.source_in_use`), empty
+when it would go through. The checks of the caller apply as without `dryRun`.
+A module's delete dialog shows these counts.
+
 ### `alignRooms`
 
 `{id, at?}` or `{ids: [id, …], at?}` → `{placed, removed, more?, next?, skipped?}`
@@ -1850,7 +1938,7 @@ next step) and `status` (the HTTP status).
 | `dms.archive_earlier_parts` | 409 | hook `checkArchives`: an order would leave an archive without `dms:UnpackPending` with parts of earlier content |
 | `dms.no_record` | 404 | `retry` (caller no clerk in the document's rooms), `dismiss`: the document has no record of that kind of work (`params.what`) |
 | `dms.no_module_room` | 404 | the module room `dms` is missing in this tenant |
-| `rights.denied` | 404 | `render`: the caller may not write the document's record or lacks `derive` on the document; `addParts`, `finishUnpack`: the caller may not write `dms:UnpackPending` at the archive or lacks `derive` on it; `retry`: the caller is no clerk in a room of the document (for a gone document: in the module room); `sweepRecords`: the caller is no clerk in the module room; `file`: the caller is no clerk in `room` or `from`, may not write a document that is not frozen, or may not write a loose image or part of the document (`params.at`); `releaseFromChannel`, `returnToChannel`: the caller is no carrier of another module, the channel carries no type of the caller's module, the caller may not write a loose object taken along, or (the kernel's answer to the caller's own operation, `params.art`) lacks `place` in `room` or `remove` in `from` |
+| `rights.denied` | 404 | `render`: the caller may not write the document's record or lacks `derive` on the document; `addParts`, `finishUnpack`: the caller may not write `dms:UnpackPending` at the archive or lacks `derive` on it; `retry`: the caller is no clerk in a room of the document (for a gone document: in the module room); `sweepRecords`: the caller is no clerk in the module room; `file`: the caller is no clerk in `room` or `from`, may not write a document that is not frozen, or may not write a loose image or part of the document (`params.at`); `releaseFromChannel`, `returnToChannel`, `releaseChannel`: the caller is no carrier of another module, the channel carries no type of the caller's module (or `dms` made it; for `releaseChannel` also: the caller cannot read the object or write its types), the caller may not write a loose object taken along, or (the kernel's answer to the caller's own operation, `params.art`) lacks `place` in `room` or `remove` in `from` |
 | `dms.duplicate` | 409 | no longer answered since 0.7.0-alpha.1 (`import` stores every duplicate); up to 0.6.0-alpha.5 `import`: the file was already imported from this channel or scan source (`params.existing`, if readable) |
 | `dms.duplicate_part` | 409 | `addParts`: the archive has parts for some of the paths already (`params.existing`) |
 | `dms.unpack_closed` | 409 | `addParts`, `finishUnpack`: the archive carries no `dms:UnpackPending` (unpacked, or not up for unpacking); to unpack it again a clerk calls `retry` with `what: "unpack"`. Removed in 0.7.0-alpha.1 (raised by no operation any more): `dms.unpack_stale`, `dms.outermost_in_progress`, `dms.container_in_progress`, `dms.archive_waiting`, `dms.too_many_parts`, `dms.outermost_not_unpacked` |
@@ -1885,6 +1973,9 @@ next step) and `status` (the HTTP status).
 | `dms.no_placements` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`: the kernel's view of the document names no `placements`, so the module cannot tell whether the document lies in the channel's room by a placement of its own (`params.id`) |
 | `dms.channel_foreign_type` | 409 | since 0.7.0-alpha.5, `deleteChannel`: the channel carries a type of another module (`params.id`, `params.type`), which the module may neither detach nor delete; a tenant administrator detaches it, then `deleteChannel` again |
 | `dms.moves_pending` | 409 | since 0.7.0-alpha.6, `adoptChannel` with another room: the channel keeps 10 rooms of moves whose documents are not through yet (`params.id`); repeat `adoptChannel` with its current room until they are, or run `upgradeStock`, then move it |
+| `dms.channel_active` | 409 | since 0.7.0-alpha.8, `releaseChannel`: the channel still takes deliveries (`params.state`, neither `paused` nor `retired`); pause it first |
+| `dms.source_in_use` | 409 | `deleteChannel`: documents came from the channel or arrived through it (`params.documents`); `releaseChannel` (since 0.7.0-alpha.8): documents are linked to the channel (`params.documents`); take them out with `releaseFromChannel` or delete them. Up to 0.7.0-alpha.7 the module answered it with status 400 |
+| `dms.channel_foreign_documents` | 409 | `adoptChannel` with another room: a document of the channel carries a type of another module (`params.document`). Up to 0.7.0-alpha.7 the module answered it with status 400 |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |
 | `dms.channel_retired` | 409 | `import`, `returnToChannel` (since 0.7.0-alpha.4): the channel is retired |
 | `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`, `releaseFromChannel`, `returnToChannel`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |

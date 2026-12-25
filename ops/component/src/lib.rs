@@ -98,6 +98,10 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::return_to_channel(&caller, &Kernel(&system), &params)
             }
+            "releaseChannel" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::release_channel(&caller, &Kernel(&system), &params)
+            }
             "retry" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::retry(&caller, &Kernel(&system), &params)

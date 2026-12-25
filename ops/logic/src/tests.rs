@@ -12,6 +12,7 @@ mod parts;
 mod readers;
 mod records;
 mod release;
+mod release_channel;
 mod render;
 mod retry;
 mod source;
@@ -336,9 +337,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.7.0-alpha.7", minKernel: "0.13.0""#));
+    assert!(flat.contains(r#"version: "0.7.0-alpha.8", minKernel: "0.13.0""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.7.0-alpha.7""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.7.0-alpha.8""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's

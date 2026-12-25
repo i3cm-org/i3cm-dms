@@ -7,6 +7,9 @@
 //! * `returnToChannel {id, channel, from} -> {id, channel}`: a released document is linked to the
 //!   channel it was released from again (the channel's `channelReleased` link to it ends) and
 //!   leaves `from`; the filing rule holds it in the channel's room.
+//! * `releaseChannel {id, dryRun?} -> {id, released, rejectedCases, readers, releasedDocuments}`:
+//!   the module gives the channel up; everything of `dms` on the object goes, the object and its
+//!   room stay ([`release_channel`]).
 //!
 //! The link of a released document is held by the channel (`dms:Channel.channelReleased`), which
 //! is never frozen: a document frozen after its release blocks neither the link nor the channel's
@@ -36,12 +39,13 @@
 
 use serde_json::{Value, json};
 
-use crate::channel::{STATE_RETIRED, bad_channel, carrier_module, closed, module_types, read_channel};
+use crate::channel::{STATE_PAUSED, STATE_RETIRED, at_version, bad_channel, carrier_module, closed, module_types, read_channel};
 use crate::file::{check_movable, loose_answer, not_a_document, plan_loose};
-use crate::view::{has_type, is_document, is_frozen, listed, rooms_of};
+use crate::view::{all_ends, attribute, has_type, is_document, is_frozen, listed, rooms_of};
 use crate::{
-    END_CHANNEL, END_CHANNEL_RELEASED, END_RELEASED_FROM, Host, LINK_CHANNEL, LINK_CHANNEL_RELEASED, ROOM, bad_param, channel_room, error,
-    is_channel_room, required, reserved_room, reserved_rooms,
+    CHANNEL, CHANNEL_FAULT, END_CHANNEL, END_CHANNEL_READERS, END_CHANNEL_RELEASED, END_CHANNEL_ROOM, END_RELEASED_FROM, Host,
+    LINK_CHANNEL, LINK_CHANNEL_RELEASED, REJECTED_CASES, ROOM, bad_param, channel_room, error, is_channel_room, required, reserved_room,
+    reserved_rooms,
 };
 
 /// The module of the caller: a carrier of a module other than `dms`, else `rights.denied`.
@@ -312,5 +316,198 @@ pub fn return_to_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -
     caller.order(&json!([{ "op": "remove", "id": id, "room": from }]))?;
     let mut out = json!({ "id": id, "channel": channel });
     loose_answer(&mut out, id, loose, &alignment);
+    Ok(out)
+}
+
+fn denied_release(id: &str) -> String {
+    error(
+        "rights.denied",
+        "only the carrier of the module that adopted the channel, writing its own types there, may release the channel",
+        json!({ "id": id, "hint": "call it from an operation of the module that owns the object, on a handle of its carrier; a channel made by dms goes with dms:deleteChannel" }),
+    )
+}
+
+/// What `releaseChannel` finds at a channel, read as the carrier (and the documents also as the
+/// caller).
+struct Release {
+    /// The documents linked to the channel at `channel` (its end `arrivals`).
+    arrivals: Vec<String>,
+    /// The documents released from it (`channelReleased`).
+    released: Vec<String>,
+    readers: Vec<String>,
+    rejected: usize,
+    fault: bool,
+}
+
+/// The ids at `end` of the channel, as both identities read them (each lists only the documents
+/// it may read), without repeats.
+fn ends_of_both(caller: &dyn Host, system: &dyn Host, id: &str, seen: &Value, view: &Value, end: &str) -> Result<Vec<String>, String> {
+    let mut out = all_ends(system, id, view, end)?;
+    for d in all_ends(caller, id, seen, end)? {
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    Ok(out)
+}
+
+/// `releaseChannel {id, dryRun?} -> {id, released, rejectedCases, readers, releasedDocuments}`:
+/// the module that adopted a channel gives it up. The object, its own types and its room stay;
+/// everything of `dms` on it goes, in one order of the carrier `system`: the readers' links (the
+/// hook `keepReaders` ends their assignments while the room is still linked), the fault
+/// (`dms:ChannelFault`) with the module's task, the refused items (`dms:RejectedCases`), the links
+/// to the documents released from the channel (`channelReleased`: they lie in rooms of their own
+/// and only lose the way back, as when a channel is deleted), the room link `channelRoom`, and
+/// `dms:Channel` itself.
+///
+/// In this order: the caller is the carrier of another module (`rights.denied`); it reads the
+/// object and may write each of its types outside `dms` (as in `adoptChannel`), one of them of its
+/// own namespace, and the channel is adopted ([`of_module`]; else `rights.denied`, also for a
+/// channel `dms` made). An object without `dms:Channel` (released already) answers
+/// `released: false`. Then the channel is not frozen (`object.frozen`), is `paused` or `retired`
+/// (`dms.channel_active`, 409) and no document is linked to it at `channel` (`dms.source_in_use`,
+/// 409, `documents`): those lie in the channel's room by the filing rule, which stops with the
+/// channel and would put a document whose last room that is into the module room (the rule's
+/// fallback).
+///
+/// With `dryRun: true` nothing is written, the state and the documents refuse nothing, and the
+/// answer counts what a call would do (`state`, `fault`, `rejectedCases`, `readers`,
+/// `releasedDocuments`, `documents`) and names the errors it would answer in `blockedBy`.
+pub fn release_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    let module = calling_module(caller, system)?;
+    let id = required(params, "id", "give the id of the channel")?;
+    let dry = match params.get("dryRun") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(bad_param(
+                "dryRun",
+                "not true or false",
+                "give true to count only, or leave dryRun out",
+            ));
+        }
+    };
+    // the caller's own object, its types written by the caller, as `adoptChannel` asks
+    let seen = caller.get(id).map_err(|_| denied_release(id))?;
+    let own = module_types(&seen, false);
+    if own.is_empty() || !own.iter().all(|t| caller.may(id, &format!("write@{t}")).unwrap_or(false)) {
+        return Err(denied_release(id));
+    }
+    if !of_module(caller, system, id, &module) {
+        return Err(denied_release(id));
+    }
+    let Some((view, ch)) = read_channel(system, id) else {
+        if has_type(&seen, CHANNEL) {
+            return Err(bad_channel(id));
+        }
+        // released already (or never a channel): nothing of dms is left on the object
+        let mut out = json!({ "id": id, "released": false, "rejectedCases": 0, "readers": 0, "releasedDocuments": 0 });
+        if dry {
+            out["dryRun"] = json!(true);
+            out["state"] = Value::Null;
+            out["fault"] = json!(false);
+            out["documents"] = json!(0);
+            out["blockedBy"] = json!([]);
+        }
+        return Ok(out);
+    };
+    let frozen = is_frozen(&view).then(|| error("object.frozen", "the channel is frozen", json!({ "id": id })));
+    if let Some(e) = frozen.clone().filter(|_| !dry) {
+        return Err(e);
+    }
+    // held before the documents are read, as `import` holds the channel: no import links a
+    // document while the channel goes
+    let view = if dry {
+        view
+    } else {
+        system.order(&json!([{ "op": "hold", "id": id }]))?;
+        system.get(id)?
+    };
+    let found = Release {
+        arrivals: ends_of_both(caller, system, id, &seen, &view, crate::source::END_ARRIVALS)?,
+        released: all_ends(system, id, &view, END_CHANNEL_RELEASED)?,
+        readers: all_ends(system, id, &view, END_CHANNEL_READERS)?,
+        rejected: crate::fault::rejected_of(&view).map_or_else(
+            || {
+                attribute(&view, CHANNEL, "rejectedCases")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len)
+            },
+            |(cases, _)| cases.len(),
+        ),
+        fault: has_type(&view, CHANNEL_FAULT) || crate::fault::legacy_fault(&view, "").is_some(),
+    };
+    let mut blocked: Vec<String> = frozen.into_iter().collect();
+    if ch.state != STATE_PAUSED && ch.state != STATE_RETIRED {
+        blocked.push(error(
+            "dms.channel_active",
+            "the channel still takes deliveries",
+            json!({ "id": id, "state": ch.state, "hint": "pause or retire the channel first (dms:setChannelState), then release it" }),
+        ));
+    }
+    if !found.arrivals.is_empty() {
+        blocked.push(error(
+            "dms.source_in_use",
+            "documents still lie in the channel",
+            json!({ "id": id, "documents": found.arrivals.len(), "hint": "take the documents out of the channel first with dms:releaseFromChannel (into a room of your module), or delete them; then release the channel" }),
+        ));
+    }
+    if dry {
+        let ids: Vec<Value> = blocked.iter().filter_map(|e| crate::error_id(e)).map(Value::from).collect();
+        return Ok(json!({
+            "id": id,
+            "dryRun": true,
+            "released": false,
+            "state": ch.state,
+            "fault": found.fault,
+            "rejectedCases": found.rejected,
+            "readers": found.readers.len(),
+            "releasedDocuments": found.released.len(),
+            "documents": found.arrivals.len(),
+            "blockedBy": ids,
+        }));
+    }
+    if let Some(e) = blocked.into_iter().next() {
+        return Err(e);
+    }
+    // the readers first: the hook ends their assignments at the room, which is still linked
+    let mut ops: Vec<Value> = found
+        .readers
+        .iter()
+        .map(|r| json!({ "op": "unlink", "id": id, "end": END_CHANNEL_READERS, "target": r }))
+        .collect();
+    // the fault as a successful import ends it, with the module's own task; a task part of
+    // someone else stays theirs
+    if has_type(&view, CHANNEL_FAULT) {
+        ops.push(crate::fault::detach_fault(id));
+    }
+    let task = match crate::task::held(&view, crate::task::ROLE_INTAKE) {
+        crate::task::Held::Ours { .. } if system.may(id, &format!("delete@{}", crate::task::TASK)).unwrap_or(false) => {
+            ops.extend(crate::task::detach_ops(id));
+            crate::task::Outcome::Detached
+        }
+        crate::task::Held::Ours { .. } => crate::task::Outcome::Denied,
+        crate::task::Held::Blocked => crate::task::Outcome::Blocked,
+        _ => crate::task::Outcome::None,
+    };
+    if has_type(&view, REJECTED_CASES) {
+        ops.push(json!({ "op": "detach", "id": id, "type": REJECTED_CASES }));
+    }
+    for d in &found.released {
+        ops.push(json!({ "op": "unlink", "id": id, "end": END_CHANNEL_RELEASED, "target": d }));
+    }
+    if let Some(r) = &ch.room {
+        ops.push(json!({ "op": "unlink", "id": id, "end": END_CHANNEL_ROOM, "target": r }));
+    }
+    ops.push(json!({ "op": "detach", "id": id, "type": CHANNEL }));
+    system.order(&at_version(&view, Value::Array(ops)))?;
+    let mut out = json!({
+        "id": id,
+        "released": true,
+        "rejectedCases": found.rejected,
+        "readers": found.readers.len(),
+        "releasedDocuments": found.released.len(),
+    });
+    crate::task::answer(&mut out, task);
     Ok(out)
 }

@@ -30,6 +30,7 @@ render and unpack documents.
 | 0.7.0-alpha.5 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.6 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.7 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.8 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -109,9 +110,15 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.7.0-alpha.7
+## Upgrading to 0.7.0-alpha.8
 
 > Not released yet; describes the state of the main line.
+
+From 0.7.0-alpha.7: upgrade the module; no data changes. The new operation `releaseChannel` is
+called only by other modules. From an earlier version: first follow the section for
+0.7.0-alpha.7.
+
+## Upgrading to 0.7.0-alpha.7
 
 From 0.7.0-alpha.6: upgrade the module; no data changes and no `upgradeStock` step. For unpacking
 drones two answers change: deleting the parts of an archive whose tree nests deeper than 32
