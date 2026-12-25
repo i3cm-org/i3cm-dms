@@ -629,7 +629,7 @@ transaction ends. Both ways are valid.
    limits (files, bytes, depth). Every such business error goes out as
    `POST /v1/objects/<id>/fail` with `final: true` **before anything is stored**.
 2. **After the first `addParts`, report only transient failures** (a timeout, a lost connection):
-   `fail` without `final`; a `lock.held` is never reported, see the paragraph above. The kernel offers the archive again after its waiting time.
+   `fail` without `final` (in a transaction also the final cases of rule 5 below); a `lock.held` is never reported, see the paragraph above. The kernel offers the archive again after its waiting time.
 3. **On a retry, query first**: send the entries without `ticket` (with `sha256`) and upload only
    those answered `needsUpload`; parts stored by an earlier attempt are answered `kept`.
 
@@ -646,9 +646,11 @@ transaction ends. Both ways are valid.
    records the content hook makes for the parts as well, about two objects per renderable part:
    check the package against about half of the limit before the first `addParts`.
 5. **Map the transaction's end to the failure report:** `tx.too_large` is `archive.too_large`
-   (final), `tx.expired` is `unpack.timeout` (not final), any other abort is `unpack.interrupted`
-   (not final).
-6. **Inner archives of one tree run one after another:** the transaction locks the whole, so a
+   (final), `tx.expired` is `unpack.timeout` (not final). An abort by an error of `dms` is handled
+   as this contract says for that error outside a transaction (`dms.container_chain` and
+   `dms.nesting_limit` final, `dms.content_changed` not reported). Any other abort is
+   `unpack.interrupted` (not final).
+6. **Inner archives of one tree are expected to run one after another:** the transaction locks the whole, so a
    drone working on another archive of the same tree meanwhile gets `lock.held` (handled as above).
 
 **Known limit without a transaction:** the parts of a failed attempt stay stored and visible until a
