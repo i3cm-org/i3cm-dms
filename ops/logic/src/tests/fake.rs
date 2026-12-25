@@ -215,7 +215,7 @@ const PER_PART_TYPES: [&str; 5] = [
 const DATUM_TARGETS: [&str; 2] = ["dms:Document.container", "dms:Image.document"];
 
 /// Target types of references whose targets the test host may not know.
-const TARGET_TYPES: [(&str, &str); 7] = [
+const TARGET_TYPES: [(&str, &str); 8] = [
     ("base:Room.parent", "base:Room"),
     ("dms:ScanSource.room", "base:Room"),
     ("dms:ScanSource.readers", "base:Carrier"),
@@ -223,6 +223,7 @@ const TARGET_TYPES: [(&str, &str); 7] = [
     ("dms:Channel.channelRoom", "base:Room"),
     ("dms:Channel.channelReaders", "base:Carrier"),
     ("dms:Document.channel", "dms:Channel"),
+    ("dms:Document.releasedFrom", "dms:Channel"),
 ];
 
 /// Ids the kernel lists per end in an object view.
@@ -715,6 +716,20 @@ impl Host for Fake {
             {
                 self.poisoned.set(true);
                 return Err(e.clone());
+            }
+        }
+        // a frozen object refuses link and unlink at an end it holds (`object.frozen`)
+        for op in ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default() {
+            let holder = match op["op"].as_str() {
+                Some("link") => op["from"].as_str(),
+                Some("unlink") => op["id"].as_str(),
+                _ => None,
+            };
+            if let Some(h) = holder
+                && self.current(h).is_some_and(|v| crate::view::is_frozen(&v))
+            {
+                self.poisoned.set(true);
+                return Err(error("object.frozen", "the object is frozen", json!({ "id": h })));
             }
         }
         // the kernel nests parts of one type at most four levels below the outermost whole

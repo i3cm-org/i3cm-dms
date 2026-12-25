@@ -1,38 +1,43 @@
 //! A document of an adopted channel leaves its channel, or comes back to it, on behalf of the module
 //! that adopted the channel.
 //!
-//! * `releaseFromChannel {id, room} -> {id, channel, room}`: the document ends its link `channel`
-//!   and lies in `room` instead of the channel's room.
-//! * `returnToChannel {id, channel, from} -> {id, channel}`: a document without a channel is linked
-//!   to `channel` again and leaves `from`; the filing rule holds it in the channel's room.
+//! * `releaseFromChannel {id, room} -> {id, channel, room}`: the document ends its link `channel`,
+//!   is marked with `releasedFrom` (the same channel) and lies in `room` instead of the channel's
+//!   room.
+//! * `returnToChannel {id, channel, from} -> {id, channel}`: a released document is linked to the
+//!   channel it was released from again (`releasedFrom` ends) and leaves `from`; the filing rule
+//!   holds it in the channel's room.
 //!
 //! **Who calls.** Only the carrier of another module (an agent account with `base:Registered`
 //! whose key is `<module>:<carrier>`, the module not `dms`, as [`adopt_channel`] recognises it),
-//! and only at a channel that carries a type of that module's namespace (read as the caller, who
-//! reads its own types, and as the carrier of `dms`). Everyone else gets `rights.denied`.
+//! and only at a channel that carries an explicit type of that module's namespace
+//! ([`module_types`], read as the caller, who reads its own types, and as the carrier of `dms`).
+//! Everyone else gets `rights.denied`.
 //!
 //! **Rights in the rooms.** The kernel checks them in the caller's identity, by the caller's own
 //! operation in the call's one order: in `releaseFromChannel` the caller places the document in
 //! `room` (`place` there for each explicit type of the document); in `returnToChannel` the caller
 //! takes it out of `from` (`remove` there). The kernel's `may` answers no question about `place`
 //! and only `create@ns:Type` at a room, so the rights cannot be asked beforehand; a refusal is the
-//! kernel's `rights.denied`, and the whole call is taken back. Everything else (the link `channel`,
-//! the channel's room, the loose images and parts) is written by the carrier `system`, which the
-//! hook `guardChannel` lets through.
+//! kernel's `rights.denied`, and the whole call is taken back. Everything else (the links `channel`
+//! and `releasedFrom`, the channel's room, the loose images and parts) is written by the carrier
+//! `system`, which the hook `guardChannel` lets through.
 //!
-//! Both refuse what `file` refuses for the document (a part, a type of another module) and as the
-//! room (`dms-nobody`, the work room, the room of a channel), and take the loose images and parts
-//! along as `file` does ([`plan_loose`]).
+//! Frozen documents are neither released nor returned (`dms.frozen_in_channel`): a frozen document
+//! takes no link or unlink of `channel`. Both refuse what `file` refuses for the document (a part,
+//! a type of another module) and as the room (`dms-nobody`, the work room, the room of a channel),
+//! and take the loose images and parts along as `file` does ([`plan_loose`]).
 //!
 //! [`adopt_channel`]: crate::channel::adopt_channel
 
 use serde_json::{Value, json};
 
-use crate::channel::{all_types, bad_channel, carrier_module, read_channel};
+use crate::channel::{STATE_RETIRED, bad_channel, carrier_module, closed, module_types, read_channel};
 use crate::file::{check_movable, loose_answer, not_a_document, plan_loose};
-use crate::view::{has_type, is_document, listed, rooms_of};
+use crate::view::{has_type, is_document, is_frozen, listed, rooms_of};
 use crate::{
-    END_CHANNEL, Host, LINK_CHANNEL, ROOM, bad_param, channel_room, error, is_channel_room, required, reserved_room, reserved_rooms,
+    END_CHANNEL, END_RELEASED_FROM, Host, LINK_CHANNEL, LINK_RELEASED_FROM, ROOM, bad_param, channel_room, error, is_channel_room,
+    required, reserved_room, reserved_rooms,
 };
 
 /// The module of the caller: a carrier of a module other than `dms`, else `rights.denied`.
@@ -59,11 +64,12 @@ fn denied_channel(channel: &str) -> String {
     )
 }
 
-/// Whether the channel carries a type of `module`'s namespace, as the caller reads it (its own
-/// types, which the carrier of `dms` does not read) or as the carrier does.
+/// Whether the channel carries an explicit type of `module`'s namespace ([`module_types`]: not a
+/// task part), as the caller reads it (its own types, which the carrier of `dms` does not read) or
+/// as the carrier does.
 fn of_module(caller: &dyn Host, system: &dyn Host, channel: &str, module: &str) -> bool {
-    let mut types = caller.get(channel).map(|v| all_types(&v)).unwrap_or_default();
-    types.extend(system.get(channel).map(|v| all_types(&v)).unwrap_or_default());
+    let mut types = caller.get(channel).map(|v| module_types(&v)).unwrap_or_default();
+    types.extend(system.get(channel).map(|v| module_types(&v)).unwrap_or_default());
     types.iter().any(|t| t.split_once(':').is_some_and(|(ns, _)| ns == module))
 }
 
@@ -76,6 +82,18 @@ fn document(caller: &dyn Host, system: &dyn Host, id: &str) -> Result<Value, Str
         return Err(not_a_document(id));
     }
     Ok(view)
+}
+
+/// A frozen document takes no link or unlink of `channel` (the kernel's `object.frozen`).
+fn not_frozen(view: &Value, id: &str) -> Result<(), String> {
+    if is_frozen(view) {
+        return Err(error(
+            "dms.frozen_in_channel",
+            "a frozen document is neither released from its channel nor returned to it",
+            json!({ "id": id, "hint": "release a document from its channel before it is frozen" }),
+        ));
+    }
+    Ok(())
 }
 
 /// `r` given as `param`: a room (read as the carrier), not the room of a channel, not reserved.
@@ -94,28 +112,34 @@ fn check_room(system: &dyn Host, r: &str, param: &str) -> Result<(), String> {
 }
 
 /// Whether the document has a placement of its own in `room` (created, placed or moved there), as
-/// the kernel's `placements` tell it; a view without `placements` counts as one (an import into a
-/// channel creates the document in the channel's room). A placement of the filing rule alone ends
-/// with the link and is not removed (the kernel would refuse with `placement.owned`).
-fn own_placement(view: &Value, room: &str) -> bool {
-    match view.get("placements").and_then(Value::as_array) {
-        Some(p) => p
-            .iter()
-            .any(|x| x.get("room").and_then(Value::as_str) == Some(room) && x.get("origin").and_then(Value::as_str) == Some("own")),
-        None => true,
-    }
+/// the kernel's `placements` tell it. A placement of the filing rule alone ends with the link and
+/// is not removed (the kernel would refuse with `placement.owned`). A view without `placements`
+/// (a kernel that does not report them) is refused with `dms.no_placements`: guessing could leave
+/// the document in the channel's room or fail the call.
+fn own_placement(view: &Value, id: &str, room: &str) -> Result<bool, String> {
+    let p = view.get("placements").and_then(Value::as_array).ok_or_else(|| {
+        error(
+            "dms.no_placements",
+            "the kernel did not report why the document lies in its rooms",
+            json!({ "id": id, "hint": "run the module on a kernel whose object view names placements" }),
+        )
+    })?;
+    Ok(p.iter()
+        .any(|x| x.get("room").and_then(Value::as_str) == Some(room) && x.get("origin").and_then(Value::as_str) == Some("own")))
 }
 
 /// `releaseFromChannel {id, room} -> {id, channel, room, placed?, removed?, more?, next?, skipped?}`.
 ///
 /// In this order: the caller is the carrier of another module; the caller and the carrier read the
 /// document, which is a `dms:Document` (`dms.not_a_document`) linked to a channel
-/// (`dms.not_in_channel`, 409) that carries a type of the caller's module (`rights.denied`);
-/// `room` is a room, not a channel's, not reserved; the document is no part and has no type of
-/// another module; the loose objects as in `file`. Then, in the call's one order: the caller
-/// places the document in `room` (not when it lies there already), the carrier takes it out of
-/// the channel's room (a placement of its own there), ends `channel` and aligns the loose objects
-/// with the rooms the document will have (its rooms, minus the channel's room, plus `room`).
+/// (`dms.not_in_channel`, 409) that carries a type of the caller's module (`rights.denied`) and has
+/// a room (`dms.bad_channel`); the document is not frozen (`dms.frozen_in_channel`); `room` is a
+/// room, not a channel's, not reserved; the document is no part and has no type of another module;
+/// the loose objects as in `file`. Then, in the call's one order: the caller places the document in
+/// `room` (not when it lies there already), the carrier takes it out of the channel's room (a
+/// placement of its own there), ends `channel`, links `releasedFrom` to the channel and aligns the
+/// loose objects with the rooms the document will have (its rooms, minus the channel's room, plus
+/// `room`).
 pub fn release_from_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let module = calling_module(caller, system)?;
     let id = required(params, "id", "give the id of the document")?;
@@ -131,11 +155,15 @@ pub fn release_from_channel(caller: &dyn Host, system: &dyn Host, params: &Value
     if !of_module(caller, system, &channel, &module) {
         return Err(denied_channel(&channel));
     }
-    let channel_room_id = read_channel(system, &channel).and_then(|(_, ch)| ch.room);
+    let channel_room_id = read_channel(system, &channel)
+        .and_then(|(_, ch)| ch.room)
+        .ok_or_else(|| bad_channel(&channel))?;
+    not_frozen(&view, id)?;
     check_room(system, room, "room")?;
     check_movable(&view, id)?;
     let current = rooms_of(&view);
-    let mut target: Vec<String> = current.iter().filter(|r| Some(*r) != channel_room_id.as_ref()).cloned().collect();
+    let remove = current.contains(&channel_room_id) && own_placement(&view, id, &channel_room_id)?;
+    let mut target: Vec<String> = current.iter().filter(|r| **r != channel_room_id).cloned().collect();
     if !target.iter().any(|r| r == room) {
         target.push(room.to_string());
     }
@@ -145,13 +173,16 @@ pub fn release_from_channel(caller: &dyn Host, system: &dyn Host, params: &Value
         caller.order(&json!([{ "op": "place", "id": id, "room": room }]))?;
     }
     let mut ops = vec![];
-    if let Some(cr) = &channel_room_id
-        && current.contains(cr)
-        && own_placement(&view, cr)
-    {
-        ops.push(json!({ "op": "remove", "id": id, "room": cr }));
+    if remove {
+        ops.push(json!({ "op": "remove", "id": id, "room": channel_room_id }));
     }
     ops.push(json!({ "op": "unlink", "id": id, "end": END_CHANNEL, "target": channel }));
+    // a mark left from an earlier release (a document linked to a channel again by other means)
+    // gives way to this one: `releasedFrom` holds at most one channel
+    for old in listed(&view, END_RELEASED_FROM) {
+        ops.push(json!({ "op": "unlink", "id": id, "end": END_RELEASED_FROM, "target": old }));
+    }
+    ops.push(json!({ "op": "link", "reference": LINK_RELEASED_FROM, "from": id, "to": channel }));
     ops.extend(alignment.ops.iter().cloned());
     system.order(&Value::Array(ops))?;
     let mut out = json!({ "id": id, "channel": channel, "room": room });
@@ -162,14 +193,16 @@ pub fn release_from_channel(caller: &dyn Host, system: &dyn Host, params: &Value
 /// `returnToChannel {id, channel, from} -> {id, channel, placed?, removed?, more?, next?, skipped?}`.
 ///
 /// In this order: the caller is the carrier of another module; the caller and the carrier read the
-/// document, which is a `dms:Document` without a channel (`dms.in_channel`, 409); `channel`
-/// carries a type of the caller's module (`rights.denied`) and has a room (`dms.bad_channel`);
+/// document, which is a `dms:Document` without a channel (`dms.in_channel`, 409), not frozen
+/// (`dms.frozen_in_channel`), released from `channel` (`releasedFrom`, else `dms.not_released`,
+/// 409); `channel` carries a type of the caller's module (`rights.denied`), has a room
+/// (`dms.bad_channel`) and is not retired (`dms.channel_retired`; a paused channel takes it);
 /// `from` is a room, not a channel's, not reserved, and the document lies in it
 /// (`dms.bad_params`); the document is no part and has no type of another module; the loose
 /// objects as in `file`. Then, in the call's one order: the carrier places the document in the
-/// channel's room (not when it lies there already), links `channel` and aligns the loose objects;
-/// the caller takes the document out of `from` (the kernel checks `remove` there in the caller's
-/// identity).
+/// channel's room (not when it lies there already), ends `releasedFrom`, links `channel` and
+/// aligns the loose objects; the caller takes the document out of `from` (the kernel checks
+/// `remove` there in the caller's identity).
 pub fn return_to_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let module = calling_module(caller, system)?;
     let id = required(params, "id", "give the id of the document")?;
@@ -183,12 +216,28 @@ pub fn return_to_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -
             json!({ "id": id, "channel": c, "hint": "release it from its channel first with dms:releaseFromChannel" }),
         ));
     }
+    not_frozen(&view, id)?;
+    let released = listed(&view, END_RELEASED_FROM).into_iter().next();
+    if released.as_deref() != Some(channel) {
+        let mut p = json!({ "id": id, "hint": "a document returns only to the channel it was released from, once released by dms:releaseFromChannel" });
+        // the channel it was released from, named only to a caller who may read it
+        if let Some(r) = released.filter(|r| caller.get(r).is_ok()) {
+            p["channel"] = json!(r);
+        }
+        return Err(error("dms.not_released", "the document was not released from this channel", p));
+    }
     if !of_module(caller, system, channel, &module) {
         return Err(denied_channel(channel));
     }
-    let channel_room_id = read_channel(system, channel)
-        .and_then(|(_, ch)| ch.room)
+    let (_, ch) = read_channel(system, channel)
+        .filter(|(_, ch)| ch.room.is_some())
         .ok_or_else(|| bad_channel(channel))?;
+    if ch.state == STATE_RETIRED
+        && let Some(e) = closed(&ch)
+    {
+        return Err(e);
+    }
+    let channel_room_id = ch.room.clone().unwrap_or_default();
     check_room(system, from, "from")?;
     let current = rooms_of(&view);
     if !current.iter().any(|r| r == from) {
@@ -208,6 +257,7 @@ pub fn return_to_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -
     if !current.contains(&channel_room_id) {
         ops.push(json!({ "op": "place", "id": id, "room": channel_room_id }));
     }
+    ops.push(json!({ "op": "unlink", "id": id, "end": END_RELEASED_FROM, "target": channel }));
     ops.push(json!({ "op": "link", "reference": LINK_CHANNEL, "from": id, "to": channel }));
     ops.extend(alignment.ops.iter().cloned());
     system.order(&Value::Array(ops))?;

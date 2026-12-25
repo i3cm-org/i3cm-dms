@@ -594,8 +594,8 @@ errors in the client contract
   kernel's filters cannot name a holder or a room by id.
 - **Guards** (`guardChannel`, phase `before`): links of `channelReaders` only
   by a channel admin (`create@dms:Channel` at the module room) and only at a
-  channel whose room `dms` made; links of `dms:Document.channel` only by the
-  module's carriers; a delete of a channel with readers only by the module's
+  channel whose room `dms` made; links of `dms:Document.channel` and (since 0.7.0-alpha.4)
+  `dms:Document.releasedFrom` only by the module's carriers; a delete of a channel with readers only by the module's
   carriers (`deleteChannel`), since a hook cannot write when
   an object is deleted. A caller who can neither read nor write the object nor
   create such objects where it lies is left to the kernel's own answer.
@@ -728,16 +728,59 @@ goes only through `dms:file`; the UI has nothing for it yet.
 A module that adopted a channel (`adoptChannel`) takes a document that
 arrived through it out of the channel into a room of its choice, for example a
 confidential room, and can put it back. Neither the module nor its users can
-do this with `file`: the link `channel` belongs to the module's carriers (hook
-`guardChannel`), and `file` refuses a channel's room as `from`.
+do this with `file`: the links `channel` and `releasedFrom` belong to the
+module's carriers (hook `guardChannel`), and `file` refuses a channel's room
+as `from`.
 
 **Who calls.** Only the carrier of another module: the caller's account is a
 `base:AgentAccount` with `base:Registered` whose key is `<module>:<carrier>`,
 the module not `dms` (recognised as in `adoptChannel`), and the channel carries
-a type of that module's namespace (read as the caller, who reads its own types,
-and as the carrier of `dms`). Everyone else, also a person with every right,
-gets `rights.denied` (404) before anything is written; for `returnToChannel`
-also at a channel of another module.
+an explicit type of that module's namespace, counted as `adoptChannel` counts
+the owner's types: explicit types outside `dms` only, not the implied ones of
+supertypes, and never the task part `tasks:Task`, which names no owner (read
+as the caller, who reads its own types, and as the carrier of `dms`). Everyone
+else, also a person with every right, gets `rights.denied` (404) before
+anything is written; for `returnToChannel` also at a channel of another
+module. **The operations are meant for module code, not for REST:** a call
+over `POST /v1/modules/dms/ops/...` with the token of a person or an agent
+always answers `rights.denied`. The module calls them from its own operation
+(declared with `impersonates: ["system"]`) on a handle of its carrier, in the
+same order:
+
+```rust
+// in the operation of the module `demo`, which adopted the channel
+let system = conn.impersonate("system")?;
+let answer = system.call(
+    "dms:releaseFromChannel",
+    &json!({ "id": document, "room": confidential_room }).to_string(),
+)?;
+// later, to put it back:
+system.call(
+    "dms:returnToChannel",
+    &json!({ "id": document, "channel": channel, "from": confidential_room }).to_string(),
+)?;
+```
+
+**Rights the caller's carrier needs.** The caller places the document in
+`room` and removes it from `from` in its own identity (below), and the kernel
+asks `place` in `room` and `remove` in `from` for **each explicit type of the
+document that is not marked `@movesWithHost`**. Give the carrier's profile
+`place` and `remove` at the rooms it uses on all of:
+
+- `dms:Document`;
+- `dms:Rendition` and `dms:UnpackAttempt`, the attached records of versions
+  before 0.5, which documents keep until `upgradeStock` detaches them;
+- `dms:UnpackPendingFailure`, the failure type the kernel attaches to an
+  archive whose unpacking failed for good.
+
+`dms:UnpackPending` and `dms:UnpackLog` are marked `@movesWithHost` and need no
+right of their own; images and parts follow their whole. These are the types
+the module's own carrier `system` holds `place` and `remove` on (profile
+`keeper`), less `dms:Image`. Documents with a type of another module are
+refused anyway (`dms.foreign_type`). With the loose parts of a document the
+caller also needs the right to write each one taken along, unless it is a clerk
+in one of the document's rooms (as in `file`). On newer kernels a target room
+the caller cannot read answers `room.unknown` before `rights.denied`.
 
 `releaseFromChannel`, checked in this order:
 
@@ -746,60 +789,71 @@ also at a channel of another module.
    `object.not_found` otherwise, as in `file`); it is a `dms:Document`
    (`dms.not_a_document`).
 3. The document is linked to a channel (`dms.not_in_channel`, 409, with `id`;
-   also for a second call after the document has left), and that channel
-   carries a type of the caller's module (`rights.denied`).
-4. `room` is a room (`dms.bad_params`), not the room of a channel or scan
+   also for a second call after the document has left), that channel carries a
+   type of the caller's module (`rights.denied`), and its room can be read
+   (`dms.bad_channel`).
+4. The document is not frozen (`dms.frozen_in_channel`, 409, with `id`): a
+   frozen document takes no link or unlink of `channel` (the kernel's
+   `object.frozen`). Release a document before it is frozen.
+5. `room` is a room (`dms.bad_params`), not the room of a channel or scan
    source and neither `dms-nobody` nor `dms-work` (`dms.reserved_room`).
-5. The document is no part of an archive (`dms.part_follows_whole`) and
+6. The document is no part of an archive (`dms.part_follows_whole`) and
    carries no type of another module (`dms.foreign_type`), as in `file`.
-6. Loose images and parts come along as in `file` (step 5 there): planned for
-   the rooms the document will have (its rooms, minus the channel's room, plus
-   `room`); the caller needs the right to write each loose object taken along
-   unless it is a clerk in one of the document's rooms.
+7. When the document lies in the channel's room, the kernel's view names why
+   (`placements`); a view without them is refused (`dms.no_placements`, 409),
+   as the module cannot tell whether a placement of its own is to be removed.
+8. Loose parts come along as in `file` (step 5 there), planned for the rooms
+   the document will have (its rooms, minus the channel's room, plus `room`).
+   Loose images exist only at frozen documents, which are not released.
 
 Then, in the call's one order: the **caller** places the document in `room`
-in its own identity, so that the kernel checks `place` there for each explicit
-type of the document (a document that lies in `room` already is not placed);
-the carrier `system` takes the document out of the channel's room (only a
-placement of its own there: the filing rule's placement ends with the link,
-and removing it would answer `placement.owned`), ends `channel` and aligns the
-loose objects. The kernel's `may` answers no question about `place`, so the
-right cannot be asked beforehand: a caller without `place` in `room` gets the
-kernel's `rights.denied` (`params.art: "place"`) and the whole call is taken
-back. The profile `dms:clerk` is not needed.
+(a document that lies in `room` already is not placed); the carrier `system`
+takes the document out of the channel's room (only a placement of its own
+there: the filing rule's placement ends with the link, and removing it would
+answer `placement.owned`), ends `channel`, links `releasedFrom` to the channel
+(end `released` at the channel) and aligns the loose parts. The kernel's `may`
+answers no question about `place`, so the right cannot be asked beforehand: a
+caller without `place` in `room` gets the kernel's `rights.denied`
+(`params.art: "place"`) and the whole call is taken back. The profile
+`dms:clerk` is not needed.
 
 `returnToChannel`, checked in this order:
 
 1. The caller is such a carrier.
 2. The document as in step 2 above; it is linked to no channel
-   (`dms.in_channel`, 409, with `id` and `channel`).
-3. `channel` carries a type of the caller's module (`rights.denied`) and has a
-   room (`dms.bad_channel`).
-4. `from` is a room, not a channel's or a reserved one (as `room` above), and
+   (`dms.in_channel`, 409, with `id` and `channel`) and not frozen
+   (`dms.frozen_in_channel`).
+3. The document was released from `channel`: its `releasedFrom` names it
+   (`dms.not_released`, 409, with `id`, and the channel it was released from as
+   `channel` when the caller may read that one). A document returns only to the
+   channel it was released from, and is released at most once before it is
+   returned: while released it has no channel to be released from.
+4. `channel` carries a type of the caller's module (`rights.denied`), has a
+   room (`dms.bad_channel`) and is not retired (`dms.channel_retired`, 409); a
+   paused channel takes the document back, returning is no delivery.
+5. `from` is a room, not a channel's or a reserved one (as `room` above), and
    the document lies in it (`dms.bad_params`).
-5. Part, foreign type and loose objects as above, for the rooms the document
+6. Part, foreign type and loose parts as above, for the rooms the document
    will have (its rooms, minus `from`, plus the channel's room).
 
 Then, in the call's one order: the carrier `system` places the document in the
-channel's room (unless it lies there already), links `channel` and aligns the
-loose objects; the **caller** takes the document out of `from` in its own
-identity (the kernel checks `remove` there; `rights.denied` with
+channel's room (unless it lies there already), ends `releasedFrom`, links
+`channel` and aligns the loose parts; then the **caller** takes the document
+out of `from` (the kernel checks `remove` there; `rights.denied` with
 `params.art: "remove"` otherwise, and the whole call is taken back). The
-channel's state is not looked at: returning is no delivery.
+placement in the channel's room comes first, so `from` is never the
+document's last room. A returned document then lies in the channel's room
+twice over, by a placement of its own and by the filing rule's, as a document
+`import` stored there.
 
 **What changes for the channel.** A released document is no longer at the
-channel's end `arrivals`: it no longer counts for the channel's last delivery
-(its newest document), no longer blocks `deleteChannel` (`dms.source_in_use`),
-and the channel's readers no longer read it, as it has left the channel's room.
-A returned document counts again for all three. The answers name `placed`,
-`removed`, `skipped`, `more` and `next` as `file` does, only at a document with
-loose objects of its own; align the rest with `alignRooms` and `next`.
-
-```sh
-curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  "$I3CM/v1/modules/dms/ops/releaseFromChannel" -d '{"id": "<document id>", "room": "<room id>"}'
-# answers {"id": "<document id>", "channel": "<channel id>", "room": "<room id>"}
-```
+channel's end `arrivals` but at `released`: it no longer counts for the
+channel's last delivery (its newest document), no longer blocks `deleteChannel`
+(`dms.source_in_use` counts `imports` and `arrivals`), and the channel's
+readers no longer read it, as it has left the channel's room. A returned
+document counts again for all three. The answers name `placed`, `removed`,
+`skipped`, `more` and `next` as `file` does, only at a document with loose
+parts of its own; align the rest with `alignRooms` and `next`.
 
 ### `alignRooms`
 
@@ -1689,9 +1743,12 @@ next step) and `status` (the HTTP status).
 | `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes` or `ingestRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
 | `dms.not_in_channel` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`: the document is linked to no channel (`params.id`), also at a second call |
 | `dms.in_channel` | 409 | since 0.7.0-alpha.4, `returnToChannel`: the document is linked to a channel already (`params.id`, `params.channel`); release it first |
+| `dms.not_released` | 409 | since 0.7.0-alpha.4, `returnToChannel`: the document was not released from `channel` (`params.id`; `params.channel`, the channel it was released from, when the caller may read it) |
+| `dms.frozen_in_channel` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`, `returnToChannel`: the document is frozen and takes no link or unlink of `channel` (`params.id`); release a document before it is frozen |
+| `dms.no_placements` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`: the kernel's view of the document names no `placements`, so the module cannot tell whether the document lies in the channel's room by a placement of its own (`params.id`) |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |
-| `dms.channel_retired` | 409 | `import`: the channel is retired |
-| `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`, `returnToChannel`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |
+| `dms.channel_retired` | 409 | `import`, `returnToChannel` (since 0.7.0-alpha.4): the channel is retired |
+| `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`, `releaseFromChannel`, `returnToChannel`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |
 | `dms.not_an_archive` | 422 | `addParts`, `finishUnpack`: the document's content is no archive media type; `retry` with `what: "unpack"`: the document is no archive and has no unpacking record |
 | `dms.nesting_limit` | 422 | since 0.7.0-alpha.3, `addParts`, `finishUnpack`: 32 archives or more lie above the archive (`params.length`, `params.max`); a technical limit of replacing and deleting parts, not a business limit; the unpacker reports the attempt as a final failure |
 | `dms.container_chain` | 422 | `addParts`, `finishUnpack`: the chain of archives runs in a circle (before 0.7.0-alpha.3 also: deeper than 16); deleting the parts of an archive (`addParts`, `finishUnpack`, hook `onContent`): the parts nest deeper than 32 or in a circle |

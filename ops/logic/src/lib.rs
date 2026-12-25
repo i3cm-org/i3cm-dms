@@ -123,6 +123,8 @@ pub const LINK_IMAGE: &str = "dms:Image.document";
 pub const LINK_CONTAINER: &str = "dms:Document.container";
 /// A document at the channel it arrived through.
 pub const LINK_CHANNEL: &str = "dms:Document.channel";
+/// A released document at the channel it was released from (see [`release`]).
+pub const LINK_RELEASED_FROM: &str = "dms:Document.releasedFrom";
 pub const LINK_CHANNEL_ROOM: &str = "dms:Channel.channelRoom";
 pub const LINK_CHANNEL_READERS: &str = "dms:Channel.channelReaders";
 pub const LINK_PARENT: &str = "base:Room.parent";
@@ -145,6 +147,8 @@ pub const END_ROOM: &str = "room";
 pub const END_SCAN_SOURCE: &str = "scanSource";
 /// End of a document at its channel, and end at a room that a channel uses as its own room.
 pub const END_CHANNEL: &str = "channel";
+/// End of a released document at the channel it was released from.
+pub const END_RELEASED_FROM: &str = "releasedFrom";
 /// End of a channel (and of a scan source) at its readers.
 pub const END_READERS: &str = "readers";
 /// The ends of `dms:Channel` (named apart from the ends of its facet types).
@@ -359,7 +363,10 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.sweep_locked"
         | "dms.channel_retired"
         | "dms.not_in_channel"
-        | "dms.in_channel" => 409,
+        | "dms.in_channel"
+        | "dms.not_released"
+        | "dms.frozen_in_channel"
+        | "dms.no_placements" => 409,
         // `dms.bad_source` is raised by no operation since 0.6.0 (`dms.bad_channel`); kept for older callers
         "dms.bad_source" | "dms.bad_channel" | "dms.no_module_room" | "dms.no_record" | "rights.denied" => 404,
         "dms.render_mail"

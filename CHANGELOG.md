@@ -11,14 +11,24 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 - **`releaseFromChannel {id, room}` and `returnToChannel {id, channel, from}`.** The module that
   adopted a channel takes a document that arrived through it out of the channel into a room of
   its choice (a confidential room), and puts it back. Only the carrier of a module other than
-  `dms` calls them, and only at a channel that carries a type of that module (`rights.denied`
-  otherwise). The caller places the document in `room` (release) and removes it from `from`
-  (return) in its own identity, so the kernel checks `place` and `remove` there; the profile
+  `dms` calls them, from its own operation on its carrier's handle (over REST they always answer
+  `rights.denied`), and only at a channel that carries an explicit type of that module (not the
+  task part; `rights.denied` otherwise). The caller places the document in `room` (release) and
+  removes it from `from` (return) in its own identity, so the kernel checks `place` and `remove`
+  there on every explicit type of the document that does not move with its host
+  (`dms:Document`, `dms:Rendition`, `dms:UnpackAttempt`, `dms:UnpackPendingFailure`); the profile
   `dms:clerk` is not needed. The module's carrier ends or makes the link `channel`, takes the
-  document out of the channel's room or into it, and carries loose images and parts along as
-  `file` does. The rooms of channels and the reserved rooms are refused (`dms.reserved_room`).
-  New errors: `dms.not_in_channel` and `dms.in_channel` (409). A released document no longer
-  counts for the channel's last delivery, no longer blocks `deleteChannel`
+  document out of the channel's room or into it, and carries loose parts along as `file` does.
+  Frozen documents are neither released nor returned (`dms.frozen_in_channel`). The rooms of
+  channels and the reserved rooms are refused (`dms.reserved_room`); a retired channel takes no
+  document back (`dms.channel_retired`), a paused one does.
+- **`dms:Document.releasedFrom`** (the channel's end `released`): the channel a document was
+  released from, set by `releaseFromChannel` and ended by `returnToChannel`, which returns a
+  document only to that channel (`dms.not_released`). Only the module's carriers link it (hook
+  `guardChannel`, as for `channel`). A document is released at most once before it is returned.
+- New errors (409): `dms.not_in_channel`, `dms.in_channel`, `dms.not_released`,
+  `dms.frozen_in_channel`, `dms.no_placements` (a kernel view without `placements`). A released
+  document no longer counts for the channel's last delivery, no longer blocks `deleteChannel`
   (`dms.source_in_use`), and the channel's readers no longer read it. See
   [docs/developer/operations.md](docs/developer/operations.md#releasefromchannel-and-returntochannel-since-070-alpha4).
 

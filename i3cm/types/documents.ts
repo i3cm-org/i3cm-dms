@@ -28,6 +28,11 @@ import { Carrier, Room } from "@i3cm/base";
  * channel, since a scan source is a channel with the same id (`dms:upgradeStock` sets `channel` on
  * the others). No operation sets it any more (`dms:import` refuses the parameter `source`); it goes
  * in a later version, when frozen documents can do without it.
+ * `releasedFrom` is the channel a document was released from (`dms:releaseFromChannel`, since
+ * 0.7.0-alpha.4; the channel's end `released`): set when `channel` ends there, ended when
+ * `dms:returnToChannel` links `channel` again, which takes only this channel. Made and ended by the
+ * module's carriers only. A document has at most one: released once, it has no channel to be
+ * released from until it is returned.
  * A file taken out of an archive is a part of it (`container`, its path in `archivePath`): it lies
  * in the rooms of its archive, is read and written with the rights on the archive, moves with it and
  * is deleted with it; `archiveId` repeats the archive's id for searching (queries do not follow
@@ -57,6 +62,7 @@ export class Document {
   @indexed contentHash?: string;
   source?: Ref<ScanSource, "imports", "0..n">;
   channel?: Ref<Channel, "arrivals", "0..n">;
+  releasedFrom?: Ref<Channel, "released", "0..1">;
   duplicateOf?: Ref<Document, "duplicates", "0..n">;
   @partOf @inheritsRights container?: Ref<Document, "parts", "0..n">;
   @indexed archivePath?: string;
