@@ -1806,7 +1806,7 @@ the result, see
 as the caller, any type; a failed read lists nothing). The counts stay those
 of the steps, which read as the carrier `system`, tenant-wide: an object the
 caller cannot read is counted, not listed. Each list is the first ones the
-caller reads among the first 50 found; at most 100 ids are read per call for
+caller reads among the first 50 found; at most 200 ids are read per call for
 this, an id in two lists once, and an id beyond them is not listed. An empty
 list is left out of the answer.
 

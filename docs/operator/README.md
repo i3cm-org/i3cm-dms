@@ -122,8 +122,10 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 From 0.7.0-alpha.12: upgrade the module; no data changes and no new `upgradeStock` step. The id
 lists of `upgradeStock` (`failedIds`, `unmarkedIds`, `openIds`, `unmigratableIds`) now name only
 objects the calling account can read; the counts are unchanged and cover the whole tenant. To see
-every id, call it with an account that reads the whole tenant (for example a clerk at the root
-room). From an earlier version: first follow the section for 0.7.0-alpha.12.
+every id, call it with an account that reads the whole tenant (a tenant administrator; a clerk
+reads no assignments and no records). Objects that failed for good are also found through their
+failure marks: each `dms:UpgradeFailure` in `dms-work` names its object in `objectId`. From an
+earlier version: first follow the section for 0.7.0-alpha.12.
 
 ## Upgrading to 0.7.0-alpha.12
 

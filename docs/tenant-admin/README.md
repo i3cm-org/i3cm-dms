@@ -38,6 +38,15 @@ A typical tenant uses:
 
 `renderer` and `unpacker` see the documents of every room, also attachments in the rooms of other modules: give them to the tenant's own agents only. `unpacker` can create many documents through `addParts` (see [the operations](../developer/operations.md#addparts)); give it to trusted unpackers only.
 
+**Who runs the stock operations sees ids tenant-wide.** `upgradeStock` (a clerk in the module room,
+or `dms:stockResponsible`) works through the module's carrier across the whole tenant. Its id
+lists name only objects the caller can open, but the caller still gets ids, and only ids, of stock
+objects it may not read: in `next`, which carries the run's position and the objects it left
+open, in the errors `dms.upgrade_object_failed` and `dms.upgrade_mark_failed`, and in the failure
+marks (`dms:UpgradeFailure`, attribute `objectId`). The same holds for `sweepRecords` (the id of a
+skipped or locked document is its cursor) and for the `skipped` lists of `alignRooms` and `file`.
+Give these profiles only to people who may know which objects exist in the tenant.
+
 ## Profiles
 
 No profile carries a condition. Rights hold in the fixed room named below, or in the room an

@@ -1537,15 +1537,21 @@ fn id_lists_name_only_what_the_caller_reads() {
     let mut out = json!({ "open": 1, "openIds": ["o2"] });
     crate::upgrade::list_readable(&caller, &mut out);
     assert_eq!(out, json!({ "open": 1 }));
-    // the budget of reads: 150 readable ids in three lists, only the first 100 are read and listed
+    // four full lists fit the budget of reads; beyond it nothing is listed
     let all = clerk();
     all.trace.borrow_mut().clear();
-    let ids = |p: &str| (0..50).map(|i| format!("{p}{i:02}")).collect::<Vec<_>>();
-    let mut out = json!({ "failedIds": ids("f"), "openIds": ids("o"), "unmigratableIds": ids("x") });
+    let ids = |p: &str, n: usize| (0..n).map(|i| format!("{p}{i:03}")).collect::<Vec<_>>();
+    let mut out =
+        json!({ "failedIds": ids("f", 50), "unmarkedIds": ids("u", 50), "openIds": ids("o", 50), "unmigratableIds": ids("x", 50) });
     crate::upgrade::list_readable(&all, &mut out);
-    assert_eq!(out["failedIds"].as_array().unwrap().len(), 50);
+    for key in ["failedIds", "unmarkedIds", "openIds", "unmigratableIds"] {
+        assert_eq!(out[key].as_array().unwrap().len(), 50, "{key}");
+    }
+    all.trace.borrow_mut().clear();
+    let mut out = json!({ "failedIds": ids("f", 150), "openIds": ids("o", 100) });
+    crate::upgrade::list_readable(&all, &mut out);
+    assert_eq!(out["failedIds"].as_array().unwrap().len(), 150);
     assert_eq!(out["openIds"].as_array().unwrap().len(), 50);
-    assert!(out.get("unmigratableIds").is_none(), "{out}");
     assert_eq!(
         all.trace.borrow().iter().filter(|t| t.starts_with("get ")).count(),
         crate::upgrade::MAX_CALLER_READS

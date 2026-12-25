@@ -1443,7 +1443,7 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
 }
 
 /// Reads of the caller per call that decide which ids an answer lists ([`list_readable`]).
-pub const MAX_CALLER_READS: usize = 100;
+pub const MAX_CALLER_READS: usize = 200;
 
 /// The id lists of an answer (`failedIds`, `unmarkedIds`, `openIds`, `unmigratableIds`) keep only
 /// the ids the caller reads (`get`, any type; a failed read lists nothing). The steps find the
