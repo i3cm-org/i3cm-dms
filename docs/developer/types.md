@@ -141,7 +141,7 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `dms:UnpackPendingFailure`) as well; moving one needs `place`/`remove` on the
   failure type (the work type and the log move with their host).
 - `dms:EInvoicePending` (since 0.7.0-alpha.15, first form): attached to a
-  document, `sha256`: work to do, read the e-invoice in the content with this
+  document, `einvoiceSha256`: work to do, read the e-invoice in the content with this
   hash. `@noFreeze`, `@movesWithHost`, `@retries(3)`, failure context
   `dms:einvoice` (failure type `dms:EInvoicePendingFailure`). Attached by the
   content hook in a channel whose `einvoiceDetection` is `true`, to documents
@@ -149,9 +149,9 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `what: "einvoice"`; detached by `finishEInvoice`. A drone locks documents by
   the named filter `einvoice`.
 - `dms:EInvoiceLog` (since 0.7.0-alpha.15, first form): attached to a document,
-  the last reading that came through: `sha256`, `outcome` (`found`, `none`,
-  `failed`; indexed), `at`, `tool`, `toolVersion`, `notes` (as in
-  `dms:UnpackLog`). Moves and freezes with the document. The invoice data is
+  the last reading that came through: `einvoiceSha256`, `einvoiceOutcome`
+  (`found`, `none`, `failed`; indexed), `einvoiceAt`, `einvoiceTool`,
+  `einvoiceToolVersion`, `einvoiceNotes` (as `notes` in `dms:UnpackLog`). Moves and freezes with the document. The invoice data is
   no type of `dms`. As for unpacking, deleting a document needs `delete` on
   each of these types it carries (clerks and the carrier have it), freezing one
   `freeze` on `dms:EInvoiceLog` (and the failure type), moving one
@@ -293,6 +293,22 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   earlier versions filed that way, and the operation `upgradeStock` (see
   [operations.md](operations.md#upgradestock)) moves such links to `items`,
   except at a binder frozen under 0.4.3.
+
+**Attribute names of attachable types (since 0.7.0-alpha.15).** A new type
+of `dms` that attaches to documents (`@requires(Document)`) names its
+attributes with a prefix of its own, such as `einvoice` in
+`dms:EInvoicePending` and `dms:EInvoiceLog`, so that every name is unique
+across the system. Such a type attaches to other modules' subtypes of
+`dms:Document` too (mails and their attachments, for example), and the
+kernel resolves an attribute named without its type in a filter, view or
+query at such a type through its own attributes first and then through all
+attachable types; two attachable types with the same name make the
+condition `path.ambiguous`, and the filter language cannot name the type.
+A name another module uses there (such as `outcome`, `lane`, `importedAt`,
+`failedAt` of the module mail) would break that module's check. The older
+attachable types `dms:UnpackPending` (`sha256`) and `dms:UnpackLog` (`sha256`,
+`tool`, `toolVersion`, `at`, `partCount`, `byteCount`, `total`, `notes`) keep
+their names; no other module's condition names them at a document today.
 
 ## Records
 

@@ -680,7 +680,7 @@ export const filters: Record<string, FilterDef> = {
    * `dms:EInvoicePending`: a drone locks documents by it (`POST /v1/locks {"filter": "@dms:einvoice"}`),
    * as the unpackers do by `unpack`.
    */
-  einvoice: { type: "dms:EInvoicePending", where: "sha256.exists()" },
+  einvoice: { type: "dms:EInvoicePending", where: "einvoiceSha256.exists()" },
   /**
    * The steps of `upgradeStock`, each finding what is not brought over yet (an object brought over
    * drops out): documents with an attached `dms:Rendition` (step 1), with an attached

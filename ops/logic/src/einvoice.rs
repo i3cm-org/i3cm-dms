@@ -2,7 +2,7 @@
 //! data an e-invoice drone reads from a document is not a type of dms; the drone writes it into the
 //! other module's type with its own rights there.
 //!
-//! * `dms:EInvoicePending` (`sha256`): work to do, read the content with that hash. Attached by the
+//! * `dms:EInvoicePending` (`einvoiceSha256`): work to do, read the content with that hash. Attached by the
 //!   content hook ([`hook_ops`]) to a document that is not frozen, with content of the media type
 //!   `application/xml`, `text/xml` or `application/pdf` (a PDF without an embedded invoice ends
 //!   with the outcome `none`), in a channel whose switch `einvoiceDetection` is on; and by
@@ -65,9 +65,9 @@ pub fn readable_media(media: Option<&str>) -> bool {
     media.is_some_and(|m| MEDIA_TYPES.contains(&m))
 }
 
-/// The hash of the content the document is to be read for: `sha256` of its `dms:EInvoicePending`.
+/// The hash of the content the document is to be read for: `einvoiceSha256` of its `dms:EInvoicePending`.
 pub fn pending_sha(view: &Value) -> Option<&str> {
-    attribute(view, EINVOICE_PENDING, "sha256")
+    attribute(view, EINVOICE_PENDING, "einvoiceSha256")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
 }
@@ -82,21 +82,21 @@ pub fn has_failure(view: &Value) -> bool {
     has_type(view, EINVOICE_FAILURE)
 }
 
-/// The hash of the content of the document's last reading: `sha256` of its `dms:EInvoiceLog`.
+/// The hash of the content of the document's last reading: `einvoiceSha256` of its `dms:EInvoiceLog`.
 pub fn log_sha(view: &Value) -> Option<&str> {
-    attribute(view, EINVOICE_LOG, "sha256")
+    attribute(view, EINVOICE_LOG, "einvoiceSha256")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
 }
 
 /// Attaches `dms:EInvoicePending` for content `sha` to document `id`.
 pub fn attach_pending(id: &str, sha: &str) -> Value {
-    crate::declared::attach(id, EINVOICE_PENDING, json!({ "sha256": sha }))
+    crate::declared::attach(id, EINVOICE_PENDING, json!({ "einvoiceSha256": sha }))
 }
 
 /// Moves `dms:EInvoicePending` of document `id` to content `sha`.
 pub fn update_pending(id: &str, sha: &str) -> Value {
-    json!({ "op": "update", "id": id, "types": { EINVOICE_PENDING: { "sha256": sha } } })
+    json!({ "op": "update", "id": id, "types": { EINVOICE_PENDING: { "einvoiceSha256": sha } } })
 }
 
 /// Detaches `dms:EInvoicePending` from document `id`.
@@ -257,12 +257,15 @@ pub fn finish_einvoice(caller: &dyn Host, system: &dyn Host, params: &Value, now
     }
 
     let mut values = Map::new();
-    values.insert("sha256".into(), json!(sha));
-    values.insert("outcome".into(), json!(outcome));
-    values.insert("at".into(), json!(now));
-    values.insert("tool".into(), json!(tool.unwrap_or(crate::unpack::UNKNOWN_TOOL)));
-    values.insert("toolVersion".into(), tool_version.map_or(Value::Null, |v| json!(v)));
-    values.insert("notes".into(), if notes.is_empty() { Value::Null } else { Value::Array(notes) });
+    values.insert("einvoiceSha256".into(), json!(sha));
+    values.insert("einvoiceOutcome".into(), json!(outcome));
+    values.insert("einvoiceAt".into(), json!(now));
+    values.insert("einvoiceTool".into(), json!(tool.unwrap_or(crate::unpack::UNKNOWN_TOOL)));
+    values.insert("einvoiceToolVersion".into(), tool_version.map_or(Value::Null, |v| json!(v)));
+    values.insert(
+        "einvoiceNotes".into(),
+        if notes.is_empty() { Value::Null } else { Value::Array(notes) },
+    );
     let log = if has_type(&view, EINVOICE_LOG) {
         json!({ "op": "update", "id": id, "types": { EINVOICE_LOG: values } })
     } else {

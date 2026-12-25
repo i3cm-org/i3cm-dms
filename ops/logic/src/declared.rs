@@ -23,7 +23,7 @@ pub const OPTIONAL: &[(&str, &[&str])] = &[
     (UNPACK_PENDING, &[]),
     (UNPACK_LOG, &["toolVersion", "total", "notes"]),
     (EINVOICE_PENDING, &[]),
-    (EINVOICE_LOG, &["toolVersion", "notes"]),
+    (EINVOICE_LOG, &["einvoiceToolVersion", "einvoiceNotes"]),
     (
         CHANNEL,
         &[

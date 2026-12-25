@@ -579,7 +579,7 @@ fn work_lists_leave_out_no_frozen_document() {
         assert!(deco.contains(d), "UnpackPending {d}");
     }
     // the e-invoice drones' work list, on their work type, as the unpackers'
-    assert!(flat.contains(r#"einvoice: { type: "dms:EInvoicePending", where: "sha256.exists()" }"#));
+    assert!(flat.contains(r#"einvoice: { type: "dms:EInvoicePending", where: "einvoiceSha256.exists()" }"#));
     let from = types.find("export class EInvoicePending {").expect("EInvoicePending");
     let deco = &types[types[..from].rfind("@ns(").unwrap()..from];
     for d in [
@@ -594,6 +594,23 @@ fn work_lists_leave_out_no_frozen_document() {
     let from = types.find("export class EInvoiceLog {").expect("EInvoiceLog");
     let deco = &types[types[..from].rfind("@ns(").unwrap()..from];
     assert!(!deco.contains("@noFreeze"), "the log freezes with its document");
+    // attachable types: every attribute name carries the prefix, so that a condition of another
+    // module naming an attribute without its type stays unambiguous at a document
+    for class in ["EInvoicePending", "EInvoiceLog"] {
+        let from = types.find(&format!("export class {class} {{")).expect(class);
+        let body = &types[from..from + types[from..].find("\n}").unwrap()];
+        let names: Vec<&str> = body
+            .lines()
+            .skip(1)
+            .map(|l| l.trim().trim_start_matches("@indexed ").trim())
+            .filter(|l| !l.is_empty() && !l.starts_with("/") && !l.starts_with('*'))
+            .map(|l| l.split(['!', '?', ':']).next().unwrap())
+            .collect();
+        assert!(!names.is_empty(), "{class}");
+        for n in names {
+            assert!(n.starts_with("einvoice"), "{class}.{n} without the prefix einvoice");
+        }
+    }
 }
 
 /// The kernel the module is built and checked against is the one it requires: `minKernel`, the

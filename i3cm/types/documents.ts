@@ -360,7 +360,7 @@ export class UnpackLog {
 
 /**
  * Work to do (since 0.7.0-alpha.15, first form): read the e-invoice in the content whose hex
- * SHA-256 is `sha256`. Attached by the module to a document that is not frozen, with content of
+ * SHA-256 is `einvoiceSha256`. Attached by the module to a document that is not frozen, with content of
  * the media type `application/xml`, `text/xml` or `application/pdf`, in a channel whose switch
  * `einvoiceDetection` is on, when its content arrives or is replaced, and by `dms:retry` with
  * `what: "einvoice"`; detached by `dms:finishEInvoice`. A drone finds the documents through the
@@ -371,30 +371,35 @@ export class UnpackLog {
  * an attempt reported as final, it attaches the failure type `dms:EInvoicePendingFailure` (failure
  * context `dms:einvoice`), and the document leaves the filter until the failure is resolved
  * through the kernel's failure list.
+ * The attribute names of this type and of `dms:EInvoiceLog` carry the prefix `einvoice`: both
+ * attach to every document, other modules' subtypes included, and a condition that names an
+ * attribute without its type resolves it through all attachable types, so the names are unique
+ * across the system.
  */
 @ns("dms") @requires(Document) @noFreeze @movesWithHost @retries(3) @failureContext("einvoice")
 export class EInvoicePending {
-  @indexed sha256!: string;
+  @indexed einvoiceSha256!: string;
 }
 
 /**
  * The last reading of an e-invoice that came through (`dms:finishEInvoice`), written by the module;
  * freezes with the document.
- * - `sha256`: the hex SHA-256 of the content read; new content with the same hash gets no work.
- * - `outcome`: `found` (an e-invoice was read), `none` (the content holds none, such as a PDF
- *   without an embedded invoice) or `failed` (it holds one that cannot be read).
- * - `at`: when the reading was finished; `tool`, `toolVersion`: the drone.
- * - `notes`: what the drone noted, each with a `code` (such as `einvoice.none`,
+ * - `einvoiceSha256`: the hex SHA-256 of the content read; new content with the same hash gets no
+ *   work.
+ * - `einvoiceOutcome`: `found` (an e-invoice was read), `none` (the content holds none, such as a
+ *   PDF without an embedded invoice) or `failed` (it holds one that cannot be read).
+ * - `einvoiceAt`: when the reading was finished; `einvoiceTool`, `einvoiceToolVersion`: the drone.
+ * - `einvoiceNotes`: what the drone noted, each with a `code` (such as `einvoice.none`,
  *   `einvoice.invalid`) and optionally a `path`, an `id` and a `count`.
  */
 @ns("dms") @requires(Document) @movesWithHost
 export class EInvoiceLog {
-  sha256!: string;
-  @indexed outcome!: Enum<"found" | "none" | "failed">;
-  at!: DateTime;
-  tool!: string;
-  toolVersion?: string;
-  notes?: Struct<{ code: string; path?: string; id?: string; count?: Int }>[];
+  einvoiceSha256!: string;
+  @indexed einvoiceOutcome!: Enum<"found" | "none" | "failed">;
+  einvoiceAt!: DateTime;
+  einvoiceTool!: string;
+  einvoiceToolVersion?: string;
+  einvoiceNotes?: Struct<{ code: string; path?: string; id?: string; count?: Int }>[];
 }
 
 /**

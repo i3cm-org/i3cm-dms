@@ -58,7 +58,7 @@ fn hook(f: &Fake) -> Value {
 }
 
 fn attach(sha: &str) -> Value {
-    json!({ "op": "attach", "id": ID, "type": EINVOICE_PENDING, "values": { "sha256": sha } })
+    json!({ "op": "attach", "id": ID, "type": EINVOICE_PENDING, "values": { "einvoiceSha256": sha } })
 }
 
 fn detach(t: &str) -> Value {
@@ -134,18 +134,18 @@ fn the_hook_leaves_other_documents_alone() {
 /// again change nothing, whatever the switch says now.
 #[test]
 fn the_hook_moves_the_work_and_a_log_of_the_content_stops_it() {
-    let pending = with_type(doc("application/pdf", true), EINVOICE_PENDING, json!({ "sha256": "aaaa" }));
+    let pending = with_type(doc("application/pdf", true), EINVOICE_PENDING, json!({ "einvoiceSha256": "aaaa" }));
     let f = carrier(pending, Some(true));
     hook(&f);
     assert_eq!(
         einvoice_ops(&f),
-        vec![json!({ "op": "update", "id": ID, "types": { EINVOICE_PENDING: { "sha256": "bbbb" } } })]
+        vec![json!({ "op": "update", "id": ID, "types": { EINVOICE_PENDING: { "einvoiceSha256": "bbbb" } } })]
     );
 
     let logged = with_type(
         doc("application/pdf", true),
         EINVOICE_LOG,
-        json!({ "sha256": "bbbb", "outcome": "none" }),
+        json!({ "einvoiceSha256": "bbbb", "einvoiceOutcome": "none" }),
     );
     let f = carrier(logged, Some(true));
     hook(&f);
@@ -155,14 +155,14 @@ fn the_hook_moves_the_work_and_a_log_of_the_content_stops_it() {
     let earlier = with_type(
         doc("application/pdf", true),
         EINVOICE_LOG,
-        json!({ "sha256": "aaaa", "outcome": "found" }),
+        json!({ "einvoiceSha256": "aaaa", "einvoiceOutcome": "found" }),
     );
     let f = carrier(earlier, Some(true));
     hook(&f);
     assert_eq!(einvoice_ops(&f), vec![attach("bbbb")]);
 
     for switch in [Some(true), Some(false)] {
-        let same = with_type(doc("application/pdf", true), EINVOICE_PENDING, json!({ "sha256": "bbbb" }));
+        let same = with_type(doc("application/pdf", true), EINVOICE_PENDING, json!({ "einvoiceSha256": "bbbb" }));
         let f = carrier(same, switch);
         hook(&f);
         assert!(einvoice_ops(&f).is_empty(), "{switch:?}");
@@ -177,7 +177,7 @@ fn the_hook_moves_the_work_and_a_log_of_the_content_stops_it() {
 /// stays (turning the switch off detaches nothing); a standing failure of the kernel keeps it.
 #[test]
 fn with_the_switch_off_new_content_loses_the_work() {
-    let pending = with_type(doc("application/pdf", true), EINVOICE_PENDING, json!({ "sha256": "aaaa" }));
+    let pending = with_type(doc("application/pdf", true), EINVOICE_PENDING, json!({ "einvoiceSha256": "aaaa" }));
     let f = carrier(pending.clone(), Some(false));
     hook(&f);
     assert_eq!(einvoice_ops(&f), vec![detach(EINVOICE_PENDING)]);
@@ -203,7 +203,7 @@ fn drone(view: &Value) -> Fake {
 }
 
 fn pending_doc() -> Value {
-    with_type(doc("application/xml", true), EINVOICE_PENDING, json!({ "sha256": "bbbb" }))
+    with_type(doc("application/xml", true), EINVOICE_PENDING, json!({ "einvoiceSha256": "bbbb" }))
 }
 
 fn finish(caller: &Fake, system: &Fake, p: Value) -> Result<Value, String> {
@@ -234,13 +234,17 @@ fn finish_einvoice_writes_the_log_and_detaches_the_work() {
             system.ops(),
             vec![
                 json!({ "op": "attach", "id": ID, "type": EINVOICE_LOG, "values": {
-                    "sha256": "bbbb", "outcome": outcome, "at": NOW, "tool": "reader", "toolVersion": "1.2", "notes": notes } }),
+                    "einvoiceSha256": "bbbb", "einvoiceOutcome": outcome, "einvoiceAt": NOW, "einvoiceTool": "reader", "einvoiceToolVersion": "1.2", "einvoiceNotes": notes } }),
                 detach(EINVOICE_PENDING),
             ]
         );
     }
     // an earlier log is updated; without a tool, `unknown`
-    let view = with_type(pending_doc(), EINVOICE_LOG, json!({ "sha256": "aaaa", "outcome": "found" }));
+    let view = with_type(
+        pending_doc(),
+        EINVOICE_LOG,
+        json!({ "einvoiceSha256": "aaaa", "einvoiceOutcome": "found" }),
+    );
     let (caller, system) = (drone(&view), Fake::new(view));
     finish(
         &caller,
@@ -252,7 +256,7 @@ fn finish_einvoice_writes_the_log_and_detaches_the_work() {
         system.ops(),
         vec![
             json!({ "op": "update", "id": ID, "types": { EINVOICE_LOG: {
-                "sha256": "bbbb", "outcome": "none", "at": NOW, "tool": "unknown", "toolVersion": null, "notes": null } } }),
+                "einvoiceSha256": "bbbb", "einvoiceOutcome": "none", "einvoiceAt": NOW, "einvoiceTool": "unknown", "einvoiceToolVersion": null, "einvoiceNotes": null } } }),
             detach(EINVOICE_PENDING),
         ]
     );
@@ -265,7 +269,7 @@ fn finish_einvoice_refuses_a_closed_reading_and_changed_content() {
     let closed = with_type(
         doc("application/xml", true),
         EINVOICE_LOG,
-        json!({ "sha256": "bbbb", "outcome": "found" }),
+        json!({ "einvoiceSha256": "bbbb", "einvoiceOutcome": "found" }),
     );
     let (caller, system) = (drone(&closed), Fake::new(closed));
     let e = finish(
@@ -290,7 +294,7 @@ fn finish_einvoice_refuses_a_closed_reading_and_changed_content() {
     assert!(system.orders.borrow().is_empty());
 
     // the work on other content than the current one
-    let view = with_type(doc("application/xml", true), EINVOICE_PENDING, json!({ "sha256": "aaaa" }));
+    let view = with_type(doc("application/xml", true), EINVOICE_PENDING, json!({ "einvoiceSha256": "aaaa" }));
     let (caller, system) = (drone(&view), Fake::new(view));
     let e = finish(
         &caller,
@@ -366,19 +370,19 @@ fn retry_einvoice_attaches_the_work_for_the_current_content() {
     let view = with_type(
         doc("application/pdf", true),
         EINVOICE_LOG,
-        json!({ "sha256": "bbbb", "outcome": "none" }),
+        json!({ "einvoiceSha256": "bbbb", "einvoiceOutcome": "none" }),
     );
     let system = carrier(view, Some(false));
     let out = run_retry(&system).unwrap();
     assert_eq!(out, json!({ "id": ID, "sha256": "bbbb" }));
     assert_eq!(system.ops(), vec![attach("bbbb"), detach(EINVOICE_LOG)]);
 
-    let view = with_type(doc("application/pdf", true), EINVOICE_PENDING, json!({ "sha256": "aaaa" }));
+    let view = with_type(doc("application/pdf", true), EINVOICE_PENDING, json!({ "einvoiceSha256": "aaaa" }));
     let system = carrier(view, None);
     run_retry(&system).unwrap();
     assert_eq!(
         system.ops(),
-        vec![json!({ "op": "update", "id": ID, "types": { EINVOICE_PENDING: { "sha256": "bbbb" } } })]
+        vec![json!({ "op": "update", "id": ID, "types": { EINVOICE_PENDING: { "einvoiceSha256": "bbbb" } } })]
     );
 
     // the work of the current content stands already: nothing written
@@ -607,7 +611,7 @@ fn dismiss_einvoice_takes_the_work_off() {
     let logged = with_type(
         doc("application/pdf", true),
         EINVOICE_LOG,
-        json!({ "sha256": "bbbb", "outcome": "none" }),
+        json!({ "einvoiceSha256": "bbbb", "einvoiceOutcome": "none" }),
     );
     let e = crate::dismiss(&clerk(), &carrier(logged, Some(true)), &json!({ "id": ID, "what": "einvoice" })).unwrap_err();
     assert_eq!(error_id(&e), "dms.einvoice_closed");

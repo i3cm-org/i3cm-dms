@@ -469,8 +469,9 @@ carries the work type, `write` on `dms:EInvoicePending` (`rights.denied`); witho
 `done: "no_content"` (the work type detached unless a failure stands); the work type attached
 (`dms.einvoice_closed`, 409, final, also for a repeat after a lost answer); no open failure (`dms.failure_open`); `contentHash` the
 current content and the content the work names (`dms.content_changed`). Then, as the carrier, in
-one order: `dms:EInvoiceLog` written (attached or replaced) with `sha256`, `outcome`, `at`,
-`tool` (`unknown` when none is named), `toolVersion` and `notes`, and `dms:EInvoicePending`
+one order: `dms:EInvoiceLog` written (attached or replaced) with `einvoiceSha256`, `einvoiceOutcome`
+(the parameter `outcome`), `einvoiceAt`, `einvoiceTool` (`unknown` when none is named),
+`einvoiceToolVersion` and `einvoiceNotes`, and `dms:EInvoicePending`
 detached. The data the drone read is not stored by `dms`: the drone writes it into another
 module's type with its own rights there.
 

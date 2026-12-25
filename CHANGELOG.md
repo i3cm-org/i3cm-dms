@@ -13,14 +13,23 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   with its own rights there (no invoice data type in `dms`).
   - `dms:Channel` has the switch `einvoiceDetection` (boolean, off when absent), a parameter of
     `createChannel`.
-  - The work type `dms:EInvoicePending` (`sha256`; `@noFreeze`, `@retries(3)`, failure context
+  - The work type `dms:EInvoicePending` (`einvoiceSha256`; `@noFreeze`, `@retries(3)`, failure context
     `dms:einvoice`, failure type `dms:EInvoicePendingFailure`) is attached by the content hook to a
     document that is not frozen, with content of `application/xml`, `text/xml` or
     `application/pdf`, in a channel whose switch is on (the document links the channel, or lies in
     its room). New content moves it to the new hash, or takes it off when the switch is off or the
     media type is another; a log of the current content stops it.
-  - The log `dms:EInvoiceLog` (`sha256`, `outcome`: `found` | `none` | `failed`, `at`, `tool`,
-    `toolVersion`, `notes`).
+  - The log `dms:EInvoiceLog` (`einvoiceSha256`, `einvoiceOutcome`: `found` | `none` | `failed`,
+    `einvoiceAt`, `einvoiceTool`, `einvoiceToolVersion`, `einvoiceNotes`).
+  - **Why the attribute names carry the prefix `einvoice`:** both types attach to every document,
+    other modules' subtypes such as mails included, and the kernel resolves an attribute named
+    without its type in a filter, view or query at such a type through all attachable types. With
+    a plain `outcome` the module mail could not be installed next to this version: its filters
+    name its own `outcome` that way, which became ambiguous (`path.ambiguous`), and the filter
+    language cannot name the type. So the module's rule is now: attribute names of its attachable
+    types are unique across the system, prefixed by the type's purpose (names such as `outcome`,
+    `lane`, `importedAt` or `failedAt` never appear there). The parameter `outcome` of
+    `finishEInvoice`, its answer and the answer `{id, sha256}` of `retry` keep their names.
   - The named filter `einvoice` (work list), the drone profile `dms:einvoiceReader` and the
     operation `finishEInvoice {id, outcome, contentHash, tool?, toolVersion?, notes?}`, which
     writes the log and takes the work off; a repeat after that is `dms.einvoice_closed` (409,
