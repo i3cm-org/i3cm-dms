@@ -721,6 +721,16 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     let room = required(params, "room", "give the id of the object's room")?.to_string();
     let types = ingest_list(params, "ingestTypes", valid_type, "give at most 10 qualified type names (ns:Type)")?;
     let rooms = ingest_list(params, "ingestRooms", |s| !s.is_empty(), "give at most 10 room ids")?;
+    let at = match params.get("at") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().and_then(|a| u32::try_from(a).ok()).ok_or_else(|| {
+            bad_param(
+                "at",
+                "not a position",
+                "pass next of the previous answer unchanged, or leave at out",
+            )
+        })?,
+    };
     // unknown types and rooms are refused: the check would be false for every ingester
     for t in types.iter().flatten() {
         if system.query(t, &json!({ "limit": 1 })).is_err() {
@@ -778,16 +788,35 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         }
         values
     };
-    // a repeat with the same room: only the lists (a channel the module made was refused above)
+    // a repeat with the same room: the lists (a channel the module made was refused above), and
+    // the documents left in the rooms of an earlier move, from `at`
     if let Some((view, _)) = existing.as_ref().filter(|(_, ch)| ch.room.as_deref() == Some(room.as_str())) {
-        let values = lists();
-        if !values.is_empty() {
-            system.order(&at_version(
-                view,
-                json!([{ "op": "update", "id": id, "types": { CHANNEL: values } }]),
-            ))?;
+        let mut values = lists();
+        let former: Vec<String> = former_rooms(view).into_iter().filter(|r| *r != room).collect();
+        let moves = if former.is_empty() {
+            None
+        } else {
+            Some(move_page(system, &id, &room, &former, at)?)
+        };
+        // the last page done: the rooms of the earlier moves are through
+        if moves.as_ref().is_some_and(|m| m.done) {
+            values.insert(FORMER_ROOMS.into(), Value::Null);
         }
-        return Ok(json!({ "id": id, "room": room, "adopted": false }));
+        let mut ops = vec![];
+        if !values.is_empty() {
+            ops.push(json!({ "op": "update", "id": id, "types": { CHANNEL: values } }));
+        }
+        if let Some(m) = &moves {
+            ops.extend(m.ops.iter().cloned());
+        }
+        if !ops.is_empty() {
+            system.order(&at_version(view, json!(ops)))?;
+        }
+        let mut out = json!({ "id": id, "room": room, "adopted": false });
+        if let Some(m) = &moves {
+            m.answer(&mut out, params, at);
+        }
+        return Ok(out);
     }
     let lies_in = check_adopt_room(system, &object, &id, &room)?;
     // an object that is a channel already is read by the carrier with every room it lies in
@@ -815,15 +844,35 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
                 json!({ "id": id, "document": d, "hint": "such documents block moving the channel; ask the tenant administrator to end their link channel or delete them" }),
             ));
         }
+        // the documents' own placements in the old room (from `import`) end: each is placed in the
+        // new room first, then taken out of the old one, one page now; the rest goes on from
+        // `next` (a repeat with the new room), and the old room is kept in `formerRooms` meanwhile,
+        // with the rooms of earlier moves not through yet
+        let mut former: Vec<String> = former_rooms(view).into_iter().filter(|r| *r != room).collect();
+        if !former.contains(&current) {
+            former.insert(0, current.clone());
+        }
+        former.truncate(MAX_FORMER_ROOMS);
+        let moves = move_page(system, &id, &room, &former, 0)?;
+        let mut values = lists();
+        if moves.done {
+            if !former_rooms(view).is_empty() {
+                values.insert(FORMER_ROOMS.into(), Value::Null);
+            }
+        } else {
+            values.insert(FORMER_ROOMS.into(), json!(former));
+        }
         let mut ops = vec![];
-        let values = lists();
         if !values.is_empty() {
             ops.push(json!({ "op": "update", "id": id, "types": { CHANNEL: values } }));
         }
         ops.push(json!({ "op": "unlink", "id": id, "end": END_CHANNEL_ROOM, "target": current }));
         ops.push(json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room }));
+        ops.extend(moves.ops.iter().cloned());
         system.order(&at_version(view, json!(ops)))?;
-        return Ok(json!({ "id": id, "room": room, "adopted": false, "rehomed": true }));
+        let mut out = json!({ "id": id, "room": room, "adopted": false, "rehomed": true });
+        moves.answer(&mut out, params, 0);
+        return Ok(out);
     }
     // a channel its own module's carrier created together with its facet type: no room yet; the
     // room is linked and the lists set as at a first adoption, name, kind and state stay
@@ -899,6 +948,132 @@ fn first_foreign_arrival(caller: &dyn Host, system: &dyn Host, id: &str, view: &
 
 /// Documents read per page when an adopted channel moves.
 const ARRIVALS_PAGE: u32 = 100;
+
+/// The attribute of a channel that keeps the rooms it lay in before `adoptChannel` moved it, while
+/// documents of the channel may still lie there by a placement of their own; only the module's
+/// carriers write it ([`MANAGED`]).
+pub const FORMER_ROOMS: &str = "formerRooms";
+
+/// The most rooms [`FORMER_ROOMS`] keeps.
+pub const MAX_FORMER_ROOMS: usize = 10;
+
+/// Documents named in `skipped` and `align` of `adoptChannel`.
+const MAX_NAMED: usize = 50;
+
+/// The rooms of earlier moves of a channel ([`FORMER_ROOMS`]).
+pub fn former_rooms(view: &Value) -> Vec<String> {
+    crate::view::strings(attribute(view, CHANNEL, FORMER_ROOMS))
+}
+
+/// What ending the own placements of one document in the rooms of earlier moves comes to.
+#[derive(Debug, PartialEq)]
+pub enum Former {
+    /// No own placement in those rooms: nothing to do.
+    Nothing,
+    /// The operations, and whether the document has loose images or parts (they stay where they
+    /// are until aligned, `alignRooms`).
+    Moved { ops: Vec<Value>, loose: bool, from: Vec<String> },
+    /// Left as it is: gone, a part (it lies where its whole lies), a type of another module, or a
+    /// view without `placements`.
+    Skipped,
+}
+
+/// The operations that end the own placements of document `id` (its carrier's `view`, `None`
+/// when it is gone) in the rooms of `former` other than `room`, the channel's room now: a
+/// placement of its own in `room` first, where it has none (an `import` gave it one in the
+/// channel's room, and the filing rule's placement there comes only at the end of the order), then
+/// `remove` from each. Frozen documents too: `place` and `remove` stay free at a frozen object.
+/// Placements of other origins (the filing rule, a whole) are never touched.
+pub fn end_former(id: &str, view: Option<&Value>, room: &str, former: &[String]) -> Former {
+    let Some(view) = view else {
+        return Former::Skipped;
+    };
+    if view.get("placements").and_then(Value::as_array).is_none() {
+        return Former::Skipped;
+    }
+    let own = |r: &str| crate::release::origins_in(view, r).iter().any(|o| o == "own");
+    let from: Vec<String> = former.iter().filter(|r| r.as_str() != room && own(r)).cloned().collect();
+    if from.is_empty() {
+        return Former::Nothing;
+    }
+    if crate::file::check_movable(view, id).is_err() {
+        return Former::Skipped;
+    }
+    let mut ops = vec![];
+    if !own(room) {
+        ops.push(json!({ "op": "place", "id": id, "room": room }));
+    }
+    for r in &from {
+        ops.push(json!({ "op": "remove", "id": id, "room": r }));
+    }
+    let loose = !listed(view, crate::END_LOOSE_IMAGES).is_empty() || !listed(view, crate::END_LOOSE_PARTS).is_empty();
+    Former::Moved { ops, loose, from }
+}
+
+/// One page of a channel's documents (`arrivals`, from `at`) brought out of the rooms of earlier
+/// moves.
+pub struct Moves {
+    pub ops: Vec<Value>,
+    pub moved: u64,
+    pub skipped: Vec<String>,
+    pub align: Vec<String>,
+    /// The page was the last.
+    pub done: bool,
+}
+
+impl Moves {
+    /// `moved`, `skipped`, `align` (when any) and, unless done, `more` and `next`: `params` with
+    /// `at` of the next page.
+    fn answer(&self, out: &mut Value, params: &Value, at: u32) {
+        out["moved"] = json!(self.moved);
+        out["skipped"] = json!(self.skipped);
+        if !self.align.is_empty() {
+            out["align"] = json!(self.align);
+        }
+        if !self.done {
+            let mut next = params.clone();
+            next["at"] = json!(at + ARRIVALS_PAGE);
+            out["more"] = json!(true);
+            out["next"] = next;
+        }
+    }
+}
+
+/// One page of [`ARRIVALS_PAGE`] documents at the channel's end `arrivals`, from `at`, read as the
+/// carrier ([`end_former`] for each). Released documents are no longer at `arrivals`.
+pub fn move_page(system: &dyn Host, id: &str, room: &str, former: &[String], at: u32) -> Result<Moves, String> {
+    let page = crate::view::strings(Some(&system.ends(id, crate::source::END_ARRIVALS, at, ARRIVALS_PAGE)?));
+    let mut m = Moves {
+        ops: vec![],
+        moved: 0,
+        skipped: vec![],
+        align: vec![],
+        done: page.len() < ARRIVALS_PAGE as usize,
+    };
+    for d in &page {
+        let view = match system.get(d) {
+            Ok(v) => Some(v),
+            Err(e) if crate::is_not_found(&e) => None,
+            Err(e) => return Err(e),
+        };
+        match end_former(d, view.as_ref(), room, former) {
+            Former::Nothing => {}
+            Former::Skipped => {
+                if m.skipped.len() < MAX_NAMED {
+                    m.skipped.push(d.clone());
+                }
+            }
+            Former::Moved { ops, loose, .. } => {
+                m.ops.extend(ops);
+                m.moved += 1;
+                if loose && m.align.len() < MAX_NAMED {
+                    m.align.push(d.clone());
+                }
+            }
+        }
+    }
+    Ok(m)
+}
 
 /// Whether an object view carries an explicit type of another module (a mail, an attachment of the
 /// mail module): the module's carrier may not place it, so it is never linked to a channel. Types
@@ -996,13 +1171,13 @@ fn room_rules(system: &dyn Host, id: &str, room: &str) -> Result<(), String> {
 
 /// The attributes of a channel only the module's carriers write: they decide who may deliver
 /// into the channel (`mayIngest`) and what the channel is.
-pub const MANAGED: [&str; 3] = ["kind", "ingestTypes", "ingestRooms"];
+pub const MANAGED: [&str; 4] = ["kind", "ingestTypes", "ingestRooms", FORMER_ROOMS];
 
 fn managed(what: &str) -> String {
     error(
         "dms.channel_managed",
         "this part of a channel is set by the module only",
-        json!({ "what": what, "hint": "channelRoom, kind, ingestTypes and ingestRooms are set by createChannel and adoptChannel; the state through setChannelState; name, description, location and channelReaders may be written" }),
+        json!({ "what": what, "hint": "channelRoom, kind, ingestTypes, ingestRooms and formerRooms are set by createChannel and adoptChannel; the state through setChannelState; name, description, location and channelReaders may be written" }),
     )
 }
 
@@ -1201,7 +1376,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
             if let Some(t) = types.into_iter().flat_map(|m| m.keys()).find(|t| *t != CHANNEL) {
                 return Err(managed(t));
             }
-            if let Some(k) = ["ingestTypes", "ingestRooms"]
+            if let Some(k) = ["ingestTypes", "ingestRooms", FORMER_ROOMS]
                 .into_iter()
                 .find(|k| values.get(*k).is_some_and(|v| !v.is_null()))
             {

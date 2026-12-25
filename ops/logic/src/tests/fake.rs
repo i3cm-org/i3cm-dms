@@ -314,6 +314,11 @@ impl Fake {
                 };
                 !frozen && v["references"]["channel"].as_array().is_some_and(|a| !a.is_empty()) && !rooms.iter().any(channel_room)
             }
+            // `channel.formerRooms.exists()`, `formerRooms.exists()` (the channel as orders left it)
+            "MovedDocuments" => crate::view::listed(v, "channel")
+                .iter()
+                .any(|c| self.current(c).is_some_and(|cv| !crate::channel::former_rooms(&cv).is_empty())),
+            "MovedChannels" => crate::view::has_type(v, crate::CHANNEL) && !crate::channel::former_rooms(v).is_empty(),
             // the step `tasks`: as the catalog states them (the agreement of the two record filters
             // with the code is a test of its own)
             // `((run.exists() and not(run < 3)) or state = 'failing') and channelRoom.exists()`

@@ -28,6 +28,7 @@ render and unpack documents.
 | 0.7.0-alpha.3 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.4 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.5 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.6 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -107,9 +108,19 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.7.0-alpha.5
+## Upgrading to 0.7.0-alpha.6
 
 > Not released yet; describes the state of the main line.
+
+From 0.7.0-alpha.5: upgrade the module, then run `upgradeStock` (with `next` as long as it answers
+`more`) until nothing is open. Its new steps `movedDocuments` and `movedChannels` take the
+documents of a moved adopted channel out of the channel's old room where they still lie there by a
+placement of their own, and empty the channel's new attribute `formerRooms`. A channel moved
+before this version kept no record of its old room: its documents stay where they are, and the
+module that owns the channel, or a tenant administrator, removes such placements by hand. From an
+earlier version: first follow the section for 0.7.0-alpha.5.
+
+## Upgrading to 0.7.0-alpha.5
 
 From 0.7.0-alpha.4: upgrade the module; no data changes and no `upgradeStock` step. From an
 earlier version: first follow the section for 0.7.0-alpha.4.

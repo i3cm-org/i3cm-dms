@@ -279,6 +279,7 @@ below). Channels are never frozen.
 | `description?`, `location?` | shown only; `location` never holds credentials |
 | `channelRoom` | the channel's own room (opposite end at the room: `channel`). Only this end makes a room a channel's room |
 | `ingestTypes?`, `ingestRooms?` | what an ingester must be allowed to do to deliver into the channel: create an object of every type in `ingestTypes` (absent: `dms:Document`) in every room in `ingestRooms` (absent: the channel's `channelRoom`). No read right is required: an ingester may be blind. Absent on channels made with `createChannel`; set by `adoptChannel`, for a mailbox the mail module's types and the rooms in which its import actually creates mails. Checked by `mayIngest`, read by `myChannels`. A type that needs a host type (a facet) must be named together with its host: alone it can never be created, so no ingester could ever deliver into the channel; the module cannot check this at run time. |
+| `formerRooms?` | since 0.7.0-alpha.6: the rooms an adopted channel lay in before `adoptChannel` moved it, while its documents may still lie there by a placement of their own; emptied once they are through. Written by the module only (`dms.channel_managed` for anyone else) |
 | (managed) | `channelRoom`, `kind`, `ingestTypes` and `ingestRooms` decide who may deliver into the channel: only the module's carriers set them (in `createChannel`, `adoptChannel` and the upgrade; up to 0.7.0-alpha.2 also `createScanSource`). Any other change of them (an update that repeats the current value passes), a link or unlink of `channelRoom` (also for a channel the same order creates: a channel a writer creates directly has no room and takes nothing), attaching `dms:Channel` to an existing object, and a create of a channel together with other types (since 0.7.0-alpha.3 `dms:ScanSource` included), with ingest lists, or of the kind `mailbox` answer `dms.channel_managed` (409, `stop`). |
 | `channelReaders` | the accounts and groups that read the channel's documents: since 0.6.0-alpha.2 the module gives each of them an assignment of `dms:channelReader` at the channel's room (up to 0.7.0-alpha.2 `dms:sourceReader` at a scan source), and ends it when the reader is removed or the channel is deleted through `deleteChannel`. Set only on channels with a room made by `dms` (directly under the module room), and only by a channel admin (`create@dms:Channel` at the module room); any other link answers `dms.channel_managed` (409), a caller who cannot see the channel gets the kernel's answer for an unknown object. An adopted channel has no readers here: who reads it is answered by the module that owns the object. An invited agent cannot name readers (the kernel refuses module code to create rights for it). |
 | `state` | `active`, `paused` or `retired`; searchable. `failing` was a state up to 0.6.0-alpha.5 and is deprecated: the module no longer sets it, and `upgradeStock` turns it into `active` with a fault |
@@ -362,7 +363,14 @@ the ingester rules below hold for them. That module creates its objects and thei
 `adoptChannel` `{id, kind, name, room}`, in the same order for a new object and from its upgrade
 for existing ones. It is an operation between modules only (called from another module's
 operations and upgrade, written by the carrier of `dms`, so the caller needs no `channelAdmin`).
-HTTP clients never call it. `createChannel` is for channels that `dms` itself holds.
+HTTP clients never call it. `createChannel` is for channels that `dms` itself holds. A module that
+creates a new object of its facet type together with `dms:Channel` gives `name`, `kind` and
+**`state`** (all three are required attributes of `dms:Channel`; `"state": "active"` for a channel
+that takes documents at once), and at most `description` and `location` besides; the room and the
+ingest lists come through `adoptChannel`. Since 0.7.0-alpha.6, `adoptChannel` with another room
+(the object moved) also takes the channel's documents out of the old room where they lie there
+by a placement of their own, a page of 100 at a time (`moved`, `skipped`, `align`, and `more`
+with `next` for the rest).
 
 **The ingester's rule.** An ingester (the client that brings documents in) always stores **into a
 channel**, whatever the source: it is configured with the id of its channel and sends it as

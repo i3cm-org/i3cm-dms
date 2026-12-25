@@ -4,6 +4,37 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.6 (unreleased)
+
+### Fixed
+
+- **Moving an adopted channel takes its documents out of the old room.** `adoptChannel` with
+  another room (`rehomed: true`) moved `channelRoom`, and the filing rule placed the documents in
+  the new room, but each document kept the placement of its own that `import` gave it in the old
+  room, so readers of the old room still read it. The move now ends those placements: each
+  document at `arrivals` with an own placement in the old room is placed in the new room first
+  (where it has no own placement there), then removed from the old one, frozen documents too.
+  Placements of the filing rule and of a whole, placements in other rooms and released documents
+  are not touched; parts, documents with a type of another module and unreadable ones are named in
+  `skipped`, moved documents with loose images or parts in `align` (for `alignRooms`). One page of
+  100 documents per call; `more` and `next` (the same parameters with `at`) go on.
+
+### Added
+
+- **`dms:Channel.formerRooms`** (managed, written by the module's carriers only): the rooms of a
+  move whose documents are not through yet; emptied by the last page.
+- **`adoptChannel` takes `at`**, the position in `arrivals` from which a repeat with the
+  channel's room goes on.
+- **`upgradeStock` steps `movedDocuments` and `movedChannels`** (counted as `movedChannels`:
+  `documents`, `skipped`, `looseLeft`, `channels`): they finish what a move left and empty
+  `formerRooms`; a second run writes nothing. Channels moved before this version kept no record
+  of their old room and are not caught up.
+
+### Documentation
+
+- `state` is required, besides `name` and `kind`, when another module creates `dms:Channel`
+  together with an object of its facet type.
+
 ## 0.7.0-alpha.5 (2026-12-25)
 
 ### Fixed

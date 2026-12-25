@@ -280,8 +280,23 @@ fn apply(f: &mut Fake) {
                 }
                 "place" => {
                     let id = resolve(&locals, &op["id"]);
-                    let rooms = f.views.get_mut(&id).unwrap()["rooms"].as_array_mut().unwrap();
-                    rooms.push(op["room"].clone());
+                    let v = f.views.get_mut(&id).unwrap();
+                    v["rooms"].as_array_mut().unwrap().push(op["room"].clone());
+                    if let Some(p) = v.get_mut("placements").and_then(Value::as_array_mut) {
+                        p.push(json!({ "room": op["room"], "origin": "own" }));
+                    }
+                }
+                // the own placement ends; the room stays listed while another placement holds it
+                "remove" => {
+                    let id = resolve(&locals, &op["id"]);
+                    let v = f.views.get_mut(&id).unwrap();
+                    let p = v["placements"].as_array_mut().unwrap();
+                    let at = p.iter().position(|x| x["room"] == op["room"] && x["origin"] == "own").unwrap();
+                    p.remove(at);
+                    let still = p.iter().any(|x| x["room"] == op["room"]);
+                    if !still {
+                        v["rooms"].as_array_mut().unwrap().retain(|r| *r != op["room"]);
+                    }
                 }
                 "unlink" => {
                     let id = resolve(&locals, &op["id"]);
@@ -499,6 +514,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "readers": { "channels": 2, "granted": 1, "removedAdopted": 0, "roomMoved": 0 },
             "sourceAssignments": { "assignments": 0, "replaced": 0, "admin": 0, "left": 0 },
             "rooms": { "placed": 1, "withoutRoom": 0 },
+            "movedChannels": { "documents": 0, "skipped": 0, "looseLeft": 0, "channels": 0 },
             "contentHash": { "cleared": 1, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
             "contentPending": { "documents": 0, "removed": 0, "staled": 0, "cleared": 0 },
@@ -638,6 +654,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "readers": { "channels": 2, "granted": 0, "removedAdopted": 0, "roomMoved": 0 },
             "sourceAssignments": { "assignments": 0, "replaced": 0, "admin": 0, "left": 0 },
             "rooms": { "placed": 0, "withoutRoom": 0 },
+            "movedChannels": { "documents": 0, "skipped": 0, "looseLeft": 0, "channels": 0 },
             "contentHash": { "cleared": 0, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
             "contentPending": { "documents": 0, "removed": 0, "staled": 0, "cleared": 0 },
@@ -668,6 +685,8 @@ fn every_step_is_repeatable_on_its_own() {
             types_stock()
         } else if step == Step::SourceAssignments {
             source_stock()
+        } else if matches!(step, Step::MovedDocuments | Step::MovedChannels) {
+            moved_stock()
         } else {
             stock()
         };
@@ -1590,6 +1609,8 @@ fn the_steps_find_their_work_through_named_filters() {
             "dms:Document",
             "source.exists() and channel.empty() and not(_frozen = true)".to_string(),
         ),
+        ("upgradeMovedDocuments", "dms:Document", "channel.formerRooms.exists()".to_string()),
+        ("upgradeMovedChannels", "dms:Channel", "formerRooms.exists()".to_string()),
     ] {
         let def = format!(r#"{name}: {{ type: "{type_}", where: "{filter}" }}"#);
         assert!(flat.contains(&def), "{def}");
@@ -3217,6 +3238,110 @@ fn assignment_of(id: &str, profile: &str, room: &str, holder: &str, by_module: b
 /// channel `c1` that names `g1`, which holds `dms:channelReader` there and a `dms:sourceReader` an
 /// administrator made; a `dms:sourceReader` at the module room (no channel's room) and a
 /// `dms:sourceAdmin` for the group `g2`.
+/// An adopted channel `c1` moved from `r-old` to `r-new` before its documents were through
+/// (`formerRooms`): `d1` and the frozen `d2` lie in `r-old` by a placement of their own and in
+/// `r-new` by the filing rule, `d3` is a part (left), `d4` has an own placement in `r-new` too,
+/// `d5` of another channel lies in `r-old` and is not touched.
+fn moved_stock() -> Fake {
+    let placed = |id: &str, placements: Value| {
+        let mut v = of_channel(doc(id, Some(PDF)), "c1");
+        v["placements"] = placements.clone();
+        let mut rooms: Vec<Value> = vec![];
+        for p in placements.as_array().unwrap() {
+            if !rooms.contains(&p["room"]) {
+                rooms.push(p["room"].clone());
+            }
+        }
+        v["rooms"] = json!(rooms);
+        v
+    };
+    let both = json!([{ "room": "r-old", "origin": "own" }, { "room": "r-new", "origin": "rule" }]);
+    let mut c1 = with_room(channel_with("c1", "r-new", &[]), "r-new");
+    c1["parts"][0]["attributes"]["kind"] = json!("mailbox");
+    c1["parts"][0]["attributes"]["formerRooms"] = json!(["r-old"]);
+    let mut d3 = placed("d3", both.clone());
+    d3["references"]["container"] = json!(["d1"]);
+    let mut d5 = doc("d5", Some(PDF));
+    d5["rooms"] = json!(["r-old"]);
+    d5["placements"] = json!([{ "room": "r-old", "origin": "own" }]);
+    let objects = vec![
+        json!({ "id": "r-dms", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-root"] } }),
+        json!({ "id": "r-old", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-mail"] } }),
+        json!({ "id": "r-new", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-mail"], "channel": ["c1"] } }),
+        c1,
+        placed("d1", both.clone()),
+        frozen(placed("d2", both.clone())),
+        d3,
+        placed(
+            "d4",
+            json!([{ "room": "r-old", "origin": "own" }, { "room": "r-new", "origin": "own" }, { "room": "r-new", "origin": "rule" }]),
+        ),
+        d5,
+    ];
+    tenant(objects, &[])
+}
+
+/// Steps 8a and 8b: the own placements in the rooms of an earlier move end (placed in the channel's
+/// room first where the document has no own placement there; frozen documents too), a part is
+/// left, other documents are not touched; then `formerRooms` is emptied. A second run writes
+/// nothing.
+#[test]
+fn documents_of_a_moved_channel_leave_its_old_room() {
+    let mut f = moved_stock();
+    let mut run = Run::default();
+    let mut cursor = Some(Cursor::start(Step::MovedDocuments));
+    while let Some(c) = cursor.filter(|c| !matches!(c.step, Step::InputRenderRecords | Step::Report)) {
+        cursor = section(&f, &mut run, c).unwrap();
+    }
+    let ops: Vec<Value> = f.ops();
+    for d in ["d1", "d2"] {
+        let mine: Vec<&Value> = ops.iter().filter(|o| o["id"] == d).collect();
+        assert_eq!(
+            mine,
+            vec![
+                &json!({ "op": "place", "id": d, "room": "r-new" }),
+                &json!({ "op": "remove", "id": d, "room": "r-old" })
+            ],
+            "{d}"
+        );
+    }
+    let d4: Vec<&Value> = ops.iter().filter(|o| o["id"] == "d4").collect();
+    assert_eq!(d4, vec![&json!({ "op": "remove", "id": "d4", "room": "r-old" })]);
+    assert!(!ops.iter().any(|o| o["id"] == "d3" || o["id"] == "d5"), "{ops:?}");
+    assert!(ops.contains(&json!({ "op": "update", "id": "c1", "types": { "dms:Channel": { "formerRooms": null } } })));
+    let r = run.report.to_json();
+    assert_eq!(
+        r["movedChannels"],
+        json!({ "documents": 3, "skipped": 1, "looseLeft": 0, "channels": 1 })
+    );
+    apply(&mut f);
+    for d in ["d1", "d2", "d4"] {
+        assert!(!crate::view::rooms_of(&f.views[d]).contains(&"r-old".to_string()), "{d}");
+        assert!(crate::view::rooms_of(&f.views[d]).contains(&"r-new".to_string()), "{d}");
+    }
+    assert!(crate::view::rooms_of(&f.views["d5"]).contains(&"r-old".to_string()));
+    // a second run writes nothing
+    let mut run = Run::default();
+    let mut cursor = Some(Cursor::start(Step::MovedDocuments));
+    while let Some(c) = cursor.filter(|c| !matches!(c.step, Step::InputRenderRecords | Step::Report)) {
+        cursor = section(&f, &mut run, c).unwrap();
+    }
+    assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
+}
+
+/// `formerRooms` stays while documents of step 8a are open in the pass: the channel is open too.
+#[test]
+fn a_moved_channel_keeps_its_rooms_while_documents_are_open() {
+    let f = moved_stock();
+    let mut run = Run::default();
+    let mut c = Cursor::start(Step::MovedChannels);
+    c.open_steps = vec![Step::MovedDocuments];
+    let next = section(&f, &mut run, c).unwrap().unwrap();
+    assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
+    // counted open (here without progress, so the run goes on to its report with it)
+    assert!(next.open.ids.contains(&"c1".to_string()), "{next:?}");
+}
+
 fn source_stock() -> Fake {
     source_stock_with(vec![])
 }

@@ -14,7 +14,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.5", minKernel: "0.13.0" };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.6", minKernel: "0.13.0" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -318,13 +318,14 @@ export const carriers: CarrierDef[] = [
  *   the fault and its task off, for a caller who may write the channel; an `import` into a channel
  *   takes its fault off as well; `myChannels {kind?}` lists the channels the caller may deliver
  *   into; `mayIngest {channel}` answers whether the caller may (for other modules, which call it
- *   before they import); `adoptChannel {id, kind, name, room, ingestTypes?, ingestRooms?}` makes an
+ *   before they import); `adoptChannel {id, kind, name, room, ingestTypes?, ingestRooms?, at?}` makes an
  *   object of another module a channel with the same id, for a module carrier who may write the
  *   object (another module's operation or upgrade hook, after the object exists), at a room the
  *   object lies in that is no other channel's; `upgradeChannels`, the lifecycle hook, makes every
  *   scan source of a version before 0.6.0 a channel of kind `scanner` (frozen ones are left: the kernel reports them as
  *   unmet requirements) and grants nothing; with another room it moves an adopted channel with
- *   its object; `guardChannel`,
+ *   its object and ends its documents' own placements in the old room, a page at a time (the rest
+ *   with `next`); `guardChannel`,
  *   a hook, keeps the room, the kind and the ingest lists of a channel to the module's carriers
  *   (another module's carrier may create a new object of its own type with a channel, plain
  *   values only, and adopt it afterwards); `keepReaders`, a hook, makes and ends the assignments
@@ -641,6 +642,13 @@ export const filters: Record<string, FilterDef> = {
   upgradeSourceAssignments: { type: "base:Assignment", where: "profile in ('dms:sourceReader', 'dms:sourceAdmin')" },
   /** Documents of a channel that lie in no channel's room, not frozen (step 8). */
   upgradeRoom: { type: "dms:Document", where: "channel.exists() and not(_room.channel.exists()) and not(_frozen = true)" },
+  /**
+   * Documents of a channel that keeps rooms of earlier moves (step 8a, `movedDocuments`): their own
+   * placements there end, frozen documents too; then the channels themselves (step 8b,
+   * `movedChannels`): `formerRooms` is emptied once step 8a left nothing open.
+   */
+  upgradeMovedDocuments: { type: "dms:Document", where: "channel.formerRooms.exists()" },
+  upgradeMovedChannels: { type: "dms:Channel", where: "formerRooms.exists()" },
   /**
    * The unpacking of 0.7.0 (steps 12a to 12d, between the tasks of records and those of marks): parts not frozen without `archiveSha256` (step
    * `archiveHashes`); unpacking records of a run that was open (`partial`, `waiting`) or of leftover

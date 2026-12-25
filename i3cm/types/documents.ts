@@ -418,6 +418,11 @@ export class Image {
  *   `dms:returnToChannel` takes them back. Held by the channel, which is never frozen, so that a
  *   released document frozen later blocks neither the link's end nor the channel's delete; deleting
  *   the channel ends the links. Linked and unlinked by the module's carriers only.
+ * - `formerRooms` (since 0.7.0-alpha.6): the rooms an adopted channel lay in before
+ *   `dms:adoptChannel` moved it, while documents of the channel may still lie there by a placement
+ *   of their own (from `dms:import`); emptied once they are through (`dms:adoptChannel` with `next`,
+ *   or the steps `movedDocuments` and `movedChannels` of `dms:upgradeStock`). Written by the
+ *   module's carriers only.
  */
 @ns("dms") @noFreeze @defaultView({ icon: "channel.svg", views: ["dms:channels"] })
 export class Channel {
@@ -428,6 +433,7 @@ export class Channel {
   channelRoom?: Ref<Room, "channel", "0..1">;
   ingestTypes?: string[];
   ingestRooms?: string[];
+  formerRooms?: string[];
   channelReaders!: Ref<Carrier, "readableChannels">[];
   channelReleased!: Ref<Document, "releasedFrom", "0..1">[];
   @indexed state!: Enum<"active" | "paused" | "failing" | "retired">;

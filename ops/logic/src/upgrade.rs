@@ -68,6 +68,17 @@
 //!    channel's room and is not frozen is placed into its channel's room; the module's filing rule
 //!    then holds it there and takes it out of the module room. A channel without a room leaves the
 //!    document where it is (counted as `withoutRoom`, not as a failure).
+//! 8a. **Moved channels** ([`Step::MovedDocuments`], the step `movedDocuments`, since
+//!    0.7.0-alpha.6): each document of a channel that keeps rooms of earlier moves (`formerRooms`,
+//!    written by `adoptChannel` when it moved the channel and did not get through its documents in
+//!    the same call) loses its own placements in those rooms: it is placed in the channel's room
+//!    first where it has no placement of its own there, then taken out (frozen documents too;
+//!    `place` and `remove` stay free at a frozen object), and its loose images and parts are aligned
+//!    in the same order (the rest counted as `looseLeft`). A part, a document with a type of another
+//!    module and a view without placements are left (`skipped`, unmigratable).
+//! 8b. **Moved channels done** ([`Step::MovedChannels`], the step `movedChannels`): `formerRooms`
+//!    is emptied, unless step 8a left documents open in this pass (then the channel stays open).
+//!    Counted together as `movedChannels` (`documents`, `skipped`, `looseLeft`, `channels`).
 //!
 //! 9. **Input hash** (the step `inputSha256`, since 0.6.0-alpha.3, in two parts:
 //!    [`Step::InputRenderRecords`], [`Step::InputUnpackRecords`]), before the step `contentHash`
@@ -307,6 +318,8 @@ pub enum Step {
     Readers,
     SourceAssignments,
     Rooms,
+    MovedDocuments,
+    MovedChannels,
     InputRenderRecords,
     InputUnpackRecords,
     ContentHash,
@@ -324,7 +337,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 25] = [
+    pub const ALL: [Step; 27] = [
         Step::ClearFailures,
         Step::RenderRecords,
         Step::UnpackAttempts,
@@ -336,6 +349,8 @@ impl Step {
         Step::Readers,
         Step::SourceAssignments,
         Step::Rooms,
+        Step::MovedDocuments,
+        Step::MovedChannels,
         Step::InputRenderRecords,
         Step::InputUnpackRecords,
         Step::ContentHash,
@@ -369,6 +384,8 @@ impl Step {
             Step::Readers => "readers",
             Step::SourceAssignments => "sourceAssignments",
             Step::Rooms => "rooms",
+            Step::MovedDocuments => "movedDocuments",
+            Step::MovedChannels => "movedChannels",
             Step::ContentHash => "contentHash",
             Step::ContentPending => "contentPending",
             Step::ChannelFaults => "channelFaults",
@@ -413,6 +430,8 @@ impl Step {
             Step::Readers => (CHANNEL, Some("@dms:upgradeReaders")),
             Step::SourceAssignments => (crate::readers::ASSIGNMENT, Some("@dms:upgradeSourceAssignments")),
             Step::Rooms => (DOCUMENT, Some("@dms:upgradeRoom")),
+            Step::MovedDocuments => (DOCUMENT, Some("@dms:upgradeMovedDocuments")),
+            Step::MovedChannels => (CHANNEL, Some("@dms:upgradeMovedChannels")),
             Step::ContentHash => (DOCUMENT, Some("@dms:upgradeContentHash")),
             Step::ContentPending => (DOCUMENT, Some("@dms:upgradeContentPending")),
             Step::ChannelFaults => (CHANNEL, Some("@dms:upgradeChannelFaults")),
@@ -989,6 +1008,15 @@ pub struct Report {
     pub rooms_placed: u64,
     /// Documents whose channel has no room: left where they are.
     pub rooms_without_room: u64,
+    /// Documents brought out of the rooms of their channel's earlier moves (step `movedDocuments`).
+    pub moved_documents: u64,
+    /// Documents with own placements there left as they are (a part, a type of another module, a
+    /// view without placements).
+    pub moved_skipped: u64,
+    /// Moved documents whose loose images and parts were not all aligned in the same call.
+    pub moved_loose_left: u64,
+    /// Channels whose `formerRooms` was emptied (step `movedChannels`).
+    pub moved_channels: u64,
     /// Documents whose `contentHash` (`sha256:…`, written by earlier versions) was removed.
     pub content_hash_cleared: u64,
     /// Documents whose `contentHash` has another method (kept by the module that owns them): left.
@@ -1100,6 +1128,7 @@ impl Report {
             "readers": { "channels": self.readers_channels, "granted": self.readers_granted, "removedAdopted": self.readers_removed_adopted, "roomMoved": self.readers_room_moved },
             "sourceAssignments": { "assignments": self.source_assignments, "replaced": self.source_replaced, "admin": self.source_admin, "left": self.source_left },
             "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room },
+            "movedChannels": { "documents": self.moved_documents, "skipped": self.moved_skipped, "looseLeft": self.moved_loose_left, "channels": self.moved_channels },
             "contentHash": { "cleared": self.content_hash_cleared, "otherMethod": self.content_hash_other_method },
             "inputSha256": { "renderRecords": self.input_render_records, "unpackRecords": self.input_unpack_records,
                              "filled": self.input_filled, "replaced": self.input_replaced, "withoutContent": self.input_without_content },
@@ -1618,6 +1647,13 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
             }
             if mark.is_some_and(|m| m.tries >= MAX_TRIES) {
                 run.report.fail(id);
+            } else if cursor.step == Step::MovedChannels && cursor.open_steps.contains(&Step::MovedDocuments) {
+                // documents of moved channels left open in this pass: the rooms stay recorded,
+                // and the channel stays open for the next pass
+                cursor.open.add(id);
+                if !cursor.open_steps.contains(&Step::MovedChannels) {
+                    cursor.open_steps.push(Step::MovedChannels);
+                }
             } else {
                 let moved = run.moved;
                 let (bytes, stuck) = handle(system, run, cursor.step, id)
@@ -1770,6 +1806,8 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usi
         Step::Readers => readers_step(system, run, id, &view).map(|s| (0, s)),
         Step::SourceAssignments => source_assignment_step(system, run, &view).map(|s| (0, s)),
         Step::Rooms => room_step(system, run, id, &view).map(|s| (0, s)),
+        Step::MovedDocuments => moved_document_step(system, run, id, &view).map(|s| (0, s)),
+        Step::MovedChannels => moved_channel_step(system, run, id).map(|s| (0, s)),
         Step::ContentHash => content_hash_step(system, run, id, &view).map(|s| (0, s)),
         Step::ContentPending => pending_step(system, run, id).map(|s| (0, s)),
         Step::ChannelFaults => fault_step(system, run, id, &view).map(|s| (0, s)),
@@ -1971,6 +2009,63 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
     }
     order(system, run, vec![json!({ "op": "place", "id": id, "room": room })])?;
     run.report.rooms_placed += 1;
+    Ok(false)
+}
+
+/// Step 8a, `movedDocuments` (since 0.7.0-alpha.6): a document of a channel that keeps rooms of
+/// earlier moves (`formerRooms`) loses its own placements there, as `adoptChannel` ends them
+/// ([`crate::channel::end_former`]); its loose images and parts are aligned with its new rooms in
+/// the same order, up to [`crate::loose::ALIGN_PER_CALL`] movements (the rest counted as
+/// `looseLeft`, for `alignRooms`). Frozen documents too. Returns whether the step cannot bring it
+/// over (a part, a type of another module, a view without placements).
+fn moved_document_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
+    let Some(channel) = listed(view, END_CHANNEL).into_iter().next() else {
+        return Ok(false);
+    };
+    let Some((cv, ch)) = crate::channel::read_channel(system, &channel) else {
+        return Ok(false);
+    };
+    let Some(room) = ch.room else {
+        return Ok(false);
+    };
+    let former = crate::channel::former_rooms(&cv);
+    match crate::channel::end_former(id, Some(view), &room, &former) {
+        crate::channel::Former::Nothing => Ok(false),
+        crate::channel::Former::Skipped => {
+            run.report.moved_skipped += 1;
+            Ok(true)
+        }
+        crate::channel::Former::Moved { mut ops, loose, from } => {
+            if loose {
+                let mut target: Vec<String> = rooms_of(view).into_iter().filter(|r| !from.contains(r)).collect();
+                if !target.contains(&room) {
+                    target.push(room.clone());
+                }
+                let objects = crate::loose::loose_objects(system, id, view)?;
+                let mut alignment = crate::loose::Alignment::default();
+                alignment.add(system, &system.me()?, id, &target, &objects, 0, crate::loose::ALIGN_PER_CALL)?;
+                ops.extend(alignment.ops.iter().cloned());
+                if alignment.more {
+                    run.report.moved_loose_left += 1;
+                }
+            }
+            order(system, run, ops)?;
+            run.report.moved_documents += 1;
+            Ok(false)
+        }
+    }
+}
+
+/// Step 8b, `movedChannels` (since 0.7.0-alpha.6): `formerRooms` of a channel is emptied, once
+/// step 8a left no document open in this pass (the section passes the channel over otherwise and
+/// leaves it open).
+fn moved_channel_step(system: &dyn Host, run: &mut Run, id: &str) -> Result<bool, String> {
+    order(
+        system,
+        run,
+        vec![json!({ "op": "update", "id": id, "types": { CHANNEL: { crate::channel::FORMER_ROOMS: null } } })],
+    )?;
+    run.report.moved_channels += 1;
     Ok(false)
 }
 

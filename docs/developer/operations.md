@@ -460,7 +460,7 @@ errors in the client contract
   `dms:ChannelFault` off with the version read, and the task with it;
   `resolved` says whether there was a fault. Refused items stay.
 - `myChannels` `{kind?}` → `{items, truncated?}`, `mayIngest` `{channel}` → `{ok}`.
-- `adoptChannel` `{id, kind, name, room, ingestTypes?, ingestRooms?}` →
+- `adoptChannel` `{id, kind, name, room, ingestTypes?, ingestRooms?, at?}` →
   `{id, room, adopted}`. First, before any parameter: the caller is a module
   carrier (its account is a `base:AgentAccount` with `base:Registered`, read by
   the carrier of `dms`, which reads both parts) and may write the object's
@@ -626,9 +626,40 @@ errors in the client contract
   the kernel: only the module's code links it.
 - **Foreign facet types.** `guardChannel` lets another module's carrier create a
   new object of a type of its own namespace together with `dms:Channel` (plain
-  attributes only); `adoptChannel` then links the room of a channel that has
+  attributes only: `name`, `kind`, `state`, `description`, `location`);
+  `adoptChannel` then links the room of a channel that has
   none, or moves the link to the object's new room (`rehomed: true`). The rooms
-  of the object are read as `system`.
+  of the object are read as `system`. **`state` is required** in that create,
+  as `name` and `kind` are (`dms:Channel` declares all three as required; the
+  kernel refuses a create without them): give `"state": "active"` for a channel
+  that takes documents at once, or `paused`.
+- **Moving an adopted channel** (since 0.7.0-alpha.6). With another room,
+  `adoptChannel` also ends the own placements its documents have in the old
+  room (an `import` creates each document in the channel's room, a placement
+  of its own besides the filing rule's): for each document at `arrivals` with a
+  placement of origin `own` in the old room, the carrier places it in the new
+  room first (unless it has an own placement there already; the filing rule's
+  placement in the new room comes only at the end of the order), then removes
+  it from the old room. Frozen documents too (`place` and `remove` stay free at
+  a frozen object). Placements of the filing rule and of a whole, placements
+  in other rooms (a clerk's `file`) and documents released from the channel (no
+  longer at `arrivals`) are not touched. A part, a document with a type of
+  another module, a document the carrier cannot read and a view without
+  `placements` are left and named in `skipped` (at most 50). Moved documents
+  with loose images or parts are named in `align` (at most 50): their loose
+  objects stay in the old room until the caller aligns them (`alignRooms`, the
+  duty of a module that moves documents). The answer adds `moved` (the count)
+  and `skipped`. One page of 100 documents goes in the call; with more, the
+  answer has `more: true` and `next`, the parameters of the next call (the
+  same with `at`, the position in `arrivals`): `adoptChannel` with the new room
+  and `at` goes on (`{id, room, adopted: false, moved, skipped, align?, more?,
+  next?}`). Meanwhile the channel keeps the old room in `formerRooms` (managed:
+  only the module's carriers write it, `dms.channel_managed` otherwise; at most
+  10 rooms, with those of an earlier move not through yet); the last page
+  empties it. A repeat of `adoptChannel` with the channel's room always goes on
+  with the rooms in `formerRooms`. What a caller leaves is caught up by the
+  steps `movedDocuments` and `movedChannels` of `upgradeStock`. `at` must be a
+  whole number (`dms.bad_params`).
 - **`deleteChannel`** `{id}` → `{id, room, readers}`,
   as the carrier `system`: the caller reads the channel (`object.not_found`
   otherwise), may write it and holds `create@dms:Channel` at the module room
@@ -1121,7 +1152,7 @@ more calls.
 
 ### `upgradeStock`
 
-`{next?, retryFailed?, skipMdplain?, only?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders, channels, readers, sourceAssignments, rooms,
+`{next?, retryFailed?, skipMdplain?, only?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders, channels, readers, sourceAssignments, rooms, movedChannels,
 frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, unmigratable?,
 unmigratableIds?, passes?, more?, next?}`
 
@@ -1231,6 +1262,23 @@ The steps, in this order:
    filing rule then holds it there and ends its placement in `dms`. Counted in
    `rooms.placed`; a document whose channel has no room stays and is counted in
    `rooms.withoutRoom`.
+8a. **Moved channels** (since 0.7.0-alpha.6, `movedDocuments`). Each document
+   of a channel that keeps rooms of an earlier move in `formerRooms` (a move by
+   `adoptChannel` whose documents were not through in its calls) loses its own
+   placements there as `adoptChannel` ends them: placed in the channel's room
+   first where it has no own placement there, then removed; frozen documents
+   too. Its loose images and parts are aligned in the same order, up to 50
+   movements (the rest counted in `movedChannels.looseLeft`; `alignRooms`
+   aligns them). A part, a document with a type of another module and a view
+   without `placements` are left (`movedChannels.skipped`, unmigratable).
+   Counted in `movedChannels.documents`.
+8b. **Moved channels done** (`movedChannels`). Each channel with
+   `formerRooms` gets it emptied (`movedChannels.channels`), unless step 8a
+   left documents open in the same pass: then the channel stays open too.
+   A second run finds nothing. Channels moved before 0.7.0-alpha.6 kept no
+   `formerRooms`: their documents' placements in the old room are not found by
+   these steps (the kernel's `placements` tell an own placement from `import`
+   apart from one a clerk made with `file` in no way).
 9. **Input hash** (since 0.6.0-alpha.3), in two parts `inputRenderRecords`
    and `inputUnpackRecords`, before step 10 removes what it reads: each record
    without `inputSha256` gets the hash of the content its work is on, bound to
@@ -1786,7 +1834,7 @@ next step) and `status` (the HTTP status).
 | `dms.too_many_duplicates` | 422 | `addParts`: too many documents with the paths of the call to check (`import` answered it up to 0.5.4 for more than 10,000 documents with the same content; since 0.6.0-alpha.1 it stores the document without `duplicateOf`) |
 | `dms.sweep_locked` | 409 | since 0.6.0-alpha.5: `sweepRecords` met a lock on a record of a marked document; `params.next` passes over it |
 | `dms.document_managed` | 409 | since 0.6.0-alpha.5: a create or update of a document that sets or empties `contentPending`, by anyone but the module's carriers (hook `guardDocument`) |
-| `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes` or `ingestRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
+| `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes`, `ingestRooms` or (since 0.7.0-alpha.6) `formerRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
 | `dms.not_in_channel` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`: the document is linked to no channel (`params.id`), also at a second call |
 | `dms.in_channel` | 409 | since 0.7.0-alpha.4, `returnToChannel`: the document is linked to a channel already (`params.id`, `params.channel`); release it first |
 | `dms.not_released` | 409 | since 0.7.0-alpha.4, `returnToChannel`: the document was not released from `channel` (`params.id`; `params.channel`, the channel it was released from, when the caller may read it) |

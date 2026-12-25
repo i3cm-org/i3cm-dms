@@ -2079,7 +2079,10 @@ fn an_adopted_channel_moves_to_its_objects_new_room() {
     p["room"] = json!("room-new");
     let system = moved();
     let out = adopt_channel(&mail_carrier(), &system, &p).unwrap();
-    assert_eq!(out, json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true }));
+    assert_eq!(
+        out,
+        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 0, "skipped": [] })
+    );
     let ops = system.ops();
     assert_eq!(
         &ops[ops.len() - 2..],
@@ -2132,6 +2135,158 @@ fn an_adopted_channel_moves_to_its_objects_new_room() {
     let e = adopt_channel(&mail_carrier(), &system, &p).unwrap_err();
     assert!(e.contains("\"param\":\"id\"") && e.contains("not adopted"), "{e}");
     assert!(system.orders.borrow().is_empty());
+}
+
+/// The tenant of a mailbox channel in `room-mb` whose object lies in `room-new` too, with these
+/// documents at its end `arrivals` (and `extra` objects besides).
+fn moving(arrivals: Vec<Value>, extra: Vec<Value>) -> Fake {
+    let mut system = mail_tenant();
+    let mut mb = channel(MB, "info@", "mailbox", "active", Some("room-mb"));
+    mb["rooms"] = json!(["room-mb", "room-new"]);
+    mb["types"].as_array_mut().unwrap().insert(0, json!({ "type": "mail:Mailbox" }));
+    mb["references"]["arrivals"] = json!(arrivals.iter().map(|d| d["id"].clone()).collect::<Vec<_>>());
+    system.views.insert(MB.into(), mb);
+    system.views.insert("room-new".into(), room_view("room-new", json!({})));
+    for v in arrivals.into_iter().chain(extra) {
+        system.views.insert(v["id"].as_str().unwrap().into(), v);
+    }
+    system
+}
+
+/// A document of the mailbox channel with these placements (`(room, origin)`).
+fn placed_doc(id: &str, placements: &[(&str, &str)]) -> Value {
+    let mut rooms: Vec<&str> = vec![];
+    for (r, _) in placements {
+        if !rooms.contains(r) {
+            rooms.push(r);
+        }
+    }
+    let p: Vec<Value> = placements.iter().map(|(r, o)| json!({ "room": r, "origin": o })).collect();
+    json!({ "id": id, "rooms": rooms, "placements": p, "types": [{ "type": "dms:Document" }],
+            "parts": [{ "type": "dms:Document", "attributes": { "title": id } }], "references": { "channel": [MB] } })
+}
+
+/// Moving an adopted channel ends its documents' own placements in the old room (from `import`):
+/// each is placed in the new room first where it has no own placement there, then taken out of the
+/// old one, frozen documents too; placements elsewhere and of the filing rule stay; a part is
+/// skipped, a document with loose images is named in `align`, a released document (no longer at
+/// `arrivals`) is not touched.
+#[test]
+fn moving_a_channel_takes_its_documents_out_of_the_old_room() {
+    let own_rule = [("room-mb", "own"), ("room-mb", "rule")];
+    let mut d2 = placed_doc("d2", &[("room-mb", "own"), ("room-mb", "rule"), ("room-x", "own")]);
+    d2["frozen"] = json!(true);
+    let mut d3 = placed_doc("d3", &own_rule);
+    d3["references"]["container"] = json!(["d1"]);
+    let mut d5 = placed_doc("d5", &own_rule);
+    d5["references"]["looseImages"] = json!(["l1"]);
+    let mut released = placed_doc("r1", &[("room-mb", "own")]);
+    released["references"] = json!({ "releasedFrom": [MB] });
+    let system = moving(
+        vec![
+            placed_doc("d1", &own_rule),
+            d2,
+            d3,
+            placed_doc("d4", &[("room-mb", "own"), ("room-mb", "rule"), ("room-new", "own")]),
+            d5,
+            placed_doc("d6", &[("room-mb", "rule")]),
+        ],
+        vec![released],
+    );
+    let mut p = adopt_params();
+    p["room"] = json!("room-new");
+    let out = adopt_channel(&mail_carrier(), &system, &p).unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 4, "skipped": ["d3"], "align": ["d5"] })
+    );
+    let ops = system.ops();
+    let at = ops.iter().position(|o| o["op"] == "link").unwrap();
+    let place = |d: &str| json!({ "op": "place", "id": d, "room": "room-new" });
+    let remove = |d: &str| json!({ "op": "remove", "id": d, "room": "room-mb" });
+    assert_eq!(
+        ops[at + 1..].to_vec(),
+        vec![
+            place("d1"),
+            remove("d1"),
+            place("d2"),
+            remove("d2"),
+            remove("d4"),
+            place("d5"),
+            remove("d5")
+        ]
+    );
+    // all in one page: no rooms kept
+    assert!(
+        !ops.iter().any(|o| o["types"]["dms:Channel"].get("formerRooms").is_some()),
+        "{ops:?}"
+    );
+}
+
+/// More documents than a page: the first page in the move, `formerRooms` keeps the old room, and
+/// `next` (a repeat with the new room and `at`) goes on; its last page empties `formerRooms`.
+#[test]
+fn a_move_goes_on_page_by_page() {
+    let docs: Vec<Value> = (0..101)
+        .map(|i| placed_doc(&format!("d{i:03}"), &[("room-mb", "own"), ("room-mb", "rule")]))
+        .collect();
+    let system = moving(docs.clone(), vec![]);
+    let mut p = adopt_params();
+    p["room"] = json!("room-new");
+    let out = adopt_channel(&mail_carrier(), &system, &p).unwrap();
+    assert_eq!(out["moved"], 100);
+    assert_eq!(out["more"], true);
+    let mut next = p.clone();
+    next["at"] = json!(100);
+    assert_eq!(out["next"], next);
+    assert_eq!(system.ops()[0]["types"]["dms:Channel"]["formerRooms"], json!(["room-mb"]));
+    // the channel after the move
+    let mut later = moving(docs, vec![]);
+    let mb = later.views.get_mut(MB).unwrap();
+    mb["references"]["channelRoom"] = json!(["room-new"]);
+    mb["parts"][0]["attributes"]["formerRooms"] = json!(["room-mb"]);
+    let out = adopt_channel(&mail_carrier(), &later, &next).unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": MB, "room": "room-new", "adopted": false, "moved": 1, "skipped": [] })
+    );
+    let ops = later.ops();
+    assert_eq!(ops[0]["types"]["dms:Channel"]["formerRooms"], Value::Null);
+    assert!(ops[0]["types"]["dms:Channel"].as_object().unwrap().contains_key("formerRooms"));
+    assert_eq!(
+        ops[1..].to_vec(),
+        vec![
+            json!({ "op": "place", "id": "d100", "room": "room-new" }),
+            json!({ "op": "remove", "id": "d100", "room": "room-mb" })
+        ]
+    );
+    // a bad position is refused before anything is written
+    let mut bad = next.clone();
+    bad["at"] = json!(-1);
+    let e = adopt_channel(&mail_carrier(), &moving(vec![], vec![]), &bad).unwrap_err();
+    assert!(e.contains("\"param\":\"at\""), "{e}");
+}
+
+/// Only the module's carriers write `formerRooms`: it decides which placements the module ends.
+#[test]
+fn former_rooms_are_managed() {
+    let update = json!({ "phase": "before", "on": "update", "type": "dms:Channel", "id": MB,
+        "op": { "op": "update", "id": MB, "types": { "dms:Channel": { "formerRooms": ["room-x"] } } } });
+    let writer = Fake {
+        me: "acct-person".into(),
+        may: vec!["write@dms:Channel".into(), "read@dms:Channel".into()],
+        ..Fake::default()
+    };
+    let mut system = mail_tenant();
+    system
+        .views
+        .insert(MB.into(), channel(MB, "info@", "mailbox", "active", Some("room-mb")));
+    let e = guard_channel(&writer, &system, &["acct-dms-system".to_string()], &update).unwrap_err();
+    assert!(e.contains("\"dms.channel_managed\"") && e.contains("formerRooms"), "{e}");
+    let create = json!({ "phase": "before", "on": "create", "type": "dms:Channel", "id": "c-new",
+        "op": { "op": "create", "ref": "c", "types": { "dms:Channel": { "name": "n", "kind": "folder", "formerRooms": ["room-x"] } } } });
+    let e = guard_channel(&writer, &system, &["acct-dms-system".to_string()], &create).unwrap_err();
+    assert!(e.contains("formerRooms"), "{e}");
 }
 
 /// A channel made by dms (`createChannel`) to which another module's carrier attached a type of
