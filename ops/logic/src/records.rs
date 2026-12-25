@@ -835,7 +835,7 @@ pub fn heal_gone(system: &dyn Host, id: &str) -> Result<Value, String> {
     let mut ops = vec![];
     for type_ in [RENDER_RECORD, UNPACK_RECORD] {
         for r in find_record_ids(system, type_, id)? {
-            ops.extend(crate::task::read_delete_ops(system, &r));
+            ops.extend(crate::task::read_delete_ops(system, &r)?);
         }
     }
     order(system, ops)?;

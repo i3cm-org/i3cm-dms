@@ -126,11 +126,14 @@ version an open task carries marks of `tasks` (`tasks:Open`, `tasks:Escalation`)
 carrier may not delete, and earlier versions of `dms` failed to delete any of their objects that
 carried an open task (a channel in `deleteChannel`, a record, a failure mark in `upgradeStock`
 with `retryFailed`, a part of an archive, an image of an earlier `md`). This version takes
-`tasks:Task` off in the same order before such a delete; it works with `tasks` 0.7 as well.
+`tasks:Task` off in the same order before such a delete; it works with `tasks` 0.7 as well. It
+does so for objects in the rooms `dms` and `dms-work`, where the module's carrier holds `delete` on
+`tasks:Task`; elsewhere (the rooms documents are filed into) the delete of an object with an open
+task stays refused until the task's owner takes the task off, as before.
 Such a refusal wrote nothing (the kernel aborts the whole order): repeat the call that failed
-after the upgrade. A task with the role of another module, or one with a parent, subtasks or a
-recurrence, is still not taken off: a delete of its object stays refused until its owner takes it
-off.
+after the upgrade. A task with the role of another module is still not taken off (only that
+module's carrier may), and `dms` leaves a task with a parent, subtasks or a recurrence alone: a
+delete of its object stays refused until its owner takes it off.
 
 **Limit of 10,000 parts per archive**, with or without a kernel transaction (was 25,000 without
 one): on a tenant that already holds many parts of other archives the kernel's checks after the

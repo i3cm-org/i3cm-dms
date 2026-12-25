@@ -1095,7 +1095,13 @@ impl Fake {
                     }
                     // the kernel (up to 0.12.8) refuses to detach a type whose ends still hold links
                     let ends: &[&str] = if t == crate::task::TASK { &crate::task::TASK_ENDS } else { &[] };
-                    if let Some(end) = ends.iter().find(|e| v["references"][**e].as_array().is_some_and(|a| !a.is_empty())) {
+                    // a room's own end `parent` is not the task's
+                    let room = crate::view::has_type(&v, crate::ROOM);
+                    if let Some(end) = ends
+                        .iter()
+                        .filter(|e| !(room && **e == "parent"))
+                        .find(|e| v["references"][**e].as_array().is_some_and(|a| !a.is_empty()))
+                    {
                         return fail(error(
                             "reference.type_lost",
                             "the type still has links",

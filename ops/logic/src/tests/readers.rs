@@ -648,6 +648,43 @@ fn delete_channel_detaches_the_modules_open_task_first() {
     assert!(system.orders.borrow().is_empty());
 }
 
+/// The channel's room is read before its delete as well: a task part someone attached to the room
+/// is detached right before the room's delete, after the channel's; a refusal of the room's delete
+/// is no type of the channel.
+#[test]
+fn delete_channel_detaches_a_task_on_its_room_first() {
+    let mut system = host(vec![channel(&["g1"], Some(ROOM), false)]);
+    {
+        let room = system.views.get_mut(ROOM).unwrap();
+        room["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+        room["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Open" }));
+        room["parts"] = json!([{ "type": "tasks:Task", "attributes": { "subject": "s", "status": "open" } }]);
+    }
+    let out = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap();
+    assert_eq!(out, json!({ "id": CH, "room": ROOM, "readers": 1 }));
+    let mut want = vec![
+        json!({ "op": "unlink", "id": CH, "end": "channelReaders", "target": "g1" }),
+        json!({ "op": "delete", "id": CH }),
+    ];
+    // the room's own end `parent` is not the task's: left to the kernel
+    let detach: Vec<Value> = crate::task::detach_ops(ROOM).into_iter().filter(|o| o["end"] != "parent").collect();
+    want.extend(detach.clone());
+    want.push(json!({ "op": "delete", "id": ROOM }));
+    assert_eq!(system.orders.borrow()[0], Value::Array(want));
+
+    // a refusal at the room's delete (after its detach) passes unchanged: the channel's delete is at 1
+    let at = 2 + detach.len() as u64;
+    let refusal = crate::error(
+        "rights.denied",
+        "no",
+        json!({ "art": "delete", "type": "mail:Mailbox", "op_index": at }),
+    );
+    let mut refused = host(vec![channel(&["g1"], Some(ROOM), false)]);
+    refused.views.insert(ROOM.into(), system.views[ROOM].clone());
+    refused.fail_orders = Some(refusal.clone());
+    assert_eq!(delete_channel(&admin(), &refused, &json!({ "id": CH })).unwrap_err(), refusal);
+}
+
 /// `deleteChannel` refuses a channel without a room with a module error: it was not made by
 /// `createChannel`, and there is no room to take.
 #[test]

@@ -34,12 +34,12 @@ pub fn on_gone(system: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut ops = vec![];
     for type_ in [RENDER_RECORD, UNPACK_RECORD] {
         for r in find_record_ids(system, type_, id)? {
-            ops.extend(read_delete_ops(system, &r));
+            ops.extend(read_delete_ops(system, &r)?);
         }
     }
     ops.extend(loose_deletions(system, id, LOOSE_PER_GONE)?);
     for m in crate::records::find_marks(system, UPGRADE_FAILURE, id)? {
-        ops.extend(read_delete_ops(system, &m));
+        ops.extend(read_delete_ops(system, &m)?);
     }
     if !ops.is_empty() {
         system

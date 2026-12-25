@@ -16,9 +16,12 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   `upgradeStock`; and a task anyone attached to a document, a part of an archive or an image) was
   refused, and with it the whole order. Now the same order takes `tasks:Task` off first, with its
   links, right before the delete (the marks go with it), from the object as read immediately
-  before. Nothing else changes: the task went with its object before, and does now. A task with the
-  role of another module, or with a parent, subtasks or a recurrence, is not taken off (the rules
-  of `tasks` refuse it to the module's carrier); `deleteChannel` still refuses a channel with a
+  before. Nothing else changes: the task went with its object before, and does now. This holds for
+  objects in the rooms `dms` and `dms-work`, where the carrier holds `delete` on `tasks:Task`;
+  elsewhere (the rooms documents are filed into) the delete of an object with an open task stays
+  refused until the task's owner takes the task off, as before. A task with the role of another
+  module is not taken off (only that module's carrier may), and `dms` leaves a task with a parent,
+  subtasks or a recurrence alone; `deleteChannel` still refuses a channel with a
   task that is not the module's (`dms.foreign_task`). Works with `tasks` 0.7 as well. The counts
   of deleted objects (`deleted`, `partsDeleted`) count deletions only.
 - **The marks of a task are no type of another module.** `deleteChannel`, `adoptChannel`,

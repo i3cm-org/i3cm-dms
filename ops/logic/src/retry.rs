@@ -615,7 +615,7 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
                 Some(d) => gone(system, d)?,
             };
             if orphan {
-                ops.extend(crate::task::read_delete_ops(system, record));
+                ops.extend(crate::task::read_delete_ops(system, record)?);
             } else if let (Some(d), false) = (document, *linked) {
                 // a record whose end `document` was ended while its document is there: the work
                 // lists read the document's mark of new content only through that end, so it gets

@@ -244,7 +244,8 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> R
     let at = ops.len();
     ops.push(json!({ "op": "delete", "id": id }));
     if let Some(r) = &room {
-        ops.push(json!({ "op": "delete", "id": r }));
+        // the room too, read first: a task part someone attached to it goes before its delete
+        ops.extend(crate::task::read_delete_ops(system, r)?);
     }
     system
         .order(&Value::Array(ops))

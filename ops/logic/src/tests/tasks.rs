@@ -505,3 +505,32 @@ fn a_task_part_is_detached_before_a_delete_where_the_carrier_may() {
     ));
     assert!(before_delete("m1", &recurring).is_empty());
 }
+
+/// An object known by id is read before its delete: with its task part detached first; one the
+/// read does not find gives the delete alone (the kernel answers it); any other read error is
+/// returned, and nothing is planned.
+#[test]
+fn read_delete_ops_reads_first_and_returns_read_errors() {
+    let task = json!({ "subject": "s", "status": "open", "role": ROLE_STOCK });
+    let f = Fake::default().with("m1", mark(Some(task)));
+    let mut want = crate::task::detach_ops("m1");
+    want.push(json!({ "op": "delete", "id": "m1" }));
+    assert_eq!(crate::task::read_delete_ops(&f, "m1").unwrap(), want);
+    assert_eq!(
+        crate::task::read_delete_ops(&f, "gone").unwrap(),
+        vec![json!({ "op": "delete", "id": "gone" })]
+    );
+    let mut f = f;
+    f.fail_get = vec!["m1".into()];
+    let e = crate::task::read_delete_ops(&f, "m1").unwrap_err();
+    assert!(e.contains("\"kernel.unavailable\""), "{e}");
+    // in a delete path: `onGone` stops with the error and orders nothing
+    let mut f = Fake::new(json!({ "id": ID }));
+    f.query_items
+        .push(json!({ "id": "m1", "types": [{ "type": crate::UPGRADE_FAILURE }],
+        "parts": [{ "type": crate::UPGRADE_FAILURE, "attributes": { "objectId": ID } }] }));
+    f.fail_get = vec!["m1".into()];
+    let e = crate::on_gone(&f, &json!({ "id": ID, "deleted": true })).unwrap_err();
+    assert!(e.contains("\"kernel.unavailable\""), "{e}");
+    assert!(f.orders.borrow().is_empty());
+}

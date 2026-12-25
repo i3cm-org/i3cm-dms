@@ -1906,7 +1906,7 @@ fn budget(step: Step) -> (usize, usize) {
 /// Deletes a mark whose object came through in the step the mark names, read first: its task part
 /// is detached in the same order before the delete.
 fn clear_mark(system: &dyn Host, run: &mut Run, mark: &str) -> Result<(), String> {
-    system.order(&Value::Array(task::read_delete_ops(system, mark)))?;
+    system.order(&Value::Array(task::read_delete_ops(system, mark)?))?;
     run.report.failures_cleared += 1;
     Ok(())
 }
@@ -1985,7 +1985,7 @@ fn object_failed(start: &Cursor, pass: u32, step: Step, id: &str, tries: u64, ca
 fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usize, bool), String> {
     if step == Step::ClearFailures {
         // a final mark carries the task of its role: detached first, in the same order
-        system.order(&Value::Array(task::read_delete_ops(system, id)))?;
+        system.order(&Value::Array(task::read_delete_ops(system, id)?))?;
         run.report.failures_cleared += 1;
         return Ok((0, false));
     }

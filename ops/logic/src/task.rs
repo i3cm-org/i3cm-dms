@@ -35,8 +35,10 @@
 //! attached a task), the same order detaches `tasks:Task` first ([`before_delete`]), from the view
 //! read immediately before the delete: from `tasks` 0.8 an open task carries marks the kernel would
 //! ask `delete` on, and the detach takes them with it. The part goes with its object as before;
-//! only the order of the steps is new. A part `tasks` does not let the carrier detach (the role of
-//! another module, a `parent`, subtasks, a `recurrence`) is left to the delete alone. Because the
+//! only the order of the steps is new. A part with the role of another module (only its carrier
+//! may detach it) is left to the delete alone, and so is one with a `parent`, subtasks or a
+//! `recurrence`: `dms` leaves such a task alone. The carrier holds `delete` on `tasks:Task` only in
+//! the rooms `dms` and `dms-work`; elsewhere the delete stays refused as before. Because the
 //! view is read after every task write of the call, no detach is ordered twice. `deleteChannel`
 //! still refuses a channel with a part that is not the module's (`dms.foreign_task`).
 
@@ -310,10 +312,9 @@ pub fn detach_ops(id: &str) -> Vec<Value> {
 /// included, which the carrier does not hold; a detach of `tasks:Task` takes the marks with it, in
 /// the same order. With `tasks` 0.7 the detach is just as valid.
 ///
-/// Empty without a task part, and for a part that `tasks` would not let the carrier detach: one
-/// with the role of another module (only that module's carrier takes it off), or one with a
-/// `parent`, subtasks or a `recurrence`. Then the delete goes alone, as before, and the kernel
-/// decides. A part the carrier cannot see is not in its view and is not detached either.
+/// Empty without a task part, for a part with the role of another module (only that module's
+/// carrier takes it off), and for one with a `parent`, subtasks or a `recurrence`: `dms` leaves such
+/// a task alone. Then the delete goes alone, as before, and the kernel decides. A part the carrier cannot see is not in its view and is not detached either.
 pub fn before_delete(id: &str, view: &Value) -> Vec<Value> {
     let part = view
         .get("parts")
@@ -326,11 +327,19 @@ pub fn before_delete(id: &str, view: &Value) -> Vec<Value> {
     if !role.is_empty() && !role.starts_with("dms:") {
         return vec![];
     }
+    // a room's own end `parent` (`base:Room`) has the name of the task's: on a room it is not the
+    // task's, and the detach leaves it (the kernel ends the task's own links with the detach)
+    let room = has_type(view, crate::ROOM);
+    let ends: &[&str] = if room { &["subtasks"] } else { &["parent", "subtasks"] };
     let recurrence = attribute(view, TASK, "recurrence").is_some_and(|v| !v.is_null());
-    if recurrence || ["parent", "subtasks"].iter().any(|e| !listed(view, e).is_empty()) {
+    if recurrence || ends.iter().any(|e| !listed(view, e).is_empty()) {
         return vec![];
     }
-    detach_ops(id)
+    let mut ops = detach_ops(id);
+    if room {
+        ops.retain(|o| o["end"] != "parent");
+    }
+    ops
 }
 
 /// The delete of object `id`, read as `view` immediately before, with [`before_delete`] in front
@@ -342,11 +351,13 @@ pub fn delete_ops(id: &str, view: &Value) -> Vec<Value> {
 }
 
 /// As [`delete_ops`] for an object known only by its id (found by a query): read as `system`
-/// first. An object that cannot be read gives the delete alone, as before.
-pub fn read_delete_ops(system: &dyn Host, id: &str) -> Vec<Value> {
+/// first. An object the read does not find (`object.not_found`) gives the delete alone, as before,
+/// and the kernel answers it; any other error of the read is returned.
+pub fn read_delete_ops(system: &dyn Host, id: &str) -> Result<Vec<Value>, String> {
     match system.get(id) {
-        Ok(view) => delete_ops(id, &view),
-        Err(_) => vec![json!({ "op": "delete", "id": id })],
+        Ok(view) => Ok(delete_ops(id, &view)),
+        Err(e) if crate::is_not_found(&e) => Ok(vec![json!({ "op": "delete", "id": id })]),
+        Err(e) => Err(e),
     }
 }
 
