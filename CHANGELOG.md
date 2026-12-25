@@ -17,9 +17,14 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   and no document may be linked to it (`dms.source_in_use`, 409). In one order the carrier of
   `dms` ends the readers' links (their assignments end with them), the fault with the module's
   task, the refused items, the links to documents released from the channel and the room link,
-  and detaches `dms:Channel`; the object and its room stay. The answer counts the refused items,
-  readers and released documents; a second call answers `released: false`. `dryRun: true` writes
-  nothing and answers the counts and what would refuse the call, for the module's delete dialog.
+  and detaches `dms:Channel`; the object and its room stay. Readers and released documents end
+  in pages of 100 per call (`more`, `next`; the calls before the last write only unlinks), the
+  rest in the last call. A task part of the module with a parent, subtasks or a recurrence refuses
+  the call (`dms.foreign_task`), a scan source of an earlier version too (`dms.bad_params`). The
+  answer counts the refused items, readers and released documents; a second call answers
+  `released: false`. `dryRun: true` writes nothing and answers the counts and what would refuse
+  the call, for the module's delete dialog. A module whose facet type is its only type on the
+  object calls `releaseChannel` first and then deletes the object, in the same operation.
 
 ### Fixed
 

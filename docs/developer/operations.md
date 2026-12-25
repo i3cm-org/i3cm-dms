@@ -970,7 +970,7 @@ parts of its own; align the rest with `alignRooms` and `next`.
 
 ### `releaseChannel` (since 0.7.0-alpha.8)
 
-`releaseChannel` `{id, dryRun?}` → `{id, released, rejectedCases, readers, releasedDocuments, task?}`
+`releaseChannel` `{id, dryRun?}` → `{id, released, rejectedCases, readers, releasedDocuments, more?, next?, task?}`
 
 A module that adopted a channel (`adoptChannel`) gives it up again, for
 example before it deletes its object: everything of `dms` on the object goes,
@@ -988,15 +988,37 @@ In addition the caller reads the object and may write each of its types
 outside `dms`, as `adoptChannel` asks. Everyone else, also at a channel made by
 `createChannel` with the caller's type attached, at an object the caller
 cannot read and at an unknown id, gets the same `rights.denied` (404) before
-anything is written. A channel made by `dms` goes with `deleteChannel`.
+anything is written. A channel made by `dms` goes with `deleteChannel`; so
+does a scan source of an earlier version (`dms:ScanSource` on the object:
+`dms.bad_params`, `param` `id`).
+
+**Giving the object up.** A module whose facet type is its only type on the
+object (a mailbox that carries `mail:Mailbox` and `dms:Channel`) calls
+`releaseChannel` and then deletes the object, in the same operation: once
+`dms` is off the object, deleting it needs only `delete` on the module's own
+type, and the kernel checks `@requires` at the end of the order, so the facet
+type never stands without its host. Call `releaseChannel` **first**: a
+facet type detached before it takes the module's namespace off the object,
+and when it was the module's only type there `releaseChannel` answers
+`rights.denied` (the channel then carries no type of the caller's module). A
+module that keeps the object detaches its facet type after `releaseChannel`,
+in the same call (the object needs another type of its own: the last type
+cannot be detached; the carrier needs `delete` on the facet type); otherwise
+the kernel refuses the whole order (`integrity.violated`,
+`type.precondition`).
 
 ```rust
 // in the operation of the module `demo` that deletes its object
 let system = conn.impersonate("system")?;
 let preview = system.call("dms:releaseChannel", &json!({ "id": object, "dryRun": true }).to_string())?;
-// ... after the person confirmed: pause the channel if needed, then
-system.call("dms:releaseChannel", &json!({ "id": object }).to_string())?;
-// detach the module's own facet type (it requires dms:Channel) in the same call, then delete
+// ... after the person confirmed (and the channel was paused):
+loop {
+    let answer: Value = serde_json::from_str(&system.call("dms:releaseChannel", &json!({ "id": object }).to_string())?)?;
+    if answer["more"] != true { break; }
+    // a channel with more than 100 readers and released documents: one more call, in a new
+    // operation call when the order's time runs short (the links ended so far stay ended)
+}
+system.order(&json!([{ "op": "delete", "id": object }]))?;
 ```
 
 Checked in this order, after the caller:
@@ -1005,7 +1027,8 @@ Checked in this order, after the caller:
    answers `{id, released: false, rejectedCases: 0, readers: 0,
    releasedDocuments: 0}` and writes nothing: a repeat is harmless. The
    carrier of `dms` no longer sees such an object, so the module cannot tell a
-   released channel from an object that never was one.
+   released channel from an object that never was one. The same answer comes
+   when the channel is gone at the read after the hold (below).
 2. The channel is not frozen (`object.frozen`).
 3. The channel takes no deliveries any more: its state is `paused` or
    `retired` (`dms.channel_active`, 409, with `id` and `state`; also for
@@ -1022,39 +1045,55 @@ Checked in this order, after the caller:
    link `channel` belongs to the module's carriers. A frozen document takes no
    unlink of `channel` and is not released, so a channel with frozen documents
    stays a channel.
+5. The module's task part (`dms:intakeResponsible`) can be taken off: one with
+   a `parent`, subtasks or a `recurrence`, which the rules of `tasks` refuse to
+   detach, refuses the call as in `deleteChannel` (`dms.foreign_task`, 409).
+
+Steps 2 to 5 are read after the carrier holds the channel, as `import` holds
+it, from the channel read again then (its state and room included).
 
 The documents released from the channel (`channelReleased`) do not refuse the
 call: they lie in rooms of their own and only lose the way back
 (`returnToChannel` then answers `dms.not_released`), as when a channel is
 deleted.
 
-Then, held as `import` holds a channel and in one order of the carrier
-`system`, bound to the version read: the links to the readers end first (the
-hook `keepReaders` ends the assignments the module made, at the room that is
-still linked), then the fault (`dms:ChannelFault`, as a successful import ends
-it) with the module's task part (`dms:intakeResponsible`; a task part of
-someone else stays, and a part the carrier may not detach is answered as
-`task: "denied"`), the refused items (`dms:RejectedCases`), the links to the
-released documents, the link to the room (`channelRoom`) and last
-`dms:Channel` itself, with every attribute of earlier versions. The answer
-counts what went: `rejectedCases` (the refused items kept), `readers` and
-`releasedDocuments`, and `task: "detached"` when the module's task came off.
+**What is written**, as the carrier `system`, bound to the version read:
 
-**The facet type stays the caller's.** A facet type of the module that
-requires `dms:Channel` must go in the same call (before or after
-`releaseChannel`): the kernel checks `@requires` at the end of the order and
-otherwise refuses the whole call (`integrity.violated`, `type.precondition`).
-The object needs a type of its own besides (the last type cannot be
-detached). The calling carrier needs `delete` on its facet type to detach it.
+- First the links to the readers (the hook `keepReaders` ends the assignments
+  the module made, at the room that is still linked), then the links to the
+  released documents, at most 100 together per call. A call that leaves links
+  ends only these and answers `released: false`, `more: true` and `next` (the
+  parameters of the next call, `{id}`), with the readers and released
+  documents it unlinked counted in `readers` and `releasedDocuments`. It
+  writes nothing but unlinks, so a repeat, or a call that is lost, is safe;
+  each call passes the checks again.
+- The last call (the rest of the links fit) also takes off the fault
+  (`dms:ChannelFault`, as a successful import ends it) with the module's task
+  part, the refused items (`dms:RejectedCases`), the link to the room
+  (`channelRoom`) and last `dms:Channel` itself, with every attribute of
+  earlier versions, and answers `released: true` with `rejectedCases` (the
+  refused items that went), `readers`, `releasedDocuments` (of this call) and
+  `task`: `detached` when the module's task came off, `denied` when the
+  carrier may not take it off (no right to delete `tasks:Task` at the object's
+  rooms, or no module `tasks`): it is left on the object, which then carries a
+  task of `dms` without the channel. A task part of another role is someone
+  else's and stays, without `task` in the answer.
+
+Links the carrier of `dms` cannot see (at an end of `dms:Channel`, from an
+object it may not read) are not unlinked: the kernel then refuses the detach
+of `dms:Channel`, and with it the whole order (`integrity.violated` with
+`reference.type_lost`). There should be none: the carrier reads every
+document and every account and group.
 
 **`dryRun: true`** writes nothing (no hold either) and refuses nothing for the
-state or the documents. It answers `{id, dryRun: true, released: false, state,
-fault, rejectedCases, readers, releasedDocuments, documents, blockedBy}`:
-`fault` whether the channel has an open fault, `documents` the documents
-linked at `channel`, and `blockedBy` the error ids a call without `dryRun`
-would answer (`object.frozen`, `dms.channel_active`, `dms.source_in_use`), empty
-when it would go through. The checks of the caller apply as without `dryRun`.
-A module's delete dialog shows these counts.
+gates of steps 2 to 5. It answers `{id, dryRun: true, released: false, state,
+fault, rejectedCases, readers, releasedDocuments, documents, blockedBy}`, with
+all readers and released documents counted, not one page: `fault` whether the
+channel has an open fault, `documents` the documents linked at `channel`, and
+`blockedBy` the error ids a call without `dryRun` would answer
+(`object.frozen`, `dms.channel_active`, `dms.source_in_use`,
+`dms.foreign_task`), empty when it would go through. The checks of the caller
+apply as without `dryRun`. A module's delete dialog shows these counts.
 
 ### `alignRooms`
 
@@ -1973,6 +2012,7 @@ next step) and `status` (the HTTP status).
 | `dms.no_placements` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`: the kernel's view of the document names no `placements`, so the module cannot tell whether the document lies in the channel's room by a placement of its own (`params.id`) |
 | `dms.channel_foreign_type` | 409 | since 0.7.0-alpha.5, `deleteChannel`: the channel carries a type of another module (`params.id`, `params.type`), which the module may neither detach nor delete; a tenant administrator detaches it, then `deleteChannel` again |
 | `dms.moves_pending` | 409 | since 0.7.0-alpha.6, `adoptChannel` with another room: the channel keeps 10 rooms of moves whose documents are not through yet (`params.id`); repeat `adoptChannel` with its current room until they are, or run `upgradeStock`, then move it |
+| `dms.foreign_task` | 409 | `deleteChannel` (since 0.6.0-alpha.3): the channel carries a task part that is not the module's, or the module's with a parent, subtasks or a recurrence; `releaseChannel` (since 0.7.0-alpha.8): the module's task part has a parent, subtasks or a recurrence (`params.id`) |
 | `dms.channel_active` | 409 | since 0.7.0-alpha.8, `releaseChannel`: the channel still takes deliveries (`params.state`, neither `paused` nor `retired`); pause it first |
 | `dms.source_in_use` | 409 | `deleteChannel`: documents came from the channel or arrived through it (`params.documents`); `releaseChannel` (since 0.7.0-alpha.8): documents are linked to the channel (`params.documents`); take them out with `releaseFromChannel` or delete them. Up to 0.7.0-alpha.7 the module answered it with status 400 |
 | `dms.channel_foreign_documents` | 409 | `adoptChannel` with another room: a document of the channel carries a type of another module (`params.document`). Up to 0.7.0-alpha.7 the module answered it with status 400 |

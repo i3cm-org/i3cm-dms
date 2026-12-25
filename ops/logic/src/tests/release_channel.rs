@@ -97,8 +97,8 @@ fn release(c: &Fake, s: &Fake, p: Value) -> Result<Value, String> {
 }
 
 /// Everything of dms goes in one order of the carrier, bound to the version read: the readers
-/// first (their assignments end in the hook while the room is linked), the fault with the module's
-/// task, the refused items, the links to released documents, the room link, and `dms:Channel`.
+/// first (their assignments end in the hook while the room is linked), the links to released
+/// documents, the fault with the module's task, the refused items, the room link, and `dms:Channel`.
 /// Nothing is deleted: the object and its room stay. The caller writes nothing.
 #[test]
 fn a_paused_channel_is_released() {
@@ -116,12 +116,12 @@ fn a_paused_channel_is_released() {
     assert_eq!(orders[1]["expectVersions"], json!({ CH: 7 }));
     let mut want = vec![
         json!({ "op": "unlink", "id": CH, "end": "channelReaders", "target": "g1" }),
+        json!({ "op": "unlink", "id": CH, "end": "channelReleased", "target": "d-released" }),
         json!({ "op": "detach", "id": CH, "type": "dms:ChannelFault" }),
     ];
     want.extend(crate::task::detach_ops(CH));
     want.extend([
         json!({ "op": "detach", "id": CH, "type": "dms:RejectedCases" }),
-        json!({ "op": "unlink", "id": CH, "end": "channelReleased", "target": "d-released" }),
         json!({ "op": "unlink", "id": CH, "end": "channelRoom", "target": ROOM }),
         json!({ "op": "detach", "id": CH, "type": "dms:Channel" }),
     ]);
@@ -353,4 +353,103 @@ fn release_channel_is_declared() {
         assert!(lang.contains("dms-error-channel_active = "));
         assert!(lang.contains("dms-error-source_in_use = "));
     }
+}
+
+/// More links than one call ends: readers first, then the released documents, at most
+/// `RELEASE_PAGE` per call; the calls before the last write only unlinks and answer `more` with
+/// `next`; the last detaches. A dry run counts all of them.
+#[test]
+fn many_links_go_in_pages() {
+    let readers: Vec<String> = (0..150).map(|i| format!("g{i}")).collect();
+    let docs: Vec<String> = (0..60).map(|i| format!("d{i}")).collect();
+    let mut v = full_channel();
+    v["references"]["channelReaders"] = json!(readers);
+    v["references"]["channelReleased"] = json!(docs);
+    let mut s = carrier(Some(v));
+    let c = caller(DEMO, true);
+    let out = release(&c, &s, json!({ "id": CH, "dryRun": true })).unwrap();
+    assert_eq!(
+        (out["readers"].as_u64(), out["releasedDocuments"].as_u64()),
+        (Some(150), Some(60)),
+        "{out}"
+    );
+    assert!(s.ops().is_empty());
+
+    let mut pages = vec![];
+    for _ in 0..5 {
+        let mark = s.orders.borrow().len();
+        let out = release(&c, &s, json!({ "id": CH })).unwrap();
+        let ops: Vec<Value> = s.orders.borrow()[mark..]
+            .iter()
+            .flat_map(|o| o.get("ops").unwrap_or(o).as_array().cloned().unwrap_or_default())
+            .collect();
+        assert_eq!(ops[0], json!({ "op": "hold", "id": CH }));
+        pages.push((out.clone(), ops.clone()));
+        if out["released"] == true {
+            break;
+        }
+        assert_eq!(out["more"], true, "{out}");
+        assert_eq!(out["next"], json!({ "id": CH }));
+        assert!(
+            ops[1..].iter().all(|o| o["op"] == "unlink"),
+            "only unlinks before the last call: {ops:?}"
+        );
+        assert_eq!(ops.len() - 1, crate::release::RELEASE_PAGE);
+        // what the kernel would show at the next call: the links ended are gone
+        let view = s.views.get_mut(CH).unwrap();
+        for o in &ops[1..] {
+            let end = o["end"].as_str().unwrap();
+            view["references"][end].as_array_mut().unwrap().retain(|x| *x != o["target"]);
+        }
+    }
+    assert_eq!(pages.len(), 3);
+    let count = |i: usize, k: &str| pages[i].0[k].as_u64().unwrap();
+    assert_eq!((count(0, "readers"), count(0, "releasedDocuments")), (100, 0));
+    assert_eq!((count(1, "readers"), count(1, "releasedDocuments")), (50, 50));
+    assert_eq!((count(2, "readers"), count(2, "releasedDocuments")), (0, 10));
+    let last = &pages[2].1;
+    assert_eq!(last.last().unwrap(), &json!({ "op": "detach", "id": CH, "type": "dms:Channel" }));
+    assert!(last.iter().any(|o| o["type"] == "dms:ChannelFault"));
+}
+
+/// A task of the module that the rules of `tasks` would not let go (a parent, subtasks, a
+/// recurrence) refuses the call as in `deleteChannel`; a dry run names it. A task part of another
+/// role stays on the object and refuses nothing; one the carrier may not take off is `denied`.
+#[test]
+fn a_blocked_task_refuses_the_call() {
+    let mut v = full_channel();
+    v["references"]["subtasks"] = json!(["t2"]);
+    let s = carrier(Some(v));
+    let c = caller(DEMO, true);
+    let e = release(&c, &s, json!({ "id": CH })).unwrap_err();
+    assert_eq!(err(&e)["error_id"], "dms.foreign_task", "{e}");
+    assert!(s.ops().is_empty());
+    let out = release(&c, &s, json!({ "id": CH, "dryRun": true })).unwrap();
+    assert_eq!(out["blockedBy"], json!(["dms.foreign_task"]), "{out}");
+
+    let mut v = full_channel();
+    v["parts"][3]["attributes"]["role"] = json!("demo:owner");
+    let s = carrier(Some(v));
+    let out = release(&c, &s, json!({ "id": CH })).unwrap();
+    assert!(out.get("task").is_none(), "{out}");
+    assert!(!s.ops().iter().any(|o| o["type"] == "tasks:Task"));
+
+    let mut s = carrier(Some(full_channel()));
+    s.tasks_denied = true;
+    let out = release(&c, &s, json!({ "id": CH })).unwrap();
+    assert_eq!(out["task"], "denied", "{out}");
+    assert!(!s.ops().iter().any(|o| o["type"] == "tasks:Task"));
+}
+
+/// A scan source of an earlier version is a channel of dms: refused with a parameter error.
+#[test]
+fn a_scan_source_is_refused() {
+    let mut v = plain_channel("paused");
+    v["types"].as_array_mut().unwrap().push(json!({ "type": "dms:ScanSource" }));
+    let s = carrier(Some(v));
+    let e = release(&caller(DEMO, true), &s, json!({ "id": CH })).unwrap_err();
+    assert_eq!(err(&e)["error_id"], "dms.bad_params", "{e}");
+    assert_eq!(err(&e)["params"]["param"], "id");
+    assert!(err(&e)["hint"].as_str().unwrap().contains("deleteChannel"), "{e}");
+    assert!(s.ops().is_empty());
 }

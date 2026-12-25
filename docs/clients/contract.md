@@ -378,19 +378,33 @@ object is to stop being a channel, it calls `releaseChannel` `{id, dryRun?}` fro
 on a handle of its carrier (between modules only; HTTP clients never call it). The checks of the
 caller are those of `releaseFromChannel`, and the caller must read the object and may write its
 types there, as in `adoptChannel`; anyone else, and any caller at a channel `dms` made, gets
-`rights.denied`. The channel must be `paused` or `retired` (`dms.channel_active`, 409) and no
-document may be linked to it at `channel` (`dms.source_in_use`, 409, `params.documents`): take such
-documents out with `releaseFromChannel` or delete them first, since the filing rule stops with the
-channel. Documents released from the channel do not refuse it; their link back ends. Then the
-carrier of `dms` ends the readers' links (their assignments end with them), the fault with its
-task, the refused items, the links to released documents and the room link, and detaches
-`dms:Channel`, in one order; the object, its own types and its room stay. The module detaches its
-own facet type (it requires `dms:Channel`) in the same call, or the kernel refuses the whole order
-(`integrity.violated`). Answer: `{id, released: true, rejectedCases, readers, releasedDocuments}`;
-an object that is no channel (any more) answers `released: false` and writes nothing, so a repeat
-is harmless. `dryRun: true` writes nothing and answers the counts for a delete dialog:
-`{id, dryRun: true, released: false, state, fault, rejectedCases, readers, releasedDocuments,
-documents, blockedBy}`, `blockedBy` naming the error ids a real call would answer.
+`rights.denied`; a scan source of an earlier version is refused with `dms.bad_params`. The channel
+must be `paused` or `retired` (`dms.channel_active`, 409), no document may be linked to it at
+`channel` (`dms.source_in_use`, 409, `params.documents`: take such documents out with
+`releaseFromChannel` or delete them first, since the filing rule stops with the channel), and the
+module's task part on it must be one `tasks` lets go (`dms.foreign_task`, 409, for one with a
+parent, subtasks or a recurrence). Documents released from the channel do not refuse it; their
+link back ends. The carrier of `dms` ends the readers' links (their assignments end with them) and
+the links to released documents, at most 100 per call: a call that leaves links writes only these
+unlinks and answers `released: false`, `more: true` and `next` (call again with it; a repeat is
+safe). The last call also takes off the fault with its task, the refused items and the room link,
+and detaches `dms:Channel`; the object, its own types and its room stay. Answer:
+`{id, released: true, rejectedCases, readers, releasedDocuments, task?}` (`task`: `detached`, or
+`denied` when the carrier may not take the module's task off and leaves it); an object that is no
+channel (any more) answers `released: false` and writes nothing. `dryRun: true` writes nothing
+and answers the counts of all calls for a delete dialog: `{id, dryRun: true, released: false,
+state, fault, rejectedCases, readers, releasedDocuments, documents, blockedBy}`, `blockedBy`
+naming the error ids a real call would answer.
+
+The module calls `releaseChannel` before it touches its facet type. A module whose facet type is
+its only type on the object (a mailbox) calls `releaseChannel`, then deletes the object in the same
+operation: deleting then needs only `delete` on its own type, and `@requires` is checked at the end
+of the order. Detaching the facet type first would leave the channel without a type of the module,
+and `releaseChannel` would answer `rights.denied`. A module that keeps the object detaches its
+facet type after `releaseChannel`, in the same call, or the kernel refuses the order
+(`integrity.violated`, `type.precondition`). Links at the channel that the carrier of `dms` cannot
+see would make the kernel refuse the detach of `dms:Channel` (`integrity.violated` with
+`reference.type_lost`).
 
 **The ingester's rule.** An ingester (the client that brings documents in) always stores **into a
 channel**, whatever the source: it is configured with the id of its channel and sends it as
@@ -1376,5 +1390,5 @@ each case's name:
 | 0.7.0-alpha.1 (duplicates and channel times) | **Contract change for ingesters:** `import` stores every duplicate, also one from the same channel or scan source, with `duplicateOf` pointing to the oldest original; `dms.duplicate` is no longer answered (older versions still answer it; adapters keep mapping it). Repeats are caught only by the `Idempotency-Key` (24 hours). Imports into one channel are serialised by the kernel's `hold` on the channel (kernel 0.13.0); the original is stable within one channel only, and ingesters deliver into one channel one item at a time (a waiting call gets `order.retry`). `dms:Channel` drops `lastImportAt` and `lastSeenAt`, `dms:ScanSource` drops `lastImportAt`: the last delivery is the newest document of the channel (column `arrived` of the views `dms:channels` and `dms:sources`); `reportChannel` still checks `imported` but keeps nothing of it and writes no time. |
 | 0.7.0-alpha.2 | Section 6: writing new content to an archive while it is being unpacked is answered `lock.held` (the unpacker's lock lies on the archive since 0.7.0-alpha.1); read it as any `lock.held` of someone else: wait until `params.expires` and repeat. Before 0.7.0 new content did not wait for an unpacker. |
 | 0.7.0-alpha.3 (unreleased) | **Contract change for ingesters:** the parameter `source` of `import` is gone; a call that sends it is refused with `dms.bad_params` (`params.param: "source"`) and stores nothing. Send the same id as `channel`: a scan source is a channel with the same id. `createScanSource` and `deleteScanSource` are gone: a scanner is a channel created with `createChannel` (`kind: "scanner"`) and deleted with `deleteChannel`. The profiles `sourceReader` and `sourceAdmin` are deprecated (the rights of `channelReader` and `channelAdmin`); the view `dms:sources` is gone. |
-| 0.7.0-alpha.8 (unreleased) | `releaseChannel` between modules: the module that adopted a channel gives it up (section 3.3, "Giving a channel up"), with `dryRun` for its delete dialog. New error `dms.channel_active` (409). `dms.source_in_use` and `dms.channel_foreign_documents` now carry status 409, as this contract named them; the module answered 400 before. |
+| 0.7.0-alpha.8 (unreleased) | `releaseChannel` between modules: the module that adopted a channel gives it up (section 3.3, "Giving a channel up"), with `dryRun` for its delete dialog. New error `dms.channel_active` (409); readers and released documents end in pages of 100 (`more`, `next`). `dms.source_in_use` and `dms.channel_foreign_documents` now carry status 409, as this contract named them; the module answered 400 before. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |
