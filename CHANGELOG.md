@@ -4,7 +4,7 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
-## 0.7.0-alpha.4 (unreleased)
+## 0.7.0-alpha.4 (2026-12-25)
 
 ### Added
 
@@ -13,7 +13,8 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   its choice (a confidential room), and puts it back. Only the carrier of a module other than
   `dms` calls them, from its own operation on its carrier's handle (over REST they always answer
   `rights.denied`), and only at a channel that carries an explicit type of that module (not implied, not the
-  task part; `rights.denied` otherwise). The caller places the document in `room` (release) and
+  task part) and that the module adopted (its room is not one `dms` made; a type attached to a
+  channel made by `createChannel` names no owner; `rights.denied` otherwise). The caller places the document in `room` (release) and
   removes it from `from` (return) in its own identity, so the kernel checks `place` and `remove`
   there on every explicit type of the document that does not move with its host
   (`dms:Document`, `dms:Rendition`, `dms:UnpackAttempt`, `dms:UnpackPendingFailure`); the profile
