@@ -14,11 +14,11 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.11", minKernel: "0.13.0" };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.12", minKernel: "0.13.0" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
- * kernel knows room paths such as `dms/work`). `dms-nobody`: an empty placeholder room, the fixed room of `channelReader` and `sourceReader`, so that
+ * kernel knows room paths such as `dms/work`). `dms-nobody`: an empty placeholder room, the fixed room of `channelReader`, so that
  * an assignment of that profile without a room reads nothing. No code of the module puts
  * documents into the work room or the placeholder room, and `file` and `import` refuse both.
  */
@@ -62,16 +62,14 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"], room: "dms-nobody" } ] },
   /**
    * Deprecated (since 0.7.0-alpha.3), do not assign: the former profile of the readers of a scan
-   * source, with the rights of `channelReader`. The module no longer assigns it; `upgradeStock`
-   * (step `sourceAssignments`) replaces its assignments at the rooms of channels by
-   * `channelReader`. It stays declared until a later version empties and drops it: the kernel keeps
-   * a profile a module no longer declares, with its last rights and assignments. No reader loses
-   * access to documents with the change; a holder at the room of a scan source frozen before 0.6.0
-   * (which never became a channel) no longer reads that scan-source object unless it holds
-   * `reader`.
+   * source. Since 0.7.0-alpha.12 it gives no rights: an assignment left of it reads nothing. Up to
+   * 0.7.0-alpha.11 it had the rights of `channelReader`; `upgradeStock` (step `sourceAssignments`)
+   * replaces its assignments at the rooms of channels by `channelReader`, and the report of
+   * `upgradeStock` (`deprecatedProfiles`) counts those left for an administrator to end. It stays
+   * declared, empty, until a later version drops it: the kernel keeps a profile a module no longer
+   * declares, with its last rights and assignments, so the module empties it first.
    */
-  { name: "sourceReader", assign: "data", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"], room: "dms-nobody" } ] },
+  { name: "sourceReader", assign: "data", rights: [] },
   /**
    * For renderers that produce `md` from the content: read documents and images everywhere (also
    * attachments in other modules' rooms) and the rendering records, their work items, which they
@@ -108,19 +106,14 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:RejectedCases"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /**
-   * Deprecated (since 0.7.0-alpha.3), do not assign: the former name of `channelAdmin`, with the
-   * same rights. The module does not replace its assignments (its carriers may not hand on these
-   * rights); `upgradeStock` reports them, and an administrator assigns `channelAdmin` instead. It
-   * goes in a later version.
+   * Deprecated (since 0.7.0-alpha.3), do not assign: the former name of `channelAdmin`. Since
+   * 0.7.0-alpha.12 it gives no rights: a holder administers channels only through `channelAdmin`.
+   * Up to 0.7.0-alpha.11 it had the rights of `channelAdmin`. The module does not replace its
+   * assignments (its carriers may not hand on those rights); the report of `upgradeStock`
+   * (`deprecatedProfiles`) counts them, and an administrator assigns `channelAdmin` instead and
+   * ends them. It stays declared, empty, until a later version drops it.
    */
-  { name: "sourceAdmin",
-    selfService: "naming the readers of a channel is the purpose of this administering profile; the readers read the channel's room through an assignment of dms:channelReader the module makes at the room",
-    rights: [
-    { sign: "+", art: ["read", "write", "create"], types: ["dms:Channel"], room: "dms" },
-    /** the fault of a channel (resolved through `resolveChannel`) and its refused items, which a person clears */
-    { sign: "+", art: ["read"], types: ["dms:ChannelFault"], room: "dms" },
-    { sign: "+", art: ["read", "write", "delete"], types: ["dms:RejectedCases"], room: "dms" },
-    { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
+  { name: "sourceAdmin", rights: [] },
   /**
    * The role responsible for the inbound channels: reads every channel (also those other modules
    * adopted, whose rooms lie outside the module room) and the accounts and groups named as its
@@ -384,7 +377,8 @@ export const carriers: CarrierDef[] = [
  *   `items`), and sets `channel` from `source` on the documents of scan sources stored before 0.6.0
  *   that are not frozen, gives the readers of channels missing assignments, replaces the assignments
  *   of the deprecated `dms:sourceReader` at the rooms of channels by `dms:channelReader` (and reports
- *   those of `dms:sourceAdmin` and the rest for an administrator), places documents
+ *   those of `dms:sourceAdmin` and the rest for an administrator; the last answer counts what is left
+ *   of both, `deprecatedProfiles`), places documents
  *   into their channel's room, turns the unpacking records of documents that are not frozen into
  *   `dms:UnpackPending` and `dms:UnpackLog` (with `archiveSha256` at their parts) and moves the faults and refused items of channels into
  *   `dms:ChannelFault` and `dms:RejectedCases`, for a clerk in the module room or the role responsible for the
@@ -658,7 +652,10 @@ export const filters: Record<string, FilterDef> = {
   upgradeChannel: { type: "dms:Document", where: "source.exists() and channel.empty() and not(_frozen = true)" },
   /** Channels with a room, not frozen: the step compares their readers and assignments (step 7). */
   upgradeReaders: { type: "dms:Channel", where: "channelRoom.exists() and not(_frozen = true)" },
-  /** Assignments of the deprecated profiles: replaced or reported (step 7a, `sourceAssignments`). */
+  /**
+   * Assignments of the deprecated profiles: replaced or reported (step 7a, `sourceAssignments`),
+   * and counted by the report (`deprecatedProfiles`).
+   */
   upgradeSourceAssignments: { type: "base:Assignment", where: "profile in ('dms:sourceReader', 'dms:sourceAdmin')" },
   /** Documents of a channel that lie in no channel's room, not frozen (step 8). */
   upgradeRoom: { type: "dms:Document", where: "channel.exists() and not(_room.channel.exists()) and not(_frozen = true)" },

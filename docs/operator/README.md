@@ -34,6 +34,7 @@ render and unpack documents.
 | 0.7.0-alpha.9 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.10 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.11 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.12 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -113,9 +114,34 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.7.0-alpha.11
+## Upgrading to 0.7.0-alpha.12
 
 > Not released yet; describes the state of the main line.
+
+From 0.7.0-alpha.11. The deprecated profiles `dms:sourceReader` and `dms:sourceAdmin` stay declared
+but give no rights any more: at the sync the kernel replaces their rights, and every assignment
+left of them gives nothing from then on, whatever its origin.
+
+1. **Before the upgrade, replace the assignments of `dms:sourceAdmin` by hand**: assign
+   `dms:channelAdmin` at the module room `dms` to each holder, then end the old assignment. A
+   holder without `dms:channelAdmin` loses the administration of channels with the upgrade. The
+   last answer of `upgradeStock` lists them (`sourceAssignments.admin`, `unmigratableIds`).
+2. **Run `upgradeStock` to its end before the upgrade** (as since 0.7.0-alpha.3): the step
+   `sourceAssignments` replaces every assignment of `dms:sourceReader` at a channel's room by
+   `dms:channelReader`. A holder the step has not reached reads nothing there after the upgrade
+   until a run of `upgradeStock` names it as a reader of the channel; a run after the upgrade
+   still does that.
+3. **Upgrade the module, run `upgradeStock` again and check `deprecatedProfiles`** in its last
+   answer: `{sourceReader, sourceAdmin, ids?}` counts the assignments still left of both profiles,
+   and `ids` lists the first 50 of them the calling account can read. They give nothing, but the
+   tenant's administration should end them (assign what the holder needs instead: `channelAdmin`,
+   or name the holder as a reader of the right channel). A later version stops declaring both
+   profiles; the kernel then keeps them, still without rights.
+
+`dms:ScanSource` and `dms:Document.source` stay declared and only read, for frozen documents. From
+an earlier version: first follow the section for 0.7.0-alpha.11.
+
+## Upgrading to 0.7.0-alpha.11
 
 From 0.7.0-alpha.10: upgrade the module; no data changes and no `upgradeStock` step.
 `finishUnpack` of a large archive (more than 5,000 parts) now answers `more: true` with `next` and

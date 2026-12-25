@@ -304,7 +304,8 @@ fn searchable_types_have_a_default_view() {
 }
 
 /// Kernel 0.12 refuses profiles with conditions: no right in `profiles` has `when` or a sign other
-/// than `+`. `sourceReader` has one right at the empty placeholder room, which the module declares.
+/// than `+`. `channelReader` has one right at the empty placeholder room, which the module declares;
+/// the deprecated `sourceReader` and `sourceAdmin` have none.
 #[test]
 fn profiles_have_no_conditions() {
     let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i3cm/module.ts")).unwrap();
@@ -321,13 +322,17 @@ fn profiles_have_no_conditions() {
     assert!(!code.contains("when"), "a right with a condition");
     assert!(!code.contains(r#"sign: "-""#), "a right with the sign -");
     assert_eq!(code.matches("{ sign:").count(), code.matches(r#"sign: "+""#).count());
-    // the deprecated profile reads what `channelReader` reads, nothing more: the carrier `readers`
-    // holds all of it and so may end its assignments
+    // the deprecated profiles stay declared without rights: what is left of their assignments
+    // gives nothing, and the carrier `readers` may end those of `sourceReader`
     let reader = &code[code.find(r#"name: "sourceReader""#).unwrap()..code.find(r#"name: "renderer""#).unwrap()];
-    assert_eq!(reader.matches("{ sign:").count(), 1, "one right");
-    assert!(reader.contains(
-        r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"], room: "dms-nobody" }"#
-    ));
+    assert!(
+        reader.starts_with(r#"name: "sourceReader", assign: "data", rights: [] },"#),
+        "{reader}"
+    );
+    assert_eq!(reader.matches("{ sign:").count(), 0, "no right");
+    let admin = &code[code.find(r#"name: "sourceAdmin""#).unwrap()..code.find(r#"name: "intakeResponsible""#).unwrap()];
+    assert!(admin.starts_with(r#"name: "sourceAdmin", rights: [] },"#), "{admin}");
+    assert_eq!(admin.matches("{ sign:").count(), 0, "no right");
     let reader = &code[code.find(r#"name: "channelReader""#).unwrap()..code.find(r#"name: "sourceReader""#).unwrap()];
     assert_eq!(reader.matches("{ sign:").count(), 1, "one right");
     assert!(reader.contains(
@@ -338,9 +343,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.7.0-alpha.11", minKernel: "0.13.0""#));
+    assert!(flat.contains(r#"version: "0.7.0-alpha.12", minKernel: "0.13.0""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.7.0-alpha.11""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.7.0-alpha.12""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's

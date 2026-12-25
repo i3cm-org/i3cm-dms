@@ -1473,11 +1473,11 @@ The steps, in this order:
    person, a tenant administrator or the kernel may end it, and the hook leaves
    it too) (`sourceAssignments.left`). Counted in `sourceAssignments.assignments`
    and, after the order went through, `sourceAssignments.replaced`. Both
-   profiles stay declared in this version, with the rights of
-   `dms:channelReader` and `dms:channelAdmin` and none on `dms:ScanSource`, so
-   that no reader loses access to documents before the step ran (a holder at
-   the room of a scan source frozen before 0.6.0 no longer reads that object
-   unless it holds `dms:reader`); see
+   profiles stay declared. From 0.7.0-alpha.3 to 0.7.0-alpha.11 they had the
+   rights of `dms:channelReader` and `dms:channelAdmin` and none on
+   `dms:ScanSource`, so that no reader lost access to documents before the
+   step ran; since 0.7.0-alpha.12 they have no rights, and the report counts
+   what is left of them (step 13); see
    [ADR 0022](../decisions/0022-scan-sources-become-channels.md).
 8. **Rooms** (since 0.6.0-alpha.2). Each document of a channel that lies in no
    channel's room and is not frozen is placed into its channel's room; the
@@ -1588,8 +1588,13 @@ The steps, in this order:
    answer. It only reads, in a call of its own: a call that handled objects
    ends before it (`next` names the step `report`), so that a slow report
    never takes the last section's work back with it. It reads at most 1000
-   marks per call and goes on with `more`, carrying the count in `next`. A run
-   with `retryFailed` begins with a step `clearFailures` before step 1.
+   marks per call and goes on with `more`, carrying the count in `next`. Then
+   (since 0.7.0-alpha.12) it counts the assignments left of the deprecated
+   profiles `dms:sourceReader` and `dms:sourceAdmin` (named filter
+   `dms:upgradeSourceAssignments`, read as the carrier `system`), within the
+   same 1000 objects read per call, carrying the position and the counts in
+   `next` (`deprecated`). It writes nothing. A run with `retryFailed` begins
+   with a step `clearFailures` before step 1.
 
 **Work is found by a search.** Each step queries a named filter of the
 module's catalog that finds what is not brought over yet; an object brought
@@ -1787,8 +1792,11 @@ them, listed once); **in the last answer of a run** (without `more`, from the
 step `report`) `failed` is the number of final marks and `failedIds` their
 first 50 objects, and `open` and `openIds` (first 50) name the objects the
 last pass left open (locked, or failed fewer than three times, or unmarked),
-`unmigratable` and `unmigratableIds` what cannot be brought over (above), and
-`passes` the number of passes. To check
+`unmigratable` and `unmigratableIds` what cannot be brought over (above),
+`passes` the number of passes, and `deprecatedProfiles` (since
+0.7.0-alpha.12) `{sourceReader, sourceAdmin, ids?}`: the assignments left of
+the two deprecated profiles, and the first 50 of them the caller can read (one
+it cannot read is counted, not listed). To check
 the result, see
 [../operator/README.md](../operator/README.md#upgrading-from-04).
 

@@ -4,6 +4,36 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.12 (unreleased)
+
+### Changed
+
+- **`dms:sourceReader` and `dms:sourceAdmin` give no rights any more.** Both stay declared,
+  deprecated since 0.7.0-alpha.3, now with an empty list of rights; up to 0.7.0-alpha.11 they had
+  the rights of `dms:channelReader` and `dms:channelAdmin`. At the sync of a tenant the kernel
+  replaces their rights, so every assignment left of them gives nothing, also one of another
+  origin (the copy of an invited agent, a rule) that the module may not end. **Before the upgrade,
+  assign `dms:channelAdmin` (at the module room) to every holder of `dms:sourceAdmin`**, or they
+  lose the administration of channels. A holder of `dms:sourceReader` at a channel's room that
+  `upgradeStock` has not replaced yet stops reading there until the step `sourceAssignments`
+  names it as a reader of the channel (run `upgradeStock` before the upgrade; a run after it
+  heals the same way). A later version stops declaring both profiles.
+
+### Added
+
+- **`upgradeStock` counts what is left of the deprecated profiles.** The last answer of a run has
+  `deprecatedProfiles: {sourceReader, sourceAdmin, ids?}`: the assignments of both profiles still
+  there, counted as the module's carrier sees them, and `ids`, the first 50 of them the caller can
+  read (one the caller cannot read is counted, not listed). The count belongs to the step that
+  reports, only reads, and goes over calls like the count of the failure marks (at most 1,000
+  objects read per call; `next` carries `deprecated` while it runs). The administration of the
+  tenant ends what is listed.
+
+### Unchanged
+
+- `dms:ScanSource` and `dms:Document.source` stay declared and only read: frozen documents carry
+  only `source`, and a frozen reference cannot move to `channel`.
+
 ## 0.7.0-alpha.11 (2026-12-25)
 
 ### Fixed

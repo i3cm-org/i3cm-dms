@@ -1,6 +1,6 @@
 # 0022 — Scan sources become channels, and their profiles leave in two steps
 
-- Status: accepted
+- Status: accepted; no. 6 refined for 0.7.0-alpha.12 (see the note there)
 - Date: 2026-12-24
 
 ## Context
@@ -66,6 +66,19 @@ Three facts of the kernel shape how the rest can go:
    `dms:Document.source`, once the stock of the tenants is through. The operator's upgrade notes
    name the order: switch the scanner stations to `channel` first (taken since 0.6.0-alpha.1, so
    intake never stops), then upgrade, then run `upgradeStock`.
+
+   *Note (0.7.0-alpha.12):* the removal itself goes in steps, for the same reason as in no. 4.
+   Since 0.7.0-alpha.12 `dms:sourceReader` and `dms:sourceAdmin` stay declared with an empty list
+   of rights. At the sync the kernel replaces a declared profile's rights with the new ones, so
+   every assignment left of the two, also one of another origin that the module may not end, gives
+   nothing from then on. The report of `upgradeStock` counts what is left of them
+   (`deprecatedProfiles`) for the administration of the tenant to end; it writes nothing. A later
+   version stops declaring the two profiles: the kernel then keeps them, without rights. Holders of
+   `sourceAdmin` lose the administration of channels unless an administrator assigned them
+   `dms:channelAdmin` first; the operator's upgrade notes say so. `dms:ScanSource` and
+   `dms:Document.source` stay declared and only read for as long as frozen documents need them:
+   dropping them would take the origin of a frozen document out of the API, and a frozen reference
+   cannot be moved to `channel`.
 
 ## Alternatives considered
 

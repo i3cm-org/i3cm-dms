@@ -3432,6 +3432,79 @@ fn source_readers_of_another_origin_are_left() {
     assert!(ids.contains(&json!("a6")), "{total}");
 }
 
+/// The last answer counts the assignments left of the deprecated profiles
+/// (`deprecatedProfiles`): after the step `sourceAssignments` the one of `dms:sourceReader` at the
+/// module room and the `dms:sourceAdmin`. A caller who reads no assignment gets the counts without
+/// ids; one who reads `a4` gets only that id listed. Counting writes nothing.
+#[test]
+fn the_report_counts_what_is_left_of_the_deprecated_profiles() {
+    use crate::readers::SOURCE_ADMIN;
+    let mut f = source_stock();
+    let (total, _, _) = upgrade_all(&mut f);
+    assert_eq!(
+        total["deprecatedProfiles"],
+        json!({ "sourceReader": 1, "sourceAdmin": 1 }),
+        "{total}"
+    );
+    // the caller reads `a4` only: listed, `a3` counted but not listed
+    let mut caller = clerk();
+    caller.typed_queries = true;
+    caller.query_items = vec![assignment_of("a4", SOURCE_ADMIN, "r-dms", "g2", false)];
+    let mut params = json!({});
+    let last = loop {
+        let out = upgrade_stock(&caller, &f, &params).unwrap();
+        assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
+        match out.get("next") {
+            Some(n) => params = json!({ "next": n }),
+            None => break out,
+        }
+    };
+    assert_eq!(
+        last["deprecatedProfiles"],
+        json!({ "sourceReader": 1, "sourceAdmin": 1, "ids": ["a4"] }),
+        "{last}"
+    );
+    // nothing left: zero counts, no ids, and the caller is not asked
+    let mut empty = tenant(vec![], &[]);
+    let (total, _, _) = upgrade_all(&mut empty);
+    assert_eq!(
+        total["deprecatedProfiles"],
+        json!({ "sourceReader": 0, "sourceAdmin": 0 }),
+        "{total}"
+    );
+}
+
+/// The count of the deprecated assignments is paged like the marks: at most
+/// [`crate::upgrade::MARKS_PER_REPORT_CALL`] objects read per call, the position and the counts
+/// so far carried in `next` (`deprecated`), which a position elsewhere than in the report refuses.
+#[test]
+fn the_count_of_deprecated_assignments_goes_over_calls() {
+    use crate::readers::SOURCE_ADMIN;
+    let objects: Vec<Value> = (0..1200)
+        .map(|i| assignment_of(&format!("a{i:04}"), SOURCE_ADMIN, "r-dms", "g2", false))
+        .collect();
+    let f = tenant(objects, &[]);
+    let mut run = Run::default();
+    let first = section(&f, &mut run, Cursor::start(Step::Report)).unwrap().unwrap();
+    assert_eq!(first.step, Step::Report);
+    let state = first.to_state();
+    assert_eq!(state["deprecated"]["sourceAdmin"], 1000, "{state}");
+    assert_eq!(state["deprecated"]["sourceReader"], 0, "{state}");
+    assert_eq!(Cursor::from_state(&state), Some(first.clone()));
+    let mut elsewhere = state.clone();
+    elsewhere["step"] = json!("rooms");
+    elsewhere.as_object_mut().unwrap().remove("tally");
+    assert_eq!(Cursor::from_state(&elsewhere), None);
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": state })).unwrap();
+    assert!(out.get("next").is_none(), "{out}");
+    assert_eq!(
+        out["deprecatedProfiles"],
+        json!({ "sourceReader": 0, "sourceAdmin": 1200 }),
+        "{out}"
+    );
+    assert!(f.orders.borrow().is_empty());
+}
+
 /// The step writes only links of readers at the channel, as `system` (the hook on the link grants
 /// and ends as the carrier `readers`): no create or delete of an assignment of its own.
 #[test]

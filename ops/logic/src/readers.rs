@@ -9,9 +9,9 @@
 //! channel with readers is deleted only through `deleteChannel`, which unlinks the readers first (a
 //! hook cannot write when an object is deleted).
 //!
-//! `dms:sourceReader` is deprecated: still declared, with the rights of `dms:channelReader`, so
-//! that the kernel keeps its assignments until they are replaced, and never assigned by the module
-//! any more. Linking a reader ends every assignment of it to `dms:sourceReader` at the channel's
+//! `dms:sourceReader` is deprecated: still declared, without rights since 0.7.0-alpha.12 (up to
+//! 0.7.0-alpha.11 with the rights of `dms:channelReader`), and never assigned by the module any
+//! more. Linking a reader ends every assignment of it to `dms:sourceReader` at the channel's
 //! room, also one an administrator made, once its `dms:channelReader` is there: the reader keeps
 //! what it read, under the profile that stays. One of another `origin` (the copy of an invited
 //! agent, a rule) is left: the kernel lets the module not end it. Unlinking ends only the ones the
@@ -28,8 +28,8 @@
 //! - An assignment is created in an order with its holder link and carries no other type; the
 //!   carrier hands on only rights it holds itself at that room (it reads documents, images,
 //!   channels, their faults and refused items everywhere and may grant assignments; nothing else).
-//!   The kernel asks the same when an assignment ends: `dms:sourceReader` holds no right beyond
-//!   these any more, so the carrier may end it.
+//!   The kernel asks the same when an assignment ends: `dms:sourceReader` holds no right at all
+//!   any more, so the carrier may end it.
 
 use serde_json::{Value, json};
 

@@ -47,11 +47,11 @@ assignment names, and in the rooms below it.
 |---|---|---|
 | `reader` | root | reads documents, images, binders and the deprecated scan sources (so that frozen documents still show theirs) |
 | `clerk` | root; records in `dms-work` | `reader`, plus: writes, creates and deletes documents and binders; puts documents into binders (`items`), frozen ones too; writes and deletes images but creates none (the renderers' images are created by the module); reads rooms; reads the rendering and unpacking records and the failure marks of `upgradeStock` in `dms-work`. Has a document rendered or an archive unpacked again through the operation `retry`, and clears records of deleted documents through `sweepRecords`; it does not write records itself. Places and moves documents only through the operation `file`: it has no `place` or `remove` of its own |
-| `sourceReader` | `dms-nobody` (empty) | **deprecated since 0.7.0-alpha.3, do not assign**: the rights of `channelReader` (up to 0.7.0-alpha.2 also scan sources). `upgradeStock` replaces its assignments at the rooms of channels by `channelReader`; it goes in a later version |
+| `sourceReader` | `dms-nobody` (empty) | **deprecated since 0.7.0-alpha.3, do not assign**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelReader`, up to 0.7.0-alpha.2 also scan sources). `upgradeStock` replaces its assignments at the rooms of channels by `channelReader` and counts what is left (`deprecatedProfiles`); it goes in a later version |
 | `renderer` | root; records in `dms-work` | reads documents and images; `derive` on documents (the derived texts `md` and `mdplain`, also of frozen documents); reads and writes rendering records, its work items. Cannot change a document's attributes, content or other texts and creates no images (results go through `render`) |
 | `unpacker` | root; records in `dms-work` | reads documents; `derive` on documents; reads and writes unpacking records. Cannot create or change documents (parts go through `addParts`); it writes unpacking records, the counts of the limits included, so give it only to trusted unpackers |
 | `importer` | `dms` | creates documents in the module room and so in the rooms of channels and scan sources (there only through `channel` in `import`); reads nothing |
-| `sourceAdmin` | `dms` | **deprecated since 0.7.0-alpha.3, do not assign**: the rights of `channelAdmin`. Replace its assignments by `channelAdmin` by hand (`upgradeStock` lists them); it goes in a later version |
+| `sourceAdmin` | `dms` | **deprecated since 0.7.0-alpha.3, do not assign**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelAdmin`). Replace its assignments by `channelAdmin` by hand (`upgradeStock` lists them); it goes in a later version |
 | `channelAdmin` | `dms` | reads, writes and creates channels (scanners too) and names their readers (which grants them, since 0.6.0-alpha.2); deletes them through `deleteChannel` only; reads accounts and groups; needed for `createChannel`, `setChannelState` and `resolveChannel` (since 0.7.0-alpha.1; channel admins read faults and read, clear and remove refused items in `dms`). No right on the deprecated scan sources since 0.7.0-alpha.3 |
 | `channelReader` | `dms-nobody` (empty) | reads documents, images and channels. Meant to be assigned at the room of a channel (since 0.6.0-alpha.1), by the module from the channel's readers |
 | `intakeResponsible` | root | reads every channel and writes its name, description and location (its readers too until 0.6.0-alpha.1; naming readers grants and is for channel admins since 0.6.0-alpha.2); sets the state through `setChannelState`; reads accounts and groups (since 0.6.0-alpha.1). Room, kind and `ingestTypes`/`ingestRooms` are written by the module only. Since 0.6.0-alpha.3 reads and writes the tasks (`tasks:Task`) in `dms`: those of failing channels. Since 0.7.0-alpha.1 reads the faults of channels (`dms:ChannelFault`), resolves them with `resolveChannel`, and reads, clears and removes their refused items (`dms:RejectedCases`) |
@@ -189,8 +189,12 @@ reader of the channel); it leaves, and lists as unmigratable, the assignments of
 an invited agent, a rule), which only their person, a tenant administrator or the kernel may end. Replace these by hand: assign
 `dms:channelAdmin` (at the module room `dms`) instead of `dms:sourceAdmin`, and name the holder of
 a `dms:sourceReader` at another room where it belongs, then end the old assignment
-(`DELETE /v1/assignments/<assignment id>`). A later version removes both profiles; the kernel would
-otherwise keep their rights and assignments.
+(`DELETE /v1/assignments/<assignment id>`). **Since 0.7.0-alpha.12 both profiles give no rights**:
+an assignment left of them reads and administers nothing, so a holder of `dms:sourceAdmin` without
+`dms:channelAdmin` no longer administers channels. The last answer of `upgradeStock` counts what is
+left of both (`deprecatedProfiles: {sourceReader, sourceAdmin, ids?}`; `ids` are the first 50 the
+calling account can read); end those assignments. A later version stops declaring both profiles;
+the kernel then keeps them, without rights.
 
 **Warnings for this version:**
 

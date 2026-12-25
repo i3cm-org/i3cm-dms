@@ -61,9 +61,10 @@
 //!    elsewhere, are left and counted (`admin`, `left`) and listed as unmigratable: the module's
 //!    carriers may not hand on the rights of `dms:channelAdmin`, and a reader at another room was
 //!    no reader of a channel. An administrator replaces them by hand. Both profiles stay declared
-//!    (with the rights of `dms:channelReader` and `dms:channelAdmin`) until a later version: the
-//!    kernel keeps a profile the module no longer declares, with its last rights and its
-//!    assignments, so the module empties them before it drops them.
+//!    until a later version, without rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 with the
+//!    rights of `dms:channelReader` and `dms:channelAdmin`): the kernel keeps a profile the module
+//!    no longer declares, with its last rights and its assignments, so the module empties them
+//!    before it drops them. The report counts what is left of them (`deprecatedProfiles`, below).
 //! 8. **Rooms** ([`Step::Rooms`], since 0.6.0): each document with `channel` that lies in no
 //!    channel's room and is not frozen is placed into its channel's room; the module's filing rule
 //!    then holds it there and takes it out of the module room. A channel without a room leaves the
@@ -225,6 +226,15 @@
 //! of its own after the call that handled the last objects (a slow report never takes that call's
 //! work back with it), at most [`MARKS_PER_REPORT_CALL`] marks per call, with the count carried in
 //! `next`. The kernel offers no count query.
+//!
+//! **Assignments left of the deprecated profiles** (`deprecatedProfiles`, since 0.7.0-alpha.12):
+//! after the marks the report counts the assignments of `dms:sourceReader` and `dms:sourceAdmin`
+//! that are still there (named filter `dms:upgradeSourceAssignments`, read as the carrier
+//! `system`), paged like the marks and within the same budget per call, and the last answer lists
+//! the first [`MAX_FAILED_IDS`] of them the caller can read (an assignment the caller cannot read
+//! is counted, not listed). It only reads: both profiles give no rights any more, and the
+//! administration of the tenant ends what is left (an administrator assigns `dms:channelAdmin`
+//! instead of `dms:sourceAdmin`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -472,6 +482,40 @@ pub struct Cursor {
     pub skip_mdplain: bool,
     /// The run is of this step alone (`only`; only [`Step::Mdplain`] so far).
     pub only: Option<Step>,
+    /// In the step that reports, once the marks are counted: the assignments of the deprecated
+    /// profiles counted so far (`deprecated`).
+    pub deprecated: Option<Deprecated>,
+}
+
+/// The assignments left of the deprecated profiles `dms:sourceReader` and `dms:sourceAdmin`,
+/// counted by the step that reports: the last one read (`after`) and the counts so far.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Deprecated {
+    pub after: Option<String>,
+    pub reader: u64,
+    pub admin: u64,
+}
+
+impl Deprecated {
+    fn to_json(&self) -> Value {
+        json!({ "after": self.after, "sourceReader": self.reader, "sourceAdmin": self.admin })
+    }
+
+    fn from_json(v: &Value) -> Option<Deprecated> {
+        let o = v.as_object()?;
+        if o.keys().any(|k| !["after", "sourceReader", "sourceAdmin"].contains(&k.as_str())) {
+            return None;
+        }
+        let after = match o.get("after") {
+            None | Some(Value::Null) => None,
+            Some(a) => Some(a.as_str()?.to_string()),
+        };
+        Some(Deprecated {
+            after,
+            reader: o.get("sourceReader")?.as_u64()?,
+            admin: o.get("sourceAdmin")?.as_u64()?,
+        })
+    }
 }
 
 /// The object a failed call failed on: the next call handles again what lies before it (the
@@ -540,7 +584,7 @@ impl Tally {
 }
 
 /// The keys a position may have; anything else (such as `skip` of 0.5.1) is refused.
-const CURSOR_KEYS: [&str; 15] = [
+const CURSOR_KEYS: [&str; 16] = [
     "step",
     "after",
     "binder",
@@ -556,6 +600,7 @@ const CURSOR_KEYS: [&str; 15] = [
     "unmigratable",
     "skipMdplain",
     "only",
+    "deprecated",
 ];
 
 /// Step names as JSON.
@@ -599,6 +644,7 @@ impl Cursor {
             unmigratable: Tally::default(),
             skip_mdplain: false,
             only: None,
+            deprecated: None,
         }
     }
 
@@ -715,6 +761,9 @@ impl Cursor {
         }
         if let Some(o) = self.only {
             v["only"] = json!(o.name());
+        }
+        if let Some(d) = &self.deprecated {
+            v["deprecated"] = d.to_json();
         }
         v
     }
@@ -841,6 +890,11 @@ impl Cursor {
         if skip_mdplain && only.is_some() {
             return None;
         }
+        let deprecated = match o.get("deprecated") {
+            None => None,
+            Some(d) if step == Step::Report => Some(Deprecated::from_json(d)?),
+            Some(_) => return None,
+        };
         let c = Cursor {
             step,
             after,
@@ -856,6 +910,7 @@ impl Cursor {
             unmigratable,
             skip_mdplain,
             only,
+            deprecated,
         };
         c.runs(c.step).then_some(c)
     }
@@ -1184,6 +1239,9 @@ struct End {
     open: Tally,
     unmigratable: Tally,
     passes: u32,
+    /// The assignments left of the deprecated profiles, and the first of them the caller reads.
+    deprecated: Deprecated,
+    deprecated_ids: Vec<String>,
 }
 
 /// `upgradeStock {next?, retryFailed?, skipMdplain?, only?} -> {renderRecords, unpackRecords,
@@ -1340,7 +1398,7 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
         now: now.map(String::from),
         ..Run::default()
     };
-    let next = section(system, &mut run, cursor)?;
+    let next = section_as(caller, system, &mut run, cursor)?;
     let mut out = run.report.to_json();
     match next {
         Some(c) => {
@@ -1355,6 +1413,8 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
                 open,
                 unmigratable,
                 passes,
+                deprecated,
+                deprecated_ids,
             } = run.end.take().unwrap_or_default();
             out["failed"] = json!(t.count);
             if let Some(o) = out.as_object_mut() {
@@ -1372,6 +1432,10 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
                 out["unmigratableIds"] = json!(unmigratable.ids);
             }
             out["passes"] = json!(passes);
+            out["deprecatedProfiles"] = json!({ "sourceReader": deprecated.reader, "sourceAdmin": deprecated.admin });
+            if !deprecated_ids.is_empty() {
+                out["deprecatedProfiles"]["ids"] = json!(deprecated_ids);
+            }
         }
     }
     Ok(out)
@@ -1386,14 +1450,18 @@ pub const MAX_TRIES: u64 = 3;
 /// object: it stays open in the pass and the next pass tries it again.
 pub const PASSING: [&str; 5] = ["lock.held", "lock.expired", "version.changed", "order.retry", "tenant.busy"];
 
+/// Assignments read per query in the step that reports ([`Step::Report`]).
+const ASSIGNMENTS_PER_PAGE: usize = 500;
+
 /// The step that reports the marks: reads at most [`MARKS_PER_REPORT_CALL`] of them in this call,
 /// counts the final ones (`tries` of at least [`MAX_TRIES`]) to what the calls before counted, and
-/// goes on in the next call while there are more. It only reads: the last section's work is
-/// written in a call of its own before it.
-fn report(system: &dyn Host, run: &mut Run, mut cursor: Cursor) -> Result<Option<Cursor>, String> {
+/// goes on in the next call while there are more. Then, within the same budget of objects read per
+/// call, it counts the assignments left of the deprecated profiles ([`deprecated_profiles`]). It
+/// only reads: the last section's work is written in a call of its own before it.
+fn report(caller: &dyn Host, system: &dyn Host, run: &mut Run, mut cursor: Cursor) -> Result<Option<Cursor>, String> {
     let mut tally = cursor.tally.take().unwrap_or_default();
     let mut read = 0usize;
-    loop {
+    while cursor.deprecated.is_none() {
         let mut q = json!({ "limit": FAILURES_PER_PAGE });
         if let Some(a) = &cursor.after {
             q["after"] = json!(a);
@@ -1412,24 +1480,88 @@ fn report(system: &dyn Host, run: &mut Run, mut cursor: Cursor) -> Result<Option
         }
         read += items.len();
         match page.get("next").and_then(Value::as_str) {
-            None => {
-                run.end = Some(End {
-                    failed: tally,
-                    open: cursor.open.clone(),
-                    unmigratable: cursor.unmigratable.clone(),
-                    passes: cursor.pass,
-                });
-                return Ok(None);
-            }
-            Some(n) => {
-                cursor.after = Some(n.to_string());
-                if read >= MARKS_PER_REPORT_CALL {
-                    cursor.tally = Some(tally);
-                    return Ok(Some(cursor));
-                }
-            }
+            // the marks are through: the assignments next
+            None => cursor.deprecated = Some(Deprecated::default()),
+            Some(n) => cursor.after = Some(n.to_string()),
+        }
+        if read >= MARKS_PER_REPORT_CALL {
+            cursor.tally = Some(tally);
+            return Ok(Some(cursor));
         }
     }
+    let mut left = cursor.deprecated.take().unwrap_or_default();
+    if !deprecated_profiles(system, &mut left, &mut read)? {
+        cursor.tally = Some(tally);
+        cursor.deprecated = Some(left);
+        return Ok(Some(cursor));
+    }
+    let deprecated_ids = if left.reader + left.admin > 0 {
+        readable_assignments(caller)
+    } else {
+        vec![]
+    };
+    run.end = Some(End {
+        failed: tally,
+        open: cursor.open.clone(),
+        unmigratable: cursor.unmigratable.clone(),
+        passes: cursor.pass,
+        deprecated: left,
+        deprecated_ids,
+    });
+    Ok(None)
+}
+
+/// The report's count of the assignments left of the deprecated profiles `dms:sourceReader` and
+/// `dms:sourceAdmin` (named filter of the step `sourceAssignments`), read as the carrier `system`
+/// from `left.after` on, while fewer than [`MARKS_PER_REPORT_CALL`] objects were read in this
+/// call; returns whether all are counted. It writes nothing: both profiles give no rights, and
+/// what is left is for the administration of the tenant to end.
+fn deprecated_profiles(system: &dyn Host, left: &mut Deprecated, read: &mut usize) -> Result<bool, String> {
+    use crate::readers::{ASSIGNMENT, SOURCE_ADMIN, SOURCE_READER};
+    let (_, filter) = Step::SourceAssignments.query();
+    loop {
+        if *read >= MARKS_PER_REPORT_CALL {
+            return Ok(false);
+        }
+        let mut q = json!({ "where": filter, "limit": ASSIGNMENTS_PER_PAGE });
+        if let Some(a) = &left.after {
+            q["after"] = json!(a);
+        }
+        let page = system.query(ASSIGNMENT, &q)?;
+        let items = page.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        for v in &items {
+            match attribute(v, ASSIGNMENT, "profile").and_then(Value::as_str) {
+                Some(SOURCE_READER) => left.reader += 1,
+                Some(SOURCE_ADMIN) => left.admin += 1,
+                _ => {}
+            }
+            if let Some(id) = v.get("id").and_then(Value::as_str) {
+                left.after = Some(id.to_string());
+            }
+        }
+        *read += items.len();
+        match page.get("next").and_then(Value::as_str) {
+            None => return Ok(true),
+            Some(n) => left.after = Some(n.to_string()),
+        }
+    }
+}
+
+/// The first [`MAX_FAILED_IDS`] assignments of the deprecated profiles the caller reads (an
+/// assignment it cannot read is not listed); none when the caller's query fails, since the list
+/// is a help for the administration and the count stands without it.
+fn readable_assignments(caller: &dyn Host) -> Vec<String> {
+    let (_, filter) = Step::SourceAssignments.query();
+    let q = json!({ "where": filter, "limit": MAX_FAILED_IDS });
+    caller
+        .query(crate::readers::ASSIGNMENT, &q)
+        .ok()
+        .and_then(|p| p.get("items").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| v.get("id").and_then(Value::as_str).map(String::from))
+        .take(MAX_FAILED_IDS)
+        .collect()
 }
 
 /// The real failures a mark counts (`tries`; a mark of 0.5.1, without it, counts none).
@@ -1557,6 +1689,12 @@ struct BinderFail {
 /// after pass, stopping before the next document once [`MD_BYTES_PER_SECTION`] of texts are read.
 /// Returns where the next section goes on, `None` when the run is done.
 pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Option<Cursor>, String> {
+    section_as(system, system, run, cursor)
+}
+
+/// [`section`] for `caller`, whom the last answer lists the assignments of the deprecated
+/// profiles it reads.
+pub fn section_as(caller: &dyn Host, system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Option<Cursor>, String> {
     let mut cursor = cursor;
     if let Some(f) = cursor.failure.take() {
         write_mark(system, run, &mut cursor, &f)?;
@@ -1572,7 +1710,7 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
     let late = || began.is_some_and(|b| system.millis().is_some_and(|n| n.saturating_sub(b) >= SECTION_MILLIS));
     loop {
         if cursor.step == Step::Report {
-            return report(system, run, cursor);
+            return report(caller, system, run, cursor);
         }
         let (docs, bytes) = budget(cursor.step);
         if used >= docs || md_bytes >= bytes || (used > 0 && late()) {
