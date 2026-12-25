@@ -26,6 +26,18 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   an object (as a caller who reads them sees it) for a type by which another module owns it; like
   `tasks:Task`, they belong to the task part.
 
+### Changed
+
+- **Limit of 10,000 parts per archive, with or without a transaction** (drone contract, section
+  9.4; was 25,000 without a transaction). The kernel's checks of every part after the last call's
+  detach of `dms:UnpackPending` cost more the more parts of other archives the tenant holds: on a
+  tenant with about 45,000 such parts, 25,000 parts without a transaction failed three times out
+  of three (`module.timeout` in the hook `dms:checkArchives` after 11 to 15 s), 15,000 passed (the
+  last call 27.6 s), 10,000 in one transaction passed (its end 170 s). Drones report
+  `archive.too_large` beyond 10,000 parts and keep waiting at least 60 s for the last call and at
+  least 300 s for the end of a transaction. The limit goes up once the kernel's detach no longer
+  checks every part of the whole.
+
 ## 0.7.0-alpha.13 (2026-12-25)
 
 ### Changed

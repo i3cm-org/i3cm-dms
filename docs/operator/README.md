@@ -130,7 +130,17 @@ with `retryFailed`, a part of an archive, an image of an earlier `md`). This ver
 Such a refusal wrote nothing (the kernel aborts the whole order): repeat the call that failed
 after the upgrade. A task with the role of another module, or one with a parent, subtasks or a
 recurrence, is still not taken off: a delete of its object stays refused until its owner takes it
-off. From an earlier version: first follow the section for 0.7.0-alpha.13.
+off.
+
+**Limit of 10,000 parts per archive**, with or without a kernel transaction (was 25,000 without
+one): on a tenant that already holds many parts of other archives the kernel's checks after the
+last call of `finishUnpack` take longer (their cost grows with the tenant, not only with the
+archive), and 25,000 parts ran out of time there. Set the unpacking drones' own file limit to
+10,000 or less; they report `archive.too_large` beyond it (drone contract, section 9.4). Keep the
+drones' HTTP waits at least 60 s for the last call and at least 300 s for the end of a
+transaction. The limit goes up again once the kernel's detach no longer checks every part.
+
+From an earlier version: first follow the section for 0.7.0-alpha.13.
 
 ## Upgrading to 0.7.0-alpha.13
 
@@ -189,9 +199,10 @@ drones before the module.** A drone that does not know `more` takes the first an
 releases its lock; the archive keeps its work type, comes back in the list `unpack`, and the drone
 takes it again and again, in a loop the kernel counts no failure for. Archives left without a log by the timeouts of earlier
 versions (on the kernel's failure list) are unpacked again after their failure is retried in the
-failure list. **Limit of 25,000 parts per archive** (10,000 inside a kernel transaction): beyond
-that the kernel's checks after the last call run out of time, so drones report `archive.too_large`;
-set the drones' own file limit to 25,000 or less (drone contract, section 9.4). From an earlier
+failure list. **Limit of 25,000 parts per archive** (10,000 inside a kernel transaction; since
+0.7.0-alpha.14 10,000 on both paths): beyond that the kernel's checks after the last call run out
+of time, so drones report `archive.too_large`; set the drones' own file limit accordingly (drone
+contract, section 9.4). From an earlier
 version: first follow the section for 0.7.0-alpha.10.
 
 ## Upgrading to 0.7.0-alpha.10
