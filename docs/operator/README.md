@@ -31,6 +31,7 @@ render and unpack documents.
 | 0.7.0-alpha.6 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.7 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.8 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.9 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -110,9 +111,19 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.7.0-alpha.8
+## Upgrading to 0.7.0-alpha.9
 
 > Not released yet; describes the state of the main line.
+
+From 0.7.0-alpha.8: upgrade the module; no data changes and no `upgradeStock` step. The module
+brings a new carrier `facets` with the profile `facetKeeper`, which reads every object of the
+tenant: on kernels from 0.13.0-alpha.2 only a reader of an object may change its types, and
+`adoptChannel` (and the new `assign` and `unassign`) attach a type of `dms` to objects of other
+modules. Adopting an existing object of another module failed on these kernels before this
+version. The new type `dms:Documents` holds documents assigned to an object. From an earlier
+version: first follow the section for 0.7.0-alpha.8.
+
+## Upgrading to 0.7.0-alpha.8
 
 From 0.7.0-alpha.7: upgrade the module; no data changes. The new operation `releaseChannel` is
 called only by other modules. From an earlier version: first follow the section for
