@@ -165,11 +165,15 @@ impl Guest for Dms {
                 let carriers = guard_carriers(conn)?;
                 dms_logic::guard_channel(&caller, &Kernel(&system), &carriers, &params)
             }
-            // a `before` hook in the deleter's identity on every document delete: a right on a facet
-            // of a document does not delete it; `facets` reads the object's true types
+            // a `before` hook in the deleter's identity on every document delete: a standalone
+            // document is deleted with `delete@dms:Document`; `facets` reads the object's true
+            // types, impersonated only when the first checks do not decide
             "guardDocument" if params.get("on").and_then(Value::as_str) == Some("delete") => {
-                let facets = conn.impersonate(CARRIER_FACETS)?;
-                dms_logic::content::guard_delete(&caller, &Kernel(&facets), &|| guard_carriers(conn), &params)
+                let read = |id: &str| -> Result<Value, String> {
+                    let facets = conn.impersonate(CARRIER_FACETS)?;
+                    parse(facets.get(id)?)
+                };
+                dms_logic::content::guard_delete(&caller, &read, &|| guard_carriers(conn), &params)
             }
             // a `before` hook in the writer's identity on every document write: the carriers are
             // looked up only for a write that gives `contentPending`

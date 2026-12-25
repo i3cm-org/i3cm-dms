@@ -487,15 +487,17 @@ a channel needs `create@dms:Channel` anyway. See the drone contract, section 10.
 
 ### Hook `guardDocument` on `delete` (since 0.7.0-alpha.15)
 
-Before a document (also of a subtype) is deleted, in the deleter's identity. From kernel
-0.13.0-alpha.5 a right to delete `*` or one readable type an object carries deletes the whole
-object; the preparation responsible's `delete` on the failure types would then delete documents.
-The hook passes a caller with `delete@dms:Document` on the object (clerks, the carrier `system`),
-the module's carriers, and, for an object of another module's subtype of `dms:Document` (read as
-the carrier `facets`: it carries no explicit `dms:Document`), a caller with `delete` on each of its
-explicit types outside `dms` (that module's own rule, as up to kernel 0.13.0-alpha.4). An object the
-carrier cannot read is left to the kernel. Anyone else gets `rights.denied` (404, the module's
-status for a missing right). Decision of this version, to be confirmed.
+Before a document (also of a subtype) is deleted, in the deleter's identity: the module's own rule
+for deleting a document, which holds whatever the kernel's rule is. A standalone document is
+deleted with `delete@dms:Document` on it (clerks, the carrier `system`) or by the module's
+carriers; a right on a type attached to it later (a facet, a work or failure type, such as those
+the preparation responsible resolves) does not delete it. An object of another module's subtype
+of `dms:Document` (read as the carrier `facets`: it carries no explicit `dms:Document`) is deleted
+by a caller with `delete` on one of its explicit types outside `dms` and the task part; which of
+them counts is that module's and the kernel's rule (for comparison: the kernel's rule for 0.13.0-beta.1 is that deleting or freezing a whole object needs the right on `*` or on a type the object has carried since its creation, facets and failure types not counting (an interim rule until profiles without types)). An object the carrier cannot read
+is left to the kernel. Anyone else gets `rights.denied` (status 404 in the module's error, its
+status for a missing right). An error of a rights question fails the delete. Decision of this
+version, to be confirmed.
 
 ### Scanners (since 0.7.0-alpha.3)
 

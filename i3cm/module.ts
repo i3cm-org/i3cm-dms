@@ -553,11 +553,11 @@ export const hooks: HookDef[] = [
   { type: "dms:Document", on: "create", phase: "before", op: "guardDocument" },
   { type: "dms:Document", on: "update", phase: "before", op: "guardDocument" },
   /**
-   * Deleting a document (also of a subtype): from kernel 0.13.0-alpha.5 a right to delete one type
-   * an object carries deletes the whole object, so a right on a facet or work type of a document
-   * (the failure types the preparation responsible resolves) would delete the document. The guard
-   * lets through `delete@dms:Document`, the module's carriers, and for another module's subtype
-   * `delete` on each of its explicit types outside `dms`; anyone else gets `rights.denied`.
+   * Deleting a document (also of a subtype), the module's own rule whatever the kernel's: a
+   * standalone document is deleted with `delete@dms:Document` or by the module's carriers; a right
+   * on a type attached later (a facet, a work or failure type, such as those the preparation
+   * responsible resolves) does not delete it. Another module's subtype is deleted with `delete` on
+   * one of its own explicit types. Anyone else gets `rights.denied`.
    */
   { type: "dms:Document", on: "delete", phase: "before", op: "guardDocument" },
 ];

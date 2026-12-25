@@ -48,22 +48,29 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   - Clerks may delete, and the module's carrier keeps, the new types; `dms:preparationResponsible`
     reads them with their versions and resolves their failures. A module that freezes documents
     of `dms` needs `freeze` on `dms:EInvoiceLog`.
-- **Deleting a document needs `delete@dms:Document`** (hook `guardDocument` on `delete`).
-  Kernel 0.13.0-alpha.5 lets a right to delete one type an object carries delete the whole object;
-  a right on a facet or work type of a document (the preparation responsible's `delete` on the
-  failure types) would then delete documents. The hook passes `delete@dms:Document`, the module's
-  carriers, and for another module's subtype of `dms:Document` `delete` on each of its own explicit
-  types; anyone else gets `rights.denied` (404). Assumption, to be confirmed.
 
 ### Upgrade notes
 
 - On kernel 0.13.0-alpha.4 an account of another module that deletes a standalone document of a
   channel whose switch is on needs `delete` on `dms:EInvoicePending`, `dms:EInvoicePendingFailure`
-  and `dms:EInvoiceLog` as well (kernel 0.13.0-alpha.5 relaxes this), as it needs `freeze` on
-  `dms:EInvoiceLog` to freeze one.
+  and `dms:EInvoiceLog` as well (a later kernel no longer counts facets and failure types), as it
+  needs `freeze` on `dms:EInvoiceLog` to freeze one.
+- Deleting documents: an account that deleted standalone documents without
+  `delete@dms:Document`, holding `delete` only on a type attached to them later (such as the
+  failure types), is refused now; give it `dms:clerk` (or `delete@dms:Document`) where it is to
+  delete. Clerks, the module's carriers and other modules deleting their own subtypes are not
+  affected.
 
 ### Changed
 
+- **A standalone document is deleted with `delete@dms:Document`** (hook `guardDocument` on
+  `delete`): the module's own rule, which holds whatever the kernel's rule for deleting a whole
+  object is. Also allowed: the module's carriers, and for another module's subtype of
+  `dms:Document` a caller with `delete` on one of its own explicit types (outside `dms` and the
+  task part). A right on a type attached to a document later (a facet, a work or failure type,
+  such as those `dms:preparationResponsible` resolves) does not delete it. Anyone else gets
+  `rights.denied`, status 404 in the module's error (the module's status for a missing right). An
+  error of a rights question fails the delete. Assumption, to be confirmed.
 - The text of the error `dms.failure_open` names the work in general (it is now answered for
   unpacking and for the reading of e-invoices).
 

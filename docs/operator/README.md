@@ -131,9 +131,12 @@ documents of `dms` needs `freeze` on the new type `dms:EInvoiceLog` as well, and
 be frozen while it carries `dms:EInvoicePending`. Likewise, on kernel 0.13.0-alpha.4 an account of
 another module that deletes a standalone document of a switched-on channel needs `delete` on
 `dms:EInvoicePending`, `dms:EInvoicePendingFailure` and `dms:EInvoiceLog` besides the document's
-own type (kernel 0.13.0-alpha.5 relaxes this). New: deleting a document needs `delete@dms:Document`
-(or, for another module's subtype, `delete` on its own types); a right on an attached type alone is
-refused with `rights.denied`. The profile `dms:einvoiceReader` is declared at the empty room
+own type (a later kernel no longer counts facets and failure types). New, the module's own rule
+whatever the kernel's: a standalone document is deleted with `delete@dms:Document` (or by a module
+carrier; another module's subtype with `delete` on one of its own types); a right only on a type
+attached later is refused with `rights.denied` (status 404). An account that deleted standalone
+documents without `delete@dms:Document`, holding `delete` only on types attached later (such as
+the failure types), can no longer do so: give it `dms:clerk` where it is to delete. The profile `dms:einvoiceReader` is declared at the empty room
 `dms-nobody`: assign it at the rooms of the channels it reads. From an earlier version: first follow the section for 0.7.0-alpha.14.
 
 ## Upgrading to 0.7.0-alpha.14

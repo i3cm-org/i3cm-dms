@@ -339,23 +339,26 @@ pub fn guard_document(caller: &dyn Host, system: &dyn Host, carriers: &[String],
     ))
 }
 
-/// `guardDocument` on `delete` (phase `before`, in the deleter's identity). The kernel lets a
-/// whole object be deleted by whoever has `delete` on `*` or on one readable type it carries
-/// (from 0.13.0-alpha.5): a right on a facet or a work type of a document (such as the failure
-/// types the preparation responsible resolves) would then delete the document. Passes:
+/// `guardDocument` on `delete` (phase `before`, in the deleter's identity): the module's own rule
+/// for deleting a document, whatever the kernel's rule for deleting a whole object is. A
+/// standalone document is deleted with `delete@dms:Document`; a right on a type attached to it
+/// later (a facet, a work or failure type, such as those the preparation responsible resolves)
+/// does not delete it. Passes:
 ///
 /// 1. a caller with `delete@dms:Document` on the object (clerks, the carrier `system`);
 /// 2. the module's carriers (`carriers`, looked up only when 1 does not hold);
 /// 3. for an object of another module's subtype of `dms:Document` (it carries no explicit
-///    `dms:Document`, read as `facets`, which reads every type): a caller with `delete` on every
-///    explicit type of the object outside `dms` and the task part (`tasks:Task` and its marks name
-///    no owner) (the other module's own rule, as before 0.13.0-alpha.5);
-/// 4. an object `facets` cannot read (gone): the kernel answers.
+///    `dms:Document`; read with `read`, as the carrier `facets`, which reads every type): a caller
+///    with `delete` on one of its explicit types outside `dms` and the task part (`tasks:Task` and
+///    its marks name no owner). Which of them counts is that module's and the kernel's rule;
+///    `dms` only keeps its own facets from counting;
+/// 4. an object `read` does not find (gone): the kernel answers.
 ///
-/// Anyone else is refused with `rights.denied` (404, as the module answers a missing right).
+/// Anyone else is refused with `rights.denied` (status 404 in the module's error, as the module
+/// answers a missing right). An error of a rights question is returned.
 pub fn guard_delete(
     caller: &dyn Host,
-    facets: &dyn Host,
+    read: &dyn Fn(&str) -> Result<Value, String>,
     carriers: &dyn Fn() -> Result<Vec<String>, String>,
     params: &Value,
 ) -> Result<Value, String> {
@@ -365,14 +368,14 @@ pub fn guard_delete(
         .and_then(Value::as_str)
         .or_else(|| op.get("id").and_then(Value::as_str))
         .unwrap_or("");
-    if caller.may(id, &format!("delete@{DOCUMENT}")).unwrap_or(false) {
+    if caller.may(id, &format!("delete@{DOCUMENT}"))? {
         return Ok(json!({}));
     }
     let me = caller.me()?;
     if carriers()?.contains(&me) {
         return Ok(json!({}));
     }
-    let view = match facets.get(id) {
+    let view = match read(id) {
         Ok(v) => v,
         Err(e) if crate::is_not_found(&e) => return Ok(json!({})),
         Err(e) => return Err(e),
@@ -393,8 +396,12 @@ pub fn guard_delete(
         .filter(|t| !t.starts_with("dms:") && !crate::task::is_task_type(t))
         .collect();
     let subtype = !explicit.contains(&DOCUMENT) && !own.is_empty();
-    if subtype && own.iter().all(|t| caller.may(id, &format!("delete@{t}")).unwrap_or(false)) {
-        return Ok(json!({}));
+    if subtype {
+        for t in &own {
+            if caller.may(id, &format!("delete@{t}"))? {
+                return Ok(json!({}));
+            }
+        }
     }
     Err(error(
         "rights.denied",
