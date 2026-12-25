@@ -549,3 +549,27 @@ fn an_implied_type_names_no_owner() {
     assert_eq!(err(&e)["error_id"], "rights.denied", "{e}");
     assert!(s.ops().is_empty() && c.ops().is_empty());
 }
+
+#[test]
+fn a_type_attached_to_a_channel_of_dms_names_no_owner() {
+    // a channel made by createChannel: its room lies below the module room; a module that
+    // attached its own type to it does not own it
+    let mut s = carrier(doc(&["r-made"], Some("c-made")))
+        .with("c-made", channel("c-made", "r-made", None))
+        .with("r-made", room("r-made", json!({ "channel": ["c-made"], "parent": ["r-dms"] })));
+    s.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody", "dms-work": "r-work" });
+    let mut c = demo();
+    c.views.insert(
+        "c-made".into(),
+        json!({ "id": "c-made", "types": [{ "type": "demo:DemoChannel" }, { "type": "dms:Channel" }] }),
+    );
+    let e = release(&c, &s, json!({ "id": ID, "room": "r-conf" })).unwrap_err();
+    assert_eq!(err(&e)["error_id"], "rights.denied", "{e}");
+    assert!(s.ops().is_empty() && c.ops().is_empty());
+    let s = carrier(doc(&["r-conf"], None))
+        .with("c-made", channel("c-made", "r-made", None))
+        .with("r-made", room("r-made", json!({ "channel": ["c-made"], "parent": ["r-dms"] })));
+    let e = ret(&c, &s, back("c-made", "r-conf")).unwrap_err();
+    assert_eq!(err(&e)["error_id"], "rights.denied", "{e}");
+    assert!(s.ops().is_empty() && c.ops().is_empty());
+}

@@ -63,7 +63,7 @@ fn denied_caller() -> String {
 fn denied_channel(channel: &str) -> String {
     error(
         "rights.denied",
-        "the channel carries no type of the calling module",
+        "the channel carries no type of the calling module or was not adopted by it",
         json!({ "channel": channel, "hint": "only the module that adopted a channel releases its documents and returns them to it" }),
     )
 }
@@ -74,7 +74,19 @@ fn denied_channel(channel: &str) -> String {
 fn of_module(caller: &dyn Host, system: &dyn Host, channel: &str, module: &str) -> bool {
     let mut types = caller.get(channel).map(|v| module_types(&v, true)).unwrap_or_default();
     types.extend(system.get(channel).map(|v| module_types(&v, true)).unwrap_or_default());
-    types.iter().any(|t| t.split_once(':').is_some_and(|(ns, _)| ns == module))
+    types.iter().any(|t| t.split_once(':').is_some_and(|(ns, _)| ns == module)) && adopted(system, channel)
+}
+
+/// Whether the channel was adopted: its room is not one the module made below the module room
+/// ([`crate::channel::dms_room_checked`]; a read that fails counts as "made by dms"). A type of
+/// another module attached to a channel of dms (`createChannel`) does not make that module the
+/// channel's owner. A channel without a readable room passes here and is refused later with
+/// `dms.bad_channel`, before anything is written.
+fn adopted(system: &dyn Host, channel: &str) -> bool {
+    match read_channel(system, channel).and_then(|(_, ch)| ch.room) {
+        Some(r) => crate::channel::dms_room_checked(system, &r) == Ok(false),
+        None => true,
+    }
 }
 
 /// The document `id`, read by the caller (its error passes through, as in `file`) and by the

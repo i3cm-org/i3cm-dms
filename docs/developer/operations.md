@@ -739,7 +739,10 @@ an explicit type of that module's namespace, counted as `adoptChannel` counts
 the owner's types: explicit types outside `dms` only, not the implied ones of
 supertypes, never the task part `tasks:Task`, which names no owner, and here
 also no type the view marks `implied` (read
-as the caller, who reads its own types, and as the carrier of `dms`). Everyone
+as the caller, who reads its own types, and as the carrier of `dms`). The
+channel must also be adopted: its room is not one `dms` made below the module
+room. A type of another module attached to a channel made by `createChannel`
+does not make that module the channel's owner. Everyone
 else, also a person with every right, gets `rights.denied` (404) before
 anything is written; for `returnToChannel` also at a channel of another
 module. **The operations are meant for module code, not for REST:** a call
