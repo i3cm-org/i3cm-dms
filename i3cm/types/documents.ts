@@ -522,3 +522,22 @@ export class Binder {
   description?: string;
   items!: Ref<Document, "binders">[];
 }
+
+/**
+ * The documents assigned to an object from outside: attached to an object of any type, also of
+ * another module, by the module's carrier only (`dms:assign`, `dms:unassign`). `assigned` is a
+ * datum of the object: assigning needs the right to write the object and to read the document, so
+ * a frozen document can be assigned as well, and the object gets a new version, not the document.
+ * Every document shows the objects it is assigned to at the opposite end `assignedTo`. A frozen
+ * object keeps its documents as they were. `concerns` stays the document's own list of the objects
+ * it concerns. The module knows only this type: a field for documents that another module declares
+ * on its own type is that module's business. Only the carrier `facets` writes it, and no profile of
+ * people names it (a person who reads one part of an object reads the whole object); people list
+ * the assigned documents with `dms:assigned`. An assignment does not keep the document from being
+ * deleted: deleting it ends the link, and the type then stays attached, empty; a frozen object
+ * keeps showing the document as it was when the object was frozen.
+ */
+@ns("dms")
+export class Documents {
+  assigned!: Ref<Document, "assignedTo">[];
+}

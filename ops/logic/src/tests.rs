@@ -1,3 +1,4 @@
+mod assign;
 mod channel;
 mod checks;
 mod content;

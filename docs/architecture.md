@@ -97,8 +97,9 @@ for the module. The module has these carriers:
   caller creates the channel directly in the new room.
 - `readers` (profile `readerGrantor`): the assignments of a channel's readers at its room.
 - `facets` (profile `facetKeeper`): attaches `dms:Channel` to an object of another module
-  (`adoptChannel`). The kernel lets only a reader of an object change its types, and `system` reads
-  no type of another module, so this carrier reads every type; it writes nothing else.
+  (`adoptChannel`), and `dms:Documents` to an object of any type, with its links (`assign`,
+  `unassign`). The kernel lets only a reader of an object change its types, and `system` reads no
+  type of another module, so this carrier reads every type; it writes nothing else.
 
 Carriers act only inside the module's operations and hooks. Their profiles are not meant for people
 or agents.

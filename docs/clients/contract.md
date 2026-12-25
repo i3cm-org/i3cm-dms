@@ -152,7 +152,8 @@ carrier of the module that adopted a channel calls them, from its own operations
 [../developer/operations.md](../developer/operations.md#releasefromchannel-and-returntochannel-since-070-alpha4)).
 
 Since 0.6.0-alpha.1: `reportChannel` and `myChannels` join **ingest**, `createChannel` and `setChannelState` join
-**admin** (section [3.3](#33-channels)); since 0.7.0-alpha.1 `resolveChannel` joins **admin**.
+**admin** (section [3.3](#33-channels)); since 0.7.0-alpha.1 `resolveChannel` joins **admin**, and since 0.7.0-alpha.9 `assign`, `unassign` and
+`assigned` (section [4.1](#41-ingest)) join **ingest**.
 
 A third feature set, **drone**, has its own contract ([../drones/contract.md](../drones/contract.md)).
 
@@ -822,6 +823,63 @@ document's rooms: if it lies in `room` and not in `from`, the item is `done`.
 | 404 | `rights.denied` | `skip`, `rights_denied` (rights may differ per document), with the base's stop threshold | — |
 | 400 | `dms.bad_params` with `param = "from"` after a lost answer | check the rooms, see above | — |
 
+#### `assign`, `unassign` and `assigned` (since 0.7.0-alpha.9)
+
+```json
+{"id": "<object id>", "document": "<document id>"}
+```
+
+`assign` assigns a document to an object of any type, also of another module; `unassign` ends the
+assignment. The link lies at the object, in the type `dms:Documents` (`assigned`; the document
+shows the object at `assignedTo`), which only the module's carrier writes: it attaches
+the type when needed and detaches it when no document is left. Objects of the kernel's own
+structure take no documents (`dms.bad_target`): rooms, groups and group memberships, accounts (person, agent, drone) and drone configurations, delegations, assignments, modules, profiles and registered keys, person settings, module configurations and tenant settings, tokens and invitations, backup scopes, generators and their templates, hosts, deployments, registry entries and installs; also objects in a person's own room or a module's park room. Persons and
+companies of the base (`base:Person`, `base:Company`) take documents. The object must not be frozen; the document may
+be. The carrier writes in one order bound to the object's version. `dms` knows only
+`dms:Documents`: a field for documents on another module's own type is written through that
+module.
+
+**Rights.** The caller reads the object and the document. While the object does not carry
+`dms:Documents`, the caller needs write on every explicit type of the object (the kernel's
+`may(id, "write")`). Once it carries the type, the caller needs write on every other explicit type
+of the object, apart from `dms:Documents`, also on types the caller cannot read.
+
+Answer: `{"id": "<object id>", "document": "<document id>", "changed": true}`; `changed` is
+`false` when there was nothing to do (already assigned, or not assigned).
+
+An assignment does not protect the document from deletion: deleting the document ends the link
+(the object gets a new version). When the last assigned document is deleted, `dms:Documents` stays
+attached and empty. A frozen object keeps the link and shows the deleted document in the state it
+had when the object was frozen (kernel 0.13.0-alpha.2 or later; earlier kernels refuse to delete
+such a document).
+
+**Repeat behaviour.** Idempotent: a repeat finds the document assigned (or not) and answers
+`changed: false`.
+
+| Status | Error id or answer | Class | Attempt |
+|---|---|---|---|
+| 200 | `{id, document, changed}` | `done` | — |
+| 404 | `dms.bad_target` | `stop` (also for an object the caller cannot read, for an object of the kernel's structure, and where the kernel refuses the attach: `assignment.fixed`, `object.fixed_room`, `personal.type_not_allowed`, `park.type_not_allowed`, `base.managed`) | — |
+| 404 | `dms.bad_document` | `stop` (also for a document the caller cannot read) | — |
+| 409 | `dms.not_a_document` | `stop` (the object named as `document` is no document) | — |
+| 409 | `dms.target_frozen` | `stop`: the object is frozen | — |
+| 404 | `rights.denied` | base: `skip`, `rights_denied` (an object the caller reads but may not write) | — |
+| 400 | `dms.bad_params` (no `id` or `document`, or both the same) | `stop` | — |
+| 400 | `dms.no_version` | `stop`: the object was read without its version; nothing was written | — |
+| 409 | `version.changed` | base reading: another call wrote the object at the same time; repeat (`params.objects` is left out) | no |
+| 409 | `lock.held` | base reading (section 6) | no |
+
+`assigned` lists the assigned documents:
+
+```json
+{"id": "<object id>", "offset"?: 0}
+```
+
+Answer: `{"id": "<object id>", "documents": ["<document id>"], "hidden": 1, "next"?: 100}`. Needs
+the right to read the object (otherwise `dms.bad_target`, 404). Up to 100 links per call from
+`offset`; `documents` are those the caller reads, `hidden` counts the others without ids. Call
+again with `offset = next` until `next` is absent. Reading only; repeatable.
+
 ### 4.2 drone
 
 The operations of the feature drone are described in the drone contract
@@ -1398,4 +1456,5 @@ each case's name:
 | 0.7.0-alpha.2 | Section 6: writing new content to an archive while it is being unpacked is answered `lock.held` (the unpacker's lock lies on the archive since 0.7.0-alpha.1); read it as any `lock.held` of someone else: wait until `params.expires` and repeat. Before 0.7.0 new content did not wait for an unpacker. |
 | 0.7.0-alpha.3 (unreleased) | **Contract change for ingesters:** the parameter `source` of `import` is gone; a call that sends it is refused with `dms.bad_params` (`params.param: "source"`) and stores nothing. Send the same id as `channel`: a scan source is a channel with the same id. `createScanSource` and `deleteScanSource` are gone: a scanner is a channel created with `createChannel` (`kind: "scanner"`) and deleted with `deleteChannel`. The profiles `sourceReader` and `sourceAdmin` are deprecated (the rights of `channelReader` and `channelAdmin`); the view `dms:sources` is gone. |
 | 0.7.0-alpha.8 (2026-12-25) | `releaseChannel` between modules: the module that adopted a channel gives it up (section 3.3, "Giving a channel up"), with `dryRun` for its delete dialog. New error `dms.channel_active` (409); readers and released documents end in pages of 100 (`more`, `next`). `dms.source_in_use` and `dms.channel_foreign_documents` now carry status 409, as this contract named them; the module answered 400 before. |
+| 0.7.0-alpha.9 (unreleased): assigned documents | `assign`, `unassign` and `assigned` (feature **ingest**): a document is assigned to an object of any type through the type `dms:Documents` at the object, also a frozen document; the object must not be frozen (`dms.target_frozen`); `dms.bad_target` (also objects of the kernel's structure; persons and companies take documents), `dms.bad_document`, `dms.no_version`. Only the module's carrier writes the type; `assigned` lists the documents the caller reads and counts the others. No delete protection through an assignment yet. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

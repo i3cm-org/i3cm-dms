@@ -62,7 +62,8 @@ assignment names, and in the rooms below it.
 carriers `system`, `rooms`, `readers` and `facets`, which act only inside the module's operations and
 hooks. They are not meant for other accounts. `facetKeeper` (since 0.7.0-alpha.9) **reads every
 object of the tenant**: `adoptChannel` attaches `dms:Channel` to an object of another module, and
-the kernel lets only a reader of an object change its types. It creates nothing but that type.
+the kernel lets only a reader of an object change its types. It creates nothing but that type and
+`dms:Documents`, the documents assigned to an object (`assign`, `unassign`).
 **Never assign `facetKeeper` to a person or another account**: whoever holds it reads everything
 in the tenant, in every room.
 
