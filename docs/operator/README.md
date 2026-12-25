@@ -31,6 +31,7 @@ render and unpack documents.
 | 0.7.0-alpha.6 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.7 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.8 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.9 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -110,9 +111,18 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.7.0-alpha.8
+## Upgrading to 0.7.0-alpha.9
 
 > Not released yet; describes the state of the main line.
+
+From 0.7.0-alpha.8: upgrade the module; no data changes and no `upgradeStock` step. A new carrier
+`facets` with the profile `facetKeeper` appears; the profile reads every object of the tenant and
+is never assigned to a person. The upgrade is required before running on kernel 0.13.0-alpha.2 or
+later if other modules adopt existing objects (`adoptChannel`): on these kernels the module's
+attach of `dms:Channel` failed before. From an earlier version: first follow the section for
+0.7.0-alpha.8.
+
+## Upgrading to 0.7.0-alpha.8
 
 From 0.7.0-alpha.7: upgrade the module; no data changes. The new operation `releaseChannel` is
 called only by other modules. From an earlier version: first follow the section for
