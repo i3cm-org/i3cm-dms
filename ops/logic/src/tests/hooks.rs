@@ -213,7 +213,7 @@ fn a_deleted_document_takes_records_with_an_open_task_along() {
     let f = carrier("application/pdf", &[], vec![given_up, record(UR, "urec-1", json!({}))]);
     let out = on_gone(&f, &json!({ "id": ID, "filter": "stored", "deleted": true })).unwrap();
     assert_eq!(out, json!({ "deleted": 2 }));
-    let mut want = crate::task::detach_ops(RREC);
+    let mut want = vec![json!({ "op": "detach", "id": RREC, "type": "tasks:Task" })];
     want.push(json!({ "op": "delete", "id": RREC }));
     want.push(json!({ "op": "delete", "id": "urec-1" }));
     assert_eq!(f.ops(), want);
@@ -313,7 +313,7 @@ fn md_written_after_giving_up_takes_the_task_off() {
     let mut f = carrier("application/pdf", &[], vec![rec]);
     f.views.remove(ID);
     on_gone(&f, &json!({ "id": ID, "deleted": true })).unwrap();
-    let mut want = crate::task::detach_ops(RREC);
+    let mut want = vec![json!({ "op": "detach", "id": RREC, "type": "tasks:Task" })];
     want.push(json!({ "op": "delete", "id": RREC }));
     assert_eq!(f.ops(), want);
 }

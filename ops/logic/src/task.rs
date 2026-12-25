@@ -32,7 +32,8 @@
 //!
 //! **Before a delete.** Wherever the module deletes an object that can carry a task part (its
 //! records, failure marks and channels, and documents, parts and images, to which anyone may have
-//! attached a task), the same order detaches `tasks:Task` first ([`before_delete`]), from the view
+//! attached a task), the same order detaches `tasks:Task` first ([`before_delete`], the detach
+//! alone: the kernel ends the task's links with it), from the view
 //! read immediately before the delete: from `tasks` 0.8 an open task carries marks the kernel would
 //! ask `delete` on, and the detach takes them with it. The part goes with its object as before;
 //! only the order of the steps is new. A part with the role of another module (only its carrier
@@ -304,17 +305,29 @@ pub fn detach_ops(id: &str) -> Vec<Value> {
     ops
 }
 
-/// The operations to put in front of the delete of object `id`, read as `view` immediately before
-/// (after every order of the call that changed its task part): the detach of its task part
-/// ([`detach_ops`]) when it carries one the module's carrier can take off. From `tasks` 0.8 an
-/// open task, or one with a role, carries the marks `tasks:Open` (and `tasks:Escalation` once
-/// escalated), and the kernel asks `delete` on every type of an object it deletes, the marks
-/// included, which the carrier does not hold; a detach of `tasks:Task` takes the marks with it, in
-/// the same order. With `tasks` 0.7 the detach is just as valid.
+/// The operation to put in front of the delete of object `id`, read as `view` immediately before
+/// (after every order of the call that changed its task part): the detach of its task part when it
+/// carries one the module's carrier can take off. From `tasks` 0.8 an open task, or one with a
+/// role, carries the marks `tasks:Open` (and `tasks:Escalation` once escalated), and the kernel
+/// asks `delete` on every type of an object it deletes, the marks included, which the carrier does
+/// not hold; a detach of `tasks:Task` takes the marks with it, in the same order. With `tasks` 0.7
+/// the detach is just as valid.
+///
+/// The detach alone, without the unlinks of [`detach_ops`]: the kernel (since 0.12.9; the module
+/// needs 0.13.0) ends the links of a type it detaches, and an unlink by end name is refused
+/// (`path.ambiguous`) where another type of the object has an end of the same name, such as
+/// `concerns` of `dms:Document` or `parent` of `base:Room`.
 ///
 /// Empty without a task part, for a part with the role of another module (only that module's
 /// carrier takes it off), and for one with a `parent`, subtasks or a `recurrence`: `dms` leaves such
-/// a task alone. Then the delete goes alone, as before, and the kernel decides. A part the carrier cannot see is not in its view and is not detached either.
+/// a task alone. Then the delete goes alone, as before, and the kernel decides. A part the carrier
+/// cannot see is not in its view and is not detached either.
+///
+/// The view lists the links of all types of the object by end name, one list per name, so a task's
+/// `parent` cannot be told from an end `parent` of another type. The check is conservative: any
+/// link at `parent` or `subtasks` counts as the task's, and the delete goes alone, except on a
+/// room, whose own end `parent` (`base:Room`) every room but the root has: there only `subtasks`
+/// and the recurrence count (a task under a parent is refused on objects of modules anyway).
 pub fn before_delete(id: &str, view: &Value) -> Vec<Value> {
     let part = view
         .get("parts")
@@ -327,19 +340,16 @@ pub fn before_delete(id: &str, view: &Value) -> Vec<Value> {
     if !role.is_empty() && !role.starts_with("dms:") {
         return vec![];
     }
-    // a room's own end `parent` (`base:Room`) has the name of the task's: on a room it is not the
-    // task's, and the detach leaves it (the kernel ends the task's own links with the detach)
-    let room = has_type(view, crate::ROOM);
-    let ends: &[&str] = if room { &["subtasks"] } else { &["parent", "subtasks"] };
+    let ends: &[&str] = if has_type(view, crate::ROOM) {
+        &["subtasks"]
+    } else {
+        &["parent", "subtasks"]
+    };
     let recurrence = attribute(view, TASK, "recurrence").is_some_and(|v| !v.is_null());
     if recurrence || ends.iter().any(|e| !listed(view, e).is_empty()) {
         return vec![];
     }
-    let mut ops = detach_ops(id);
-    if room {
-        ops.retain(|o| o["end"] != "parent");
-    }
-    ops
+    vec![json!({ "op": "detach", "id": id, "type": TASK })]
 }
 
 /// The delete of object `id`, read as `view` immediately before, with [`before_delete`] in front

@@ -14,9 +14,10 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   carrier does not hold. Every delete of the module that can meet a task part (its own task on a
   channel in `deleteChannel`, on rendering and unpacking records, on failure marks of
   `upgradeStock`; and a task anyone attached to a document, a part of an archive or an image) was
-  refused, and with it the whole order. Now the same order takes `tasks:Task` off first, with its
-  links, right before the delete (the marks go with it), from the object as read immediately
-  before. Nothing else changes: the task went with its object before, and does now. This holds for
+  refused, and with it the whole order. Now the same order detaches `tasks:Task` right before the
+  delete (the marks go with it; the kernel ends the task's links with the detach, so no unlink is
+  ordered, which would be ambiguous at an end such as `concerns` that a document has as well), from
+  the object as read immediately before. Nothing else changes: the task went with its object before, and does now. This holds for
   objects in the rooms `dms` and `dms-work`, where the carrier holds `delete` on `tasks:Task`;
   elsewhere (the rooms documents are filed into) the delete of an object with an open task stays
   refused until the task's owner takes the task off, as before. A task with the role of another

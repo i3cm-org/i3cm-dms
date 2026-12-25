@@ -401,7 +401,9 @@ of the module with a parent, subtasks or a recurrence, is never written,
 detached or doubled. A write the carrier may not make (`may` refuses
 `create`, `write` or `delete` on `tasks:Task`) is skipped; the object's own
 write stands. An object deleted takes its task part with it: since
-0.7.0-alpha.14 the module orders the `detach` of `tasks:Task` (with its links)
+0.7.0-alpha.14 the module orders the `detach` of `tasks:Task` alone (the kernel
+ends the task's links with it; an unlink by end name would be ambiguous where
+another type has an end of the same name, such as `concerns` of documents)
 right before the delete, in the same order, from the object as read
 immediately before; from `tasks` 0.8 an open task carries the marks
 `tasks:Open` and `tasks:Escalation`, which the kernel would ask `delete` on and

@@ -622,14 +622,14 @@ fn delete_channel_detaches_the_modules_open_task_first() {
     let out = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap();
     assert_eq!(out, json!({ "id": CH, "room": ROOM, "readers": 1 }));
     let mut want = vec![json!({ "op": "unlink", "id": CH, "end": "channelReaders", "target": "g1" })];
-    want.extend(crate::task::detach_ops(CH));
+    want.push(json!({ "op": "detach", "id": CH, "type": "tasks:Task" }));
     want.push(json!({ "op": "delete", "id": CH }));
     want.push(json!({ "op": "delete", "id": ROOM }));
     assert_eq!(system.orders.borrow().len(), 1);
     assert_eq!(system.orders.borrow()[0], Value::Array(want));
 
     // the kernel's refusal of the channel's delete (after the unlink and the detach) names the type
-    let at = 1 + crate::task::detach_ops(CH).len() as u64;
+    let at = 2;
     let mut system = host(vec![with_open_task(&["g1"])]);
     system.fail_orders = Some(crate::error(
         "rights.denied",
@@ -666,8 +666,8 @@ fn delete_channel_detaches_a_task_on_its_room_first() {
         json!({ "op": "unlink", "id": CH, "end": "channelReaders", "target": "g1" }),
         json!({ "op": "delete", "id": CH }),
     ];
-    // the room's own end `parent` is not the task's: left to the kernel
-    let detach: Vec<Value> = crate::task::detach_ops(ROOM).into_iter().filter(|o| o["end"] != "parent").collect();
+    // the room's own end `parent` is no parent of the task
+    let detach = vec![json!({ "op": "detach", "id": ROOM, "type": "tasks:Task" })];
     want.extend(detach.clone());
     want.push(json!({ "op": "delete", "id": ROOM }));
     assert_eq!(system.orders.borrow()[0], Value::Array(want));

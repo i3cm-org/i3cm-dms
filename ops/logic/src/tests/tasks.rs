@@ -311,10 +311,10 @@ fn a_task_attached_again_carries_nothing_of_the_earlier_one() {
     assert_eq!(ops.len(), 1, "the attach alone: a detached type has no links left");
 }
 
-/// People link assignees and escalation on the module's task: the detach ends every link of the
-/// task part first (the kernel refuses to detach a type that still has links,
-/// `reference.type_lost`, which the fake models), so the settled object loses its task without
-/// error.
+/// People link assignees and escalation on the module's task: the detach of the sync ends every
+/// link of the task part first, and a bare detach (before a delete) passes as well, as the kernel
+/// since 0.12.9 ends the links of a type it detaches (which the fake models); an end of another
+/// type of the object with the same name stays.
 #[test]
 fn a_task_with_links_is_detached_without_error() {
     let mut v = mark(Some(json!({ "subject": "s", "status": "open", "role": ROLE_STOCK })));
@@ -327,13 +327,29 @@ fn a_task_with_links_is_detached_without_error() {
     assert_eq!(sync(&f, Kind::Mark, ID).unwrap(), Outcome::Detached);
     let after = f.state.borrow()[ID].clone();
     assert!(!crate::view::has_type(&after, TASK), "{after}");
-    // the fake refuses a bare detach with links, as the kernel does
+    // a bare detach ends the task's links itself
     let f = Fake {
         live: true,
         ..Fake::new(v)
     };
-    let e = f.order(&json!([{ "op": "detach", "id": ID, "type": TASK }])).unwrap_err();
-    assert!(e.contains("reference.type_lost"), "{e}");
+    f.order(&json!([{ "op": "detach", "id": ID, "type": TASK }])).unwrap();
+    let after = f.state.borrow()[ID].clone();
+    assert!(!crate::view::has_type(&after, TASK), "{after}");
+    assert!(after["references"].as_object().is_none_or(|r| r.is_empty()), "{after}");
+    // a document's own `concerns` stays; an unlink by that name is ambiguous there
+    let mut d = json!({ "id": "d1", "types": [{ "type": crate::DOCUMENT }, { "type": TASK }],
+        "parts": [{ "type": TASK, "attributes": { "subject": "s", "status": "open" } }],
+        "references": { "concerns": ["b1"], "assignees": ["acc-1"] } });
+    let f = Fake {
+        live: true,
+        ..Fake::default().with("d1", d.clone())
+    };
+    f.order(&json!([{ "op": "detach", "id": "d1", "type": TASK }])).unwrap();
+    assert_eq!(f.state.borrow()["d1"]["references"], json!({ "concerns": ["b1"] }));
+    d["id"] = json!("d2");
+    let f = Fake::default().with("d2", d);
+    let e = f.order(&json!([{ "op": "unlink", "id": "d2", "end": "concerns" }])).unwrap_err();
+    assert!(e.contains("\"path.ambiguous\""), "{e}");
 }
 
 /// A caller with the role responsible for the stock: `create` on the marks in the work room.
@@ -478,7 +494,7 @@ fn a_given_up_record_of_a_kind_the_new_content_has_not_loses_its_task() {
 /// parent, subtasks or a recurrence. The delete itself follows.
 #[test]
 fn a_task_part_is_detached_before_a_delete_where_the_carrier_may() {
-    use crate::task::{before_delete, delete_ops, deletions, detach_ops};
+    use crate::task::{before_delete, delete_ops, deletions};
     let delete = json!({ "op": "delete", "id": "m1" });
     assert!(before_delete("m1", &mark(None)).is_empty());
     assert_eq!(delete_ops("m1", &mark(None)), vec![delete.clone()]);
@@ -487,7 +503,7 @@ fn a_task_part_is_detached_before_a_delete_where_the_carrier_may() {
         if let Some(r) = role {
             t["role"] = json!(r);
         }
-        let mut want = detach_ops("m1");
+        let mut want = vec![json!({ "op": "detach", "id": "m1", "type": TASK })];
         assert_eq!(before_delete("m1", &mark(Some(t.clone()))), want, "{role:?}");
         want.push(delete.clone());
         let ops = delete_ops("m1", &mark(Some(t)));
@@ -513,7 +529,7 @@ fn a_task_part_is_detached_before_a_delete_where_the_carrier_may() {
 fn read_delete_ops_reads_first_and_returns_read_errors() {
     let task = json!({ "subject": "s", "status": "open", "role": ROLE_STOCK });
     let f = Fake::default().with("m1", mark(Some(task)));
-    let mut want = crate::task::detach_ops("m1");
+    let mut want = vec![json!({ "op": "detach", "id": "m1", "type": "tasks:Task" })];
     want.push(json!({ "op": "delete", "id": "m1" }));
     assert_eq!(crate::task::read_delete_ops(&f, "m1").unwrap(), want);
     assert_eq!(

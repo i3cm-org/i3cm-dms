@@ -2891,7 +2891,7 @@ fn a_final_mark_carries_its_task_and_goes_with_it() {
     sync(&mut f);
     let out = upgrade_stock(&clerk(), &f, &json!({ "retryFailed": true })).unwrap();
     assert_eq!(out["failures"]["cleared"], 1);
-    let mut want = crate::task::detach_ops("uf1");
+    let mut want = vec![json!({ "op": "detach", "id": "uf1", "type": "tasks:Task" })];
     want.push(json!({ "op": "delete", "id": "uf1" }));
     let order = f
         .orders

@@ -152,6 +152,15 @@ pub struct Fake {
     pub detached: Rc<RefCell<Detached>>,
 }
 
+/// Ends of the types of the fake's objects that carry the names of ends of `tasks:Task`:
+/// `concerns` of `dms:Document`, `parent` of `base:Room`.
+pub const SHARED_ENDS: [(&str, &str); 2] = [(crate::DOCUMENT, "concerns"), (crate::ROOM, "parent")];
+
+/// Whether another type of the object `v` has an end named `end` ([`SHARED_ENDS`]).
+pub fn owns_end(v: &Value, end: &str) -> bool {
+    SHARED_ENDS.iter().any(|(t, e)| *e == end && crate::view::has_type(v, t))
+}
+
 // the marks `tasks` 0.8 puts on an open task (`@requires(Task)`), detached with `tasks:Task`
 use crate::task::TASK_MARKS;
 
@@ -941,6 +950,23 @@ impl Fake {
                 Some("detach") if op["type"] == crate::task::TASK => {
                     detached.insert(id.to_string());
                 }
+                // an end name both the task and another type of the object have: the kernel cannot
+                // tell them apart (`path.ambiguous`)
+                Some("unlink") => {
+                    let end = op["end"].as_str().unwrap_or("");
+                    let ambiguous = crate::task::TASK_ENDS.contains(&end)
+                        && self
+                            .current(id)
+                            .is_some_and(|v| crate::view::has_type(&v, crate::task::TASK) && owns_end(&v, end));
+                    if ambiguous {
+                        self.poisoned.set(true);
+                        return Err(error(
+                            "path.ambiguous",
+                            "the end name belongs to more than one type of the object",
+                            json!({ "id": id, "end": end, "op_index": i }),
+                        ));
+                    }
+                }
                 Some("delete") if !detached.contains(id) => {
                     let mark = self
                         .current(id)
@@ -1093,20 +1119,15 @@ impl Fake {
                             json!({ "id": id, "type": t }),
                         ));
                     }
-                    // the kernel (up to 0.12.8) refuses to detach a type whose ends still hold links
-                    let ends: &[&str] = if t == crate::task::TASK { &crate::task::TASK_ENDS } else { &[] };
-                    // a room's own end `parent` is not the task's
-                    let room = crate::view::has_type(&v, crate::ROOM);
-                    if let Some(end) = ends
-                        .iter()
-                        .filter(|e| !(room && **e == "parent"))
-                        .find(|e| v["references"][**e].as_array().is_some_and(|a| !a.is_empty()))
-                    {
-                        return fail(error(
-                            "reference.type_lost",
-                            "the type still has links",
-                            json!({ "id": id, "type": t, "end": end }),
-                        ));
+                    // the kernel (since 0.12.9) ends the links of a type it detaches: those at the
+                    // ends of the task, not an end of the same name another type of the object has
+                    if t == crate::task::TASK {
+                        let own: Vec<&str> = crate::task::TASK_ENDS.iter().copied().filter(|e| owns_end(&v, e)).collect();
+                        if let Some(refs) = v["references"].as_object_mut() {
+                            for e in crate::task::TASK_ENDS.iter().filter(|e| !own.contains(e)) {
+                                refs.remove(*e);
+                            }
+                        }
                     }
                     // the kernel refuses to detach a host type while a type that requires it is
                     // attached (`type.precondition`)

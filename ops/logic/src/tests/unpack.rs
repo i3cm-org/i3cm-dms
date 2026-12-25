@@ -341,7 +341,7 @@ fn with_open_task(v: Value, role: Option<&str>) -> Value {
 
 /// The detach of the task part of `id`, then its delete.
 fn detached_and_deleted(id: &str) -> Vec<Value> {
-    let mut ops = crate::task::detach_ops(id);
+    let mut ops = vec![json!({ "op": "detach", "id": id, "type": "tasks:Task" })];
     ops.push(json!({ "op": "delete", "id": id }));
     ops
 }
@@ -353,7 +353,12 @@ fn detached_and_deleted(id: &str) -> Vec<Value> {
 /// the delete stays refused.
 #[test]
 fn a_part_with_an_open_task_is_detached_before_its_delete() {
-    let old = || with_open_task(stored("p-old", "b.pdf", &hex('b'), Some("old"), false), None);
+    // a link of its own at `concerns`: an unlink by a task end of that name would be ambiguous
+    let old = || {
+        let mut p = with_open_task(stored("p-old", "b.pdf", &hex('b'), Some("old"), false), None);
+        p["references"]["concerns"] = json!(["b1"]);
+        p
+    };
     let (caller, system) = hosts(archive("application/zip", &["p-old"]), vec![old()]);
     let e = crate::Host::order(&system, &json!([{ "op": "delete", "id": "p-old" }])).unwrap_err();
     assert!(e.contains("tasks:Open"), "{e}");

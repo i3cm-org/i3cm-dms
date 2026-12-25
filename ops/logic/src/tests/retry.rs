@@ -542,7 +542,7 @@ fn with_open_task(v: Value, role: &str) -> Value {
 
 /// The detach of the task part of `id`, then its delete.
 fn detached_and_deleted(id: &str) -> Vec<Value> {
-    let mut ops = crate::task::detach_ops(id);
+    let mut ops = vec![json!({ "op": "detach", "id": id, "type": "tasks:Task" })];
     ops.push(json!({ "op": "delete", "id": id }));
     ops
 }
@@ -586,6 +586,8 @@ fn retry_detaches_an_open_task_before_deleting_a_record() {
         // a task of an earlier version of `tasks`, without a role, open
         let mut p = part("p1", ID, false);
         p["parts"] = json!([]);
+        // a link of its own at `concerns`, which a task end of that name would make ambiguous
+        p["references"]["concerns"] = json!(["b1"]);
         with_open_task(p, "")
     });
     system.live = true;
