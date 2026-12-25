@@ -40,6 +40,21 @@ pub const UNLINK_PER_GONE: usize = 400;
 /// The hint for a delete that meets a drone's lock on a record.
 pub const HINT_LOCKED: &str = "a renderer or unpacker is working on this document; try again when its lock is released";
 
+/// [`on_gone`], and first the assignments of the deleted document ended as the carrier `facets`
+/// ([`crate::assign::end_assignments`]): a part with content deleted with its whole gets no delete
+/// hook of its own. The answer adds `unassigned` when some were ended.
+pub fn on_gone_with(system: &dyn Host, facets: &dyn Host, params: &Value) -> Result<Value, String> {
+    let ended = match params.get("id").and_then(Value::as_str) {
+        Some(id) if params.get("deleted").and_then(Value::as_bool) == Some(true) => crate::assign::end_assignments(facets, id)?,
+        _ => 0,
+    };
+    let mut out = on_gone(system, params)?;
+    if ended > 0 {
+        out["unassigned"] = json!(ended);
+    }
+    Ok(out)
+}
+
 pub fn on_gone(system: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = params.get("id").and_then(Value::as_str).ok_or_else(|| {
         error(

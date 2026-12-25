@@ -11,7 +11,9 @@
 //!   its view, or that the carrier cannot read any more (deleted earlier in the same order): the
 //!   hook on deleted documents with content (`onGone`) deletes those records in the same order, or
 //!   ends their link, so they never stand in the way at the end of the order. A record's link to a
-//!   live document without content counts like any other reference.
+//!   live document without content counts like any other reference. Nor do assignments
+//!   (`dms:Documents.assignedDocuments`): the hook after the delete of a document ends them in the
+//!   same order ([`crate::assign`]).
 //! * **Which object.** A reference names the object of the deleted set it points at (`target`): a
 //!   candidate itself, or a part or image deleted with it, which is followed up along `container`
 //!   and `document` to its candidate. When the answer cannot be attributed (references the carrier
@@ -166,6 +168,10 @@ impl Blocked {
 /// the same order (`onGone`). A live document without content keeps its records: they count.
 fn own(system: &dyn Host, b: &Value) -> bool {
     let t = b.get("type").and_then(Value::as_str);
+    // an assignment of the document: the hook after its delete ends it in the same order
+    if t == Some(crate::DOCUMENTS) && b.get("field").and_then(Value::as_str) == Some(crate::END_ASSIGNED_DOCUMENTS) {
+        return true;
+    }
     if !((t == Some(RENDER_RECORD) || t == Some(UNPACK_RECORD)) && b.get("field").and_then(Value::as_str) == Some(END_DOCUMENT)) {
         return false;
     }

@@ -1,3 +1,4 @@
+mod assign;
 mod channel;
 mod checks;
 mod content;
@@ -58,12 +59,16 @@ fn module_declares_carriers_operations_and_hook() {
         );
     }
     // hook handlers run only as hooks
-    for op in ["onContent", "onText", "onGone"] {
+    for op in ["onContent", "onText"] {
         assert!(
             flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}"], hookOnly: true }}"#)),
             "hook operation {op}"
         );
     }
+    // the hook on deleted documents ends their assignments as `facets` as well
+    assert!(flat.contains(&format!(
+        r#"{{ name: "onGone", impersonates: ["{name}", "facets"], hookOnly: true }}"#
+    )));
     assert!(
         !flat.contains("setMdplain") && !flat.contains("needsMdplain"),
         "mdplain is cut by the module"

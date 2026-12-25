@@ -293,6 +293,32 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   earlier versions filed that way, and the operation `upgradeStock` (see
   [operations.md](operations.md#upgradestock)) moves such links to `items`,
   except at a binder frozen under 0.4.3.
+- `dms:Documents` (since 0.7.0-alpha.16): the documents assigned to an object
+  from outside, `assignedDocuments` (`Ref<Document, "assignedTo">[]`; the name
+  carries the prefix of the type's purpose, as attributes of attachable types
+  must be unique across the system, below). A type without `@requires`: the
+  module's carrier `facets` attaches it to an object of any type, also of
+  another module, through the operations `assign` and `unassign` (see
+  [operations.md](operations.md#assign-unassign-and-assigned)), and detaches it
+  again when it holds no document. `assignedDocuments` is a datum of the
+  object, so assigning needs the right to write the object and to read the
+  document, works for a frozen document as well (whose own `concerns` stays as
+  it was frozen), and gives the object a new version, not the document. Every
+  document shows the objects it is assigned to at the opposite end
+  `assignedTo`. A frozen object keeps its documents as they were. Attached
+  after the object's creation, the type never counts for deleting or freezing
+  the object. `dms` knows only this type: a field for documents that another
+  module declares on its own type is that module's business, and `dms` neither
+  reads nor writes it. No profile of people names the type: only the carrier's
+  profile `facetKeeper` (which reads every type) creates, writes and detaches
+  it. The kernel lets an identity read a whole object once it reads one part of
+  it, so a right of people on `dms:Documents` at the root room would let them
+  read every object that carries it. People list the assigned documents with
+  the operation `assigned`. **A live assignment protects the document from
+  deletion** (kernel 0.13.0-beta.1): the module ends the assignments of a
+  deleted document in the same order (hooks `onDocumentDeleted` and `onGone`),
+  so the delete goes through; see operations.md for what this does not cover.
+  The object page shows no tab for the assigned documents yet.
 
 **Attribute names of attachable types (since 0.7.0-alpha.15).** A new type
 of `dms` that attaches to documents (`@requires(Document)`) names its

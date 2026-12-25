@@ -78,8 +78,10 @@ The reference documentation is in [docs/](docs/README.md):
   since 0.7.0-alpha.3; `createScanSource` is gone), `deleteChannel`,
   `setChannelState`, `reportChannel`, `myChannels`, `mayIngest`, `adoptChannel` (since
   0.6.0-alpha.1), `file`, `releaseFromChannel` and `returnToChannel` (since 0.7.0-alpha.4),
-  `releaseChannel` (since 0.7.0-alpha.8), `alignRooms`, `retry`, `sweepRecords`, `upgradeStock` (see
-  [Upgrading from 0.4](#upgrading-from-04)); hooks `onContent`, `onText`, `onGone`.
+  `releaseChannel` (since 0.7.0-alpha.8), `assign`, `unassign` and `assigned` (since
+  0.7.0-alpha.16), `alignRooms`, `retry`, `sweepRecords`, `upgradeStock` (see
+  [Upgrading from 0.4](#upgrading-from-04)); hooks `onContent`, `onText`, `onGone`,
+  `onDocumentDeleted`.
 - **Profiles:** `reader`, `clerk`, `channelReader`, `renderer`, `unpacker`, `importer`,
   `channelAdmin`, `intakeResponsible`, `preparationResponsible`, `stockResponsible`; the
   deprecated `sourceReader` and `sourceAdmin` (since 0.7.0-alpha.3, not to be assigned; without

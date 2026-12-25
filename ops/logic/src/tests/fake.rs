@@ -1028,8 +1028,11 @@ impl Fake {
                 .or_else(|| self.views.get(x).cloned())
                 .is_none_or(|v| v.get("content").is_some_and(Value::is_object))
         };
-        let own =
-            |t: &str, f: &str, x: &str| (t == crate::RENDER_RECORD || t == crate::UNPACK_RECORD) && f == "document" && with_content(x);
+        // and the hook after the delete of a document ends its assignments
+        let own = |t: &str, f: &str, x: &str| {
+            ((t == crate::RENDER_RECORD || t == crate::UNPACK_RECORD) && f == "document" && with_content(x))
+                || (t == crate::DOCUMENTS && f == crate::END_ASSIGNED_DOCUMENTS)
+        };
         let standing: Vec<Value> = self
             .standing(&set)
             .into_iter()

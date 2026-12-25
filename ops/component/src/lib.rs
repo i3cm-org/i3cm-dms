@@ -224,8 +224,26 @@ impl Guest for Dms {
                     dms_logic::on_text(&Kernel(&system), &params)
                 }
                 "onGone" => {
+                    // the assignments of the deleted document end as `facets`, which reads every type
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
-                    dms_logic::on_gone(&Kernel(&system), &params)
+                    let facets = conn.impersonate(CARRIER_FACETS)?;
+                    dms_logic::gone::on_gone_with(&Kernel(&system), &Kernel(&facets), &params)
+                }
+                "onDocumentDeleted" => {
+                    let facets = conn.impersonate(CARRIER_FACETS)?;
+                    dms_logic::on_document_deleted(&Kernel(&facets), &params)
+                }
+                "assign" => {
+                    let facets = conn.impersonate(CARRIER_FACETS)?;
+                    dms_logic::assign(&caller, &Kernel(&facets), &params)
+                }
+                "assigned" => {
+                    let facets = conn.impersonate(CARRIER_FACETS)?;
+                    dms_logic::assigned(&caller, &Kernel(&facets), &params)
+                }
+                "unassign" => {
+                    let facets = conn.impersonate(CARRIER_FACETS)?;
+                    dms_logic::unassign(&caller, &Kernel(&facets), &params)
                 }
                 "upgradeStock" => {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;

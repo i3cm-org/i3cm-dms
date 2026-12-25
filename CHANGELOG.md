@@ -8,6 +8,27 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
 
+### Added
+
+- **Assigned documents.** A document (also a frozen one) can be assigned to an object of any type,
+  also of another module, through the new type `dms:Documents` at the object (`assignedDocuments`,
+  `Ref<Document, "assignedTo">[]`). New operations (feature **ingest**): `assign {object,
+  documents}` and `unassign {object, documents}` (1 to 100 documents per call; answer `{object,
+  changed, unchanged}`) and the read `assigned {object, offset?}` (`{object, documents, hidden,
+  next?}`). The caller reads the object and the documents and may write the object (every explicit
+  type but `dms:Documents`, also those it cannot read); the carrier `facets` attaches
+  `dms:Documents`, links and unlinks and detaches the type when none is left, in one order bound to
+  the object's version. Not for a frozen object (`dms.target_frozen`, 409) or an object of the
+  kernel's structure (`dms.bad_target`, 404); new errors also `dms.bad_document` (404) and
+  `dms.no_version` (409). The profile `facetKeeper` gains `create`, `write` and `delete` on
+  `dms:Documents`; no profile of people names the type. Attached after the object's creation, the
+  type does not count for deleting or freezing the object (kernel 0.13.0-beta.1).
+- **Deleting an assigned document.** A live assignment protects the document (`object.referenced`);
+  the new hook `onDocumentDeleted` (after the delete of a document) and `onGone` (for parts with
+  content deleted with their whole) end the assignments of the deleted document in the same order
+  as `facets`, found with `blockers`, and detach `dms:Documents` where none is left. The module's
+  own batch deletes count assignments as its own links. `onGone` now impersonates `facets` too.
+
 ### Changed
 
 - **Live references protect what they point at.** Kernel 0.13.0-beta.1 refuses a whole order
@@ -74,6 +95,11 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
 - A referenced unpacking record in `upgradeStock` stays unmigratable until the reference ends (the
   types are not brought over with an ended link).
 - Excluded parts are not carried in a cursor: each call asks its page again.
+- Assigned documents: the assignments of a deleted document are ended rather than refusing the
+  delete; not covered are assignments at objects hidden from the carrier, more than 100 at once,
+  and a part without content deleted with its whole (the kernel refuses as before). A frozen
+  object is refused with the module's own `dms.target_frozen`, before the kernel's
+  `object.frozen`.
 
 ## 0.7.0-alpha.15 (2026-12-25)
 
