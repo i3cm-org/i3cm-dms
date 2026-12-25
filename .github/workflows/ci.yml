@@ -59,7 +59,8 @@ jobs:
           [ "$want" = "$have" ] || { echo "::error::tools/catalog-check uses $want, the kernel tag is $have"; exit 1; }
           # minKernel may name a pre-release (0.13.0-beta.1); the release both belong to is compared,
           # so the pin may stay on an earlier pre-release of it until the one named is tagged: this
-          # job loads the catalog, not the component
+          # job loads the catalog, not the component. With the move of the pin to v0.13.0-beta.1,
+          # compare the full strings again: [ "$refs" = "v$min" ]
           min=$(sed -n 's/.*minKernel: "\([0-9][0-9a-z.-]*\)".*/\1/p' i3cm/module.ts)
           [ -n "$min" ] || { echo "::error::no minKernel in i3cm/module.ts"; exit 1; }
           refs=$(sed -n 's/^ *\(kernel-ref\|ref\): \(v[0-9][0-9a-z.-]*\).*/\2/p' .github/workflows/ci.yml | sort -u)

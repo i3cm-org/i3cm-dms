@@ -807,8 +807,8 @@ the two answers that ask for the same call again (each may carry `referenced` to
 frozen one does, and is counted in `referenced: {count, items: [{id}], moreHidden?, more?}` of
 the call that met it (client contract, section 3.1); it is not in `partsKept`, which counts frozen
 parts. `partsMore` is answered only by a call that deleted something: when the referenced parts
-fill a whole page of candidates, the call goes on as if no parts of earlier content were left,
-with `referenced.more: true`:
+fill every page of candidates the call may ask (up to four), the call goes on as if no parts of
+earlier content were left, with `referenced.more: true`:
 
 - `{"id", "partsDeleted", "partsMore": true}`: parts of earlier content were deleted (at most 50
   objects per call) and nothing else was written; send the same call again.

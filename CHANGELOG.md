@@ -17,7 +17,8 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
   the rest, instead of having every deletion of the call fail:
   - the deletion of parts (`retry` with `unpack`, the parts `addParts` replaces, the parts of
     earlier content in `finishUnpack`, the step `openRuns` of `upgradeStock`): a page of up to 200
-    candidates is asked in one question first, a referenced part stays as a frozen one does (its
+    candidates is asked in one question first (the next page in the same call when it leaves
+    nothing to delete, at most 4), a referenced part stays as a frozen one does (its
     own parts go, the parts above it stay, so an archive above a referenced part counts as
     referenced too), the batch of 50 is planned from the rest and asked once more before it goes;
   - images and records in `retry` and `render`, records and loose objects in `sweepRecords`
@@ -34,7 +35,8 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
     (new answer field `unlinked`).
 
   A link of the module's own records to their document does not count when the document has
-  content (`onGone`, which runs for documents with content, takes them in the same order); to a
+  content, or when the carrier cannot read it any more (deleted earlier in the same order):
+  `onGone`, which runs for documents with content, takes them in the same order. To a live
   document without content it counts like any other reference. References the carrier may not
   read are found by halving the candidates; a single object whose question stays unclear or is
   refused counts as referenced. One call asks at most 16 questions; past them only what was
@@ -54,7 +56,8 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
 - The component is built against `i3cm:module@0.13.0` (before: `0.11.0`). `minKernel` is
   `0.13.0-beta.1`: an earlier kernel refuses the package with `module.kernel_too_old`. The CI
   compares the release `minKernel` and its kernel pin belong to, so the pin stays on
-  0.13.0-alpha.4 until the beta is tagged.
+  0.13.0-alpha.4 until the beta is tagged. To do with the move of the pin to v0.13.0-beta.1: compare
+  the full version again (CI step "Same kernel everywhere", and the test of the kernel versions).
 
 ### Assumptions (to be confirmed)
 

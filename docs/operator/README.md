@@ -146,8 +146,8 @@ once the reference is gone. `deleteChannel` refuses a channel that live objects 
 - **`referenced.more`.** One call asks the kernel at most 16 questions about references (references
   the carrier may not read cost several questions each). Once they are spent, the call deletes only
   what was proven free and answers `referenced.more: true`; calling again goes on. Where the
-  parts of an archive are deleted, a call that deletes nothing because referenced parts fill the
-  whole page it asked about answers `more: false` with `referenced.more: true`: calling again
+  parts of an archive are deleted, a call that deletes nothing because referenced parts fill
+  every page it may ask about (up to four of about 200) answers `more: false` with `referenced.more: true`: calling again
   does not help until the references end.
 - **Direct deletes.** A person or module that deletes a document directly gets the kernel's
   refusal `object.referenced` when someone else's object points at the document or one of its
@@ -155,8 +155,9 @@ once the reference is gone. `deleteChannel` refuses a channel that live objects 
   objects of the document the hook on deleted documents makes way: it deletes up to 20 records of
   a kind and 50 loose images and parts, ends the link to the document of up to 400 more of each
   (`sweepRecords` deletes them later), and ends the link of a referenced one instead of deleting
-  it. Only an archive with more own objects than that is refused for them; run `sweepRecords`
-  and delete it again. A record of the module that links a document without content is not covered by
+  it. An archive with more own objects than that is still refused for them, and `sweepRecords`
+  does not help (it handles only documents that are gone): delete the archive's loose parts first
+  (or unpack it again, which replaces its parts in batches), then delete the archive. A record of the module that links a document without content is not covered by
   the hook (it runs for documents with content only) and counts as a reference.
 - **`upgradeStock` and a referenced unpacking record.** Such a record is not brought over (its
   types would go with a record that stays): it is counted in `referenced` and as unmigratable, and

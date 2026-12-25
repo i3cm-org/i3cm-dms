@@ -155,8 +155,8 @@ pub struct Fake {
     /// the orders of this identity deleted (with the parts and images of the deleted, from their
     /// views), held by an object outside that set and not frozen, as the kernel checks at the end
     /// of the order. The links of the module's own records (`dms:RenderRecord.document`,
-    /// `dms:UnpackRecord.document`) to a document with content do not refuse: the hook `onGone`,
-    /// which the test host does not run, takes them. An `unlink` by end of the holder ends its references at that end.
+    /// `dms:UnpackRecord.document`) to a document with content, or to one no longer there, do not
+    /// refuse: the hook `onGone`, which the test host does not run, takes them. An `unlink` by end of the holder ends its references at that end.
     pub referrers: RefCell<Vec<(String, String, String, String)>>,
     /// Holders of `referrers` this identity may not read: `blockers` counts them in `more_hidden`
     /// only.
@@ -1021,11 +1021,12 @@ impl Fake {
         let mut all: Vec<String> = self.deleted_by_orders.borrow().iter().cloned().collect();
         all.extend(deleting.iter().cloned());
         let set = self.deleted_set(all);
-        // the hook on deleted documents with content takes the records
+        // the hook on deleted documents with content takes the records, also those of a document
+        // deleted earlier in the order (no longer readable)
         let with_content = |x: &str| {
             self.current(x)
                 .or_else(|| self.views.get(x).cloned())
-                .is_some_and(|v| v.get("content").is_some_and(Value::is_object))
+                .is_none_or(|v| v.get("content").is_some_and(Value::is_object))
         };
         let own =
             |t: &str, f: &str, x: &str| (t == crate::RENDER_RECORD || t == crate::UNPACK_RECORD) && f == "document" && with_content(x);

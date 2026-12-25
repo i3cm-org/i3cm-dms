@@ -144,9 +144,10 @@ referenced objects out and goes on with the rest:
 
 - **What counts.** Every reference the kernel names, except a link of the module's own records
   (`dms:RenderRecord.document`, `dms:UnpackRecord.document`) to a document that has content in
-  its view: the hook `onGone` runs for documents with content and deletes those records in the
-  same order (or ends their link, below), so they never stand in the way. A record's link to a
-  document without content counts like any other reference.
+  its view, or that the carrier cannot read any more (deleted earlier in the same order): the
+  hook `onGone` runs for documents with content and deletes those records in the same order (or
+  ends their link, below), so they never stand in the way. A record's link to a live document
+  without content counts like any other reference.
 - **Which object.** A reference names the object of the deleted set it points at; a part or an
   image deleted with a candidate is followed up along `container` or `document` to it (so an
   archive whose part is referenced counts as referenced too: it would take the part along). When
@@ -163,7 +164,9 @@ referenced objects out and goes on with the rest:
   proven free is deleted, and the answer says `referenced.more: true`.
 - **Parts.** In the deletion of the parts of an archive, a page of up to 200 candidates (in the
   order of the walk, counted with their images) is asked in one question first, the batch is
-  planned from those found free, and the batch itself is asked once more before it goes. A
+  planned from those found free, and the batch itself is asked once more before it goes. When a
+  page leaves nothing to delete, the next one is asked in the same call (at most 4 pages, while
+  questions are left). A
   referenced part stays as a frozen one does: its own parts go, the parts above it stay, and the
   budget of 50 goes to parts that can go. `more` is set when a deletable part remains past the
   budget, or when parts beyond the page or not proven free remain and the call deleted something;
@@ -192,7 +195,8 @@ referenced objects out and goes on with the rest:
   objects of the deleted document. For up to 400 more of each it ends their link to the document
   (`document`, `of`, `containerOf`) in the same order, without a question, and leaves the delete to
   `sweepRecords`; its answer counts them in `unlinked`. So a direct delete of a big archive is not
-  refused for the module's own objects.
+  refused for the module's own objects; one with still more is (delete its loose parts first, or
+  unpack it again).
 - **One object asked for.** `deleteChannel` deletes one channel (with its room): when live
   references point at either, it answers `dms.referenced` (409) with `params.count`, the
   referencing objects the caller may read, and `params.moreHidden: true` when the carrier saw

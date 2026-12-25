@@ -347,18 +347,35 @@ fn the_budget_of_questions_ends_with_what_was_proven_free() {
     assert_eq!(answer["referenced"]["more"], true, "{answer}");
 }
 
-/// A page whose parts are all referenced: one question, nothing deleted, `more` false (another
-/// call would find the same), and `referenced.more` says that parts beyond the page wait.
+/// A page whose parts are all referenced: the next page is asked in the same call, and its parts
+/// go.
 #[test]
-fn a_page_full_of_referenced_parts_deletes_nothing_and_says_so() {
+fn a_page_full_of_referenced_parts_asks_the_next_page() {
     let f = flat(crate::parts::PAGE + 10);
     for i in 1..=crate::parts::PAGE {
         refer(&f, &format!("t{i}"), "tasks:Task", "concerns", &format!("p{i}"));
     }
     let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
-    assert_eq!(f.blockers_asked.borrow().len(), 1);
-    assert_eq!((out.deleted, out.more), (0, false));
+    assert_eq!(f.blockers_asked.borrow().len(), 3, "two pages, the batch");
+    assert_eq!((out.deleted, out.more), (10, false));
     assert_eq!(out.referenced.items.len(), crate::parts::PAGE);
+    assert!(!out.referenced.is_more());
+    assert!(!f.poisoned.get());
+}
+
+/// Every page a call may ask is full of referenced parts: nothing deleted, `more` false (another
+/// call would find the same), and `referenced.more` says that parts beyond the pages wait.
+#[test]
+fn pages_full_of_referenced_parts_delete_nothing_and_say_so() {
+    use crate::parts::{PAGE, PAGES};
+    let f = flat(PAGE * PAGES + 10);
+    for i in 1..=PAGE * PAGES {
+        refer(&f, &format!("t{i}"), "tasks:Task", "concerns", &format!("p{i}"));
+    }
+    let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert_eq!(f.blockers_asked.borrow().len(), PAGES);
+    assert_eq!((out.deleted, out.more), (0, false));
+    assert_eq!(out.referenced.items.len(), PAGE * PAGES);
     assert!(out.referenced.is_more());
     assert!(f.orders.borrow().is_empty());
 }

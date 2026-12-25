@@ -391,3 +391,34 @@ fn records_past_the_cap_let_go_of_the_deleted_document() {
     assert_eq!(f.blockers_asked.borrow().len(), 1, "one question, for the 20 deleted");
     assert!(f.blockers_asked.borrow()[0].iter().all(|r| r.as_str() < "rr-20"));
 }
+
+/// One order deletes two documents, each with a render record: when the hook runs for the second,
+/// the first is gone (the carrier cannot read it) and its record, which its own hook takes, is
+/// still there. That record is the module's own and stands in no one's way: both records go, with
+/// no `referenced` and one question per hook.
+#[test]
+fn two_documents_deleted_in_one_order_take_their_records_along() {
+    const OTHER: &str = "00000000-0000-0000-0000-0000000000ff";
+    let mut other_record = record(RR, "rr-other", json!({}));
+    other_record["parts"][0]["attributes"]["documentId"] = json!(OTHER);
+    other_record["references"]["document"] = json!([OTHER]);
+    let f = carrier("application/pdf", &[], vec![record(RR, RREC, json!({})), other_record]);
+    // the other document went first in the same order; its hook has not run yet
+    f.deleted_by_orders.borrow_mut().extend([ID.to_string(), OTHER.to_string()]);
+    f.referrers.borrow_mut().extend([
+        ("rr-other".into(), RR.into(), "document".into(), OTHER.into()),
+        (RREC.into(), RR.into(), "document".into(), ID.into()),
+    ]);
+    let out = on_gone(&f, &json!({ "id": ID, "filter": "stored", "deleted": true })).unwrap();
+    assert_eq!(out, json!({ "deleted": 1 }));
+    assert_eq!(f.blockers_asked.borrow().len(), 1);
+    let out = on_gone(&f, &json!({ "id": OTHER, "filter": "stored", "deleted": true })).unwrap();
+    assert_eq!(out, json!({ "deleted": 1 }));
+    assert_eq!(f.blockers_asked.borrow().len(), 2);
+    let ops = f.ops();
+    assert!(
+        ops.contains(&json!({ "op": "delete", "id": RREC })) && ops.contains(&json!({ "op": "delete", "id": "rr-other" })),
+        "{ops:?}"
+    );
+    assert!(!f.poisoned.get());
+}

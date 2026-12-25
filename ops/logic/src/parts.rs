@@ -22,13 +22,14 @@
 //! holds it) would make the kernel refuse the whole batch ([`crate::blocked`]). So a page of up to
 //! [`PAGE`] candidates (in the walk's order, counted as the budget is) is asked of the kernel in one
 //! question first, the batch is planned from those proven free, and the batch is asked once more
-//! before it goes. A referenced part is left out and named in `referenced`; as with a frozen part,
+//! before it goes. When the page leaves nothing to delete, the next page is asked in the same call
+//! (at most [`PAGES`], while questions are left). A referenced part is left out and named in `referenced`; as with a frozen part,
 //! the parts above it stay, its own parts go, and the budget goes to the others.
 //!
 //! `more` stays truthful without loops: it is set when a deletable part remains past the budget,
 //! or when parts beyond the page, or not proven free (the budget of questions is spent), remain and
 //! this batch deletes something. A batch that deletes nothing answers `more: false`, and
-//! `referenced.more: true` when such parts remain: the referenced parts fill the page, and the
+//! `referenced.more: true` when such parts remain: the referenced parts fill the pages, and the
 //! references are ended first (or the parts deleted one by one) before the call is made again.
 
 use std::cell::Cell;
@@ -92,19 +93,40 @@ impl<'a> Limits<'a> {
 /// parts with their images).
 pub const PAGE: usize = 200;
 
+/// Pages asked about in one call at most, each only when the ones before leave nothing to delete
+/// and questions are left.
+pub const PAGES: usize = 4;
+
 /// Plans a batch around live references (see the module text): a page of candidates is asked
 /// first, the batch is planned from what is free, and the batch is asked again before it goes.
 fn guarded(system: &dyn Host, plan: &dyn Fn(&Limits) -> Result<Parts, String>) -> Result<Parts, String> {
-    let none = HashSet::new();
-    let dry = plan(&Limits::new(&none, None, true))?;
-    let page = deleted_ids(&dry.ops);
-    if page.is_empty() {
-        return Ok(dry);
+    let mut referenced = Blocked::default();
+    let mut exclude: HashSet<String> = HashSet::new();
+    let mut allow: HashSet<String> = HashSet::new();
+    let mut kept = 0;
+    for n in 0..PAGES {
+        // the next page: candidates not asked about yet, those left out passed over
+        let dry = plan(&Limits::new(&exclude, None, true))?;
+        kept = dry.kept;
+        let page: Vec<String> = deleted_ids(&dry.ops).into_iter().filter(|i| !allow.contains(i)).collect();
+        if page.is_empty() {
+            if n == 0 {
+                return Ok(dry);
+            }
+            break;
+        }
+        // one question for the page; one kept back for the batch
+        let found = among_keeping(system, &page, 1, true);
+        exclude.extend(found.ids().map(String::from));
+        referenced.extend(found);
+        allow.extend(page);
+        // a page that leaves nothing to delete: the next one, while questions are left
+        let limits = Limits::new(&exclude, Some(&allow), false);
+        let p = plan(&limits)?;
+        if !p.ops.is_empty() || !limits.unasked.get() || crate::blocked::left().is_some_and(|q| q <= 1) {
+            break;
+        }
     }
-    // one question for the page; one kept back for the batch
-    let mut referenced = among_keeping(system, &page, 1, true);
-    let mut exclude: HashSet<String> = referenced.ids().map(String::from).collect();
-    let mut allow: HashSet<String> = page.into_iter().collect();
     for _ in 0..ROUNDS {
         let limits = Limits::new(&exclude, Some(&allow), false);
         let mut p = plan(&limits)?;
@@ -129,7 +151,7 @@ fn guarded(system: &dyn Host, plan: &dyn Fn(&Limits) -> Result<Parts, String>) -
     // no batch was proven free: nothing goes, the rest stays for a later call
     referenced.more = true;
     Ok(Parts {
-        kept: dry.kept,
+        kept,
         referenced,
         ..Default::default()
     })

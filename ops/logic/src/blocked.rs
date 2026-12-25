@@ -8,9 +8,10 @@
 //!
 //! * **What counts.** Every reference the kernel names, except a link of the module's own records
 //!   (`dms:RenderRecord.document`, `dms:UnpackRecord.document`) to a document that has content in
-//!   its view: the hook on deleted documents with content (`onGone`) deletes those records in the
-//!   same order, or ends their link, so they never stand in the way at the end of the order. A
-//!   record's link to a document without content counts like any other reference.
+//!   its view, or that the carrier cannot read any more (deleted earlier in the same order): the
+//!   hook on deleted documents with content (`onGone`) deletes those records in the same order, or
+//!   ends their link, so they never stand in the way at the end of the order. A record's link to a
+//!   live document without content counts like any other reference.
 //! * **Which object.** A reference names the object of the deleted set it points at (`target`): a
 //!   candidate itself, or a part or image deleted with it, which is followed up along `container`
 //!   and `document` to its candidate. When the answer cannot be attributed (references the carrier
@@ -160,15 +161,21 @@ impl Blocked {
 }
 
 /// Whether a blocker of the kernel's answer is a link of the module's own records to a document
-/// with content, which go with their document in the same order (`onGone`).
+/// with content, or to one the carrier cannot read any more (it reads every live document: one
+/// deleted earlier in the same order, whose hook has yet to run), which go with their document in
+/// the same order (`onGone`). A live document without content keeps its records: they count.
 fn own(system: &dyn Host, b: &Value) -> bool {
     let t = b.get("type").and_then(Value::as_str);
-    (t == Some(RENDER_RECORD) || t == Some(UNPACK_RECORD))
-        && b.get("field").and_then(Value::as_str) == Some(END_DOCUMENT)
-        && b.get("target")
-            .and_then(Value::as_str)
-            .and_then(|d| system.get(d).ok())
-            .is_some_and(|v| v.get("content").is_some_and(Value::is_object))
+    if !((t == Some(RENDER_RECORD) || t == Some(UNPACK_RECORD)) && b.get("field").and_then(Value::as_str) == Some(END_DOCUMENT)) {
+        return false;
+    }
+    let Some(d) = b.get("target").and_then(Value::as_str) else {
+        return false;
+    };
+    match system.get(d) {
+        Ok(v) => v.get("content").is_some_and(Value::is_object),
+        Err(e) => crate::is_not_found(&e),
+    }
 }
 
 /// The kernel's answer to one question.
@@ -383,6 +390,6 @@ pub fn referrers(caller: &dyn Host, system: &dyn Host, ids: &[String]) -> Option
     let readable = holders.iter().filter(|h| caller.get(h).is_ok()).count();
     Some(Referrers {
         readable: readable as u64,
-        hidden: more || readable < holders.len() || holders.len() < refs.len(),
+        hidden: more || readable < holders.len(),
     })
 }

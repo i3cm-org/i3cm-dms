@@ -248,8 +248,8 @@ parts of an archive) happens later without the client and never blocks storing.
   once the reference is gone (`sweepRecords` for records and loose objects, a new unpacking for
   parts). The parts of an archive are asked a page (about 200) at a time: a call that leaves
   parts in place deletes the others, and answers `more` only when it deleted something; when the
-  referenced parts fill the page it deletes nothing, answers without `more` and with
-  `referenced.more: true`, and the references must end before a later call gets further. Answers
+  referenced parts fill every page the call may ask (up to four) it deletes nothing, answers
+  without `more` and with `referenced.more: true`, and the references must end before a later call gets further. Answers
   that carry it: `retry`, `sweepRecords`, `upgradeStock`, and the drone operations `render`,
   `addParts`, `finishUnpack`. A single object the caller asks to delete is refused instead:
   `deleteChannel` answers `dms.referenced` (409) with `params.count`, the referencing objects the
