@@ -118,10 +118,11 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 > Not released yet; describes the state of the main line.
 
 From 0.7.0-alpha.10: upgrade the module; no data changes and no `upgradeStock` step.
-`finishUnpack` of a large archive may now answer `more: true` with `next` and expects the same
-call again with that `next` (drone contract, section 9.4): update the unpacking drones together
-with the module, or before it; a drone that does not know `more` stops after the first answer and
-leaves the archive in the list `unpack`. Archives left without a log by the timeouts of earlier
+`finishUnpack` of a large archive (more than 5,000 parts) now answers `more: true` with `next` and
+expects the same call again with that `next` (drone contract, section 9.4). **Update the unpacking
+drones before the module.** A drone that does not know `more` takes the first answer as done and
+releases its lock; the archive keeps its work type, comes back in the list `unpack`, and the drone
+takes it again and again, in a loop the kernel counts no failure for. Archives left without a log by the timeouts of earlier
 versions (on the kernel's failure list) are unpacked again after their failure is retried in the
 failure list. From an earlier version: first follow the section for 0.7.0-alpha.10.
 

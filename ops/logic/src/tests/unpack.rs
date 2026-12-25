@@ -986,6 +986,7 @@ fn a_bad_next_is_refused() {
         json!({ "sha256": "abc", "after": "p1", "parts": -1, "bytes": 1 }),
         json!({ "sha256": "abc", "parts": 1, "bytes": 1 }),
         json!({ "sha256": "abc", "after": "p1", "parts": 1, "bytes": 1, "recursive": ["../x"] }),
+        json!({ "sha256": "abc", "after": "p1", "parts": 1, "bytes": 1, "deleted": -2 }),
     ] {
         let mut p = finish("ok");
         p["next"] = next.clone();
@@ -1012,6 +1013,60 @@ fn finishing_reads_no_part_one_by_one() {
     assert_eq!(gets, 0, "parts read one by one");
     let queries = system.queries.borrow().len();
     assert!(queries <= 12, "{queries} queries");
+}
+
+/// A `next` handed in at the start (stale, or not from the module) skips neither the deletion of
+/// the parts of earlier content nor the check of `empty`; the last answer names every part deleted
+/// by the calls with `next`.
+#[test]
+fn a_next_at_the_start_skips_nothing() {
+    let parts = vec![
+        stored("p-now", "a.pdf", &hex('a'), Some("abc"), false),
+        stored("p-old", "b.pdf", &hex('b'), Some("old"), false),
+    ];
+    let (caller, system) = hosts(archive("application/zip", &["p-now", "p-old"]), parts);
+    let mut p = finish("ok");
+    p["next"] = json!({ "sha256": "abc", "after": "p-now", "parts": 7, "bytes": 70, "deleted": 3 });
+    let out = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert!(
+        system.ops().contains(&json!({ "op": "delete", "id": "p-old" })),
+        "{:?}",
+        system.ops()
+    );
+    assert_eq!(out["partsDeleted"], 4, "the sum with the calls before: {out}");
+    // `empty` asks the kernel whether parts of the current content are there, whatever next says
+    let (caller, system) = hosts(
+        archive("application/zip", &["p-now"]),
+        vec![stored("p-now", "a.pdf", &hex('a'), Some("abc"), false)],
+    );
+    let mut p = finish("empty");
+    p["next"] = json!({ "sha256": "abc", "after": "p-now", "parts": 0, "bytes": 0 });
+    let e = finish_unpack(&caller, &system, &p, NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.unpack_outcome", "{e}");
+    assert!(system.ops().is_empty());
+}
+
+/// Hits of the query for earlier parts that give no deletion (parts not bound to the archive) are
+/// paged past: the earlier parts behind them are deleted.
+#[test]
+fn earlier_parts_behind_unbound_hits_are_found() {
+    let mut parts: Vec<Value> = (0..120)
+        .map(|i| {
+            let mut v = stored(&format!("a-loose{i:03}"), &format!("{i}.pdf"), &hex('b'), Some("old"), false);
+            v["references"] = json!({});
+            v
+        })
+        .collect();
+    parts.push(stored("z-old", "z.pdf", &hex('c'), Some("old"), false));
+    let (caller, system) = hosts(archive("application/zip", &["z-old"]), parts);
+    let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert!(system.ops().contains(&json!({ "op": "delete", "id": "z-old" })), "{out}");
+    assert!(
+        !system
+            .ops()
+            .iter()
+            .any(|o| o["op"] == "delete" && o["id"].as_str().unwrap().starts_with("a-loose"))
+    );
 }
 
 /// `addParts` that replaces a part of earlier content reads that part only, not every part of the
@@ -1127,6 +1182,20 @@ fn a_discarded_failure_leaves_a_log_the_hook_takes() {
     assert_eq!(
         err_id(&check_archives(&system, &changed(&[ID])).unwrap_err()),
         "dms.archive_without_work"
+    );
+}
+
+/// The hook counts in its one call at most 5,000 parts and notes `count.partial` beyond.
+#[test]
+fn the_detach_hook_notes_a_partial_count() {
+    let after_discard = without(archive("application/zip", &["p000000"]), UNPACK_PENDING);
+    let (_, system) = hosts(after_discard, many(5001));
+    crate::on_unpack_detached(&system, &detached(UNPACK_PENDING), NOW).unwrap();
+    let attach = system.ops().into_iter().find(|o| o["type"] == UNPACK_LOG).unwrap();
+    assert_eq!(attach["values"]["partCount"], 5000);
+    assert_eq!(
+        attach["values"]["notes"],
+        json!([{ "code": "discarded" }, { "code": crate::unpack::NOTE_COUNT_PARTIAL }])
     );
 }
 

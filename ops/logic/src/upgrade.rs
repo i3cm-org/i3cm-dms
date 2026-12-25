@@ -2633,23 +2633,22 @@ fn unpack_types(system: &dyn Host, run: &mut Run, step: Step, record: &str, rv: 
     let archive = current.is_some() && unpackable(record_media_type(&dv).as_deref());
     let mut ops = vec![];
     if step == Step::OpenRuns && at("unpackState").and_then(Value::as_str) == Some("stale") {
-        let keep = current.clone();
-        // parts ordered deleted in an earlier batch of this call are not planned again
-        let gone: std::cell::RefCell<HashSet<String>> = Default::default();
-        let select = |pid: &str, pv: &Value| !gone.borrow().contains(pid) && (keep.is_none() || part_sha(pv) != keep.as_deref());
+        // the parts of other content (all of them without content), found by query on
+        // `archiveId` and read one by one only themselves; parts ordered deleted in an earlier
+        // batch of this call are not planned again
+        let mut gone: HashSet<String> = HashSet::new();
         // the parts go first, 50 to an order, at most [`STALE_BATCHES`] orders for one record in a
         // call; a record with more stays for the next run
         let mut batches = 0;
         loop {
-            let parts = crate::parts::plan_delete_some(system, doc, crate::parts::PARTS_PER_CALL, &select)?;
+            let parts = crate::unpack::leftovers(system, doc, current.as_deref(), &gone)?;
             run.report.types_parts_deleted += parts.deleted as u64;
             if !parts.more {
                 ops.extend(parts.ops);
                 break;
             }
             system.order(&Value::Array(parts.ops.clone()))?;
-            gone.borrow_mut()
-                .extend(parts.ops.iter().filter_map(|o| o["id"].as_str().map(String::from)));
+            gone.extend(parts.ops.iter().filter_map(|o| o["id"].as_str().map(String::from)));
             run.moved += 1;
             batches += 1;
             if batches >= STALE_BATCHES {

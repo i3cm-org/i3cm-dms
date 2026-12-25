@@ -439,9 +439,11 @@ both `not(_frozen = true)`, a page of 50) and only they are read; the walk of
 `plan_delete_listed` checks each as before (bound by `container`, or a loose part by
 `containerOf` and `looseOf`). Then the parts of the current content are counted, 10 pages of 500
 per call (`COUNT_PAGES_PER_CALL`): with more left the call answers `more: true` and `next`
-(`{sha256, after, parts, bytes, recursive?, limited?}`, the count so far), writes nothing beyond
-the deletions of earlier parts of the first call, and the same call with that `next` goes on; a
-repeat with the same `next` counts the same pages again. Up to 0.7.0-alpha.10 the deletion read
+(`{sha256, after, parts, bytes, recursive?, limited?, deleted?}`, the count so far), writes
+nothing but deletions of earlier parts, and the same call with that `next` goes on; a repeat with
+the same `next` counts the same pages again. Every call looks for parts of earlier content first
+(hits that give no deletion are paged past, at most 20 pages), and `empty` is checked by a query
+of the parts of the current content, so a `next` handed in at the start skips neither. Up to 0.7.0-alpha.10 the deletion read
 every part of the archive one by one (about 1,500 parts took the 10 s of a call) and the count
 stopped at 10,000 parts (`count.partial`). The last call, as the carrier, in one order:
 `dms:UnpackLog` written (attached, or replaced) with `sha256`, `tool` (`unknown` when none is

@@ -312,15 +312,19 @@ pub fn on_unpack_detached(system: &dyn Host, params: &Value, now: &str) -> Resul
     if log_sha(&view) == Some(sha.as_str()) {
         return Ok(json!({ "logged": false }));
     }
-    let (counted, _) = crate::unpack::count_parts(system, id, &sha, &[])?;
+    let (counted, complete) = crate::unpack::count_parts(system, id, &sha, &[])?;
     let (count, bytes) = (counted.count, counted.bytes);
+    let mut notes = vec![json!({ "code": NOTE_DISCARDED })];
+    if !complete {
+        notes.push(json!({ "code": crate::unpack::NOTE_COUNT_PARTIAL }));
+    }
     let mut values = serde_json::Map::new();
     values.insert("sha256".into(), json!(sha));
     values.insert("tool".into(), json!(crate::unpack::UNKNOWN_TOOL));
     values.insert("at".into(), json!(now));
     values.insert("partCount".into(), json!(count));
     values.insert("byteCount".into(), json!(bytes));
-    values.insert("notes".into(), json!([{ "code": NOTE_DISCARDED }]));
+    values.insert("notes".into(), json!(notes));
     let op = if has_type(&view, UNPACK_LOG) {
         values.insert("toolVersion".into(), Value::Null);
         values.insert("total".into(), Value::Null);

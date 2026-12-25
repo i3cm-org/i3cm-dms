@@ -132,8 +132,9 @@ const MAX_NOTE_FIELD: usize = 1024;
 /// The tool named in the log when the unpacker names none.
 pub const UNKNOWN_TOOL: &str = "unknown";
 /// The code of a note when the parts could not all be counted.
-/// Written by `finishUnpack` up to 0.7.0-alpha.10 only (it counted at most 10,000 parts); since
-/// 0.7.0-alpha.11 it counts all of them over several calls.
+/// Written by `finishUnpack` up to 0.7.0-alpha.10 (it counted at most 10,000 parts; since
+/// 0.7.0-alpha.11 it counts all of them over several calls), and by the hook `onUnpackDetached`,
+/// which counts at most 5,000 in its one call.
 pub const NOTE_COUNT_PARTIAL: &str = "count.partial";
 /// The code of a note for a part whose content is that of the archive or of an archive above it:
 /// it is not unpacked again.
@@ -506,13 +507,10 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     let cursor = cursor_of(params, &a.sha)?;
 
     // the parts of earlier content go first, in batches: an answer with `partsMore` asks for the
-    // same call again. They are found by a query, never by reading every part of the archive
-    // (a call with `next` has deleted them already: the content is the same)
-    let leftovers = if cursor.after.is_none() {
-        leftovers(system, id, &a.sha)?
-    } else {
-        crate::parts::Parts::default()
-    };
+    // same call again. They are found by a query, never by reading every part of the archive, and
+    // looked for in every call (also one with `next`: after the first call there are none, and a
+    // `next` handed in at the start skips nothing)
+    let leftovers = leftovers(system, id, Some(&a.sha), &HashSet::new())?;
     if leftovers.more {
         system.order(&Value::Array(leftovers.ops.clone()))?;
         return Ok(json!({ "id": id, "partsDeleted": leftovers.deleted, "partsMore": true,
@@ -524,23 +522,40 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     loops.push(a.sha.to_ascii_lowercase());
     // the parts of the current content, counted over several calls: an answer with `more` and
     // `next` asks for the same call again with that `next`; only the last call writes the log
-    let counted = count_some(system, id, &a.sha, &loops, cursor, COUNT_PAGES_PER_CALL)?;
-    if outcome == "empty" && counted.count > 0 {
-        return Err(error(
-            "dms.unpack_outcome",
-            "an archive with parts is not empty",
-            json!({ "id": id, "parts": counted.count, "hint": "report ok" }),
-        ));
+    // `empty`: no part of the current content at all, asked of the kernel, whatever `next` says
+    if outcome == "empty" {
+        let filter = format!("archiveId = {} and {ARCHIVE_SHA} = {}", quote(id), quote(&a.sha));
+        let page = system.query(DOCUMENT, &json!({ "where": filter, "limit": 10 }))?;
+        let any = page
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|v| part_sha(v) == Some(a.sha.as_str()));
+        if any {
+            return Err(error(
+                "dms.unpack_outcome",
+                "an archive with parts is not empty",
+                json!({ "id": id, "hint": "report ok" }),
+            ));
+        }
     }
-    if let Some(next) = counted.next {
+    let deleted_before = cursor.deleted;
+    let counted = count_some(system, id, &a.sha, &loops, cursor, COUNT_PAGES_PER_CALL)?;
+    // the parts of earlier content deleted by the calls with `next` so far and by this one
+    let deleted = deleted_before.saturating_add(leftovers.deleted as i64);
+    if let Some(mut next) = counted.next {
         // deletions of this call are written now: the count goes on in the next call
         if !leftovers.ops.is_empty() {
             system.order(&Value::Array(leftovers.ops.clone()))?;
         }
+        if deleted > 0 {
+            next["deleted"] = json!(deleted);
+        }
         let mut out = json!({ "id": id, "more": true, "next": next, "counted": counted.count,
                               "hint": "the parts are being counted; call finishUnpack again with the same parameters and this next" });
-        if leftovers.deleted > 0 {
-            out["partsDeleted"] = json!(leftovers.deleted);
+        if deleted > 0 {
+            out["partsDeleted"] = json!(deleted);
         }
         return Ok(out);
     }
@@ -582,8 +597,8 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     ops.push(detach_pending(id));
     system.order(&Value::Array(ops))?;
     let mut out = json!({ "id": id, "parts": count, "bytes": bytes });
-    if leftovers.deleted > 0 {
-        out["partsDeleted"] = json!(leftovers.deleted);
+    if deleted > 0 {
+        out["partsDeleted"] = json!(deleted);
     }
     let kept = kept_frozen(system, id, &a.sha)?;
     if kept > 0 {
@@ -670,6 +685,8 @@ pub(crate) struct Counted {
     pub limited: Vec<String>,
     /// The count goes on after this part (ordered by id); `None` at the start.
     pub after: Option<String>,
+    /// Parts of earlier content deleted by the calls so far (`deleted` of `next`).
+    pub deleted: i64,
 }
 
 /// Where a count of `finishUnpack` stands between its calls (the [`Counted`] of the answer's `next`):
@@ -706,12 +723,17 @@ pub(crate) fn cursor_of(params: &Value, sha: &str) -> Result<Counted, String> {
             }
         };
         let after = n.get("after").and_then(Value::as_str).filter(|a| !a.is_empty()).ok_or_else(bad)?;
+        let deleted = match n.get("deleted") {
+            None | Some(Value::Null) => 0,
+            Some(_) => num("deleted")?,
+        };
         Ok(Counted {
             count: num("parts")?,
             bytes: num("bytes")?,
             recursive: paths("recursive")?,
             limited: paths("limited")?,
             after: Some(after.to_string()),
+            deleted,
         })
     }
 }
@@ -743,6 +765,7 @@ pub(crate) fn count_some(
         mut recursive,
         mut limited,
         mut after,
+        ..
     } = from;
     for _ in 0..pages.max(1) {
         let mut q = json!({ "where": filter, "limit": PAGE });
@@ -754,7 +777,7 @@ pub(crate) fn count_some(
             if item.get("id").and_then(Value::as_str).is_none() || part_sha(item) != Some(sha) {
                 continue;
             }
-            count += 1;
+            count = count.saturating_add(1);
             bytes = bytes.saturating_add(item.get("content").and_then(|c| c.get("size")).and_then(Value::as_i64).unwrap_or(0));
             let Some(p) = attribute(item, DOCUMENT, "archivePath").and_then(Value::as_str) else {
                 continue;
@@ -798,50 +821,79 @@ pub(crate) fn count_some(
     })
 }
 
-/// The parts of archive `id` of content `sha`, counted in one call over at most [`PAGES`] pages
-/// (10,000 parts; the hook `onUnpackDetached`); `complete` is false when parts were left.
+/// The parts of archive `id` of content `sha`, counted in one call over at most
+/// [`COUNT_PAGES_PER_CALL`] pages (5,000 parts; the hook `onUnpackDetached`, which cannot ask for
+/// another call); `complete` is false when parts were left.
 pub(crate) fn count_parts(system: &dyn Host, id: &str, sha: &str, loops: &[String]) -> Result<(CountStep, bool), String> {
-    let step = count_some(system, id, sha, loops, Counted::default(), PAGES)?;
+    let step = count_some(system, id, sha, loops, Counted::default(), COUNT_PAGES_PER_CALL)?;
     let complete = step.next.is_none();
     Ok((step, complete))
 }
 
-/// One batch of the deletion of the parts of archive `id` of earlier content (`archiveSha256` of
-/// another content, or none) that are not frozen, as `system`; frozen ones stay. The parts are found by query, at most a page of
-/// [`crate::parts::PARTS_PER_CALL`] at a time, and only they are read: the cost does not grow with
-/// the parts of the current content.
-fn leftovers(system: &dyn Host, id: &str, sha: &str) -> Result<crate::parts::Parts, String> {
+/// One batch of the deletion of the parts of archive `id` of earlier content that are not frozen,
+/// as `system`: with `keep` the current content, the parts with another `archiveSha256` or none;
+/// without it every part. Frozen parts stay. The parts are found by query on `archiveId`, a page
+/// of [`crate::parts::PARTS_PER_CALL`] at a time, and only they are read: the cost does not grow
+/// with the parts of the current content. Hits that give no deletion (not bound to the archive, or
+/// holding frozen parts) are paged past, at most [`PAGES`] pages per call; `skip` names parts this
+/// call has deleted already.
+pub(crate) fn leftovers(system: &dyn Host, id: &str, keep: Option<&str>, skip: &HashSet<String>) -> Result<crate::parts::Parts, String> {
     let limit = crate::parts::PARTS_PER_CALL;
-    let other = format!(
-        "archiveId = {} and not({ARCHIVE_SHA} = {}) and not(_frozen = true)",
-        quote(id),
-        quote(sha)
-    );
-    let none = format!("archiveId = {} and {ARCHIVE_SHA}.empty() and not(_frozen = true)", quote(id));
-    let mut ids: Vec<String> = vec![];
-    let mut left = false;
-    for filter in [other, none] {
-        let page = system.query(DOCUMENT, &json!({ "where": filter, "limit": limit }))?;
-        left |= page.get("next").and_then(Value::as_str).is_some();
-        for item in page.get("items").and_then(Value::as_array).into_iter().flatten() {
-            let Some(pid) = item.get("id").and_then(Value::as_str) else {
+    let filters: Vec<String> = match keep {
+        Some(sha) => vec![
+            format!(
+                "archiveId = {} and not({ARCHIVE_SHA} = {}) and not(_frozen = true)",
+                quote(id),
+                quote(sha)
+            ),
+            format!("archiveId = {} and {ARCHIVE_SHA}.empty() and not(_frozen = true)", quote(id)),
+        ],
+        None => vec![format!("archiveId = {} and not(_frozen = true)", quote(id))],
+    };
+    // per filter: `Some(after)` while pages are left to read
+    let mut cursors: Vec<Option<Option<String>>> = filters.iter().map(|_| Some(None)).collect();
+    for _ in 0..PAGES {
+        let mut ids: Vec<String> = vec![];
+        for (filter, cursor) in filters.iter().zip(cursors.iter_mut()) {
+            let Some(after) = cursor.clone() else {
                 continue;
             };
-            if is_frozen(item) || part_sha(item) == Some(sha) || attribute(item, DOCUMENT, "archiveId").and_then(Value::as_str) != Some(id)
-            {
-                continue;
+            let mut q = json!({ "where": filter, "limit": limit });
+            if let Some(a) = &after {
+                q["after"] = json!(a);
             }
-            if !ids.iter().any(|i| i == pid) {
-                ids.push(pid.to_string());
+            let page = system.query(DOCUMENT, &q)?;
+            *cursor = page.get("next").and_then(Value::as_str).map(|n| Some(n.to_string()));
+            for item in page.get("items").and_then(Value::as_array).into_iter().flatten() {
+                let Some(pid) = item.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let earlier = keep.is_none_or(|sha| part_sha(item) != Some(sha));
+                if is_frozen(item)
+                    || !earlier
+                    || skip.contains(pid)
+                    || attribute(item, DOCUMENT, "archiveId").and_then(Value::as_str) != Some(id)
+                {
+                    continue;
+                }
+                if !ids.iter().any(|i| i == pid) {
+                    ids.push(pid.to_string());
+                }
             }
         }
+        let left = cursors.iter().any(Option::is_some);
+        let mut p = crate::parts::plan_delete_listed(system, id, &ids, limit)?;
+        if !p.ops.is_empty() || !left {
+            // a full page may hide more: another batch, as this one deletes something
+            if left {
+                p.more = true;
+            }
+            return Ok(p);
+        }
+        // nothing deletable among these hits: page on past them
     }
-    let mut p = crate::parts::plan_delete_listed(system, id, &ids, limit)?;
-    // a full page may hide more: another batch, as long as this one deletes something
-    if left && !p.more && !p.ops.is_empty() {
-        p.more = true;
-    }
-    Ok(p)
+    // more hits than one call pages through, none of them deletable: they stay
+    Ok(crate::parts::Parts::default())
 }
 
 /// The frozen parts of archive `id` of earlier content, which stay (at most a page of [`PAGE`]).

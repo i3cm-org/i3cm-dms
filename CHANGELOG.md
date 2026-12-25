@@ -23,6 +23,21 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   section 9.4).
 - **`addParts` reads only the parts it replaces**, not every part of the archive: replacing a
   part of earlier content in a large archive no longer runs out of time.
+- **`upgradeStock` (step of open runs of earlier versions) finds the parts to delete by query** on
+  `archiveId`, as `finishUnpack` does, instead of reading every part of the archive.
+- **The hook `onUnpackDetached`** (a discard in the kernel's failure list) counts at most 5,000
+  parts in its one call and notes `count.partial` beyond.
+
+### Changed
+
+- **Update unpacking drones before the module.** A drone that does not know the answer `more` of
+  `finishUnpack` takes it as done and releases its lock; the archive comes back in the list
+  `unpack` and the drone takes it again and again, without a failure the kernel counts.
+- **`partsDeleted` of `finishUnpack`** is, in the last answer, the sum over the calls with
+  `next`; the calls with `partsMore` before them name their own.
+- **`partsKept` of `finishUnpack`** counts the frozen parts of earlier content of the archive
+  itself (found by `archiveId`, at most 500), in the last answer. Before, it counted the frozen
+  parts the walk met in that call, frozen parts inside a part of earlier content included.
 
 ## 0.7.0-alpha.10 (2026-12-25)
 
