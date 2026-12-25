@@ -371,4 +371,8 @@ own module answers who reads it, and deletes it. It ends the readers' links and 
 made, then deletes the channel and its room in one order. A channel from which documents came is
 refused with `dms.source_in_use`: file or delete its documents first. An assignment made by hand at
 the room, or anything else left there, makes the kernel refuse the deletion: end it and call
-again.
+again. Since 0.7.0-alpha.5 a channel the module made that carries a type of another module (that
+module's carrier attached it) answers `dms.channel_foreign_type` (409, naming `type`): the module
+may neither detach nor delete that type. A tenant administrator detaches it from the channel, then
+calls `deleteChannel` again. Such a type gives the other module no hold on the channel:
+`adoptChannel` refuses every channel the module made (`dms.bad_params`, `param` `id`).

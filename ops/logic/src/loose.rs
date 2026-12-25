@@ -471,7 +471,8 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
 /// the room of a channel it no longer links to when the filing rule alone holds it there. Within
 /// the order of `releaseFromChannel` the link `channel` has ended, but the kernel ends the rule's
 /// placement in the channel's room only at the end of the order: the room still shows in `rooms`
-/// with `placements` of origin `rule` only. A view without `placements` keeps every room.
+/// with `placements` of origin `rule` only. A view without `placements`, and one linked to a
+/// channel the carrier cannot read, keeps every room.
 fn following_rooms(system: &dyn Host, view: &Value) -> Vec<String> {
     let rooms = rooms_of(view);
     if view.get("placements").and_then(Value::as_array).is_none() {
@@ -481,11 +482,15 @@ fn following_rooms(system: &dyn Host, view: &Value) -> Vec<String> {
         let origins = crate::release::origins_in(view, r);
         !origins.is_empty() && origins.iter().all(|o| o == "rule")
     };
-    // the rooms of the channels the document links to: there the rule's placement holds
-    let linked: Vec<String> = listed(view, crate::END_CHANNEL)
-        .iter()
-        .filter_map(|c| crate::channel::read_channel(system, c).and_then(|(_, ch)| ch.room))
-        .collect();
+    // the rooms of the channels the document links to: there the rule's placement holds. A linked
+    // channel the carrier cannot read could hold any of the rooms: every room counts then
+    let mut linked: Vec<String> = vec![];
+    for c in listed(view, crate::END_CHANNEL) {
+        match crate::channel::read_channel(system, &c) {
+            Some((_, ch)) => linked.extend(ch.room),
+            None => return rooms,
+        }
+    }
     rooms
         .into_iter()
         .filter(|r| !(rule_only(r) && !linked.contains(r) && system.get(r).is_ok_and(|rv| crate::is_channel_room(system, r, &rv))))

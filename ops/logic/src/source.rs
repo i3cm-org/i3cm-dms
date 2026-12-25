@@ -229,10 +229,12 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> R
         ops.push(json!({ "op": "delete", "id": r }));
     }
     // a type neither identity reads (the kernel shows a type only to its readers): the kernel's
-    // refusal names it
+    // refusal names it, but only a refusal of the channel's own delete (the kernel names the
+    // operation that failed, `op_index`) is about the channel's types
+    let at = readers.len();
     system
         .order(&Value::Array(ops))
-        .map_err(|e| denied_type(&e).map_or(e, |t| foreign_on_channel(id, &t)))?;
+        .map_err(|e| denied_type(&e, at).map_or(e, |t| foreign_on_channel(id, &t)))?;
     Ok(json!({ "id": id, "room": room, "readers": readers.len() }))
 }
 
@@ -245,12 +247,14 @@ fn attached_type(view: &Value) -> Option<String> {
 }
 
 /// The type of a kernel refusal to delete (`rights.denied` with `art` `delete`) when it is a type
-/// of another module.
-fn denied_type(e: &str) -> Option<String> {
+/// of another module and the refused operation is the one at `op_index` `at` (the delete of the
+/// channel). A refusal without `op_index`, or of another operation, is none.
+fn denied_type(e: &str, at: usize) -> Option<String> {
     let v: Value = serde_json::from_str(e).ok()?;
     let p = v.get("params")?;
     let t = p.get("type").and_then(Value::as_str)?;
     (v.get("error_id").and_then(Value::as_str) == Some("rights.denied")
+        && p.get("op_index").and_then(Value::as_u64) == Some(at as u64)
         && p.get("art").and_then(Value::as_str) == Some("delete")
         && !t.starts_with("dms:")
         && !t.starts_with("base:")

@@ -124,7 +124,10 @@ links first; a direct delete of it answers `dms.channel_managed` (409), because 
 assignments once the channel is gone: a channel made by `dms` goes with `deleteChannel`; an
 adopted channel is
 deleted by its own module once its readers are gone (it has none since 0.6.0-alpha.2; the step
-`readers` of `upgradeStock` unlinks any left from before). An assignment an administrator made stays as it is and is not made twice. Naming a reader grants: only a channel
+`readers` of `upgradeStock` unlinks any left from before). Since 0.7.0-alpha.5 `deleteChannel`
+answers `dms.channel_foreign_type` (409, `params.type`) for a channel made by `dms` that carries a
+type of another module: a tenant administrator detaches that type, then the call is repeated;
+`adoptChannel` refuses a channel made by `dms` with `dms.bad_params` (`param` `id`). An assignment an administrator made stays as it is and is not made twice. Naming a reader grants: only a channel
 admin names readers, and `channelReaders` is set only on channels with a room made by `dms`
 (`createChannel`); who reads an adopted channel is answered by the module that owns the object.
 `dms:channelAdmin` no longer deletes channels directly: it calls `deleteChannel`.

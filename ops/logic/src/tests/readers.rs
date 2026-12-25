@@ -504,16 +504,31 @@ fn delete_channel_names_a_type_of_another_module() {
     assert!(e.contains("\"dms.channel_foreign_type\""), "{e}");
     assert!(system.orders.borrow().is_empty());
     // neither reads it: the kernel's refusal names it
-    let denied = |t: &str| crate::error("rights.denied", "not allowed or not found", json!({ "art": "delete", "type": t }));
-    let mut system = host(vec![channel(&[], Some(ROOM), false)]);
-    system.fail_orders = Some(denied("mail:Mailbox"));
+    // (the channel's delete comes after the unlink of its one reader: `op_index` 1)
+    let denied = |t: &str, at: Option<u64>| {
+        let mut p = json!({ "art": "delete", "type": t });
+        if let Some(i) = at {
+            p["op_index"] = json!(i);
+        }
+        crate::error("rights.denied", "not allowed or not found", p)
+    };
+    let mut system = host(vec![channel(&["g1"], Some(ROOM), false)]);
+    system.fail_orders = Some(denied("mail:Mailbox", Some(1)));
     let e = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap_err();
     assert!(e.contains("\"dms.channel_foreign_type\"") && e.contains("mail:Mailbox"), "{e}");
-    for t in ["dms:Channel", "base:Room"] {
-        let mut system = host(vec![channel(&[], Some(ROOM), false)]);
-        system.fail_orders = Some(denied(t));
+    // another type, another operation (the room's delete, the unlink), or no `op_index`: unchanged
+    for (t, at) in [
+        ("dms:Channel", Some(1)),
+        ("base:Room", Some(1)),
+        ("mail:Mailbox", Some(2)),
+        ("mail:Mailbox", Some(0)),
+        ("mail:Mailbox", None),
+    ] {
+        let mut system = host(vec![channel(&["g1"], Some(ROOM), false)]);
+        let refusal = denied(t, at);
+        system.fail_orders = Some(refusal.clone());
         let e = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap_err();
-        assert!(e.contains("\"rights.denied\"") && !e.contains("channel_foreign_type"), "{t}: {e}");
+        assert_eq!(e, refusal, "{t} {at:?}");
     }
     // the module's own intake task is no type of another module
     let mut v = channel(&[], Some(ROOM), false);

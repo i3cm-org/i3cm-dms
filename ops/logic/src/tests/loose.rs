@@ -211,6 +211,12 @@ fn align_rooms_leaves_out_the_room_of_a_channel_the_document_left() {
     system.views.get_mut(ID).unwrap().as_object_mut().unwrap().remove("placements");
     let out = align_rooms(&reader, &system, &json!({ "id": ID })).unwrap();
     assert_eq!(out, json!({ "placed": 0, "removed": 0 }));
+    // linked to a channel the carrier cannot read: every room counts
+    let mut system = setup(false, "rule");
+    system.views.get_mut(ID).unwrap()["references"]["channel"] = json!(["c-unreadable"]);
+    let out = align_rooms(&reader, &system, &json!({ "id": ID })).unwrap();
+    assert_eq!(out, json!({ "placed": 0, "removed": 0 }));
+    assert!(system.ops().is_empty());
 }
 
 /// `{id}` aligns the loose objects directly at the document, not those of its parts.
