@@ -644,11 +644,15 @@ pub const FACET_CREATE_KEYS: [&str; 5] = ["name", "kind", "state", "description"
 /// `parts`), without the task part (`tasks:Task`), which names no owner: the types by which
 /// another module owns the object (`adoptChannel`, and the channel of `releaseFromChannel` and
 /// `returnToChannel`).
-pub(crate) fn module_types(view: &Value) -> Vec<String> {
+///
+/// With `skip_implied`, entries the kernel marks `"implied": true` (types an object carries because
+/// another of its types brings them) do not count either.
+pub(crate) fn module_types(view: &Value, skip_implied: bool) -> Vec<String> {
     view.get("types")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
+        .filter(|t| !(skip_implied && t.get("implied").and_then(Value::as_bool) == Some(true)))
         .filter_map(|t| t.get("type").and_then(Value::as_str))
         .filter(|t| !t.starts_with("dms:") && *t != crate::task::TASK)
         .map(String::from)
@@ -705,7 +709,7 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     // fail. An object with no type outside `dms` is refused the same way; a task part
     // (`tasks:Task`) names no owner and does not count.
     let object = caller.get(&id).map_err(|_| denied_adopt())?;
-    let own = module_types(&object);
+    let own = module_types(&object, false);
     if own.is_empty() || !own.iter().all(|t| caller.may(&id, &format!("write@{t}")).unwrap_or(false)) {
         return Err(denied_adopt());
     }
@@ -1036,7 +1040,7 @@ pub fn dms_room_checked(host: &dyn Host, room: &str) -> Result<bool, String> {
 /// It also guards, at the same rule for callers who cannot see the object, the links
 /// `channelReaders` (only a channel admin, `create@dms:Channel` at the module room; a link only at
 /// a channel whose room the module made, [`is_dms_room`]) and `dms:Document.channel` and
-/// `dms:Document.releasedFrom` (only the module's carriers).
+/// `dms:Channel.channelReleased` (at both its ends; only the module's carriers).
 ///
 /// One exception for creates: the carrier of another module (`base:Registered` key
 /// `<module>:<carrier>`, the module not `dms`) may create a new object of a type of its own
@@ -1072,9 +1076,16 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
         .or_else(|| op.get("id").and_then(Value::as_str))
         .unwrap_or("");
     let reference = params.get("reference").and_then(Value::as_str).unwrap_or("");
-    // the type the hook guards: a channel, or a document for its links `channel` and `releasedFrom`
-    let document_link = reference == crate::LINK_CHANNEL || reference == crate::LINK_RELEASED_FROM;
-    let guarded = if document_link { crate::DOCUMENT } else { CHANNEL };
+    // the type the hook guards: a channel, or a document for its link `channel`; at the released
+    // documents of a channel, the type of the end the hook runs at (`id` is the object there)
+    let released_link = reference == crate::LINK_CHANNEL_RELEASED;
+    let document_link = reference == crate::LINK_CHANNEL || released_link;
+    let guarded =
+        if reference == crate::LINK_CHANNEL || (released_link && params.get("type").and_then(Value::as_str) == Some(crate::DOCUMENT)) {
+            crate::DOCUMENT
+        } else {
+            CHANNEL
+        };
     let blind =
         || !caller.may(id, &format!("read@{guarded}")).unwrap_or(false) && !caller.may(id, &format!("write@{guarded}")).unwrap_or(false);
     // blind, and no creator: the kernel's own answer is the one to give
@@ -1091,7 +1102,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
     };
     // the link of a document to its channel decides the document's room (the filing rule): only
     // the module's carriers make or end it (`import`, `upgradeStock`, `releaseFromChannel`, `returnToChannel`)
-    // `releasedFrom` likewise: it decides to which channel a released document may return
+    // the released documents likewise: they decide to which channel a document may return
     if document_link {
         let end = reference.rsplit_once('.').map_or(reference, |(_, e)| e);
         return if for_the_kernel() { ok } else { Err(managed(end)) };

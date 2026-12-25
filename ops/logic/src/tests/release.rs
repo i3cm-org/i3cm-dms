@@ -5,8 +5,8 @@ use crate::{Host, release_from_channel, return_to_channel, status_of};
 
 /// The carrier account of the module `demo`, which adopted the channel `c-demo`.
 const DEMO: &str = "acct-demo";
-/// The carrier account of another module, whose type sits on `c-mail`.
-const MAIL: &str = "acct-mail";
+/// The carrier account of the module `other`, whose type sits on `c-other`.
+const OTHER: &str = "acct-other";
 /// The carrier account of the module `tasks`, whose task part sits on `c-task`.
 const TASKS: &str = "acct-tasks";
 const PERSON: &str = "acct-person";
@@ -54,8 +54,8 @@ fn carrier(view: Value) -> Fake {
     let mut f = Fake::new(view)
         .with("c-demo", channel("c-demo", "r-demo", None))
         .with("r-demo", room("r-demo", json!({ "channel": ["c-demo"] })))
-        .with("c-mail", channel("c-mail", "r-mail", None))
-        .with("r-mail", room("r-mail", json!({ "channel": ["c-mail"] })))
+        .with("c-other", channel("c-other", "r-other", None))
+        .with("r-other", room("r-other", json!({ "channel": ["c-other"] })))
         .with("c-task", task_channel)
         .with("r-task", room("r-task", json!({ "channel": ["c-task"] })))
         .with("r-conf", room("r-conf", json!({})))
@@ -63,7 +63,7 @@ fn carrier(view: Value) -> Fake {
         .with("r-work", room("r-work", json!({})))
         .with("r-nobody", room("r-nobody", json!({})))
         .with(DEMO, account(DEMO, "demo:system"))
-        .with(MAIL, account(MAIL, "mail:system"))
+        .with(OTHER, account(OTHER, "other:system"))
         .with(TASKS, account(TASKS, "tasks:system"))
         .with(
             PERSON,
@@ -82,8 +82,8 @@ fn caller(me: &str, rights: &[&str]) -> Fake {
             json!({ "id": "c-demo", "types": [{ "type": "demo:DemoChannel" }, { "type": "dms:Channel" }] }),
         )
         .with(
-            "c-mail",
-            json!({ "id": "c-mail", "types": [{ "type": "mail:Mailbox" }, { "type": "dms:Channel" }] }),
+            "c-other",
+            json!({ "id": "c-other", "types": [{ "type": "other:OtherChannel" }, { "type": "dms:Channel" }] }),
         )
         .with(
             "c-task",
@@ -91,7 +91,7 @@ fn caller(me: &str, rights: &[&str]) -> Fake {
         );
     f.me = me.into();
     f.rights = Some(rights.iter().map(|r| r.to_string()).collect());
-    f.room_ids = ["r-demo", "r-mail", "r-task", "r-conf", "r-a", "r-work", "r-nobody", "r-dms"]
+    f.room_ids = ["r-demo", "r-other", "r-task", "r-conf", "r-a", "r-work", "r-nobody", "r-dms"]
         .map(String::from)
         .to_vec();
     f
@@ -120,7 +120,8 @@ fn back(channel: &str, from: &str) -> Value {
 
 /// The module's carrier places the document in the confidential room in its own identity (no
 /// clerk there); the carrier of dms takes it out of the channel's room, ends `channel` and marks it
-/// with `releasedFrom`. Returning links it again, ends the mark and takes it out of the room.
+/// at the channel's `channelReleased`. Returning links it again, ends that link and takes it out of
+/// the room.
 #[test]
 fn a_document_leaves_its_channel_and_comes_back() {
     let s = carrier(doc(&["r-demo"], Some("c-demo")));
@@ -133,7 +134,7 @@ fn a_document_leaves_its_channel_and_comes_back() {
         vec![
             json!({ "op": "remove", "id": ID, "room": "r-demo" }),
             json!({ "op": "unlink", "id": ID, "end": "channel", "target": "c-demo" }),
-            json!({ "op": "link", "reference": "dms:Document.releasedFrom", "from": ID, "to": "c-demo" }),
+            json!({ "op": "link", "reference": "dms:Channel.channelReleased", "from": "c-demo", "to": ID }),
         ]
     );
 
@@ -145,7 +146,7 @@ fn a_document_leaves_its_channel_and_comes_back() {
         s.ops(),
         vec![
             json!({ "op": "place", "id": ID, "room": "r-demo" }),
-            json!({ "op": "unlink", "id": ID, "end": "releasedFrom", "target": "c-demo" }),
+            json!({ "op": "unlink", "id": "c-demo", "end": "channelReleased", "target": ID }),
             json!({ "op": "link", "reference": "dms:Document.channel", "from": ID, "to": "c-demo" }),
         ]
     );
@@ -195,7 +196,7 @@ fn release_removes_only_an_own_placement_and_places_only_where_needed() {
         s.ops(),
         vec![
             json!({ "op": "unlink", "id": ID, "end": "channel", "target": "c-demo" }),
-            json!({ "op": "link", "reference": "dms:Document.releasedFrom", "from": ID, "to": "c-demo" }),
+            json!({ "op": "link", "reference": "dms:Channel.channelReleased", "from": "c-demo", "to": ID }),
         ]
     );
 
@@ -209,9 +210,11 @@ fn release_removes_only_an_own_placement_and_places_only_where_needed() {
     assert!(s.ops().is_empty() && c.ops().is_empty());
 }
 
-/// Loose parts come along both ways, aligned with the rooms the document will have. Loose images
-/// exist only at frozen documents, which are not released; a document that is not frozen has loose
-/// parts when it is an archive at the fourth level below its outermost archive.
+/// Loose parts come along both ways, aligned with the rooms the document will have. The document
+/// here is not frozen and carries loose parts as the module makes them for an archive at the
+/// fourth level below its outermost archive; the test host takes the links as given and does not
+/// check that level. Loose images exist only at frozen documents, which are not released, so none
+/// are tested here.
 #[test]
 fn loose_parts_come_along() {
     let loose = |id: &str, rooms: &[&str]| {
@@ -289,7 +292,7 @@ fn frozen_documents_stay_where_they_are() {
 #[test]
 fn only_the_carrier_of_the_channels_module_calls() {
     let all = ["place@dms:Document", "remove@dms:Document"];
-    for me in [PERSON, CARRIER_ACCOUNT, MAIL, TASKS, "acct-unknown"] {
+    for me in [PERSON, CARRIER_ACCOUNT, OTHER, TASKS, "acct-unknown"] {
         let s = carrier(doc(&["r-demo"], Some("c-demo")));
         let c = caller(me, &all);
         let e = release(&c, &s, json!({ "id": ID, "room": "r-conf" })).unwrap_err();
@@ -325,11 +328,11 @@ fn only_the_carrier_of_the_channels_module_calls() {
 #[test]
 fn rooms_are_checked() {
     for (room, id) in [
-        ("r-mail", "dms.reserved_room"),
+        ("r-other", "dms.reserved_room"),
         ("r-demo", "dms.reserved_room"),
         ("r-work", "dms.reserved_room"),
         ("r-nobody", "dms.reserved_room"),
-        ("c-mail", "dms.bad_params"),
+        ("c-other", "dms.bad_params"),
     ] {
         let s = carrier(doc(&["r-demo"], Some("c-demo")));
         let c = demo();
@@ -348,11 +351,11 @@ fn rooms_are_checked() {
 
     // back: from a channel's room, a reserved room, a room the document does not lie in
     for (from, id) in [
-        ("r-mail", "dms.reserved_room"),
+        ("r-other", "dms.reserved_room"),
         ("r-work", "dms.reserved_room"),
         ("r-a", "dms.bad_params"),
     ] {
-        let s = carrier(released(&["r-conf", "r-mail", "r-work"], "c-demo"));
+        let s = carrier(released(&["r-conf", "r-other", "r-work"], "c-demo"));
         let c = demo();
         let e = ret(&c, &s, back("c-demo", from)).unwrap_err();
         assert_eq!(err(&e)["error_id"], id, "{from}: {e}");
@@ -407,22 +410,22 @@ fn the_state_of_the_document_and_the_channel() {
     assert_eq!(err(&e)["params"]["id"], ID);
     assert!(err(&e)["params"].get("channel").is_none(), "{e}");
     assert_eq!(status_of("dms.not_released"), 409);
-    let s = carrier(released(&["r-conf"], "c-mail"));
+    let s = carrier(released(&["r-conf"], "c-other"));
     let e = ret(&c, &s, back("c-demo", "r-conf")).unwrap_err();
     assert_eq!(err(&e)["error_id"], "dms.not_released", "{e}");
-    assert_eq!(err(&e)["params"]["channel"], "c-mail");
+    assert_eq!(err(&e)["params"]["channel"], "c-other");
     let s = carrier(released(&["r-conf"], "c-hidden"));
     let e = ret(&c, &s, back("c-demo", "r-conf")).unwrap_err();
     assert!(err(&e)["params"].get("channel").is_none(), "{e}");
     assert!(s.ops().is_empty() && c.ops().is_empty());
 
-    // the channel of the mail module, as the carrier of demo
-    let s = carrier(released(&["r-conf"], "c-mail"));
-    let e = ret(&c, &s, back("c-mail", "r-conf")).unwrap_err();
+    // the channel of the module other, as the carrier of demo
+    let s = carrier(released(&["r-conf"], "c-other"));
+    let e = ret(&c, &s, back("c-other", "r-conf")).unwrap_err();
     assert_eq!(err(&e)["error_id"], "rights.denied", "{e}");
     assert!(s.ops().is_empty() && c.ops().is_empty());
-    // a document of the mail module's channel is not released by demo
-    let s = carrier(doc(&["r-mail"], Some("c-mail")));
+    // a document of the module other's channel is not released by demo
+    let s = carrier(doc(&["r-other"], Some("c-other")));
     let e = release(&c, &s, json!({ "id": ID, "room": "r-conf" })).unwrap_err();
     assert_eq!(err(&e)["error_id"], "rights.denied", "{e}");
     assert!(s.ops().is_empty() && c.ops().is_empty());
@@ -470,18 +473,25 @@ fn the_document_is_checked_as_file_does() {
     assert_eq!(err(&e)["params"]["param"], "room", "{e}");
 }
 
-/// The carriers of dms pass the guard on `dms:Document.channel` and `dms:Document.releasedFrom`,
-/// which the two operations write as the carrier `system`; anyone else who can see the document is
-/// refused at both.
+/// The carriers of dms pass the guard on `dms:Document.channel` and on
+/// `dms:Channel.channelReleased` (at the channel's end and at the document's), which the two
+/// operations write as the carrier `system`; anyone else who can see the object is refused.
 #[test]
 fn the_guard_keeps_both_links_to_the_carriers() {
     let s = carrier(doc(&["r-demo"], Some("c-demo")));
     let carriers = [CARRIER_ACCOUNT.to_string()];
     let mut other = demo();
-    other.may_on = vec![(ID.into(), "read@dms:Document".into())];
-    for reference in ["dms:Document.channel", "dms:Document.releasedFrom"] {
+    other.may_on = vec![
+        (ID.into(), "read@dms:Document".into()),
+        ("c-demo".into(), "read@dms:Channel".into()),
+    ];
+    for (reference, type_, id) in [
+        ("dms:Document.channel", "dms:Document", ID),
+        ("dms:Channel.channelReleased", "dms:Document", ID),
+        ("dms:Channel.channelReleased", "dms:Channel", "c-demo"),
+    ] {
         for on in ["link", "unlink"] {
-            let p = json!({ "on": on, "id": ID, "reference": reference, "op": {} });
+            let p = json!({ "on": on, "type": type_, "id": id, "reference": reference, "op": {} });
             assert_eq!(crate::guard_channel(&s, &s, &carriers, &p).unwrap(), json!({}));
             let e = crate::guard_channel(&other, &s, &carriers, &p).unwrap_err();
             assert_eq!(err(&e)["error_id"], "dms.channel_managed", "{reference}: {e}");
@@ -491,8 +501,51 @@ fn the_guard_keeps_both_links_to_the_carriers() {
         &other,
         &s,
         &carriers,
-        &json!({ "on": "link", "id": ID, "reference": "dms:Document.releasedFrom", "op": {} }),
+        &json!({ "on": "link", "type": "dms:Channel", "id": "c-demo", "reference": "dms:Channel.channelReleased", "op": {} }),
     )
     .unwrap_err();
-    assert_eq!(err(&e)["params"]["what"], "releasedFrom", "{e}");
+    assert_eq!(err(&e)["params"]["what"], "channelReleased", "{e}");
+}
+
+/// One channel holds any number of released documents: the link is held by the channel, and its
+/// opposite end (the document's `releasedFrom`) is the one bounded to one channel. A second
+/// release from the same channel links the channel to the second document.
+#[test]
+fn a_channel_releases_two_documents() {
+    const ID2: &str = "00000000-0000-0000-0000-000000000002";
+    let mut second = doc(&["r-demo"], Some("c-demo"));
+    second["id"] = json!(ID2);
+    let s = carrier(doc(&["r-demo"], Some("c-demo"))).with(ID2, second);
+    let mut c = demo();
+    c.views
+        .insert(ID2.into(), json!({ "id": ID2, "types": [{ "type": "dms:Document" }] }));
+    release(&c, &s, json!({ "id": ID, "room": "r-conf" })).unwrap();
+    release(&c, &s, json!({ "id": ID2, "room": "r-conf" })).unwrap();
+    let links: Vec<Value> = s.ops().into_iter().filter(|o| o["op"] == "link").collect();
+    assert_eq!(
+        links,
+        vec![
+            json!({ "op": "link", "reference": "dms:Channel.channelReleased", "from": "c-demo", "to": ID }),
+            json!({ "op": "link", "reference": "dms:Channel.channelReleased", "from": "c-demo", "to": ID2 }),
+        ]
+    );
+    // the declaration: held by the channel, at most one channel at the document's end
+    let types = include_str!("../../../../i3cm/types/documents.ts");
+    assert!(types.contains(r#"channelReleased!: Ref<Document, "releasedFrom", "0..1">[];"#));
+    assert!(!types.contains("releasedFrom?: Ref<"));
+}
+
+/// A type of the caller's module that the channel carries only as implied (brought by another of
+/// its types) names no owner.
+#[test]
+fn an_implied_type_names_no_owner() {
+    let s = carrier(doc(&["r-demo"], Some("c-demo")));
+    let mut c = demo();
+    c.views.insert(
+        "c-demo".into(),
+        json!({ "id": "c-demo", "types": [{ "type": "demo:DemoChannel", "implied": true }, { "type": "dms:Channel" }] }),
+    );
+    let e = release(&c, &s, json!({ "id": ID, "room": "r-conf" })).unwrap_err();
+    assert_eq!(err(&e)["error_id"], "rights.denied", "{e}");
+    assert!(s.ops().is_empty() && c.ops().is_empty());
 }

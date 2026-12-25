@@ -223,7 +223,7 @@ const TARGET_TYPES: [(&str, &str); 8] = [
     ("dms:Channel.channelRoom", "base:Room"),
     ("dms:Channel.channelReaders", "base:Carrier"),
     ("dms:Document.channel", "dms:Channel"),
-    ("dms:Document.releasedFrom", "dms:Channel"),
+    ("dms:Channel.channelReleased", "dms:Document"),
 ];
 
 /// Ids the kernel lists per end in an object view.

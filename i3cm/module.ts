@@ -335,9 +335,9 @@ export const carriers: CarrierDef[] = [
  *   both rooms (a document that is not frozen also needs the write right on it); the carrier moves
  *   and aligns the document's loose images and parts with its rooms;
  * - `releaseFromChannel {id, room}` takes a document out of its channel: the link `channel` ends,
- *   `releasedFrom` names the channel, and the document lies in `room` instead of the channel's
+ *   the channel lists it at `channelReleased`, and the document lies in `room` instead of the channel's
  *   room, with its loose parts; `returnToChannel {id, channel, from}` links a released document to
- *   the channel it was released from again (`releasedFrom` ends; not to a retired channel) and
+ *   the channel it was released from again (that link ends; not to a retired channel) and
  *   takes it out of `from`; both only for the carrier of the module whose explicit type the channel
  *   carries (an adopted channel), from that module's code, which places in `room` and removes from
  *   `from` in its own identity; frozen documents, the rooms of channels and the reserved rooms are
@@ -487,7 +487,12 @@ export const hooks: HookDef[] = [
    */
   { type: "dms:Document", on: "link", end: "channel", phase: "before", op: "guardChannel" },
   { type: "dms:Document", on: "unlink", end: "channel", phase: "before", op: "guardChannel" },
-  /** The mark of a released document (`releasedFrom`) is the module's as well: only its carriers make or end it. */
+  /**
+   * The documents released from a channel (`channelReleased`, the document's end `releasedFrom`)
+   * decide where a document may return: only the module's carriers link them, guarded at both ends.
+   */
+  { type: "dms:Channel", on: "link", end: "channelReleased", phase: "before", op: "guardChannel" },
+  { type: "dms:Channel", on: "unlink", end: "channelReleased", phase: "before", op: "guardChannel" },
   { type: "dms:Document", on: "link", end: "releasedFrom", phase: "before", op: "guardChannel" },
   { type: "dms:Document", on: "unlink", end: "releasedFrom", phase: "before", op: "guardChannel" },
   /**

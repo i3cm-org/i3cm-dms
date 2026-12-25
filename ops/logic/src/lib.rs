@@ -123,8 +123,8 @@ pub const LINK_IMAGE: &str = "dms:Image.document";
 pub const LINK_CONTAINER: &str = "dms:Document.container";
 /// A document at the channel it arrived through.
 pub const LINK_CHANNEL: &str = "dms:Document.channel";
-/// A released document at the channel it was released from (see [`release`]).
-pub const LINK_RELEASED_FROM: &str = "dms:Document.releasedFrom";
+/// A channel at the documents released from it (see [`release`]); held by the channel.
+pub const LINK_CHANNEL_RELEASED: &str = "dms:Channel.channelReleased";
 pub const LINK_CHANNEL_ROOM: &str = "dms:Channel.channelRoom";
 pub const LINK_CHANNEL_READERS: &str = "dms:Channel.channelReaders";
 pub const LINK_PARENT: &str = "base:Room.parent";
@@ -149,6 +149,8 @@ pub const END_SCAN_SOURCE: &str = "scanSource";
 pub const END_CHANNEL: &str = "channel";
 /// End of a released document at the channel it was released from.
 pub const END_RELEASED_FROM: &str = "releasedFrom";
+/// End of a channel at the documents released from it.
+pub const END_CHANNEL_RELEASED: &str = "channelReleased";
 /// End of a channel (and of a scan source) at its readers.
 pub const END_READERS: &str = "readers";
 /// The ends of `dms:Channel` (named apart from the ends of its facet types).

@@ -595,7 +595,7 @@ errors in the client contract
 - **Guards** (`guardChannel`, phase `before`): links of `channelReaders` only
   by a channel admin (`create@dms:Channel` at the module room) and only at a
   channel whose room `dms` made; links of `dms:Document.channel` and (since 0.7.0-alpha.4)
-  `dms:Document.releasedFrom` only by the module's carriers; a delete of a channel with readers only by the module's
+  `dms:Channel.channelReleased`, at both its ends, only by the module's carriers; a delete of a channel with readers only by the module's
   carriers (`deleteChannel`), since a hook cannot write when
   an object is deleted. A caller who can neither read nor write the object nor
   create such objects where it lies is left to the kernel's own answer.
@@ -728,7 +728,7 @@ goes only through `dms:file`; the UI has nothing for it yet.
 A module that adopted a channel (`adoptChannel`) takes a document that
 arrived through it out of the channel into a room of its choice, for example a
 confidential room, and can put it back. Neither the module nor its users can
-do this with `file`: the links `channel` and `releasedFrom` belong to the
+do this with `file`: the links `channel` and `channelReleased` belong to the
 module's carriers (hook `guardChannel`), and `file` refuses a channel's room
 as `from`.
 
@@ -737,7 +737,8 @@ as `from`.
 the module not `dms` (recognised as in `adoptChannel`), and the channel carries
 an explicit type of that module's namespace, counted as `adoptChannel` counts
 the owner's types: explicit types outside `dms` only, not the implied ones of
-supertypes, and never the task part `tasks:Task`, which names no owner (read
+supertypes, never the task part `tasks:Task`, which names no owner, and here
+also no type the view marks `implied` (read
 as the caller, who reads its own types, and as the carrier of `dms`). Everyone
 else, also a person with every right, gets `rights.denied` (404) before
 anything is written; for `returnToChannel` also at a channel of another
@@ -789,12 +790,12 @@ the caller cannot read answers `room.unknown` before `rights.denied`.
    `object.not_found` otherwise, as in `file`); it is a `dms:Document`
    (`dms.not_a_document`).
 3. The document is linked to a channel (`dms.not_in_channel`, 409, with `id`;
-   also for a second call after the document has left), that channel carries a
-   type of the caller's module (`rights.denied`), and its room can be read
-   (`dms.bad_channel`).
+   also for a second call after the document has left), and that channel
+   carries a type of the caller's module (`rights.denied`).
 4. The document is not frozen (`dms.frozen_in_channel`, 409, with `id`): a
    frozen document takes no link or unlink of `channel` (the kernel's
-   `object.frozen`). Release a document before it is frozen.
+   `object.frozen`). Release a document before it is frozen. Then the
+   channel's room must be readable (`dms.bad_channel`).
 5. `room` is a room (`dms.bad_params`), not the room of a channel or scan
    source and neither `dms-nobody` nor `dms-work` (`dms.reserved_room`).
 6. The document is no part of an archive (`dms.part_follows_whole`) and
@@ -810,8 +811,12 @@ Then, in the call's one order: the **caller** places the document in `room`
 (a document that lies in `room` already is not placed); the carrier `system`
 takes the document out of the channel's room (only a placement of its own
 there: the filing rule's placement ends with the link, and removing it would
-answer `placement.owned`), ends `channel`, links `releasedFrom` to the channel
-(end `released` at the channel) and aligns the loose parts. The kernel's `may`
+answer `placement.owned`), ends `channel`, links the channel to the document
+at `dms:Channel.channelReleased` (the document's end `releasedFrom`) and
+aligns the loose parts. The channel holds this link, not the document: the
+channel is never frozen, so a released document that is frozen later neither
+blocks the link nor the channel's delete, and a channel holds any number of
+released documents (a document is released from at most one). The kernel's `may`
 answers no question about `place`, so the right cannot be asked beforehand: a
 caller without `place` in `room` gets the kernel's `rights.denied`
 (`params.art: "place"`) and the whole call is taken back. The profile
@@ -821,23 +826,27 @@ caller without `place` in `room` gets the kernel's `rights.denied`
 
 1. The caller is such a carrier.
 2. The document as in step 2 above; it is linked to no channel
-   (`dms.in_channel`, 409, with `id` and `channel`) and not frozen
-   (`dms.frozen_in_channel`).
-3. The document was released from `channel`: its `releasedFrom` names it
-   (`dms.not_released`, 409, with `id`, and the channel it was released from as
-   `channel` when the caller may read that one). A document returns only to the
-   channel it was released from, and is released at most once before it is
-   returned: while released it has no channel to be released from.
-4. `channel` carries a type of the caller's module (`rights.denied`), has a
-   room (`dms.bad_channel`) and is not retired (`dms.channel_retired`, 409); a
-   paused channel takes the document back, returning is no delivery.
-5. `from` is a room, not a channel's or a reserved one (as `room` above), and
+   (`dms.in_channel`, 409, with `id` and `channel`).
+3. `channel` carries a type of the caller's module (`rights.denied`), checked
+   before anything about the document's past is told.
+4. The document is not frozen (`dms.frozen_in_channel`) and was released from
+   `channel`: its end `releasedFrom` names it (`dms.not_released`, 409, with
+   `id`, and the channel it was released from as `channel` when the caller may
+   read that one). A document returns only to the channel it was released
+   from, and is released at most once before it is returned: while released it
+   has no channel to be released from. A channel deleted meanwhile ends the
+   link with it; a later return then answers `dms.not_released`.
+5. `channel` has a room (`dms.bad_channel`) and is not retired
+   (`dms.channel_retired`, 409); a paused channel takes the document back,
+   returning is no delivery.
+6. `from` is a room, not a channel's or a reserved one (as `room` above), and
    the document lies in it (`dms.bad_params`).
-6. Part, foreign type and loose parts as above, for the rooms the document
+7. Part, foreign type and loose parts as above, for the rooms the document
    will have (its rooms, minus `from`, plus the channel's room).
 
 Then, in the call's one order: the carrier `system` places the document in the
-channel's room (unless it lies there already), ends `releasedFrom`, links
+channel's room (unless it lies there already), ends the channel's link to it
+at `channelReleased`, links
 `channel` and aligns the loose parts; then the **caller** takes the document
 out of `from` (the kernel checks `remove` there; `rights.denied` with
 `params.art: "remove"` otherwise, and the whole call is taken back). The
@@ -847,9 +856,10 @@ twice over, by a placement of its own and by the filing rule's, as a document
 `import` stored there.
 
 **What changes for the channel.** A released document is no longer at the
-channel's end `arrivals` but at `released`: it no longer counts for the
+channel's end `arrivals` but at `channelReleased`: it no longer counts for the
 channel's last delivery (its newest document), no longer blocks `deleteChannel`
-(`dms.source_in_use` counts `imports` and `arrivals`), and the channel's
+(`dms.source_in_use` counts `imports` and `arrivals`; also when it is frozen,
+as the channel holds the link, which ends with the channel), and the channel's
 readers no longer read it, as it has left the channel's room. A returned
 document counts again for all three. The answers name `placed`, `removed`,
 `skipped`, `more` and `next` as `file` does, only at a document with loose
