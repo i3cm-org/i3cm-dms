@@ -21,9 +21,10 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   add no objects but the deletions, the log, `md` and the detach. Every part is counted: no
   `count.partial` any more (drone contract, section 9.4). **Limit: 25,000 parts per archive.**
   The last call's detach of `dms:UnpackPending` makes the kernel (up to 0.13.0-alpha.3) check every
-  part again, inside the same 10 s: measured 33 s of wall time at 30,000 parts, `module.timeout` at
-  50,000. Drones report `archive.too_large` beyond 25,000 files and wait at least 60 s for the
-  last call.
+  part again: one step counts against the 10 s of the request, a second adds wall time after it.
+  Measured 33 s of wall time at 30,000 parts, `module.timeout` at 50,000. Drones report
+  `archive.too_large` beyond 25,000 parts (10,000 inside a transaction) and wait at least 60 s for
+  the last call.
 - **`addParts` reads only the parts it replaces**, not every part of the archive: replacing a
   part of earlier content in a large archive no longer runs out of time.
 - **`upgradeStock` (step of open runs of earlier versions) finds the parts to delete by query** on

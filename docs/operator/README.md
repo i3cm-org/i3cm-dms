@@ -124,7 +124,10 @@ drones before the module.** A drone that does not know `more` takes the first an
 releases its lock; the archive keeps its work type, comes back in the list `unpack`, and the drone
 takes it again and again, in a loop the kernel counts no failure for. Archives left without a log by the timeouts of earlier
 versions (on the kernel's failure list) are unpacked again after their failure is retried in the
-failure list. From an earlier version: first follow the section for 0.7.0-alpha.10.
+failure list. **Limit of 25,000 parts per archive** (10,000 inside a kernel transaction): beyond
+that the kernel's checks after the last call run out of time, so drones report `archive.too_large`;
+set the drones' own file limit to 25,000 or less (drone contract, section 9.4). From an earlier
+version: first follow the section for 0.7.0-alpha.10.
 
 ## Upgrading to 0.7.0-alpha.10
 

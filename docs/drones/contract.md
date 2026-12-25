@@ -550,7 +550,7 @@ The other cases, in short:
 | 0.7.0-alpha.7 | No change of the calls. Section 9.3: an archive with 32 archives or more above it, and an archive whose chain above runs in a circle, get no `dms:UnpackPending` but a log of their content with the note `archive.nesting_limit` or `archive.recursive`; `dms.container_chain` carries `params.note: "archive.recursive"`; deleting parts deeper than 32 levels is answered `dms.nesting_limit` instead of `dms.container_chain` (both final). A part with the log `archive.recursive` that is kept for new content of the outer archive and no longer contains itself comes into the list `unpack`. Section 9.4: `finishUnpack` also notes parts with the log `archive.nesting_limit`, and parts with the log `archive.recursive` from a circle, each with its path. |
 | 0.7.0-alpha.9 | No change of the calls. Section 9.2: on kernel 0.13.0-alpha.3 and later a drone may run one archive's unpacking in one kernel transaction (`POST /v1/transactions`, `addParts` and `finishUnpack` with `?transaction=<id>`); rules for it (any `dms` error aborts it except temporary conflicts, a ticket is used once, `fail` only after the end, the object limit counts rendering records, mapping of `tx.too_large` and `tx.expired`, inner archives one after another). The path without a transaction stays valid. |
 | 0.7.0-alpha.10 | `render`, `addParts` and `finishUnpack` answer an id the caller cannot read (unknown, deleted, or not readable for it) with one answer, `object.not_found` (404, `params: {id}`, no hint), before the caller's rights and the document's state; an account without the drone's profile no longer gets `done: "document_gone"` or `rights.denied` for an id it cannot read. `render` answers `done: "document_gone"` only to a renderer that still reads its own rendering record (section 4, [Gone documents](#gone-documents)); `addParts` and `finishUnpack` answer a gone archive always `object.not_found`; a drone with its profile reads that 404 as `done`. `addParts` and `finishUnpack` ask `derive` before the archive's state, and `write` on `dms:UnpackPending` as soon as the archive carries the type (`dms.not_an_archive`, `dms.unpack_closed`, `dms.failure_open`, `done: "no_content"` stay answers for the unpacker). |
-| 0.7.0-alpha.11 | Section 9.4: `finishUnpack` of a large archive goes over several calls. A new answer `{id, more: true, next, counted}` asks for the same call again with `next`; the count takes 5,000 parts per call, all parts are counted (no `count.partial` any more), only the last call writes the log and detaches `dms:UnpackPending`, and a repeat with the same `next` gives the same answer. New parameter `next`, refused with `dms.bad_params` when it is not of the archive's current content. The parts of earlier content are found by a query (`archiveId`), not by reading every part; `addParts` reads only the parts it replaces. Each counting call stays within the kernel's 10 s limit for module code, with or without a transaction. Limit of 25,000 parts per archive (`archive.too_large` beyond), because the kernel's checks after the last call's detach grow with the parts; the HTTP client waits at least 60 s for the last call. Drones must know `more` before the module is updated: an older drone takes the archive again and again without a counted failure. |
+| 0.7.0-alpha.11 | Section 9.4: `finishUnpack` of a large archive goes over several calls. A new answer `{id, more: true, next, counted}` asks for the same call again with `next`; the count takes 5,000 parts per call, all parts are counted (no `count.partial` any more), only the last call writes the log and detaches `dms:UnpackPending`, and a repeat with the same `next` gives the same answer. New parameter `next`, refused with `dms.bad_params` when it is not of the archive's current content. The parts of earlier content are found by a query (`archiveId`), not by reading every part; `addParts` reads only the parts it replaces. Each counting call stays within the kernel's 10 s limit for module code, with or without a transaction. Limit of 25,000 parts per archive, 10,000 inside a transaction (`archive.too_large` beyond), because the kernel's checks after the last call's detach grow with the parts; the HTTP client waits at least 60 s for the last call. Drones must know `more` before the module is updated: an older drone takes the archive again and again without a counted failure. |
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
 | 0.6.0-alpha.5 | Section 4, `addParts`: an entry without `ticket` is a query (`path`, `sha256`, `size`, `mediaType`, `filename`?), answered `kept: true` (confirmed for the current run) or `needsUpload: true`; nothing created or deleted for it; uploads and queries mix in one call of at most 50 entries; an older `dms` refuses a query with `dms.bad_params`, `param` `ticket`. Section 6: new content no longer waits for a drone's lock (the known limit of 0.6.0-alpha.4 is gone): the record is stale, the drone on the earlier content gets `dms.content_changed`, the work lists offer the record by the document's mark `contentPending`, and the next call with the current content resets it. The mark is set and emptied by the module only (`dms.document_managed`). A record taken by the mark for a tool family that does not handle the current media type is answered `done: "content_changed"` (reset, nothing stored), a stale archive inside an unfinished one `done: "archive_waiting"`. Answers of `addParts` keep the order of `parts`; a query's `size` and `mediaType` are checked but not compared, a confirmed part counts with its stored size; a call of queries only resets a stale record and opens an attempt (a new version of the record), one that changes nothing writes nothing; `finishUnpack` `ok` only after every `needsUpload` entry is uploaded. |
@@ -624,7 +624,7 @@ needs `freeze` on every explicit type the document carries, so on `dms:UnpackLog
 
    | `message` | Usual `final` | Meaning |
    |---|---|---|
-   | `archive.too_large` | yes | beyond the drone's or the operator's size limits (disk, files, nesting depth, memory, CPU time, largest entry the kernel takes) |
+   | `archive.too_large` | yes | beyond the drone's or the operator's size limits (disk, files, nesting depth, memory, CPU time, largest entry the kernel takes), or more parts than `dms` takes in one archive (25,000; 10,000 inside a transaction; section 9.4) |
    | `archive.encrypted` | yes | the archive or an entry is encrypted |
    | `archive.unknown_method` | yes | a compression method the drone does not know |
    | `archive.damaged` | yes | the archive cannot be read as a whole |
@@ -679,7 +679,8 @@ transaction ends. Both ways are valid.
    archive is write-locked by it.
 4. **Mind the kernel's object limit per transaction** (100,000 by default). It counts the rendering
    records the content hook makes for the parts as well, about two objects per renderable part:
-   check the package against about half of the limit before the first `addParts`.
+   check the package against about half of the limit before the first `addParts`, and against
+   the limit of 10,000 parts in one transaction (section 9.4).
 5. **Map the transaction's end to the failure report:** `tx.too_large` is `archive.too_large`
    (final), `tx.expired` is `unpack.timeout` (not final). An abort by an error of `dms` is handled
    as this contract says for that error outside a transaction (`dms.container_chain` and
@@ -814,24 +815,33 @@ inside a transaction, where every call joins it. Up to 0.7.0-alpha.10 `finishUnp
 part of the archive one by one to find those of earlier content and counted at most 10,000 parts
 in one call (the note `count.partial` beyond): from about 1,500 parts it ran out of time. Since
 0.7.0-alpha.11 the parts of earlier content are found by a query and only they are read, and the
-count goes in steps of 5,000: an archive of 20,000 parts takes four calls to finish, each with a
+count goes in steps of 5,000: an archive of 20,000 parts takes about four calls to finish, each with a
 bounded cost (10 queries of 500 parts), and nothing is written but the deletions of earlier parts
 until the last call. Inside a transaction the calls add no objects beyond the deletions, the log,
 `md` and the detach.
 
 **Limit: at most 25,000 parts per archive.** The last call's order detaches `dms:UnpackPending`,
 and up to kernel 0.13.0-alpha.3 the kernel checks every part of the archive again after a detach
-on it. That work grows with the parts, counts against the same 10 s from the start of the
-request, and is not in the module's hands: measured, the last call took 11 s of wall time at
-5,000 parts, 22 s at 12,000 and 33 s at 30,000, and at 50,000 it failed with `module.timeout`
-(reported for the hook `dms:checkArchives`, the first module code after the kernel's checks). The
-archive then keeps `dms:UnpackPending` and no log, and every repeat fails the same way. So:
+on it, in two steps, neither in the module's hands. The first runs before the module's hooks
+and counts against the 10 s, which run from the start of the request and are checked only while
+module code runs: when the kernel's step takes them up, the next module code (the hook
+`dms:checkArchives`) is stopped with `module.timeout`, however little it does itself. The second
+runs after the hooks and is not bounded by the 10 s, but adds to the call's wall time. Measured,
+the last call took 11 s of wall time at 5,000 parts, 22 s at 12,000 and 33 s at 30,000 (both
+steps together, the first still within the 10 s), and at 50,000 the first step alone passed the
+10 s and the call failed with `module.timeout`. The archive then keeps `dms:UnpackPending` and no
+log, and every repeat fails the same way. So:
 
-- a drone reports `archive.too_large` (section 9.2) for an archive of more than 25,000 files,
-  before it uploads anything;
+- a drone counts the files of the archive itself (each inner archive counts on its own) and
+  reports `archive.too_large` (section 9.2, final) for more than 25,000, before it uploads
+  anything;
+- a drone that went past the limit anyway and gets `module.timeout` from the last call of
+  `finishUnpack` reports `archive.too_large` (final), not a timeout;
 - the HTTP client of a drone waits at least 60 s for the last call of `finishUnpack`;
-- inside a transaction the same work runs at its end: the end of a transaction of 5,000 parts took
-  68 s.
+- inside a transaction the same work runs at the transaction's end, where the kernel gives each
+  hook its own 10 s: the end of a transaction of 5,000 parts took 68 s; larger transactions are
+  not measured. A drone keeps one transaction to at most 10,000 parts (an archive above that
+  goes the path without a transaction) and waits up to 300 s for its end.
 
 The limit goes up once the kernel's detach no longer checks every part of the whole.
 
