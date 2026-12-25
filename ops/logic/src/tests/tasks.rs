@@ -337,14 +337,14 @@ fn a_task_with_links_is_detached_without_error() {
 }
 
 /// A caller with the role responsible for the stock: `create` on the marks in the work room.
+/// The stock responsible, who reads the mark `ID`.
 fn stock_responsible() -> Fake {
-    Fake {
-        me: "acc-stock".into(),
-        rooms: json!({ "dms": "r-dms", "dms-work": "r-work" }),
-        room_ids: vec!["r-dms".into(), "r-work".into()],
-        may_on: vec![("r-work".into(), "create@dms:UpgradeFailure".into())],
-        ..Fake::default()
-    }
+    let mut f = Fake::new(json!({ "id": ID }));
+    f.me = "acc-stock".into();
+    f.rooms = json!({ "dms": "r-dms", "dms-work": "r-work" });
+    f.room_ids = vec!["r-dms".into(), "r-work".into()];
+    f.may_on = vec![("r-work".into(), "create@dms:UpgradeFailure".into())];
+    f
 }
 
 /// `acceptFailure` accepts a final mark without trying again: `acceptedAt` is written once, the
@@ -404,6 +404,12 @@ fn accept_failure_refusals() {
     let f = Fake::new(json!({ "id": ID, "types": [{ "type": "dms:Document" }], "parts": [] }));
     let e = crate::accept_failure(&stock_responsible(), &f, &json!({ "id": ID }), "t").unwrap_err();
     assert!(e.contains("\"dms.bad_params\""), "{e}");
+    // a mark the caller cannot read: the same answer as an id that is no mark
+    let f = Fake::new(mark(None));
+    let mut blind = stock_responsible();
+    blind.views.clear();
+    assert_eq!(crate::accept_failure(&blind, &f, &json!({ "id": ID }), "t").unwrap_err(), e);
+    assert!(f.orders.borrow().is_empty());
 
     let f = Fake::new(mark(None));
     let nobody = Fake {

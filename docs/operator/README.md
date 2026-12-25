@@ -32,6 +32,7 @@ render and unpack documents.
 | 0.7.0-alpha.7 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.8 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.9 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.10 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -111,9 +112,18 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.7.0-alpha.9
+## Upgrading to 0.7.0-alpha.10
 
 > Not released yet; describes the state of the main line.
+
+From 0.7.0-alpha.9: upgrade the module; no data changes and no `upgradeStock` step. Answers to ids
+a caller cannot read change (see the changelog): drones of your own that relied on
+`done: "document_gone"` for every deleted document read `object.not_found` (404) of `render`,
+`addParts` and `finishUnpack` as `done` (drone contract, "Gone documents"); the drones that read
+404 as the contract says need no change. Clients that read the hint `check the id` find none. From
+an earlier version: first follow the section for 0.7.0-alpha.9.
+
+## Upgrading to 0.7.0-alpha.9
 
 From 0.7.0-alpha.8: upgrade the module; no data changes and no `upgradeStock` step. A new carrier
 `facets` with the profile `facetKeeper` appears; the profile reads every object of the tenant and

@@ -111,7 +111,7 @@ the call was stored; the item is `done`:
 
 | `done` | Meaning |
 |---|---|
-| `document_gone` | the document was deleted; the module deleted its records |
+| `document_gone` | the document is gone (deleted during the work); see [Gone documents](#gone-documents) for when it is answered |
 | `md_present` | `render`: the document had `md` although its record said otherwise; the record was corrected |
 | `no_content` | `render`: the document's content was removed; its rendering record was deleted. From 0.5.4 also `addParts` and `finishUnpack`: the archive's content was removed; its unpacking record was deleted, parts already stored stay |
 | `content_changed` | since 0.6.0-alpha.5, `render`: the record was taken by the mark of new content (section 6) for a tool family that does not handle the document's current media type (a PDF's text layer for what is a DOCX now); the record was reset for the current content, and it comes back in the list of the right family |
@@ -120,6 +120,30 @@ the call was stored; the item is `done`:
 A gone document **whose records are already deleted** (for example the repeat of a call that
 answered `document_gone`) answers `object.not_found` (404) instead: read it as `done` when the call
 repeats one that answered `document_gone`, else as `skip`, `not_found`.
+
+#### Gone documents
+
+Since 0.7.0-alpha.10 no answer tells a document or archive that exists but that the caller cannot
+read from an id that names nothing: both answer `object.not_found` (404) with `params: {id}` and
+no hint, for every account, with or without the drone's profile, before any right or state is
+looked at. A deleted document cannot be read either, so the module tells it apart only by what the
+calling drone still reads of its own work:
+
+- `render` answers `done: "document_gone"` when the renderer cannot read the document but reads
+  a rendering record of it (`documentId`) that it may write: its work item, which lies in the work
+  room. The module then deletes the document's records when its carrier no longer sees the
+  document either. Without such a record the answer is `object.not_found`.
+- `addParts` and `finishUnpack` answer `done: "document_gone"` when the unpacker cannot read the
+  archive but reads a part already stored from it (`archiveId`) and holds the unpacker's rights
+  there (`write` on `dms:UnpackPending` and `derive`). Since 0.7.0 the work state lies on the
+  archive itself and goes with it, so an archive deleted before its first part was stored leaves
+  nothing to tell it by: the answer is `object.not_found`.
+
+The renderer and unpacker profiles read every document, so for a drone with its profile a
+document it cannot read is a deleted one: read `object.not_found` (404) of `render`, `addParts`
+and `finishUnpack` on an item taken from a work list as `done` (the document is gone), and release
+the lock. A drone without its profile (a wrong account) meets the same 404 for every id and never
+`rights.denied` there; it learns `rights.denied` only at documents it reads.
 
 ### `render`
 
@@ -160,8 +184,8 @@ one more try. Send an `Idempotency-Key` so that a lost answer is replayed instea
 | 422 | `dms.stage_mismatch` | `stop` (the client's list-to-stage mapping is wrong). Since 0.6.0-alpha.5 a record taken by the mark of new content is answered `done: "content_changed"` instead, so a stale mark never stops a drone | — |
 | 422 | `dms.bad_stage` | `stop` (`stage: "ocr"` is no longer taken) | — |
 | 400 | `dms.render_ok_without_texts`, `dms.render_payload_without_ok`, `dms.md_inline_image`, `dms.image_name_taken`, `dms.bad_params` | `stop` | — |
-| 404 | `object.not_found` | see [`done` answers](#done-answers) | — |
-| 404 | `rights.denied` | base: `skip`, `rights_denied`; an account without the renderer profile reaches the stop threshold | — |
+| 404 | `object.not_found` | see [`done` answers](#done-answers) and [Gone documents](#gone-documents) | — |
+| 404 | `rights.denied` | base: `skip`, `rights_denied`; an account without the renderer profile reaches the stop threshold. Since 0.7.0-alpha.10 only at documents the account reads; at others it gets `object.not_found` | — |
 | 400 | `module.timeout` | `retry` 2 or 3 times, then `skip`, `timeout` | yes |
 
 ### `addParts`
@@ -270,7 +294,7 @@ creates a part twice.
 | 422 | `dms.not_an_archive` | `skip`, `not_an_archive`; `done` when it answers a repeat of a call that already got `done: "no_content"` (the record is gone) | — |
 | 422 | `dms.no_content` | only up to 0.5.3: `skip`, `no_content`; from 0.5.4 the answer is `done: "no_content"` | — |
 | 422 | `dms.container_chain` | `skip`, `bad_nesting` | — |
-| 404 | `object.not_found` | see [`done` answers](#done-answers) | — |
+| 404 | `object.not_found` | see [`done` answers](#done-answers) and [Gone documents](#gone-documents) | — |
 | 400 | `module.timeout` | `retry` with a smaller group (a new body, so a new key), 2 or 3 times, then `skip`, `timeout` | yes |
 
 ### `finishUnpack`
@@ -315,7 +339,7 @@ record's lock is at work can end `ok` with fewer parts: hold the lock for the wh
 | 422 | `dms.not_an_archive` | `skip`, `not_an_archive`; `done` after an earlier `done: "no_content"` | — |
 | 422 | `dms.no_content` | only up to 0.5.3: `skip`, `no_content`; from 0.5.4 `done: "no_content"` | — |
 | 400 | `dms.md_inline_image`, `dms.bad_params` | `stop` | — |
-| 404 | `object.not_found` | see [`done` answers](#done-answers) | — |
+| 404 | `object.not_found` | see [`done` answers](#done-answers) and [Gone documents](#gone-documents) | — |
 
 ## 5. Skip reasons of drone operations
 
@@ -497,6 +521,8 @@ The other cases, in short:
 | `render-too-many-images` | `render` | 422 `dms.too_many_images` | `skip`, `too_many_images` |
 | `render-bad-stage` | `render` with `stage: "ocr"` | 422 `dms.bad_stage` | `stop` |
 | `render-gone-twice` | `render` repeated after `document_gone` | 404 `object.not_found` | `done` |
+| `render-gone-unseen` | `render` of an item from a work list whose document the renderer no longer reads, without its record (0.7.0-alpha.10) | 404 `object.not_found` | `done` |
+| `addparts-gone-before-parts` | `addParts` or `finishUnpack` of an archive deleted before its first part was stored (0.7.0-alpha.10) | 404 `object.not_found` | `done`, lock released |
 | `render-timeout` | `render` | 400 `module.timeout`, then 200 | `retry` with `$key`, 1 attempt consumed, then `done` |
 | `render-timeout-exhausted` | `render` | 400 `module.timeout` each time | the retry budget (2 or 3 attempts) consumed, then `skip`, `timeout` |
 | `addparts-ok` | `addParts` | 200 `{parts}` | `done` per part |
@@ -516,6 +542,7 @@ The other cases, in short:
 | 0.7.0-alpha.3 | No change of the calls. Section 9.3: below the fourth level `dms` stores the files of an archive as loose parts (`containerOf`, in the rooms of the outermost archive); `dms.too_deep` should no longer occur. `dms.container_chain` means a circle only (before: also a chain deeper than 16); the new final error `dms.nesting_limit` refuses an archive with 32 or more archives above it, a technical limit of replacing and deleting parts. A part whose content is that of the archive or of an archive above it gets no `dms:UnpackPending` but a log of its content with the note `archive.recursive`; `finishUnpack` of the outer archive notes it as `archive.recursive` with its path (9.4). |
 | 0.7.0-alpha.7 | No change of the calls. Section 9.3: an archive with 32 archives or more above it, and an archive whose chain above runs in a circle, get no `dms:UnpackPending` but a log of their content with the note `archive.nesting_limit` or `archive.recursive`; `dms.container_chain` carries `params.note: "archive.recursive"`; deleting parts deeper than 32 levels is answered `dms.nesting_limit` instead of `dms.container_chain` (both final). A part with the log `archive.recursive` that is kept for new content of the outer archive and no longer contains itself comes into the list `unpack`. Section 9.4: `finishUnpack` also notes parts with the log `archive.nesting_limit`, and parts with the log `archive.recursive` from a circle, each with its path. |
 | 0.7.0-alpha.9 | No change of the calls. Section 9.2: on kernel 0.13.0-alpha.3 and later a drone may run one archive's unpacking in one kernel transaction (`POST /v1/transactions`, `addParts` and `finishUnpack` with `?transaction=<id>`); rules for it (any `dms` error aborts it except temporary conflicts, a ticket is used once, `fail` only after the end, the object limit counts rendering records, mapping of `tx.too_large` and `tx.expired`, inner archives one after another). The path without a transaction stays valid. |
+| 0.7.0-alpha.10 | `render`, `addParts` and `finishUnpack` answer an id the caller cannot read (unknown, deleted, or not readable for it) with one answer, `object.not_found` (404, `params: {id}`, no hint), before the caller's rights and the document's state; an account without the drone's profile no longer gets `done: "document_gone"` or `rights.denied` for an id it cannot read. `done: "document_gone"` only for a drone that still reads its own work item: the renderer its rendering record, the unpacker a part already stored from the archive (section 4, [Gone documents](#gone-documents)); otherwise a deleted document answers `object.not_found`, which a drone with its profile reads as `done`. `addParts` and `finishUnpack` ask the unpacker's rights before the archive's state (`dms.not_an_archive`, `dms.unpack_closed`, `dms.failure_open`, `done: "no_content"`). |
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
 | 0.6.0-alpha.5 | Section 4, `addParts`: an entry without `ticket` is a query (`path`, `sha256`, `size`, `mediaType`, `filename`?), answered `kept: true` (confirmed for the current run) or `needsUpload: true`; nothing created or deleted for it; uploads and queries mix in one call of at most 50 entries; an older `dms` refuses a query with `dms.bad_params`, `param` `ticket`. Section 6: new content no longer waits for a drone's lock (the known limit of 0.6.0-alpha.4 is gone): the record is stale, the drone on the earlier content gets `dms.content_changed`, the work lists offer the record by the document's mark `contentPending`, and the next call with the current content resets it. The mark is set and emptied by the module only (`dms.document_managed`). A record taken by the mark for a tool family that does not handle the current media type is answered `done: "content_changed"` (reset, nothing stored), a stale archive inside an unfinished one `done: "archive_waiting"`. Answers of `addParts` keep the order of `parts`; a query's `size` and `mediaType` are checked but not compared, a confirmed part counts with its stored size; a call of queries only resets a stale record and opens an attempt (a new version of the record), one that changes nothing writes nothing; `finishUnpack` `ok` only after every `needsUpload` entry is uploaded. |
@@ -728,10 +755,11 @@ for each part that carries the log `archive.nesting_limit`.
 
 | Status | Error | Class, reason | Note |
 |---|---|---|---|
-| 200 | `done: "document_gone"` | `done` | the archive was deleted |
+| 200 | `done: "document_gone"` | `done` | the archive was deleted after a part of it was stored ([Gone documents](#gone-documents)) |
 | 200 | `done: "no_content"` | `done` | the archive's content was removed; its work type was detached unless a failure of the kernel is open (9.4) |
 | 400 | `dms.bad_params` (also without `contentHash`) | `stop` | — |
 | 403 | `rights.denied` | `stop` | the account lacks `write` on `dms:UnpackPending` or `derive` |
+| 404 | `object.not_found` (`params: {id}`, no hint) | `done`, release the lock | since 0.7.0-alpha.10: the archive cannot be read, the same answer for an unknown id, a deleted archive and one the account may not read, asked before the rights and the state; a drone with the unpacker profile reads every archive, so for it the archive is gone ([Gone documents](#gone-documents)) |
 | 409 | `dms.content_changed` | `skip`, `content_changed` | new content: release the lock; the archive comes back with the new hash |
 | 409 | `lock.held` (another holder) | release the own lock, report nothing, wait until `params.expires` | a lock on the archive or on an archive above it covers its parts (9.2) |
 | 409 | `dms.unpack_closed` | `skip`, `unpack_closed` | the archive carries no work type (unpacked meanwhile, or never up) |

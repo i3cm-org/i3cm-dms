@@ -48,8 +48,10 @@ pub enum What {
 /// A checked request of `retry`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Retry {
-    /// The document is gone: delete its record, answer `done: "document_gone"`.
-    Gone { id: String, what: What },
+    /// The caller cannot read the document but reads a record of it in its role: answer
+    /// `done: "document_gone"`, deleting the records when `heal` (the carrier does not see the
+    /// document either).
+    Gone { id: String, what: What, heal: bool },
     /// Go on; `rooms` as the carrier read them.
     Proceed { id: String, what: What, rooms: Vec<String> },
 }
@@ -61,18 +63,18 @@ pub fn check_retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
         "unpack" => What::Unpack,
         _ => return Err(bad_param("what", "unknown kind of work", "use render or unpack")),
     };
+    // the document as the caller reads it first: an id it cannot read is answered alike, whether
+    // unknown, deleted or not readable for it
+    match caller.get(id) {
+        Ok(_) => {}
+        Err(e) if is_not_found(&e) => return unseen(caller, system, id, what),
+        Err(e) => return Err(e),
+    }
     let view = match system.get(id) {
         Ok(v) => v,
-        Err(e) if is_not_found(&e) => {
-            let room = module_room(caller)?;
-            if !is_clerk_in(caller, &room)? && !is_responsible_for(caller, system, id, what)? {
-                return Err(denied(id));
-            }
-            return Ok(Retry::Gone { id: id.into(), what });
-        }
+        Err(e) if is_not_found(&e) => return Err(crate::not_found(id)),
         Err(e) => return Err(e),
     };
-    caller.get(id)?;
     let rooms = rooms_of(&view);
     for r in &rooms {
         if is_clerk_in(caller, r)? {
@@ -98,6 +100,35 @@ pub fn check_retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
         });
     }
     Err(denied(id))
+}
+
+/// An id the caller cannot read (unknown, deleted, or not readable for it), answered from what the
+/// caller sees only: with a record of either kind that names the id and that the caller reads, and
+/// the caller a clerk in the module room or responsible for such a record (`history` on it),
+/// [`Retry::Gone`]; its records are deleted only when the carrier does not see the document
+/// either. Otherwise [`crate::not_found`], the same as for an unknown id.
+fn unseen(caller: &dyn Host, system: &dyn Host, id: &str, what: What) -> Result<Retry, String> {
+    let mut records = vec![];
+    for t in [RENDER_RECORD, UNPACK_RECORD] {
+        records.extend(
+            crate::records::find_record_ids(caller, t, id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| (r, t)),
+        );
+    }
+    let entitled = !records.is_empty()
+        && (is_clerk_in(caller, &module_room(caller)?)?
+            || records.iter().any(|(r, t)| caller.may(r, &format!("history@{t}")).unwrap_or(false)));
+    if !entitled {
+        return Err(crate::not_found(id));
+    }
+    let heal = match system.get(id) {
+        Ok(_) => false,
+        Err(e) if is_not_found(&e) => true,
+        Err(e) => return Err(e),
+    };
+    Ok(Retry::Gone { id: id.into(), what, heal })
 }
 
 /// Whether the caller holds the role responsible for the preparation of document `id`: it may
@@ -129,7 +160,8 @@ pub fn is_responsible_for(caller: &dyn Host, system: &dyn Host, id: &str, what: 
 pub fn start_retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<(Retry, Option<Value>), String> {
     let retry = check_retry(caller, system, params)?;
     let answer = match &retry {
-        Retry::Gone { id, .. } => Some(heal_gone(system, id)?),
+        Retry::Gone { id, heal: true, .. } => Some(heal_gone(system, id)?),
+        Retry::Gone { id, heal: false, .. } => Some(done(id, crate::records::DONE_DOCUMENT_GONE)),
         Retry::Proceed { .. } => None,
     };
     Ok((retry, answer))

@@ -181,13 +181,30 @@ enum Start {
 }
 
 /// Check 2 of `addParts` and `finishUnpack`.
+///
+/// The archive is read as the caller first: an id the caller cannot read (unknown, deleted, or not
+/// readable for it) is [`crate::not_found`], the same answer for all three. Nothing of a deleted
+/// archive is left that the caller reads (its work type and log were parts of it), so a deleted
+/// archive is told from an unknown id only by what the caller reads itself: see [`unseen`].
 fn start(caller: &dyn Host, system: &dyn Host, id: &str) -> Result<Start, String> {
+    match caller.get(id) {
+        Ok(_) => {}
+        Err(e) if is_not_found(&e) => return unseen(caller, id).map(Start::Answer),
+        Err(e) => return Err(e),
+    }
+    // the caller's rights before anything of the archive's state is told
+    if !caller.may(id, &format!("write@{UNPACK_PENDING}"))? || !caller.may(id, "derive")? {
+        return Err(error(
+            "rights.denied",
+            "unpacking needs the right to write dms:UnpackPending and derive on the archive",
+            json!({ "id": id, "hint": "use the account of a drone with the profile dms:unpacker" }),
+        ));
+    }
     let view = match system.get(id) {
         Ok(v) => v,
-        Err(e) if is_not_found(&e) => return Ok(Start::Answer(done(id, DONE_DOCUMENT_GONE))),
+        Err(e) if is_not_found(&e) => return Err(crate::not_found(id)),
         Err(e) => return Err(e),
     };
-    caller.get(id)?;
     let Some(sha) = content_sha(&view).map(String::from) else {
         // content removed since the work was attached: nothing to unpack
         if is_pending(&view) && !has_failure(&view) {
@@ -214,18 +231,33 @@ fn start(caller: &dyn Host, system: &dyn Host, id: &str) -> Result<Start, String
     if has_failure(&view) {
         return Err(failure_open(id));
     }
-    if !caller.may(id, &format!("write@{UNPACK_PENDING}"))? || !caller.may(id, "derive")? {
-        return Err(error(
-            "rights.denied",
-            "unpacking needs the right to write dms:UnpackPending and derive on the archive",
-            json!({ "id": id, "hint": "use the account of a drone with the profile dms:unpacker" }),
-        ));
-    }
     Ok(Start::Proceed(Archive {
         id: id.to_string(),
         view,
         sha,
     }))
+}
+
+/// An archive the caller cannot read: unknown, deleted, or not readable for it. With a part of it
+/// that the caller reads (`archiveId` the id) and the unpacker's rights on that part (`write` on
+/// `dms:UnpackPending` and `derive`), the archive was there and the caller unpacked it:
+/// `done: "document_gone"`. Every other caller, and an unpacker before the first part is stored,
+/// gets [`crate::not_found`], the answer for an unknown id. Unpackers read every document, so for
+/// them an archive they cannot read is a deleted one; the answer depends only on what the caller
+/// reads, never on the archive.
+fn unseen(caller: &dyn Host, id: &str) -> Result<Value, String> {
+    let filter = json!({ "where": format!("archiveId = {}", quote(id)), "limit": 1 });
+    let part = caller
+        .query(DOCUMENT, &filter)
+        .ok()
+        .and_then(|f| f["items"].get(0).and_then(|v| v["id"].as_str()).map(String::from));
+    let unpacker = |p: &str| -> bool {
+        caller.may(p, &format!("write@{UNPACK_PENDING}")).unwrap_or(false) && caller.may(p, "derive").unwrap_or(false)
+    };
+    match part {
+        Some(p) if unpacker(&p) => Ok(done(id, DONE_DOCUMENT_GONE)),
+        _ => Err(crate::not_found(id)),
+    }
 }
 
 /// The unpacking failed for good: the kernel's failure stands until it is resolved.

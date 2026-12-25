@@ -769,13 +769,20 @@ fn a_channel_for_other_types_takes_no_documents() {
     assert_eq!(import(&caller, &system, &params(), NOW).unwrap(), json!({ "id": DOC }));
 }
 
-/// A caller who may not deliver into the channel learns `rights.denied`, never the channel's state.
+/// A caller who may not deliver into the channel learns `rights.denied` when it reads the channel,
+/// else the answer for an unknown id; never the channel's state.
 #[test]
 fn the_rights_come_before_the_state() {
+    let (_, mut unknown) = hosts(vec![]);
+    unknown.views.remove(SRC);
+    let unknown_answer = import(&Fake::default(), &unknown, &params(), NOW).unwrap_err();
     for state in ["active", "paused", "retired"] {
         let (mut caller, mut system) = hosts(vec![]);
         caller.may = vec![];
         system.views.insert(SRC.into(), channel_view(state));
+        let e = import(&caller, &system, &params(), NOW).unwrap_err();
+        assert_eq!(e, unknown_answer, "{state}: an unreadable channel is an unknown id");
+        caller.views.insert(SRC.into(), channel_view(state));
         let e = import(&caller, &system, &params(), NOW).unwrap_err();
         assert!(e.contains("\"rights.denied\"") && !e.contains("channel_"), "{state}: {e}");
         assert!(caller.ops().is_empty() && system.ops().is_empty());

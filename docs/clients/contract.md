@@ -50,6 +50,19 @@ Calls between modules (for example `alignRooms` called from another module's ope
 same outcomes, but they run inside the caller's order: any error aborts the caller's whole order.
 There are no client classes and no `Idempotency-Key` for them.
 
+**Unknown and unreadable ids.** Since 0.7.0-alpha.10 no operation tells an object that exists but
+that the caller cannot read from an id that names nothing: both get the same answer, with the same
+error id, status, `params` and hint, and nothing is written. For a document (`file`, `alignRooms`,
+`retry`, `dismiss`, `releaseFromChannel`, `returnToChannel`) the answer is `object.not_found`
+(404) with `params: {id}` and no hint; for a channel it is the operation's own answer for an
+unknown channel (`dms.bad_channel` for `import`, `reportChannel`, `setChannelState` and
+`resolveChannel`, `object.not_found` for `deleteChannel`, `rights.denied` for `adoptChannel` and
+`releaseChannel`, `ok: false` for `mayIngest`); for a failure mark (`acceptFailure`) it is
+`dms.bad_params`. A deleted object is not readable either, so it answers the same. The rights and
+the state of an object are told only to a caller who reads it, with one exception by design: an
+importer delivers into a channel it does not read, and learns the channel's state when it may
+deliver into it.
+
 **Checking the version at start (preflight).** The generic check is the base's (the kernel's
 contract): it reads the kernel's version from `GET /v1/version` (no token needed; the answer
 carries `version`, `revision` and `features`; `/health` carries no version), and the modules from
@@ -673,7 +686,7 @@ source (its reference `source`) meant the import would answer `dms.duplicate`.
 | 409 | `dms.channel_paused` | `wait` (an administrator paused the channel; repeat later with the same key) | no |
 | 409 | `dms.channel_retired` | `stop` (the configured channel is out of use) | — |
 | 404 | `dms.bad_channel` | `stop` (the configured channel does not exist, is not visible, or has no room; replaces `dms.bad_source`, up to 0.7.0-alpha.2 also for the alias `source`; also a channel whose `ingestTypes` lack `dms:Document`: it takes its documents through its own module's import) | — |
-| 404 | `rights.denied` | `stop` (the caller may not deliver into the channel: checked before the channel's state, so an import never tells someone without the right whether a channel is paused. A create right that holds only under a condition counts as not given, as in `myChannels`. An id that names no channel still answers `dms.bad_channel`: channel ids are random UUIDs, so this tells an importer only whether an id it already holds is a channel) | — |
+| 404 | `rights.denied` | `stop` (the caller may not deliver into the channel: checked before the channel's state, so an import never tells someone without the right whether a channel is paused. A create right that holds only under a condition counts as not given, as in `myChannels`. Since 0.7.0-alpha.10 only for a channel the caller reads; a channel it neither delivers into nor reads answers `dms.bad_channel`, as an id that names no channel) | — |
 
 A channel with a fault takes imports as usual, and so did a `failing` one up to 0.6.0-alpha.5.
 Since 0.7.0-alpha.1 an import that stores its document takes the channel's fault off (and its task with
@@ -1074,6 +1087,7 @@ already stored. Use an `Idempotency-Key`; repeat only on `more`.
 | 409 | `lock.held` | base reading: a drone holds the record, `wait` until `params.expires`, then `skip`, `locked` | no |
 | 422 | `dms.not_an_archive` | `skip`, `not_an_archive` | — |
 | 404 | `rights.denied` | `skip`, `rights_denied` | — |
+| 404 | `object.not_found` | `skip`, `not_found`; since 0.7.0-alpha.10 also for a deleted document whose records the caller does not read (a clerk in the module room or the preparation responsible who reads a record of it gets `done: "document_gone"`) | — |
 
 #### `alignRooms`
 
@@ -1398,4 +1412,5 @@ each case's name:
 | 0.7.0-alpha.2 | Section 6: writing new content to an archive while it is being unpacked is answered `lock.held` (the unpacker's lock lies on the archive since 0.7.0-alpha.1); read it as any `lock.held` of someone else: wait until `params.expires` and repeat. Before 0.7.0 new content did not wait for an unpacker. |
 | 0.7.0-alpha.3 (unreleased) | **Contract change for ingesters:** the parameter `source` of `import` is gone; a call that sends it is refused with `dms.bad_params` (`params.param: "source"`) and stores nothing. Send the same id as `channel`: a scan source is a channel with the same id. `createScanSource` and `deleteScanSource` are gone: a scanner is a channel created with `createChannel` (`kind: "scanner"`) and deleted with `deleteChannel`. The profiles `sourceReader` and `sourceAdmin` are deprecated (the rights of `channelReader` and `channelAdmin`); the view `dms:sources` is gone. |
 | 0.7.0-alpha.8 (2026-12-25) | `releaseChannel` between modules: the module that adopted a channel gives it up (section 3.3, "Giving a channel up"), with `dryRun` for its delete dialog. New error `dms.channel_active` (409); readers and released documents end in pages of 100 (`more`, `next`). `dms.source_in_use` and `dms.channel_foreign_documents` now carry status 409, as this contract named them; the module answered 400 before. |
+| 0.7.0-alpha.10 (unreleased) | **Security:** an id the caller cannot read (unknown, deleted, or not readable for it) gets one answer in every operation, before the caller's rights and the object's state (section 1, "Unknown and unreadable ids"): `object.not_found` (404, `params: {id}`, no hint) for documents. Before, `retry` and `dismiss` answered an unknown id with `rights.denied` or `done: "document_gone"` and an unreadable one with `object.not_found`, `render` added the hint `check the id` to an unknown id, `addParts` and `finishUnpack` answered an unknown id `done: "document_gone"` even to an account without the unpacker profile, `import` answered a channel the caller cannot read with `rights.denied` and an unknown one with `dms.bad_channel`, and `acceptFailure` accepted a mark the caller cannot read. `retry` and `dismiss` answer `done: "document_gone"` only to a clerk in the module room or the preparation responsible who reads a record of the document. `object.not_found` raised by the module carries status 404 (400 before). |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

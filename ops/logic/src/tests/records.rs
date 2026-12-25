@@ -175,6 +175,25 @@ fn a_gone_document_deletes_its_records_with_success() {
         vec![json!({ "op": "delete", "id": REC }), json!({ "op": "delete", "id": "rec-u" })]
     );
 
+    // the kernel's view: the renderer no longer reads the gone document; it reads its record
+    let mut renderer = drone();
+    renderer.views.clear();
+    let sys = system(None, vec![record(REC, RENDER_RECORD, json!({ "hasMd": false }))]);
+    let e = start_render(&renderer, &sys, ID, false).unwrap_err();
+    assert_eq!(e, crate::not_found(ID), "a record it does not read tells nothing");
+    renderer.query_items.push(sys.query_items[0].clone());
+    let out = atomically(&[&renderer, &sys], || start_render(&renderer, &sys, ID, false).map(answer)).unwrap();
+    assert_eq!(out, json!({ "id": ID, "done": "document_gone" }));
+    assert_eq!(sys.ops(), vec![json!({ "op": "delete", "id": REC })]);
+    // a document that exists but that the renderer cannot read: done, nothing deleted
+    let sys = system(
+        Some(document("application/pdf", &[])),
+        vec![record(REC, RENDER_RECORD, json!({ "hasMd": false }))],
+    );
+    let out = start_render(&renderer, &sys, ID, false).map(answer).unwrap();
+    assert_eq!(out, json!({ "id": ID, "done": "document_gone" }));
+    assert!(sys.ops().is_empty());
+
     // neither document nor record: not found
     assert!(
         start_render(&caller, &system(None, vec![]), ID, false)

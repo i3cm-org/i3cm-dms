@@ -332,25 +332,37 @@ fn retry_needs_write_on_documents_in_a_room_of_the_document() {
     );
 }
 
+/// A document the caller cannot read (here: deleted) is `done` only for a caller who reads a record
+/// of it and is a clerk in the module room or responsible for the record; any other caller gets the
+/// answer for an unknown id.
 #[test]
 fn retry_on_a_gone_document_needs_the_right_of_sweeping() {
+    let rec =
+        |id: &str, t: &str| json!({ "id": id, "types": [{ "type": t }], "parts": [{ "type": t, "attributes": { "documentId": ID } }] });
     let mut s = carrier(doc(json!({})));
     s.views.remove(ID);
-    let clerk = caller(&[("r-dms", WRITE_DOCS)]);
+    s.query_items = vec![rec("rr", "dms:RenderRecord"), rec("ur", "dms:UnpackRecord")];
+    let mut clerk = caller(&[("r-dms", WRITE_DOCS)]);
+    clerk.views.remove(ID);
+    // no record it reads: nothing tells the id from an unknown one
+    let e = check_retry(&clerk, &s, &json!({ "id": ID, "what": "render" })).unwrap_err();
+    assert_eq!(e, crate::not_found(ID));
+    clerk.query_items = s.query_items.clone();
     assert_eq!(
         check_retry(&clerk, &s, &json!({ "id": ID, "what": "render" })).unwrap(),
         Retry::Gone {
             id: ID.into(),
-            what: What::Render
+            what: What::Render,
+            heal: true
         }
     );
-    let e = check_retry(&caller(&[("r-a", WRITE_DOCS)]), &s, &json!({ "id": ID, "what": "render" })).unwrap_err();
-    assert!(e.contains("rights.denied"), "{e}");
+    let mut other = caller(&[("r-a", WRITE_DOCS)]);
+    other.views.remove(ID);
+    other.query_items = s.query_items.clone();
+    let e = check_retry(&other, &s, &json!({ "id": ID, "what": "render" })).unwrap_err();
+    assert_eq!(e, crate::not_found(ID));
     assert!(s.ops().is_empty());
     // the start deletes the records of both kinds, answered with done
-    let rec =
-        |id: &str, t: &str| json!({ "id": id, "types": [{ "type": t }], "parts": [{ "type": t, "attributes": { "documentId": ID } }] });
-    s.query_items = vec![rec("rr", "dms:RenderRecord"), rec("ur", "dms:UnpackRecord")];
     let (_, answer) = start_retry(&clerk, &s, &json!({ "id": ID, "what": "render" })).unwrap();
     assert_eq!(answer, Some(json!({ "id": ID, "done": "document_gone" })));
     assert_eq!(

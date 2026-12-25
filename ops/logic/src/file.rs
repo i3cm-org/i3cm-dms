@@ -70,9 +70,8 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
             "leave out from to place the document",
         ));
     }
-    // 1: the object
-    caller.get(id)?;
-    let view = system.get(id)?;
+    // 1: the object; an id the caller cannot read is one answer, whether it exists or not
+    let view = crate::read_both(caller, system, id)?;
     if !crate::view::is_document(&view) {
         return Err(not_a_document(id));
     }

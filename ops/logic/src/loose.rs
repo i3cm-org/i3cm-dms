@@ -422,8 +422,7 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
     // every id read by the caller and checked first: a refusal moves nothing
     let mut views = Vec::with_capacity(ids.len());
     for i in &ids {
-        caller.get(i)?;
-        let view = system.get(i)?;
+        let view = crate::read_both(caller, system, i)?;
         if !crate::view::is_document(&view) {
             return Err(error(
                 "dms.not_a_document",

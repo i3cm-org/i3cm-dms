@@ -35,11 +35,26 @@ record and holds the right `derive` on the document (`rights.denied`
 otherwise; nothing is written). When the work turns out to be settled already,
 the operation corrects the record as the carrier and answers **with success**
 and a marker `done` instead of an error, because an error would take the
-correction back:
+correction back.
+
+**Unknown and unreadable ids** (since 0.7.0-alpha.10). Every operation reads the
+object as the caller first. An id the caller cannot read, whether it names
+nothing, a deleted object or one the caller may not read, gets one answer before
+any right or state is looked at: `object.not_found` (404, `params: {id}`, no
+hint) for documents (helpers `not_found`, `read_as_caller` and `read_both` in
+`lib.rs`), the operation's answer for an unknown channel or mark otherwise.
+`document_gone` is answered only from what the caller reads of its own work: a
+renderer that reads a rendering record of the id it may write (`render`), an
+unpacker that reads a part with the archive's id in `archiveId` and has
+`write@dms:UnpackPending` and `derive` on it (`addParts`, `finishUnpack`), a
+clerk in the module room or the preparation responsible who reads a record of
+the id (`retry`, `dismiss`). Records are deleted only when the carrier does not
+see the document either.
+
 
 | `done` | situation | what the module did |
 |---|---|---|
-| `document_gone` | the document was deleted | deleted its records of both kinds |
+| `document_gone` | the document was deleted; since 0.7.0-alpha.10 only for a caller who still reads its own work item (see below) | deleted its records of both kinds, when the carrier does not see the document either |
 | `md_present` | `render`: the document has `md`, but its record said `hasMd = false` (for example after `md` was written another way) | set `hasMd` and `mediaType` of the record from the document |
 | `no_content` | `render`, `retry` with `what: "render"`: the document's content was removed | deleted its rendering record, so that the document leaves the work lists; its texts stay |
 | `no_content` | `addParts`, `finishUnpack`: the archive's content was removed (since 0.5.4; before, `dms.no_content`) | since 0.7.0-alpha.1: detached `dms:UnpackPending` (not when a failure of the kernel stands), so that the archive leaves the list `unpack`; its parts and texts stay and none of the call's parts is stored. Content that comes back gets the work type again, and the next unpacking reconciles the parts by `archiveSha256`. Before 0.7.0-alpha.1 the archive's unpacking records were deleted instead |
@@ -205,8 +220,10 @@ parameter any more: the module cuts it from `md` (hook `onText`), and a call
 that sends it is refused with `dms.bad_params`.
 
 Checked before anything is written, in this order: the parameters; the caller
-(reads the document, writes its record, `derive` on the document); a gone
-document (`done: "document_gone"`); other content (`dms.content_changed`); no
+reads the document (else `done: "document_gone"` for a renderer that reads and
+may write a record of it, `object.not_found` for anyone else); the caller writes
+its record and has `derive` on the document; a gone document whose record the
+caller reads (`done: "document_gone"`); other content (`dms.content_changed`); no
 rendering record (`dms.not_renderable`, 409: no tool family handles the media
 type, or the document has no record yet: a clerk gives it one with `retry`);
 `md` present (`done: "md_present"` when the record said otherwise, else
@@ -349,11 +366,12 @@ Checked in this order, before anything is written:
    of at least 0; `filename` a plain file name (default: the last segment of `path`); `ticket` a
    pickup ticket (`upload` is refused); without `ticket` the entry is a query and needs `sha256`
    (64 hex digits);
-2. the archive: gone → `done: "document_gone"`; the caller reads it; no content → `done:
-   "no_content"` (its `dms:UnpackPending` is detached); an archive media type, else
-   `dms.not_an_archive`; it carries `dms:UnpackPending`, else `dms.unpack_closed`; no
-   `dms:UnpackPendingFailure`, else `dms.failure_open`; the caller has `write@dms:UnpackPending` and
-   `derive` on it (`rights.denied`);
+2. the archive: the caller reads it (else `done: "document_gone"` for an unpacker that reads a
+   part already stored from it, `object.not_found` for anyone else, since 0.7.0-alpha.10); the
+   caller has `write@dms:UnpackPending` and `derive` on it (`rights.denied`, asked before the
+   state since 0.7.0-alpha.10); no content → `done: "no_content"` (its `dms:UnpackPending` is
+   detached); an archive media type, else `dms.not_an_archive`; it carries `dms:UnpackPending`,
+   else `dms.unpack_closed`; no `dms:UnpackPendingFailure`, else `dms.failure_open`;
 3. `contentHash` is required and must be the archive's current content, which the work type names
    (`dms.content_changed`);
 4. the chain of archives above it runs in no circle (`dms.container_chain`: the archive contains
@@ -1195,7 +1213,9 @@ rooms gets `dms.no_record` (404) when the document has no record of that kind
 (the role is recognised on the record), instead of `rights.denied`. The same holds for frozen
 documents. A document that is gone answers `done: "document_gone"` after its
 records are deleted; that needs the right of `sweepRecords` (a clerk in the
-module room). Everything as the module's carrier, in one order; since
+module room) or the role responsible for a record of it, and since 0.7.0-alpha.10
+a record of it that the caller reads. Any other caller gets `object.not_found`
+for a document it cannot read, as for an unknown id. Everything as the module's carrier, in one order; since
 0.6.0-alpha.3 the order also takes off the task of a rendering or unpacking
 given up (`detach` of `tasks:Task` at the record, role
 `dms:preparationResponsible`):

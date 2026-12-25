@@ -915,7 +915,11 @@ fn my_channels_matches_import() {
         );
         match r {
             Ok(_) => assert!(ok, "{id} imported but not listed"),
-            Err(e) => assert!(!ok && e.contains("\"rights.denied\""), "{id}: {e}"),
+            // a channel the caller neither delivers into nor reads: the answer for an unknown id
+            Err(e) => assert!(
+                !ok && (e.contains("\"rights.denied\"") || e.contains("\"dms.bad_channel\"")),
+                "{id}: {e}"
+            ),
         }
     }
 }

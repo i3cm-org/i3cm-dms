@@ -162,10 +162,25 @@ fn an_archive_not_up_for_unpacking_is_refused() {
 
 #[test]
 fn a_gone_archive_or_one_without_content_is_done() {
-    let (caller, mut system) = hosts(archive("application/zip", &[]), vec![]);
+    // gone before a part was stored: nothing tells it from an unknown id
+    let (mut caller, mut system) = hosts(archive("application/zip", &[]), vec![]);
     system.views.clear();
-    let out = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    caller.views.clear();
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(e, crate::not_found(ID));
+    // gone after: the unpacker reads a part it stored and has its rights there
+    let p = stored("p-1", "a.pdf", "sha-a", Some("abc"), false);
+    caller.query_items.push(p.clone());
+    caller.typed_queries = true;
+    let e = add_parts(&caller, &system, &params(vec![part("b.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(e, crate::not_found(ID), "without the unpacker's rights at the part");
+    caller.may_on.push(("p-1".into(), format!("write@{UNPACK_PENDING}")));
+    caller.may_on.push(("p-1".into(), "derive".into()));
+    let out = add_parts(&caller, &system, &params(vec![part("b.pdf", 1)]), NOW).unwrap();
     assert_eq!(out, json!({ "id": ID, "done": "document_gone" }));
+    let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert_eq!(out, json!({ "id": ID, "done": "document_gone" }));
+    assert!(system.ops().is_empty() && caller.ops().is_empty());
     let mut view = archive("application/zip", &[]);
     view.as_object_mut().unwrap().remove("content");
     let (caller, system) = hosts(view, vec![]);

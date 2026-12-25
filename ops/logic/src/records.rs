@@ -717,14 +717,10 @@ pub fn unwanted(system: &dyn Host, type_: &str, record: &Value) -> bool {
 /// for anyone: `object.not_found`.
 pub fn guard(caller: &dyn Host, state: &RecordState) -> Result<(), String> {
     if state.gone() && state.records.is_empty() {
-        return Err(error(
-            "object.not_found",
-            "no document under this id",
-            json!({ "id": state.id, "hint": "check the id" }),
-        ));
+        return Err(crate::not_found(&state.id));
     }
     if !state.gone() {
-        caller.get(&state.id)?;
+        crate::read_as_caller(caller, &state.id)?;
     }
     for (r, _) in &state.records {
         if !caller.may(r, "write")? {
@@ -881,6 +877,9 @@ pub enum Start {
 /// The start of `render` (`RENDER_RECORD`) in its order: read, guard, decide, heal.
 pub fn start_render(caller: &dyn Host, system: &dyn Host, id: &str, docling: bool) -> Result<Start, String> {
     let state = read_record_state(system, RENDER_RECORD, id)?;
+    if let Some(answer) = unseen(caller, system, &state)? {
+        return Ok(Start::Answer(answer));
+    }
     guard(caller, &state)?;
     let decision = render_start(&state, docling)?;
     finish(system, state, decision)
@@ -891,12 +890,39 @@ pub fn start_render(caller: &dyn Host, system: &dyn Host, id: &str, docling: boo
 /// with `dms.content_changed` (nothing written, nothing to heal), and only then the decision.
 pub fn start_render_on(caller: &dyn Host, system: &dyn Host, id: &str, docling: bool, content_hash: &str) -> Result<Start, String> {
     let state = read_record_state(system, RENDER_RECORD, id)?;
+    if let Some(answer) = unseen(caller, system, &state)? {
+        return Ok(Start::Answer(answer));
+    }
     guard(caller, &state)?;
     if let Some(d) = state.document.as_ref().filter(|d| d.get("content").is_some_and(Value::is_object)) {
         check_content(d, id, content_hash)?;
     }
     let decision = render_start(&state, docling)?;
     finish(system, state, decision)
+}
+
+/// A document the caller cannot read: unknown, deleted, or not readable for it. The answer depends
+/// only on what the caller sees, so it never tells an existing document from an unknown id: a
+/// caller with a rendering record of the id that it reads and may write (its own work item) gets
+/// `done: "document_gone"`, any other caller [`crate::not_found`]. The records are deleted only
+/// when the carrier does not see the document either (it is really gone); otherwise nothing is
+/// written. `None`: the caller reads the document.
+fn unseen(caller: &dyn Host, system: &dyn Host, state: &RecordState) -> Result<Option<Value>, String> {
+    match caller.get(&state.id) {
+        Ok(_) => return Ok(None),
+        Err(e) if !crate::is_not_found(&e) => return Err(e),
+        Err(_) => {}
+    }
+    let mine = find_record_ids(caller, state.type_, &state.id).unwrap_or_default();
+    let own = mine.iter().any(|r| caller.may(r, "write").unwrap_or(false));
+    if !own {
+        return Err(crate::not_found(&state.id));
+    }
+    if state.gone() {
+        heal_gone(system, &state.id).map(Some)
+    } else {
+        Ok(Some(done(&state.id, DONE_DOCUMENT_GONE)))
+    }
 }
 
 /// The content of the document must still be the one named (`sha256:<hex>`, as `get` reports

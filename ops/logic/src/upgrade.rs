@@ -1233,6 +1233,10 @@ pub fn accept_failure(caller: &dyn Host, system: &dyn Host, params: &Value, now:
             "give the id of a dms:UpgradeFailure",
         )
     };
+    // a mark the caller cannot read is answered as an id that is no mark
+    if caller.get(id).is_err() {
+        return Err(not_a_mark());
+    }
     let mark = match system.get(id) {
         Ok(v) if has_type(&v, UPGRADE_FAILURE) => v,
         Ok(_) => return Err(not_a_mark()),

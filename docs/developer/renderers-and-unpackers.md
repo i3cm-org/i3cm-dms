@@ -84,6 +84,8 @@ operations; a record written by hand is reset by the next `retry` or new content
    the parameter. If the call fails, the tickets stay valid; send them again.
 6. **Read the answer.** `{id, tries}` stored the result. `{id, done: …}` stored nothing because
    the matter was settled (`document_gone`: the document was deleted and its record with it;
+   since 0.7.0-alpha.10 a deleted document whose record is gone too answers `object.not_found`
+   (404), read it the same;
    `md_present`: the document has `md` already, the record was corrected; `no_content`: the
    document's content was removed, its record deleted); take the next record.
 7. **Release the lock.** `render` does not release it. Release it yourself
@@ -211,7 +213,8 @@ earlier version (`needsUnpack`, records) does not work against 0.7.0.
    clerk's `retry`. `dms.too_deep` is a final failure; it should not occur since 0.7.0-alpha.3
    (see nesting below).
 7. `{id, done: "no_content"}` or `{id, done: "document_gone"}`: release the lock and take the
-   next archive. `dms.content_changed`: the archive got new content; release the lock, it comes
+   next archive. Since 0.7.0-alpha.10 an archive deleted before its first part was stored answers
+   `object.not_found` (404): read it the same. `dms.content_changed`: the archive got new content; release the lock, it comes
    back with the new hash.
 
 **Nesting.** The kernel nests parts at most four levels below the outermost archive. The files of

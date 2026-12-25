@@ -93,11 +93,10 @@ fn adopted(system: &dyn Host, channel: &str) -> bool {
     }
 }
 
-/// The document `id`, read by the caller (its error passes through, as in `file`) and by the
-/// carrier, whose view is returned.
+/// The document `id`, read by the caller (an id it cannot read is [`crate::not_found`], as in
+/// `file`) and by the carrier, whose view is returned.
 fn document(caller: &dyn Host, system: &dyn Host, id: &str) -> Result<Value, String> {
-    caller.get(id)?;
-    let view = system.get(id)?;
+    let view = crate::read_both(caller, system, id)?;
     if !is_document(&view) {
         return Err(not_a_document(id));
     }

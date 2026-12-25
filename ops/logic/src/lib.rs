@@ -384,7 +384,13 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.source_in_use"
         | "dms.channel_active" => 409,
         // `dms.bad_source` is raised by no operation since 0.6.0 (`dms.bad_channel`); kept for older callers
-        "dms.bad_source" | "dms.bad_channel" | "dms.no_module_room" | "dms.no_record" | "rights.denied" => 404,
+        "dms.bad_source"
+        | "dms.bad_channel"
+        | "dms.no_module_room"
+        | "dms.no_record"
+        | "rights.denied"
+        // the module's answer for an id the caller cannot read, as the kernel's
+        | "object.not_found" => 404,
         "dms.render_mail"
         | "dms.bad_stage"
         | "dms.stage_mismatch"
@@ -485,6 +491,31 @@ pub(crate) fn required<'a>(params: &'a Value, name: &str, hint: &str) -> Result<
 /// A string literal of the filter language.
 pub(crate) fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// The one answer for an id the caller cannot read, whether no object has it, it was deleted or the
+/// caller lacks the right to read it: `object.not_found` (404) with the id and nothing else, so that
+/// no answer tells an existing object from an unknown id.
+pub fn not_found(id: &str) -> String {
+    error("object.not_found", "no object under this id", json!({ "id": id }))
+}
+
+/// The object `id` as the caller reads it; an object the caller cannot read is [`not_found`].
+pub(crate) fn read_as_caller(caller: &dyn Host, id: &str) -> Result<Value, String> {
+    match caller.get(id) {
+        Err(e) if is_not_found(&e) => Err(not_found(id)),
+        other => other,
+    }
+}
+
+/// The object `id` read by the caller, then the carrier's view of it: an id either cannot read is
+/// [`not_found`].
+pub(crate) fn read_both(caller: &dyn Host, system: &dyn Host, id: &str) -> Result<Value, String> {
+    read_as_caller(caller, id)?;
+    match system.get(id) {
+        Err(e) if is_not_found(&e) => Err(not_found(id)),
+        other => other,
+    }
 }
 
 /// The `error_id` of an error in the kernel's JSON form; `None` for other text.

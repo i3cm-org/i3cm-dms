@@ -4,6 +4,46 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.10 (unreleased)
+
+### Security
+
+- **An unknown id and an object the caller cannot read get one answer.** Several operations
+  answered an id that names nothing differently from an existing object the caller may not read,
+  so a caller could tell that the object exists. Now every operation reads the object as the
+  caller first, and both get the same answer (error id, status, params and hint) before any right
+  or state of the object is looked at, for every account; nothing is written. For documents the
+  answer is `object.not_found` (404) with the id only. Fixed were:
+  - `retry` and `dismiss` answered an unknown id with `rights.denied` (or `done: "document_gone"`
+    to a clerk in the module room) and an unreadable document with `object.not_found`;
+  - `render` added the hint `check the id` to an unknown id;
+  - `addParts` and `finishUnpack` answered an unknown id `done: "document_gone"`, even to an
+    account without the unpacker profile, and an unreadable archive `object.not_found`; they now
+    also ask the unpacker's rights before telling the archive's state (`dms.not_an_archive`,
+    `dms.unpack_closed`, `dms.failure_open`, `done: "no_content"`);
+  - `import` answered a channel the caller can neither read nor deliver into with `rights.denied`
+    or the channel's type, and an unknown one with `dms.bad_channel`; it now answers
+    `dms.bad_channel` for both. A `room` given to `import` is checked for being a channel's or a
+    reserved room only for a caller that may create documents there;
+  - `acceptFailure` accepted a failure mark the caller cannot read; it now answers as for an id
+    that is no mark.
+  `file`, `alignRooms`, `releaseFromChannel`, `returnToChannel` and `deleteChannel` answer with
+  the module's `object.not_found` instead of passing the kernel's error on. A test runs every
+  operation that takes an id with an unknown id and with an unreadable object, with and without
+  the operation's profile, under the kernel's read rule, and compares the answers.
+
+### Fixed
+
+- **`done: "document_gone"` only for the drone or clerk whose work it ends.** It is answered when
+  the caller cannot read the document but reads its own work item: the renderer a rendering
+  record it may write (`render`), the unpacker a part already stored from the archive with the
+  unpacker's rights on it (`addParts`, `finishUnpack`), a clerk in the module room or the
+  preparation responsible a record of the document (`retry`, `dismiss`). Records are deleted only
+  when the module's carrier does not see the document either. Otherwise a deleted document
+  answers `object.not_found`; drones with their profile read every document and read that 404 as
+  `done` (drone contract, section 4, "Gone documents").
+- **`object.not_found` raised by the module carries status 404** in its error (400 before).
+
 ## 0.7.0-alpha.9 (2026-12-25)
 
 ### Fixed

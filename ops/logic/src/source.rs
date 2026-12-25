@@ -145,7 +145,7 @@ fn has_credentials(location: &str) -> bool {
 pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let what = "channel";
     let id = required(params, "id", "give the id of the channel")?;
-    let not_found = || error("object.not_found", "no such object", json!({ "id": id }));
+    let not_found = || crate::not_found(id);
     let Ok(seen) = caller.get(id) else {
         return Err(not_found());
     };

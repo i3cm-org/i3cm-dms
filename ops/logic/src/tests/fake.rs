@@ -466,13 +466,11 @@ impl Host for Fake {
                 .flatten()
                 .filter(|_| !self.views.contains_key(id))
         });
-        let mut v = live.or_else(|| self.views.get(id).cloned()).or_else(plain_image).ok_or_else(|| {
-            error(
-                "object.not_found",
-                "no object under this id",
-                json!({ "id": id, "hint": "check the id" }),
-            )
-        })?;
+        // the kernel answers an unknown id as an object the reader may not read: one answer
+        let mut v = live
+            .or_else(|| self.views.get(id).cloned())
+            .or_else(plain_image)
+            .ok_or_else(|| error("object.not_found", "no object under this id", json!({ "id": id })))?;
         if let Some(rooms) = self.moved.borrow().get(id) {
             v["rooms"] = json!(rooms);
         }
