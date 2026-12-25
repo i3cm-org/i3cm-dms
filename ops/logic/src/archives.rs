@@ -73,7 +73,16 @@ const FALLBACK_TIME: &str = "1970-01-01T00:00:00Z";
 /// `upgradeStock` and every other way that looks for work or a log see its state. Written at the
 /// time `now`, else at the document's creation. `None` when the log of that content stands.
 pub fn recursive_log(id: &str, view: &Value, sha: &str, now: Option<&str>) -> Option<Value> {
-    if log_sha(view).is_some_and(|l| l.eq_ignore_ascii_case(sha)) {
+    skip_log(id, view, sha, now, crate::unpack::NOTE_RECURSIVE)
+}
+
+/// The log of an archive that is not unpacked, written instead of `dms:UnpackPending`: content
+/// `sha`, the tool `unknown`, no parts and the one note `note` (`archive.recursive`, see
+/// [`recursive_log`], or `archive.nesting_limit` for an archive with 32 archives or more above it),
+/// at the time `now`, else at the document's creation. `None` when a log of that content stands:
+/// one of an unpacking, or one written instead of the work with the same note.
+pub fn skip_log(id: &str, view: &Value, sha: &str, now: Option<&str>, note: &str) -> Option<Value> {
+    if log_sha(view).is_some_and(|l| l.eq_ignore_ascii_case(sha)) && skip_note(view, sha).is_none_or(|n| n == note) {
         return None;
     }
     let at = now
@@ -85,7 +94,7 @@ pub fn recursive_log(id: &str, view: &Value, sha: &str, now: Option<&str>) -> Op
     values.insert("at".into(), json!(at));
     values.insert("partCount".into(), json!(0));
     values.insert("byteCount".into(), json!(0));
-    values.insert("notes".into(), json!([{ "code": crate::unpack::NOTE_RECURSIVE }]));
+    values.insert("notes".into(), json!([{ "code": note }]));
     Some(if has_type(view, UNPACK_LOG) {
         values.insert("toolVersion".into(), Value::Null);
         values.insert("total".into(), Value::Null);
@@ -93,6 +102,53 @@ pub fn recursive_log(id: &str, view: &Value, sha: &str, now: Option<&str>) -> Op
     } else {
         json!({ "op": "attach", "id": id, "type": UNPACK_LOG, "values": values })
     })
+}
+
+/// The note of a log written instead of the work ([`skip_log`]): the log is of content `sha`, has
+/// no parts, and one of its notes without a path is `archive.recursive` or `archive.nesting_limit`.
+/// `None` for any other log, and without one.
+pub fn skip_note<'a>(view: &'a Value, sha: &str) -> Option<&'a str> {
+    if !log_sha(view).is_some_and(|l| l.eq_ignore_ascii_case(sha)) {
+        return None;
+    }
+    if attribute(view, UNPACK_LOG, "partCount").and_then(Value::as_i64).unwrap_or(0) != 0 {
+        return None;
+    }
+    attribute(view, UNPACK_LOG, "notes")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter(|n| n.get("path").is_none_or(Value::is_null))
+        .filter_map(|n| n.get("code").and_then(Value::as_str))
+        .find(|c| [crate::unpack::NOTE_RECURSIVE, crate::unpack::NOTE_NESTING_LIMIT].contains(c))
+}
+
+/// Judges again the log an archive `id` (`view`, not frozen) carries instead of the work
+/// ([`skip_log`]), read as `host`, when what lies above it may have changed (its archive's content
+/// was replaced and the part kept): the operations that bring it in step. Nothing when it carries
+/// no such log of its current content, or the note still holds. When nothing stands in the way any
+/// more, `dms:UnpackPending` is attached for its content and the stale log detached, as for a fresh
+/// archive; when another note holds, the log is rewritten with it at the time `now`.
+pub fn rejudge(host: &dyn Host, id: &str, view: &Value, now: Option<&str>) -> Result<Vec<Value>, String> {
+    let Some(sha) = crate::view::content_sha(view) else {
+        return Ok(vec![]);
+    };
+    let Some(old) = skip_note(view, sha) else {
+        return Ok(vec![]);
+    };
+    if is_frozen(view) || is_mail(view) || !is_archive(media_type(view)) {
+        return Ok(vec![]);
+    }
+    Ok(match crate::unpack::above(host, id, view, sha)?.note() {
+        Some(note) if note == old => vec![],
+        Some(note) => skip_log(id, view, sha, now, note).into_iter().collect(),
+        None if is_pending(view) => vec![],
+        None => rearm(id, sha),
+    })
+}
+
+/// The work for content `sha` attached to archive `id` and its stale log ([`skip_log`]) detached.
+pub fn rearm(id: &str, sha: &str) -> Vec<Value> {
+    vec![attach_pending(id, sha), json!({ "op": "detach", "id": id, "type": UNPACK_LOG })]
 }
 
 /// Detaches `dms:UnpackPending` from archive `id`.

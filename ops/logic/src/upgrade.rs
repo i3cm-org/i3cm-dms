@@ -1172,6 +1172,8 @@ pub struct Run {
     cleared: HashSet<String>,
     /// When the step that reports the marks ended in this call: what the run ends with.
     end: Option<End>,
+    /// The time of the call (RFC 3339), which a log the content hook writes bears.
+    now: Option<String>,
 }
 
 /// What the last answer of a run reports: the final marks counted, what the last pass left open,
@@ -1254,6 +1256,13 @@ pub fn accept_failure(caller: &dyn Host, system: &dyn Host, params: &Value, now:
 }
 
 pub fn upgrade_stock(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    upgrade_stock_at(caller, system, params, None)
+}
+
+/// [`upgrade_stock`] at the time `now` (RFC 3339): the content hook it runs for a document whose
+/// content was replaced before this version writes a log (of an archive that is not unpacked) at
+/// that time, else at the document's creation.
+pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, now: Option<&str>) -> Result<Value, String> {
     let room = module_room(caller)?;
     if !is_clerk_in(caller, &room)? && !is_stock_responsible(caller) {
         return Err(error(
@@ -1321,7 +1330,10 @@ pub fn upgrade_stock(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
             with_options(c, skip_mdplain, only)?
         }
     };
-    let mut run = Run::default();
+    let mut run = Run {
+        now: now.map(String::from),
+        ..Run::default()
+    };
     let next = section(system, &mut run, cursor)?;
     let mut out = run.report.to_json();
     match next {
@@ -2166,7 +2178,7 @@ fn input_step(system: &dyn Host, run: &mut Run, type_: &str, id: &str, view: &Va
     {
         // the content hook's work for new content on the document (the mark, `md` ended), and the
         // record names the content its work is on: stale, it catches up with the next operation
-        crate::content::on_content(system, &json!({ "id": doc }))?;
+        crate::content::on_content_at(system, &json!({ "id": doc }), run.now.as_deref())?;
         fill = l;
     }
     let ops = json!([{ "op": "update", "id": id, "types": { type_: { "inputSha256": fill } } }]);

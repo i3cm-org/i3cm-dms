@@ -436,7 +436,7 @@ Errors are JSON objects with `error_id`, `description`, `params`, `hint` and
 | `dms.bad_parent` | 422 | `createScanSource` (since 0.7.0-alpha.3 `createChannel`): `parent` is not the module room |
 | `dms.reserved_room` | 409 | `file`, `import`: the room is `dms-nobody`, the work room `dms-work`, or the room of a scan source |
 | `dms.not_renderable` | 409 | `render`: the document has no rendering record (no tool family handles its media type, or the document has no record yet: use `retry`); `retry`: no tool family handles the document's media type |
-| `dms.nesting_limit` | 422 | `addParts`, `finishUnpack`: 32 archives or more lie above the archive; a technical limit of replacing and deleting parts; the unpacker reports a final failure |
+| `dms.nesting_limit` | 422 | `addParts`, `finishUnpack`: 32 archives or more lie above the archive, or the parts to delete nest deeper than 32 levels; a technical limit of replacing and deleting parts; the unpacker reports a final failure |
 | `dms.too_deep` | 422 | `addParts`: the kernel refused parts as nested too deep; should not occur since 0.7.0-alpha.3, which stores loose parts below the fourth level; the unpacker reports a final failure |
 | `dms.part_follows_whole` | 409 | `file`: a part lies where its whole lies |
 | `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |

@@ -79,7 +79,7 @@ pub use retry::{dismiss, retry, sweep_records};
 pub use source::{create_channel, delete_channel};
 pub use text::on_text;
 pub use unpack::{add_parts, finish_unpack};
-pub use upgrade::{accept_failure, upgrade_stock};
+pub use upgrade::{accept_failure, upgrade_stock, upgrade_stock_at};
 
 /// The module's carriers as the catalog names them (qualified with the module).
 pub const CARRIER_SYSTEM: &str = "dms:system";

@@ -4,6 +4,34 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.7 (unreleased)
+
+### Fixed
+
+- **A stale `archive.recursive` log is judged again.** A part whose content was that of the archive
+  or of an archive above it carries a log with the note `archive.recursive` instead of the work.
+  When the archive above got new content and `addParts` kept the part for it (same path, same
+  bytes), the log stayed and described a circle that was gone. The confirmation now judges the
+  log again: no longer recursive, the log is detached and the part gets `dms:UnpackPending` for its
+  content, as a fresh archive does; while the circle holds, the log stays. The content hook does
+  the same when the part's content is written again.
+- **An archive at the nesting limit gets a log at once.** An archive with 32 archives or more
+  above it got `dms:UnpackPending` and failed only when the unpacker called `addParts`
+  (`dms.nesting_limit`). The content hook now gives it a `dms:UnpackLog` of its content instead
+  (tool `unknown`, no parts, the new note `archive.nesting_limit`), and no work; `checkArchives`
+  lets it stand. Work armed otherwise (a clerk's `dms:retry`) is still refused with
+  `dms.nesting_limit`.
+- **A circle of archives is an archive that contains itself.** The content hook ended its search
+  for an archive that contains itself at a circle (an archive met twice above it) and gave the
+  archive its work, which `addParts` then refused with a generic circle error. Such an archive now
+  gets the log with the note `archive.recursive`, and `dms.container_chain` says that the archive
+  contains itself and carries `params.note: "archive.recursive"`. The walk that deletes parts
+  answers a tree deeper than 32 levels with `dms.nesting_limit` now (before: `dms.container_chain`,
+  whose message named both cases); a circle stays `dms.container_chain`. Both are final.
+- **`upgradeStock` passes the time on.** The content hook that `upgradeStock` runs for a document
+  whose content was replaced before 0.6.0-alpha.3 wrote a log at the document's creation time; it
+  now bears the time of the call (`upgrade_stock_at`).
+
 ## 0.7.0-alpha.6 (2026-12-25)
 
 ### Fixed

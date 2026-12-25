@@ -30,9 +30,12 @@
 //! 3. an empty list of parts is `dms.bad_params`;
 //! 4. `contentHash` is required (`dms.bad_params`) and must be the archive's current content, which
 //!    is the content `dms:UnpackPending` names, else `dms.content_changed`;
-//! 5. the chain of archives above runs in no circle (`dms.container_chain`) and holds fewer than 32
-//!    archives (`dms.nesting_limit`, a technical limit of replacing and deleting parts, not one of
-//!    the business);
+//! 5. the chain of archives above runs in no circle (`dms.container_chain`, `params.note:
+//!    "archive.recursive"`: the archive contains itself) and holds fewer than 32 archives
+//!    (`dms.nesting_limit`, a technical limit of replacing and deleting parts, not one of the
+//!    business). The content hook gives such an archive no `dms:UnpackPending` but a log with the
+//!    note `archive.recursive` or `archive.nesting_limit`, so these answers meet only work armed
+//!    otherwise (a clerk's `dms:retry`, links changed after the content);
 //! 6. a path the archive has a part for already: a part of the current content (`archiveSha256`
 //!    the archive's hash) refuses an upload and a query with other bytes (`dms.duplicate_part`,
 //!    with `params.existing: [{path, id}]`), a query with the same bytes is answered `kept`; a part
@@ -49,7 +52,9 @@
 //! archive before their content from the caller's tickets). The content hook gives an archive
 //! among them its own `dms:UnpackPending` at once, unless its content is that of the archive or of
 //! an archive above it (an archive that contains itself is not unpacked again; `finishUnpack`
-//! notes it). At an archive that is not frozen the parts are linked as `container`: the kernel
+//! notes it) or 32 archives lie above it. A part of earlier content that is kept and confirmed
+//! for the current content and carries such a log has it judged again: when nothing stands in the
+//! way any more, the log is detached and `dms:UnpackPending` attached; another note replaces it. At an archive that is not frozen the parts are linked as `container`: the kernel
 //! lists them in all rooms of the archive, they inherit its rights and go with it. The kernel nests
 //! parts of one type at most four levels below the outermost whole: the files of an archive at the
 //! fourth level (counted along `container` up to the first `containerOf` or the top) are loose
@@ -131,6 +136,9 @@ pub const NOTE_COUNT_PARTIAL: &str = "count.partial";
 /// The code of a note for a part whose content is that of the archive or of an archive above it:
 /// it is not unpacked again.
 pub const NOTE_RECURSIVE: &str = "archive.recursive";
+/// The code of the note in the log of an archive with 32 archives or more above it: it is not
+/// unpacked, its unpacking would be refused with `dms.nesting_limit`.
+pub const NOTE_NESTING_LIMIT: &str = "archive.nesting_limit";
 
 const OUTCOMES: [&str; 2] = ["ok", "empty"];
 
@@ -248,7 +256,7 @@ fn content_check(a: &Archive, params: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, _now: &str) -> Result<Value, String> {
+pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
     let id = required(params, "id", "give the id of the archive")?;
     // named for the log at `finishUnpack`; checked here as there
     opt_str(params, "tool")?;
@@ -349,6 +357,13 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, _now: &st
         if let Some(e) = kept.get(p.path) {
             if !e.frozen && e.archive_sha.as_deref() != Some(a.sha.as_str()) {
                 ops.push(json!({ "op": "update", "id": e.id, "types": { DOCUMENT: { ARCHIVE_SHA: a.sha, "archiveRun": null } } }));
+                // a part that carries a log instead of the work (it contained itself, or lay too
+                // deep) is judged again: the archive's content above it is another now
+                match system.get(&e.id) {
+                    Ok(pv) => ops.extend(crate::archives::rejudge(system, &e.id, &pv, Some(now))?),
+                    Err(err) if is_not_found(&err) => {}
+                    Err(err) => return Err(err),
+                }
             }
             continue;
         }
@@ -805,7 +820,9 @@ struct Chain {
     shas: Vec<String>,
 }
 
-/// Check 5: the archives above `id` run in no circle (an id met twice is `dms.container_chain`),
+/// Check 5: the archives above `id` run in no circle (an id met twice is `dms.container_chain`
+/// with the note `archive.recursive`: the archive contains itself, as the content hook judges it,
+/// see [`above`]),
 /// and fewer than [`MAX_DEPTH`](crate::parts::MAX_DEPTH) of them lie above it
 /// (`dms.nesting_limit`). That is no depth limit of the business but a technical one: the parts of
 /// an archive are deleted (when replaced, retried or cleared) by a walk of the tree that follows at
@@ -824,8 +841,9 @@ fn chain(system: &dyn Host, id: &str, view: &Value) -> Result<Chain, String> {
         if !seen.insert(c.clone()) {
             return Err(error(
                 "dms.container_chain",
-                "the chain of archives runs in a circle",
-                json!({ "id": id, "at": c, "hint": "report the attempt to the kernel as final; a circle is unlinked by a clerk" }),
+                "the archive contains itself: the chain of archives above it runs in a circle",
+                json!({ "id": id, "at": c, "note": NOTE_RECURSIVE,
+                        "hint": "report the attempt to the kernel as final; the archive is not unpacked, a clerk unlinks the circle" }),
             ));
         }
         let length = seen.len() - 1;
@@ -858,27 +876,57 @@ fn nesting_limit(id: &str, length: usize) -> String {
     )
 }
 
-/// Whether new content `sha` of document `view` is that of an archive above it (followed along
-/// `container` and `containerOf`, read as `host`): an archive that contains itself, which is not
-/// unpacked again. A circle or an archive that cannot be read ends the search.
-pub(crate) fn contains_itself(host: &dyn Host, id: &str, view: &Value, sha: &str) -> Result<bool, String> {
+/// What the archives above a document say about unpacking new content of it: see [`above`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Above {
+    /// Nothing stands in the way: the archive is unpacked.
+    Free,
+    /// The archive contains itself: its content is that of an archive above it, or the chain of
+    /// archives above meets an archive twice. It is not unpacked (it would be without end).
+    Recursive,
+    /// [`MAX_DEPTH`](crate::parts::MAX_DEPTH) archives or more lie above it: its unpacking would
+    /// be refused with `dms.nesting_limit`.
+    TooDeep,
+}
+
+impl Above {
+    /// The note of the log written instead of the work: [`NOTE_RECURSIVE`] or
+    /// [`NOTE_NESTING_LIMIT`]; `None` when the archive is unpacked.
+    pub(crate) fn note(self) -> Option<&'static str> {
+        match self {
+            Above::Free => None,
+            Above::Recursive => Some(NOTE_RECURSIVE),
+            Above::TooDeep => Some(NOTE_NESTING_LIMIT),
+        }
+    }
+}
+
+/// The archives above document `id` with new content `sha` (followed along `container` and
+/// `containerOf`, read as `host`), as check 5 reads them: an archive whose content is `sha`, or an
+/// archive met twice, is [`Above::Recursive`]; [`MAX_DEPTH`](crate::parts::MAX_DEPTH) archives or
+/// more above it are [`Above::TooDeep`]. An archive that cannot be read ends the search.
+pub(crate) fn above(host: &dyn Host, id: &str, view: &Value, sha: &str) -> Result<Above, String> {
     let mut seen: HashSet<String> = HashSet::from([id.to_string()]);
     let mut next = container_of(view);
     while let Some(c) = next {
         if !seen.insert(c.clone()) {
-            return Ok(false);
+            return Ok(Above::Recursive);
+        }
+        // the archives above: all met but `id`
+        if seen.len() > crate::parts::MAX_DEPTH {
+            return Ok(Above::TooDeep);
         }
         let v = match host.get(&c) {
             Ok(v) => v,
-            Err(e) if is_not_found(&e) => return Ok(false),
+            Err(e) if is_not_found(&e) => return Ok(Above::Free),
             Err(e) => return Err(e),
         };
         if content_sha(&v).is_some_and(|s| s.eq_ignore_ascii_case(sha)) {
-            return Ok(true);
+            return Ok(Above::Recursive);
         }
         next = container_of(&v);
     }
-    Ok(false)
+    Ok(Above::Free)
 }
 
 /// Parts the archive has for paths of the call. A query does not follow references, so the parts

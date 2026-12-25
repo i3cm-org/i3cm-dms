@@ -897,7 +897,7 @@ fn the_operation_is_declared() {
         keeper.contains(r#"{ sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" }"#)
     );
     let component = include_str!("../../../component/src/lib.rs");
-    assert!(component.contains("dms_logic::upgrade_stock(&caller, &Kernel(&system), &params)"));
+    assert!(component.contains("dms_logic::upgrade_stock_at(&caller, &Kernel(&system), &params, Some(&now()))"));
 }
 
 /// Only a clerk in the module room calls it; `next` must be one of its positions.

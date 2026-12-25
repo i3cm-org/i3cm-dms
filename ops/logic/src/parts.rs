@@ -102,7 +102,7 @@ impl Walk<'_> {
         let n = parts.len();
         parts.extend(all_ends(self.system, whole, view, END_LOOSE_PARTS)?);
         if !parts.is_empty() && depth >= MAX_DEPTH {
-            return Err(chain(whole));
+            return Err(too_deep(whole));
         }
         if parts.len() > n && self.me.is_none() {
             self.me = Some(self.system.me()?);
@@ -167,10 +167,24 @@ impl Walk<'_> {
     }
 }
 
+/// A part met twice in the walk: the archives run in a circle, the archive contains itself
+/// (`dms.container_chain`, as `addParts` and `finishUnpack` answer it).
 fn chain(id: &str) -> String {
     error(
         "dms.container_chain",
-        "the chain of archives is too deep or runs in a circle",
-        json!({ "id": id, "hint": "a clerk unlinks container at the named part, then the archive is cleared again" }),
+        "the archive contains itself: the chain of archives runs in a circle",
+        json!({ "id": id, "note": crate::unpack::NOTE_RECURSIVE,
+                "hint": "a clerk unlinks container at the named part, then the archive is cleared again" }),
+    )
+}
+
+/// Parts below [`MAX_DEPTH`] levels of archives: `dms.nesting_limit`, the technical limit the walk
+/// follows.
+fn too_deep(id: &str) -> String {
+    error(
+        "dms.nesting_limit",
+        "the tree of archives is deeper than the module clears",
+        json!({ "id": id, "max": MAX_DEPTH,
+                "hint": "a clerk unlinks container at the named part, then the archive is cleared again" }),
     )
 }

@@ -197,7 +197,7 @@ impl Guest for Dms {
             }
             "upgradeStock" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::upgrade_stock(&caller, &Kernel(&system), &params)
+                dms_logic::upgrade_stock_at(&caller, &Kernel(&system), &params, Some(&now()))
             }
             "acceptFailure" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;

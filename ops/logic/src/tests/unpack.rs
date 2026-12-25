@@ -1256,6 +1256,152 @@ fn an_archive_containing_itself_is_found_across_a_loose_hop() {
     recursive_log_of(&system, "p");
 }
 
+/// The log a part carries instead of the work, of content `sha`, with the note `note`.
+fn skip_log_values(sha: &str, note: &str) -> Value {
+    json!({ "sha256": sha, "tool": "unknown", "at": "2026-12-01T10:00:00Z", "partCount": 0, "byteCount": 0,
+            "notes": [ { "code": note } ] })
+}
+
+/// A part that contained itself and is kept when its archive gets new content: `addParts`
+/// confirms it for the new content and judges its log again. The circle is gone (the archive's
+/// content is another now): the stale log is detached and `dms:UnpackPending` attached as for a
+/// fresh archive. Where the circle still holds (the content is that of an archive further up), the
+/// log stays and only the confirmation is written.
+#[test]
+fn a_kept_part_has_its_recursive_log_judged_again() {
+    let recursive = |sha: &str| {
+        let mut p = with_type(zip_part("self", sha), UNPACK_LOG, skip_log_values(sha, "archive.recursive"));
+        p["parts"][0]["attributes"]["archiveSha256"] = json!("old");
+        p
+    };
+    let confirm = json!({ "op": "update", "id": "self", "types": { DOC: { "archiveSha256": "abc", "archiveRun": null } } });
+    // the archive had the content the part has; now it has `abc`: no circle any more
+    let earlier = hex('d');
+    let (caller, system) = hosts(archive("application/zip", &["self"]), vec![recursive(&earlier)]);
+    let out = add_parts(&caller, &system, &params(vec![query("self.zip", &earlier)]), NOW).unwrap();
+    assert_eq!(out, json!({ "parts": [ { "path": "self.zip", "id": "self", "kept": true } ] }));
+    assert_eq!(
+        system.ops(),
+        vec![
+            confirm.clone(),
+            json!({ "op": "attach", "id": "self", "type": UNPACK_PENDING, "values": { "sha256": earlier } }),
+            json!({ "op": "detach", "id": "self", "type": UNPACK_LOG }),
+        ]
+    );
+    // the part's content is that of the archive above the archive: the circle holds, the log stays
+    let outer = hex('e');
+    let mut view = inside("outer");
+    view["references"]["parts"] = json!(["self"]);
+    let (caller, system) = hosts(view, vec![recursive(&outer)]);
+    let mut system = nested(system, &["outer"], &["room-a"]);
+    system.views.get_mut("outer").unwrap()["content"]["sha256"] = json!(outer);
+    add_parts(&caller, &system, &params(vec![query("self.zip", &outer)]), NOW).unwrap();
+    assert_eq!(system.ops(), vec![confirm]);
+}
+
+/// The content hook judges a log written instead of the work again when the same content is
+/// written again: one that no longer holds is detached and the work attached; one that holds
+/// writes nothing.
+#[test]
+fn the_content_hook_judges_a_stale_recursive_log_again() {
+    let (_, system) = hosts(inside("outer"), vec![]);
+    let system = nested(system, &["outer"], &["room-a"]).with(
+        "self",
+        with_type(zip_part("self", "x1"), UNPACK_LOG, skip_log_values("x1", "archive.recursive")),
+    );
+    let out = crate::content::on_content_at(&system, &json!({ "id": "self" }), Some(NOW)).unwrap();
+    assert_eq!(out["records"], json!(["unpack"]), "{out}");
+    assert_eq!(
+        system.ops(),
+        vec![
+            json!({ "op": "attach", "id": "self", "type": UNPACK_PENDING, "values": { "sha256": "x1" } }),
+            json!({ "op": "detach", "id": "self", "type": UNPACK_LOG }),
+        ]
+    );
+    // a log of an unpacking that came through is no log instead of the work: left alone
+    let mut done = skip_log_values("x1", "archive.recursive");
+    done["partCount"] = json!(2);
+    let (_, system) = hosts(inside("outer"), vec![]);
+    let system = nested(system, &["outer"], &["room-a"]).with("self", with_type(zip_part("self", "x1"), UNPACK_LOG, done));
+    crate::content::on_content_at(&system, &json!({ "id": "self" }), Some(NOW)).unwrap();
+    assert!(system.ops().is_empty(), "{:?}", system.ops());
+}
+
+/// An archive with 32 archives above it gets no `dms:UnpackPending` (its unpacking would be refused
+/// with `dms.nesting_limit`) but at once a log of its content with no parts and the note
+/// `archive.nesting_limit`; with that log it passes `checkArchives`. With 31 above it gets the
+/// work.
+#[test]
+fn an_archive_at_the_nesting_limit_gets_a_log_not_the_work() {
+    let names: Vec<String> = (0..32).map(|i| format!("c{i:02}")).collect();
+    let above: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (_, system) = hosts(without(inside("c00"), UNPACK_PENDING), vec![]);
+    let system = nested(system, &above, &["room-t"]);
+    let out = crate::content::on_content_at(&system, &json!({ "id": ID }), Some(NOW)).unwrap();
+    assert_eq!(out["nestingLimit"], json!(true), "{out}");
+    assert!(!system.ops().iter().any(|o| o["type"] == UNPACK_PENDING), "{:?}", system.ops());
+    let log = system.ops().into_iter().find(|o| o["type"] == UNPACK_LOG).unwrap();
+    assert_eq!(
+        log,
+        json!({ "op": "attach", "id": ID, "type": UNPACK_LOG, "values": {
+            "sha256": "abc", "tool": "unknown", "at": NOW, "partCount": 0, "byteCount": 0,
+            "notes": [ { "code": "archive.nesting_limit" } ] } })
+    );
+    let (_, logged) = hosts(
+        with_type(without(inside("c00"), UNPACK_PENDING), UNPACK_LOG, log["values"].clone()),
+        vec![],
+    );
+    let logged = nested(logged, &above, &["room-t"]);
+    assert_eq!(check_archives(&logged, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+    // the same bytes again: the log stands, nothing is written
+    crate::content::on_content_at(&logged, &json!({ "id": ID }), Some(NOW)).unwrap();
+    assert!(logged.ops().is_empty(), "{:?}", logged.ops());
+    // an archive with work armed before: the log, then the work ends
+    let (_, system) = hosts(inside("c00"), vec![]);
+    let system = nested(system, &above, &["room-t"]);
+    crate::content::on_content_at(&system, &json!({ "id": ID }), Some(NOW)).unwrap();
+    assert_eq!(
+        system.ops().last().unwrap(),
+        &json!({ "op": "detach", "id": ID, "type": UNPACK_PENDING }),
+        "{:?}",
+        system.ops()
+    );
+    // 31 above: the work
+    let (_, system) = hosts(without(inside("c00"), UNPACK_PENDING), vec![]);
+    let system = nested(system, &above[..31], &["room-t"]);
+    crate::content::on_content_at(&system, &json!({ "id": ID }), Some(NOW)).unwrap();
+    assert!(
+        system
+            .ops()
+            .contains(&json!({ "op": "attach", "id": ID, "type": UNPACK_PENDING, "values": { "sha256": "abc" } })),
+        "{:?}",
+        system.ops()
+    );
+}
+
+/// An archive in a circle of archives (the chain above it meets an archive twice) contains itself:
+/// the content hook gives it the log with `archive.recursive`, not the work, and `addParts` answers
+/// work armed otherwise with `dms.container_chain` and the same note.
+#[test]
+fn an_archive_in_a_circle_contains_itself() {
+    let (_, system) = hosts(without(inside("c00"), UNPACK_PENDING), vec![]);
+    let mut system = nested(system, &["c00", "c01"], &["room-t"]);
+    system.views.get_mut("c01").unwrap()["references"]["container"] = json!(["c00"]);
+    let out = crate::content::on_content_at(&system, &json!({ "id": ID }), Some(NOW)).unwrap();
+    assert_eq!(out["recursive"], json!(true), "{out}");
+    assert!(!system.ops().iter().any(|o| o["type"] == UNPACK_PENDING), "{:?}", system.ops());
+    assert_eq!(
+        recursive_log_of(&system, ID)["values"]["notes"],
+        json!([ { "code": "archive.recursive" } ])
+    );
+    let (caller, system) = hosts(inside("c00"), vec![]);
+    let mut system = nested(system, &["c00", "c01"], &["room-t"]);
+    system.views.get_mut("c01").unwrap()["references"]["container"] = json!(["c00"]);
+    let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.container_chain", "{e}");
+    assert!(e.contains("contains itself") && e.contains("\"note\":\"archive.recursive\""), "{e}");
+}
+
 /// `upgradeStock` gives an archive without any unpacking state its work, but not a part that
 /// contains itself and carries its log: the log of its content stands.
 #[test]
@@ -1305,10 +1451,11 @@ fn upgrade_stock_leaves_an_archive_containing_itself_alone() {
     );
 }
 
-/// The chain of archives has no length limit of the business: a chain of 31 archives above goes
-/// through (loose below the fourth level). A circle, an archive met twice, is refused with
-/// `dms.container_chain`; 32 archives above with `dms.nesting_limit`, a technical limit of
-/// replacing and deleting parts; by `addParts` and `finishUnpack` alike, and nothing is written.
+/// The checks of the chain in `addParts` and `finishUnpack`: 31 archives above go through (the
+/// files loose below the fourth level); 32 archives above are refused with `dms.nesting_limit`, a
+/// technical limit of replacing and deleting parts, not one of the business; a circle (an archive
+/// met twice, also through a loose part) is refused with `dms.container_chain`. A refusal writes
+/// nothing.
 #[test]
 fn a_circle_in_the_chain_is_refused() {
     let chain_of = |n: usize| -> Vec<String> { (0..n).map(|i| format!("c{i:02}")).collect() };
@@ -1390,11 +1537,12 @@ fn tree(depth: usize) -> (Fake, Vec<String>) {
     (f, loose)
 }
 
-/// The deepest tree `addParts` builds (32 archives above the last one, whose files lie at the 33rd
-/// level, the limit of the walk that deletes parts) can still be cleared: `plan_delete_parts`
-/// deletes it leaves first, across the loose hops. Its loose hops stay well within the kernel's 16
-/// rounds of hooks when the outermost archive is deleted (one round per loose hop); a level more is
-/// refused by the walk.
+/// The deepest tree `addParts` builds (the archive with 31 archives above it is the last one
+/// unpacked; its parts, here one archive with 32 above, lie at the 32nd level, the limit of the
+/// walk that deletes parts) can still be cleared: `plan_delete_parts` deletes it leaves first,
+/// across the loose hops. Its loose hops stay well within the kernel's 16 rounds of hooks when the
+/// outermost archive is deleted (one round per loose hop); a level more is refused by the walk
+/// with `dms.nesting_limit`.
 #[test]
 fn the_deepest_tree_can_still_be_cleared() {
     let max = crate::parts::MAX_DEPTH;
@@ -1411,7 +1559,7 @@ fn the_deepest_tree_can_still_be_cleared() {
     // a level more than the walk follows
     let (system, _) = tree(max + 1);
     let e = crate::parts::plan_delete_parts(&system, "t00", 100).unwrap_err();
-    assert_eq!(err_id(&e), "dms.container_chain", "{e}");
+    assert_eq!(err_id(&e), "dms.nesting_limit", "{e}");
 }
 
 /// Deleting the outermost archive: the kernel deletes it with its parts (`@partOf`) and runs

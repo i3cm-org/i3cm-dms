@@ -174,7 +174,8 @@ fn images_of_deleted_parts_count_in_the_budget() {
     assert_eq!(out.images, 180);
 }
 
-/// Nesting deeper than 32 archives is refused before anything is deleted.
+/// Nesting deeper than 32 archives is refused with `dms.nesting_limit` before anything is
+/// deleted; a circle of parts with `dms.container_chain`, the archive contains itself.
 #[test]
 fn nesting_deeper_than_the_limit_is_refused() {
     let chain = |n: usize| {
@@ -188,7 +189,10 @@ fn nesting_deeper_than_the_limit_is_refused() {
     };
     assert_eq!(plan_delete_parts(&chain(32), ARCHIVE, PARTS_PER_CALL).unwrap().deleted, 32);
     let e = plan_delete_parts(&chain(33), ARCHIVE, PARTS_PER_CALL).unwrap_err();
-    assert!(e.contains("dms.container_chain") && e.contains("a clerk unlinks"), "{e}");
+    assert!(
+        e.contains("dms.nesting_limit") && e.contains("a clerk unlinks") && !e.contains("circle"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -198,9 +202,6 @@ fn a_circle_of_parts_is_refused() {
         .with("inner", node("inner", Some(ARCHIVE), &[ARCHIVE.into()]));
     let mut f = f;
     f.views.get_mut(ARCHIVE).unwrap()["references"]["container"] = json!(["inner"]);
-    assert!(
-        plan_delete_parts(&f, ARCHIVE, PARTS_PER_CALL)
-            .unwrap_err()
-            .contains("dms.container_chain")
-    );
+    let e = plan_delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap_err();
+    assert!(e.contains("dms.container_chain") && e.contains("archive.recursive"), "{e}");
 }

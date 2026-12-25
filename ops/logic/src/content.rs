@@ -15,8 +15,13 @@
 //!    hash when it carries one, nothing when its `dms:UnpackLog` is of this content (the same bytes
 //!    written again). An archive inside another gets its own at once, also while the outer one is
 //!    being unpacked, unless its content is that of an archive above it: an archive that contains
-//!    itself is not unpacked again; it gets a log of its content with no parts and the note
-//!    `archive.recursive` instead ([`recursive_log`](crate::archives::recursive_log)). A
+//!    itself (its content is that of an archive above it, or the chain of archives above meets an
+//!    archive twice) is not unpacked again; it gets a log of its content with no parts and the
+//!    note `archive.recursive` instead ([`recursive_log`](crate::archives::recursive_log)). An
+//!    archive with 32 archives or more above it, whose unpacking would be refused with
+//!    `dms.nesting_limit`, gets such a log with the note `archive.nesting_limit` instead
+//!    ([`skip_log`](crate::archives::skip_log)). Such a log that no longer holds when the same
+//!    content is written again is detached and the work attached as for a fresh archive. A
 //!    document whose new content is no archive loses its `dms:UnpackPending` (not while the kernel's failure of it stands, which requires it). An archive of a version
 //!    before 0.7.0 that has its unpacking record and neither type is left to `dms:upgradeStock`,
 //!    unless its content was replaced. The work type is the archive's own type, not a record a
@@ -64,7 +69,7 @@
 
 use serde_json::{Value, json};
 
-use crate::archives::{detach_pending, has_failure, is_pending, log_sha, pending_for, pending_sha, recursive_log};
+use crate::archives::{detach_pending, has_failure, is_pending, log_sha, pending_for, pending_sha, rearm, skip_log, skip_note};
 use crate::records::{
     CAUGHT_UP, CONTENT_PENDING, Input, compared_hash, find_records, judge, new_render_record, pending_media, record_media_type, renderable,
     unpackable,
@@ -141,8 +146,8 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
     // here first, the hook finds it
     let has_md = has_text(&view, TEXT_MD) && !replaced && !media_changed;
     let mut created = vec![];
-    // an archive that contains itself got a log instead of the work
-    let mut recursive = false;
+    // an archive that contains itself, or lies too deep, got a log instead of the work
+    let mut skipped: Option<&str> = None;
     // a record made now is on the current content: while the mark stands it says so (`caughtUp`),
     // so that it does not keep the mark for the records of earlier content
     let caught = |mut new: Vec<Value>, type_: &str| {
@@ -201,16 +206,22 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
     if !is_frozen(&view) && !is_mail(&view) {
         if let (true, Some(sha)) = (wants_unpack, new_hash) {
             let stock = !is_pending(&view) && log_sha(&view).is_none() && !unpacks.is_empty();
-            if crate::unpack::contains_itself(host, id, &view, sha)? {
-                // an archive that contains itself: a log of its content instead of the work, and
-                // the work of earlier content ended (the log first, so the detach hook finds it)
-                if let Some(op) = recursive_log(id, &view, sha, now) {
+            if let Some(note) = crate::unpack::above(host, id, &view, sha)?.note() {
+                // an archive that contains itself, or one too deep in other archives: a log of its
+                // content instead of the work, and the work of earlier content ended (the log
+                // first, so the detach hook finds it)
+                if let Some(op) = skip_log(id, &view, sha, now, note) {
                     ops.push(op);
-                    recursive = true;
+                    skipped = Some(note);
                 }
                 if is_pending(&view) && !has_failure(&view) {
                     ops.push(detach_pending(id));
                 }
+            } else if skip_note(&view, sha).is_some() && !is_pending(&view) {
+                // a log written instead of the work that no longer holds (what lies above
+                // changed): the work as for a fresh archive, the stale log detached
+                ops.extend(rearm(id, sha));
+                created.push("unpack");
             } else if (!stock || replaced)
                 && let Some(op) = pending_for(id, &view, sha)
             {
@@ -245,8 +256,10 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
     if media_changed {
         out["mediaTypeChanged"] = json!(true);
     }
-    if recursive {
-        out["recursive"] = json!(true);
+    match skipped {
+        Some(crate::unpack::NOTE_RECURSIVE) => out["recursive"] = json!(true),
+        Some(_) => out["nestingLimit"] = json!(true),
+        None => {}
     }
     if replaced && has_parts {
         out["parts"] = json!(if wants_unpack { "reconciledByUnpacking" } else { "stale" });

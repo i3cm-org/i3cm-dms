@@ -221,12 +221,16 @@ rooms of the outermost archive; a loose part that is an archive is a whole of it
 are parts again. The calls stay the same. A part whose content is that of the archive or of an
 archive above it gets no work type but a log of its content with the note `archive.recursive`
 (an archive that contains itself is not unpacked again), and `finishUnpack` of the outer archive
-notes it as `archive.recursive` with its path. A chain of archives that runs in a circle is refused
-with `dms.container_chain` (final).
+notes it as `archive.recursive` with its path. An archive whose chain of archives above runs in a
+circle contains itself as well: it gets the same log, and work armed otherwise is refused with
+`dms.container_chain` (final, `params.note: "archive.recursive"`). When the archive above such a
+part gets new content and the part is kept, the log is judged again: no longer recursive, it is
+detached and the part gets its work.
 
 **Limits.** The module sets none of its own on the parts of an archive or a tree of archives; the
 kernel's limits of an order apply. The depth of nesting has one technical limit: an archive with 32
-archives above it is refused with `dms.nesting_limit` (final). It comes from replacing and deleting
+archives above it gets no work type but a log of its content with the note `archive.nesting_limit`
+(since 0.7.0-alpha.7); work armed otherwise is refused with `dms.nesting_limit` (final). It comes from replacing and deleting
 parts (the walk that deletes them follows at most 32 levels; each loose part on the way costs the
 kernel a round of hooks when the outermost archive is deleted), not from the business. Keep your own limits (parts, bytes, depth) and report an archive
 beyond them as a final failure. The sizes are your word, so give the profile to trusted agents
