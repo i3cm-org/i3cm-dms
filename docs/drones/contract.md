@@ -47,7 +47,7 @@ room below it.
 | Profile | Use | Rights in plain words |
 |---|---|---|
 | `dms:renderer` | drone | read documents and images everywhere, `derive` on documents (write their derived texts), read and write rendering records in the work room |
-| `dms:einvoiceReader` | drone | since 0.7.0-alpha.15: read documents everywhere, read and write the work type `dms:EInvoicePending` (lock it, report failures to the kernel), read `dms:EInvoiceLog`; writes no document (section 10). The invoice data goes into another module with the rights the drone has there. |
+| `dms:einvoiceReader` | drone | since 0.7.0-alpha.15: read documents, read and write the work type `dms:EInvoicePending` (lock it, report failures to the kernel), read `dms:EInvoiceLog`; writes no document (section 10). Declared at the empty placeholder room `dms-nobody`: an administrator assigns it at the room of each channel it is to read (or at the root room on purpose). The invoice data goes into another module with the rights the drone has there. |
 | `dms:unpacker` | drone | read documents everywhere, `derive` on documents; since 0.7.0 read and write the work type `dms:UnpackPending` (lock it, report failures to the kernel) and read `dms:UnpackLog` (before 0.7.0: read and write unpacking records in the work room). Places as many parts as an archive holds: give it to trusted agents only. |
 
 ## 3. Feature set drone
@@ -925,7 +925,7 @@ document, with its own rights in that module. `dms` neither reads nor checks tha
 
 | What | Where | Meaning |
 |---|---|---|
-| `einvoiceDetection` | attribute of `dms:Channel` | the switch: when `true`, documents of the channel get the work with each new content. Off by default (absent). Set with `createChannel` or written by whoever may write the channel (client contract). |
+| `einvoiceDetection` | attribute of `dms:Channel` | the switch: when `true`, documents of the channel get the work with each new content. Off by default (absent). Set with `createChannel`, or by a channel admin at a channel `dms` made and by the owning module's carrier at an adopted channel (client contract). |
 | `dms:EInvoicePending {sha256}` | attached to the document | work to do: read the content with this hash. It holds the document open for freezing (`@noFreeze`). |
 | `dms:EInvoicePendingFailure` | attached by the kernel | the work failed for good (after the last attempt, or at once with `final`). Resolved in the kernel's failure list (failure context `dms:einvoice`). |
 | `dms:EInvoiceLog {sha256, outcome, at, tool, toolVersion?, notes?}` | attached to the document | the last reading that came through: written by `finishEInvoice`. |
@@ -942,6 +942,11 @@ the work of the earlier content off. Turning the switch on gives documents alrea
 off: what is attached stays until it is finished or started again.
 
 ### 10.2 Taking work
+
+The drone reads only the rooms it is assigned at (`dms:einvoiceReader` acts at the room of its
+assignment). A document in the list that lies in no room the drone reads (work a clerk started with
+`retry` outside those rooms) cannot be locked or read by it; a clerk takes such work off with
+`dismiss` (10.4), or the administrator assigns the profile there too.
 
 1. **Lock documents** of the named filter `einvoice`:
    `POST /v1/locks {"filter": "@dms:einvoice", "limit": 5}`. The kernel leaves out a document with
@@ -982,6 +987,8 @@ Answer: `{"id", "outcome"}`, or `{"id", "done": "no_content"}`.
   the drone (lower case, dots, underscores), never a name or value from the document.
 - **Read first**: an id the caller cannot read (unknown, deleted, or not readable for it) is
   `object.not_found` (404) before anything else; a drone with its profile reads it as `done`.
+  Then, while the document carries the work type, `write` on it (`rights.denied`), also before
+  the answer for removed content.
 - A document whose content was removed is answered `done: "no_content"`, and `dms` takes the work
   type off (not while a failure is open).
 
@@ -1000,8 +1007,16 @@ Answer: `{"id", "outcome"}`, or `{"id", "done": "no_content"}`.
 - **A failure for good** stays until someone with the right resolves it in the kernel's failure
   list (`POST /v1/failures/{id}/dms:EInvoicePending/retry` or `…/discard`). A discard takes the
   failure and the work off and writes no log (unlike unpacking): the same bytes written again then
-  get the work again. `dms:dismiss` with `what: "einvoice"` is refused (`dms.not_given_up`) and
-  names these routes.
+  get the work again. `dms:dismiss` with `what: "einvoice"` is refused then (`dms.not_given_up`)
+  and names these routes.
+- **New content while a failure stands** moves the work type to the new hash, but the document is
+  not read until the failure is resolved in the failure list: the kernel leaves a document with an
+  open failure out of the list `einvoice`, and `dms` cannot take off the failure type, which only
+  the kernel writes.
+- **`dismiss` with `what: "einvoice"`** (the callers of `retry`) takes the work off when no failure
+  is open: `dms:EInvoicePending` is detached, no log is written, and the answer is
+  `{"id", "dismissed": true}`; without the work type it is `dms.einvoice_closed`. New content brings
+  the work back as 10.1 says.
 - **`retry` with `what: "einvoice"`** (a clerk in a room of the document, or
   `dms:preparationResponsible`) attaches the work for the current content and takes the log off,
   whatever the channel's switch says; it refuses an open failure (`dms.failure_open`), a frozen

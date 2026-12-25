@@ -464,10 +464,10 @@ Closes the reading of an e-invoice at a document that carries `dms:EInvoicePendi
 with `dms:einvoiceReader` (list `einvoice`). `outcome` is `found`, `none` or `failed` (an invoice
 that cannot be read; a failed attempt goes to the kernel, `POST /v1/objects/{id}/fail` with
 `type: "dms:EInvoicePending"`). `notes` as in `finishUnpack`. Checked in this order: the
-parameters (`dms.bad_params`); the document read as the caller (`object.not_found`); without
-content `done: "no_content"` (the work type detached unless a failure stands); the work type
-attached (`dms.einvoice_closed`, 409, final, also for a repeat after a lost answer); `write` on
-`dms:EInvoicePending` (`rights.denied`); no open failure (`dms.failure_open`); `contentHash` the
+parameters (`dms.bad_params`); the document read as the caller (`object.not_found`); while it
+carries the work type, `write` on `dms:EInvoicePending` (`rights.denied`); without content
+`done: "no_content"` (the work type detached unless a failure stands); the work type attached
+(`dms.einvoice_closed`, 409, final, also for a repeat after a lost answer); no open failure (`dms.failure_open`); `contentHash` the
 current content and the content the work names (`dms.content_changed`). Then, as the carrier, in
 one order: `dms:EInvoiceLog` written (attached or replaced) with `sha256`, `outcome`, `at`,
 `tool` (`unknown` when none is named), `toolVersion` and `notes`, and `dms:EInvoicePending`
@@ -480,7 +480,22 @@ type `application/xml`, `text/xml` or `application/pdf`, in a channel whose `ein
 as the carrier: the document's rooms and the channels at their end `channel`). New content moves
 the work to its hash or, with the switch off or another media type, detaches it; a log of the
 current content stops it; the same bytes written again change nothing. Turning the switch on or
-off changes no document. See the drone contract, section 10.
+off changes no document. The hook `guardChannel` lets only a channel admin (`create@dms:Channel`
+at the module room) at a channel whose room `dms` made, the owning module's carrier at an adopted
+channel, and the module's carriers change `einvoiceDetection` (`dms.channel_managed`); a create of
+a channel needs `create@dms:Channel` anyway. See the drone contract, section 10.
+
+### Hook `guardDocument` on `delete` (since 0.7.0-alpha.15)
+
+Before a document (also of a subtype) is deleted, in the deleter's identity. From kernel
+0.13.0-alpha.5 a right to delete `*` or one readable type an object carries deletes the whole
+object; the preparation responsible's `delete` on the failure types would then delete documents.
+The hook passes a caller with `delete@dms:Document` on the object (clerks, the carrier `system`),
+the module's carriers, and, for an object of another module's subtype of `dms:Document` (read as
+the carrier `facets`: it carries no explicit `dms:Document`), a caller with `delete` on each of its
+explicit types outside `dms` (that module's own rule, as up to kernel 0.13.0-alpha.4). An object the
+carrier cannot read is left to the kernel. Anyone else gets `rights.denied` (404, the module's
+status for a missing right). Decision of this version, to be confirmed.
 
 ### Scanners (since 0.7.0-alpha.3)
 
@@ -1315,8 +1330,10 @@ document (`dms.einvoice_frozen`, 409), another media type than `application/xml`
 `application/pdf` (`dms.not_einvoice_media`, 422); a document without content loses the work type
 and is answered `done: "no_content"`. A caller who is no clerk in the document's rooms is
 recognised as `dms:preparationResponsible` by `history` on `dms:EInvoicePending` or
-`dms:EInvoiceLog`. `dismiss` with `what: "einvoice"` answers `dms.not_given_up`: given up, the
-reading is the kernel's failure, resolved in its failure list.
+`dms:EInvoiceLog`. `dismiss` with `what: "einvoice"` takes the work off when no failure is open
+(`dms:EInvoicePending` detached as the carrier, `{id, dismissed: true}`, no log), for work an
+agent cannot reach or should not do; with an open failure `dms.not_given_up` (the failure list);
+without the work type `dms.einvoice_closed`.
 
 ### `dismiss` (since 0.6.0-alpha.4)
 

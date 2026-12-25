@@ -1243,7 +1243,38 @@ fn managed(what: &str) -> String {
     error(
         "dms.channel_managed",
         "this part of a channel is set by the module only",
-        json!({ "what": what, "hint": "channelRoom, kind, ingestTypes, ingestRooms and formerRooms are set by createChannel and adoptChannel; the state through setChannelState; name, description, location, einvoiceDetection and channelReaders may be written" }),
+        json!({ "what": what, "hint": "channelRoom, kind, ingestTypes, ingestRooms and formerRooms are set by createChannel and adoptChannel; the state through setChannelState; einvoiceDetection by a channel admin; name, description, location and channelReaders may be written" }),
+    )
+}
+
+/// Whether `me` (the caller) may turn the e-invoice switch of the channel `view` (as the carrier
+/// read it): a channel admin (`create@dms:Channel` at the module room) at a channel whose room the
+/// module made, or the carrier of the module whose explicit type the channel carries.
+fn may_switch(caller: &dyn Host, system: &dyn Host, me: &str, view: Option<&Value>) -> bool {
+    let Some(view) = view else {
+        return false;
+    };
+    if let Some(m) = carrier_module(system, me).filter(|m| m != "dms") {
+        // the other module's own types: read as the caller, which reads them (the carrier
+        // `system` reads no type of another module)
+        let prefix = format!("{m}:");
+        let id = view.get("id").and_then(Value::as_str).unwrap_or("");
+        if caller
+            .get(id)
+            .is_ok_and(|v| module_types(&v, true).iter().any(|t| t.starts_with(&prefix)))
+        {
+            return true;
+        }
+    }
+    let admin = crate::module_room(system).is_ok_and(|m| caller.may(&m, &format!("create@{CHANNEL}")).unwrap_or(false));
+    admin && Channel::of(view).and_then(|c| c.room).is_some_and(|r| is_dms_room(system, &r))
+}
+
+fn switch_managed() -> String {
+    error(
+        "dms.channel_managed",
+        "this part of a channel is set by a channel admin only",
+        json!({ "what": crate::einvoice::SWITCH, "hint": "einvoiceDetection decides that the content of the channel's documents is read into another module's data: a channel admin sets it at a channel made by dms, the owning module's carrier at an adopted channel" }),
     )
 }
 
@@ -1455,6 +1486,27 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
             ok
         }
         "update" => {
+            // the switch of e-invoices decides that the content of the channel's documents is
+            // copied into another module's data: a channel admin at a channel the module made,
+            // or the carrier of the module that owns an adopted channel
+            if let Some(want) = values.get(crate::einvoice::SWITCH) {
+                if blind() {
+                    if !for_the_kernel() {
+                        return Err(switch_managed());
+                    }
+                } else {
+                    let current = system.get(id).ok();
+                    let now = current
+                        .as_ref()
+                        .and_then(|v| attribute(v, CHANNEL, crate::einvoice::SWITCH))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    let same = (now.as_bool() == Some(true)) == (want.as_bool() == Some(true));
+                    if !same && !may_switch(caller, system, &me, current.as_ref()) {
+                        return Err(switch_managed());
+                    }
+                }
+            }
             let given: Vec<&str> = MANAGED.into_iter().filter(|k| values.get(*k).is_some()).collect();
             if given.is_empty() {
                 return ok;

@@ -337,3 +337,61 @@ pub fn guard_document(caller: &dyn Host, system: &dyn Host, carriers: &[String],
         json!({ "what": CONTENT_PENDING, "hint": "contentPending marks new content until the records caught up; the module sets and empties it" }),
     ))
 }
+
+/// `guardDocument` on `delete` (phase `before`, in the deleter's identity). The kernel lets a
+/// whole object be deleted by whoever has `delete` on `*` or on one readable type it carries
+/// (from 0.13.0-alpha.5): a right on a facet or a work type of a document (such as the failure
+/// types the preparation responsible resolves) would then delete the document. Passes:
+///
+/// 1. a caller with `delete@dms:Document` on the object (clerks, the carrier `system`);
+/// 2. the module's carriers (`carriers`, looked up only when 1 does not hold);
+/// 3. for an object of another module's subtype of `dms:Document` (it carries no explicit
+///    `dms:Document`, read as `facets`, which reads every type): a caller with `delete` on every
+///    explicit type of the object outside `dms` (the other module's own rule, as before
+///    0.13.0-alpha.5);
+/// 4. an object `facets` cannot read (gone): the kernel answers.
+///
+/// Anyone else is refused with `rights.denied` (404, as the module answers a missing right).
+pub fn guard_delete(
+    caller: &dyn Host,
+    facets: &dyn Host,
+    carriers: &dyn Fn() -> Result<Vec<String>, String>,
+    params: &Value,
+) -> Result<Value, String> {
+    let op = &params["op"];
+    let id = params
+        .get("id")
+        .and_then(Value::as_str)
+        .or_else(|| op.get("id").and_then(Value::as_str))
+        .unwrap_or("");
+    if caller.may(id, &format!("delete@{DOCUMENT}")).unwrap_or(false) {
+        return Ok(json!({}));
+    }
+    let me = caller.me()?;
+    if carriers()?.contains(&me) {
+        return Ok(json!({}));
+    }
+    let view = match facets.get(id) {
+        Ok(v) => v,
+        Err(e) if crate::is_not_found(&e) => return Ok(json!({})),
+        Err(e) => return Err(e),
+    };
+    let explicit: Vec<&str> = view
+        .get("types")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|t| t.get("implied").and_then(Value::as_bool) != Some(true))
+        .filter_map(|t| t.get("type").and_then(Value::as_str))
+        .collect();
+    let own: Vec<&str> = explicit.iter().copied().filter(|t| !t.starts_with("dms:")).collect();
+    let subtype = !explicit.contains(&DOCUMENT) && !own.is_empty();
+    if subtype && own.iter().all(|t| caller.may(id, &format!("delete@{t}")).unwrap_or(false)) {
+        return Ok(json!({}));
+    }
+    Err(error(
+        "rights.denied",
+        "deleting a document needs the right to delete dms:Document",
+        json!({ "id": id, "hint": "use an account with the profile dms:clerk; a right on a type attached to the document does not delete it" }),
+    ))
+}

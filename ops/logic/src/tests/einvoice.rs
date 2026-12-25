@@ -330,6 +330,14 @@ fn finish_einvoice_checks_the_caller_and_the_parameters() {
         assert!(system.orders.borrow().is_empty());
     }
 
+    // content removed: still the right on the work type first
+    let mut gone = view.clone();
+    gone.as_object_mut().unwrap().remove("content");
+    let system = Fake::new(gone.clone());
+    let e = finish(&Fake::new(gone), &system, p.clone()).unwrap_err();
+    assert_eq!(error_id(&e), "rights.denied");
+    assert!(system.orders.borrow().is_empty());
+
     // content removed since the work was attached: done, the work goes
     let mut gone = view.clone();
     gone.as_object_mut().unwrap().remove("content");
@@ -379,8 +387,7 @@ fn retry_einvoice_attaches_the_work_for_the_current_content() {
     assert!(system.orders.borrow().is_empty());
 }
 
-/// `retry` refuses another media type, a frozen document and an open failure; `dismiss` leaves it
-/// to the kernel's failure list.
+/// `retry` refuses another media type, a frozen document and an open failure.
 #[test]
 fn retry_einvoice_refuses_what_is_not_read() {
     let system = carrier(doc("image/png", true), Some(true));
@@ -395,11 +402,8 @@ fn retry_einvoice_refuses_what_is_not_read() {
     assert_eq!(status_of("dms.einvoice_frozen"), 409);
 
     let failed = with_type(pending_doc(), EINVOICE_FAILURE, json!({}));
-    let e = run_retry(&carrier(failed.clone(), Some(true))).unwrap_err();
+    let e = run_retry(&carrier(failed, Some(true))).unwrap_err();
     assert_eq!(error_id(&e), "dms.failure_open");
-
-    let e = crate::dismiss(&clerk(), &carrier(failed, Some(true)), &json!({ "id": ID, "what": "einvoice" })).unwrap_err();
-    assert_eq!(error_id(&e), "dms.not_given_up");
 
     let e = retry(&clerk(), &carrier(pending_doc(), None), &json!({ "id": ID, "what": "ocr" })).unwrap_err();
     assert_eq!(error_id(&e), "dms.bad_params");
@@ -437,12 +441,149 @@ fn create_channel_takes_the_switch() {
     assert!(rooms.orders.borrow().is_empty());
 }
 
-/// The switch is no attribute the module keeps to itself: a writer of the channel sets it.
-#[test]
-fn the_guard_lets_a_writer_of_the_channel_set_the_switch() {
-    let caller = Fake::new(channel(None));
-    let system = Fake::new(channel(None));
+const MODULE_ROOM: &str = "room-dms";
+
+/// The carrier, reading the channel (its room directly under the module room, or `room-other`),
+/// the room, and the account `acct-mail` as the carrier of the module `mail`.
+fn switch_system(made_by_dms: bool, switch: Option<bool>) -> Fake {
+    let mut ch = channel(switch);
+    if !made_by_dms {
+        ch["references"]["channelRoom"] = json!(["room-other"]);
+    }
+    let mut f = Fake::new(json!({ "id": ID }))
+        .with(CH, ch)
+        .with(
+            ROOM,
+            json!({ "id": ROOM, "types": [ { "type": "base:Room" } ], "references": { "parent": [MODULE_ROOM], "channel": [CH] } }),
+        )
+        .with(
+            "room-other",
+            json!({ "id": "room-other", "types": [ { "type": "base:Room" } ], "references": { "parent": ["room-mail"] } }),
+        )
+        .with(
+            "acct-mail",
+            json!({ "id": "acct-mail", "types": [ { "type": "base:AgentAccount" }, { "type": "base:Registered" } ],
+                                    "parts": [ { "type": "base:Registered", "attributes": { "key": "mail:system" } } ] }),
+        );
+    f.rooms = json!({ "dms": MODULE_ROOM });
+    f
+}
+
+/// A caller who writes the channel; a channel admin when `admin`.
+fn switch_caller(me: &str, admin: bool, view: Value) -> Fake {
+    let mut f = Fake::new(json!({ "id": ID })).with(CH, view);
+    f.me = me.into();
+    f.may_on = vec![(CH.into(), "write@dms:Channel".into()), (CH.into(), "read@dms:Channel".into())];
+    if admin {
+        f.may_on.push((MODULE_ROOM.into(), "create@dms:Channel".into()));
+    }
+    f.room_ids = vec![MODULE_ROOM.into(), ROOM.into()];
+    f
+}
+
+fn set_switch(caller: &Fake, system: &Fake, values: Value) -> Result<Value, String> {
     let p = json!({ "phase": "before", "on": "update", "type": "dms:Channel", "id": CH,
-                    "op": { "op": "update", "id": CH, "types": { "dms:Channel": { "einvoiceDetection": true } } } });
-    assert!(crate::guard_channel(&caller, &system, &[], &p).is_ok());
+                    "op": { "op": "update", "id": CH, "types": { "dms:Channel": values } } });
+    crate::guard_channel(caller, system, &["acct-carrier".to_string()], &p)
+}
+
+/// The switch decides that the content of the channel's documents is read into another module's
+/// data: only a channel admin turns it at a channel the module made, and the owning module's
+/// carrier at an adopted one; a writer of the channel (the intake responsible) is refused, but
+/// may write the other attributes and repeat the current value.
+#[test]
+fn the_switch_is_turned_by_a_channel_admin_only() {
+    let system = switch_system(true, None);
+    let admin = switch_caller("acct-admin", true, channel(None));
+    assert!(set_switch(&admin, &system, json!({ "einvoiceDetection": true })).is_ok());
+
+    let intake = switch_caller("acct-intake", false, channel(None));
+    let e = set_switch(&intake, &system, json!({ "einvoiceDetection": true })).unwrap_err();
+    assert_eq!(error_id(&e), "dms.channel_managed");
+    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["params"]["what"], "einvoiceDetection");
+    assert!(
+        set_switch(&intake, &system, json!({ "einvoiceDetection": false })).is_ok(),
+        "the current value, off"
+    );
+    assert!(set_switch(&intake, &system, json!({ "description": "x" })).is_ok());
+
+    // an adopted channel: not a channel admin's, but its module's carrier's
+    let system = switch_system(false, Some(false));
+    let e = set_switch(&admin, &system, json!({ "einvoiceDetection": true })).unwrap_err();
+    assert_eq!(error_id(&e), "dms.channel_managed");
+    let mut mailbox = channel(Some(false));
+    mailbox["types"].as_array_mut().unwrap().push(json!({ "type": "mail:Mailbox" }));
+    let mail = switch_caller("acct-mail", false, mailbox);
+    assert!(set_switch(&mail, &system, json!({ "einvoiceDetection": true })).is_ok());
+}
+
+fn delete_params() -> Value {
+    json!({ "phase": "before", "on": "delete", "type": DOC, "id": ID, "op": { "op": "delete", "id": ID } })
+}
+
+fn deleter(arts: &[&str]) -> Fake {
+    let mut f = Fake::new(json!({ "id": ID }));
+    f.me = "acct-person".into();
+    f.may_on = arts.iter().map(|a| (ID.to_string(), a.to_string())).collect();
+    f
+}
+
+fn guard_delete(caller: &Fake, facets: &Fake) -> Result<Value, String> {
+    crate::content::guard_delete(caller, facets, &|| Ok(vec!["acct-carrier".to_string()]), &delete_params())
+}
+
+/// A right on a facet or work type of a document does not delete the document: only
+/// `delete@dms:Document`, the module's carriers, and for another module's subtype `delete` on each
+/// of its own explicit types.
+#[test]
+fn deleting_a_document_needs_the_right_on_the_document() {
+    let failed = with_type(pending_doc(), EINVOICE_FAILURE, json!({}));
+    let facets = Fake::new(failed);
+    assert!(guard_delete(&deleter(&["delete@dms:Document"]), &facets).is_ok(), "a clerk");
+    let e = guard_delete(
+        &deleter(&["delete@dms:EInvoicePendingFailure", "delete@dms:UnpackPendingFailure"]),
+        &facets,
+    )
+    .unwrap_err();
+    assert_eq!(error_id(&e), "rights.denied", "the preparation responsible");
+    let e = guard_delete(&deleter(&["delete@einvoice:Data"]), &facets).unwrap_err();
+    assert_eq!(error_id(&e), "rights.denied", "a right on another module's facet");
+    let mut carrier = deleter(&[]);
+    carrier.me = "acct-carrier".into();
+    assert!(guard_delete(&carrier, &facets).is_ok(), "the module's carrier");
+
+    // another module's subtype: its own rule
+    let mail = json!({ "id": ID, "types": [ { "type": "mail:Mail" }, { "type": EINVOICE_PENDING } ],
+                       "parts": [ { "type": "mail:Mail", "attributes": {} }, { "type": DOC, "attributes": {} } ] });
+    let facets = Fake::new(mail);
+    assert!(guard_delete(&deleter(&["delete@mail:Mail"]), &facets).is_ok());
+    let e = guard_delete(&deleter(&["delete@dms:EInvoicePending"]), &facets).unwrap_err();
+    assert_eq!(error_id(&e), "rights.denied");
+
+    // gone: the kernel answers
+    assert!(guard_delete(&deleter(&[]), &Fake::default()).is_ok());
+}
+
+/// `dismiss` with `what: "einvoice"` takes the work off when no failure is open; with one, the
+/// failure list; without work, closed.
+#[test]
+fn dismiss_einvoice_takes_the_work_off() {
+    let system = carrier(pending_doc(), Some(true));
+    let out = crate::dismiss(&clerk(), &system, &json!({ "id": ID, "what": "einvoice" })).unwrap();
+    assert_eq!(out, json!({ "id": ID, "dismissed": true }));
+    assert_eq!(system.ops(), vec![detach(EINVOICE_PENDING)]);
+
+    let failed = with_type(pending_doc(), EINVOICE_FAILURE, json!({}));
+    let system = carrier(failed, Some(true));
+    let e = crate::dismiss(&clerk(), &system, &json!({ "id": ID, "what": "einvoice" })).unwrap_err();
+    assert_eq!(error_id(&e), "dms.not_given_up");
+    assert!(system.orders.borrow().is_empty());
+
+    let logged = with_type(
+        doc("application/pdf", true),
+        EINVOICE_LOG,
+        json!({ "sha256": "bbbb", "outcome": "none" }),
+    );
+    let e = crate::dismiss(&clerk(), &carrier(logged, Some(true)), &json!({ "id": ID, "what": "einvoice" })).unwrap_err();
+    assert_eq!(error_id(&e), "dms.einvoice_closed");
 }

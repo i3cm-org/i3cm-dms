@@ -33,11 +33,11 @@ A typical tenant uses:
 | people who read the documents of one scanner or folder | named as readers of its channel (the module assigns `dms:channelReader` at the channel's room) |
 | a renderer agent (text layer, docling, conversion, plain text) | `dms:renderer` |
 | an unpacker agent for archives | `dms:unpacker` |
-| an agent that reads e-invoices (since 0.7.0-alpha.15) | `dms:einvoiceReader`, plus the rights it needs in the module that keeps the invoice data |
+| an agent that reads e-invoices (since 0.7.0-alpha.15) | `dms:einvoiceReader`, assigned at the room of each channel it reads (or at the root room on purpose), plus the rights it needs in the module that keeps the invoice data |
 | a scan importer (an agent that watches a scanner or a folder) | `dms:importer` |
 | the person who manages scanners and folders | `dms:channelAdmin` |
 
-`renderer`, `unpacker` and `einvoiceReader` see the documents of every room, also attachments in the rooms of other modules: give them to the tenant's own agents only. `unpacker` can create many documents through `addParts` (see [the operations](../developer/operations.md#addparts)); give it to trusted unpackers only.
+`renderer` and `unpacker` see the documents of every room, also attachments in the rooms of other modules: give them to the tenant's own agents only. `unpacker` can create many documents through `addParts` (see [the operations](../developer/operations.md#addparts)); give it to trusted unpackers only.
 
 **Who runs the stock operations sees ids tenant-wide.** `upgradeStock` (a clerk in the module room,
 or `dms:stockResponsible`) works through the module's carrier across the whole tenant. Its id
@@ -60,7 +60,7 @@ assignment names, and in the rooms below it.
 | `sourceReader` | `dms-nobody` (empty) | **deprecated since 0.7.0-alpha.3, do not assign**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelReader`, up to 0.7.0-alpha.2 also scan sources). `upgradeStock` replaces its assignments at the rooms of channels by `channelReader` and counts what is left (`deprecatedProfiles`); it goes in a later version |
 | `renderer` | root; records in `dms-work` | reads documents and images; `derive` on documents (the derived texts `md` and `mdplain`, also of frozen documents); reads and writes rendering records, its work items. Cannot change a document's attributes, content or other texts and creates no images (results go through `render`) |
 | `unpacker` | root; records in `dms-work` | reads documents; `derive` on documents; reads and writes unpacking records. Cannot create or change documents (parts go through `addParts`); it writes unpacking records, the counts of the limits included, so give it only to trusted unpackers |
-| `einvoiceReader` | root | since 0.7.0-alpha.15 (first form): reads documents; reads and writes the work type `dms:EInvoicePending` (locks it, reports failed attempts to the kernel); reads `dms:EInvoiceLog`. Writes no document; closes the reading through `finishEInvoice`. The invoice data it reads goes into another module, with the rights it holds there |
+| `einvoiceReader` | `dms-nobody` (empty) | since 0.7.0-alpha.15 (first form): meant to be assigned at the room of each channel whose switch is on (an adopted channel's room, such as a mailbox's, lies in its module), or at the root room on purpose to read every document; without a room it reads nothing. Reads documents; reads and writes the work type `dms:EInvoicePending` (locks it, reports failed attempts to the kernel); reads `dms:EInvoiceLog`. Writes no document; closes the reading through `finishEInvoice`. The invoice data it reads goes into another module, with the rights it holds there |
 | `importer` | `dms` | creates documents in the module room and so in the rooms of channels and scan sources (there only through `channel` in `import`); reads nothing |
 | `sourceAdmin` | `dms` | **deprecated since 0.7.0-alpha.3, do not assign**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelAdmin`). Replace its assignments by `channelAdmin` by hand (`upgradeStock` lists them); it goes in a later version |
 | `channelAdmin` | `dms` | reads, writes and creates channels (scanners too) and names their readers (which grants them, since 0.6.0-alpha.2); deletes them through `deleteChannel` only; reads accounts and groups; needed for `createChannel`, `setChannelState` and `resolveChannel` (since 0.7.0-alpha.1; channel admins read faults and read, clear and remove refused items in `dms`). No right on the deprecated scan sources since 0.7.0-alpha.3 |
@@ -120,9 +120,14 @@ sweep relinks the one left. Details:
 [../developer/operations.md](../developer/operations.md#retry).
 
 **Reading e-invoices** (since 0.7.0-alpha.15, first form). A channel whose `einvoiceDetection` is
-`true` (set with `createChannel`, or written at the channel by a channel admin) has the e-invoices
-in its documents read by an agent with `dms:einvoiceReader`: each new content of the media type
-`application/xml`, `text/xml` or `application/pdf` gets the work. It is off by default. Turning
+`true` (set with `createChannel`, or changed at the channel by a channel admin; at an adopted
+channel by its module) has the e-invoices in its documents read by an agent with
+`dms:einvoiceReader`: each new content of the media type `application/xml`, `text/xml` or
+`application/pdf` gets the work. It is off by default. **Turn it on only with an e-invoice agent
+running** and assigned at the channel's room: otherwise the work waits at every such document, and
+a document cannot be frozen while it waits. Work the agent cannot reach (a document a clerk started
+with `retry` outside the agent's rooms), or that should not be done, a clerk takes off with
+`dismiss` and `"what": "einvoice"`. Turning
 it on does not reach documents stored before: a clerk starts them one by one with `retry` and
 `"what": "einvoice"`. Turning it off stops only new content; work already attached stays until the
 agent finishes it. The agent writes what it reads into the module that keeps invoice data; `dms`

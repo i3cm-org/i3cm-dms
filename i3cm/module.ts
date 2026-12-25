@@ -100,17 +100,19 @@ export const profiles: ProfileDef[] = [
   { name: "importer", assign: "account", rights: [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" } ] },
   /**
-   * For drones that read e-invoices (since 0.7.0-alpha.15, first form): read documents everywhere
-   * (the rooms of adopted channels, such as mailboxes, lie in other modules' rooms) and their work
-   * type `dms:EInvoicePending`, through which they lock a document (named filter `einvoice`) and
-   * report a failed attempt to the kernel (`write` on the work type); read the last reading
+   * For drones that read e-invoices (since 0.7.0-alpha.15, first form): read documents and their
+   * work type `dms:EInvoicePending`, through which they lock a document (named filter `einvoice`)
+   * and report a failed attempt to the kernel (`write` on the work type); read the last reading
    * (`dms:EInvoiceLog`). Writes no document; the reading is closed through `finishEInvoice`. The
    * data read is written into another module's type with the drone's rights in that module.
+   * Declared at the empty placeholder room `dms-nobody`: an administrator assigns it at the room
+   * of each channel whose switch is on (an adopted channel's room lies in its module), or at the
+   * root room on purpose; an assignment without a room reads nothing.
    */
   { name: "einvoiceReader", assign: "account", rights: [
-    { sign: "+", art: ["read"], types: ["dms:Document"], room: "root" },
-    { sign: "+", art: ["read", "write"], types: ["dms:EInvoicePending"], room: "root" },
-    { sign: "+", art: ["read"], types: ["dms:EInvoiceLog"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["dms:Document"], room: "dms-nobody" },
+    { sign: "+", art: ["read", "write"], types: ["dms:EInvoicePending"], room: "dms-nobody" },
+    { sign: "+", art: ["read"], types: ["dms:EInvoiceLog"], room: "dms-nobody" } ] },
   /** Manages the inbound channels in the module room (also those of kind `scanner`) and names their readers. */
   { name: "channelAdmin",
     selfService: "naming the readers of a channel is the purpose of this administering profile; the readers read the channel's room through an assignment of dms:channelReader the module makes at the room",
@@ -549,6 +551,14 @@ export const hooks: HookDef[] = [
    */
   { type: "dms:Document", on: "create", phase: "before", op: "guardDocument" },
   { type: "dms:Document", on: "update", phase: "before", op: "guardDocument" },
+  /**
+   * Deleting a document (also of a subtype): from kernel 0.13.0-alpha.5 a right to delete one type
+   * an object carries deletes the whole object, so a right on a facet or work type of a document
+   * (the failure types the preparation responsible resolves) would delete the document. The guard
+   * lets through `delete@dms:Document`, the module's carriers, and for another module's subtype
+   * `delete` on each of its explicit types outside `dms`; anyone else gets `rights.denied`.
+   */
+  { type: "dms:Document", on: "delete", phase: "before", op: "guardDocument" },
 ];
 
 /**

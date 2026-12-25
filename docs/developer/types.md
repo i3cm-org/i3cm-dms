@@ -158,6 +158,8 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `place`/`remove` on the failure type.
 - `einvoiceDetection` (since 0.7.0-alpha.15) at `dms:Channel`: boolean, off when
   absent; the switch for the reading of e-invoices in the channel's documents.
+  Changed only by a channel admin at a channel `dms` made, or by the owning
+  module's carrier at an adopted channel (`guardChannel`).
 - `archiveSha256` (since 0.7.0, indexed) at a part: the hash of the archive's
   content the part was stored or confirmed for; replaces `archiveRun`, which
   `upgradeStock` ends (deprecated).

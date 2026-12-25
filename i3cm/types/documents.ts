@@ -463,8 +463,10 @@ export class Image {
  * - `einvoiceDetection` (since 0.7.0-alpha.15, first form): when true, documents of the channel
  *   (linked at `channel`, or lying in `channelRoom`) with content of the media type
  *   `application/xml`, `text/xml` or `application/pdf` get `dms:EInvoicePending` with each new
- *   content, for a drone that reads e-invoices. Off when absent. Set by `dms:createChannel` or
- *   written by whoever may write the channel (a channel admin). Turning it on attaches nothing to
+ *   content, for a drone that reads e-invoices. Off when absent. Set by `dms:createChannel`;
+ *   changed only by a channel admin at a channel the module made, or by the carrier of the module
+ *   that owns an adopted channel (hook `guardChannel`): it decides that the content is read into
+ *   another module's data. Turning it on attaches nothing to
  *   documents already stored (`dms:retry` with `what: "einvoice"` does, per document); turning it
  *   off detaches nothing: work attached stays until it is finished or started again.
  * - `formerRooms` (since 0.7.0-alpha.6): the rooms an adopted channel lay in before

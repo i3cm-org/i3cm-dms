@@ -13,7 +13,8 @@
 //!
 //! A document is in a channel when it links the channel at its end `channel` or lies in the
 //! channel's own room (`channelRoom`): documents of other modules' imports into an adopted channel
-//! lie there without the link. Turning the switch on attaches nothing to documents already stored;
+//! lie there without the link. The switch is changed only by a channel admin at a channel the module
+//! made or by the owning module's carrier (`guardChannel`). Turning the switch on attaches nothing to documents already stored;
 //! turning it off detaches nothing: the work attached stays until it is finished or started again.
 //! New content is judged by the switch at that time: the work moves to the new content, or goes
 //! when the switch is off or the media type is another; the same bytes written again change
@@ -29,11 +30,11 @@
 //!    as one that is invalid; a final result, not a failed attempt, which goes to the kernel);
 //!    `contentHash` is required; `notes` at most 100 notes `{code, path?, id?, count?}`;
 //! 2. the document is read as the caller first: an id the caller cannot read is
-//!    `object.not_found` (for a drone: done); without content it is answered
+//!    `object.not_found` (for a drone: done); while it carries `dms:EInvoicePending` the caller
+//!    may write that type there (`rights.denied`); without content it is answered
 //!    `done: "no_content"` (its work type is detached);
 //! 3. it carries `dms:EInvoicePending`, else `dms.einvoice_closed` (409, final: it was read, or it
-//!    is not up for reading); no open failure of the kernel (`dms.failure_open`); the caller may
-//!    write `dms:EInvoicePending` there (`rights.denied`);
+//!    is not up for reading); no open failure of the kernel (`dms.failure_open`);
 //! 4. `contentHash` is the document's current content, which is the content the work names, else
 //!    `dms.content_changed`.
 //!
@@ -219,6 +220,18 @@ pub fn finish_einvoice(caller: &dyn Host, system: &dyn Host, params: &Value, now
         Err(e) if is_not_found(&e) => return Err(crate::not_found(id)),
         Err(e) => return Err(e),
     };
+    let denied = || {
+        error(
+            "rights.denied",
+            "reading e-invoices needs the right to write dms:EInvoicePending on the document",
+            json!({ "id": id, "hint": "use the account of a drone with the profile dms:einvoiceReader" }),
+        )
+    };
+    // the right on the work type, asked while the document carries it (the kernel answers a right
+    // on one type `false` for an object without it)
+    if is_pending(&view) && !caller.may(id, &format!("write@{EINVOICE_PENDING}"))? {
+        return Err(denied());
+    }
     let Some(sha) = content_sha(&view).map(String::from) else {
         // content removed since the work was attached: nothing to read
         if is_pending(&view) && !has_failure(&view) {
@@ -230,13 +243,6 @@ pub fn finish_einvoice(caller: &dyn Host, system: &dyn Host, params: &Value, now
     };
     if !is_pending(&view) {
         return Err(closed(id));
-    }
-    if !caller.may(id, &format!("write@{EINVOICE_PENDING}"))? {
-        return Err(error(
-            "rights.denied",
-            "reading e-invoices needs the right to write dms:EInvoicePending on the document",
-            json!({ "id": id, "hint": "use the account of a drone with the profile dms:einvoiceReader" }),
-        ));
     }
     if has_failure(&view) {
         return Err(failure_open(id));

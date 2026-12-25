@@ -127,7 +127,13 @@ sets to `true`, and only for content stored after that (a clerk's `retry` with
 new profile `dms:einvoiceReader` (and the rights it needs in the module that keeps the invoice
 data) on the named filter `einvoice`; see the drone contract, section 10. A module that freezes
 documents of `dms` needs `freeze` on the new type `dms:EInvoiceLog` as well, and a document cannot
-be frozen while it carries `dms:EInvoicePending`.
+be frozen while it carries `dms:EInvoicePending`. Likewise, on kernel 0.13.0-alpha.4 an account of
+another module that deletes a standalone document of a switched-on channel needs `delete` on
+`dms:EInvoicePending`, `dms:EInvoicePendingFailure` and `dms:EInvoiceLog` besides the document's
+own type (kernel 0.13.0-alpha.5 relaxes this). New: deleting a document needs `delete@dms:Document`
+(or, for another module's subtype, `delete` on its own types); a right on an attached type alone is
+refused with `rights.denied`. The profile `dms:einvoiceReader` is declared at the empty room
+`dms-nobody`: assign it at the rooms of the channels it reads.
 
 ## Upgrading to 0.7.0-alpha.13
 

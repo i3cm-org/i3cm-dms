@@ -12,7 +12,7 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   state of the work; the drone reads the invoice and writes its data into another module's type
   with its own rights there (no invoice data type in `dms`).
   - `dms:Channel` has the switch `einvoiceDetection` (boolean, off when absent), a parameter of
-    `createChannel` and written like `description` by whoever may write the channel.
+    `createChannel`.
   - The work type `dms:EInvoicePending` (`sha256`; `@noFreeze`, `@retries(3)`, failure context
     `dms:einvoice`, failure type `dms:EInvoicePendingFailure`) is attached by the content hook to a
     document that is not frozen, with content of `application/xml`, `text/xml` or
@@ -27,9 +27,37 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
     final); an id the caller cannot read is `object.not_found`.
   - `retry` with `what: "einvoice"` attaches the work for the current content (whatever the
     switch says), with the new errors `dms.not_einvoice_media` (422) and `dms.einvoice_frozen`
-    (409); `dismiss` with `what: "einvoice"` answers `dms.not_given_up`.
+    (409).
   - Turning the switch on gives documents already stored no work; turning it off takes no work
     off. A failure discarded in the kernel's failure list leaves no log.
+  - `dismiss` with `what: "einvoice"` takes the work off when no failure is open (no log);
+    with an open failure it names the failure list.
+  - The profile `dms:einvoiceReader` is declared at the empty room `dms-nobody`: an administrator
+    assigns it at the rooms of the channels it reads (or at the root room on purpose). Work a
+    clerk started outside those rooms is taken off with `dismiss`.
+  - The switch is changed only by a channel admin at a channel `dms` made, or by the carrier of
+    the module that owns an adopted channel (`dms.channel_managed` otherwise, also for the intake
+    responsible): it decides that the content is read into another module's data.
+  - `finishEInvoice` asks `write` on the work type before it answers removed content.
+  - New content while a failure stands is not read until the failure is resolved.
+  - **Assumptions of this first form, to be confirmed:** a document is in a channel when it links
+    the channel or lies in its own room; `retry` does not ask the switch; the outcome `failed` is
+    a final result, not a failed attempt; a discard leaves no log; the switch is a channel
+    admin's decision; `dms.einvoice_closed` is answered to any reader of a document without the
+    work, ahead of the right on the work type.
+- **Deleting a document needs `delete@dms:Document`** (hook `guardDocument` on `delete`).
+  Kernel 0.13.0-alpha.5 lets a right to delete one type an object carries delete the whole object;
+  a right on a facet or work type of a document (the preparation responsible's `delete` on the
+  failure types) would then delete documents. The hook passes `delete@dms:Document`, the module's
+  carriers, and for another module's subtype of `dms:Document` `delete` on each of its own explicit
+  types; anyone else gets `rights.denied` (404). Assumption, to be confirmed.
+
+### Upgrade notes
+
+- On kernel 0.13.0-alpha.4 an account of another module that deletes a standalone document of a
+  channel whose switch is on needs `delete` on `dms:EInvoicePending`, `dms:EInvoicePendingFailure`
+  and `dms:EInvoiceLog` as well (kernel 0.13.0-alpha.5 relaxes this), as it needs `freeze` on
+  `dms:EInvoiceLog` to freeze one.
   - Clerks may delete, and the module's carrier keeps, the new types; `dms:preparationResponsible`
     reads them with their versions and resolves their failures. A module that freezes documents
     of `dms` needs `freeze` on `dms:EInvoiceLog`.

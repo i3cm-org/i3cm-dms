@@ -134,9 +134,11 @@ fn module_declares_carriers_operations_and_hook() {
     // no document and creates nothing
     let reader = &flat[flat.find(r#"name: "einvoiceReader""#).unwrap()..flat.find(r#"name: "channelAdmin""#).unwrap()];
     assert!(reader.contains(r#"name: "einvoiceReader", assign: "account", rights: ["#));
-    assert!(reader.contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document"], room: "root" }"#));
-    assert!(reader.contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:EInvoicePending"], room: "root" }"#));
-    assert!(reader.contains(r#"{ sign: "+", art: ["read"], types: ["dms:EInvoiceLog"], room: "root" }"#));
+    // declared at the placeholder room: assigned at the rooms of the channels it reads
+    assert!(reader.contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document"], room: "dms-nobody" }"#));
+    assert!(reader.contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:EInvoicePending"], room: "dms-nobody" }"#));
+    assert!(reader.contains(r#"{ sign: "+", art: ["read"], types: ["dms:EInvoiceLog"], room: "dms-nobody" }"#));
+    assert!(!reader.contains(r#"room: "root""#));
     assert_eq!(reader.matches(r#"sign: "+""#).count(), 3, "three rights");
     assert!(!reader.contains(r#""create""#) && !reader.contains(r#""delete""#) && !reader.contains(r#""derive""#));
     assert!(component.contains(r#""finishEInvoice" =>"#));

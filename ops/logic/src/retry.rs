@@ -443,7 +443,7 @@ pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
     let (type_, kind, outcome_attr, note_attr, label) = match what {
         What::Render => (RENDER_RECORD, crate::task::Kind::Render, "mdOutcome", "mdNote", "rendering"),
         What::Unpack => return Err(dismiss_unpack(system, &id)),
-        What::EInvoice => return Err(dismiss_einvoice(system, &id)),
+        What::EInvoice => return dismiss_einvoice(system, &id),
     };
     let records = find_records(system, type_, &id)?;
     if records.is_empty() {
@@ -501,20 +501,26 @@ pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
     Ok(out)
 }
 
-/// `dismiss` of the reading of an e-invoice: given up, it is the kernel's failure of
-/// `dms:EInvoicePending`, resolved in its failure list; the module dismisses nothing.
-fn dismiss_einvoice(system: &dyn Host, id: &str) -> String {
-    let failed = system.get(id).is_ok_and(|v| crate::einvoice::has_failure(&v));
-    let hint = if failed {
-        "discard the failure: POST /v1/failures/{id}/dms:EInvoicePending/discard (or …/retry to try again)"
-    } else {
-        "use retry to start it again, or wait for the work"
-    };
-    error(
-        "dms.not_given_up",
-        "the reading of an e-invoice is not dismissed by the module",
-        json!({ "id": id, "what": "einvoice", "hint": hint }),
-    )
+/// `dismiss` of the reading of an e-invoice (since 0.7.0-alpha.15): the work is taken off as the
+/// carrier (`dms:EInvoicePending` detached) and answered `{id, dismissed: true}`; nothing else is
+/// written, no log. A reading given up stands as the kernel's failure and is resolved in its
+/// failure list (`dms.not_given_up` names the route); a document without the work type is
+/// `dms.einvoice_closed`. New content brings the work back as the content hook decides.
+fn dismiss_einvoice(system: &dyn Host, id: &str) -> Result<Value, String> {
+    let view = system.get(id)?;
+    if crate::einvoice::has_failure(&view) {
+        return Err(error(
+            "dms.not_given_up",
+            "a reading of an e-invoice given up is resolved in the kernel's failure list",
+            json!({ "id": id, "what": "einvoice",
+                    "hint": "discard the failure: POST /v1/failures/{id}/dms:EInvoicePending/discard (or …/retry to try again)" }),
+        ));
+    }
+    if !crate::einvoice::is_pending(&view) {
+        return Err(crate::einvoice::closed(id));
+    }
+    system.order(&json!([crate::einvoice::detach_pending(id)])).map_err(locked)?;
+    Ok(json!({ "id": id, "dismissed": true }))
 }
 
 /// `retry` of the reading of an e-invoice: an open failure of the kernel is `dms.failure_open`,
