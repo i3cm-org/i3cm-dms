@@ -14,8 +14,15 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   replaces their rights, so every assignment left of them gives nothing, also one of another
   origin (the copy of an invited agent, a rule) that the module may not end. **Before the upgrade,
   assign `dms:channelAdmin` (at the module room) to every holder of `dms:sourceAdmin`**, or they
-  lose the administration of channels. A holder of `dms:sourceReader` at a channel's room that
-  `upgradeStock` has not replaced yet stops reading there until the step `sourceAssignments`
+  lose the administration of channels. **Also before the upgrade, handle every other assignment
+  the step `sourceAssignments` leaves** (`sourceAssignments.left`, listed among
+  `unmigratableIds`): one of `dms:sourceReader` at another room, at the room of an adopted
+  channel, at a frozen channel, with the profile's own rooms or of another origin. No run of
+  `upgradeStock` migrates these, and their holders stop reading there with the upgrade: give each
+  holder what it needs instead (a reader link at the right channel, or `dms:reader` at the room),
+  then end the old assignment. The tenant administration finds them all through the named filter
+  `dms:upgradeSourceAssignments` on `base:Assignment`. A holder of `dms:sourceReader` at a
+  channel's room that `upgradeStock` has not replaced yet stops reading there until the step
   names it as a reader of the channel (run `upgradeStock` before the upgrade; a run after it
   heals the same way). A later version stops declaring both profiles.
 
@@ -28,6 +35,13 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   reports, only reads, and goes over calls like the count of the failure marks (at most 1,000
   objects read per call; `next` carries `deprecated` while it runs). The administration of the
   tenant ends what is listed.
+
+### Fixed
+
+- **`unmigratableIds` of `upgradeStock` lists no assignment the caller cannot read.** The step
+  `sourceAssignments` finds assignments as the module's carrier; the last answer listed their ids
+  whatever the caller could read. Such an assignment is still counted in `unmigratable`, but no
+  longer listed.
 
 ### Unchanged
 

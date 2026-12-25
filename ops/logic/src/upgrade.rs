@@ -1500,15 +1500,26 @@ fn report(caller: &dyn Host, system: &dyn Host, run: &mut Run, mut cursor: Curso
     } else {
         vec![]
     };
+    // an assignment the caller cannot read is counted, not listed (the step `sourceAssignments`
+    // found it as the carrier)
+    let mut unmigratable = cursor.unmigratable.clone();
+    unmigratable.ids.retain(|id| !hidden_assignment(caller, system, id));
     run.end = Some(End {
         failed: tally,
         open: cursor.open.clone(),
-        unmigratable: cursor.unmigratable.clone(),
+        unmigratable,
         passes: cursor.pass,
         deprecated: left,
         deprecated_ids,
     });
     Ok(None)
+}
+
+/// Whether `id` is an assignment (read as the carrier `system`) that the caller cannot read: the
+/// last answer counts it among `unmigratable` but does not list it. A failed read of the caller
+/// counts as not readable.
+fn hidden_assignment(caller: &dyn Host, system: &dyn Host, id: &str) -> bool {
+    system.get(id).is_ok_and(|v| has_type(&v, crate::readers::ASSIGNMENT)) && caller.get(id).is_err()
 }
 
 /// The report's count of the assignments left of the deprecated profiles `dms:sourceReader` and

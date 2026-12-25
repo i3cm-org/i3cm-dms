@@ -1793,7 +1793,8 @@ step `report`) `failed` is the number of final marks and `failedIds` their
 first 50 objects, and `open` and `openIds` (first 50) name the objects the
 last pass left open (locked, or failed fewer than three times, or unmarked),
 `unmigratable` and `unmigratableIds` what cannot be brought over (above),
-`passes` the number of passes, and `deprecatedProfiles` (since
+`passes` the number of passes (since 0.7.0-alpha.12 `unmigratableIds` lists no
+assignment the caller cannot read; it is still counted), and `deprecatedProfiles` (since
 0.7.0-alpha.12) `{sourceReader, sourceAdmin, ids?}`: the assignments left of
 the two deprecated profiles, and the first 50 of them the caller can read (one
 it cannot read is counted, not listed). To check

@@ -122,10 +122,22 @@ From 0.7.0-alpha.11. The deprecated profiles `dms:sourceReader` and `dms:sourceA
 but give no rights any more: at the sync the kernel replaces their rights, and every assignment
 left of them gives nothing from then on, whatever its origin.
 
-1. **Before the upgrade, replace the assignments of `dms:sourceAdmin` by hand**: assign
-   `dms:channelAdmin` at the module room `dms` to each holder, then end the old assignment. A
-   holder without `dms:channelAdmin` loses the administration of channels with the upgrade. The
-   last answer of `upgradeStock` lists them (`sourceAssignments.admin`, `unmigratableIds`).
+1. **Before the upgrade, handle every assignment `upgradeStock` leaves in the step
+   `sourceAssignments`** (`sourceAssignments.admin` and `sourceAssignments.left`, listed among
+   `unmigratableIds`). No run of `upgradeStock` migrates them, before or after the upgrade, and
+   they give nothing once the module is updated:
+   - `dms:sourceAdmin`: assign `dms:channelAdmin` at the module room `dms` to the holder. Without
+     it the holder loses the administration of channels.
+   - `dms:sourceReader` at a room that is no room of a channel `dms` made (another room, the room
+     of an adopted channel), at a frozen channel, with the profile's own rooms, or of another
+     origin (the copy of an invited agent, a rule): give the holder what it needs instead, a
+     reader link at the right channel (`channelReaders`, which a channel admin sets) or
+     `dms:reader` at the room. Without it the holder stops reading there.
+
+   Then end the old assignment (`DELETE /v1/assignments/<assignment id>`). The tenant
+   administration finds all of them as the assignments matched by the module's named filter
+   `dms:upgradeSourceAssignments` (on `base:Assignment`); `unmigratableIds` lists only the first
+   50, and only those the calling account can read.
 2. **Run `upgradeStock` to its end before the upgrade** (as since 0.7.0-alpha.3): the step
    `sourceAssignments` replaces every assignment of `dms:sourceReader` at a channel's room by
    `dms:channelReader`. A holder the step has not reached reads nothing there after the upgrade
@@ -133,7 +145,8 @@ left of them gives nothing from then on, whatever its origin.
    still does that.
 3. **Upgrade the module, run `upgradeStock` again and check `deprecatedProfiles`** in its last
    answer: `{sourceReader, sourceAdmin, ids?}` counts the assignments still left of both profiles,
-   and `ids` lists the first 50 of them the calling account can read. They give nothing, but the
+   and `ids` lists the first 50 of them the calling account can read (all of them: the named filter
+   `dms:upgradeSourceAssignments`). They give nothing, but the
    tenant's administration should end them (assign what the holder needs instead: `channelAdmin`,
    or name the holder as a reader of the right channel). A later version stops declaring both
    profiles; the kernel then keeps them, still without rights.

@@ -47,11 +47,15 @@ fn add(total: &mut Value, part: &Value) {
 /// Calls `upgradeStock` until the answer has no `more`, each call an order of its own (applied
 /// before the next). Returns the summed counters, the number of calls and of orders.
 fn upgrade_all(f: &mut Fake) -> (Value, usize, usize) {
-    let c = clerk();
+    upgrade_all_as(&clerk(), f)
+}
+
+/// [`upgrade_all`] for the caller `c`.
+fn upgrade_all_as(c: &Fake, f: &mut Fake) -> (Value, usize, usize) {
     let mut params = json!({});
     let (mut total, mut calls, mut orders) = (json!({}), 0, 0);
     loop {
-        let out = upgrade_stock(&c, f, &params).unwrap();
+        let out = upgrade_stock(c, f, &params).unwrap();
         calls += 1;
         orders += f.orders.borrow().len();
         apply(f);
@@ -3364,6 +3368,15 @@ fn source_stock_with(extra: Vec<Value>) -> Fake {
     tenant(objects, &[])
 }
 
+/// A clerk who reads the assignments among `ids` (as `f` holds them).
+fn reading_assignments(f: &Fake, ids: &[&str]) -> Fake {
+    let mut c = clerk();
+    for id in ids {
+        c.views.insert(id.to_string(), f.views[*id].clone());
+    }
+    c
+}
+
 /// The assignments of `holder` at `room` with `profile`, as the views stand.
 fn held(f: &Fake, holder: &str, room: &str, profile: &str) -> usize {
     crate::view::listed(&f.views[holder], "assignments")
@@ -3383,7 +3396,8 @@ fn held(f: &Fake, holder: &str, room: &str, profile: &str) -> usize {
 fn source_reader_assignments_become_channel_reader() {
     use crate::readers::{CHANNEL_READER, SOURCE_READER};
     let mut f = source_stock();
-    let (total, _, _) = upgrade_all(&mut f);
+    let reads = reading_assignments(&f, &["a3", "a4"]);
+    let (total, _, _) = upgrade_all_as(&reads, &mut f);
     assert_eq!(
         total["sourceAssignments"],
         json!({ "assignments": 4, "replaced": 2, "admin": 1, "left": 1 }),
@@ -3420,7 +3434,8 @@ fn source_readers_of_another_origin_are_left() {
     let mut a6 = assignment_of("a6", SOURCE_READER, "r-c1", "g1", false);
     a6["parts"][0]["attributes"]["origin"] = json!("agentCopy:acc-1");
     let mut f = source_stock_with(vec![a6]);
-    let (total, _, _) = upgrade_all(&mut f);
+    let reads = reading_assignments(&f, &["a3", "a4", "a6"]);
+    let (total, _, _) = upgrade_all_as(&reads, &mut f);
     assert_eq!(
         total["sourceAssignments"],
         json!({ "assignments": 5, "replaced": 2, "admin": 1, "left": 2 }),
@@ -3446,8 +3461,9 @@ fn the_report_counts_what_is_left_of_the_deprecated_profiles() {
         json!({ "sourceReader": 1, "sourceAdmin": 1 }),
         "{total}"
     );
-    // the caller reads `a4` only: listed, `a3` counted but not listed
-    let mut caller = clerk();
+    // the caller reads `a4` only: listed, `a3` counted but not listed (here and among the
+    // unmigratable objects of the step `sourceAssignments`)
+    let mut caller = reading_assignments(&f, &["a4"]);
     caller.typed_queries = true;
     caller.query_items = vec![assignment_of("a4", SOURCE_ADMIN, "r-dms", "g2", false)];
     let mut params = json!({});
@@ -3464,6 +3480,12 @@ fn the_report_counts_what_is_left_of_the_deprecated_profiles() {
         json!({ "sourceReader": 1, "sourceAdmin": 1, "ids": ["a4"] }),
         "{last}"
     );
+    assert_eq!(last["unmigratable"], 2, "{last}");
+    assert_eq!(last["unmigratableIds"], json!(["a4"]), "{last}");
+    // a caller who reads neither: both counted, none listed
+    let (none, _, _) = upgrade_all(&mut f);
+    assert_eq!(none["unmigratable"], 2, "{none}");
+    assert!(none.get("unmigratableIds").is_none(), "{none}");
     // nothing left: zero counts, no ids, and the caller is not asked
     let mut empty = tenant(vec![], &[]);
     let (total, _, _) = upgrade_all(&mut empty);
@@ -3502,6 +3524,41 @@ fn the_count_of_deprecated_assignments_goes_over_calls() {
         json!({ "sourceReader": 0, "sourceAdmin": 1200 }),
         "{out}"
     );
+    assert!(f.orders.borrow().is_empty());
+}
+
+/// Marks that end exactly at the budget of a call: the call stops there with the marks counted,
+/// and the next one counts the assignments and ends; nothing is lost or counted twice.
+#[test]
+fn marks_ending_at_the_budget_leave_the_assignments_to_the_next_call() {
+    use crate::readers::SOURCE_ADMIN;
+    let mut objects: Vec<Value> = (0..crate::upgrade::MARKS_PER_REPORT_CALL)
+        .map(|i| {
+            json!({ "id": format!("m{i:04}"), "types": [{ "type": "dms:UpgradeFailure" }],
+                "parts": [{ "type": "dms:UpgradeFailure", "attributes": { "objectId": format!("o{i:04}"), "step": "mdplain", "tries": 3 } }],
+                "references": {} })
+        })
+        .collect();
+    objects.push(assignment_of("a1", SOURCE_ADMIN, "r-dms", "g2", false));
+    let f = tenant(objects, &[]);
+    let mut run = Run::default();
+    let first = section(&f, &mut run, Cursor::start(Step::Report)).unwrap().unwrap();
+    assert_eq!(first.step, Step::Report);
+    assert_eq!(
+        first.tally.as_ref().map(|t| t.count),
+        Some(crate::upgrade::MARKS_PER_REPORT_CALL as u64)
+    );
+    assert!(first.deprecated.as_ref().is_none_or(|d| d.admin == 0), "{first:?}");
+    let mut next = first.to_state();
+    let last = loop {
+        let out = upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap();
+        match out.get("next") {
+            Some(n) => next = n.clone(),
+            None => break out,
+        }
+    };
+    assert_eq!(last["failed"], crate::upgrade::MARKS_PER_REPORT_CALL as u64, "{last}");
+    assert_eq!(last["deprecatedProfiles"], json!({ "sourceReader": 0, "sourceAdmin": 1 }), "{last}");
     assert!(f.orders.borrow().is_empty());
 }
 

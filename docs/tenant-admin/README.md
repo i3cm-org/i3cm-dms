@@ -189,9 +189,14 @@ reader of the channel); it leaves, and lists as unmigratable, the assignments of
 an invited agent, a rule), which only their person, a tenant administrator or the kernel may end. Replace these by hand: assign
 `dms:channelAdmin` (at the module room `dms`) instead of `dms:sourceAdmin`, and name the holder of
 a `dms:sourceReader` at another room where it belongs, then end the old assignment
-(`DELETE /v1/assignments/<assignment id>`). **Since 0.7.0-alpha.12 both profiles give no rights**:
-an assignment left of them reads and administers nothing, so a holder of `dms:sourceAdmin` without
-`dms:channelAdmin` no longer administers channels. The last answer of `upgradeStock` counts what is
+(`DELETE /v1/assignments/<assignment id>`). All assignments of both profiles are those the module's
+named filter `dms:upgradeSourceAssignments` (on `base:Assignment`) finds; `unmigratableIds` and
+`deprecatedProfiles.ids` list only the first 50 the calling account can read.
+
+**Since 0.7.0-alpha.12 both profiles are empty: never assign `dms:sourceReader` or
+`dms:sourceAdmin`.** An assignment of them reads and administers nothing, so a holder of
+`dms:sourceAdmin` without `dms:channelAdmin` no longer administers channels; assign
+`dms:channelAdmin`, name a reader at the channel, or assign `dms:reader` instead. The last answer of `upgradeStock` counts what is
 left of both (`deprecatedProfiles: {sourceReader, sourceAdmin, ids?}`; `ids` are the first 50 the
 calling account can read); end those assignments. A later version stops declaring both profiles;
 the kernel then keeps them, without rights.
