@@ -812,6 +812,9 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         let moves = if former.is_empty() {
             None
         } else {
+            // held before `arrivals` is read, as `import` holds it: no import adds a document
+            // while the page is read and moved
+            system.order(&json!([{ "op": "hold", "id": id }]))?;
             Some(move_page(system, &id, &room, &former, at, clean)?)
         };
         // the last page done: the rooms of the earlier moves are through
@@ -853,13 +856,6 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
                 "run dms:upgradeStock first (its step readers removes them), then move the channel",
             ));
         }
-        if let Some(d) = first_foreign_arrival(caller, system, &id, view)? {
-            return Err(error(
-                "dms.channel_foreign_documents",
-                "a document of this channel carries a type of another module, which the module cannot move",
-                json!({ "id": id, "document": d, "hint": "such documents block moving the channel; ask the tenant administrator to end their link channel or delete them" }),
-            ));
-        }
         // the documents' own placements in the old room (from `import`) end: each is placed in the
         // new room first, then taken out of the old one, one page now; the rest goes on from
         // `next` (a repeat with the new room), and the old room is kept in `formerRooms` meanwhile,
@@ -875,6 +871,16 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
                 ));
             }
             former.insert(0, current.clone());
+        }
+        // held before `arrivals` is read, as `import` holds it: no import adds a document to the
+        // old room while the channel moves (an import after the order reads the new room)
+        system.order(&json!([{ "op": "hold", "id": id }]))?;
+        if let Some(d) = first_foreign_arrival(caller, system, &id, view)? {
+            return Err(error(
+                "dms.channel_foreign_documents",
+                "a document of this channel carries a type of another module, which the module cannot move",
+                json!({ "id": id, "document": d, "hint": "such documents block moving the channel; ask the tenant administrator to end their link channel or delete them" }),
+            ));
         }
         let moves = move_page(system, &id, &room, &former, 0, true)?;
         let mut values = lists();
@@ -1072,7 +1078,13 @@ impl Moves {
 }
 
 /// One page of [`ARRIVALS_PAGE`] documents at the channel's end `arrivals`, from `at`, read as the
-/// carrier ([`end_former`] for each); released documents are no longer at `arrivals`. `clean`:
+/// carrier ([`end_former`] for each); released documents are no longer at `arrivals`
+/// (`releaseFromChannel` ends their own placements in the rooms of earlier moves itself).
+///
+/// The final check of a pass reads `arrivals` by position as well: a query could not find the
+/// documents of one channel that still lie in a room of `formerRooms` (a named filter holds no
+/// channel id, and placements cannot be filtered), so a document can still be missed when removals
+/// shift the positions in two passes in a row; the steps of `upgradeStock` page by id. `clean`:
 /// the pass this page belongs to found nothing to move before it.
 ///
 /// A pass goes from position 0 to a page shorter than [`ARRIVALS_PAGE`]. Moving changes nothing

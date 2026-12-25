@@ -185,14 +185,27 @@ pub fn release_from_channel(caller: &dyn Host, system: &dyn Host, params: &Value
         return Err(denied_channel(&channel));
     }
     not_frozen(&view, id)?;
-    let channel_room_id = read_channel(system, &channel)
-        .and_then(|(_, ch)| ch.room)
+    let (channel_view, channel_room_id) = read_channel(system, &channel)
+        .and_then(|(v, ch)| ch.room.map(|r| (v, r)))
         .ok_or_else(|| bad_channel(&channel))?;
     check_room(system, room, "room")?;
     check_movable(&view, id)?;
     let current = rooms_of(&view);
     let remove = current.contains(&channel_room_id) && own_placement(&view, id, &channel_room_id)?;
-    let mut target: Vec<String> = current.iter().filter(|r| **r != channel_room_id).cloned().collect();
+    // a move of the channel under way: the document's own placements in the rooms the channel lay
+    // in before end with the release, as the move would have ended them (a released document is
+    // no longer at `arrivals`, where the move looks); not in `room`, where the caller puts it
+    let mut former = vec![];
+    for r in crate::channel::former_rooms(&channel_view) {
+        if r != channel_room_id && r != room && current.contains(&r) && own_placement(&view, id, &r)? {
+            former.push(r);
+        }
+    }
+    let mut target: Vec<String> = current
+        .iter()
+        .filter(|r| **r != channel_room_id && !former.contains(r))
+        .cloned()
+        .collect();
     if !target.iter().any(|r| r == room) {
         target.push(room.to_string());
     }
@@ -204,6 +217,9 @@ pub fn release_from_channel(caller: &dyn Host, system: &dyn Host, params: &Value
     let mut ops = vec![];
     if remove {
         ops.push(json!({ "op": "remove", "id": id, "room": channel_room_id }));
+    }
+    for r in &former {
+        ops.push(json!({ "op": "remove", "id": id, "room": r }));
     }
     ops.push(json!({ "op": "unlink", "id": id, "end": END_CHANNEL, "target": channel }));
     // a link left from an earlier release (a document linked to a channel again by other means)

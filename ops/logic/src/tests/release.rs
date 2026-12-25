@@ -118,6 +118,28 @@ fn back(channel: &str, from: &str) -> Value {
     json!({ "id": ID, "channel": channel, "from": from })
 }
 
+/// A document released while its channel's move is under way: its own placements in the rooms of
+/// the earlier moves (`formerRooms`) end with the release, as the carrier and in the same order;
+/// not in the room the caller puts it in.
+#[test]
+fn a_release_during_a_move_leaves_the_old_rooms_too() {
+    let mut s = carrier(doc(&["r-demo", "r-a", "r-old"], Some("c-demo")));
+    s.views.insert("r-old".into(), room("r-old", json!({})));
+    s.views.get_mut("c-demo").unwrap()["parts"][0]["attributes"]["formerRooms"] = json!(["r-a", "r-old", "r-gone"]);
+    let c = demo();
+    release(&c, &s, json!({ "id": ID, "room": "r-old" })).unwrap();
+    assert!(c.ops().is_empty(), "the document lies in r-old already");
+    assert_eq!(
+        s.ops(),
+        vec![
+            json!({ "op": "remove", "id": ID, "room": "r-demo" }),
+            json!({ "op": "remove", "id": ID, "room": "r-a" }),
+            json!({ "op": "unlink", "id": ID, "end": "channel", "target": "c-demo" }),
+            json!({ "op": "link", "reference": "dms:Channel.channelReleased", "from": "c-demo", "to": ID }),
+        ]
+    );
+}
+
 /// The module's carrier places the document in the confidential room in its own identity (no
 /// clerk there); the carrier of dms takes it out of the channel's room, ends `channel` and marks it
 /// at the channel's `channelReleased`. Returning links it again, ends that link and takes it out of

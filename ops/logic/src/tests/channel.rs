@@ -2200,7 +2200,13 @@ fn moving_a_channel_takes_its_documents_out_of_the_old_room() {
         out,
         json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 4, "skipped": ["d3"], "skippedCount": 1, "align": ["d5"] })
     );
+    // the channel is held before `arrivals` is read, as `import` holds it
+    let trace = system.trace.borrow().clone();
+    let hold = trace.iter().position(|t| *t == format!("order hold {MB}")).unwrap();
+    let read = trace.iter().position(|t| *t == format!("ends {MB} arrivals")).unwrap();
+    assert!(hold < read, "{trace:?}");
     let ops = system.ops();
+    assert_eq!(ops[0], json!({ "op": "hold", "id": MB }));
     let at = ops.iter().position(|o| o["op"] == "link").unwrap();
     let place = |d: &str| json!({ "op": "place", "id": d, "room": "room-new" });
     let remove = |d: &str| json!({ "op": "remove", "id": d, "room": "room-mb" });
@@ -2265,18 +2271,27 @@ fn a_move_goes_on_page_by_page() {
     next["at"] = json!(100);
     next["clean"] = json!(false);
     assert_eq!(out["next"], next);
-    assert_eq!(system.ops()[0]["types"]["dms:Channel"]["formerRooms"], json!(["room-mb"]));
+    assert_eq!(system.ops()[1]["types"]["dms:Channel"]["formerRooms"], json!(["room-mb"]));
     // the last page of the pass moved one: another pass from 0
     let later = moved_channel(docs);
     let out = adopt_channel(&mail_carrier(), &later, &next).unwrap();
     assert_eq!(out["moved"], 1);
+    // a repeat holds the channel before it reads `arrivals` too
+    let trace = later.trace.borrow().clone();
+    let hold = trace.iter().position(|t| *t == format!("order hold {MB}")).unwrap();
+    let read = trace.iter().position(|t| *t == format!("ends {MB} arrivals")).unwrap();
+    assert!(hold < read, "{trace:?}");
     let mut again = p.clone();
     again["at"] = json!(0);
     again["clean"] = json!(true);
     assert_eq!(out["next"], again);
     assert!(!empties(&later));
     assert_eq!(
-        later.ops().into_iter().filter(|o| o["op"] != "update").collect::<Vec<_>>(),
+        later
+            .ops()
+            .into_iter()
+            .filter(|o| o["op"] != "update" && o["op"] != "hold")
+            .collect::<Vec<_>>(),
         vec![
             json!({ "op": "place", "id": "d100", "room": "room-new" }),
             json!({ "op": "remove", "id": "d100", "room": "room-mb" })
@@ -2323,7 +2338,11 @@ fn a_shrinking_end_or_a_far_position_never_ends_the_move_early() {
     assert_eq!(out["more"], true);
     assert_eq!(out["next"]["at"], 0);
     assert!(!empties(&later));
-    assert!(later.ops().iter().all(|o| o["op"] == "update"), "{:?}", later.ops());
+    assert!(
+        later.ops().iter().all(|o| o["op"] == "update" || o["op"] == "hold"),
+        "{:?}",
+        later.ops()
+    );
     for bad in [json!(-1), json!(150), json!(u32::MAX), json!("100")] {
         let mut p = new_room_params();
         p["at"] = bad.clone();

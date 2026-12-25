@@ -872,6 +872,20 @@ fn nothing_writes_content_hash() {
     );
 }
 
+/// The channel's room is read again after the hold: the kernel holds the channel until the order
+/// ends, so a move in between gives the room the import uses.
+#[test]
+fn an_import_reads_the_room_after_the_hold() {
+    let (caller, system) = hosts(vec![]);
+    import(&caller, &system, &params(), NOW).unwrap();
+    let trace = system.trace.borrow();
+    let hold = trace.iter().position(|t| *t == format!("order hold {SRC}")).unwrap();
+    assert!(
+        trace[hold + 1..].iter().any(|t| *t == format!("get {SRC}")),
+        "the channel read after the hold: {trace:?}"
+    );
+}
+
 /// An import into a channel holds the channel as the carrier before anything is written: the hold
 /// is the carrier's first order, it writes nothing at the channel (no time), and it needs `write` on
 /// one of the channel's types. A lock someone else holds on the channel refuses the import before

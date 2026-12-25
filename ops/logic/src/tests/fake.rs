@@ -118,6 +118,8 @@ pub struct Fake {
     /// write or end of `dms:md`, `onContent` after `content`. Objects are read from `views`, then
     /// from `query_items`.
     pub live: bool,
+    /// What this identity did, in order: `get <id>`, `ends <id> <end>`, `order <first op>`.
+    pub trace: RefCell<Vec<String>>,
     /// The objects as changed by orders, when `live` is set; shared by the identities of one call
     /// ([`Fake::share_live`]), whose reads all see the open order.
     pub state: Rc<RefCell<HashMap<String, Value>>>,
@@ -420,6 +422,7 @@ impl Host for Fake {
         })
     }
     fn get(&self, id: &str) -> Result<Value, String> {
+        self.trace.borrow_mut().push(format!("get {id}"));
         if self.fail_get.iter().any(|f| f == id) {
             return Err(error("kernel.unavailable", "the read failed", json!({ "id": id })));
         }
@@ -529,6 +532,7 @@ impl Host for Fake {
         Ok(v)
     }
     fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
+        self.trace.borrow_mut().push(format!("ends {id} {end}"));
         let stored = self.views.get(id).map(|v| crate::view::listed(v, end));
         let ids: Vec<String> = if let Some(ids) = self.ends_of.get(&(id.to_string(), end.to_string())) {
             ids.clone()
@@ -704,6 +708,12 @@ impl Host for Fake {
         Ok(if self.rooms.is_null() { json!({}) } else { self.rooms.clone() })
     }
     fn order(&self, real: &Value) -> Result<Value, String> {
+        let first = real.get("ops").unwrap_or(real).get(0).cloned().unwrap_or(Value::Null);
+        self.trace.borrow_mut().push(format!(
+            "order {} {}",
+            first["op"].as_str().unwrap_or(""),
+            first["id"].as_str().unwrap_or("")
+        ));
         // the module's unique local names, recorded under their fixed prefix so that tests compare
         // orders as before; the rights and the duplicate check see the real ones
         let normalized = normalize_refs(real);

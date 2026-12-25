@@ -499,7 +499,10 @@ errors in the client contract
   0.7.0-alpha.3): a channel whose `ingestTypes` lack
   `dms:Document` is `dms.bad_channel`; the right to deliver is checked before
   the state; the carrier holds the channel (`hold`, since 0.7.0-alpha.1; before,
-  it set `lastImportAt`) and links `dms:Document.channel`. Since 0.7.0-alpha.1
+  it set `lastImportAt`) and links `dms:Document.channel`. Since 0.7.0-alpha.6
+  it reads the channel's room again after the hold (the kernel holds the
+  channel until the order ends) and uses that room; a room changed in between
+  is checked again as before (the right to deliver, the state). Since 0.7.0-alpha.1
   an import that stores its document (every import that comes through,
   duplicates included) takes the channel's fault off afterwards, in an order of
   the carrier's own from a fresh read of the channel bound to its version (the
@@ -677,7 +680,9 @@ errors in the client contract
   anything is written; repeat `adoptChannel` with the channel's current room
   until the earlier moves are through, or run `upgradeStock`. A repeat of
   `adoptChannel` with the channel's room always goes on with the rooms in
-  `formerRooms`. What a caller leaves is caught up by the steps
+  `formerRooms`. Both the move and a repeat hold the channel (`hold`, as
+  `import` does) before they read `arrivals`, so no import adds a document
+  while a page is read and moved. What a caller leaves is caught up by the steps
   `movedDocuments` and `movedChannels` of `upgradeStock`, which page by
   document id through a named filter.
 - **`deleteChannel`** `{id}` → `{id, room, readers}`,
@@ -891,7 +896,9 @@ Then, in the call's one order: the **caller** places the document in `room`
 (a document that lies in `room` already is not placed); the carrier `system`
 takes the document out of the channel's room (only a placement of its own
 there: the filing rule's placement ends with the link, and removing it would
-answer `placement.owned`), ends `channel`, links the channel to the document
+answer `placement.owned`) and, since 0.7.0-alpha.6, out of the rooms of a move
+of the channel under way (`formerRooms`, where the document has a placement of
+its own, not `room`), ends `channel`, links the channel to the document
 at `dms:Channel.channelReleased` (the document's end `releasedFrom`) and
 aligns the loose parts. The channel holds this link, not the document: the
 channel is never frozen, so a released document that is frozen later neither

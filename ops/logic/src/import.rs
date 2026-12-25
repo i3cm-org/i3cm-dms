@@ -168,9 +168,30 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         }
     }
 
-    // 2: serialize per channel, before anything is written
+    // 2: serialize per channel, before anything is written. The room is read again after the
+    // hold: the kernel holds the channel until the order ends, so it is stable from here; an
+    // `adoptChannel` that moved the channel in between gives the new room, checked as before
+    let mut room = room;
     if let Some(c) = channel {
         system.order(&json!([{ "op": "hold", "id": c }]))?;
+        let (_, ch) = read_channel(system, c).ok_or_else(|| bad_channel(c))?;
+        let now = ch.room.clone().ok_or_else(|| bad_channel(c))?;
+        if now != room {
+            if !ch.takes_documents() {
+                return Err(not_for_documents(c));
+            }
+            if !may_deliver(caller, &ch) {
+                return Err(error(
+                    "rights.denied",
+                    "importing into the channel needs the right to deliver into it",
+                    json!({ "channel": c, "hint": "use the importing account: dms:importer at the channel's room; dms:myChannels lists the channels you may deliver into" }),
+                ));
+            }
+            if let Some(e) = closed(&ch) {
+                return Err(e);
+            }
+            room = now;
+        }
     }
 
     // 3: the document in the caller's identity

@@ -21,7 +21,10 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   is named in `align` (for `alignRooms`). One page of 100 documents per call, in one order (a page
   fails as a whole when one document cannot be moved; repeat the call); `more` and `next` (the
   same parameters with `at` and `clean`) go on, in passes from position 0: `formerRooms` is emptied
-  only after a pass that found nothing to move or a pass of a single page.
+  only after a pass that found nothing to move or a pass of a single page. The move and its
+  repeats hold the channel before they read `arrivals`; `import` reads the channel's room again
+  after its hold. `releaseFromChannel` during a move also ends the document's own placements in
+  the rooms of the move.
 
 ### Added
 
