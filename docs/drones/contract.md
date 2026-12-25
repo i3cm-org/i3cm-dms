@@ -137,6 +137,11 @@ calling drone still reads of its own work:
   `done: "document_gone"`: since 0.7.0 the work state lies on the archive itself and goes with
   it, so nothing is left to tell a deleted archive by.
 
+While a drone holds its work lock on a document, the kernel refuses to delete it (`lock.held`),
+so "deleted during the work" happens only after the lock was released or ran out. Deleting a
+document deletes its rendering records with it, so in practice `render` on a deleted document
+answers `object.not_found`; `done: "document_gone"` remains for a record the module still finds.
+
 A drone that reads a record of the document can still tell a deleted document from one it may
 not read by the healing: for a deleted one the records are deleted, for an unreadable one they
 stay. It learns nothing it does not read already: the record names the document.
