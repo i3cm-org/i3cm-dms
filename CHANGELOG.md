@@ -15,16 +15,21 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   document at `arrivals` with an own placement in the old room is placed in the new room first
   (where it has no own placement there), then removed from the old one, frozen documents too.
   Placements of the filing rule and of a whole, placements in other rooms and released documents
-  are not touched; parts, documents with a type of another module and unreadable ones are named in
-  `skipped`, moved documents with loose images or parts in `align` (for `alignRooms`). One page of
-  100 documents per call; `more` and `next` (the same parameters with `at`) go on.
+  are not touched; an own placement in the old room is ended whoever made it while the move is
+  under way. Parts, documents with a type of another module and unreadable ones are left
+  (`skipped`, at most 50 named, `skippedCount`); every moved document with loose images or parts
+  is named in `align` (for `alignRooms`). One page of 100 documents per call, in one order (a page
+  fails as a whole when one document cannot be moved; repeat the call); `more` and `next` (the
+  same parameters with `at` and `clean`) go on, in passes from position 0: `formerRooms` is emptied
+  only after a pass that found nothing to move or a pass of a single page.
 
 ### Added
 
 - **`dms:Channel.formerRooms`** (managed, written by the module's carriers only): the rooms of a
   move whose documents are not through yet; emptied by the last page.
-- **`adoptChannel` takes `at`**, the position in `arrivals` from which a repeat with the
-  channel's room goes on.
+- **`adoptChannel` takes `at` and `clean`** (from `next`): the position in `arrivals` and whether
+  the pass found nothing to move so far.
+- **`dms.moves_pending`** (409): a move of a channel with 10 unfinished moves is refused.
 - **`upgradeStock` steps `movedDocuments` and `movedChannels`** (counted as `movedChannels`:
   `documents`, `skipped`, `looseLeft`, `channels`): they finish what a move left and empty
   `formerRooms`; a second run writes nothing. Channels moved before this version kept no record

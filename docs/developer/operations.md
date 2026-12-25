@@ -460,7 +460,7 @@ errors in the client contract
   `dms:ChannelFault` off with the version read, and the task with it;
   `resolved` says whether there was a fault. Refused items stay.
 - `myChannels` `{kind?}` → `{items, truncated?}`, `mayIngest` `{channel}` → `{ok}`.
-- `adoptChannel` `{id, kind, name, room, ingestTypes?, ingestRooms?, at?}` →
+- `adoptChannel` `{id, kind, name, room, ingestTypes?, ingestRooms?, at?, clean?}` →
   `{id, room, adopted}`. First, before any parameter: the caller is a module
   carrier (its account is a `base:AgentAccount` with `base:Registered`, read by
   the carrier of `dms`, which reads both parts) and may write the object's
@@ -642,24 +642,44 @@ errors in the client contract
   placement in the new room comes only at the end of the order), then removes
   it from the old room. Frozen documents too (`place` and `remove` stay free at
   a frozen object). Placements of the filing rule and of a whole, placements
-  in other rooms (a clerk's `file`) and documents released from the channel (no
-  longer at `arrivals`) are not touched. A part, a document with a type of
+  in other rooms and documents released from the channel (no longer at
+  `arrivals`) are not touched. An own placement in the old room is ended
+  whoever made it, as long as the move is under way: a clerk's `file` into the
+  old room during the move included. A part, a document with a type of
   another module, a document the carrier cannot read and a view without
-  `placements` are left and named in `skipped` (at most 50). Moved documents
-  with loose images or parts are named in `align` (at most 50): their loose
+  `placements` are left: `skipped` names at most 50 of them, `skippedCount`
+  counts them all. Every moved document of the page with loose images or parts
+  is named in `align`: their loose
   objects stay in the old room until the caller aligns them (`alignRooms`, the
-  duty of a module that moves documents). The answer adds `moved` (the count)
-  and `skipped`. One page of 100 documents goes in the call; with more, the
-  answer has `more: true` and `next`, the parameters of the next call (the
-  same with `at`, the position in `arrivals`): `adoptChannel` with the new room
-  and `at` goes on (`{id, room, adopted: false, moved, skipped, align?, more?,
-  next?}`). Meanwhile the channel keeps the old room in `formerRooms` (managed:
-  only the module's carriers write it, `dms.channel_managed` otherwise; at most
-  10 rooms, with those of an earlier move not through yet); the last page
-  empties it. A repeat of `adoptChannel` with the channel's room always goes on
-  with the rooms in `formerRooms`. What a caller leaves is caught up by the
-  steps `movedDocuments` and `movedChannels` of `upgradeStock`. `at` must be a
-  whole number (`dms.bad_params`).
+  duty of a module that moves documents). The answer adds `moved` (the count),
+  `skipped` and `skippedCount`. One page of 100 documents goes in the call, in
+  the call's one order: a page fails as a whole when one of its documents cannot
+  be placed or removed (a lock someone holds, an online office's lease), and the
+  caller repeats the call. With more to do, the answer has `more: true` and
+  `next`, the parameters of the next call (the same with `at`, the position in
+  `arrivals`, and `clean`, whether the pass found nothing to move so far):
+  `adoptChannel` with the new room and `next` goes on (`{id, room, adopted:
+  false, moved, skipped, skippedCount, align?, more?, next?}`). Pass `next`
+  unchanged. Meanwhile the channel keeps the old room in `formerRooms` (managed:
+  only the module's carriers write it, `dms.channel_managed` otherwise).
+  **Passes.** The calls go over `arrivals` in passes from position 0 to a page
+  shorter than 100 (also an empty one, when `at` lies beyond the end).
+  Documents deleted or released between two calls shift the positions, so a
+  pass over several calls can pass a document over: `formerRooms` is emptied
+  only after a pass that found nothing to move, or a pass of a single page
+  (read and moved in one call). After any other pass that moved something,
+  `next` starts another pass at 0 (`clean: true`). `at` must be a multiple of
+  100 that the module could hand out (`dms.bad_params` otherwise); an `at` without
+  `clean` counts as a pass that moved something, so a far `at` only starts a new
+  pass and never ends the move. **At most 10 unfinished moves.** The rooms of
+  moves not through yet are never dropped: a move of a channel that keeps 10
+  rooms in `formerRooms` is refused with `dms.moves_pending` (409) before
+  anything is written; repeat `adoptChannel` with the channel's current room
+  until the earlier moves are through, or run `upgradeStock`. A repeat of
+  `adoptChannel` with the channel's room always goes on with the rooms in
+  `formerRooms`. What a caller leaves is caught up by the steps
+  `movedDocuments` and `movedChannels` of `upgradeStock`, which page by
+  document id through a named filter.
 - **`deleteChannel`** `{id}` → `{id, room, readers}`,
   as the carrier `system`: the caller reads the channel (`object.not_found`
   otherwise), may write it and holds `create@dms:Channel` at the module room
@@ -1841,6 +1861,7 @@ next step) and `status` (the HTTP status).
 | `dms.frozen_in_channel` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`, `returnToChannel`: the document is frozen and takes no link or unlink of `channel` (`params.id`); release a document before it is frozen |
 | `dms.no_placements` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`: the kernel's view of the document names no `placements`, so the module cannot tell whether the document lies in the channel's room by a placement of its own (`params.id`) |
 | `dms.channel_foreign_type` | 409 | since 0.7.0-alpha.5, `deleteChannel`: the channel carries a type of another module (`params.id`, `params.type`), which the module may neither detach nor delete; a tenant administrator detaches it, then `deleteChannel` again |
+| `dms.moves_pending` | 409 | since 0.7.0-alpha.6, `adoptChannel` with another room: the channel keeps 10 rooms of moves whose documents are not through yet (`params.id`); repeat `adoptChannel` with its current room until they are, or run `upgradeStock`, then move it |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |
 | `dms.channel_retired` | 409 | `import`, `returnToChannel` (since 0.7.0-alpha.4): the channel is retired |
 | `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`, `releaseFromChannel`, `returnToChannel`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |

@@ -117,6 +117,7 @@ dms-error-not_released = The document was not released from this channel.
 dms-error-frozen_in_channel = A frozen document is neither released from its channel nor returned to it.
 dms-error-no_placements = The core did not report why the document lies in its rooms.
 dms-error-channel_foreign_type = The channel carries a type of another module; a tenant administrator detaches it before the channel is deleted.
+dms-error-moves_pending = The documents of earlier moves of the channel are not through yet; repeat adoptChannel with its current room, or run upgradeStock.
 dms-error-not_renderable = No tool family handles the document's media type, or the document has no record yet (use retry).
 dms-error-unpack_stale = Parts of the archive's earlier content are still to be cleared.
 dms-error-bad_binding = An image or part is bound to its whole in both forms; a clerk unlinks one.

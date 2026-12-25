@@ -369,7 +369,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.not_released"
         | "dms.frozen_in_channel"
         | "dms.no_placements"
-        | "dms.channel_foreign_type" => 409,
+        | "dms.channel_foreign_type"
+        | "dms.moves_pending" => 409,
         // `dms.bad_source` is raised by no operation since 0.6.0 (`dms.bad_channel`); kept for older callers
         "dms.bad_source" | "dms.bad_channel" | "dms.no_module_room" | "dms.no_record" | "rights.denied" => 404,
         "dms.render_mail"

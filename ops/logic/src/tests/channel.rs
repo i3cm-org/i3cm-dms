@@ -2081,7 +2081,7 @@ fn an_adopted_channel_moves_to_its_objects_new_room() {
     let out = adopt_channel(&mail_carrier(), &system, &p).unwrap();
     assert_eq!(
         out,
-        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 0, "skipped": [] })
+        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 0, "skipped": [], "skippedCount": 0 })
     );
     let ops = system.ops();
     assert_eq!(
@@ -2198,7 +2198,7 @@ fn moving_a_channel_takes_its_documents_out_of_the_old_room() {
     let out = adopt_channel(&mail_carrier(), &system, &p).unwrap();
     assert_eq!(
         out,
-        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 4, "skipped": ["d3"], "align": ["d5"] })
+        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 4, "skipped": ["d3"], "skippedCount": 1, "align": ["d5"] })
     );
     let ops = system.ops();
     let at = ops.iter().position(|o| o["op"] == "link").unwrap();
@@ -2223,48 +2223,170 @@ fn moving_a_channel_takes_its_documents_out_of_the_old_room() {
     );
 }
 
-/// More documents than a page: the first page in the move, `formerRooms` keeps the old room, and
-/// `next` (a repeat with the new room and `at`) goes on; its last page empties `formerRooms`.
-#[test]
-fn a_move_goes_on_page_by_page() {
-    let docs: Vec<Value> = (0..101)
-        .map(|i| placed_doc(&format!("d{i:03}"), &[("room-mb", "own"), ("room-mb", "rule")]))
-        .collect();
-    let system = moving(docs.clone(), vec![]);
+/// The channel after a move from `room-mb` to `room-new` that is not through, with these documents.
+fn moved_channel(docs: Vec<Value>) -> Fake {
+    let mut later = moving(docs, vec![]);
+    let mb = later.views.get_mut(MB).unwrap();
+    mb["references"]["channelRoom"] = json!(["room-new"]);
+    mb["parts"][0]["attributes"]["formerRooms"] = json!(["room-mb"]);
+    later
+}
+
+fn new_room_params() -> Value {
     let mut p = adopt_params();
     p["room"] = json!("room-new");
+    p
+}
+
+/// Whether an order of the call empties `formerRooms`.
+fn empties(system: &Fake) -> bool {
+    system.ops().iter().any(|o| {
+        o["types"]["dms:Channel"]
+            .as_object()
+            .is_some_and(|m| m.get("formerRooms") == Some(&Value::Null))
+    })
+}
+
+/// More documents than a page: the first page in the move, `formerRooms` keeps the old room, and
+/// `next` (a repeat with the new room, `at` and `clean`) goes on. A pass over several calls that
+/// moved something is followed by a pass from 0; only a pass that finds nothing to move empties
+/// `formerRooms`.
+#[test]
+fn a_move_goes_on_page_by_page() {
+    let own = |i: usize| placed_doc(&format!("d{i:03}"), &[("room-mb", "own"), ("room-mb", "rule")]);
+    let done = |i: usize| placed_doc(&format!("d{i:03}"), &[("room-new", "own"), ("room-new", "rule")]);
+    let docs: Vec<Value> = (0..101).map(own).collect();
+    let system = moving(docs.clone(), vec![]);
+    let p = new_room_params();
     let out = adopt_channel(&mail_carrier(), &system, &p).unwrap();
     assert_eq!(out["moved"], 100);
     assert_eq!(out["more"], true);
     let mut next = p.clone();
     next["at"] = json!(100);
+    next["clean"] = json!(false);
     assert_eq!(out["next"], next);
     assert_eq!(system.ops()[0]["types"]["dms:Channel"]["formerRooms"], json!(["room-mb"]));
-    // the channel after the move
-    let mut later = moving(docs, vec![]);
-    let mb = later.views.get_mut(MB).unwrap();
-    mb["references"]["channelRoom"] = json!(["room-new"]);
-    mb["parts"][0]["attributes"]["formerRooms"] = json!(["room-mb"]);
+    // the last page of the pass moved one: another pass from 0
+    let later = moved_channel(docs);
     let out = adopt_channel(&mail_carrier(), &later, &next).unwrap();
+    assert_eq!(out["moved"], 1);
+    let mut again = p.clone();
+    again["at"] = json!(0);
+    again["clean"] = json!(true);
+    assert_eq!(out["next"], again);
+    assert!(!empties(&later));
     assert_eq!(
-        out,
-        json!({ "id": MB, "room": "room-new", "adopted": false, "moved": 1, "skipped": [] })
-    );
-    let ops = later.ops();
-    assert_eq!(ops[0]["types"]["dms:Channel"]["formerRooms"], Value::Null);
-    assert!(ops[0]["types"]["dms:Channel"].as_object().unwrap().contains_key("formerRooms"));
-    assert_eq!(
-        ops[1..].to_vec(),
+        later.ops().into_iter().filter(|o| o["op"] != "update").collect::<Vec<_>>(),
         vec![
             json!({ "op": "place", "id": "d100", "room": "room-new" }),
             json!({ "op": "remove", "id": "d100", "room": "room-mb" })
         ]
     );
-    // a bad position is refused before anything is written
-    let mut bad = next.clone();
-    bad["at"] = json!(-1);
-    let e = adopt_channel(&mail_carrier(), &moving(vec![], vec![]), &bad).unwrap_err();
-    assert!(e.contains("\"param\":\"at\""), "{e}");
+    // the pass that finds nothing to move: two calls, the second empties formerRooms
+    let through: Vec<Value> = (0..101).map(done).collect();
+    let later = moved_channel(through.clone());
+    let out = adopt_channel(&mail_carrier(), &later, &again).unwrap();
+    assert_eq!(
+        (out["moved"].clone(), out["next"]["at"].clone(), out["next"]["clean"].clone()),
+        (json!(0), json!(100), json!(true))
+    );
+    assert!(!empties(&later));
+    let later = moved_channel(through);
+    let out = adopt_channel(&mail_carrier(), &later, &out["next"]).unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": MB, "room": "room-new", "adopted": false, "moved": 0, "skipped": [], "skippedCount": 0 })
+    );
+    assert!(empties(&later));
+}
+
+/// Documents gone between two calls shift the positions: a page beyond the end ends the pass, and
+/// as the pass moved something, the next one starts at 0; `formerRooms` stays. An `at` the module
+/// never handed out is refused, and one beyond the end without `clean` starts a pass, it does not
+/// end the move.
+#[test]
+fn a_shrinking_end_or_a_far_position_never_ends_the_move_early() {
+    let own = |i: usize| placed_doc(&format!("d{i:03}"), &[("room-mb", "own"), ("room-mb", "rule")]);
+    // the first call moved a page of 100 (`clean: false`), then all but 50 documents went
+    let later = moved_channel((0..50).map(own).collect());
+    let mut p = new_room_params();
+    p["at"] = json!(100);
+    p["clean"] = json!(false);
+    let out = adopt_channel(&mail_carrier(), &later, &p).unwrap();
+    assert_eq!((out["moved"].clone(), out["next"]["at"].clone()), (json!(0), json!(0)));
+    assert!(!empties(&later));
+    // a far position without `clean`
+    let later = moved_channel((0..50).map(own).collect());
+    let mut p = new_room_params();
+    p["at"] = json!(10_000);
+    let out = adopt_channel(&mail_carrier(), &later, &p).unwrap();
+    assert_eq!(out["more"], true);
+    assert_eq!(out["next"]["at"], 0);
+    assert!(!empties(&later));
+    assert!(later.ops().iter().all(|o| o["op"] == "update"), "{:?}", later.ops());
+    for bad in [json!(-1), json!(150), json!(u32::MAX), json!("100")] {
+        let mut p = new_room_params();
+        p["at"] = bad.clone();
+        let e = adopt_channel(&mail_carrier(), &moved_channel(vec![]), &p).unwrap_err();
+        assert!(e.contains("\"param\":\"at\""), "{bad}: {e}");
+    }
+    let mut p = new_room_params();
+    p["clean"] = json!("yes");
+    let e = adopt_channel(&mail_carrier(), &moved_channel(vec![]), &p).unwrap_err();
+    assert!(e.contains("\"param\":\"clean\""), "{e}");
+}
+
+/// Every moved document of a page with loose images or parts is named in `align`; `skipped`
+/// names at most 50 and `skippedCount` counts them all.
+#[test]
+fn a_page_names_every_document_to_align() {
+    let mut docs = vec![];
+    for i in 0..60 {
+        let mut d = placed_doc(&format!("l{i:03}"), &[("room-mb", "own"), ("room-mb", "rule")]);
+        d["references"]["looseImages"] = json!([format!("img{i}")]);
+        docs.push(d);
+    }
+    for i in 0..55 {
+        let mut d = placed_doc(&format!("p{i:03}"), &[("room-mb", "own"), ("room-mb", "rule")]);
+        d["references"]["container"] = json!(["l000"]);
+        docs.push(d);
+    }
+    let system = moving(docs, vec![]);
+    let out = adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap();
+    assert_eq!(out["moved"], 60);
+    assert_eq!(out["align"].as_array().unwrap().len(), 60);
+    // the page of 100: 60 moved, 40 parts skipped
+    assert_eq!(out["skippedCount"], 40);
+    assert_eq!(out["skipped"].as_array().unwrap().len(), 40);
+    let mut docs = vec![];
+    for i in 0..70 {
+        let mut d = placed_doc(&format!("p{i:03}"), &[("room-mb", "own"), ("room-mb", "rule")]);
+        d["references"]["container"] = json!(["x"]);
+        docs.push(d);
+    }
+    let out = adopt_channel(&mail_carrier(), &moving(docs, vec![]), &new_room_params()).unwrap();
+    assert_eq!(out["skippedCount"], 70);
+    assert_eq!(out["skipped"].as_array().unwrap().len(), 50);
+}
+
+/// The rooms of unfinished moves are never dropped: with ten of them, another move is refused
+/// before anything is written.
+#[test]
+fn an_eleventh_unfinished_move_is_refused() {
+    let mut system = moving(vec![], vec![]);
+    let ten: Vec<String> = (0..10).map(|i| format!("room-old{i}")).collect();
+    system.views.get_mut(MB).unwrap()["parts"][0]["attributes"]["formerRooms"] = json!(ten);
+    let e = adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "dms.moves_pending", "{e}");
+    assert_eq!(v["status"], 409);
+    assert_eq!(v["params"]["id"], MB);
+    assert!(system.orders.borrow().is_empty());
+    // nine: the move goes through and keeps the old room with them
+    let mut system = moving(vec![], vec![]);
+    system.views.get_mut(MB).unwrap()["parts"][0]["attributes"]["formerRooms"] = json!(ten[..9].to_vec());
+    let out = adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap();
+    assert_eq!(out["rehomed"], true);
 }
 
 /// Only the module's carriers write `formerRooms`: it decides which placements the module ends.

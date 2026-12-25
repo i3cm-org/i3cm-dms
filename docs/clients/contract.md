@@ -369,8 +369,9 @@ creates a new object of its facet type together with `dms:Channel` gives `name`,
 that takes documents at once), and at most `description` and `location` besides; the room and the
 ingest lists come through `adoptChannel`. Since 0.7.0-alpha.6, `adoptChannel` with another room
 (the object moved) also takes the channel's documents out of the old room where they lie there
-by a placement of their own, a page of 100 at a time (`moved`, `skipped`, `align`, and `more`
-with `next` for the rest).
+by a placement of their own, a page of 100 at a time (`moved`, `skipped`, `skippedCount`,
+`align`, and `more` with `next` for the rest; pass `next` unchanged). A channel with 10 moves not
+through yet is not moved again (`dms.moves_pending`, 409).
 
 **The ingester's rule.** An ingester (the client that brings documents in) always stores **into a
 channel**, whatever the source: it is configured with the id of its channel and sends it as

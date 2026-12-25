@@ -721,13 +721,29 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     let room = required(params, "room", "give the id of the object's room")?.to_string();
     let types = ingest_list(params, "ingestTypes", valid_type, "give at most 10 qualified type names (ns:Type)")?;
     let rooms = ingest_list(params, "ingestRooms", |s| !s.is_empty(), "give at most 10 room ids")?;
+    // the position in `arrivals` and whether the pass found nothing to move so far: only values
+    // the module hands out in `next` (a multiple of the page, below the largest end) are taken
     let at = match params.get("at") {
         None | Some(Value::Null) => 0,
-        Some(v) => v.as_u64().and_then(|a| u32::try_from(a).ok()).ok_or_else(|| {
+        Some(v) => v
+            .as_u64()
+            .and_then(|a| u32::try_from(a).ok())
+            .filter(|a| a % ARRIVALS_PAGE == 0 && a.checked_add(ARRIVALS_PAGE).is_some())
+            .ok_or_else(|| {
+                bad_param(
+                    "at",
+                    "not a position the module hands out",
+                    "pass next of the previous answer unchanged, or leave at out",
+                )
+            })?,
+    };
+    let clean = match params.get("clean") {
+        None | Some(Value::Null) => at == 0,
+        Some(v) => v.as_bool().ok_or_else(|| {
             bad_param(
-                "at",
-                "not a position",
-                "pass next of the previous answer unchanged, or leave at out",
+                "clean",
+                "not true or false",
+                "pass next of the previous answer unchanged, or leave clean out",
             )
         })?,
     };
@@ -796,7 +812,7 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         let moves = if former.is_empty() {
             None
         } else {
-            Some(move_page(system, &id, &room, &former, at)?)
+            Some(move_page(system, &id, &room, &former, at, clean)?)
         };
         // the last page done: the rooms of the earlier moves are through
         if moves.as_ref().is_some_and(|m| m.done) {
@@ -814,7 +830,7 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         }
         let mut out = json!({ "id": id, "room": room, "adopted": false });
         if let Some(m) = &moves {
-            m.answer(&mut out, params, at);
+            m.answer(&mut out, params);
         }
         return Ok(out);
     }
@@ -850,10 +866,17 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         // with the rooms of earlier moves not through yet
         let mut former: Vec<String> = former_rooms(view).into_iter().filter(|r| *r != room).collect();
         if !former.contains(&current) {
+            // the rooms of unfinished moves are never dropped: the move waits for them
+            if former.len() >= MAX_FORMER_ROOMS {
+                return Err(error(
+                    "dms.moves_pending",
+                    "the documents of earlier moves of this channel are not through yet",
+                    json!({ "id": id, "hint": "repeat adoptChannel with the channel's current room until the earlier moves are through, or run dms:upgradeStock; then move the channel" }),
+                ));
+            }
             former.insert(0, current.clone());
         }
-        former.truncate(MAX_FORMER_ROOMS);
-        let moves = move_page(system, &id, &room, &former, 0)?;
+        let moves = move_page(system, &id, &room, &former, 0, true)?;
         let mut values = lists();
         if moves.done {
             if !former_rooms(view).is_empty() {
@@ -871,7 +894,7 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         ops.extend(moves.ops.iter().cloned());
         system.order(&at_version(view, json!(ops)))?;
         let mut out = json!({ "id": id, "room": room, "adopted": false, "rehomed": true });
-        moves.answer(&mut out, params, 0);
+        moves.answer(&mut out, params);
         return Ok(out);
     }
     // a channel its own module's carrier created together with its facet type: no room yet; the
@@ -954,10 +977,11 @@ const ARRIVALS_PAGE: u32 = 100;
 /// carriers write it ([`MANAGED`]).
 pub const FORMER_ROOMS: &str = "formerRooms";
 
-/// The most rooms [`FORMER_ROOMS`] keeps.
+/// The most rooms [`FORMER_ROOMS`] keeps: a further move is refused (`dms.moves_pending`) until
+/// the earlier ones are through.
 pub const MAX_FORMER_ROOMS: usize = 10;
 
-/// Documents named in `skipped` and `align` of `adoptChannel`.
+/// Documents named in `skipped` of `adoptChannel` (`skippedCount` counts them all).
 const MAX_NAMED: usize = 50;
 
 /// The rooms of earlier moves of a channel ([`FORMER_ROOMS`]).
@@ -1015,24 +1039,32 @@ pub fn end_former(id: &str, view: Option<&Value>, room: &str, former: &[String])
 pub struct Moves {
     pub ops: Vec<Value>,
     pub moved: u64,
+    /// The documents left, at most [`MAX_NAMED`] named; `skipped_count` counts them all.
     pub skipped: Vec<String>,
+    pub skipped_count: u64,
+    /// Every moved document of the page with loose images or parts.
     pub align: Vec<String>,
-    /// The page was the last.
+    /// The pass is through and found nothing left to move: the rooms of earlier moves are done.
     pub done: bool,
+    /// Where the next call goes on, unless done: its position and whether its pass found nothing
+    /// to move so far.
+    pub next: Option<(u32, bool)>,
 }
 
 impl Moves {
-    /// `moved`, `skipped`, `align` (when any) and, unless done, `more` and `next`: `params` with
-    /// `at` of the next page.
-    fn answer(&self, out: &mut Value, params: &Value, at: u32) {
+    /// `moved`, `skipped`, `skippedCount`, `align` (when any) and, unless done, `more` and `next`:
+    /// `params` with `at` and `clean` of the next call.
+    fn answer(&self, out: &mut Value, params: &Value) {
         out["moved"] = json!(self.moved);
         out["skipped"] = json!(self.skipped);
+        out["skippedCount"] = json!(self.skipped_count);
         if !self.align.is_empty() {
             out["align"] = json!(self.align);
         }
-        if !self.done {
+        if let Some((at, clean)) = self.next {
             let mut next = params.clone();
-            next["at"] = json!(at + ARRIVALS_PAGE);
+            next["at"] = json!(at);
+            next["clean"] = json!(clean);
             out["more"] = json!(true);
             out["next"] = next;
         }
@@ -1040,15 +1072,25 @@ impl Moves {
 }
 
 /// One page of [`ARRIVALS_PAGE`] documents at the channel's end `arrivals`, from `at`, read as the
-/// carrier ([`end_former`] for each). Released documents are no longer at `arrivals`.
-pub fn move_page(system: &dyn Host, id: &str, room: &str, former: &[String], at: u32) -> Result<Moves, String> {
+/// carrier ([`end_former`] for each); released documents are no longer at `arrivals`. `clean`:
+/// the pass this page belongs to found nothing to move before it.
+///
+/// A pass goes from position 0 to a page shorter than [`ARRIVALS_PAGE`]. Moving changes nothing
+/// at `arrivals`, but documents deleted or released between two calls shift the positions, so a
+/// pass over several calls may pass a document over. The rooms of earlier moves are therefore done
+/// only after a pass that found nothing to move, or a pass of a single page (read and moved in one
+/// call, one order); after any other pass that moved something, another pass starts at 0
+/// (`clean: true`). A page empty because `at` lies beyond the end ends the pass the same way.
+pub fn move_page(system: &dyn Host, id: &str, room: &str, former: &[String], at: u32, clean: bool) -> Result<Moves, String> {
     let page = crate::view::strings(Some(&system.ends(id, crate::source::END_ARRIVALS, at, ARRIVALS_PAGE)?));
     let mut m = Moves {
         ops: vec![],
         moved: 0,
         skipped: vec![],
+        skipped_count: 0,
         align: vec![],
-        done: page.len() < ARRIVALS_PAGE as usize,
+        done: false,
+        next: None,
     };
     for d in &page {
         let view = match system.get(d) {
@@ -1059,6 +1101,7 @@ pub fn move_page(system: &dyn Host, id: &str, room: &str, former: &[String], at:
         match end_former(d, view.as_ref(), room, former) {
             Former::Nothing => {}
             Former::Skipped => {
+                m.skipped_count += 1;
                 if m.skipped.len() < MAX_NAMED {
                     m.skipped.push(d.clone());
                 }
@@ -1066,11 +1109,20 @@ pub fn move_page(system: &dyn Host, id: &str, room: &str, former: &[String], at:
             Former::Moved { ops, loose, .. } => {
                 m.ops.extend(ops);
                 m.moved += 1;
-                if loose && m.align.len() < MAX_NAMED {
+                if loose {
                     m.align.push(d.clone());
                 }
             }
         }
+    }
+    let clean = clean && m.moved == 0;
+    if page.len() == ARRIVALS_PAGE as usize {
+        // `at` was bounded on input, so the next position exists
+        m.next = Some((at.saturating_add(ARRIVALS_PAGE), clean));
+    } else if clean || at == 0 {
+        m.done = true;
+    } else {
+        m.next = Some((0, true));
     }
     Ok(m)
 }
