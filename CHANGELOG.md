@@ -4,7 +4,7 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
-## 0.7.0-alpha.6 (unreleased)
+## 0.7.0-alpha.6 (2026-12-25)
 
 ### Fixed
 
