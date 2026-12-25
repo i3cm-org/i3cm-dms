@@ -133,6 +133,13 @@ pub struct Fake {
     /// ([`Fake::detached`]) and an `attach` revives every one it leaves out; one it names as `null`
     /// is cleared.
     pub fresh_attach: bool,
+    /// With `reads`, the kernel's rule since 0.13.0-alpha.2 that every operation on an existing
+    /// object needs read on it first (`object.not_found` otherwise, before any right is looked
+    /// at): the object of `update`, `attach`, `detach`, `delete`, `freeze`, `hold`, `place`,
+    /// `move`, `remove`, `content`, `text` and of `unlink` by end, and both ends of `link`. An
+    /// object created in the call counts as readable, and so does one this identity attached a type
+    /// it reads to earlier in the same order.
+    pub read_first: bool,
     /// The values of detached types, per object and type, shared with [`Fake::share_live`].
     pub detached: Rc<RefCell<Detached>>,
 }
@@ -480,7 +487,11 @@ impl Host for Fake {
                     }
                 }
             }
-            let readable = |x: &Value| x.get("type").and_then(Value::as_str).is_some_and(|t| reads.iter().any(|r| r == t));
+            let readable = |x: &Value| {
+                x.get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| reads.iter().any(|r| r == t || r == "*"))
+            };
             let any = v.get("types").and_then(Value::as_array).is_some_and(|a| a.iter().any(readable));
             if !any {
                 return Err(error("object.not_found", "no object under this id", json!({ "id": id })));
@@ -490,7 +501,7 @@ impl Host for Fake {
                     a.retain(readable);
                 }
             }
-            if !reads.iter().any(|r| r == crate::ROOM) {
+            if !reads.iter().any(|r| r == crate::ROOM || r == "*") {
                 let listed: Vec<Value> = crate::view::rooms_of(&v)
                     .into_iter()
                     .filter(|r| self.room_reads.contains(r))
@@ -851,6 +862,9 @@ impl Host for Fake {
                 }
             }
         }
+        if self.read_first && self.reads.is_some() {
+            self.check_read_first(ops)?;
+        }
         self.check_rights(real)?;
         if self.live {
             self.apply(real)?;
@@ -1127,6 +1141,48 @@ impl Fake {
         if !stored {
             REFS.with(|r| r.borrow_mut().insert(local));
         }
+    }
+
+    /// Whether this identity reads the object (see [`Fake::reads`]), without a trace of the read.
+    fn sees(&self, id: &str) -> bool {
+        let n = self.trace.borrow().len();
+        let seen = self.get(id).is_ok();
+        self.trace.borrow_mut().truncate(n);
+        seen
+    }
+
+    /// The kernel's read-first rule (see [`Fake::read_first`]), operation by operation.
+    fn check_read_first(&self, ops: &Value) -> Result<(), String> {
+        let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();
+        let reads = self.reads.clone().unwrap_or_default();
+        let mut known: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for op in &list {
+            let kind = op["op"].as_str().unwrap_or("");
+            let named = |k: &str| op[k].as_str().map(String::from);
+            let ids: Vec<String> = match kind {
+                "create" => {
+                    known.extend(named("ref"));
+                    vec![]
+                }
+                "link" => [named("from"), named("to")].into_iter().flatten().collect(),
+                "unlink" if op["end"].is_string() => named("id").into_iter().collect(),
+                "update" | "attach" | "detach" | "delete" | "freeze" | "hold" | "place" | "move" | "remove" | "content" | "text" => {
+                    named("id").into_iter().collect()
+                }
+                _ => vec![],
+            };
+            for id in ids {
+                let new = known.contains(&id) || CALL.with(|c| c.borrow().contains_key(&id));
+                if !new && !self.sees(&id) {
+                    self.poisoned.set(true);
+                    return Err(error("object.not_found", "no object under this id", json!({ "id": id })));
+                }
+            }
+            if kind == "attach" && op["type"].as_str().is_some_and(|t| reads.iter().any(|r| r == t || r == "*")) {
+                known.extend(named("id"));
+            }
+        }
+        Ok(())
     }
 
     /// Registers the objects an order creates and, when `rights` is set, checks each operation.

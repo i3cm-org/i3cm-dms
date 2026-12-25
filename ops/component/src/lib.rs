@@ -3,7 +3,7 @@
 
 wit_bindgen::generate!({ path: "../wit", world: "module" });
 
-use dms_logic::{CARRIER_READERS, CARRIER_ROOMS, CARRIER_SYSTEM};
+use dms_logic::{CARRIER_FACETS, CARRIER_READERS, CARRIER_ROOMS, CARRIER_SYSTEM};
 use serde_json::{Value, json};
 
 struct Dms;
@@ -144,8 +144,11 @@ impl Guest for Dms {
                 dms_logic::may_ingest(&caller, &Kernel(&system), &params)
             }
             "adoptChannel" => {
+                // `facets` attaches the channel type to the other module's object, which `system`
+                // cannot read
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::adopt_channel(&caller, &Kernel(&system), &params)
+                let facets = conn.impersonate(CARRIER_FACETS)?;
+                dms_logic::adopt_channel(&caller, &Kernel(&system), &Kernel(&facets), &params)
             }
             "guardChannel" => {
                 // a `before` hook in the writer's identity: the module's own carriers pass

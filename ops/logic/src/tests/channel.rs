@@ -5,11 +5,18 @@ use super::source::{keeper, room_maker};
 use crate::channel::{MAX_LISTED, MAX_REJECTED_KEPT};
 use crate::fault::TASK_AFTER;
 use crate::{
-    Host, adopt_channel, create_channel, guard_channel, import, may_ingest, my_channels, report_channel, resolve_channel,
-    set_channel_state, upgrade_channels,
+    Host, create_channel, guard_channel, import, may_ingest, my_channels, report_channel, resolve_channel, set_channel_state,
+    upgrade_channels,
 };
 
 const NOW: &str = "2026-12-19T10:00:00Z";
+
+/// `adoptChannel` with the carrier `system` standing in for `facets` as well: the hosts of most
+/// tests read the object as both do. The tests of the kernel's read-first rule give `facets` its
+/// own host.
+fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    crate::adopt_channel(caller, system, system, params)
+}
 const CH: &str = "c4a00000-0000-4000-8000-000000000001";
 const ROOM: &str = "room-ch";
 
@@ -1338,7 +1345,16 @@ fn module_declares_channels() {
     }
     assert!(flat.contains(r#"{ name: "createChannel", impersonates: ["rooms", "system"] }"#));
     // called from another module's operations and upgrade hooks: no flag that would refuse that
-    assert!(flat.contains(r#"{ name: "adoptChannel", impersonates: ["system"] },"#));
+    // `facets` attaches the channel type to the object, which `system` cannot read
+    assert!(flat.contains(r#"{ name: "adoptChannel", impersonates: ["system", "facets"] },"#));
+    assert!(flat.contains(r#"{ name: "facets", profiles: ["facetKeeper"] }"#));
+    let facet_keeper = &flat[flat.find(r#"name: "facetKeeper""#).unwrap()..flat.find("export const carriers").unwrap()];
+    assert!(
+        facet_keeper.contains(r#"{ sign: "+", art: ["read"], types: ["*"], room: "root" }"#)
+            && facet_keeper.contains(r#"{ sign: "+", art: ["create"], types: ["dms:Channel"], room: "root" }"#)
+            && facet_keeper.matches("{ sign:").count() == 2,
+        "facetKeeper reads every type and creates only channels: {facet_keeper}"
+    );
     for flag in ["hookOnly", "directOnly", "humanOnly"] {
         let at = flat.find(r#"name: "adoptChannel""#).unwrap();
         let entry = &flat[at..at + flat[at..].find('}').unwrap()];
@@ -2532,14 +2548,23 @@ fn keeper_reads() -> Vec<String> {
 /// carrier of dms (the kernel shows an object only to a reader of one of its types), and its own
 /// module's carrier may or may not read rooms (its view lists only the rooms it may read). Both
 /// ways the object is adopted at a room it lies in, and refused at a room it does not lie in,
-/// without anything written.
+/// without anything written. Since the kernel lets only a reader of an object change its types
+/// (0.13.0-alpha.2), the carrier `facets`, which reads every type, attaches `dms:Channel`; the
+/// carrier `system` then reads the channel and links its room.
 #[test]
 fn adopt_channel_finds_the_room_of_an_object_only_its_module_reads() {
+    let facets = || Fake {
+        reads: Some(vec!["*".to_string()]),
+        read_first: true,
+        ..mail_tenant()
+    };
     for reads_rooms in [false, true] {
         let system = Fake {
             reads: Some(keeper_reads()),
+            read_first: true,
             ..mail_tenant()
         };
+        let attacher = facets();
         // as the kernel shows it: the carrier of dms cannot see the mailbox at all
         assert!(system.get(MB).unwrap_err().contains("object.not_found"));
         // reading rooms is decided per room: the right on `base:Room` there, or an assignment
@@ -2552,30 +2577,53 @@ fn adopt_channel_finds_the_room_of_an_object_only_its_module_reads() {
             caller.get(MB).unwrap()["rooms"],
             if reads_rooms { json!(["room-mb"]) } else { json!([]) }
         );
-        let out = atomically(&[&caller, &system], || adopt_channel(&caller, &system, &adopt_params()))
-            .unwrap_or_else(|e| panic!("reads rooms {reads_rooms}: {e}"));
+        let out = atomically(&[&caller, &system, &attacher], || {
+            crate::adopt_channel(&caller, &system, &attacher, &adopt_params())
+        })
+        .unwrap_or_else(|e| panic!("reads rooms {reads_rooms}: {e}"));
         assert_eq!(out, json!({ "id": MB, "room": "room-mb", "adopted": true }));
-        let ops = system.ops();
-        assert_eq!(ops.len(), 2, "{ops:?}");
+        let ops = attacher.ops();
+        assert_eq!(ops.len(), 1, "{ops:?}");
         assert_eq!(ops[0]["op"], "attach");
+        assert_eq!(ops[0]["type"], "dms:Channel");
         assert_eq!(
-            ops[1],
-            json!({ "op": "link", "reference": "dms:Channel.channelRoom", "from": MB, "to": "room-mb" })
+            system.ops(),
+            vec![json!({ "op": "link", "reference": "dms:Channel.channelRoom", "from": MB, "to": "room-mb" })]
         );
+
+        // the carrier `system` cannot attach the type itself: the kernel does not show it the
+        // object, so the call fails with `object.not_found` and nothing is written
+        let system = Fake {
+            reads: Some(keeper_reads()),
+            read_first: true,
+            ..mail_tenant()
+        };
+        let e = atomically(&[&caller, &system], || {
+            crate::adopt_channel(&caller, &system, &system, &adopt_params())
+        })
+        .unwrap_err();
+        assert!(e.contains("object.not_found"), "{e}");
+        assert!(system.ops().is_empty(), "{:?}", system.ops());
 
         // a room the mailbox does not lie in: refused, and the attach goes with the call
         let system = Fake {
             reads: Some(keeper_reads()),
+            read_first: true,
             ..mail_tenant()
         };
+        let attacher = facets();
         let mut p = adopt_params();
         p["room"] = json!("room-other");
-        let e = atomically(&[&caller, &system], || adopt_channel(&caller, &system, &p)).unwrap_err();
+        let e = atomically(&[&caller, &system, &attacher], || {
+            crate::adopt_channel(&caller, &system, &attacher, &p)
+        })
+        .unwrap_err();
         assert!(
             e.contains("not a room the object lies in") && e.contains("\"param\":\"room\""),
             "{e}"
         );
         assert!(system.ops().is_empty(), "{:?}", system.ops());
+        assert!(attacher.ops().is_empty(), "{:?}", attacher.ops());
     }
 }
 

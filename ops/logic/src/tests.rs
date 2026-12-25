@@ -602,11 +602,11 @@ fn profiles_say_who_they_are_meant_for() {
             &rest[..rest.find('"').unwrap()]
         })
         .collect();
-    assert_eq!(names.len(), 15, "{names:?}");
+    assert_eq!(names.len(), 16, "{names:?}");
     for name in names {
         let assign = match name {
             "channelReader" | "sourceReader" => Some("data"),
-            "renderer" | "unpacker" | "importer" | "keeper" | "roomMaker" | "readerGrantor" => Some("account"),
+            "renderer" | "unpacker" | "importer" | "keeper" | "roomMaker" | "readerGrantor" | "facetKeeper" => Some("account"),
             _ => None,
         };
         let head = format!("{{ name: \"{name}\",");
@@ -697,6 +697,7 @@ fn every_impersonation_of_the_component_is_declared() {
         ("CARRIER_SYSTEM", "system"),
         ("CARRIER_ROOMS", "rooms"),
         ("CARRIER_READERS", "readers"),
+        ("CARRIER_FACETS", "facets"),
     ];
     let mut checked = 0;
     for (name, code) in &arms {
