@@ -43,6 +43,7 @@
 //! mark `looseOf`, placed by the module in the rooms of the whole.
 
 pub mod archives;
+pub mod blocked;
 pub mod channel;
 pub mod content;
 pub mod declared;
@@ -243,6 +244,15 @@ pub trait Host {
     fn may(&self, _id: &str, _art: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// What would stand in the way of deleting `ids` if the open order deleted them now: the
+    /// kernel's answer `{"blockers": [{"object", "type", "field", "target", "transaction"?}],
+    /// "total", "more_hidden", "hidden_settings"?, "total_capped"?}` as this identity may see it
+    /// (see [`blocked`]). Read-only: the order goes on unchanged, also when the question is refused
+    /// (`object.frozen`, `room.not_empty`, `object.not_found`, `blockers.unavailable`, …). Without a
+    /// kernel that has the question, nothing stands in the way.
+    fn blockers(&self, _ids: &[String]) -> Result<Value, String> {
+        Ok(json!({ "blockers": [], "total": 0, "more_hidden": false }))
+    }
     /// A monotonic clock in milliseconds (any origin), for time budgets; `None` without one.
     fn millis(&self) -> Option<u64> {
         None
@@ -394,7 +404,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.moves_pending"
         | "dms.channel_foreign_documents"
         | "dms.source_in_use"
-        | "dms.channel_active" => 409,
+        | "dms.channel_active"
+        | "dms.referenced" => 409,
         // `dms.bad_source` is raised by no operation since 0.6.0 (`dms.bad_channel`); kept for older callers
         "dms.bad_source"
         | "dms.bad_channel"

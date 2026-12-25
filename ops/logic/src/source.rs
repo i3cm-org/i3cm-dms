@@ -150,7 +150,11 @@ fn has_credentials(location: &str) -> bool {
 ///    and the carrier holds that right on no type of another module;
 /// 4. no document came from it or arrived through it (`source`, `channel`): `dms.source_in_use`
 ///    with the count, to be filed or deleted first. Anything else left in its room makes the
-///    kernel refuse the deletion of the room, and with it the whole order.
+///    kernel refuse the deletion of the room, and with it the whole order;
+/// 5. no live reference of another object points at the channel or its room (asked of the kernel
+///    as the carrier, [`crate::blocked`]): `dms.referenced` (409) with `count`, the number of
+///    such references, never their objects. When the kernel refuses the question (the room is not
+///    empty, …), the order goes as before and the kernel decides.
 ///
 /// A task part that is not the module's (another role, or none), or the module's with a `parent`,
 /// subtasks or a `recurrence`, is refused (`dms.foreign_task`): whoever attached it takes it off.
@@ -247,6 +251,17 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> R
         ));
     }
     let room = channel.room.clone().or_else(own_room);
+    // live references to the channel or its room would make the kernel refuse the whole order:
+    // asked first, and answered as the module's error with their number
+    let asked: Vec<String> = std::iter::once(id.to_string()).chain(room.clone()).collect();
+    let references = crate::blocked::count(system, &asked);
+    if references > 0 {
+        return Err(crate::blocked::referenced_error(
+            id,
+            references,
+            "live objects still point at the channel or its room (a task that concerns it, for example): whoever holds such a reference ends it, then delete the channel again",
+        ));
+    }
     let readers = all_ends(system, id, &view, crate::END_CHANNEL_READERS)?;
     let mut ops: Vec<Value> = readers
         .iter()

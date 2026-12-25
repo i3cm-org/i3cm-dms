@@ -61,7 +61,8 @@
 //!    drone still working on the earlier content gets `dms.content_changed` and releases its
 //!    lock. Then, on the document: end `md` and `mdplain` (the text hook leaves the records of a
 //!    marked document alone), delete the images of the earlier `md` (derived from the earlier
-//!    content; a frozen one is kept and counted in `imagesKept`), end the link `duplicateOf` (the
+//!    content; a frozen one is kept and counted in `imagesKept`, one a live reference points at
+//!    is kept and named in `referenced`, see [`crate::blocked`]), end the link `duplicateOf` (the
 //!    content differs), detach what earlier versions attached (`dms:Rendition`,
 //!    `dms:UnpackAttempt`) and end their `unpackState`. Parts are not deleted here: they are
 //!    reconciled by the next unpacking (`dms:addParts`, `dms:finishUnpack`: a part whose path and
@@ -179,6 +180,7 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
     // the content write
     let mut images = vec![];
     let mut images_kept = 0;
+    let mut referenced = crate::blocked::Blocked::default();
     if replaced {
         for image in all_ends(host, id, &view, END_IMAGES)? {
             match host.get(&image) {
@@ -188,6 +190,11 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
                 Err(e) => return Err(e),
             }
         }
+        // an image a live reference points at stays (named in `referenced`), as a frozen one:
+        // it never stops the content write
+        let ids: Vec<String> = images.iter().map(|(i, _)| i.clone()).collect();
+        referenced = crate::blocked::among(host, &ids);
+        images.retain(|(i, _)| !referenced.contains(i));
         // a task part someone attached to an image is detached first, in the same order
         for (image, iv) in &images {
             ops.extend(crate::task::delete_ops(image, iv));
@@ -268,6 +275,7 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
     if images_kept > 0 {
         out["imagesKept"] = json!(images_kept);
     }
+    referenced.answer(&mut out, crate::blocked::Reader::Kernel);
     if media_changed {
         out["mediaTypeChanged"] = json!(true);
     }

@@ -694,3 +694,38 @@ fn delete_channel_refuses_a_channel_without_a_room() {
     assert!(e.contains("\"dms.bad_params\"") && e.contains("without a room"), "{e}");
     assert!(system.orders.borrow().is_empty());
 }
+
+/// A live reference to the channel or its room (a task that concerns the channel) would make the
+/// kernel refuse the whole order: asked first, refused with `dms.referenced` and the number of
+/// references, without naming the object that holds it; nothing written. A question the kernel
+/// refuses for another reason leaves the delete as it was.
+#[test]
+fn delete_channel_refuses_a_referenced_channel() {
+    let system = host(vec![channel(&["g1"], Some(ROOM), true)]);
+    system
+        .referrers
+        .borrow_mut()
+        .push(("task-1".into(), "tasks:Task".into(), "concerns".into(), CH.into()));
+    let e = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!((v["error_id"].as_str(), v["status"].as_u64()), (Some("dms.referenced"), Some(409)));
+    assert_eq!((v["params"]["id"].as_str(), v["params"]["count"].as_u64()), (Some(CH), Some(1)));
+    assert!(!e.contains("task-1"), "the holder is not named: {e}");
+    assert!(system.orders.borrow().is_empty(), "nothing written");
+    assert_eq!(system.blockers_asked.borrow()[0], vec![CH.to_string(), ROOM.to_string()]);
+
+    // the room alone, referenced by someone else's object
+    let system = host(vec![channel(&["g1"], Some(ROOM), true)]);
+    system
+        .referrers
+        .borrow_mut()
+        .push(("x-1".into(), "other:Thing".into(), "place".into(), ROOM.into()));
+    let e = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap_err();
+    assert!(e.contains("dms.referenced"), "{e}");
+
+    // refused for another reason: the delete goes as before
+    let mut system = host(vec![channel(&["g1"], Some(ROOM), true)]);
+    system.refuse_blockers = Some(crate::error("room.not_empty", "not empty", json!({})));
+    delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap();
+    assert_eq!(system.orders.borrow().len(), 1);
+}

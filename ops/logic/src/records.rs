@@ -548,6 +548,9 @@ pub struct Settled {
     pub cleared: bool,
     /// The document's version as read, when the operations write the document.
     pub version: Option<Value>,
+    /// Records of a kind the media type no longer has that stay because live references point at
+    /// them (see [`crate::blocked`]); the mark stays with them.
+    pub referenced: crate::blocked::Blocked,
 }
 
 /// Whether a record of a marked document caught up with its current content: it is one this call
@@ -569,7 +572,9 @@ fn caught_up(record: &str, view: &Value, type_: &str, caught: &[&str], document:
 ///   `caughtUp` at the records; at a frozen document, which cannot be written, the records say
 ///   `caughtUp` instead;
 /// * while a record is still on earlier content, the mark stays, and the records in `caught` say
-///   `caughtUp`, so that the work lists go by their own fields again.
+///   `caughtUp`, so that the work lists go by their own fields again;
+/// * a record that would go but a live reference points at stays ([`crate::blocked`], in
+///   `referenced`), and the mark stays with it, so that a later settling tries it again.
 ///
 /// Every write meets a lock someone holds on that record (`lock.held`, the whole call fails); the
 /// kernel offers no write that passes a locked object by.
@@ -593,6 +598,7 @@ pub fn settle_ops(system: &dyn Host, id: &str, caught: &[&str]) -> Result<(Vec<V
         crate::archives::is_pending(&document) || crate::archives::has_failure(&document) || crate::archives::log_sha(&document).is_some();
     let mut ops = vec![];
     let mut kept: Vec<(String, &'static str, bool)> = vec![];
+    let mut deletes: Vec<(String, Value)> = vec![];
     let mut in_step = true;
     for (kind, wanted) in [
         (RENDER_RECORD, renderable(media.as_deref())),
@@ -600,8 +606,7 @@ pub fn settle_ops(system: &dyn Host, id: &str, caught: &[&str]) -> Result<(Vec<V
     ] {
         for (r, rv) in find_records(system, kind, id)? {
             if kind == UNPACK_RECORD && since_types && !caught.contains(&r.as_str()) {
-                ops.extend(crate::task::delete_ops(&r, &rv));
-                done.removed += 1;
+                deletes.push((r, rv));
             } else if wanted {
                 let up = caught_up(&r, &rv, kind, caught, &document);
                 in_step &= up;
@@ -633,9 +638,19 @@ pub fn settle_ops(system: &dyn Host, id: &str, caught: &[&str]) -> Result<(Vec<V
                     ops.push(json!({ "op": "update", "id": r, "types": { kind: { CAUGHT_UP: true } } }));
                 }
             } else {
-                ops.extend(crate::task::delete_ops(&r, &rv));
-                done.removed += 1;
+                deletes.push((r, rv));
             }
+        }
+    }
+    // a record a live reference points at stays, and so does the mark
+    let ids: Vec<String> = deletes.iter().map(|(r, _)| r.clone()).collect();
+    done.referenced = crate::blocked::among(system, &ids);
+    for (r, rv) in &deletes {
+        if done.referenced.contains(r) {
+            in_step = false;
+        } else {
+            ops.extend(crate::task::delete_ops(r, rv));
+            done.removed += 1;
         }
     }
     // `kept`: the records left, with whether they say `caughtUp` (or will, by the ops above); a
@@ -830,7 +845,9 @@ pub fn heal(system: &dyn Host, state: &RecordState, healing: Healing) -> Result<
     }
 }
 
-/// The document is gone: deletes its records of both kinds as `system` and answers `done`.
+/// The document is gone: deletes its records of both kinds as `system` and answers `done`. A
+/// record a live reference points at stays: counted in `referenced` (the count only, as the
+/// caller reads no record of a gone document by its id here).
 pub fn heal_gone(system: &dyn Host, id: &str) -> Result<Value, String> {
     let mut ops = vec![];
     for type_ in [RENDER_RECORD, UNPACK_RECORD] {
@@ -838,8 +855,10 @@ pub fn heal_gone(system: &dyn Host, id: &str) -> Result<Value, String> {
             ops.extend(crate::task::read_delete_ops(system, &r)?);
         }
     }
-    order(system, ops)?;
-    Ok(done(id, DONE_DOCUMENT_GONE))
+    let referenced = order(system, ops)?;
+    let mut out = done(id, DONE_DOCUMENT_GONE);
+    referenced.answer(&mut out, crate::blocked::Reader::None);
+    Ok(out)
 }
 
 /// Deletions of the records beyond the one kept.
@@ -853,16 +872,19 @@ pub fn extra_record_ops(state: &RecordState) -> Vec<Value> {
 }
 
 /// Deletes the records beyond the one kept as `system`, for an operation that proceeds. Call only
-/// after [`guard`].
+/// after [`guard`]. An extra record a live reference points at stays, for a later call.
 pub fn drop_extra_records(system: &dyn Host, state: &RecordState) -> Result<(), String> {
-    order(system, extra_record_ops(state))
+    order(system, extra_record_ops(state)).map(|_| ())
 }
 
-fn order(system: &dyn Host, ops: Vec<Value>) -> Result<(), String> {
+/// `ops` in one order as `system`, without the deletions live references stand in the way of
+/// ([`crate::blocked::guard`]), which it returns.
+fn order(system: &dyn Host, ops: Vec<Value>) -> Result<crate::blocked::Blocked, String> {
+    let (ops, referenced) = crate::blocked::guard(system, ops);
     if !ops.is_empty() {
         system.order(&Value::Array(ops))?;
     }
-    Ok(())
+    Ok(referenced)
 }
 
 /// What the start of an operation gives.

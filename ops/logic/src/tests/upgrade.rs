@@ -3776,3 +3776,77 @@ fn a_log_written_by_upgrade_stock_bears_the_time_of_the_call() {
         assert_eq!(log["values"]["notes"], json!([ { "code": "archive.recursive" } ]), "{log}");
     }
 }
+
+/// Runs `upgradeStock` to its end as [`upgrade_all`] and gives the answers that name objects left
+/// in place for live references.
+fn upgrade_referenced(f: &mut Fake, first: Value) -> Vec<Value> {
+    let c = clerk();
+    let mut params = first;
+    let mut seen = vec![];
+    for _ in 0..1000 {
+        let out = upgrade_stock(&c, f, &params).unwrap();
+        apply(f);
+        if let Some(r) = out.get("referenced") {
+            seen.push(r.clone());
+        }
+        match out.get("next") {
+            Some(n) => params = json!({ "next": n }),
+            None => return seen,
+        }
+    }
+    panic!("no end")
+}
+
+/// A leftover part of a record of leftover parts (`stale`) that a live reference points at stays
+/// (named in the answer of that call); the other leftovers go and the record comes over.
+#[test]
+fn a_referenced_leftover_part_stays_while_the_record_comes_over() {
+    let mut objects = archive_with_record(
+        "za",
+        "ua",
+        json!({ "unpackState": "stale", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 }),
+    );
+    for id in ["zp1", "zp2"] {
+        let mut p = doc(id, Some(PDF));
+        p["parts"][0]["attributes"]["archiveId"] = json!("za");
+        p["references"]["container"] = json!(["za"]);
+        objects.push(p);
+    }
+    objects[0]["references"]["parts"] = json!(["zp1", "zp2"]);
+    let mut f = tenant(objects, &[]);
+    f.referrers
+        .borrow_mut()
+        .push(("task-x".into(), "tasks:Task".into(), "concerns".into(), "zp1".into()));
+    let seen = upgrade_referenced(&mut f, json!({}));
+    assert!(
+        seen.iter()
+            .any(|r| r["count"] == 1 && r["items"] == json!([{ "id": "zp1", "by": 1 }])),
+        "{seen:?}"
+    );
+    assert!(f.views.contains_key("zp1") && !f.views.contains_key("zp2"));
+    assert!(!f.views.contains_key("ua"), "the record came over");
+    assert!(f.views["za"]["types"].to_string().contains("dms:UnpackPending"));
+}
+
+/// A failure mark that a live reference points at stays when a run with `retryFailed` clears the
+/// marks: not counted as cleared, named in the answer.
+#[test]
+fn a_referenced_mark_stays_when_the_marks_are_cleared() {
+    let mut f = tenant(
+        vec![
+            doc("d1", None),
+            record(
+                "uf1",
+                "dms:UpgradeFailure",
+                json!({ "objectId": "d1", "step": "binders", "tries": 3, "cause": "x" }),
+            ),
+        ],
+        &[],
+    );
+    f.referrers
+        .borrow_mut()
+        .push(("task-x".into(), "tasks:Task".into(), "concerns".into(), "uf1".into()));
+    let seen = upgrade_referenced(&mut f, json!({ "retryFailed": true }));
+    assert!(seen.iter().any(|r| r["items"] == json!([{ "id": "uf1", "by": 1 }])), "{seen:?}");
+    assert!(f.views.contains_key("uf1"), "the mark stays");
+}

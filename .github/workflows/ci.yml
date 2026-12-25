@@ -21,9 +21,11 @@ jobs:
       tag-runner: github                 # tag builds on GitHub-hosted runners
       rust-toolchain: stable
       typecat: true
-      # The kernel the module is built against: the tag of pre-release 0.13.0-alpha.4 (commit 1af1628),
-      # which counts as release 0.13.0 for minKernel. The component still uses WIT
-      # i3cm:module@0.11.0, which that kernel keeps running.
+      # The kernel the module is checked against: the tag of pre-release 0.13.0-alpha.4 (commit 1af1628),
+      # which counts as release 0.13.0 for minKernel (types, typecat, the kernel's model). The
+      # component uses WIT i3cm:module@0.13.0 with the host function `blockers` of 0.13.0-beta.1,
+      # so it does not load into that kernel; no job here loads it. Move this pin to the tag
+      # v0.13.0-beta.1 once it exists.
       kernel-ref: v0.13.0-alpha.4
       # The required module tasks (the oldest release the module supports; the same package as in
       # kernel-model below): its types are in the catalog the module is checked against.

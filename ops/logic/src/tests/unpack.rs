@@ -1955,3 +1955,47 @@ fn deleting_the_top_archive_takes_deep_loose_parts() {
     let all: Vec<String> = (0..=10).map(|i| format!("t{i:02}")).collect();
     assert_eq!(deleted, all);
 }
+
+fn refer(f: &Fake, holder: &str, target: &str) {
+    f.referrers
+        .borrow_mut()
+        .push((holder.into(), "tasks:Task".into(), "concerns".into(), target.into()));
+}
+
+/// A part of earlier content that a live reference points at stays beside its replacement and is
+/// named in `referenced`; the call goes through.
+#[test]
+fn an_upload_leaves_a_referenced_part_of_earlier_content() {
+    let parts = vec![stored("p-old", "a.pdf", &hex('a'), Some("old"), false)];
+    let (caller, system) = hosts(archive("application/zip", &["p-old"]), parts);
+    refer(&system, "task-x", "p-old");
+    let out = add_parts(&caller, &system, &params(vec![part("a.pdf", 10)]), NOW).unwrap();
+    assert_eq!(
+        out,
+        json!({ "parts": [ { "path": "a.pdf", "id": "part-0" } ], "referenced": { "count": 1, "items": [] } })
+    );
+    let ops = system.ops();
+    assert!(!ops.iter().any(|o| o["op"] == "delete"), "{ops:?}");
+    assert_eq!(ops[0]["op"], "create");
+    assert!(!system.poisoned.get());
+}
+
+/// `finishUnpack`: a leftover part a live reference points at stays and is named; the other
+/// leftovers go and the log is written.
+#[test]
+fn finishing_leaves_a_referenced_leftover() {
+    let parts = vec![
+        stored("p-now", "a.pdf", &hex('a'), Some("abc"), false),
+        stored("p-old", "b.pdf", &hex('b'), Some("old"), false),
+        stored("p-none", "c.pdf", &hex('c'), None, false),
+    ];
+    let (caller, system) = hosts(archive("application/zip", &["p-now", "p-old", "p-none"]), parts);
+    refer(&system, "task-x", "p-none");
+    let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert_eq!(out["partsDeleted"], 1, "{out}");
+    assert_eq!(out["referenced"]["count"], 1, "{out}");
+    let ops = system.ops();
+    assert_eq!(crate::blocked::deleted_ids(&ops), vec!["p-old"]);
+    assert!(ops.iter().any(|o| o["op"] == "attach" && o["type"] == "dms:UnpackLog"), "{ops:?}");
+    assert!(!system.poisoned.get());
+}

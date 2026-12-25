@@ -1457,3 +1457,22 @@ fn a_stage_of_earlier_content_catches_the_record_up_instead_of_stopping() {
     let e = render(&caller, &system, &bare("text", "failed"), NOW).unwrap_err();
     assert!(e.contains("\"dms.stage_mismatch\""), "{e}");
 }
+
+/// An image of the earlier `md` that a live reference points at stays and is named for a caller
+/// who reads it; the others are replaced in the same order, which the kernel takes.
+#[test]
+fn a_referenced_image_of_the_earlier_md_stays() {
+    let _off = super::fake::without_read_model();
+    let (caller, mut system) = hosts(doc("application/pdf", &[], Some(("docling", 1)), &["i0", "i1"]));
+    system.images = vec!["i0".into(), "i1".into()];
+    system
+        .referrers
+        .borrow_mut()
+        .push(("task-x".into(), "tasks:Task".into(), "concerns".into(), "i1".into()));
+    let out = render(&caller, &system, &ok_params(), NOW).unwrap();
+    assert_eq!(out["referenced"]["count"], 1, "{out}");
+    let ops = system.ops();
+    assert_eq!(crate::blocked::deleted_ids(&ops), vec!["i0"]);
+    assert!(!ops.iter().any(|o| o["id"] == "i1"));
+    assert!(!system.poisoned.get());
+}

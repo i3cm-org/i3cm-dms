@@ -1132,6 +1132,9 @@ pub struct Report {
     pub unmarked_ids: Vec<String>,
     /// The first [`MAX_FAILED_IDS`] objects counted in `failed`, each once.
     pub failed_ids: Vec<String>,
+    /// Objects the steps left in place, in this call, because live references point at them
+    /// (parts, records, marks; see [`crate::blocked`]): answered as `referenced`.
+    pub referenced: crate::blocked::Blocked,
 }
 
 impl Report {
@@ -1439,6 +1442,7 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
         }
     }
     list_readable(caller, &mut out);
+    run.report.referenced.answer(&mut out, crate::blocked::Reader::Caller(caller));
     Ok(out)
 }
 
@@ -1905,10 +1909,25 @@ fn budget(step: Step) -> (usize, usize) {
 
 /// Deletes a mark whose object came through in the step the mark names, read first: its task part
 /// is detached in the same order before the delete.
+/// A mark a live reference points at stays, counted in `referenced`.
 fn clear_mark(system: &dyn Host, run: &mut Run, mark: &str) -> Result<(), String> {
-    system.order(&Value::Array(task::read_delete_ops(system, mark)?))?;
+    if !delete_unreferenced(system, run, task::read_delete_ops(system, mark)?)? {
+        return Ok(());
+    }
     run.report.failures_cleared += 1;
     Ok(())
+}
+
+/// `ops` in one order as `system`, without the deletions live references stand in the way of
+/// ([`crate::blocked::guard`]; counted in `referenced`); whether anything was deleted.
+fn delete_unreferenced(system: &dyn Host, run: &mut Run, ops: Vec<Value>) -> Result<bool, String> {
+    let (ops, referenced) = crate::blocked::guard(system, ops);
+    run.report.referenced.extend(referenced);
+    let deletes = task::deletions(&ops) > 0;
+    if !ops.is_empty() {
+        system.order(&Value::Array(ops))?;
+    }
+    Ok(deletes)
 }
 
 /// Whether `id` in `step` is the object a failed call failed on: then it is passed over and
@@ -1984,9 +2003,11 @@ fn object_failed(start: &Cursor, pass: u32, step: Step, id: &str, tries: u64, ca
 /// but cannot bring it over (it wrote nothing, and the object stays in the step's search).
 fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usize, bool), String> {
     if step == Step::ClearFailures {
-        // a final mark carries the task of its role: detached first, in the same order
-        system.order(&Value::Array(task::read_delete_ops(system, id)?))?;
-        run.report.failures_cleared += 1;
+        // a final mark carries the task of its role: detached first, in the same order; a mark a
+        // live reference points at stays
+        if delete_unreferenced(system, run, task::read_delete_ops(system, id)?)? {
+            run.report.failures_cleared += 1;
+        }
         return Ok((0, false));
     }
     let view = match system.get(id) {
@@ -2311,6 +2332,7 @@ fn pending_step(system: &dyn Host, run: &mut Run, id: &str) -> Result<bool, Stri
         system.order(&crate::records::settle_order(ops, &[(id, &done)]))?;
         run.moved += 1;
     }
+    run.report.referenced.extend(done.referenced.clone());
     run.report.pending_removed += done.removed;
     run.report.pending_staled += done.staled;
     run.report.pending_cleared += u64::from(done.cleared);
@@ -2789,6 +2811,13 @@ fn unpack_types(system: &dyn Host, run: &mut Run, step: Step, record: &str, rv: 
     let Some(doc) = at("documentId").and_then(Value::as_str) else {
         return Ok(true);
     };
+    // a record a live reference points at stays, counted in `referenced`: it is not brought
+    // over (the types at the archive would go with a record that stays)
+    let held = crate::blocked::among(system, &[record.to_string()]);
+    if !held.is_empty() {
+        run.report.referenced.extend(held);
+        return Ok(true);
+    }
     // a task part on the record is detached first, in the same order
     let delete = task::delete_ops(record, rv);
     let mut versions = Map::new();
@@ -2824,8 +2853,11 @@ fn unpack_types(system: &dyn Host, run: &mut Run, step: Step, record: &str, rv: 
         // call; a record with more stays for the next run
         let mut batches = 0;
         loop {
-            let parts = crate::unpack::leftovers(system, doc, current.as_deref(), &gone)?;
+            let mut parts = crate::unpack::leftovers(system, doc, current.as_deref(), &gone)?;
             run.report.types_parts_deleted += parts.deleted as u64;
+            // a part a live reference points at stays, as a frozen one, and is not planned again
+            gone.extend(parts.referenced.ids().map(String::from));
+            run.report.referenced.extend(std::mem::take(&mut parts.referenced));
             if !parts.more {
                 ops.extend(parts.ops);
                 break;

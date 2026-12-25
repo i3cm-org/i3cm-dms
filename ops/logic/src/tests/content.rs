@@ -721,3 +721,24 @@ fn a_standing_mark_follows_the_current_content() {
         vec![json!({ "op": "update", "id": ID, "types": { "dms:Document": { "contentPending": null } } })]
     );
 }
+
+/// An image of the earlier `md` that a live reference points at stays, as a frozen one, and is
+/// named; the new content goes through and the other images go.
+#[test]
+fn a_referenced_image_is_kept_when_the_content_is_replaced() {
+    let f = with_records(
+        Fake::new(view(None, "application/pdf", &["dms:md"], &["i1", "i2"], false))
+            .with("i1", image("i1", false))
+            .with("i2", image("i2", false)),
+        vec![rrec()],
+    );
+    f.referrers
+        .borrow_mut()
+        .push(("task-x".into(), "tasks:Task".into(), "concerns".into(), "i1".into()));
+    let out = run(&f);
+    assert_eq!(out["imagesDeleted"], json!(1), "{out}");
+    assert_eq!(out["referenced"], json!({ "count": 1, "items": [{ "id": "i1", "by": 1 }] }));
+    let ops = f.ops();
+    assert!(ops.contains(&json!({ "op": "delete", "id": "i2" })) && !ops.iter().any(|o| o["id"] == "i1"));
+    assert!(!f.poisoned.get());
+}

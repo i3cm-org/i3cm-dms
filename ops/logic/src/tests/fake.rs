@@ -150,6 +150,23 @@ pub struct Fake {
     pub guard_carriers: Option<Vec<String>>,
     /// The values of detached types, per object and type, shared with [`Fake::share_live`].
     pub detached: Rc<RefCell<Detached>>,
+    /// Live references of other objects, as `(holder, type, field, target)`: `blockers` answers
+    /// them, and an order is refused with `object.referenced` when one of them points into what
+    /// the orders of this identity deleted (with the parts and images of the deleted, from their
+    /// views), held by an object outside that set and not frozen, as the kernel checks at the end
+    /// of the order. The links of the module's own records (`dms:RenderRecord.document`,
+    /// `dms:UnpackRecord.document`) do not refuse: the hook `onGone`, which the test host does not
+    /// run, takes them. An `unlink` by end of the holder ends its references at that end.
+    pub referrers: RefCell<Vec<(String, String, String, String)>>,
+    /// Holders of `referrers` this identity may not read: `blockers` counts them in `more_hidden`
+    /// only.
+    pub hidden_referrers: Vec<String>,
+    /// `blockers` answers with this error (a trial refused for another reason).
+    pub refuse_blockers: Option<String>,
+    /// The ids `blockers` was asked, per question.
+    pub blockers_asked: RefCell<Vec<Vec<String>>>,
+    /// Objects the orders of this identity deleted.
+    pub deleted_by_orders: RefCell<std::collections::HashSet<String>>,
 }
 
 /// Ends of the types of the fake's objects that carry the names of ends of `tasks:Task`:
@@ -742,6 +759,23 @@ impl Host for Fake {
         }
         Ok(false)
     }
+    fn blockers(&self, ids: &[String]) -> Result<Value, String> {
+        self.blockers_asked.borrow_mut().push(ids.to_vec());
+        if let Some(e) = &self.refuse_blockers {
+            return Err(e.clone());
+        }
+        let mut all: Vec<String> = self.deleted_by_orders.borrow().iter().cloned().collect();
+        all.extend(ids.iter().cloned());
+        let set = self.deleted_set(all);
+        let standing = self.standing(&set);
+        let hidden = standing.iter().any(|(h, ..)| self.hidden_referrers.contains(h));
+        let named: Vec<Value> = standing
+            .iter()
+            .filter(|(h, ..)| !self.hidden_referrers.contains(h))
+            .map(|(h, t, f, x)| json!({ "object": h, "type": t, "field": f, "target": x }))
+            .collect();
+        Ok(json!({ "total": named.len(), "more_hidden": hidden, "blockers": named }))
+    }
     fn millis(&self) -> Option<u64> {
         let t = self.clock.get()?;
         self.clock.set(Some(t + self.tick_ms));
@@ -910,6 +944,7 @@ impl Host for Fake {
                 }
             }
         }
+        self.check_references(ops)?;
         self.check_task_marks(ops)?;
         self.check_rights(real)?;
         if self.live {
@@ -929,6 +964,76 @@ impl Host for Fake {
 }
 
 impl Fake {
+    /// `ids` with the parts and images of each, over all levels, from the views.
+    pub fn deleted_set(&self, ids: impl IntoIterator<Item = String>) -> std::collections::HashSet<String> {
+        let mut set = std::collections::HashSet::new();
+        let mut todo: Vec<String> = ids.into_iter().collect();
+        while let Some(id) = todo.pop() {
+            if !set.insert(id.clone()) {
+                continue;
+            }
+            let mut below: Vec<String> = vec![];
+            if let Some(v) = self.current(&id).or_else(|| self.views.get(&id).cloned()) {
+                below.extend(crate::view::listed(&v, crate::END_PARTS));
+                below.extend(crate::view::listed(&v, crate::END_IMAGES));
+            }
+            for end in [crate::END_PARTS, crate::END_IMAGES] {
+                below.extend(self.ends_of.get(&(id.clone(), end.to_string())).cloned().unwrap_or_default());
+            }
+            todo.extend(below);
+        }
+        set
+    }
+
+    /// The references of `referrers` that stand in the way of deleting `set`.
+    fn standing(&self, set: &std::collections::HashSet<String>) -> Vec<(String, String, String, String)> {
+        self.referrers
+            .borrow()
+            .iter()
+            .filter(|(h, _, _, t)| set.contains(t) && !set.contains(h) && !self.current(h).is_some_and(|v| crate::view::is_frozen(&v)))
+            .cloned()
+            .collect()
+    }
+
+    /// The kernel's check at the end of an order (see [`Fake::referrers`]).
+    fn check_references(&self, ops: &Value) -> Result<(), String> {
+        let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();
+        for op in list.iter().filter(|o| o["op"] == "unlink" && o["end"].is_string()) {
+            let (h, e) = (op["id"].as_str().unwrap_or(""), op["end"].as_str().unwrap_or(""));
+            self.referrers
+                .borrow_mut()
+                .retain(|(holder, _, field, _)| !(holder == h && field == e));
+        }
+        let deleting: Vec<String> = list
+            .iter()
+            .filter(|o| o["op"] == "delete")
+            .filter_map(|o| o["id"].as_str().map(String::from))
+            .collect();
+        if deleting.is_empty() || self.referrers.borrow().is_empty() {
+            return Ok(());
+        }
+        let mut all: Vec<String> = self.deleted_by_orders.borrow().iter().cloned().collect();
+        all.extend(deleting.iter().cloned());
+        let set = self.deleted_set(all);
+        let own = |t: &str, f: &str| (t == crate::RENDER_RECORD || t == crate::UNPACK_RECORD) && f == "document";
+        let standing: Vec<Value> = self
+            .standing(&set)
+            .into_iter()
+            .filter(|(_, t, f, _)| !own(t, f))
+            .map(|(h, t, f, x)| json!({ "object": h, "type": t, "field": f, "target": x }))
+            .collect();
+        if !standing.is_empty() {
+            self.poisoned.set(true);
+            return Err(error(
+                "object.referenced",
+                "live references point at what the order deletes",
+                json!({ "blockers": standing, "total": standing.len(), "more_hidden": false }),
+            ));
+        }
+        self.deleted_by_orders.borrow_mut().extend(deleting);
+        Ok(())
+    }
+
     /// The marks of an open task from `tasks` 0.8 ([`TASK_MARKS`]): the kernel asks `delete` on
     /// every type of an object it deletes, the marks included, which no carrier of `dms` holds. A
     /// `delete` of an object that carries one is refused (`rights.denied`, with `art`, `type` and

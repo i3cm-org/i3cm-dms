@@ -341,3 +341,32 @@ fn a_marked_document_keeps_only_a_caught_up_record_in_step() {
         f.ops()
     );
 }
+
+/// A record of the deleted document that a live reference points at (someone's task concerns it)
+/// is not deleted, which would make the kernel refuse the deletion of the document: its link to
+/// the document ends instead, the other records go, and the hook names it.
+#[test]
+fn a_referenced_record_of_a_deleted_document_lets_go_of_it() {
+    let f = carrier(
+        "application/zip",
+        &[],
+        vec![record(RR, RREC, json!({})), record(UR, "urec-1", json!({}))],
+    );
+    f.deleted_by_orders.borrow_mut().insert(ID.into());
+    f.referrers
+        .borrow_mut()
+        .push(("task-x".into(), "tasks:Task".into(), "concerns".into(), "urec-1".into()));
+    let out = on_gone(&f, &json!({ "id": ID, "filter": "stored", "deleted": true })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "deleted": 1, "referenced": { "count": 1, "items": [{ "id": "urec-1", "by": 1 }] } })
+    );
+    assert_eq!(
+        f.ops(),
+        vec![
+            json!({ "op": "delete", "id": RREC }),
+            json!({ "op": "unlink", "id": "urec-1", "end": "document" }),
+        ]
+    );
+    assert!(!f.poisoned.get());
+}

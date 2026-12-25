@@ -17,11 +17,20 @@
 //! Frozen parts are kept and counted; a part above a frozen one stays as well. `more` is set only
 //! when a deletable part remains: past the budget the walk goes on reading, without deleting,
 //! until it finds one. `kept` is complete only when `more` is false.
+//!
+//! **References.** A part that a live reference points at (a task that concerns it, a binder that
+//! holds it) would make the kernel refuse the whole batch. The batch planned is asked of the kernel
+//! first ([`crate::blocked`]); such a part is left out and named in `referenced`, and the walk is
+//! planned again without it, so that the budget goes to the others: as with a frozen part, the
+//! parts above it stay, its own parts go. The last of the [`crate::blocked::ROUNDS`] plans takes no
+//! part that was not asked about; when it deletes nothing, `more` is false and the rest stays for
+//! a later call.
 
 use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
+use crate::blocked::{Blocked, ROUNDS, deleted_ids, find};
 use crate::loose::{check_binding, is_loose_of};
 use crate::view::{all_ends, is_frozen, listed};
 use crate::{END_CONTAINER, END_CONTAINER_OF, END_IMAGES, END_LOOSE_PARTS, END_PARTS, Host, error};
@@ -46,6 +55,50 @@ pub struct Parts {
     pub kept: usize,
     /// Deletable parts remain after this batch: call again.
     pub more: bool,
+    /// Parts left out because live references point at them (see the module text).
+    pub referenced: Blocked,
+}
+
+/// Which parts one plan leaves out: those in `exclude`, and with `allow` every part not in it.
+struct Limits<'a> {
+    exclude: &'a HashSet<String>,
+    allow: Option<&'a HashSet<String>>,
+}
+
+/// Plans with [`find`] after each plan, leaving out what it finds (see the module text).
+fn guarded(system: &dyn Host, plan: &dyn Fn(&Limits) -> Result<Parts, String>) -> Result<Parts, String> {
+    let mut exclude: HashSet<String> = HashSet::new();
+    let mut referenced = Blocked::default();
+    let mut p = plan(&Limits {
+        exclude: &exclude,
+        allow: None,
+    })?;
+    for round in 1..=ROUNDS {
+        let asked = deleted_ids(&p.ops);
+        let found = find(system, &asked);
+        if found.is_empty() {
+            p.referenced = referenced;
+            return Ok(p);
+        }
+        exclude.extend(found.ids().map(String::from));
+        referenced.extend(found);
+        if round < ROUNDS {
+            p = plan(&Limits {
+                exclude: &exclude,
+                allow: None,
+            })?;
+        } else {
+            // the last plan: only parts asked about already
+            let allow: HashSet<String> = asked.into_iter().collect();
+            p = plan(&Limits {
+                exclude: &exclude,
+                allow: Some(&allow),
+            })?;
+            p.more = !p.ops.is_empty();
+        }
+    }
+    p.referenced = referenced;
+    Ok(p)
 }
 
 /// Plans the deletion of the parts of `archive` within `limit`, read as `system`; writes nothing.
@@ -57,6 +110,16 @@ pub fn plan_delete_parts(system: &dyn Host, archive: &str, limit: usize) -> Resu
 /// As [`plan_delete_parts`], but only the direct parts of `archive` for which `select` (id, view)
 /// holds, each with all of its own parts; the others are passed over and not counted.
 pub fn plan_delete_some(system: &dyn Host, archive: &str, limit: usize, select: &dyn Fn(&str, &Value) -> bool) -> Result<Parts, String> {
+    guarded(system, &|limits| plan_some_once(system, archive, limit, select, limits))
+}
+
+fn plan_some_once(
+    system: &dyn Host,
+    archive: &str,
+    limit: usize,
+    select: &dyn Fn(&str, &Value) -> bool,
+    limits: &Limits,
+) -> Result<Parts, String> {
     let view = system.get(archive)?;
     let mut walk = Walk {
         system,
@@ -67,6 +130,7 @@ pub fn plan_delete_some(system: &dyn Host, archive: &str, limit: usize, select: 
         seen: HashSet::from([archive.to_string()]),
         me: None,
         select,
+        limits,
     };
     walk.empty(archive, &view, 0)?;
     walk.out.deleted = crate::task::deletions(&walk.out.ops);
@@ -79,6 +143,10 @@ pub fn plan_delete_some(system: &dyn Host, archive: &str, limit: usize, select: 
 /// `containerOf` and `looseOf`); one that is not bound to the archive, or gone, is passed over.
 /// The cost is that of the listed parts and their own parts, whatever the size of the archive.
 pub fn plan_delete_listed(system: &dyn Host, archive: &str, ids: &[String], limit: usize) -> Result<Parts, String> {
+    guarded(system, &|limits| plan_listed_once(system, archive, ids, limit, limits))
+}
+
+fn plan_listed_once(system: &dyn Host, archive: &str, ids: &[String], limit: usize, limits: &Limits) -> Result<Parts, String> {
     let mut walk = Walk {
         system,
         limit,
@@ -88,6 +156,7 @@ pub fn plan_delete_listed(system: &dyn Host, archive: &str, ids: &[String], limi
         seen: HashSet::from([archive.to_string()]),
         me: None,
         select: &|_, _| true,
+        limits,
     };
     for part in ids {
         if !walk.seen.insert(part.clone()) {
@@ -141,6 +210,8 @@ struct Walk<'a> {
     me: Option<String>,
     /// Which direct parts of the archive are deleted.
     select: &'a dyn Fn(&str, &Value) -> bool,
+    /// Parts left out for references.
+    limits: &'a Limits<'a>,
 }
 
 impl Walk<'_> {
@@ -200,6 +271,10 @@ impl Walk<'_> {
         }
         let inner = self.empty(part, pv, depth + 1)?;
         if self.out.more || !inner {
+            return Ok(false);
+        }
+        // left out for references: its own parts went, it stays, and so does its whole
+        if self.limits.exclude.contains(part) || self.limits.allow.is_some_and(|a| !a.contains(part)) {
             return Ok(false);
         }
         // deletable now

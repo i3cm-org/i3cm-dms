@@ -1,5 +1,5 @@
 //! `render {id, contentHash, stage, outcome, tool, toolVersion?, pages?, chars?, tables?, note?, md?,
-//! images?: [{ticket, mediaType, name, page?, caption?}]} -> {id, tries, imagesKept?}`
+//! images?: [{ticket, mediaType, name, page?, caption?}]} -> {id, tries, imagesKept?, referenced?}`
 //!
 //! Stores the result of a renderer. `id` is the document; its rendering record
 //! (`dms:RenderRecord`, found by `documentId`) is the renderer's work item and lock. Renderers
@@ -39,6 +39,8 @@
 //! the new images (created in the document's first room, the kernel lists them in all its rooms;
 //! linked to the document, which renderers may not write), and `md`; the text hook cuts `mdplain`
 //! from it. A frozen image of the earlier `md` is kept, not deleted, and counted in `imagesKept`.
+//! An image of the earlier `md` that a live reference points at (a task that concerns it) stays as
+//! well, named in `referenced` ([`crate::blocked`]); the others go.
 //! More than 500 images of an earlier `md` to delete (frozen ones not counted) are refused
 //! (`dms.too_many_images`, no try counted); the module creates at most 500 per call, so only
 //! images from elsewhere reach that limit, and a clerk clears them with `retry`.
@@ -200,10 +202,16 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     if !view.get("content").is_some_and(Value::is_object) {
         // a second record was deleted on the way (`Start::Proceed`); the one kept goes now
         let ops: Vec<Value> = state.record().iter().flat_map(|(r, rv)| crate::task::delete_ops(r, rv)).collect();
-        system
-            .order(&Value::Array(ops))
-            .map_err(|e| with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;
-        return Ok(done(id, DONE_NO_CONTENT));
+        // a record a live reference points at stays, named in `referenced`
+        let (ops, referenced) = crate::blocked::guard(system, ops);
+        if !ops.is_empty() {
+            system
+                .order(&Value::Array(ops))
+                .map_err(|e| with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;
+        }
+        let mut out = done(id, DONE_NO_CONTENT);
+        referenced.answer(&mut out, crate::blocked::Reader::Caller(caller));
+        return Ok(out);
     }
     let media = media_type(view);
     if !handles(stage, media) {
@@ -354,10 +362,13 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         };
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
     }
+    // an image of the earlier md that a live reference points at stays, named in `referenced`
+    let (ops, referenced) = crate::blocked::guard(system, ops);
     if !ops.is_empty() {
         system.order(&Value::Array(ops))?;
     }
     let mut out = json!({ "id": id, "tries": if after { docling_tries } else { tries } });
+    referenced.answer(&mut out, crate::blocked::Reader::Caller(caller));
     if kept > 0 {
         out["imagesKept"] = json!(kept);
     }

@@ -7,6 +7,10 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * `dms:UnpackPendingFailure`) and facets that move with their host (`@movesWithHost`).
  * Since kernel 0.12.7: a facet added to a type with objects (`dms:ScanSource` requires
  * `dms:Channel`) is checked only where an order changes the object's types.
+ * Since 0.7.0-alpha.16 the code asks the kernel what stands in the way of a delete (`blockers`,
+ * WIT `i3cm:module@0.13.0`), which kernels from 0.13.0-beta.1 offer: an earlier 0.13.0 pre-release
+ * cannot load the component. `minKernel` names releases only, so it stays "0.13.0"; the release
+ * notes name the pre-release.
  * Requires the module `tasks` 0.7.0-alpha.11 or later (the attribute `role` of `tasks:Task`, set
  * only by the carrier of the module whose type the object carries, and its checks right after
  * each operation; the named filter `tasks:open` without `done` and `cancelled`; the refusal of
@@ -14,7 +18,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.15", minKernel: "0.13.0" };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.16", minKernel: "0.13.0" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the

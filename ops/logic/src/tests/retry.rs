@@ -981,3 +981,92 @@ fn sweep_records_skips_a_document_on_request() {
     let e = sweep_records(&caller, &system, &json!({ "after": "pending:", "skip": "yes" })).unwrap_err();
     assert!(e.contains("\"dms.bad_params\""), "{e}");
 }
+
+fn refer(f: &Fake, holder: &str, target: &str) {
+    f.referrers
+        .borrow_mut()
+        .push((holder.into(), "tasks:Task".into(), "concerns".into(), target.into()));
+}
+
+/// An image or record a live reference points at stays when `retry` clears the rendering: the
+/// other images go in the same order, which the kernel takes; the answer names the object for a
+/// caller who reads it (the counts are the carrier's) and its task part stays with it.
+#[test]
+fn retry_render_leaves_a_referenced_image_and_names_it() {
+    let view = doc("application/pdf", &["dms:md"], json!({ "images": ["i1", "i2", "i3"] }));
+    let image = |id: &str| json!({ "id": id, "types": [{ "type": "dms:Image" }], "parts": [] });
+    let system = carrier(view, vec![record(RR, RREC, ID, json!({ "mediaType": "application/pdf" }))])
+        .with("i1", image("i1"))
+        .with("i2", with_open_task(image("i2"), ""))
+        .with("i3", image("i3"));
+    refer(&system, "task-x", "i2");
+    // the clerk reads i2
+    let caller = clerk("r-a").with("i2", image("i2"));
+    let out = run(&caller, &system, "render").unwrap();
+    assert_eq!(out["referenced"], json!({ "count": 1, "items": [{ "id": "i2", "by": 1 }] }));
+    let ops = system.ops();
+    assert_eq!(crate::blocked::deleted_ids(&ops), vec!["i1", "i3"]);
+    assert!(
+        !ops.iter().any(|o| o["id"] == "i2"),
+        "nothing at i2, its task part neither: {ops:?}"
+    );
+    assert!(!system.poisoned.get());
+    // a clerk who cannot read it gets the count only
+    let system = carrier(
+        doc("application/pdf", &["dms:md"], json!({ "images": ["i2"] })),
+        vec![record(RR, RREC, ID, json!({ "mediaType": "application/pdf" }))],
+    )
+    .with("i2", image("i2"));
+    refer(&system, "task-x", "i2");
+    let out = run(&clerk("r-a"), &system, "render").unwrap();
+    assert_eq!(out["referenced"], json!({ "count": 1, "items": [] }));
+
+    // a record of a document without content
+    let mut view = doc("application/pdf", &[], json!({}));
+    view["content"] = Value::Null;
+    let system = carrier(view, vec![record(RR, RREC, ID, json!({ "mediaType": "application/pdf" }))]);
+    refer(&system, "task-x", RREC);
+    let out = run(&clerk("r-a"), &system, "render").unwrap();
+    assert_eq!(out["done"], "no_content");
+    assert_eq!(out["referenced"]["count"], 1);
+    assert!(system.orders.borrow().is_empty(), "nothing else to write");
+}
+
+/// `retry unpack`: a referenced part stays (named), the others and the record go, and the work is
+/// attached with the last batch.
+#[test]
+fn retry_unpack_leaves_a_referenced_part() {
+    let system = carrier(
+        doc("application/zip", &["dms:md"], json!({ "parts": ["p1", "p2"] })),
+        vec![record(UR, UREC, ID, json!({ "unpackOutcome": "ok" }))],
+    )
+    .with("p1", part("p1", ID, false))
+    .with("p2", part("p2", ID, false));
+    refer(&system, "task-x", "p1");
+    let out = run(&clerk("r-a"), &system, "unpack").unwrap();
+    assert_eq!(out, json!({ "id": ID, "kept": 0, "referenced": { "count": 1, "items": [] } }));
+    let ops = system.ops();
+    assert_eq!(crate::blocked::deleted_ids(&ops), vec!["p2", UREC]);
+    assert!(ops.iter().any(|o| o["op"] == "attach" && o["type"] == "dms:UnpackPending"));
+    assert!(!system.poisoned.get());
+}
+
+/// `sweepRecords`: a record without document that a live reference points at stays and is named;
+/// the others of the page go.
+#[test]
+fn sweep_records_leaves_a_referenced_record() {
+    let caller = clerk("r-dms");
+    let gone = |id: &str, doc: &str| json!({ "id": id, "types": [{ "type": RR }], "parts": [{ "type": RR, "attributes": { "documentId": doc } }], "references": {} });
+    let mut system = carrier(
+        doc("application/pdf", &[], json!({})),
+        vec![gone("rr-1", "gone-1"), gone("rr-3", "gone-3")],
+    );
+    system.rooms = json!({ "dms": "r-dms" });
+    refer(&system, "task-x", "rr-3");
+    let out = sweep_records(&caller, &system, &json!({})).unwrap();
+    assert_eq!(
+        out,
+        json!({ "deleted": 1, "referenced": { "count": 1, "items": [] }, "next": "unpack:" })
+    );
+    assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": "rr-1" })]);
+}

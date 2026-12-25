@@ -4,6 +4,41 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.16 (unreleased)
+
+Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
+
+### Changed
+
+- **Live references protect what they point at.** Kernel 0.13.0-beta.1 refuses a whole order
+  (`object.referenced`) that deletes an object a live object outside the order still points at.
+  Where the module deletes several objects in one call, it asks the kernel first with the new host
+  function `blockers` (as its carrier `system`), leaves the referenced objects in place and deletes
+  the rest, instead of having every deletion of the call fail:
+  - the deletion of parts (`retry` with `unpack`, the parts `addParts` replaces, the parts of
+    earlier content in `finishUnpack`, the step `openRuns` of `upgradeStock`): a referenced part
+    stays as a frozen one does (its own parts go, the parts above it stay), and the batch is
+    planned again without it so that the budget of 50 goes to the others;
+  - images and records in `retry` and `render`, records and loose objects in `sweepRecords`
+    (a marked document with a referenced record keeps its mark), images of the earlier content in
+    the hook `onContent`, failure marks and unpacking records in `upgradeStock` (a referenced
+    unpacking record is not brought over and counts as unmigratable);
+  - the hook `onGone`: a referenced record or loose object of the deleted document is not deleted
+    but lets go of the document (its `document`, `of` or `containerOf` link ends), so that the
+    deletion of the document goes through; `sweepRecords` takes it later. A referenced failure
+    mark stays.
+
+  The links of the module's own records to their document do not count: `onGone` takes them in the
+  same order. A question the kernel refuses for another reason leaves the delete as before.
+- New answer field `referenced: {count, items: [{id, by}]}` in `retry`, `sweepRecords`,
+  `upgradeStock`, `render`, `addParts`, `finishUnpack` and the hooks `onGone` and `onContent`:
+  `count` the objects left in place, `items` the first 10 the caller may read, `by` the number of
+  live references the carrier found (at least 1); the referencing objects are never named.
+- `deleteChannel` refuses a channel or room that live objects point at with the new error
+  `dms.referenced` (409, `params.count`), instead of the kernel's refusal.
+- The component is built against `i3cm:module@0.13.0` (before: `0.11.0`). `minKernel` stays
+  `0.13.0`: it names releases only.
+
 ## 0.7.0-alpha.15 (2026-12-25)
 
 ### Added

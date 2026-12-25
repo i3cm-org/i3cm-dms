@@ -38,6 +38,7 @@ render and unpack documents.
 | 0.7.0-alpha.13 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.14 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later; needed with `tasks` 0.8 | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.15 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later; needed with `tasks` 0.8 | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.16 (not released yet) | **0.13.0-beta.1 or later** (`minKernel` stays 0.13.0, which names releases only; the component does not load on 0.13.0-alpha.4 or earlier pre-releases); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -116,6 +117,29 @@ room.
 4. Frozen channels and frozen documents are left as they are.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
+
+## Upgrading to 0.7.0-alpha.16
+
+**Not released yet.** This version waits for kernel 0.13.0-beta.1 and is tagged only after it.
+
+From 0.7.0-alpha.15: upgrade the kernel to 0.13.0-beta.1 or later first, then the module. The
+component is built against `i3cm:module@0.13.0` and imports the host function `blockers`, which
+kernels before 0.13.0-beta.1 do not have: on 0.13.0-alpha.4 the kernel cannot load the component
+(a missing import is no condition the component can test for at run time). `minKernel` in the
+module declaration names releases only (`0.13.0`) and so cannot keep an earlier 0.13.0
+pre-release from installing it; check the kernel version by hand. No data changes and no new
+`upgradeStock` step.
+
+What changes in operation: kernel 0.13.0-beta.1 refuses an order that deletes something a live
+object still points at (`object.referenced`). Where `dms` deletes several objects in one call (the
+parts of an archive when it is unpacked again, images of an earlier `md`, records, failure marks)
+it now asks the kernel first and leaves such objects in place, named in the answer field
+`referenced`; the rest of the call goes through. A record or loose object of a deleted document
+that is referenced lets go of the document instead of being deleted, and `sweepRecords` takes it
+once the reference is gone. `deleteChannel` refuses a channel that live objects point at with
+`dms.referenced` (409). Monitoring that reads the answers of `sweepRecords` or `upgradeStock` may
+count `referenced.count`: a number that stays above zero means objects of someone else (tasks,
+binders, other modules) keep module objects alive; whoever holds the reference ends it.
 
 ## Upgrading to 0.7.0-alpha.15
 

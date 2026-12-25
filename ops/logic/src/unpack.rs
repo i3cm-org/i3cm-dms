@@ -97,6 +97,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value, json};
 
 use crate::archives::{ARCHIVE_SHA, detach_pending, has_failure, is_pending, part_sha, pending_sha};
+use crate::blocked::Reader;
 use crate::loose::{LOOSE_OF, MAX_PART_LEVEL, is_loose_of, part_form, place_in_rest};
 use crate::records::{DONE_NO_CONTENT, check_content, done};
 use crate::render::{has_data_uri, is_plain_name};
@@ -367,8 +368,10 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
             // more than one call deletes (parts inside replaced archives count): this call only
             // deletes, as the carrier; the same call again goes on
             system.order(&Value::Array(p.ops.clone()))?;
-            return Ok(json!({ "id": id, "partsDeleted": p.deleted, "partsMore": true,
-                "hint": "parts of earlier content are being deleted: send the same call again (a new idempotency key)" }));
+            let mut out = json!({ "id": id, "partsDeleted": p.deleted, "partsMore": true,
+                "hint": "parts of earlier content are being deleted: send the same call again (a new idempotency key)" });
+            p.referenced.answer(&mut out, Reader::Caller(caller));
+            return Ok(out);
         }
         p
     };
@@ -425,6 +428,7 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     if replacing.deleted > 0 {
         out["replaced"] = json!(replacing.deleted);
     }
+    replacing.referenced.answer(&mut out, Reader::Caller(caller));
     Ok(out)
 }
 
@@ -513,8 +517,10 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     let leftovers = leftovers(system, id, Some(&a.sha), &HashSet::new())?;
     if leftovers.more {
         system.order(&Value::Array(leftovers.ops.clone()))?;
-        return Ok(json!({ "id": id, "partsDeleted": leftovers.deleted, "partsMore": true,
-                          "hint": "parts of earlier content are being deleted; call finishUnpack again with the same parameters" }));
+        let mut out = json!({ "id": id, "partsDeleted": leftovers.deleted, "partsMore": true,
+                              "hint": "parts of earlier content are being deleted; call finishUnpack again with the same parameters" });
+        leftovers.referenced.answer(&mut out, Reader::Caller(caller));
+        return Ok(out);
     }
     // the archive's own content and that of the archives above it: a part with one of them is not
     // unpacked again, and the log says so
@@ -557,6 +563,7 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
         if deleted > 0 {
             out["partsDeleted"] = json!(deleted);
         }
+        leftovers.referenced.answer(&mut out, Reader::Caller(caller));
         return Ok(out);
     }
     let (count, bytes) = (counted.count, counted.bytes);
@@ -604,6 +611,7 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     if kept > 0 {
         out["partsKept"] = json!(kept);
     }
+    leftovers.referenced.answer(&mut out, Reader::Caller(caller));
     Ok(out)
 }
 
@@ -859,6 +867,8 @@ pub(crate) fn leftovers(system: &dyn Host, id: &str, keep: Option<&str>, skip: &
     };
     // per filter: `Some(after)` while pages are left to read
     let mut cursors: Vec<Option<Option<String>>> = filters.iter().map(|_| Some(None)).collect();
+    // parts left out for live references, over the pages
+    let mut referenced = crate::blocked::Blocked::default();
     for _ in 0..PAGES {
         let mut ids: Vec<String> = vec![];
         for (filter, cursor) in filters.iter().zip(cursors.iter_mut()) {
@@ -890,17 +900,22 @@ pub(crate) fn leftovers(system: &dyn Host, id: &str, keep: Option<&str>, skip: &
         }
         let left = cursors.iter().any(Option::is_some);
         let mut p = crate::parts::plan_delete_listed(system, id, &ids, limit)?;
+        referenced.extend(std::mem::take(&mut p.referenced));
         if !p.ops.is_empty() || !left {
             // a full page may hide more: another batch, as this one deletes something
             if left {
                 p.more = true;
             }
+            p.referenced = referenced;
             return Ok(p);
         }
         // nothing deletable among these hits: page on past them
     }
     // more hits than one call pages through, none of them deletable: they stay
-    Ok(crate::parts::Parts::default())
+    Ok(crate::parts::Parts {
+        referenced,
+        ..Default::default()
+    })
 }
 
 /// The frozen parts of archive `id` of earlier content, which stay (at most a page of [`PAGE`]).

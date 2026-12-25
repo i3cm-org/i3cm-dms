@@ -10,7 +10,8 @@ logic in `ops/logic` with unit tests, a thin component in `ops/component`.
 Operations are called with `POST /v1/modules/dms/ops/<name>` and a JSON object
 of parameters; files are uploaded first and passed by their pickup ticket
 (see [Files and tickets](#files-and-tickets)). The module interface is
-`i3cm:module@0.11.0` (kernel 0.12.4 or later). Each call is one order: if any step fails, nothing is written.
+`i3cm:module@0.13.0` since 0.7.0-alpha.16 (with `blockers`: kernel 0.13.0-beta.1 or later; up to
+0.7.0-alpha.15 `i3cm:module@0.11.0`). Each call is one order: if any step fails, nothing is written.
 The caller's rights are checked first; what callers may not do themselves the
 operations do as the carriers `system` (profile `keeper`), `rooms` (profile
 `roomMaker`), `readers` (profile `readerGrantor`) and `facets` (profile
@@ -131,6 +132,57 @@ and name it in `skipped`.
   archives, call [`sweepRecords`](#sweeprecords) until it gives no `next`. A second record of the same kind for a document (possible
 until the kernel can make `documentId` unique) is deleted on the way.
 
+### Live references and deletes (since 0.7.0-alpha.16)
+
+Since kernel 0.13.0-beta.1 references protect their target: an order is refused as a whole
+(`object.referenced`, 409) when, at its end, a live object outside what the order deletes points
+at something it deletes (someone's `tasks:Task` that concerns a part, a binder whose `items`
+holds an image's document, any reference of another module). The module deletes many objects in
+one order, so one such reference would make all of them fail. Before such a batch it asks the
+kernel (host function `blockers`, as the identity that deletes, the carrier `system`), leaves the
+referenced objects out and goes on with the rest:
+
+- **What counts.** Every reference the kernel names, except the links of the module's own
+  records (`dms:RenderRecord.document`, `dms:UnpackRecord.document`): the hook `onGone` deletes
+  those records in the same order (or ends their link, below), so they never stand in the way.
+- **Which object.** A reference names the object of the deleted set it points at; a part or an
+  image deleted with a candidate is followed up along `container` or `document` to it. When the
+  answer cannot be attributed (references the carrier may not read, more than the kernel lists),
+  each candidate is asked on its own.
+- **Rounds.** An object left out may itself point at another candidate (a part that is the
+  original of another part's `duplicateOf`): the rest is asked again, at most four questions per
+  batch; what the last finds is left out without a further question.
+- **Parts.** In the deletion of the parts of an archive a referenced part stays as a frozen one
+  does: its own parts go, the parts above it stay, and the batch is planned again without it so
+  that the budget of 50 goes to parts that can go. The last plan of a call takes no new part;
+  when it deletes nothing, `more` is false and the rest stays for a later call.
+- **Another refusal.** When the kernel refuses the question for another reason (`object.frozen`,
+  `room.not_empty`, `object.not_found`, `blockers.unavailable`), nothing is left out: the delete
+  goes as before and the kernel decides.
+- **The answer.** An operation that left objects in place answers
+  `referenced: {count, items: [{id, by}]}`: `count` all of them, `items` the first 10 the caller
+  may read (asked with `get` as the caller, as for the id lists of `upgradeStock`), `by` the number
+  of live references the carrier found pointing at the object, at least 1. The referencing
+  objects are never named, nor counted by a caller's rights: the counts are the carrier's. The
+  hooks `onGone` and `onContent` name every id (their answer goes to the kernel); `retry` of a
+  gone document gives the count only. Absent when nothing was left in place.
+- **Where.** The deletion of parts (`retry` with `unpack`, the replaced parts of `addParts`, the
+  parts of earlier content of `finishUnpack`, the step `openRuns` of `upgradeStock`), the images
+  and records of `retry` (`render`), `render` (the images of the earlier `md`, the record of a
+  document without content), `sweepRecords` (records, loose objects, records of a marked document,
+  which then keeps its mark), the hooks `onGone` and `onContent` (images of the earlier content),
+  and `upgradeStock` (failure marks, unpacking records, records of the step `contentPending`). A
+  record of the module beyond the one kept (two records of one document) that is referenced stays
+  until a later call.
+- **One object asked for.** `deleteChannel` deletes one channel (with its room): when live
+  references point at either, it answers `dms.referenced` (409) with `params.count`, the number of
+  references, instead of the kernel's refusal; nothing is written.
+- **The rest of a batch** is unchanged: the order-size budgets (50 parts, 500 images, 50 records)
+  stay, and a detach of a task part in front of a delete goes with the delete it belongs to.
+
+Without the host function (a kernel before 0.13.0-beta.1) the component does not load: see the
+operator notes.
+
 ### Files and tickets
 
 Files reach the kernel before the call, through its upload (see the kernel's
@@ -209,7 +261,8 @@ reported only when the caller may read them.
 
 `{id, contentHash, stage, outcome, tool, toolVersion?, pages?, chars?, tables?,
 note?, md?, images?: [{ticket, mediaType, name, page?, caption?}]}` →
-`{id, tries, imagesKept?}` or `{id, done}`
+`{id, tries, imagesKept?, referenced?}` or `{id, done, referenced?}` (`referenced` since
+0.7.0-alpha.16, see [Live references and deletes](#live-references-and-deletes-since-070-alpha16))
 
 Stores a renderer's result for document `id` (the document, not its record);
 `stage` and `outcome` take the values of `mdStage` and `mdOutcome`.
@@ -358,7 +411,9 @@ drone's lock on the archive and `contentHash`.
 ### `addParts`
 
 `{id, parts: [{ticket?, mediaType, path, size, filename?, sha256?}], contentHash, tool?, toolVersion?}`
-→ `{parts: [{path, id, kept?} | {path, needsUpload}], replaced?}`, `{id, partsDeleted, partsMore}` or `{id, done}`
+→ `{parts: [{path, id, kept?} | {path, needsUpload}], replaced?, referenced?}`, `{id, partsDeleted, partsMore, referenced?}` or `{id, done}`
+(a replaced part that a live reference points at stays beside its replacement, see
+[Live references and deletes](#live-references-and-deletes-since-070-alpha16))
 
 Checked in this order, before anything is written:
 
@@ -420,8 +475,10 @@ archive among them are parts again.
 ### `finishUnpack`
 
 `{id, outcome, contentHash, tool?, toolVersion?, total?, notes?, note?, md?, next?}` →
-`{id, parts, bytes, partsDeleted?, partsKept?}`, `{id, partsDeleted, partsMore}`,
-`{id, more, next, counted, partsDeleted?}` or `{id, done}`
+`{id, parts, bytes, partsDeleted?, partsKept?, referenced?}`, `{id, partsDeleted, partsMore, referenced?}`,
+`{id, more, next, counted, partsDeleted?, referenced?}` or `{id, done}` (`referenced`: parts of
+earlier content left in place for live references, see
+[Live references and deletes](#live-references-and-deletes-since-070-alpha16))
 
 Closes the unpacking with `ok` (every file is a part) or `empty` (no files; refused with parts of
 the current content, `dms.unpack_outcome`). `failed` and `skipped` are refused
@@ -784,7 +841,9 @@ errors in the client contract
   while a page is read and moved. What a caller leaves is caught up by the steps
   `movedDocuments` and `movedChannels` of `upgradeStock`, which page by
   document id through a named filter.
-- **`deleteChannel`** `{id}` → `{id, room, readers}`,
+- **`deleteChannel`** `{id}` → `{id, room, readers}` (since 0.7.0-alpha.16 refused with
+  `dms.referenced`, 409, `params.count`, when live references point at the channel or its room;
+  see [Live references and deletes](#live-references-and-deletes-since-070-alpha16)),
   as the carrier `system`: the caller reads the channel (`object.not_found`
   otherwise), may write it and holds `create@dms:Channel` at the module room
   (`rights.denied`); a channel with a room `dms` made, also a scan source of an
@@ -1262,7 +1321,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 
 ### `retry`
 
-`{id, what}` → `{id, kept, more?}` or `{id, done}`
+`{id, what}` → `{id, kept, more?, referenced?}` or `{id, done, referenced?}`
 
 Starts rendering (`what: "render"`), unpacking (`what: "unpack"`) or, since
 0.7.0-alpha.15, the reading of an e-invoice (`what: "einvoice"`) of the
@@ -1382,7 +1441,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 
 ### `sweepRecords`
 
-`{after?, skip?}` → `{deleted, kept?, staled?, marksCleared?, relinked?, skipped?, fullScan?, next?}`
+`{after?, skip?}` → `{deleted, kept?, staled?, marksCleared?, relinked?, referenced?, skipped?, fullScan?, next?}`
 
 Deletes records whose document is gone, and loose images and parts whose whole
 is gone: ways that run no hooks (redacting, restoring, purging an object) can
@@ -1440,7 +1499,10 @@ more calls.
 
 `{next?, retryFailed?, skipMdplain?, only?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders, channels, readers, sourceAssignments, rooms, movedChannels,
 frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, unmigratable?,
-unmigratableIds?, passes?, more?, next?}`
+unmigratableIds?, passes?, referenced?, more?, next?}` (`referenced` since 0.7.0-alpha.16: what this
+call left in place for live references, see
+[Live references and deletes](#live-references-and-deletes-since-070-alpha16); a referenced
+unpacking record is not brought over and counts as unmigratable)
 
 Brings the stock of versions before 0.5 over to the records as objects of
 their own, one budgeted part per call, as the module's carrier `system`. For a
@@ -2002,8 +2064,9 @@ unpacking keeps the parts with the same bytes and replaces the others. Before
    unpacking record with `unpackState = stale`.
 
 The hook's answer: `changed`, `replaced`, `records`, and where it applies
-`pending` (the mark set), `imagesDeleted`, `imagesKept` (frozen images, which stay), `mediaTypeChanged` and `parts` (`stale` or
-`reconciledByUnpacking`).
+`pending` (the mark set), `imagesDeleted`, `imagesKept` (frozen images, which stay), `referenced` (since
+0.7.0-alpha.16: images a live reference points at, which stay as well, so that they never stop the
+content write), `mediaTypeChanged` and `parts` (`stale` or `reconciledByUnpacking`).
 
 ### Hook `checkArchives` (since 0.7.0)
 
@@ -2067,7 +2130,12 @@ expire. It also deletes the loose images and parts of the deleted document
 left out; deleting a
 loose part runs the hook for it in turn. The deletions count against the time
 limit of the deleting order. Records and loose objects left by ways without
-hooks, or beyond the 50, are cleared by `sweepRecords`.
+hooks, or beyond the 50, are cleared by `sweepRecords`. Since 0.7.0-alpha.16 a
+record or loose object that a live reference points at is not deleted (the
+deletion of the document would fail with it): its own link to the deleted
+document (`document`, `of`, `containerOf`) is ended instead, and
+`sweepRecords` takes it once the reference is gone; a referenced failure mark
+stays. The answer `{deleted, referenced?}` names them.
 
 ### Links without an operation
 
@@ -2137,6 +2205,7 @@ next step) and `status` (the HTTP status).
 | `dms.concern_not_readable` | 422 | `import`: the caller cannot read an object named in `concerns` (`params.concern`) |
 | `dms.too_many_duplicates` | 422 | `addParts`: too many documents with the paths of the call to check (`import` answered it up to 0.5.4 for more than 10,000 documents with the same content; since 0.6.0-alpha.1 it stores the document without `duplicateOf`) |
 | `dms.sweep_locked` | 409 | since 0.6.0-alpha.5: `sweepRecords` met a lock on a record of a marked document; `params.next` passes over it |
+| `dms.referenced` | 409 | since 0.7.0-alpha.16: `deleteChannel`: live references point at the channel or its room (`params.count`, none named); whoever holds such a reference ends it |
 | `dms.document_managed` | 409 | since 0.6.0-alpha.5: a create or update of a document that sets or empties `contentPending`, by anyone but the module's carriers (hook `guardDocument`) |
 | `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes`, `ingestRooms` or (since 0.7.0-alpha.6) `formerRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
 | `dms.not_in_channel` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`: the document is linked to no channel (`params.id`), also at a second call |

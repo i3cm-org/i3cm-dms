@@ -205,3 +205,98 @@ fn a_circle_of_parts_is_refused() {
     let e = plan_delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap_err();
     assert!(e.contains("dms.container_chain") && e.contains("archive.recursive"), "{e}");
 }
+
+fn refer(f: &Fake, holder: &str, type_: &str, field: &str, target: &str) {
+    f.referrers
+        .borrow_mut()
+        .push((holder.into(), type_.into(), field.into(), target.into()));
+}
+
+fn deleted(f: &Fake) -> Vec<String> {
+    crate::blocked::deleted_ids(&f.ops())
+}
+
+/// A part a live reference points at (someone's task concerns it) stays and is named; the rest
+/// of the batch is deleted in one order, which the kernel takes.
+#[test]
+fn a_referenced_part_stays_and_the_others_go() {
+    let f = flat(3);
+    refer(&f, "task-1", "tasks:Task", "concerns", "p2");
+    let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert_eq!((out.deleted, out.kept, out.more), (2, 0, false));
+    assert_eq!(out.referenced.items, vec![("p2".to_string(), 1)]);
+    assert_eq!(deleted(&f), vec!["p1", "p3"]);
+    assert!(!f.poisoned.get(), "the order went through");
+    assert_eq!(f.blockers_asked.borrow().len(), 2, "asked, then asked again without p2");
+}
+
+/// Below a referenced leaf the inner archive stays (it would take the leaf along), its other
+/// leaves go; a reference from another part that stays counts as well (round two), one of the
+/// module's own records does not (the hook on deleted documents takes it).
+#[test]
+fn a_referenced_leaf_keeps_its_wholes_and_holders_that_stay_count() {
+    let f = Fake::default()
+        .with(ARCHIVE, node(ARCHIVE, None, &["inner".into(), "p9".into(), "p8".into()]))
+        .with("inner", node("inner", Some(ARCHIVE), &["l1".into(), "l2".into()]))
+        .with("l1", node("l1", Some("inner"), &[]))
+        .with("l2", node("l2", Some("inner"), &[]))
+        .with("p9", node("p9", Some(ARCHIVE), &[]))
+        .with("p8", node("p8", Some(ARCHIVE), &[]));
+    refer(&f, "binder-1", "dms:Binder", "items", "l1");
+    // p9 is a duplicate of l1's whole: once `inner` stays, p9 is in the way of nothing, but p9
+    // pointing at p8 matters only if p9 stays: it goes, so p8 goes too
+    refer(&f, "p9", "dms:Document", "duplicateOf", "p8");
+    // a record of p8: taken by the hook, not in the way
+    refer(&f, "rec-8", "dms:RenderRecord", "document", "p8");
+    // l2 points at p9: l2 goes, so nothing stands in p9's way
+    refer(&f, "l2", "dms:Document", "duplicateOf", "p9");
+    let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert_eq!(out.referenced.items, vec![("l1".to_string(), 1)]);
+    assert_eq!(deleted(&f), vec!["l2", "p9", "p8"]);
+    assert!(!f.poisoned.get());
+
+    // a holder left out points at another part: that part stays too
+    f.orders.borrow_mut().clear();
+    f.deleted_by_orders.borrow_mut().clear();
+    f.referrers.borrow_mut().clear();
+    refer(&f, "task-1", "tasks:Task", "concerns", "p9");
+    refer(&f, "p9", "dms:Document", "duplicateOf", "p8");
+    let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert_eq!(out.referenced.items, vec![("p9".to_string(), 1), ("p8".to_string(), 1)]);
+    assert_eq!(deleted(&f), vec!["l1", "l2", "inner"]);
+    assert!(!f.poisoned.get());
+}
+
+/// References the carrier may not read: the kernel says only that there are more; each part is
+/// then asked on its own. A question the kernel refuses for another reason leaves the batch as
+/// it was, and the kernel decides.
+#[test]
+fn hidden_references_are_asked_part_by_part_and_a_refused_question_changes_nothing() {
+    let mut f = flat(3);
+    refer(&f, "secret", "other:Thing", "about", "p3");
+    f.hidden_referrers = vec!["secret".into()];
+    let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert_eq!(out.referenced.items, vec![("p3".to_string(), 1)]);
+    assert_eq!(deleted(&f), vec!["p1", "p2"]);
+
+    let mut f = flat(2);
+    f.refuse_blockers = Some(crate::error("blockers.unavailable", "no", json!({})));
+    let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert!(out.referenced.is_empty());
+    assert_eq!(deleted(&f), vec!["p1", "p2"]);
+}
+
+/// The budget goes to the parts that can go: with the first 50 parts referenced, the batch takes
+/// the next ones instead of deleting nothing.
+#[test]
+fn referenced_parts_do_not_use_the_budget() {
+    let f = flat(60);
+    for i in 1..=5 {
+        refer(&f, &format!("t{i}"), "tasks:Task", "concerns", &format!("p{i}"));
+    }
+    let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert_eq!(out.referenced.len(), 5);
+    assert_eq!((out.deleted, out.more), (50, true));
+    assert!(!deleted(&f).iter().any(|d| ["p1", "p2", "p3", "p4", "p5"].contains(&d.as_str())));
+    assert!(!f.poisoned.get());
+}

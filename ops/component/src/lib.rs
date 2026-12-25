@@ -53,6 +53,10 @@ impl dms_logic::Host for Kernel<'_> {
         self.0.text(id, text_type)
     }
 
+    fn blockers(&self, ids: &[String]) -> Result<Value, String> {
+        parse(self.0.blockers(ids)?)
+    }
+
     fn millis(&self) -> Option<u64> {
         // WASI monotonic clock, counted from the first reading in this instance
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

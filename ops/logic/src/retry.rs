@@ -25,6 +25,7 @@
 use serde_json::{Value, json};
 
 use crate::archives::{attach_pending, detach_pending, has_failure, is_pending, log_sha, pending_sha, update_pending};
+use crate::blocked::{Reader, guard};
 use crate::loose::{LOOSE_OF, check_binding, is_carriers, is_loose_of, loose_of};
 use crate::parts::{PARTS_PER_CALL, plan_delete_parts};
 use crate::records::{
@@ -261,22 +262,25 @@ pub fn retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
     };
     let view = system.get(&id)?;
     match what {
-        What::Render => retry_render(system, &id, &view),
-        What::Unpack => retry_unpack(system, &id, &view),
+        What::Render => retry_render(caller, system, &id, &view),
+        What::Unpack => retry_unpack(caller, system, &id, &view),
         What::EInvoice => retry_einvoice(system, &id, &view),
     }
 }
 
-fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, String> {
+fn retry_render(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value) -> Result<Value, String> {
     let media = if is_mail(view) { None } else { record_media_type(view) };
     let records = find_records(system, RENDER_RECORD, id)?;
     // without content there is nothing to render: the record goes, the texts stay
     if !view.get("content").is_some_and(Value::is_object) {
         let ops: Vec<Value> = records.iter().flat_map(|(r, rv)| crate::task::delete_ops(r, rv)).collect();
+        let (ops, referenced) = guard(system, ops);
         if !ops.is_empty() {
             system.order(&Value::Array(ops)).map_err(locked)?;
         }
-        return Ok(done(id, DONE_NO_CONTENT));
+        let mut out = done(id, DONE_NO_CONTENT);
+        referenced.answer(&mut out, Reader::Caller(caller));
+        return Ok(out);
     }
     let mut ops = vec![];
     match records.first() {
@@ -329,6 +333,8 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
     if has_type(view, RENDITION) && !is_frozen(view) {
         ops.push(json!({ "op": "detach", "id": id, "type": RENDITION }));
     }
+    // an image or extra record a live reference points at stays, named in `referenced`
+    let (ops, referenced) = guard(system, ops);
     system.order(&Value::Array(ops)).map_err(locked)?;
     // the record is on the current content now: new content it had not caught up with is settled
     let caught: Vec<&str> = records.first().map(|(r, _)| r.as_str()).into_iter().collect();
@@ -336,13 +342,14 @@ fn retry_render(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
     // starting again ends the task of a rendering given up: from a fresh read after the reset and
     // the hooks it ran (ending `md` runs the hook on `md`)
     let mut out = json!({ "id": id, "kept": kept });
+    referenced.answer(&mut out, Reader::Caller(caller));
     if let Some((r, _)) = records.first() {
         crate::task::answer(&mut out, crate::task::sync(system, crate::task::Kind::Render, r)?);
     }
     Ok(out)
 }
 
-fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, String> {
+fn retry_unpack(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value) -> Result<Value, String> {
     if has_failure(view) {
         return Err(failure_open(id));
     }
@@ -364,11 +371,14 @@ fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
         ));
     }
     let parts = plan_delete_parts(system, id, PARTS_PER_CALL)?;
+    let mut referenced = parts.referenced.clone();
     let mut ops = parts.ops.clone();
     if parts.more {
         // the parts go first, in batches; the work is attached with the last one
         system.order(&Value::Array(ops)).map_err(locked)?;
-        return Ok(json!({ "id": id, "kept": parts.kept, "more": true }));
+        let mut out = json!({ "id": id, "kept": parts.kept, "more": true });
+        referenced.answer(&mut out, Reader::Caller(caller));
+        return Ok(out);
     }
     // the records and the attached state of versions before 0.7.0 go
     ops.extend(records.iter().flat_map(|(r, rv)| crate::task::delete_ops(r, rv)));
@@ -396,13 +406,18 @@ fn retry_unpack(system: &dyn Host, id: &str, view: &Value) -> Result<Value, Stri
         // a document that is no archive (any more) keeps its texts
         ops.push(detach_pending(id));
     }
+    // a record a live reference points at stays (the parts were asked about with their plan)
+    let (ops, records_referenced) = guard(system, ops);
+    referenced.extend(records_referenced);
     if !ops.is_empty() {
         system.order(&Value::Array(ops)).map_err(locked)?;
     }
     if !records.is_empty() {
-        crate::records::settle(system, id, &[]).map_err(locked)?;
+        referenced.extend(crate::records::settle(system, id, &[]).map_err(locked)?.referenced);
     }
-    Ok(json!({ "id": id, "kept": parts.kept }))
+    let mut out = json!({ "id": id, "kept": parts.kept });
+    referenced.answer(&mut out, Reader::Caller(caller));
+    Ok(out)
 }
 
 /// The most characters of the note `dismiss` writes.
@@ -612,7 +627,7 @@ const SWEEP_KINDS: [(&str, &str); 5] = [
     (DOCUMENT, "pending"),
 ];
 
-/// `sweepRecords {after?} -> {deleted, kept?, next?}`: deletes, as the carrier `system`, for a
+/// `sweepRecords {after?} -> {deleted, kept?, referenced?, next?}`: deletes, as the carrier `system`, for a
 /// clerk in the module room ([`check_sweep`]), records whose document is gone and loose objects
 /// whose whole is gone. One page of at most [`SWEEP_PER_CALL`] objects per call, first of
 /// `dms:RenderRecord`, then of `dms:UnpackRecord`, then loose images, then loose parts; `next` is
@@ -635,6 +650,8 @@ const SWEEP_KINDS: [(&str, &str); 5] = [
 ///   carrier. An image or document without `looseOf`, or not created by the carrier, is never
 ///   touched, whatever it lacks. A frozen loose object whose
 ///   whole is gone stays and is counted in `kept` (deleting it would fail the whole batch).
+/// * A record or loose object that a live reference points at stays and is named in `referenced`
+///   ([`crate::blocked`]); the others of the page go. It comes back in the next full pass.
 pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let after = check_sweep(caller, params)?;
     // `skip: true`: the first marked document after `after` that needs a write is passed over (a
@@ -666,6 +683,7 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     let mut staled = 0;
     let mut relinked = 0;
     let mut settled_deletes = 0;
+    let mut referenced = crate::blocked::Blocked::default();
     let mut full_scan = false;
     let next_page = if name == "pending" {
         let page = query_page(
@@ -680,6 +698,7 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         let mut next = page.next.clone();
         for (d, _, _) in &page.records {
             let (o, done) = crate::records::settle_ops(system, d, &[])?;
+            referenced.extend(done.referenced.clone());
             if o.is_empty() {
                 continue;
             }
@@ -746,6 +765,9 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         }
         page.next
     };
+    // a record or loose object a live reference points at stays, named in `referenced`
+    let (ops, page_referenced) = guard(system, ops);
+    referenced.extend(page_referenced);
     let deleted = ops.iter().filter(|o| o["op"] == "delete").count() + settled_deletes;
     if !ops.is_empty() {
         system.order(&Value::Array(ops)).map_err(locked)?;
@@ -767,6 +789,7 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     if relinked > 0 {
         out["relinked"] = json!(relinked);
     }
+    referenced.answer(&mut out, Reader::Caller(caller));
     if let Some(s) = skipped {
         out["skipped"] = json!(s);
     }
