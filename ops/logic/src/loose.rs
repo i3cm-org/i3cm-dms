@@ -560,16 +560,28 @@ pub fn check_loose_writes(caller: &dyn Host, id: &str, taken: &[String]) -> Resu
 /// most `limit` deletions; frozen ones are left out (deleting them would fail the whole order). A
 /// task part on one is detached first, in the same order (not counted).
 pub fn loose_deletions(system: &dyn Host, id: &str, limit: usize) -> Result<Vec<Value>, String> {
+    Ok(loose_gone(system, id, limit, 0)?.0)
+}
+
+/// A loose object and the end it holds at its whole.
+pub type Unlink = (String, &'static str);
+
+/// As [`loose_deletions`], and for up to `unlink` loose objects past `limit` the end each holds at
+/// the gone whole (`of` of an image, `containerOf` of a part) as `(id, end)`: the hook ends that
+/// link and leaves the delete to `sweepRecords`.
+pub fn loose_gone(system: &dyn Host, id: &str, limit: usize, unlink: usize) -> Result<(Vec<Value>, Vec<Unlink>), String> {
     let mut ops = vec![];
+    let mut beyond = vec![];
     let mut deleted = 0;
     let me = system.me()?;
     let filter = format!("{LOOSE_OF} = {}", quote(id));
     for type_ in [IMAGE, DOCUMENT] {
+        let end = if type_ == IMAGE { END_OF } else { END_CONTAINER_OF };
         let mut after: Option<String> = None;
         // frozen ones are passed over; a few pages at most
         for _ in 0..GONE_PAGES {
-            if deleted >= limit {
-                return Ok(ops);
+            if deleted >= limit && beyond.len() >= unlink {
+                return Ok((ops, beyond));
             }
             let mut q = json!({ "where": filter, "limit": GONE_PAGE });
             if let Some(a) = &after {
@@ -583,17 +595,22 @@ pub fn loose_deletions(system: &dyn Host, id: &str, limit: usize) -> Result<Vec<
                 .flatten()
                 .filter_map(|v| v.get("id").and_then(Value::as_str))
             {
-                if deleted >= limit {
-                    return Ok(ops);
+                if deleted >= limit && beyond.len() >= unlink {
+                    return Ok((ops, beyond));
                 }
                 let view = match system.get(o) {
                     Ok(v) => v,
                     Err(e) if is_not_found(&e) => continue,
                     Err(e) => return Err(e),
                 };
-                if is_loose_of(&view, id, &me) && !is_frozen(&view) {
+                if !is_loose_of(&view, id, &me) || is_frozen(&view) {
+                    continue;
+                }
+                if deleted < limit {
                     ops.extend(crate::task::delete_ops(o, &view));
                     deleted += 1;
+                } else if listed(&view, end).iter().any(|w| w == id) {
+                    beyond.push((o.to_string(), end));
                 }
             }
             match page.get("next").and_then(Value::as_str) {
@@ -602,7 +619,7 @@ pub fn loose_deletions(system: &dyn Host, id: &str, limit: usize) -> Result<Vec<
             }
         }
     }
-    Ok(ops)
+    Ok((ops, beyond))
 }
 
 const GONE_PAGE: u32 = 50;

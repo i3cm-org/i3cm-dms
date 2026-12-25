@@ -155,14 +155,17 @@ pub struct Fake {
     /// the orders of this identity deleted (with the parts and images of the deleted, from their
     /// views), held by an object outside that set and not frozen, as the kernel checks at the end
     /// of the order. The links of the module's own records (`dms:RenderRecord.document`,
-    /// `dms:UnpackRecord.document`) do not refuse: the hook `onGone`, which the test host does not
-    /// run, takes them. An `unlink` by end of the holder ends its references at that end.
+    /// `dms:UnpackRecord.document`) to a document with content do not refuse: the hook `onGone`,
+    /// which the test host does not run, takes them. An `unlink` by end of the holder ends its references at that end.
     pub referrers: RefCell<Vec<(String, String, String, String)>>,
     /// Holders of `referrers` this identity may not read: `blockers` counts them in `more_hidden`
     /// only.
     pub hidden_referrers: Vec<String>,
     /// `blockers` answers with this error (a trial refused for another reason).
     pub refuse_blockers: Option<String>,
+    /// `blockers` answers questions about at most this many ids with an error (a trial refused for
+    /// another reason, met only by the smaller questions of halving); 0: never.
+    pub refuse_small_blockers: usize,
     /// The ids `blockers` was asked, per question.
     pub blockers_asked: RefCell<Vec<Vec<String>>>,
     /// Objects the orders of this identity deleted.
@@ -764,6 +767,9 @@ impl Host for Fake {
         if let Some(e) = &self.refuse_blockers {
             return Err(e.clone());
         }
+        if ids.len() <= self.refuse_small_blockers {
+            return Err(error("object.not_found", "no such object", json!({})));
+        }
         let mut all: Vec<String> = self.deleted_by_orders.borrow().iter().cloned().collect();
         all.extend(ids.iter().cloned());
         let set = self.deleted_set(all);
@@ -1015,11 +1021,18 @@ impl Fake {
         let mut all: Vec<String> = self.deleted_by_orders.borrow().iter().cloned().collect();
         all.extend(deleting.iter().cloned());
         let set = self.deleted_set(all);
-        let own = |t: &str, f: &str| (t == crate::RENDER_RECORD || t == crate::UNPACK_RECORD) && f == "document";
+        // the hook on deleted documents with content takes the records
+        let with_content = |x: &str| {
+            self.current(x)
+                .or_else(|| self.views.get(x).cloned())
+                .is_some_and(|v| v.get("content").is_some_and(Value::is_object))
+        };
+        let own =
+            |t: &str, f: &str, x: &str| (t == crate::RENDER_RECORD || t == crate::UNPACK_RECORD) && f == "document" && with_content(x);
         let standing: Vec<Value> = self
             .standing(&set)
             .into_iter()
-            .filter(|(_, t, f, _)| !own(t, f))
+            .filter(|(_, t, f, x)| !own(t, f, x))
             .map(|(h, t, f, x)| json!({ "object": h, "type": t, "field": f, "target": x }))
             .collect();
         if !standing.is_empty() {

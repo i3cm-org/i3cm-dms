@@ -38,7 +38,7 @@ render and unpack documents.
 | 0.7.0-alpha.13 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.14 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later; needed with `tasks` 0.8 | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.15 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later; needed with `tasks` 0.8 | `i3cm:module@0.11.0` |
-| 0.7.0-alpha.16 (not released yet) | **0.13.0-beta.1 or later** (`minKernel` stays 0.13.0, which names releases only; the component does not load on 0.13.0-alpha.4 or earlier pre-releases); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.7.0-alpha.16 (not released yet) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -124,10 +124,9 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 
 From 0.7.0-alpha.15: upgrade the kernel to 0.13.0-beta.1 or later first, then the module. The
 component is built against `i3cm:module@0.13.0` and imports the host function `blockers`, which
-kernels before 0.13.0-beta.1 do not have: on 0.13.0-alpha.4 the kernel cannot load the component
-(a missing import is no condition the component can test for at run time). `minKernel` in the
-module declaration names releases only (`0.13.0`) and so cannot keep an earlier 0.13.0
-pre-release from installing it; check the kernel version by hand. No data changes and no new
+kernels before 0.13.0-beta.1 do not have. `minKernel` in the module declaration is
+`0.13.0-beta.1`, so an earlier kernel (0.13.0-alpha.4 included) refuses the package cleanly with
+`module.kernel_too_old` instead of failing to load the component. No data changes and no new
 `upgradeStock` step.
 
 What changes in operation: kernel 0.13.0-beta.1 refuses an order that deletes something a live
@@ -137,9 +136,33 @@ it now asks the kernel first and leaves such objects in place, named in the answ
 `referenced`; the rest of the call goes through. A record or loose object of a deleted document
 that is referenced lets go of the document instead of being deleted, and `sweepRecords` takes it
 once the reference is gone. `deleteChannel` refuses a channel that live objects point at with
-`dms.referenced` (409). Monitoring that reads the answers of `sweepRecords` or `upgradeStock` may
-count `referenced.count`: a number that stays above zero means objects of someone else (tasks,
-binders, other modules) keep module objects alive; whoever holds the reference ends it.
+`dms.referenced` (409).
+
+- **Monitoring.** Answers of `sweepRecords` and `upgradeStock` may carry `referenced: {count,
+  items, moreHidden?, more?}`. `count` counts only what the calling account may read;
+  `moreHidden: true` says the module's carrier saw more. A `referenced` that keeps coming back
+  means objects of someone else (tasks, binders, other modules) keep module objects alive; whoever
+  holds the reference ends it, and the next call takes the object.
+- **`referenced.more`.** One call asks the kernel at most 16 questions about references (references
+  the carrier may not read cost several questions each). Once they are spent, the call deletes only
+  what was proven free and answers `referenced.more: true`; calling again goes on. Where the
+  parts of an archive are deleted, a call that deletes nothing because referenced parts fill the
+  whole page it asked about answers `more: false` with `referenced.more: true`: calling again
+  does not help until the references end.
+- **Direct deletes.** A person or module that deletes a document directly gets the kernel's
+  refusal `object.referenced` when someone else's object points at the document or one of its
+  parts; `dms` does not soften that (it is the protection the kernel adds). For the module's own
+  objects of the document the hook on deleted documents makes way: it deletes up to 20 records of
+  a kind and 50 loose images and parts, ends the link to the document of up to 400 more of each
+  (`sweepRecords` deletes them later), and ends the link of a referenced one instead of deleting
+  it. Only an archive with more own objects than that is refused for them; run `sweepRecords`
+  and delete it again. A record of the module that links a document without content is not covered by
+  the hook (it runs for documents with content only) and counts as a reference.
+- **`upgradeStock` and a referenced unpacking record.** Such a record is not brought over (its
+  types would go with a record that stays): it is counted in `referenced` and as unmigratable, and
+  the archive keeps working through the record. Way out: whoever holds the reference (for example
+  the owner of a task that concerns the record) ends it; the next run of `upgradeStock` finds the
+  record again and brings it over.
 
 ## Upgrading to 0.7.0-alpha.15
 

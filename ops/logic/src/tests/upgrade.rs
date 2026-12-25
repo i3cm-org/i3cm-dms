@@ -3819,8 +3819,7 @@ fn a_referenced_leftover_part_stays_while_the_record_comes_over() {
         .push(("task-x".into(), "tasks:Task".into(), "concerns".into(), "zp1".into()));
     let seen = upgrade_referenced(&mut f, json!({}));
     assert!(
-        seen.iter()
-            .any(|r| r["count"] == 1 && r["items"] == json!([{ "id": "zp1", "by": 1 }])),
+        seen.iter().any(|r| r["count"] == 1 && r["items"] == json!([{ "id": "zp1" }])),
         "{seen:?}"
     );
     assert!(f.views.contains_key("zp1") && !f.views.contains_key("zp2"));
@@ -3847,6 +3846,6 @@ fn a_referenced_mark_stays_when_the_marks_are_cleared() {
         .borrow_mut()
         .push(("task-x".into(), "tasks:Task".into(), "concerns".into(), "uf1".into()));
     let seen = upgrade_referenced(&mut f, json!({ "retryFailed": true }));
-    assert!(seen.iter().any(|r| r["items"] == json!([{ "id": "uf1", "by": 1 }])), "{seen:?}");
+    assert!(seen.iter().any(|r| r["items"] == json!([{ "id": "uf1" }])), "{seen:?}");
     assert!(f.views.contains_key("uf1"), "the mark stays");
 }

@@ -1470,7 +1470,11 @@ fn a_referenced_image_of_the_earlier_md_stays() {
         .borrow_mut()
         .push(("task-x".into(), "tasks:Task".into(), "concerns".into(), "i1".into()));
     let out = render(&caller, &system, &ok_params(), NOW).unwrap();
-    assert_eq!(out["referenced"]["count"], 1, "{out}");
+    assert_eq!(
+        (&out["referenced"]["count"], &out["referenced"]["moreHidden"]),
+        (&json!(0), &json!(true)),
+        "{out}"
+    );
     let ops = system.ops();
     assert_eq!(crate::blocked::deleted_ids(&ops), vec!["i0"]);
     assert!(!ops.iter().any(|o| o["id"] == "i1"));

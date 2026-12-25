@@ -22,7 +22,7 @@ jobs:
       rust-toolchain: stable
       typecat: true
       # The kernel the module is checked against: the tag of pre-release 0.13.0-alpha.4 (commit 1af1628),
-      # which counts as release 0.13.0 for minKernel (types, typecat, the kernel's model). The
+      # of the release 0.13.0 that minKernel 0.13.0-beta.1 belongs to (types, typecat, the kernel's model). The
       # component uses WIT i3cm:module@0.13.0 with the host function `blockers` of 0.13.0-beta.1,
       # so it does not load into that kernel; no job here loads it. Move this pin to the tag
       # v0.13.0-beta.1 once it exists.
@@ -57,10 +57,14 @@ jobs:
           want=$(sed -n 's/^i3cm-core = .*rev = "\([0-9a-f]*\)".*/\1/p' tools/catalog-check/Cargo.toml)
           have=$(git -C .i3cm-kernel rev-parse HEAD)
           [ "$want" = "$have" ] || { echo "::error::tools/catalog-check uses $want, the kernel tag is $have"; exit 1; }
-          min=$(sed -n 's/.*minKernel: "\([0-9.]*\)".*/\1/p' i3cm/module.ts)
+          # minKernel may name a pre-release (0.13.0-beta.1); the release both belong to is compared,
+          # so the pin may stay on an earlier pre-release of it until the one named is tagged: this
+          # job loads the catalog, not the component
+          min=$(sed -n 's/.*minKernel: "\([0-9][0-9a-z.-]*\)".*/\1/p' i3cm/module.ts)
+          [ -n "$min" ] || { echo "::error::no minKernel in i3cm/module.ts"; exit 1; }
           refs=$(sed -n 's/^ *\(kernel-ref\|ref\): \(v[0-9][0-9a-z.-]*\).*/\2/p' .github/workflows/ci.yml | sort -u)
           [ "$(printf '%s\n' "$refs" | wc -l)" = 1 ] || { echo "::error::kernel refs in ci.yml differ: $refs"; exit 1; }
-          [ "${refs%%-*}" = "v$min" ] || { echo "::error::minKernel $min, kernel refs in ci.yml: $refs"; exit 1; }
+          [ "${refs%%-*}" = "v${min%%-*}" ] || { echo "::error::minKernel $min, kernel refs in ci.yml: $refs"; exit 1; }
       - name: Catalog with the module's part
         env:
           # the required module tasks, the same package as module-deps of the job ci

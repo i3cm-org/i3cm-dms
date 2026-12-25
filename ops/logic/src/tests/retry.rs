@@ -1003,7 +1003,7 @@ fn retry_render_leaves_a_referenced_image_and_names_it() {
     // the clerk reads i2
     let caller = clerk("r-a").with("i2", image("i2"));
     let out = run(&caller, &system, "render").unwrap();
-    assert_eq!(out["referenced"], json!({ "count": 1, "items": [{ "id": "i2", "by": 1 }] }));
+    assert_eq!(out["referenced"], json!({ "count": 1, "items": [{ "id": "i2" }] }));
     let ops = system.ops();
     assert_eq!(crate::blocked::deleted_ids(&ops), vec!["i1", "i3"]);
     assert!(
@@ -1019,7 +1019,7 @@ fn retry_render_leaves_a_referenced_image_and_names_it() {
     .with("i2", image("i2"));
     refer(&system, "task-x", "i2");
     let out = run(&clerk("r-a"), &system, "render").unwrap();
-    assert_eq!(out["referenced"], json!({ "count": 1, "items": [] }));
+    assert_eq!(out["referenced"], json!({ "count": 0, "items": [], "moreHidden": true }));
 
     // a record of a document without content
     let mut view = doc("application/pdf", &[], json!({}));
@@ -1028,7 +1028,7 @@ fn retry_render_leaves_a_referenced_image_and_names_it() {
     refer(&system, "task-x", RREC);
     let out = run(&clerk("r-a"), &system, "render").unwrap();
     assert_eq!(out["done"], "no_content");
-    assert_eq!(out["referenced"]["count"], 1);
+    assert_eq!(out["referenced"], json!({ "count": 0, "items": [], "moreHidden": true }));
     assert!(system.orders.borrow().is_empty(), "nothing else to write");
 }
 
@@ -1044,7 +1044,10 @@ fn retry_unpack_leaves_a_referenced_part() {
     .with("p2", part("p2", ID, false));
     refer(&system, "task-x", "p1");
     let out = run(&clerk("r-a"), &system, "unpack").unwrap();
-    assert_eq!(out, json!({ "id": ID, "kept": 0, "referenced": { "count": 1, "items": [] } }));
+    assert_eq!(
+        out,
+        json!({ "id": ID, "kept": 0, "referenced": { "count": 0, "items": [], "moreHidden": true } })
+    );
     let ops = system.ops();
     assert_eq!(crate::blocked::deleted_ids(&ops), vec!["p2", UREC]);
     assert!(ops.iter().any(|o| o["op"] == "attach" && o["type"] == "dms:UnpackPending"));
@@ -1066,7 +1069,7 @@ fn sweep_records_leaves_a_referenced_record() {
     let out = sweep_records(&caller, &system, &json!({})).unwrap();
     assert_eq!(
         out,
-        json!({ "deleted": 1, "referenced": { "count": 1, "items": [] }, "next": "unpack:" })
+        json!({ "deleted": 1, "referenced": { "count": 0, "items": [], "moreHidden": true }, "next": "unpack:" })
     );
     assert_eq!(system.ops(), vec![json!({ "op": "delete", "id": "rr-1" })]);
 }

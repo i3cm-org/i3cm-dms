@@ -737,7 +737,7 @@ fn a_referenced_image_is_kept_when_the_content_is_replaced() {
         .push(("task-x".into(), "tasks:Task".into(), "concerns".into(), "i1".into()));
     let out = run(&f);
     assert_eq!(out["imagesDeleted"], json!(1), "{out}");
-    assert_eq!(out["referenced"], json!({ "count": 1, "items": [{ "id": "i1", "by": 1 }] }));
+    assert_eq!(out["referenced"], json!({ "count": 0, "items": [], "moreHidden": true }));
     let ops = f.ops();
     assert!(ops.contains(&json!({ "op": "delete", "id": "i2" })) && !ops.iter().any(|o| o["id"] == "i1"));
     assert!(!f.poisoned.get());

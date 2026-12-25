@@ -1972,7 +1972,7 @@ fn an_upload_leaves_a_referenced_part_of_earlier_content() {
     let out = add_parts(&caller, &system, &params(vec![part("a.pdf", 10)]), NOW).unwrap();
     assert_eq!(
         out,
-        json!({ "parts": [ { "path": "a.pdf", "id": "part-0" } ], "referenced": { "count": 1, "items": [] } })
+        json!({ "parts": [ { "path": "a.pdf", "id": "part-0" } ], "referenced": { "count": 0, "items": [], "moreHidden": true } })
     );
     let ops = system.ops();
     assert!(!ops.iter().any(|o| o["op"] == "delete"), "{ops:?}");
@@ -1993,7 +1993,7 @@ fn finishing_leaves_a_referenced_leftover() {
     refer(&system, "task-x", "p-none");
     let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
     assert_eq!(out["partsDeleted"], 1, "{out}");
-    assert_eq!(out["referenced"]["count"], 1, "{out}");
+    assert_eq!(out["referenced"], json!({ "count": 0, "items": [], "moreHidden": true }), "{out}");
     let ops = system.ops();
     assert_eq!(crate::blocked::deleted_ids(&ops), vec!["p-old"]);
     assert!(ops.iter().any(|o| o["op"] == "attach" && o["type"] == "dms:UnpackLog"), "{ops:?}");

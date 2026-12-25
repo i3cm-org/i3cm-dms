@@ -697,7 +697,8 @@ fn delete_channel_refuses_a_channel_without_a_room() {
 
 /// A live reference to the channel or its room (a task that concerns the channel) would make the
 /// kernel refuse the whole order: asked first, refused with `dms.referenced` and the number of
-/// references, without naming the object that holds it; nothing written. A question the kernel
+/// referencing objects the caller may read (`moreHidden` for the others), without naming them;
+/// nothing written. A question the kernel
 /// refuses for another reason leaves the delete as it was.
 #[test]
 fn delete_channel_refuses_a_referenced_channel() {
@@ -709,7 +710,15 @@ fn delete_channel_refuses_a_referenced_channel() {
     let e = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap_err();
     let v: Value = serde_json::from_str(&e).unwrap();
     assert_eq!((v["error_id"].as_str(), v["status"].as_u64()), (Some("dms.referenced"), Some(409)));
-    assert_eq!((v["params"]["id"].as_str(), v["params"]["count"].as_u64()), (Some(CH), Some(1)));
+    // the admin may not read the task: no count of it, only that there is more
+    assert_eq!(
+        (
+            v["params"]["id"].as_str(),
+            v["params"]["count"].as_u64(),
+            v["params"]["moreHidden"].as_bool()
+        ),
+        (Some(CH), Some(0), Some(true))
+    );
     assert!(!e.contains("task-1"), "the holder is not named: {e}");
     assert!(system.orders.borrow().is_empty(), "nothing written");
     assert_eq!(system.blockers_asked.borrow()[0], vec![CH.to_string(), ROOM.to_string()]);

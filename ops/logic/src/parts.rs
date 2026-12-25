@@ -19,18 +19,24 @@
 //! until it finds one. `kept` is complete only when `more` is false.
 //!
 //! **References.** A part that a live reference points at (a task that concerns it, a binder that
-//! holds it) would make the kernel refuse the whole batch. The batch planned is asked of the kernel
-//! first ([`crate::blocked`]); such a part is left out and named in `referenced`, and the walk is
-//! planned again without it, so that the budget goes to the others: as with a frozen part, the
-//! parts above it stay, its own parts go. The last of the [`crate::blocked::ROUNDS`] plans takes no
-//! part that was not asked about; when it deletes nothing, `more` is false and the rest stays for
-//! a later call.
+//! holds it) would make the kernel refuse the whole batch ([`crate::blocked`]). So a page of up to
+//! [`PAGE`] candidates (in the walk's order, counted as the budget is) is asked of the kernel in one
+//! question first, the batch is planned from those proven free, and the batch is asked once more
+//! before it goes. A referenced part is left out and named in `referenced`; as with a frozen part,
+//! the parts above it stay, its own parts go, and the budget goes to the others.
+//!
+//! `more` stays truthful without loops: it is set when a deletable part remains past the budget,
+//! or when parts beyond the page, or not proven free (the budget of questions is spent), remain and
+//! this batch deletes something. A batch that deletes nothing answers `more: false`, and
+//! `referenced.more: true` when such parts remain: the referenced parts fill the page, and the
+//! references are ended first (or the parts deleted one by one) before the call is made again.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
-use crate::blocked::{Blocked, ROUNDS, deleted_ids, find};
+use crate::blocked::{Blocked, ROUNDS, among, among_keeping, deleted_ids};
 use crate::loose::{check_binding, is_loose_of};
 use crate::view::{all_ends, is_frozen, listed};
 use crate::{END_CONTAINER, END_CONTAINER_OF, END_IMAGES, END_LOOSE_PARTS, END_PARTS, Host, error};
@@ -59,46 +65,74 @@ pub struct Parts {
     pub referenced: Blocked,
 }
 
-/// Which parts one plan leaves out: those in `exclude`, and with `allow` every part not in it.
+/// Which parts one plan leaves out: those in `exclude`, and with `allow` every part not in it
+/// (noted in `unasked`); `page` plans a page of candidates instead of the call's budget.
 struct Limits<'a> {
     exclude: &'a HashSet<String>,
     allow: Option<&'a HashSet<String>>,
+    page: bool,
+    unasked: Cell<bool>,
 }
 
-/// Plans with [`find`] after each plan, leaving out what it finds (see the module text).
+impl<'a> Limits<'a> {
+    fn new(exclude: &'a HashSet<String>, allow: Option<&'a HashSet<String>>, page: bool) -> Self {
+        Limits {
+            exclude,
+            allow,
+            page,
+            unasked: Cell::new(false),
+        }
+    }
+    fn limit(&self, limit: usize) -> usize {
+        if self.page { PAGE.max(limit) } else { limit }
+    }
+}
+
+/// Candidates asked about in one question before a batch is planned (counted as the budget is:
+/// parts with their images).
+pub const PAGE: usize = 200;
+
+/// Plans a batch around live references (see the module text): a page of candidates is asked
+/// first, the batch is planned from what is free, and the batch is asked again before it goes.
 fn guarded(system: &dyn Host, plan: &dyn Fn(&Limits) -> Result<Parts, String>) -> Result<Parts, String> {
-    let mut exclude: HashSet<String> = HashSet::new();
-    let mut referenced = Blocked::default();
-    let mut p = plan(&Limits {
-        exclude: &exclude,
-        allow: None,
-    })?;
-    for round in 1..=ROUNDS {
+    let none = HashSet::new();
+    let dry = plan(&Limits::new(&none, None, true))?;
+    let page = deleted_ids(&dry.ops);
+    if page.is_empty() {
+        return Ok(dry);
+    }
+    // one question for the page; one kept back for the batch
+    let mut referenced = among_keeping(system, &page, 1, true);
+    let mut exclude: HashSet<String> = referenced.ids().map(String::from).collect();
+    let mut allow: HashSet<String> = page.into_iter().collect();
+    for _ in 0..ROUNDS {
+        let limits = Limits::new(&exclude, Some(&allow), false);
+        let mut p = plan(&limits)?;
         let asked = deleted_ids(&p.ops);
-        let found = find(system, &asked);
+        let found = among(system, &asked);
         if found.is_empty() {
+            // parts not asked about, or not proven free, remain: another call takes them, as
+            // long as this one deletes something; else they are reported and stay
+            let waiting = limits.unasked.get() || referenced.is_more();
+            if waiting && !p.ops.is_empty() {
+                p.more = true;
+            } else if waiting {
+                referenced.more = true;
+            }
             p.referenced = referenced;
             return Ok(p);
         }
         exclude.extend(found.ids().map(String::from));
+        allow = asked.into_iter().filter(|i| !found.contains(i)).collect();
         referenced.extend(found);
-        if round < ROUNDS {
-            p = plan(&Limits {
-                exclude: &exclude,
-                allow: None,
-            })?;
-        } else {
-            // the last plan: only parts asked about already
-            let allow: HashSet<String> = asked.into_iter().collect();
-            p = plan(&Limits {
-                exclude: &exclude,
-                allow: Some(&allow),
-            })?;
-            p.more = !p.ops.is_empty();
-        }
     }
-    p.referenced = referenced;
-    Ok(p)
+    // no batch was proven free: nothing goes, the rest stays for a later call
+    referenced.more = true;
+    Ok(Parts {
+        kept: dry.kept,
+        referenced,
+        ..Default::default()
+    })
 }
 
 /// Plans the deletion of the parts of `archive` within `limit`, read as `system`; writes nothing.
@@ -123,7 +157,7 @@ fn plan_some_once(
     let view = system.get(archive)?;
     let mut walk = Walk {
         system,
-        limit,
+        limit: limits.limit(limit),
         cost: 0,
         full: false,
         out: Parts::default(),
@@ -149,7 +183,7 @@ pub fn plan_delete_listed(system: &dyn Host, archive: &str, ids: &[String], limi
 fn plan_listed_once(system: &dyn Host, archive: &str, ids: &[String], limit: usize, limits: &Limits) -> Result<Parts, String> {
     let mut walk = Walk {
         system,
-        limit,
+        limit: limits.limit(limit),
         cost: 0,
         full: false,
         out: Parts::default(),
@@ -274,7 +308,11 @@ impl Walk<'_> {
             return Ok(false);
         }
         // left out for references: its own parts went, it stays, and so does its whole
-        if self.limits.exclude.contains(part) || self.limits.allow.is_some_and(|a| !a.contains(part)) {
+        if self.limits.exclude.contains(part) {
+            return Ok(false);
+        }
+        if self.limits.allow.is_some_and(|a| !a.contains(part)) {
+            self.limits.unasked.set(true);
             return Ok(false);
         }
         // deletable now

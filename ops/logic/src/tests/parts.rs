@@ -212,6 +212,11 @@ fn refer(f: &Fake, holder: &str, type_: &str, field: &str, target: &str) {
         .push((holder.into(), type_.into(), field.into(), target.into()));
 }
 
+fn with_content(mut v: Value) -> Value {
+    v["content"] = json!({ "sha256": "ab" });
+    v
+}
+
 fn deleted(f: &Fake) -> Vec<String> {
     crate::blocked::deleted_ids(&f.ops())
 }
@@ -224,10 +229,10 @@ fn a_referenced_part_stays_and_the_others_go() {
     refer(&f, "task-1", "tasks:Task", "concerns", "p2");
     let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
     assert_eq!((out.deleted, out.kept, out.more), (2, 0, false));
-    assert_eq!(out.referenced.items, vec![("p2".to_string(), 1)]);
+    assert_eq!(out.referenced.items, vec!["p2".to_string()]);
     assert_eq!(deleted(&f), vec!["p1", "p3"]);
     assert!(!f.poisoned.get(), "the order went through");
-    assert_eq!(f.blockers_asked.borrow().len(), 2, "asked, then asked again without p2");
+    assert_eq!(f.blockers_asked.borrow().len(), 3, "the page, the page without p2, the batch");
 }
 
 /// Below a referenced leaf the inner archive stays (it would take the leaf along), its other
@@ -241,17 +246,18 @@ fn a_referenced_leaf_keeps_its_wholes_and_holders_that_stay_count() {
         .with("l1", node("l1", Some("inner"), &[]))
         .with("l2", node("l2", Some("inner"), &[]))
         .with("p9", node("p9", Some(ARCHIVE), &[]))
-        .with("p8", node("p8", Some(ARCHIVE), &[]));
+        .with("p8", with_content(node("p8", Some(ARCHIVE), &[])));
     refer(&f, "binder-1", "dms:Binder", "items", "l1");
     // p9 is a duplicate of l1's whole: once `inner` stays, p9 is in the way of nothing, but p9
     // pointing at p8 matters only if p9 stays: it goes, so p8 goes too
     refer(&f, "p9", "dms:Document", "duplicateOf", "p8");
-    // a record of p8: taken by the hook, not in the way
+    // a record of p8, which has content: taken by the hook, not in the way
     refer(&f, "rec-8", "dms:RenderRecord", "document", "p8");
     // l2 points at p9: l2 goes, so nothing stands in p9's way
     refer(&f, "l2", "dms:Document", "duplicateOf", "p9");
     let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
-    assert_eq!(out.referenced.items, vec![("l1".to_string(), 1)]);
+    // `inner` would take the referenced l1 along: it counts as referenced too
+    assert_eq!(out.referenced.items, vec!["l1".to_string(), "inner".to_string()]);
     assert_eq!(deleted(&f), vec!["l2", "p9", "p8"]);
     assert!(!f.poisoned.get());
 
@@ -262,21 +268,21 @@ fn a_referenced_leaf_keeps_its_wholes_and_holders_that_stay_count() {
     refer(&f, "task-1", "tasks:Task", "concerns", "p9");
     refer(&f, "p9", "dms:Document", "duplicateOf", "p8");
     let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
-    assert_eq!(out.referenced.items, vec![("p9".to_string(), 1), ("p8".to_string(), 1)]);
+    assert_eq!(out.referenced.items, vec!["p9".to_string(), "p8".to_string()]);
     assert_eq!(deleted(&f), vec!["l1", "l2", "inner"]);
     assert!(!f.poisoned.get());
 }
 
-/// References the carrier may not read: the kernel says only that there are more; each part is
-/// then asked on its own. A question the kernel refuses for another reason leaves the batch as
-/// it was, and the kernel decides.
+/// References the carrier may not read: the kernel says only that there are more; the parts are
+/// then asked in halves. A question the kernel refuses for another reason leaves the batch as it
+/// was, and the kernel decides.
 #[test]
-fn hidden_references_are_asked_part_by_part_and_a_refused_question_changes_nothing() {
+fn hidden_references_are_asked_in_halves_and_a_refused_question_changes_nothing() {
     let mut f = flat(3);
     refer(&f, "secret", "other:Thing", "about", "p3");
     f.hidden_referrers = vec!["secret".into()];
     let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
-    assert_eq!(out.referenced.items, vec![("p3".to_string(), 1)]);
+    assert_eq!(out.referenced.items, vec!["p3".to_string()]);
     assert_eq!(deleted(&f), vec!["p1", "p2"]);
 
     let mut f = flat(2);
@@ -299,4 +305,95 @@ fn referenced_parts_do_not_use_the_budget() {
     assert_eq!((out.deleted, out.more), (50, true));
     assert!(!deleted(&f).iter().any(|d| ["p1", "p2", "p3", "p4", "p5"].contains(&d.as_str())));
     assert!(!f.poisoned.get());
+}
+
+/// One hidden reference among 16 parts costs a question per half on the way down to it, not one
+/// per part.
+#[test]
+fn halving_finds_a_hidden_reference_with_few_questions() {
+    let mut f = flat(16);
+    refer(&f, "secret", "other:Thing", "about", "p11");
+    f.hidden_referrers = vec!["secret".into()];
+    let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert_eq!(out.referenced.items, vec!["p11".to_string()]);
+    assert!(!out.referenced.is_more());
+    assert_eq!((out.deleted, out.more), (15, false));
+    assert!(!deleted(&f).contains(&"p11".to_string()));
+    assert!(!f.poisoned.get());
+    // the page, 2 halves of 8, 2 of 4, 2 of 2, 2 single ones; the rest; the batch
+    assert_eq!(f.blockers_asked.borrow().len(), 11);
+}
+
+/// One call of an operation asks at most `QUESTIONS` questions: past them, only what was proven
+/// free is deleted, and the answer says that more is left (`more`, `referenced.more`).
+#[test]
+fn the_budget_of_questions_ends_with_what_was_proven_free() {
+    let mut f = flat(40);
+    for p in ["p5", "p20", "p35"] {
+        refer(&f, &format!("secret-{p}"), "other:Thing", "about", p);
+    }
+    f.hidden_referrers = vec!["secret-p5".into(), "secret-p20".into(), "secret-p35".into()];
+    let out = crate::blocked::per_call(|| delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap());
+    assert!(f.blockers_asked.borrow().len() <= crate::blocked::QUESTIONS);
+    let gone = deleted(&f);
+    assert!(
+        !gone.is_empty() && gone.iter().all(|d| !["p5", "p20", "p35"].contains(&d.as_str())),
+        "{gone:?}"
+    );
+    assert!(out.more && out.referenced.is_more(), "{out:?}");
+    assert!(!f.poisoned.get());
+    let mut answer = json!({});
+    out.referenced.answer(&mut answer, crate::blocked::Reader::None);
+    assert_eq!(answer["referenced"]["more"], true, "{answer}");
+}
+
+/// A page whose parts are all referenced: one question, nothing deleted, `more` false (another
+/// call would find the same), and `referenced.more` says that parts beyond the page wait.
+#[test]
+fn a_page_full_of_referenced_parts_deletes_nothing_and_says_so() {
+    let f = flat(crate::parts::PAGE + 10);
+    for i in 1..=crate::parts::PAGE {
+        refer(&f, &format!("t{i}"), "tasks:Task", "concerns", &format!("p{i}"));
+    }
+    let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert_eq!(f.blockers_asked.borrow().len(), 1);
+    assert_eq!((out.deleted, out.more), (0, false));
+    assert_eq!(out.referenced.items.len(), crate::parts::PAGE);
+    assert!(out.referenced.is_more());
+    assert!(f.orders.borrow().is_empty());
+}
+
+/// A record's link to a part without content counts as a reference (the hook on deleted
+/// documents runs only for documents with content); with content it does not.
+#[test]
+fn a_record_counts_where_its_document_has_no_content() {
+    let f = flat(2);
+    refer(&f, "rec-1", "dms:RenderRecord", "document", "p1");
+    let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert_eq!(out.referenced.items, vec!["p1".to_string()]);
+    assert_eq!(deleted(&f), vec!["p2"]);
+    assert!(!f.poisoned.get());
+
+    let f = Fake::default()
+        .with(ARCHIVE, node(ARCHIVE, None, &["p1".into(), "p2".into()]))
+        .with("p1", with_content(node("p1", Some(ARCHIVE), &[])))
+        .with("p2", node("p2", Some(ARCHIVE), &[]));
+    refer(&f, "rec-1", "dms:RenderRecord", "document", "p1");
+    let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert!(out.referenced.is_empty());
+    assert_eq!(deleted(&f), vec!["p1", "p2"]);
+    assert!(!f.poisoned.get());
+}
+
+/// While halving, a question the kernel refuses counts as referenced: those parts stay.
+#[test]
+fn a_refused_question_while_halving_leaves_the_parts_out() {
+    let mut f = flat(4);
+    refer(&f, "secret", "other:Thing", "about", "p3");
+    f.hidden_referrers = vec!["secret".into()];
+    f.refuse_small_blockers = 2;
+    let out = delete_parts(&f, ARCHIVE, PARTS_PER_CALL).unwrap();
+    assert_eq!(out.referenced.items, vec!["p1", "p2", "p3", "p4"]);
+    assert_eq!((out.deleted, out.more), (0, false));
+    assert!(f.orders.borrow().is_empty());
 }

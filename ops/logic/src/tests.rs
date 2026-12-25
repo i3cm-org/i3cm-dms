@@ -357,7 +357,7 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.7.0-alpha.16", minKernel: "0.13.0""#));
+    assert!(flat.contains(r#"version: "0.7.0-alpha.16", minKernel: "0.13.0-beta.1""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
     assert!(cargo.contains(r#"version = "0.7.0-alpha.16""#), "workspace version");
 }
@@ -621,9 +621,11 @@ fn the_kernel_versions_agree() {
     let module = include_str!("../../../i3cm/module.ts");
     let min = module.split(r#"minKernel: ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
     let ci = include_str!("../../../.github/workflows/ci.yml");
-    // a pre-release of the kernel counts as its release: `minKernel` 0.13.0 accepts 0.13.0-alpha.4,
-    // which the CI pins
-    let tag = format!("v{min}-alpha.4");
+    // the checks compare the release a version belongs to: `minKernel` 0.13.0-beta.1 and the
+    // 0.13.0-alpha.4 the CI pins until the beta is tagged (the CI loads the catalog, not the
+    // component, which needs the beta)
+    let base = min.split('-').next().unwrap();
+    let tag = format!("v{base}-alpha.4");
     let refs: Vec<&str> = ci
         .lines()
         .filter_map(|l| {
@@ -636,7 +638,7 @@ fn the_kernel_versions_agree() {
     let check = include_str!("../../../tools/catalog-check/Cargo.toml");
     let rev = check.split(r#"rev = ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
     assert!(
-        ci.contains(&format!("{min}-alpha.4 (commit {})", &rev[..7])),
+        ci.contains(&format!("{base}-alpha.4 (commit {})", &rev[..7])),
         "ci.yml names the commit of {tag} that tools/catalog-check uses ({rev})"
     );
 }
@@ -737,7 +739,7 @@ fn a_clerk_and_the_carrier_may_delete_an_archive_with_each_facet() {
 fn every_impersonation_of_the_component_is_declared() {
     let component = include_str!("../../component/src/lib.rs");
     let flat = module_flat();
-    let body = &component[component.find("let result = match op.as_str() {").expect("the dispatch")..];
+    let body = &component[component.find("match op.as_str() {").expect("the dispatch")..];
     let body = &body[..body.find("other => Err(").expect("the end of the dispatch")];
     // the arms in order: an arm starts at a line whose first token is a quoted operation name
     let mut arms: Vec<(String, String)> = vec![];

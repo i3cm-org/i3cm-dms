@@ -78,167 +78,170 @@ impl Guest for Dms {
     fn run(conn: &Connection, op: String, params: String) -> Result<String, String> {
         let params: Value = serde_json::from_str(&params).unwrap_or(Value::Null);
         let caller = Kernel(conn);
-        let result = match op.as_str() {
-            "import" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::import(&caller, &Kernel(&system), &params, &now())
-            }
-            "render" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::render(&caller, &Kernel(&system), &params, &now())
-            }
-            "addParts" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::add_parts(&caller, &Kernel(&system), &params, &now())
-            }
-            "finishUnpack" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::finish_unpack(&caller, &Kernel(&system), &params, &now())
-            }
-            "finishEInvoice" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::finish_einvoice(&caller, &Kernel(&system), &params, &now())
-            }
-            "file" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::file::file(&caller, &Kernel(&system), &params)
-            }
-            "releaseFromChannel" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::release_from_channel(&caller, &Kernel(&system), &params)
-            }
-            "returnToChannel" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::return_to_channel(&caller, &Kernel(&system), &params)
-            }
-            "releaseChannel" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::release_channel(&caller, &Kernel(&system), &params)
-            }
-            "retry" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::retry(&caller, &Kernel(&system), &params)
-            }
-            "alignRooms" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::align_rooms(&caller, &Kernel(&system), &params)
-            }
-            "dismiss" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::dismiss(&caller, &Kernel(&system), &params)
-            }
-            "sweepRecords" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::sweep_records(&caller, &Kernel(&system), &params)
-            }
-            "createChannel" => {
-                let rooms = conn.impersonate(CARRIER_ROOMS)?;
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::create_channel(&caller, &Kernel(&rooms), &Kernel(&system), &params)
-            }
-            "setChannelState" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::set_channel_state(&caller, &Kernel(&system), &params, &now())
-            }
-            "reportChannel" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::report_channel(&caller, &Kernel(&system), &params, &now())
-            }
-            "resolveChannel" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::resolve_channel(&caller, &Kernel(&system), &params, &now())
-            }
-            "myChannels" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::my_channels(&caller, &Kernel(&system), &params)
-            }
-            "mayIngest" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::may_ingest(&caller, &Kernel(&system), &params)
-            }
-            "adoptChannel" => {
-                // `facets` attaches the channel type to the other module's object, which `system`
-                // cannot read
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                let facets = conn.impersonate(CARRIER_FACETS)?;
-                dms_logic::adopt_channel(&caller, &Kernel(&system), &Kernel(&facets), &params)
-            }
-            "guardChannel" => {
-                // a `before` hook in the writer's identity: the module's own carriers pass
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                let carriers = guard_carriers(conn)?;
-                dms_logic::guard_channel(&caller, &Kernel(&system), &carriers, &params)
-            }
-            // a `before` hook in the deleter's identity on every document delete: a standalone
-            // document is deleted with `delete@dms:Document`; `facets` reads the object's true
-            // types, impersonated only when the first checks do not decide
-            "guardDocument" if params.get("on").and_then(Value::as_str) == Some("delete") => {
-                let read = |id: &str| -> Result<Value, String> {
+        // one budget of questions about references per call ([`dms_logic::blocked::per_call`])
+        let result = dms_logic::blocked::per_call(|| -> Result<Value, String> {
+            match op.as_str() {
+                "import" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::import(&caller, &Kernel(&system), &params, &now())
+                }
+                "render" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::render(&caller, &Kernel(&system), &params, &now())
+                }
+                "addParts" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::add_parts(&caller, &Kernel(&system), &params, &now())
+                }
+                "finishUnpack" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::finish_unpack(&caller, &Kernel(&system), &params, &now())
+                }
+                "finishEInvoice" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::finish_einvoice(&caller, &Kernel(&system), &params, &now())
+                }
+                "file" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::file::file(&caller, &Kernel(&system), &params)
+                }
+                "releaseFromChannel" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::release_from_channel(&caller, &Kernel(&system), &params)
+                }
+                "returnToChannel" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::return_to_channel(&caller, &Kernel(&system), &params)
+                }
+                "releaseChannel" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::release_channel(&caller, &Kernel(&system), &params)
+                }
+                "retry" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::retry(&caller, &Kernel(&system), &params)
+                }
+                "alignRooms" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::align_rooms(&caller, &Kernel(&system), &params)
+                }
+                "dismiss" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::dismiss(&caller, &Kernel(&system), &params)
+                }
+                "sweepRecords" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::sweep_records(&caller, &Kernel(&system), &params)
+                }
+                "createChannel" => {
+                    let rooms = conn.impersonate(CARRIER_ROOMS)?;
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::create_channel(&caller, &Kernel(&rooms), &Kernel(&system), &params)
+                }
+                "setChannelState" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::set_channel_state(&caller, &Kernel(&system), &params, &now())
+                }
+                "reportChannel" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::report_channel(&caller, &Kernel(&system), &params, &now())
+                }
+                "resolveChannel" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::resolve_channel(&caller, &Kernel(&system), &params, &now())
+                }
+                "myChannels" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::my_channels(&caller, &Kernel(&system), &params)
+                }
+                "mayIngest" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::may_ingest(&caller, &Kernel(&system), &params)
+                }
+                "adoptChannel" => {
+                    // `facets` attaches the channel type to the other module's object, which `system`
+                    // cannot read
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
                     let facets = conn.impersonate(CARRIER_FACETS)?;
-                    parse(facets.get(id)?)
-                };
-                dms_logic::content::guard_delete(&caller, &read, &|| guard_carriers(conn), &params)
+                    dms_logic::adopt_channel(&caller, &Kernel(&system), &Kernel(&facets), &params)
+                }
+                "guardChannel" => {
+                    // a `before` hook in the writer's identity: the module's own carriers pass
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    let carriers = guard_carriers(conn)?;
+                    dms_logic::guard_channel(&caller, &Kernel(&system), &carriers, &params)
+                }
+                // a `before` hook in the deleter's identity on every document delete: a standalone
+                // document is deleted with `delete@dms:Document`; `facets` reads the object's true
+                // types, impersonated only when the first checks do not decide
+                "guardDocument" if params.get("on").and_then(Value::as_str) == Some("delete") => {
+                    let read = |id: &str| -> Result<Value, String> {
+                        let facets = conn.impersonate(CARRIER_FACETS)?;
+                        parse(facets.get(id)?)
+                    };
+                    dms_logic::content::guard_delete(&caller, &read, &|| guard_carriers(conn), &params)
+                }
+                // a `before` hook in the writer's identity on every document write: the carriers are
+                // looked up only for a write that gives `contentPending`
+                "guardDocument" if !dms_logic::content::gives_content_pending(&params) => Ok(json!({})),
+                "guardDocument" => {
+                    // the module's own carriers pass
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    let carriers = guard_carriers(conn)?;
+                    dms_logic::guard_document(&caller, &Kernel(&system), &carriers, &params)
+                }
+                // the lifecycle hook runs as the module's first carrier, `system`, already
+                "upgradeChannels" => dms_logic::upgrade_channels(&caller, &params),
+                // the transaction hook runs as the module's first carrier, `system`, already, and only
+                // reads
+                "checkArchives" => dms_logic::check_archives(&caller, &params),
+                // a hook after every detach on documents: only a detach of the unpacking's work type is
+                // looked at, as the carrier
+                "onUnpackDetached" if !dms_logic::archives::detaches_pending(&params) => Ok(json!({ "logged": false })),
+                "onUnpackDetached" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::on_unpack_detached(&Kernel(&system), &params, &now())
+                }
+                "deleteChannel" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::delete_channel(&caller, &Kernel(&system), &params)
+                }
+                // a hook after links of a channel's readers: the carrier `readers` keeps their
+                // assignments
+                "keepReaders" => {
+                    // grants as `readers`; ends a removed reader's former scan-source link as `system`
+                    let readers = conn.impersonate(CARRIER_READERS)?;
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::keep_readers(&Kernel(&readers), &Kernel(&system), &params)
+                }
+                "onContent" => {
+                    // the hook runs in the writer's identity; the carrier sees and discards everything
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::on_content_at(&Kernel(&system), &params, Some(&now()))
+                }
+                "onText" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::on_text(&Kernel(&system), &params)
+                }
+                "onGone" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::on_gone(&Kernel(&system), &params)
+                }
+                "upgradeStock" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::upgrade_stock_at(&caller, &Kernel(&system), &params, Some(&now()))
+                }
+                "acceptFailure" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::accept_failure(&caller, &Kernel(&system), &params, &now())
+                }
+                other => Err(dms_logic::error(
+                    "dms.unknown_operation",
+                    "no such operation",
+                    json!({ "op": other }),
+                )),
             }
-            // a `before` hook in the writer's identity on every document write: the carriers are
-            // looked up only for a write that gives `contentPending`
-            "guardDocument" if !dms_logic::content::gives_content_pending(&params) => Ok(json!({})),
-            "guardDocument" => {
-                // the module's own carriers pass
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                let carriers = guard_carriers(conn)?;
-                dms_logic::guard_document(&caller, &Kernel(&system), &carriers, &params)
-            }
-            // the lifecycle hook runs as the module's first carrier, `system`, already
-            "upgradeChannels" => dms_logic::upgrade_channels(&caller, &params),
-            // the transaction hook runs as the module's first carrier, `system`, already, and only
-            // reads
-            "checkArchives" => dms_logic::check_archives(&caller, &params),
-            // a hook after every detach on documents: only a detach of the unpacking's work type is
-            // looked at, as the carrier
-            "onUnpackDetached" if !dms_logic::archives::detaches_pending(&params) => Ok(json!({ "logged": false })),
-            "onUnpackDetached" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::on_unpack_detached(&Kernel(&system), &params, &now())
-            }
-            "deleteChannel" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::delete_channel(&caller, &Kernel(&system), &params)
-            }
-            // a hook after links of a channel's readers: the carrier `readers` keeps their
-            // assignments
-            "keepReaders" => {
-                // grants as `readers`; ends a removed reader's former scan-source link as `system`
-                let readers = conn.impersonate(CARRIER_READERS)?;
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::keep_readers(&Kernel(&readers), &Kernel(&system), &params)
-            }
-            "onContent" => {
-                // the hook runs in the writer's identity; the carrier sees and discards everything
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::on_content_at(&Kernel(&system), &params, Some(&now()))
-            }
-            "onText" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::on_text(&Kernel(&system), &params)
-            }
-            "onGone" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::on_gone(&Kernel(&system), &params)
-            }
-            "upgradeStock" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::upgrade_stock_at(&caller, &Kernel(&system), &params, Some(&now()))
-            }
-            "acceptFailure" => {
-                let system = conn.impersonate(CARRIER_SYSTEM)?;
-                dms_logic::accept_failure(&caller, &Kernel(&system), &params, &now())
-            }
-            other => Err(dms_logic::error(
-                "dms.unknown_operation",
-                "no such operation",
-                json!({ "op": other }),
-            )),
-        };
+        });
         result.map(|v| v.to_string())
     }
 }

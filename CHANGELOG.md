@@ -16,28 +16,58 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
   function `blockers` (as its carrier `system`), leaves the referenced objects in place and deletes
   the rest, instead of having every deletion of the call fail:
   - the deletion of parts (`retry` with `unpack`, the parts `addParts` replaces, the parts of
-    earlier content in `finishUnpack`, the step `openRuns` of `upgradeStock`): a referenced part
-    stays as a frozen one does (its own parts go, the parts above it stay), and the batch is
-    planned again without it so that the budget of 50 goes to the others;
+    earlier content in `finishUnpack`, the step `openRuns` of `upgradeStock`): a page of up to 200
+    candidates is asked in one question first, a referenced part stays as a frozen one does (its
+    own parts go, the parts above it stay, so an archive above a referenced part counts as
+    referenced too), the batch of 50 is planned from the rest and asked once more before it goes;
   - images and records in `retry` and `render`, records and loose objects in `sweepRecords`
     (a marked document with a referenced record keeps its mark), images of the earlier content in
     the hook `onContent`, failure marks and unpacking records in `upgradeStock` (a referenced
-    unpacking record is not brought over and counts as unmigratable);
+    unpacking record is not brought over and counts as unmigratable; a later run brings it over
+    once the reference ends);
   - the hook `onGone`: a referenced record or loose object of the deleted document is not deleted
     but lets go of the document (its `document`, `of` or `containerOf` link ends), so that the
     deletion of the document goes through; `sweepRecords` takes it later. A referenced failure
-    mark stays.
+    mark stays. Records past the first 20 of a kind and loose objects past the first 50 (up to 400
+    more of each) let go of the document the same way, without a question, and `sweepRecords`
+    deletes them: a direct delete of a big archive is not refused for the module's own objects
+    (new answer field `unlinked`).
 
-  The links of the module's own records to their document do not count: `onGone` takes them in the
-  same order. A question the kernel refuses for another reason leaves the delete as before.
-- New answer field `referenced: {count, items: [{id, by}]}` in `retry`, `sweepRecords`,
-  `upgradeStock`, `render`, `addParts`, `finishUnpack` and the hooks `onGone` and `onContent`:
-  `count` the objects left in place, `items` the first 10 the caller may read, `by` the number of
-  live references the carrier found (at least 1); the referencing objects are never named.
+  A link of the module's own records to their document does not count when the document has
+  content (`onGone`, which runs for documents with content, takes them in the same order); to a
+  document without content it counts like any other reference. References the carrier may not
+  read are found by halving the candidates; a single object whose question stays unclear or is
+  refused counts as referenced. One call asks at most 16 questions; past them only what was
+  proven free is deleted. The first question of a batch refused for another reason leaves the
+  delete as before.
+- New answer field `referenced: {count, items: [{id}], moreHidden?, more?}` in `retry`,
+  `sweepRecords`, `upgradeStock`, `render`, `addParts`, `finishUnpack` and the hooks `onGone` and
+  `onContent`: `count` the referenced objects the caller may read, `items` the first 10 of them,
+  `moreHidden: true` when the carrier found others, `more: true` when objects were left in place
+  without a proof (the budget of questions was spent, or the referenced parts fill the page).
+  Neither the referencing objects nor the number of references are named; the hooks name no ids.
+  `more` of the parts walk is set only by a call that deleted something, so it never loops on
+  references.
 - `deleteChannel` refuses a channel or room that live objects point at with the new error
-  `dms.referenced` (409, `params.count`), instead of the kernel's refusal.
-- The component is built against `i3cm:module@0.13.0` (before: `0.11.0`). `minKernel` stays
-  `0.13.0`: it names releases only.
+  `dms.referenced` (409, `params.count` the referencing objects the caller may read,
+  `params.moreHidden`), instead of the kernel's refusal.
+- The component is built against `i3cm:module@0.13.0` (before: `0.11.0`). `minKernel` is
+  `0.13.0-beta.1`: an earlier kernel refuses the package with `module.kernel_too_old`. The CI
+  compares the release `minKernel` and its kernel pin belong to, so the pin stays on
+  0.13.0-alpha.4 until the beta is tagged.
+
+### Assumptions (to be confirmed)
+
+- Halving, not one question per candidate, for references the carrier may not read; at most 16
+  questions per call; a page of 200 candidates for the parts walk.
+- A record's link to a document without content counts as a reference (rather than deleting the
+  records of such a candidate in the same batch).
+- `onGone` ends the link of up to 400 records of each kind and 400 loose objects past its caps.
+- Hook answers (`onGone`, `onContent`) name no ids, as it is not certain that they never reach the
+  writer.
+- A referenced unpacking record in `upgradeStock` stays unmigratable until the reference ends (the
+  types are not brought over with an ended link).
+- Excluded parts are not carried in a cursor: each call asks its page again.
 
 ## 0.7.0-alpha.15 (2026-12-25)
 

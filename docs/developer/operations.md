@@ -142,30 +142,44 @@ one order, so one such reference would make all of them fail. Before such a batc
 kernel (host function `blockers`, as the identity that deletes, the carrier `system`), leaves the
 referenced objects out and goes on with the rest:
 
-- **What counts.** Every reference the kernel names, except the links of the module's own
-  records (`dms:RenderRecord.document`, `dms:UnpackRecord.document`): the hook `onGone` deletes
-  those records in the same order (or ends their link, below), so they never stand in the way.
+- **What counts.** Every reference the kernel names, except a link of the module's own records
+  (`dms:RenderRecord.document`, `dms:UnpackRecord.document`) to a document that has content in
+  its view: the hook `onGone` runs for documents with content and deletes those records in the
+  same order (or ends their link, below), so they never stand in the way. A record's link to a
+  document without content counts like any other reference.
 - **Which object.** A reference names the object of the deleted set it points at; a part or an
-  image deleted with a candidate is followed up along `container` or `document` to it. When the
-  answer cannot be attributed (references the carrier may not read, more than the kernel lists),
-  each candidate is asked on its own.
+  image deleted with a candidate is followed up along `container` or `document` to it (so an
+  archive whose part is referenced counts as referenced too: it would take the part along). When
+  the answer cannot be attributed (references the carrier may not read, more than the kernel
+  lists), the candidates not attributed are halved and each half asked on its own, down to single
+  objects; references held by other candidates of the batch do not count there. A single object
+  whose question stays unclear, or is refused, counts as referenced.
 - **Rounds.** An object left out may itself point at another candidate (a part that is the
-  original of another part's `duplicateOf`): the rest is asked again, at most four questions per
-  batch; what the last finds is left out without a further question.
-- **Parts.** In the deletion of the parts of an archive a referenced part stays as a frozen one
-  does: its own parts go, the parts above it stay, and the batch is planned again without it so
-  that the budget of 50 goes to parts that can go. The last plan of a call takes no new part;
-  when it deletes nothing, `more` is false and the rest stays for a later call.
-- **Another refusal.** When the kernel refuses the question for another reason (`object.frozen`,
-  `room.not_empty`, `object.not_found`, `blockers.unavailable`), nothing is left out: the delete
-  goes as before and the kernel decides.
+  original of another part's `duplicateOf`): the rest is asked again, at most four rounds per
+  batch. When the last round still finds something, the rest is not proven free and is left out
+  too.
+- **Budget of questions.** One call of an operation or hook asks at most 16 questions in all. Once
+  they are spent, nothing more is asked: what is not proven free is left out, only what was
+  proven free is deleted, and the answer says `referenced.more: true`.
+- **Parts.** In the deletion of the parts of an archive, a page of up to 200 candidates (in the
+  order of the walk, counted with their images) is asked in one question first, the batch is
+  planned from those found free, and the batch itself is asked once more before it goes. A
+  referenced part stays as a frozen one does: its own parts go, the parts above it stay, and the
+  budget of 50 goes to parts that can go. `more` is set when a deletable part remains past the
+  budget, or when parts beyond the page or not proven free remain and the call deleted something;
+  a call that deletes nothing answers `more: false` (another call would find the same), with
+  `referenced.more: true` when such parts remain. So `more` never loops on references.
+- **Another refusal.** When the kernel refuses the first question of a batch for another reason
+  (`object.frozen`, `room.not_empty`, `object.not_found`, `blockers.unavailable`), nothing is left
+  out: the delete goes as before and the kernel decides.
 - **The answer.** An operation that left objects in place answers
-  `referenced: {count, items: [{id, by}]}`: `count` all of them, `items` the first 10 the caller
-  may read (asked with `get` as the caller, as for the id lists of `upgradeStock`), `by` the number
-  of live references the carrier found pointing at the object, at least 1. The referencing
-  objects are never named, nor counted by a caller's rights: the counts are the carrier's. The
-  hooks `onGone` and `onContent` name every id (their answer goes to the kernel); `retry` of a
-  gone document gives the count only. Absent when nothing was left in place.
+  `referenced: {count, items: [{id}], moreHidden?, more?}`: `count` the referenced objects the
+  caller may read (asked with `get` as the caller, as for the id lists of `upgradeStock`), `items`
+  the first 10 of them, `moreHidden: true` when the carrier found referenced objects the caller may
+  not read (neither counted nor named), `more: true` when objects were left out without a proof
+  (budget, rounds). Neither the referencing objects nor the number of references are named. The
+  hooks `onGone` and `onContent` name no ids (`count` 0, `moreHidden: true`): a hook's answer may
+  reach whoever wrote; `retry` of a gone document neither. Absent when nothing was left in place.
 - **Where.** The deletion of parts (`retry` with `unpack`, the replaced parts of `addParts`, the
   parts of earlier content of `finishUnpack`, the step `openRuns` of `upgradeStock`), the images
   and records of `retry` (`render`), `render` (the images of the earlier `md`, the record of a
@@ -174,9 +188,15 @@ referenced objects out and goes on with the rest:
   and `upgradeStock` (failure marks, unpacking records, records of the step `contentPending`). A
   record of the module beyond the one kept (two records of one document) that is referenced stays
   until a later call.
+- **Past the caps of `onGone`.** The hook deletes at most 20 records of a kind and 50 loose
+  objects of the deleted document. For up to 400 more of each it ends their link to the document
+  (`document`, `of`, `containerOf`) in the same order, without a question, and leaves the delete to
+  `sweepRecords`; its answer counts them in `unlinked`. So a direct delete of a big archive is not
+  refused for the module's own objects.
 - **One object asked for.** `deleteChannel` deletes one channel (with its room): when live
-  references point at either, it answers `dms.referenced` (409) with `params.count`, the number of
-  references, instead of the kernel's refusal; nothing is written.
+  references point at either, it answers `dms.referenced` (409) with `params.count`, the
+  referencing objects the caller may read, and `params.moreHidden: true` when the carrier saw
+  others, instead of the kernel's refusal; nothing is written.
 - **The rest of a batch** is unchanged: the order-size budgets (50 parts, 500 images, 50 records)
   stay, and a detach of a task part in front of a delete goes with the delete it belongs to.
 
@@ -842,7 +862,8 @@ errors in the client contract
   `movedDocuments` and `movedChannels` of `upgradeStock`, which page by
   document id through a named filter.
 - **`deleteChannel`** `{id}` → `{id, room, readers}` (since 0.7.0-alpha.16 refused with
-  `dms.referenced`, 409, `params.count`, when live references point at the channel or its room;
+  `dms.referenced`, 409, `params.count` and `params.moreHidden?`, when live references point at
+  the channel or its room;
   see [Live references and deletes](#live-references-and-deletes-since-070-alpha16)),
   as the carrier `system`: the caller reads the channel (`object.not_found`
   otherwise), may write it and holds `create@dms:Channel` at the module room
@@ -1502,7 +1523,8 @@ frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?
 unmigratableIds?, passes?, referenced?, more?, next?}` (`referenced` since 0.7.0-alpha.16: what this
 call left in place for live references, see
 [Live references and deletes](#live-references-and-deletes-since-070-alpha16); a referenced
-unpacking record is not brought over and counts as unmigratable)
+unpacking record is not brought over and counts as unmigratable; once the reference ends, a
+later run brings it over)
 
 Brings the stock of versions before 0.5 over to the records as objects of
 their own, one budgeted part per call, as the module's carrier `system`. For a
@@ -2135,7 +2157,10 @@ record or loose object that a live reference points at is not deleted (the
 deletion of the document would fail with it): its own link to the deleted
 document (`document`, `of`, `containerOf`) is ended instead, and
 `sweepRecords` takes it once the reference is gone; a referenced failure mark
-stays. The answer `{deleted, referenced?}` names them.
+stays. Records past the first 20 of a kind and loose objects past the 50 (up to 400 more of
+each) are not deleted but let go of the document in the same order (`unlinked`), and
+`sweepRecords` deletes them, so that a direct delete of a big archive is not refused for them.
+The answer `{deleted, unlinked?, referenced?}` counts what stays and names no ids.
 
 ### Links without an operation
 
@@ -2205,7 +2230,7 @@ next step) and `status` (the HTTP status).
 | `dms.concern_not_readable` | 422 | `import`: the caller cannot read an object named in `concerns` (`params.concern`) |
 | `dms.too_many_duplicates` | 422 | `addParts`: too many documents with the paths of the call to check (`import` answered it up to 0.5.4 for more than 10,000 documents with the same content; since 0.6.0-alpha.1 it stores the document without `duplicateOf`) |
 | `dms.sweep_locked` | 409 | since 0.6.0-alpha.5: `sweepRecords` met a lock on a record of a marked document; `params.next` passes over it |
-| `dms.referenced` | 409 | since 0.7.0-alpha.16: `deleteChannel`: live references point at the channel or its room (`params.count`, none named); whoever holds such a reference ends it |
+| `dms.referenced` | 409 | since 0.7.0-alpha.16: `deleteChannel`: live references point at the channel or its room (`params.count` the referencing objects the caller may read, `params.moreHidden` when there are others, none named); whoever holds such a reference ends it |
 | `dms.document_managed` | 409 | since 0.6.0-alpha.5: a create or update of a document that sets or empties `contentPending`, by anyone but the module's carriers (hook `guardDocument`) |
 | `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes`, `ingestRooms` or (since 0.7.0-alpha.6) `formerRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
 | `dms.not_in_channel` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`: the document is linked to no channel (`params.id`), also at a second call |

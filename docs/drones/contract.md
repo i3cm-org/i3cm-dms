@@ -174,8 +174,8 @@ Stores a renderer's result for a document.
 Answer: `{"id", "tries", "imagesKept"?, "referenced"?}` or `{"id", "done", "referenced"?}`. Since
 0.7.0-alpha.16 an image of the earlier `md` (or a record of a document without content) that a
 live object of someone else points at stays in place and is counted in `referenced: {count,
-items: [{id, by}]}` (`items`: those the renderer may read; client contract, section 3.1);
-information, not an error: the call is done.
+items: [{id}], moreHidden?, more?}` (`count` and `items`: those the renderer may read; client
+contract, section 3.1); information, not an error: the call is done.
 
 **Repeat behaviour.** A repeat after a stored result with `md` answers `dms.md_present` (the item
 was done by the first call); a repeat after a result without `md` (`failed`, `empty`, …) counts
@@ -557,7 +557,7 @@ The other cases, in short:
 | 0.7.0-alpha.10 | `render`, `addParts` and `finishUnpack` answer an id the caller cannot read (unknown, deleted, or not readable for it) with one answer, `object.not_found` (404, `params: {id}`, no hint), before the caller's rights and the document's state; an account without the drone's profile no longer gets `done: "document_gone"` or `rights.denied` for an id it cannot read. `render` answers `done: "document_gone"` only to a renderer that still reads its own rendering record (section 4, [Gone documents](#gone-documents)); `addParts` and `finishUnpack` answer a gone archive always `object.not_found`; a drone with its profile reads that 404 as `done`. `addParts` and `finishUnpack` ask `derive` before the archive's state, and `write` on `dms:UnpackPending` as soon as the archive carries the type (`dms.not_an_archive`, `dms.unpack_closed`, `dms.failure_open`, `done: "no_content"` stay answers for the unpacker). |
 | 0.7.0-alpha.11 | Section 9.4: `finishUnpack` of a large archive goes over several calls. A new answer `{id, more: true, next, counted}` asks for the same call again with `next`; the count takes 5,000 parts per call, all parts are counted (no `count.partial` any more), only the last call writes the log and detaches `dms:UnpackPending`, and a repeat with the same `next` gives the same answer. New parameter `next`, refused with `dms.bad_params` when it is not of the archive's current content. The parts of earlier content are found by a query (`archiveId`), not by reading every part; `addParts` reads only the parts it replaces. Each counting call stays within the kernel's 10 s limit for module code, with or without a transaction. Limit of 25,000 parts per archive, 10,000 inside a transaction (`archive.too_large` beyond), because the kernel's checks after the last call's detach grow with the parts; the HTTP client waits at least 60 s for the last call. Drones must know `more` before the module is updated: an older drone takes the archive again and again without a counted failure. |
 | 0.7.0-alpha.14 | No change of the calls. Section 9.4: the limit is 10,000 parts per archive with or without a transaction (was 25,000 without one) until the kernel's detach no longer checks every part of the whole; the cost of those checks grows with the size of the tenant (measured on a tenant with about 45,000 parts of other archives: 25,000 failed with `module.timeout`, 15,000 passed in 27.6 s, 10,000 in a transaction ended after 170 s). Section 9.2: `archive.too_large` names 10,000. Waits unchanged: at least 60 s for the last call, at least 300 s for the end of a transaction. |
-| 0.7.0-alpha.16 (unreleased) | Needs kernel 0.13.0-beta.1. `render`, `addParts` and `finishUnpack` (9.3, 9.4) leave in place what a live object of someone else points at (an image of the earlier `md`, a part to be replaced or of earlier content) instead of having the kernel refuse the whole call (`object.referenced`), and count it in the new answer field `referenced: {count, items: [{id, by}]}`, also in the answers with `partsMore` and `more`. Information, not an error: a drone treats these answers as before. |
+| 0.7.0-alpha.16 (unreleased) | Needs kernel 0.13.0-beta.1. `render`, `addParts` and `finishUnpack` (9.3, 9.4) leave in place what a live object of someone else points at (an image of the earlier `md`, a part to be replaced or of earlier content) instead of having the kernel refuse the whole call (`object.referenced`), and count it in the new answer field `referenced: {count, items: [{id}], moreHidden?, more?}`, also in the answers with `partsMore` and `more`. Information, not an error: a drone treats these answers as before. |
 | 0.7.0-alpha.15 | Section 10, first form: reading e-invoices. New work list `einvoice` on the work type `dms:EInvoicePending`, attached in channels whose switch `einvoiceDetection` is on to documents of `application/xml`, `text/xml` and `application/pdf`; new profile `dms:einvoiceReader`; new operation `finishEInvoice {id, outcome: found \| none \| failed, contentHash, tool?, toolVersion?, notes?}` writing `dms:EInvoiceLog`; the attributes of both types carry the prefix `einvoice`; new error `dms.einvoice_closed` (409, final). The data read is written by the drone into another module's type. |
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
@@ -718,7 +718,7 @@ true, "referenced"?}`: parts of earlier content were deleted and nothing else wa
 same call again (a new key). Since 0.7.0-alpha.16 a part to be replaced that a live object of
 someone else points at (a task that concerns it, a binder that holds it) is not deleted: it stays
 beside the new part of its path, with its earlier `archiveSha256`, and is counted in `referenced:
-{count, items: [{id, by}]}` (client contract, section 3.1); the call goes through. `finishUnpack`
+{count, items: [{id}], moreHidden?, more?}` (client contract, section 3.1); the call goes through. `finishUnpack`
 meets it again among the parts of earlier content.
 
 The rules of the entries (paths, file names, queries without `ticket`, at most 50) are those of
@@ -804,8 +804,11 @@ for each part that carries the log `archive.nesting_limit`.
 Answer: `{"id", "parts", "bytes", "partsDeleted"?, "partsKept"?, "referenced"?}` (done), or one of
 the two answers that ask for the same call again (each may carry `referenced` too). Since
 0.7.0-alpha.16 a part of earlier content that a live object of someone else points at stays, as a
-frozen one does, and is counted in `referenced: {count, items: [{id, by}]}` of the call that met
-it (client contract, section 3.1); it is not in `partsKept`, which counts frozen parts:
+frozen one does, and is counted in `referenced: {count, items: [{id}], moreHidden?, more?}` of
+the call that met it (client contract, section 3.1); it is not in `partsKept`, which counts frozen
+parts. `partsMore` is answered only by a call that deleted something: when the referenced parts
+fill a whole page of candidates, the call goes on as if no parts of earlier content were left,
+with `referenced.more: true`:
 
 - `{"id", "partsDeleted", "partsMore": true}`: parts of earlier content were deleted (at most 50
   objects per call) and nothing else was written; send the same call again.

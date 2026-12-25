@@ -275,7 +275,7 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
     if images_kept > 0 {
         out["imagesKept"] = json!(images_kept);
     }
-    referenced.answer(&mut out, crate::blocked::Reader::Kernel);
+    referenced.answer(&mut out, crate::blocked::Reader::None);
     if media_changed {
         out["mediaTypeChanged"] = json!(true);
     }

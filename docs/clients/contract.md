@@ -237,16 +237,23 @@ parts of an archive) happens later without the client and never blocks storing.
   deletes several objects in one call (parts of an archive, images, records, failure marks), it
   asks the kernel first, as its carrier, and leaves such an object in place; the rest of the call
   goes through. The answer then carries
-  `"referenced": {"count": <n>, "items": [{"id": "<object>", "by": <references>}]}`: `count` the
-  objects left in place, `items` the first 10 of them the caller may read (an object the caller
-  cannot read is counted, not named), `by` the number of live references the carrier found
-  pointing at it (at least 1). The referencing objects are never named. `referenced` is absent
-  when nothing was left in place. It is information, not an error: a client reports it and goes
-  on (class `done`); the object is taken by a later call of the same operation once the reference
-  is gone (`sweepRecords` for records and loose objects, a new unpacking for parts). Answers
+  `"referenced": {"count": <n>, "items": [{"id": "<object>"}], "moreHidden"?: true, "more"?: true}`:
+  `count` the objects left in place that the caller may read, `items` the first 10 of them,
+  `moreHidden: true` when objects the caller may not read were left in place as well (they are
+  neither counted nor named), `more: true` when objects were left in place without a proof either
+  way: one call asks the kernel at most 16 questions, and once they are spent, only what was proven
+  free is deleted. The referencing objects and the number of references are never named.
+  `referenced` is absent when nothing was left in place. It is information, not an error: a client
+  reports it and goes on (class `done`); the object is taken by a later call of the same operation
+  once the reference is gone (`sweepRecords` for records and loose objects, a new unpacking for
+  parts). The parts of an archive are asked a page (about 200) at a time: a call that leaves
+  parts in place deletes the others, and answers `more` only when it deleted something; when the
+  referenced parts fill the page it deletes nothing, answers without `more` and with
+  `referenced.more: true`, and the references must end before a later call gets further. Answers
   that carry it: `retry`, `sweepRecords`, `upgradeStock`, and the drone operations `render`,
   `addParts`, `finishUnpack`. A single object the caller asks to delete is refused instead:
-  `deleteChannel` answers `dms.referenced` (409) with `params.count`.
+  `deleteChannel` answers `dms.referenced` (409) with `params.count`, the referencing objects the
+  caller may read, and `params.moreHidden: true` when there are others.
 
 ### 3.2 Classes and attempts
 
@@ -905,7 +912,7 @@ after a lost answer means done.
 | 200 | `{id, room, readers}` | `done` | — |
 | 409 | `dms.source_in_use` (`params.documents`) | `stop` | — |
 | 409 | `dms.foreign_task` (since 0.6.0-alpha.3: a task part that is not the module's; whoever attached it takes it off) | `stop` | — |
-| 409 | `dms.referenced` (since 0.7.0-alpha.16: live objects still point at the channel or its room, `params.count` of them, none named; whoever holds such a reference ends it) | `stop` | — |
+| 409 | `dms.referenced` (since 0.7.0-alpha.16: live objects still point at the channel or its room, `params.count` of them that the caller may read, `params.moreHidden` for others, none named; whoever holds such a reference ends it) | `stop` | — |
 | 409 | `object.frozen` | `stop` | — |
 | 400 | `dms.bad_params` (an adopted channel, a channel with another module's type) | `stop` | — |
 | 404 | `object.not_found` (unknown, or not readable) | `stop` | — |
@@ -1490,6 +1497,6 @@ each case's name:
 | 0.7.0-alpha.12 (2026-12-25) | `dms:sourceReader` and `dms:sourceAdmin` give no rights (section 2). `upgradeStock`: the last answer adds `deprecatedProfiles: {sourceReader, sourceAdmin, ids?}`, and `next` may carry `deprecated` in the step that reports. `unmigratableIds` lists no assignment the caller cannot read. |
 | 0.7.0-alpha.13 (2026-12-25) | `upgradeStock`: `failedIds`, `unmarkedIds`, `openIds` and `unmigratableIds` name only what the caller can open (section 4.3); the counts stay tenant-wide. Stated: callers of the stock operations see ids of stock objects tenant-wide in `next`, in errors and in the failure marks. |
 | 0.7.0-alpha.14 (2026-12-25) | Deleting an object with a task part (`deleteChannel`, records, failure marks, parts and images) detaches `tasks:Task` first in the same order, so that the marks of an open task under `tasks` 0.8 go with it (section 3.3); no change for clients. |
-| 0.7.0-alpha.16 (unreleased) | Needs kernel 0.13.0-beta.1. Live references protect what they point at: where a call deletes several objects, those a live object of someone else points at stay and are named in the new answer field `referenced: {count, items: [{id, by}]}` of `retry`, `sweepRecords`, `upgradeStock`, `render`, `addParts` and `finishUnpack` (section 3.1); the rest of the call goes through, where the kernel would have refused all of it. `deleteChannel` refuses a channel or room that live objects point at with `dms.referenced` (409, `params.count`). |
+| 0.7.0-alpha.16 (unreleased) | Needs kernel 0.13.0-beta.1. Live references protect what they point at: where a call deletes several objects, those a live object of someone else points at stay and are named in the new answer field `referenced: {count, items: [{id}], moreHidden?, more?}` of `retry`, `sweepRecords`, `upgradeStock`, `render`, `addParts` and `finishUnpack` (section 3.1); the rest of the call goes through, where the kernel would have refused all of it. `deleteChannel` refuses a channel or room that live objects point at with `dms.referenced` (409, `params.count`, `params.moreHidden`). |
 | 0.7.0-alpha.15 | First form of reading e-invoices: the channel attribute `einvoiceDetection` (section 3.3; parameter of `createChannel`), `retry` with `what: "einvoice"` and its errors `dms.not_einvoice_media`, `dms.einvoice_frozen`; `dismiss` with `what: "einvoice"` takes the work off (`dms.not_given_up` while a failure is open). The drone side is section 10 of the drone contract. The switch is changed only by a channel admin at a channel `dms` made or by the owning module's carrier (`dms.channel_managed` otherwise). `dismiss` with `what: "einvoice"` takes the work off. Deleting a standalone document needs `delete@dms:Document` (or a module carrier; another module's subtype: `delete` on one of its own types): a right on a type attached later (a facet, a work or failure type) alone is refused with `rights.denied`, status 404 (hook `guardDocument` on `delete`, the module's own rule whatever the kernel's). |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |
