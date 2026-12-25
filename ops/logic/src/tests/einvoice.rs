@@ -555,8 +555,13 @@ fn deleting_a_document_needs_the_right_on_the_document() {
     // another module's subtype: its own rule
     let mail = json!({ "id": ID, "types": [ { "type": "mail:Mail" }, { "type": EINVOICE_PENDING } ],
                        "parts": [ { "type": "mail:Mail", "attributes": {} }, { "type": DOC, "attributes": {} } ] });
-    let facets = Fake::new(mail);
+    let facets = Fake::new(mail.clone());
     assert!(guard_delete(&deleter(&["delete@mail:Mail"]), &facets).is_ok());
+    // a task on it names no owner: no right on it is asked
+    let mut tasked = mail;
+    tasked["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+    tasked["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Open" }));
+    assert!(guard_delete(&deleter(&["delete@mail:Mail"]), &Fake::new(tasked)).is_ok());
     let e = guard_delete(&deleter(&["delete@dms:EInvoicePending"]), &facets).unwrap_err();
     assert_eq!(error_id(&e), "rights.denied");
 

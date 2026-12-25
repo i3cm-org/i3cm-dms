@@ -1903,9 +1903,10 @@ fn budget(step: Step) -> (usize, usize) {
     }
 }
 
-/// Deletes a mark whose object came through in the step the mark names.
+/// Deletes a mark whose object came through in the step the mark names, read first: its task part
+/// is detached in the same order before the delete.
 fn clear_mark(system: &dyn Host, run: &mut Run, mark: &str) -> Result<(), String> {
-    system.order(&json!([{ "op": "delete", "id": mark }]))?;
+    system.order(&Value::Array(task::read_delete_ops(system, mark)?))?;
     run.report.failures_cleared += 1;
     Ok(())
 }
@@ -1983,7 +1984,8 @@ fn object_failed(start: &Cursor, pass: u32, step: Step, id: &str, tries: u64, ca
 /// but cannot bring it over (it wrote nothing, and the object stays in the step's search).
 fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usize, bool), String> {
     if step == Step::ClearFailures {
-        system.order(&json!([{ "op": "delete", "id": id }]))?;
+        // a final mark carries the task of its role: detached first, in the same order
+        system.order(&Value::Array(task::read_delete_ops(system, id)?))?;
         run.report.failures_cleared += 1;
         return Ok((0, false));
     }
@@ -2787,7 +2789,8 @@ fn unpack_types(system: &dyn Host, run: &mut Run, step: Step, record: &str, rv: 
     let Some(doc) = at("documentId").and_then(Value::as_str) else {
         return Ok(true);
     };
-    let delete = json!({ "op": "delete", "id": record });
+    // a task part on the record is detached first, in the same order
+    let delete = task::delete_ops(record, rv);
     let mut versions = Map::new();
     if let Some(v) = rv.get("_version").filter(|v| v.is_number()) {
         versions.insert(record.to_string(), v.clone());
@@ -2795,7 +2798,7 @@ fn unpack_types(system: &dyn Host, run: &mut Run, step: Step, record: &str, rv: 
     let dv = match system.get(doc) {
         Ok(v) => v,
         Err(e) if is_not_found(&e) => {
-            system.order(&json!({ "ops": [delete], "expectVersions": versions }))?;
+            system.order(&json!({ "ops": delete, "expectVersions": versions }))?;
             run.moved += 1;
             run.report.types_deleted += 1;
             return Ok(false);
@@ -2862,7 +2865,7 @@ fn unpack_types(system: &dyn Host, run: &mut Run, step: Step, record: &str, rv: 
             _ => pending(&mut ops, run, sha),
         }
     }
-    ops.push(delete);
+    ops.extend(delete);
     run.report.types_deleted += 1;
     system.order(&json!({ "ops": ops, "expectVersions": versions }))?;
     run.moved += 1;

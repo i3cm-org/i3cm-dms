@@ -152,6 +152,18 @@ pub struct Fake {
     pub detached: Rc<RefCell<Detached>>,
 }
 
+/// Ends of the types of the fake's objects that carry the names of ends of `tasks:Task`:
+/// `concerns` of `dms:Document`, `parent` of `base:Room`.
+pub const SHARED_ENDS: [(&str, &str); 2] = [(crate::DOCUMENT, "concerns"), (crate::ROOM, "parent")];
+
+/// Whether another type of the object `v` has an end named `end` ([`SHARED_ENDS`]).
+pub fn owns_end(v: &Value, end: &str) -> bool {
+    SHARED_ENDS.iter().any(|(t, e)| *e == end && crate::view::has_type(v, t))
+}
+
+// the marks `tasks` 0.8 puts on an open task (`@requires(Task)`), detached with `tasks:Task`
+use crate::task::TASK_MARKS;
+
 /// The values of detached types, by object id and type.
 pub type Detached = HashMap<(String, String), serde_json::Map<String, Value>>;
 
@@ -898,6 +910,7 @@ impl Host for Fake {
                 }
             }
         }
+        self.check_task_marks(ops)?;
         self.check_rights(real)?;
         if self.live {
             self.apply(real)?;
@@ -916,6 +929,63 @@ impl Host for Fake {
 }
 
 impl Fake {
+    /// The marks of an open task from `tasks` 0.8 ([`TASK_MARKS`]): the kernel asks `delete` on
+    /// every type of an object it deletes, the marks included, which no carrier of `dms` holds. A
+    /// `delete` of an object that carries one is refused (`rights.denied`, with `art`, `type` and
+    /// `op_index`) unless the same order detached `tasks:Task` from it before (the marks go with
+    /// it, as `tasks` detaches them).
+    fn check_task_marks(&self, ops: &Value) -> Result<(), String> {
+        let mut detached: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (i, op) in ops
+            .get("ops")
+            .unwrap_or(ops)
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            let Some(id) = op["id"].as_str() else { continue };
+            match op["op"].as_str() {
+                Some("detach") if op["type"] == crate::task::TASK => {
+                    detached.insert(id.to_string());
+                }
+                // an end name both the task and another type of the object have: the kernel cannot
+                // tell them apart (`path.ambiguous`)
+                Some("unlink") => {
+                    let end = op["end"].as_str().unwrap_or("");
+                    let ambiguous = crate::task::TASK_ENDS.contains(&end)
+                        && self
+                            .current(id)
+                            .is_some_and(|v| crate::view::has_type(&v, crate::task::TASK) && owns_end(&v, end));
+                    if ambiguous {
+                        self.poisoned.set(true);
+                        return Err(error(
+                            "path.ambiguous",
+                            "the end name belongs to more than one type of the object",
+                            json!({ "id": id, "end": end, "op_index": i }),
+                        ));
+                    }
+                }
+                Some("delete") if !detached.contains(id) => {
+                    let mark = self
+                        .current(id)
+                        .and_then(|v| TASK_MARKS.iter().find(|m| crate::view::has_type(&v, m)).copied());
+                    if let Some(m) = mark {
+                        self.poisoned.set(true);
+                        return Err(error(
+                            "rights.denied",
+                            "no delete on a type of the object",
+                            json!({ "id": id, "art": "delete", "type": m, "op_index": i }),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Makes this identity and `other` live with one shared state, as two identities of one call:
     /// what one orders, the other reads. This identity's objects (`views`, and the records among its
     /// `query_items`) are known to both.
@@ -1049,14 +1119,15 @@ impl Fake {
                             json!({ "id": id, "type": t }),
                         ));
                     }
-                    // the kernel (up to 0.12.8) refuses to detach a type whose ends still hold links
-                    let ends: &[&str] = if t == crate::task::TASK { &crate::task::TASK_ENDS } else { &[] };
-                    if let Some(end) = ends.iter().find(|e| v["references"][**e].as_array().is_some_and(|a| !a.is_empty())) {
-                        return fail(error(
-                            "reference.type_lost",
-                            "the type still has links",
-                            json!({ "id": id, "type": t, "end": end }),
-                        ));
+                    // the kernel (since 0.12.9) ends the links of a type it detaches: those at the
+                    // ends of the task, not an end of the same name another type of the object has
+                    if t == crate::task::TASK {
+                        let own: Vec<&str> = crate::task::TASK_ENDS.iter().copied().filter(|e| owns_end(&v, e)).collect();
+                        if let Some(refs) = v["references"].as_object_mut() {
+                            for e in crate::task::TASK_ENDS.iter().filter(|e| !own.contains(e)) {
+                                refs.remove(*e);
+                            }
+                        }
                     }
                     // the kernel refuses to detach a host type while a type that requires it is
                     // attached (`type.precondition`)
@@ -1072,9 +1143,11 @@ impl Fake {
                         ));
                     }
                     self.keep_detached(id, t, &v);
+                    // `tasks` detaches its marks with the task, in the same order
+                    let marks: &[&str] = if t == crate::task::TASK { &TASK_MARKS } else { &[] };
                     for key in ["types", "parts"] {
                         if let Some(a) = v[key].as_array_mut() {
-                            a.retain(|x| x["type"] != t);
+                            a.retain(|x| x["type"] != t && !marks.iter().any(|m| x["type"] == *m));
                         }
                     }
                 }

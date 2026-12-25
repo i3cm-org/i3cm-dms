@@ -36,7 +36,8 @@ render and unpack documents.
 | 0.7.0-alpha.11 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.12 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.13 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
-| 0.7.0-alpha.15 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.14 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later; needed with `tasks` 0.8 | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.15 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later; needed with `tasks` 0.8 | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -120,7 +121,7 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 
 > Not released yet; describes the state of the main line.
 
-Upgrade the module; no data changes and no new `upgradeStock` step, and nothing is switched on: the
+From 0.7.0-alpha.14: upgrade the module; no data changes and no new `upgradeStock` step, and nothing is switched on: the
 reading of e-invoices (first form) runs only in channels whose `einvoiceDetection` a channel admin
 sets to `true`, and only for content stored after that (a clerk's `retry` with
 `"what": "einvoice"` starts documents stored before, one by one). To use it, run an agent with the
@@ -133,7 +134,34 @@ another module that deletes a standalone document of a switched-on channel needs
 own type (kernel 0.13.0-alpha.5 relaxes this). New: deleting a document needs `delete@dms:Document`
 (or, for another module's subtype, `delete` on its own types); a right on an attached type alone is
 refused with `rights.denied`. The profile `dms:einvoiceReader` is declared at the empty room
-`dms-nobody`: assign it at the rooms of the channels it reads.
+`dms-nobody`: assign it at the rooms of the channels it reads. From an earlier version: first follow the section for 0.7.0-alpha.14.
+
+## Upgrading to 0.7.0-alpha.14
+
+From 0.7.0-alpha.13: upgrade the module; no data changes, no new rights and no new `upgradeStock`
+step. Upgrade `dms` to this version before, or together with, the module `tasks` 0.8: from that
+version an open task carries marks of `tasks` (`tasks:Open`, `tasks:Escalation`) that the module's
+carrier may not delete, and earlier versions of `dms` failed to delete any of their objects that
+carried an open task (a channel in `deleteChannel`, a record, a failure mark in `upgradeStock`
+with `retryFailed`, a part of an archive, an image of an earlier `md`). This version takes
+`tasks:Task` off in the same order before such a delete; it works with `tasks` 0.7 as well. It
+does so for objects in the rooms `dms` and `dms-work`, where the module's carrier holds `delete` on
+`tasks:Task`; elsewhere (the rooms documents are filed into) the delete of an object with an open
+task stays refused until the task's owner takes the task off, as before.
+Such a refusal wrote nothing (the kernel aborts the whole order): repeat the call that failed
+after the upgrade. A task with the role of another module is still not taken off (only that
+module's carrier may), and `dms` leaves a task with a parent, subtasks or a recurrence alone: a
+delete of its object stays refused until its owner takes it off.
+
+**Limit of 10,000 parts per archive**, with or without a kernel transaction (was 25,000 without
+one): on a tenant that already holds many parts of other archives the kernel's checks after the
+last call of `finishUnpack` take longer (their cost grows with the tenant, not only with the
+archive), and 25,000 parts ran out of time there. Set the unpacking drones' own file limit to
+10,000 or less; they report `archive.too_large` beyond it (drone contract, section 9.4). Keep the
+drones' HTTP waits at least 60 s for the last call and at least 300 s for the end of a
+transaction. The limit goes up again once the kernel's detach no longer checks every part.
+
+From an earlier version: first follow the section for 0.7.0-alpha.13.
 
 ## Upgrading to 0.7.0-alpha.13
 
@@ -178,7 +206,7 @@ left of them gives nothing from then on, whatever its origin.
    `dms:upgradeSourceAssignments`). They give nothing, but the
    tenant's administration should end them (assign what the holder needs instead: `channelAdmin`,
    or name the holder as a reader of the right channel). Both profiles stay declared, without
-   rights (see the changelog of 0.7.0-alpha.14).
+   rights (see the changelog of 0.7.0-alpha.15).
 
 `dms:ScanSource` and `dms:Document.source` stay declared and only read, for frozen documents. From
 an earlier version: first follow the section for 0.7.0-alpha.11.
@@ -192,9 +220,10 @@ drones before the module.** A drone that does not know `more` takes the first an
 releases its lock; the archive keeps its work type, comes back in the list `unpack`, and the drone
 takes it again and again, in a loop the kernel counts no failure for. Archives left without a log by the timeouts of earlier
 versions (on the kernel's failure list) are unpacked again after their failure is retried in the
-failure list. **Limit of 25,000 parts per archive** (10,000 inside a kernel transaction): beyond
-that the kernel's checks after the last call run out of time, so drones report `archive.too_large`;
-set the drones' own file limit to 25,000 or less (drone contract, section 9.4). From an earlier
+failure list. **Limit of 25,000 parts per archive** (10,000 inside a kernel transaction; since
+0.7.0-alpha.14 10,000 on both paths): beyond that the kernel's checks after the last call run out
+of time, so drones report `archive.too_large`; set the drones' own file limit accordingly (drone
+contract, section 9.4). From an earlier
 version: first follow the section for 0.7.0-alpha.10.
 
 ## Upgrading to 0.7.0-alpha.10

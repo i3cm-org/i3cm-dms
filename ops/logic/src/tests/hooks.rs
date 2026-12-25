@@ -200,6 +200,25 @@ fn a_deleted_document_takes_its_records_along() {
     );
 }
 
+/// A record of the deleted document with an open task under `tasks` 0.8 (`tasks:Open`): read
+/// before its delete, its task part is detached first in the same order; `deleted` counts the
+/// deletions only.
+#[test]
+fn a_deleted_document_takes_records_with_an_open_task_along() {
+    let mut given_up = record(RR, RREC, json!({ "mdTries": 3 }));
+    given_up["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+    given_up["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Open" }));
+    given_up["parts"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task",
+        "attributes": { "subject": "s", "status": "open", "role": "dms:preparationResponsible" } }));
+    let f = carrier("application/pdf", &[], vec![given_up, record(UR, "urec-1", json!({}))]);
+    let out = on_gone(&f, &json!({ "id": ID, "filter": "stored", "deleted": true })).unwrap();
+    assert_eq!(out, json!({ "deleted": 2 }));
+    let mut want = vec![json!({ "op": "detach", "id": RREC, "type": "tasks:Task" })];
+    want.push(json!({ "op": "delete", "id": RREC }));
+    want.push(json!({ "op": "delete", "id": "urec-1" }));
+    assert_eq!(f.ops(), want);
+}
+
 /// Leaving the filter otherwise (the content was removed, the document moved out of sight): the
 /// records stay.
 #[test]
@@ -267,7 +286,7 @@ fn a_deleted_document_takes_its_failure_marks_along() {
 
 /// `md` written on any way (a person typed it) after the rendering was given up: the record says
 /// `hasMd`, and the task of the given-up rendering comes off in the same order. A deleted document
-/// deletes its records, task parts and all, without a detach before the delete.
+/// deletes its records, task parts and all: the task part detached right before the delete.
 #[test]
 fn md_written_after_giving_up_takes_the_task_off() {
     let mut rec = record(
@@ -294,7 +313,9 @@ fn md_written_after_giving_up_takes_the_task_off() {
     let mut f = carrier("application/pdf", &[], vec![rec]);
     f.views.remove(ID);
     on_gone(&f, &json!({ "id": ID, "deleted": true })).unwrap();
-    assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": RREC })]);
+    let mut want = vec![json!({ "op": "detach", "id": RREC, "type": "tasks:Task" })];
+    want.push(json!({ "op": "delete", "id": RREC }));
+    assert_eq!(f.ops(), want);
 }
 
 /// A marked document (new content): a record still on earlier content is left alone, one that

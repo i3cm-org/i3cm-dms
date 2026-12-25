@@ -2841,7 +2841,9 @@ fn the_step_after_a_lazy_migration_attaches_nothing() {
 }
 
 /// A real failure that makes a mark final attaches the task in the same order as the mark; a run
-/// with `retryFailed` deletes the mark, and its task part with it (no detach before a delete).
+/// with `retryFailed` deletes the mark, and its task part with it: detached first, in the same
+/// order, so that the mark `tasks:Open` of `tasks` 0.8 goes with it (the kernel refuses the delete
+/// of an object that still carries it).
 #[test]
 fn a_final_mark_carries_its_task_and_goes_with_it() {
     let mut f = tenant(
@@ -2880,11 +2882,32 @@ fn a_final_mark_carries_its_task_and_goes_with_it() {
     );
     assert_eq!(run.report.tasks_attached, 1);
     apply(&mut f);
+    // `tasks` 0.8 marks the open task
+    let open = json!({ "type": "tasks:Open" });
+    f.views.get_mut("uf1").unwrap()["types"].as_array_mut().unwrap().push(open.clone());
+    if let Some(v) = f.state.borrow_mut().get_mut("uf1") {
+        v["types"].as_array_mut().unwrap().push(open);
+    }
+    sync(&mut f);
     let out = upgrade_stock(&clerk(), &f, &json!({ "retryFailed": true })).unwrap();
     assert_eq!(out["failures"]["cleared"], 1);
-    let ops = f.ops();
-    assert!(ops.iter().any(|o| *o == json!({ "op": "delete", "id": "uf1" })));
-    assert!(!ops.iter().any(|o| o["op"] == "detach"), "{ops:?}");
+    let mut want = vec![json!({ "op": "detach", "id": "uf1", "type": "tasks:Task" })];
+    want.push(json!({ "op": "delete", "id": "uf1" }));
+    let order = f
+        .orders
+        .borrow()
+        .iter()
+        .find(|o| o.as_array().is_some_and(|a| a.contains(&json!({ "op": "delete", "id": "uf1" }))))
+        .cloned()
+        .unwrap();
+    assert_eq!(order, Value::Array(want));
+    // without the detach the mark stays: the fake kernel refuses its delete
+    let e = crate::Host::order(
+        &tenant(vec![f.views["uf1"].clone()], &[]),
+        &json!([{ "op": "delete", "id": "uf1" }]),
+    )
+    .unwrap_err();
+    assert!(e.contains("tasks:Open"), "{e}");
 }
 
 /// A final mark whose task the carrier may not write (no right, no module `tasks`) is written all

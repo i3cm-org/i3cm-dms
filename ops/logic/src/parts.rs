@@ -11,7 +11,8 @@
 //! the images that go with it (from its view: the listed `images`, or all of them read page by page
 //! when the view cuts the list short). The kernel deletes a whole with its parts, so a part that
 //! has parts itself is deleted only once it is empty, its own parts first (leaves first). A single
-//! part that alone exceeds the budget is deleted in a batch of its own.
+//! part that alone exceeds the budget is deleted in a batch of its own. A task part on a part is
+//! detached right before its delete, in the same order; the detach costs nothing of the budget.
 //!
 //! Frozen parts are kept and counted; a part above a frozen one stays as well. `more` is set only
 //! when a deletable part remains: past the budget the walk goes on reading, without deleting,
@@ -34,9 +35,10 @@ pub const MAX_DEPTH: usize = 32;
 /// The outcome of one batch.
 #[derive(Debug, Default)]
 pub struct Parts {
-    /// The deletions, leaves first; empty when nothing is to be deleted.
+    /// The deletions, leaves first, each with the detach of a task part in front of it where the
+    /// part carries one; empty when nothing is to be deleted.
     pub ops: Vec<Value>,
-    /// Documents deleted (the length of `ops`).
+    /// Documents deleted (the deletions among `ops`).
     pub deleted: usize,
     /// Images that go with them.
     pub images: usize,
@@ -67,7 +69,7 @@ pub fn plan_delete_some(system: &dyn Host, archive: &str, limit: usize, select: 
         select,
     };
     walk.empty(archive, &view, 0)?;
-    walk.out.deleted = walk.out.ops.len();
+    walk.out.deleted = crate::task::deletions(&walk.out.ops);
     Ok(walk.out)
 }
 
@@ -113,7 +115,7 @@ pub fn plan_delete_listed(system: &dyn Host, archive: &str, ids: &[String], limi
             break;
         }
     }
-    walk.out.deleted = walk.out.ops.len();
+    walk.out.deleted = crate::task::deletions(&walk.out.ops);
     Ok(walk.out)
 }
 
@@ -211,7 +213,8 @@ impl Walk<'_> {
             self.out.more = true;
             return Ok(false);
         }
-        self.out.ops.push(json!({ "op": "delete", "id": part }));
+        // a task part someone attached goes first, in the same order: no deletion, not counted
+        self.out.ops.extend(crate::task::delete_ops(part, pv));
         self.out.images += images;
         self.cost += 1 + images;
         if self.cost >= self.limit {

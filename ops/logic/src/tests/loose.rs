@@ -520,6 +520,39 @@ fn on_gone_deletes_the_loose_objects_of_the_whole() {
     assert_eq!(out, json!({ "deleted": 0 }));
 }
 
+/// A loose part with a link of its own at `concerns` (`dms:Document`) and an open task under
+/// `tasks` 0.8: `onGone` and `sweepRecords` detach the task alone right before the delete (the
+/// kernel ends the task's links with it); an unlink of `concerns` would be ambiguous there.
+#[test]
+fn a_loose_part_with_concerns_and_an_open_task_goes_with_a_bare_detach() {
+    let part = |w: &str| {
+        json!({ "id": "lp", "created_by": CARRIER_ACCOUNT,
+                "types": [{ "type": "dms:Document" }, { "type": "tasks:Task" }, { "type": "tasks:Open" }],
+                "parts": [{ "type": "dms:Document", "attributes": { "title": "p", "looseOf": w, "archiveId": w } },
+                          { "type": "tasks:Task", "attributes": { "subject": "s", "status": "open" } }],
+                "references": { "concerns": ["b1"], "assignees": ["acc-1"] } })
+    };
+    let want = vec![
+        json!({ "op": "detach", "id": "lp", "type": "tasks:Task" }),
+        json!({ "op": "delete", "id": "lp" }),
+    ];
+    let mut system = Fake::default().with("lp", part(ID));
+    system.query_items.push(part(ID));
+    system.live = true;
+    let out = on_gone(&system, &json!({ "id": ID, "deleted": true })).unwrap();
+    assert_eq!(out, json!({ "deleted": 1 }));
+    assert_eq!(system.ops(), want);
+
+    let clerk = caller(&[("r-dms", CLERK)]);
+    let mut system = Fake::new(json!({ "id": ID, "types": [{ "type": "dms:Document" }] })).with("lp", part("gone-a"));
+    system.query_items.push(part("gone-a"));
+    system.rooms = json!({ "dms": "r-dms" });
+    system.live = true;
+    let out = sweep_records(&clerk, &system, &json!({ "after": "part:" })).unwrap();
+    assert_eq!(out["deleted"], 1, "{out}");
+    assert_eq!(system.ops(), want);
+}
+
 /// `retry render` at a frozen document deletes its loose images too (frozen ones kept), and its
 /// record is reset, which empties `imagesPending`.
 #[test]

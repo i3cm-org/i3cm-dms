@@ -45,6 +45,9 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
     a final result, not a failed attempt; a discard leaves no log; the switch is a channel
     admin's decision; `dms.einvoice_closed` is answered to any reader of a document without the
     work, ahead of the right on the work type.
+  - Clerks may delete, and the module's carrier keeps, the new types; `dms:preparationResponsible`
+    reads them with their versions and resolves their failures. A module that freezes documents
+    of `dms` needs `freeze` on `dms:EInvoiceLog`.
 - **Deleting a document needs `delete@dms:Document`** (hook `guardDocument` on `delete`).
   Kernel 0.13.0-alpha.5 lets a right to delete one type an object carries delete the whole object;
   a right on a facet or work type of a document (the preparation responsible's `delete` on the
@@ -58,16 +61,11 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   channel whose switch is on needs `delete` on `dms:EInvoicePending`, `dms:EInvoicePendingFailure`
   and `dms:EInvoiceLog` as well (kernel 0.13.0-alpha.5 relaxes this), as it needs `freeze` on
   `dms:EInvoiceLog` to freeze one.
-  - Clerks may delete, and the module's carrier keeps, the new types; `dms:preparationResponsible`
-    reads them with their versions and resolves their failures. A module that freezes documents
-    of `dms` needs `freeze` on `dms:EInvoiceLog`.
 
 ### Changed
 
 - The text of the error `dms.failure_open` names the work in general (it is now answered for
   unpacking and for the reading of e-invoices).
-
-## 0.7.0-alpha.14 (unreleased)
 
 ### Documentation
 
@@ -77,6 +75,44 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 - The deprecated profiles `dms:sourceReader` and `dms:sourceAdmin` stay declared without rights: a
   module that stops declaring a profile leaves its last rights in force in the kernel, so they are
   not removed (ADR 0022, no. 6).
+
+## 0.7.0-alpha.14 (2026-12-25)
+
+### Fixed
+
+- **Deleting objects with an open task under `tasks` 0.8.** From `tasks` 0.8 an open task, or one
+  with a role, carries the marks `tasks:Open` and, once escalated, `tasks:Escalation`; the kernel
+  asks `delete` on every type of an object it deletes, the marks included, which the module's
+  carrier does not hold. Every delete of the module that can meet a task part (its own task on a
+  channel in `deleteChannel`, on rendering and unpacking records, on failure marks of
+  `upgradeStock`; and a task anyone attached to a document, a part of an archive or an image) was
+  refused, and with it the whole order. Now the same order detaches `tasks:Task` right before the
+  delete (the marks go with it; the kernel ends the task's links with the detach, so no unlink is
+  ordered, which would be ambiguous at an end such as `concerns` that a document has as well), from
+  the object as read immediately before. Nothing else changes: the task went with its object before, and does now. This holds for
+  objects in the rooms `dms` and `dms-work`, where the carrier holds `delete` on `tasks:Task`;
+  elsewhere (the rooms documents are filed into) the delete of an object with an open task stays
+  refused until the task's owner takes the task off, as before. A task with the role of another
+  module is not taken off (only that module's carrier may), and `dms` leaves a task with a parent,
+  subtasks or a recurrence alone; `deleteChannel` still refuses a channel with a
+  task that is not the module's (`dms.foreign_task`). Works with `tasks` 0.7 as well. The counts
+  of deleted objects (`deleted`, `partsDeleted`) count deletions only.
+- **The marks of a task are no type of another module.** `deleteChannel`, `adoptChannel`,
+  `releaseChannel`, `releaseFromChannel` and `returnToChannel` no longer take `tasks:Open` or `tasks:Escalation` on
+  an object (as a caller who reads them sees it) for a type by which another module owns it; like
+  `tasks:Task`, they belong to the task part.
+
+### Changed
+
+- **Limit of 10,000 parts per archive, with or without a transaction** (drone contract, section
+  9.4; was 25,000 without a transaction). The kernel's checks of every part after the last call's
+  detach of `dms:UnpackPending` cost more the more parts of other archives the tenant holds: on a
+  tenant with about 45,000 such parts, 25,000 parts without a transaction failed three times out
+  of three (`module.timeout` in the hook `dms:checkArchives` after 11 to 15 s), 15,000 passed (the
+  last call 27.6 s), 10,000 in one transaction passed (its end 170 s). Drones report
+  `archive.too_large` beyond 10,000 parts and keep waiting at least 60 s for the last call and at
+  least 300 s for the end of a transaction. The limit goes up once the kernel's detach no longer
+  checks every part of the whole.
 
 ## 0.7.0-alpha.13 (2026-12-25)
 

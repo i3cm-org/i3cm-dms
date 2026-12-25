@@ -269,7 +269,8 @@ export const profiles: ProfileDef[] = [
     /**
      * the tasks of the module's processes: attached to channels with a fault in the rooms the module
      * made (under `dms`), and to records given up and final failure marks (in `dms-work`); kept
-     * up to date and detached again; deleting such an object deletes its task part with it
+     * up to date and detached again; before deleting an object with a task part (also one someone
+     * else attached to a document, part or image in these rooms) the same order detaches it
      */
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["tasks:Task"], room: "dms" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["tasks:Task"], room: "dms-work" } ] },

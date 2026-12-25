@@ -184,12 +184,13 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
             match host.get(&image) {
                 Ok(iv) if is_frozen(&iv) => images_kept += 1,
                 Err(e) if crate::is_not_found(&e) => {}
-                Ok(_) => images.push(image),
+                Ok(iv) => images.push((image, iv)),
                 Err(e) => return Err(e),
             }
         }
-        for image in &images {
-            ops.push(json!({ "op": "delete", "id": image }));
+        // a task part someone attached to an image is detached first, in the same order
+        for (image, iv) in &images {
+            ops.extend(crate::task::delete_ops(image, iv));
         }
     }
     let has_parts = !listed(&view, END_PARTS).is_empty() || !listed(&view, END_LOOSE_PARTS).is_empty();
@@ -347,8 +348,8 @@ pub fn guard_document(caller: &dyn Host, system: &dyn Host, carriers: &[String],
 /// 2. the module's carriers (`carriers`, looked up only when 1 does not hold);
 /// 3. for an object of another module's subtype of `dms:Document` (it carries no explicit
 ///    `dms:Document`, read as `facets`, which reads every type): a caller with `delete` on every
-///    explicit type of the object outside `dms` (the other module's own rule, as before
-///    0.13.0-alpha.5);
+///    explicit type of the object outside `dms` and the task part (`tasks:Task` and its marks name
+///    no owner) (the other module's own rule, as before 0.13.0-alpha.5);
 /// 4. an object `facets` cannot read (gone): the kernel answers.
 ///
 /// Anyone else is refused with `rights.denied` (404, as the module answers a missing right).
@@ -384,7 +385,13 @@ pub fn guard_delete(
         .filter(|t| t.get("implied").and_then(Value::as_bool) != Some(true))
         .filter_map(|t| t.get("type").and_then(Value::as_str))
         .collect();
-    let own: Vec<&str> = explicit.iter().copied().filter(|t| !t.starts_with("dms:")).collect();
+    // the task part and its marks name no owner (the carriers detach the task before their
+    // deletes, in the same order)
+    let own: Vec<&str> = explicit
+        .iter()
+        .copied()
+        .filter(|t| !t.starts_with("dms:") && !crate::task::is_task_type(t))
+        .collect();
     let subtype = !explicit.contains(&DOCUMENT) && !own.is_empty();
     if subtype && own.iter().all(|t| caller.may(id, &format!("delete@{t}")).unwrap_or(false)) {
         return Ok(json!({}));

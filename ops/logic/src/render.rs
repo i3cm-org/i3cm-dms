@@ -199,7 +199,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     // document leaves the work list instead of coming back without a try counted
     if !view.get("content").is_some_and(Value::is_object) {
         // a second record was deleted on the way (`Start::Proceed`); the one kept goes now
-        let ops: Vec<Value> = state.record().iter().map(|(r, _)| json!({ "op": "delete", "id": r })).collect();
+        let ops: Vec<Value> = state.record().iter().flat_map(|(r, rv)| crate::task::delete_ops(r, rv)).collect();
         system
             .order(&Value::Array(ops))
             .map_err(|e| with_hint(e, "lock.held", crate::gone::HINT_LOCKED))?;
@@ -242,7 +242,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         if is_frozen(&iv) {
             kept += 1;
         } else {
-            deletable.push(image);
+            deletable.push((image, iv));
         }
     }
     let stale = deletable;
@@ -321,7 +321,8 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     state.write_first(caller, system, values)?;
 
     // as the carrier: the images of the earlier md, the new images, then md
-    let mut ops: Vec<Value> = stale.iter().map(|i| json!({ "op": "delete", "id": i })).collect();
+    // a task part someone attached to an image is detached first, in the same order
+    let mut ops: Vec<Value> = stale.iter().flat_map(|(i, iv)| crate::task::delete_ops(i, iv)).collect();
     if stores && !images.is_empty() {
         let room = &rooms[0];
         for (i, img) in images.iter().enumerate() {

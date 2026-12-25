@@ -596,6 +596,95 @@ fn delete_channel_refuses_a_task_that_is_not_the_modules() {
     delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap();
 }
 
+/// The module's own task of a channel with a fault, open under `tasks` 0.8 (`tasks:Open`): the
+/// kernel refuses the delete of an object with the mark, which the carrier may not delete, unless
+/// the same order detached `tasks:Task` before. `deleteChannel` detaches it (its links first)
+/// right before the channel's delete; a refusal of the channel's delete still names a type of
+/// another module by the operation it fails at.
+#[test]
+fn delete_channel_detaches_the_modules_open_task_first() {
+    let with_open_task = |readers: &[&str]| {
+        let mut v = channel(readers, Some(ROOM), false);
+        let types = v["types"].as_array_mut().unwrap();
+        types.push(json!({ "type": "tasks:Task" }));
+        types.push(json!({ "type": "tasks:Open" }));
+        v["parts"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task",
+            "attributes": { "subject": "s", "status": "open", "role": "dms:intakeResponsible" } }));
+        v
+    };
+    // without the detach the fake kernel refuses the delete
+    let bare = host(vec![with_open_task(&[])]);
+    let e = crate::Host::order(&bare, &json!([{ "op": "delete", "id": CH }])).unwrap_err();
+    assert!(e.contains("\"rights.denied\"") && e.contains("tasks:Open"), "{e}");
+
+    let mut system = host(vec![with_open_task(&["g1"])]);
+    system.live = true;
+    let out = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap();
+    assert_eq!(out, json!({ "id": CH, "room": ROOM, "readers": 1 }));
+    let mut want = vec![json!({ "op": "unlink", "id": CH, "end": "channelReaders", "target": "g1" })];
+    want.push(json!({ "op": "detach", "id": CH, "type": "tasks:Task" }));
+    want.push(json!({ "op": "delete", "id": CH }));
+    want.push(json!({ "op": "delete", "id": ROOM }));
+    assert_eq!(system.orders.borrow().len(), 1);
+    assert_eq!(system.orders.borrow()[0], Value::Array(want));
+
+    // the kernel's refusal of the channel's delete (after the unlink and the detach) names the type
+    let at = 2;
+    let mut system = host(vec![with_open_task(&["g1"])]);
+    system.fail_orders = Some(crate::error(
+        "rights.denied",
+        "not allowed or not found",
+        json!({ "art": "delete", "type": "mail:Mailbox", "op_index": at }),
+    ));
+    let e = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap_err();
+    assert!(e.contains("\"dms.channel_foreign_type\""), "{e}");
+
+    // a foreign task, also a plain one, is still refused: whoever attached it takes it off
+    let mut v = with_open_task(&[]);
+    v["parts"][1]["attributes"]["role"] = Value::Null;
+    let system = host(vec![v]);
+    let e = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap_err();
+    assert!(e.contains("\"dms.foreign_task\""), "{e}");
+    assert!(system.orders.borrow().is_empty());
+}
+
+/// The channel's room is read before its delete as well: a task part someone attached to the room
+/// is detached right before the room's delete, after the channel's; a refusal of the room's delete
+/// is no type of the channel.
+#[test]
+fn delete_channel_detaches_a_task_on_its_room_first() {
+    let mut system = host(vec![channel(&["g1"], Some(ROOM), false)]);
+    {
+        let room = system.views.get_mut(ROOM).unwrap();
+        room["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+        room["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Open" }));
+        room["parts"] = json!([{ "type": "tasks:Task", "attributes": { "subject": "s", "status": "open" } }]);
+    }
+    let out = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap();
+    assert_eq!(out, json!({ "id": CH, "room": ROOM, "readers": 1 }));
+    let mut want = vec![
+        json!({ "op": "unlink", "id": CH, "end": "channelReaders", "target": "g1" }),
+        json!({ "op": "delete", "id": CH }),
+    ];
+    // the room's own end `parent` is no parent of the task
+    let detach = vec![json!({ "op": "detach", "id": ROOM, "type": "tasks:Task" })];
+    want.extend(detach.clone());
+    want.push(json!({ "op": "delete", "id": ROOM }));
+    assert_eq!(system.orders.borrow()[0], Value::Array(want));
+
+    // a refusal at the room's delete (after its detach) passes unchanged: the channel's delete is at 1
+    let at = 2 + detach.len() as u64;
+    let refusal = crate::error(
+        "rights.denied",
+        "no",
+        json!({ "art": "delete", "type": "mail:Mailbox", "op_index": at }),
+    );
+    let mut refused = host(vec![channel(&["g1"], Some(ROOM), false)]);
+    refused.views.insert(ROOM.into(), system.views[ROOM].clone());
+    refused.fail_orders = Some(refusal.clone());
+    assert_eq!(delete_channel(&admin(), &refused, &json!({ "id": CH })).unwrap_err(), refusal);
+}
+
 /// `deleteChannel` refuses a channel without a room with a module error: it was not made by
 /// `createChannel`, and there is no room to take.
 #[test]
