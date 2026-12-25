@@ -53,6 +53,9 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
 - `deleteChannel` refuses a channel or room that live objects point at with the new error
   `dms.referenced` (409, `params.count` the referencing objects the caller may read,
   `params.moreHidden`), instead of the kernel's refusal.
+- Drone contract, reading e-invoices (section 10.3): `found` means that an e-invoice was read;
+  whether the drone stored its data says the note. Until the target type of the data is settled, a
+  drone reports `found` with the note `einvoice.data_not_stored`.
 - The component is built against `i3cm:module@0.13.0` (before: `0.11.0`). `minKernel` is
   `0.13.0-beta.1`: an earlier kernel refuses the package with `module.kernel_too_old`. The CI
   compares the release `minKernel` and its kernel pin belong to, so the pin stays on
