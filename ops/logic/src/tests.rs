@@ -718,3 +718,79 @@ fn every_impersonation_of_the_component_is_declared() {
     }
     assert!(checked > 20, "{checked} impersonations checked");
 }
+
+/// Every carrier whose profiles write a type the guard hooks guard is let through by them: it is
+/// in `GUARD_CARRIERS`, which the component impersonates for both guards, and both guard
+/// operations declare it in `impersonates`. A carrier added later without that fails here.
+#[test]
+fn the_guards_let_every_writing_carrier_through() {
+    let flat = module_flat();
+    // the guarded types: those of the hooks that run guardChannel or guardDocument
+    let hooks = &flat[flat.find("export const hooks").unwrap()..];
+    let mut guarded: Vec<String> = vec![];
+    for entry in hooks.split("{ type: \"").skip(1) {
+        let t = &entry[..entry.find('"').unwrap()];
+        let decl = &entry[..entry.find('}').unwrap()];
+        if (decl.contains(r#"op: "guardChannel""#) || decl.contains(r#"op: "guardDocument""#)) && !guarded.iter().any(|g| g == t) {
+            guarded.push(t.to_string());
+        }
+    }
+    assert!(
+        guarded.iter().any(|g| g == crate::CHANNEL) && guarded.iter().any(|g| g == crate::DOCUMENT),
+        "{guarded:?}"
+    );
+    let profiles = &flat[flat.find("export const profiles").unwrap()..flat.find("export const carriers").unwrap()];
+    let carriers = &flat[flat.find("export const carriers").unwrap()..];
+    let carriers = &carriers[..carriers.find("];").unwrap()];
+    let names: Vec<&str> = crate::GUARD_CARRIERS.iter().map(|c| c.split_once(':').unwrap().1).collect();
+    let mut writers = vec![];
+    for entry in carriers.split("{ name: \"").skip(1) {
+        let carrier = &entry[..entry.find('"').unwrap()];
+        let list = entry.split_once("profiles: [").unwrap().1.split_once(']').unwrap().0;
+        for p in list.split(',').map(|p| p.trim().trim_matches('"')) {
+            let at = profiles
+                .find(&format!("{{ name: \"{p}\","))
+                .unwrap_or_else(|| panic!("profile {p}"));
+            let rest = &profiles[at + 1..];
+            let decl = &profiles[at..at + 1 + rest.find("{ name: \"").unwrap_or(rest.len())];
+            assert!(
+                !decl.contains("includes:"),
+                "profile {p} of a carrier includes others; read them too"
+            );
+            for right in decl.split("{ sign: \"+\"").skip(1) {
+                let right = &right[..right.find('}').unwrap()];
+                let list_of = |key: &str| -> Vec<String> {
+                    right
+                        .split_once(key)
+                        .map(|(_, r)| r.split_once(']').unwrap().0)
+                        .unwrap_or("")
+                        .split(',')
+                        .map(|x| x.trim().trim_matches('"').to_string())
+                        .collect()
+                };
+                let writes = list_of("art: [").iter().any(|a| a != "read" && a != "history");
+                let hits = list_of("types: [").iter().any(|t| t == "*" || guarded.contains(t));
+                if writes && hits && !writers.contains(&carrier) {
+                    writers.push(carrier);
+                }
+            }
+        }
+    }
+    assert!(writers.contains(&"system") && writers.contains(&"facets"), "{writers:?}");
+    for w in &writers {
+        assert!(
+            names.contains(w),
+            "carrier {w} writes a guarded type, but the guards do not let it through"
+        );
+    }
+    for op in ["guardChannel", "guardDocument"] {
+        let at = flat.find(&format!(r#"{{ name: "{op}""#)).unwrap();
+        let decl = &flat[at..at + flat[at..].find('}').unwrap()];
+        for n in &names {
+            assert!(decl.contains(&format!("\"{n}\"")), "{op} impersonates {n}: {decl}");
+        }
+    }
+    let component = include_str!("../../component/src/lib.rs");
+    assert_eq!(component.matches("let carriers = guard_carriers(conn)?;").count(), 2);
+    assert!(component.contains("GUARD_CARRIERS.iter().map(|c| conn.impersonate(c)"));
+}

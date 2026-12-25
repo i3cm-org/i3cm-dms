@@ -15,8 +15,20 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   same call, or one that was a channel already, came through. A new carrier `facets` (profile
   `facetKeeper`, `assign: "account"`) now attaches the type. It reads every type, since the module
   cannot know the object's type beforehand, and creates nothing but `dms:Channel`; `system` links
-  the room as before. `adoptChannel` impersonates both. A tenant administrator sees the new
-  carrier and its profile after the update.
+  the room as before. `adoptChannel` impersonates both. The hooks `guardChannel` and
+  `guardDocument` let the new carrier through, as they let `system` and `rooms` through (they take
+  the list from one place, and a test checks that every carrier writing a guarded type is in it).
+  A tenant administrator sees the new carrier and its profile after the update; the profile reads
+  the whole tenant and is never to be assigned to a person.
+
+### Changed
+
+- **Documented: invited agents cannot end readers' assignments.** On kernels from 0.13.0-alpha.2
+  an order an agent a person invited started may not end assignments. Unlinking a reader of a
+  channel, `deleteChannel` of a channel with readers and `releaseChannel` of a channel with
+  readers fail in such an order as a whole with 404 `grant.reserved` (`reason: delegated`), and
+  linking a reader likewise. The module cannot tell such a caller beforehand; the operations,
+  client contract and tenant administration docs say so.
 
 ## 0.7.0-alpha.8 (2026-12-25)
 

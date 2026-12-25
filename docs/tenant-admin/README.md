@@ -60,9 +60,16 @@ assignment names, and in the rooms below it.
 
 `keeper`, `roomMaker`, `readerGrantor` and `facetKeeper` belong to the module's own identities, the
 carriers `system`, `rooms`, `readers` and `facets`, which act only inside the module's operations and
-hooks. They are not meant for other accounts. `facetKeeper` (since 0.7.0-alpha.9) reads every
-object of the tenant: `adoptChannel` attaches `dms:Channel` to an object of another module, and the
-kernel lets only a reader of an object change its types. It creates nothing but that type.
+hooks. They are not meant for other accounts. `facetKeeper` (since 0.7.0-alpha.9) **reads every
+object of the tenant**: `adoptChannel` attaches `dms:Channel` to an object of another module, and
+the kernel lets only a reader of an object change its types. It creates nothing but that type.
+**Never assign `facetKeeper` to a person or another account**: whoever holds it reads everything
+in the tenant, in every room.
+
+**Invited agents and channel readers** (kernel 0.13.0-alpha.2 and later): an agent a person invited
+cannot end assignments, so it can neither remove a reader of a channel nor delete or give up a
+channel that has readers (404 `grant.reserved` or `rights.denied` with `reason: delegated`; the
+whole step is taken back). Linking a reader fails the same way. Do these steps as a person.
 
 **Who a profile is meant for** (`assign`, since 0.6.0-alpha.4; a hint for user interfaces, the
 kernel does not enforce it): `channelReader` and the deprecated `sourceReader` are `data`, assigned by the module

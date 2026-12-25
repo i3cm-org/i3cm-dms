@@ -1363,7 +1363,7 @@ fn module_declares_channels() {
     assert!(flat.contains(r#"{ name: "upgradeChannels", hookOnly: true },"#));
     assert!(flat.contains(r#"{ type: "dms:Channel", on: "delete", phase: "before", op: "guardChannel" },"#));
     assert!(flat.contains(r#"{ name: "keepReaders", hookOnly: true, impersonates: ["readers", "system"] },"#));
-    assert!(flat.contains(r#"{ name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms"] },"#));
+    assert!(flat.contains(r#"{ name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms", "facets"] },"#));
     for on in [r#"on: "create", phase: "before""#, r#"on: "update", phase: "before""#] {
         assert!(
             flat.contains(&format!(r#"{{ type: "dms:Channel", {on}, op: "guardChannel" }}"#)),
@@ -2544,6 +2544,46 @@ fn keeper_reads() -> Vec<String> {
     .to_vec()
 }
 
+/// The account of the carrier `facets` in these tests.
+const FACETS_ACCOUNT: &str = "acct-dms-facets";
+
+/// The accounts the guard hooks let through, as the component impersonates them
+/// (`GUARD_CARRIERS`: `system`, `rooms`, `facets`).
+fn guard_accounts() -> Vec<String> {
+    ["acct-dms-system", "acct-dms-rooms", FACETS_ACCOUNT].map(String::from).to_vec()
+}
+
+/// The hook `guardChannel` refuses an attach of `dms:Channel` by anyone but the module's carriers,
+/// and lets the carrier `facets` through: without it among the carriers, adopting an object would
+/// fail with `dms.channel_managed`.
+#[test]
+fn the_guard_lets_the_carrier_facets_attach_a_channel() {
+    let attach = json!({ "phase": "before", "on": "create", "type": "dms:Channel", "id": MB,
+        "op": { "op": "attach", "id": MB, "type": "dms:Channel", "values": { "name": "n", "kind": "mailbox", "state": "active" } } });
+    let facets = Fake {
+        me: FACETS_ACCOUNT.into(),
+        ..mail_tenant()
+    };
+    assert_eq!(guard_channel(&facets, &facets, &guard_accounts(), &attach).unwrap(), json!({}));
+    let without: Vec<String> = guard_accounts().into_iter().filter(|a| a != FACETS_ACCOUNT).collect();
+    let e = guard_channel(&facets, &facets, &without, &attach).unwrap_err();
+    assert!(e.contains("\"dms.channel_managed\""), "{e}");
+    // the same through an order, with the hook run by the test kernel
+    let refused = Fake {
+        me: FACETS_ACCOUNT.into(),
+        guard_carriers: Some(without),
+        ..mail_tenant()
+    };
+    let e = refused.order(&json!([attach["op"].clone()])).unwrap_err();
+    assert!(e.contains("\"dms.channel_managed\""), "{e}");
+    let let_through = Fake {
+        me: FACETS_ACCOUNT.into(),
+        guard_carriers: Some(guard_accounts()),
+        ..mail_tenant()
+    };
+    let_through.order(&json!([attach["op"].clone()])).unwrap();
+}
+
 /// An existing object of another module that carries no type of dms yet is invisible to the
 /// carrier of dms (the kernel shows an object only to a reader of one of its types), and its own
 /// module's carrier may or may not read rooms (its view lists only the rooms it may read). Both
@@ -2553,9 +2593,12 @@ fn keeper_reads() -> Vec<String> {
 /// carrier `system` then reads the channel and links its room.
 #[test]
 fn adopt_channel_finds_the_room_of_an_object_only_its_module_reads() {
+    // the carrier `facets`, with the module's guard hook running for its attach as in the kernel
     let facets = || Fake {
+        me: FACETS_ACCOUNT.into(),
         reads: Some(vec!["*".to_string()]),
         read_first: true,
+        guard_carriers: Some(guard_accounts()),
         ..mail_tenant()
     };
     for reads_rooms in [false, true] {

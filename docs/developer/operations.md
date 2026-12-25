@@ -556,7 +556,8 @@ errors in the client contract
   on a paused or retired channel. Deleting the object needs `delete` on `*` in its rooms, or else `delete` on every type it carries, so a module that holds `delete` only on its own types cannot delete it either while a fault or refused items are attached.
 - The hook `guardChannel` (phase `before`, on `create` and `update` of
   `dms:Channel` and on `link` and `unlink` at its end `channelRoom`) refuses
-  writers other than the module's carriers that change `kind`, `ingestTypes`
+  writers other than the module's carriers (`system`, `rooms` and, since
+  0.7.0-alpha.9, `facets`; also for `guardDocument`) that change `kind`, `ingestTypes`
   or `ingestRooms` of an existing channel (a repeat of the current value
   passes), give a new one ingest lists, any other type (since 0.7.0-alpha.3 also
   `dms:ScanSource`, which no one creates any more) or the kind `mailbox`, attach
@@ -818,6 +819,18 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 `POST /v1/objects/{id}/move` and `place`, `remove` or `move` in orders give a
 clerk `rights.denied`: no profile for people has `place` and `remove`. Filing
 goes only through `dms:file`; the UI has nothing for it yet.
+
+**Invited agents and readers (kernel 0.13.0-alpha.2 and later).** An order an
+agent a person invited started may not end assignments, nor any hook or
+carrier it reaches. Unlinking a reader of a channel (the hook `keepReaders`
+then ends the reader's assignment), `deleteChannel` of a channel with readers
+and `releaseChannel` of a channel with readers therefore fail in such an order
+as a whole with 404 `grant.reserved` (`params.reason: "delegated"`); an agent's
+own unlink by REST answers 404 `rights.denied` with the same reason. Nothing
+is written. The module cannot tell beforehand: the kernel offers module code no
+way to see that the caller acts for a person. Linking a new reader makes an
+assignment and fails the same way. A person, or an account acting on its own
+rights, does these steps.
 
 ### `releaseFromChannel` and `returnToChannel` (since 0.7.0-alpha.4)
 

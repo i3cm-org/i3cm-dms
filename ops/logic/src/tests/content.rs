@@ -669,7 +669,7 @@ fn only_the_carriers_set_or_empty_the_mark() {
     assert!(guard_document(&blind, &system, &carriers, &update(json!({ "contentPending": null }))).is_ok());
     // declared as a before hook on create and update, dispatched by the component
     let flat = super::module_flat();
-    assert!(flat.contains(r#"{ name: "guardDocument", hookOnly: true, impersonates: ["system", "rooms"] },"#));
+    assert!(flat.contains(r#"{ name: "guardDocument", hookOnly: true, impersonates: ["system", "rooms", "facets"] },"#));
     for on in ["create", "update"] {
         assert!(flat.contains(&format!(
             r#"{{ type: "dms:Document", on: "{on}", phase: "before", op: "guardDocument" }}"#

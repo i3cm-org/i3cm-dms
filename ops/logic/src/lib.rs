@@ -92,6 +92,9 @@ pub const CARRIER_READERS: &str = "dms:readers";
 /// reads every object, since the kernel lets only a reader of an object change its types, and the
 /// carrier `system` reads no type of another module.
 pub const CARRIER_FACETS: &str = "dms:facets";
+/// The carriers the guard hooks (`guardChannel`, `guardDocument`) let through: every carrier of the
+/// module that writes a guarded type (`dms:Channel`, `dms:Document`), and `rooms`.
+pub const GUARD_CARRIERS: [&str; 3] = [CARRIER_SYSTEM, CARRIER_ROOMS, CARRIER_FACETS];
 
 pub const DOCUMENT: &str = "dms:Document";
 /// The attached rendering record of versions before 0.5: only read and detached.

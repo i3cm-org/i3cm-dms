@@ -3,10 +3,15 @@
 
 wit_bindgen::generate!({ path: "../wit", world: "module" });
 
-use dms_logic::{CARRIER_FACETS, CARRIER_READERS, CARRIER_ROOMS, CARRIER_SYSTEM};
+use dms_logic::{CARRIER_FACETS, CARRIER_READERS, CARRIER_ROOMS, CARRIER_SYSTEM, GUARD_CARRIERS};
 use serde_json::{Value, json};
 
 struct Dms;
+
+/// The accounts of the carriers the guard hooks let through ([`GUARD_CARRIERS`]).
+fn guard_carriers(conn: &Connection) -> Result<Vec<String>, String> {
+    GUARD_CARRIERS.iter().map(|c| conn.impersonate(c).map(|h| h.me())).collect()
+}
 
 struct Kernel<'a>(&'a Connection);
 
@@ -153,7 +158,7 @@ impl Guest for Dms {
             "guardChannel" => {
                 // a `before` hook in the writer's identity: the module's own carriers pass
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
-                let carriers = [system.me(), conn.impersonate(CARRIER_ROOMS)?.me()];
+                let carriers = guard_carriers(conn)?;
                 dms_logic::guard_channel(&caller, &Kernel(&system), &carriers, &params)
             }
             // a `before` hook in the writer's identity on every document write: the carriers are
@@ -162,7 +167,7 @@ impl Guest for Dms {
             "guardDocument" => {
                 // the module's own carriers pass
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
-                let carriers = [system.me(), conn.impersonate(CARRIER_ROOMS)?.me()];
+                let carriers = guard_carriers(conn)?;
                 dms_logic::guard_document(&caller, &Kernel(&system), &carriers, &params)
             }
             // the lifecycle hook runs as the module's first carrier, `system`, already

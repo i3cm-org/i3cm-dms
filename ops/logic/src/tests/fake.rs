@@ -140,6 +140,10 @@ pub struct Fake {
     /// object created in the call counts as readable, and so does one this identity attached a type
     /// it reads to earlier in the same order.
     pub read_first: bool,
+    /// When set, the module's `before` hook `guardChannel` runs for each `attach` of `dms:Channel`
+    /// in this identity's orders, as the kernel runs it (event `create`, in the writer's identity),
+    /// with these accounts as the carriers it lets through; a refusal fails the order.
+    pub guard_carriers: Option<Vec<String>>,
     /// The values of detached types, per object and type, shared with [`Fake::share_live`].
     pub detached: Rc<RefCell<Detached>>,
 }
@@ -864,6 +868,18 @@ impl Host for Fake {
         }
         if self.read_first && self.reads.is_some() {
             self.check_read_first(ops)?;
+        }
+        if let Some(carriers) = &self.guard_carriers {
+            for op in ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default() {
+                if op["op"] != "attach" || op["type"] != crate::CHANNEL {
+                    continue;
+                }
+                let params = json!({ "phase": "before", "on": "create", "type": crate::CHANNEL, "id": op["id"], "op": op });
+                if let Err(e) = crate::guard_channel(self, self, carriers, &params) {
+                    self.poisoned.set(true);
+                    return Err(e);
+                }
+            }
         }
         self.check_rights(real)?;
         if self.live {

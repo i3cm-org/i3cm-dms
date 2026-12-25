@@ -436,8 +436,8 @@ export const operations: OperationDef[] = [
   /** hook after a link of a channel's readers: the readers' assignments, as `readers`; a removed reader's former scan-source link, as `system` */
   { name: "keepReaders", hookOnly: true, impersonates: ["readers", "system"] },
   { name: "deleteChannel", impersonates: ["system"] },
-  { name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms"] },
-  { name: "guardDocument", hookOnly: true, impersonates: ["system", "rooms"] },
+  { name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms", "facets"] },
+  { name: "guardDocument", hookOnly: true, impersonates: ["system", "rooms", "facets"] },
 ];
 export const hooks: HookDef[] = [
   /** New content of a document (also of subtypes): records, derived results discarded when it replaces earlier content. */
