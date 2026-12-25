@@ -8,26 +8,41 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
 
+The assigned documents below are held on their branch and are not part of this release: they wait
+for a kernel with a facet type that never counts for moving an object or a whole-object write
+check (see the open point below).
+
 ### Added
 
 - **Assigned documents.** A document (also a frozen one) can be assigned to an object of any type,
   also of another module, through the new type `dms:Documents` at the object (`assignedDocuments`,
   `Ref<Document, "assignedTo">[]`). New operations (feature **ingest**): `assign {object,
   documents}` and `unassign {object, documents}` (1 to 100 documents per call; answer `{object,
-  changed, unchanged}`) and the read `assigned {object, offset?}` (`{object, documents, hidden,
-  next?}`). The caller reads the object and the documents and may write the object (every explicit
-  type but `dms:Documents`, also those it cannot read); the carrier `facets` attaches
-  `dms:Documents`, links and unlinks and detaches the type when none is left, in one order bound to
-  the object's version. Not for a frozen object (`dms.target_frozen`, 409) or an object of the
-  kernel's structure (`dms.bad_target`, 404); new errors also `dms.bad_document` (404) and
-  `dms.no_version` (409). The profile `facetKeeper` gains `create`, `write` and `delete` on
+  changed, unchanged}`), `unassign {object, all: true}` (`{object, ended}`; every assignment at
+  the object, no right on the documents) and the read `assigned {object, offset?}` (`{object,
+  documents, moreHidden, next?}`). The caller reads the object and the documents and may write
+  the object (every explicit type but `dms:Documents`, also those it cannot read); the carrier
+  `facets` attaches `dms:Documents`, links and unlinks, and `unassign` detaches the type when
+  none is left, in one order bound to the object's version. Not for a frozen object
+  (`dms.target_frozen`, 409) or an object of the kernel's structure (`dms.bad_target`, 404); new
+  errors also `dms.bad_document` (404) and `dms.no_version` (409). The profile `facetKeeper` gains `create`, `write` and `delete` on
   `dms:Documents`; no profile of people names the type. Attached after the object's creation, the
   type does not count for deleting or freezing the object (kernel 0.13.0-beta.1).
 - **Deleting an assigned document.** A live assignment protects the document (`object.referenced`);
   the new hook `onDocumentDeleted` (after the delete of a document) and `onGone` (for parts with
-  content deleted with their whole) end the assignments of the deleted document in the same order
-  as `facets`, found with `blockers`, and detach `dms:Documents` where none is left. The module's
-  own batch deletes count assignments as its own links. `onGone` now impersonates `facets` too.
+  content deleted with their whole, only when its view before the delete shows assignments) end
+  the assignments of the deleted document in the same order as `facets`, found with `blockers`
+  (only those with the document as target; asked again after the unlinks, at most 10 rounds of
+  100, within the call's budget of questions). `dms:Documents` stays attached, empty. A lock or a
+  refusing hook at an assigned object makes the delete fail. The module's own batch deletes count
+  an assignment like any other live reference: an assigned part or image stays and is reported as
+  referenced. `onGone` now impersonates `facets` too.
+- **Open point: moving an object with assigned documents.** `dms:Documents` is an explicit type
+  without `@requires`; the kernel asks the right on every explicit type to place or remove an
+  object and on a whole-object write check, and only the module's carrier holds it on
+  `dms:Documents`. After an assignment nobody without `*` can move the object, and other modules
+  asking that check refuse. Kernel 0.13.0-beta.1 offers no facet type for any host that is exempt
+  there; the feature waits for one.
 
 ### Changed
 

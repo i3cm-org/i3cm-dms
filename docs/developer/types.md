@@ -299,15 +299,20 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   must be unique across the system, below). A type without `@requires`: the
   module's carrier `facets` attaches it to an object of any type, also of
   another module, through the operations `assign` and `unassign` (see
-  [operations.md](operations.md#assign-unassign-and-assigned)), and detaches it
-  again when it holds no document. `assignedDocuments` is a datum of the
+  [operations.md](operations.md#assign-unassign-and-assigned)), and `unassign`
+  detaches it again when it holds no document (the delete of a document leaves
+  it attached, empty). `assignedDocuments` is a datum of the
   object, so assigning needs the right to write the object and to read the
   document, works for a frozen document as well (whose own `concerns` stays as
   it was frozen), and gives the object a new version, not the document. Every
   document shows the objects it is assigned to at the opposite end
   `assignedTo`. A frozen object keeps its documents as they were. Attached
   after the object's creation, the type never counts for deleting or freezing
-  the object. `dms` knows only this type: a field for documents that another
+  the object (an object created with it would count it there; only the carrier
+  creates the type, and only by attaching it). Known limit: as an explicit
+  type it counts when the object is placed or removed and on a whole-object
+  write check, where only the carrier holds the right; the feature waits for a
+  kernel facet type that never counts there. `dms` knows only this type: a field for documents that another
   module declares on its own type is that module's business, and `dms` neither
   reads nor writes it. No profile of people names the type: only the carrier's
   profile `facetKeeper` (which reads every type) creates, writes and detaches

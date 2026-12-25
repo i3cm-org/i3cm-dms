@@ -412,7 +412,8 @@ export const carriers: CarrierDef[] = [
  *   any type that is not frozen, or end the assignments, for a caller who may write the object and
  *   read the documents (also frozen documents): the carrier `facets` attaches `dms:Documents` to the
  *   object when needed, links or unlinks the documents at `assignedDocuments` and detaches the type
- *   once it holds none, in one order bound to the object's version; `assigned {object, offset?}`
+ *   once it holds none, in one order bound to the object's version (`unassign {object, all: true}`
+ *   ends every assignment at the object, without a right on the documents); `assigned {object, offset?}`
  *   lists the documents assigned to an object the caller reads, those the caller reads by id, the
  *   others counted; the hook `onDocumentDeleted` (and `onGone` for parts) ends the assignments of a
  *   deleted document in the same order;

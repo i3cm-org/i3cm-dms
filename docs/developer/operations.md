@@ -2043,7 +2043,11 @@ it read it (`expectVersions`; an object read without a version is not written,
 `dms.no_version`): `assign` attaches `dms:Documents` when the object does not
 carry it and links the documents not assigned yet at `assignedDocuments`;
 `unassign` unlinks the assigned ones and detaches `dms:Documents` when the end
-holds no other document. The module reads the end page by page (`ends`) rather
+holds no other document. `unassign {object, all: true}` (answer `{object,
+ended}`) needs steps 1 to 3 only: it unlinks the whole end `assignedDocuments`
+and detaches the type in one order, without reading or naming a document
+(`ended: false` and nothing written when the object carries no
+`dms:Documents`); `all` with `documents` is `dms.bad_params`. The module reads the end page by page (`ends`) rather
 than from the object view, which lists at most 100. A document hidden from the
 carrier is not seen: an `unassign` of the last document it does see then asks
 for the detach, which the kernel refuses while a link is left, and the call
@@ -2058,8 +2062,8 @@ object states the carrier read (`params.objects` is left out).
 `assigned` needs only the right to read the object (otherwise
 `dms.bad_target`). The carrier reads up to 100 links of `assignedDocuments`
 from `offset` (default 0); each document is read in the caller's identity:
-`documents` are the ids the caller reads, `hidden` counts the others without
-naming them. `next` is the offset of the next call; it is absent once a page
+`documents` are the ids the caller reads, `moreHidden` tells whether the page
+held others, neither named nor counted. `next` is the offset of the next call; it is absent once a page
 comes back empty. Documents the carrier cannot read (hidden from it) are
 neither listed nor counted.
 
@@ -2071,14 +2075,37 @@ assignments of a deleted document in the same order: the hook
 `onDocumentDeleted` after the delete of a document (also of a subtype), and
 `onGone` for a document with content that leaves the store (also a part
 deleted with its whole), ask the kernel as `facets` what still points at the
-deleted document (`blockers` of an id the order deleted already) and unlink
-each `assignedDocuments` there, detaching `dms:Documents` from an object left
-without documents. A clerk thus deletes a document without hunting its
-assignments, and the module's own batch deletes do not leave an assigned part
-out. Not covered, so that the kernel refuses the delete as before and an
-`unassign` first makes way: assignments at objects hidden from the carrier,
-more than 100 at once (the kernel names at most 100), and a part without
-content deleted with its whole (no hook runs for it). A frozen object keeps its
+deleted document (`blockers` of an id the order deleted already; only holders
+of type `dms:Documents` at `assignedDocuments` with the deleted document as
+`target` count) and unlink each `assignedDocuments` there, then ask again: at
+most 10 rounds of up to 100, each a question of the call's budget. The unlinks
+are not bound to the holders' versions; `dms:Documents` stays attached, empty,
+at an object left without documents (a detach would have to be bound to each
+holder's version; the next `assign` links again, `unassign` with `all` detaches
+it). `onGone` asks only when its view of the document before the delete
+(`old`) shows links at `assignedTo` or cuts that end short (or comes without
+`old`): after a direct delete `onDocumentDeleted` has ended them already. A
+clerk thus deletes a document without hunting its assignments. Not covered, so
+that the kernel refuses the delete as before and an `unassign` first makes way:
+assignments at objects hidden from the carrier (or, for `onGone`, from the
+order's identity), more than the rounds reach, and a part without content
+deleted with its whole (no hook runs for it). A lock someone holds on an
+assigned object, or a hook of its module that refuses the unlink, fails the
+unlink and with it the document's delete.
+
+The module's own batches differ: the deletes of earlier parts, images and
+records ([Live references and
+deletes](#live-references-and-deletes-since-070-alpha16)) count an assignment
+like any other live reference, keep the document and name it in `referenced`
+on re-unpack or retry, rather than taking a document away from the object
+someone assigned it to. Only a delete someone asks for ends assignments.
+
+**Known limit.** `dms:Documents` is an explicit type: the kernel asks for the
+right on it when the object is placed or removed and on a whole-object write
+check (`may(id, "write")`), and only the carrier holds it. After an assignment
+nobody without `*` can move the object, and modules that ask that check refuse
+(for example a reservation of parts). The feature waits for a kernel facet type
+that never counts there and is not released until then. A frozen object keeps its
 link: references of frozen objects do not protect their target, and the frozen
 object shows the document as it was when it was frozen.
 
@@ -2092,7 +2119,11 @@ POST /v1/modules/dms/ops/assign
 
 POST /v1/modules/dms/ops/assigned
 {"object": "<object id>"}
-# answers {"object": "<object id>", "documents": ["<document id>"], "hidden": 1, "next": 100}
+# answers {"object": "<object id>", "documents": ["<document id>"], "moreHidden": true, "next": 100}
+
+POST /v1/modules/dms/ops/unassign
+{"object": "<object id>", "all": true}
+# answers {"object": "<object id>", "ended": true}
 ```
 
 ### Hook `onContent`

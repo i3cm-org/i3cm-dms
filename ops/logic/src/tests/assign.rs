@@ -439,13 +439,16 @@ fn assigned_lists_what_the_caller_reads() {
     c.views.remove(DOC3);
     let s = carrier(carrying(&[DOC, DOC2, DOC3]), false);
     let out = assigned(&c, &s, &json!({ "object": T })).unwrap();
-    assert_eq!(out, json!({ "object": T, "documents": [DOC, DOC2], "hidden": 1, "next": 100 }));
+    assert_eq!(
+        out,
+        json!({ "object": T, "documents": [DOC, DOC2], "moreHidden": true, "next": 100 })
+    );
     let out = assigned(&c, &s, &json!({ "object": T, "offset": 100 })).unwrap();
-    assert_eq!(out, json!({ "object": T, "documents": [], "hidden": 0 }));
+    assert_eq!(out, json!({ "object": T, "documents": [], "moreHidden": false }));
     // an object without the type
     let s = carrier(seen(&target(false, &[]), &[]), false);
     let out = assigned(&c, &s, &json!({ "object": T })).unwrap();
-    assert_eq!(out, json!({ "object": T, "documents": [], "hidden": 0 }));
+    assert_eq!(out, json!({ "object": T, "documents": [], "moreHidden": false }));
     // an object the caller cannot read
     c.views.remove(T);
     let e = assigned(&c, &s, &json!({ "object": T })).unwrap_err();
@@ -520,8 +523,8 @@ fn several_documents_in_one_order() {
     }
 }
 
-/// A deleted document: the hook asks as `facets` what still points at it and ends each assignment
-/// in the same order, detaching `dms:Documents` where none is left.
+/// A deleted document: the hook asks as `facets` what still points at it, ends each assignment in
+/// the same order and asks again until none is named; `dms:Documents` stays attached, empty.
 #[test]
 fn a_deleted_document_lets_go_of_its_assignments() {
     let mut s = carrier(carrying(&[DOC]), false);
@@ -557,11 +560,10 @@ fn a_deleted_document_lets_go_of_its_assignments() {
         s.ops(),
         vec![
             json!({ "op": "unlink", "id": T, "end": "assignedDocuments", "target": DOC }),
-            json!({ "op": "detach", "id": T, "type": "dms:Documents" }),
             json!({ "op": "unlink", "id": "case-2", "end": "assignedDocuments", "target": DOC }),
         ]
     );
-    assert_eq!(s.blockers_asked.borrow().clone(), vec![vec![DOC.to_string()]]);
+    assert_eq!(s.blockers_asked.borrow().len(), 2, "once more after the unlinks");
     // nothing assigned: one question, nothing written
     let s = carrier(carrying(&[]), false);
     let out = on_document_deleted(&s, &json!({ "id": DOC })).unwrap();
@@ -574,10 +576,10 @@ fn a_deleted_document_lets_go_of_its_assignments() {
     assert!(s.orders.borrow().is_empty());
 }
 
-/// The module's own deletes do not leave an assigned part out: the hook after its delete ends the
-/// assignment in the same order.
+/// The module's own batches keep an assigned document and report it, rather than taking it away
+/// from the object someone assigned it to.
 #[test]
-fn an_assignment_does_not_hold_back_the_modules_deletes() {
+fn the_modules_batches_keep_an_assigned_document() {
     let s = carrier(carrying(&[DOC]), false);
     s.referrers.borrow_mut().push((
         T.to_string(),
@@ -586,8 +588,72 @@ fn an_assignment_does_not_hold_back_the_modules_deletes() {
         DOC.to_string(),
     ));
     let (ops, left) = crate::blocked::guard(&s, vec![json!({ "op": "delete", "id": DOC })]);
-    assert!(left.is_empty(), "{left:?}");
-    assert_eq!(ops, vec![json!({ "op": "delete", "id": DOC })]);
+    assert_eq!(left.items, vec![DOC.to_string()]);
+    assert!(ops.is_empty(), "{ops:?}");
+}
+
+/// A blocker without the deleted document as its target is not taken for one of its assignments;
+/// each round is a question of the call's budget.
+#[test]
+fn only_assignments_of_the_deleted_document_end() {
+    let s = carrier(carrying(&[DOC]), false);
+    s.deleted_by_orders.borrow_mut().insert(DOC.into());
+    s.referrers.borrow_mut().push((
+        T.to_string(),
+        "dms:Documents".to_string(),
+        "assignedDocuments".to_string(),
+        DOC2.to_string(),
+    ));
+    assert_eq!(on_document_deleted(&s, &json!({ "id": DOC })).unwrap(), json!({ "unassigned": 0 }));
+    assert!(s.orders.borrow().is_empty());
+    let s = carrier(carrying(&[DOC]), false);
+    s.deleted_by_orders.borrow_mut().insert(DOC.into());
+    s.referrers.borrow_mut().push((
+        T.to_string(),
+        "dms:Documents".to_string(),
+        "assignedDocuments".to_string(),
+        DOC.to_string(),
+    ));
+    let left = crate::blocked::per_call(|| {
+        on_document_deleted(&s, &json!({ "id": DOC })).unwrap();
+        crate::blocked::left()
+    });
+    assert_eq!(left, Some(crate::blocked::QUESTIONS - 2));
+}
+
+/// `unassign` with `all`: every assignment at the object ends, without naming or reading the
+/// documents.
+#[test]
+fn unassign_all_ends_every_assignment() {
+    let c = caller(target(false, &[]), &[CASE]);
+    let s = carrier(carrying(&[DOC, DOC2]), false);
+    let out = atomically(&[&c, &s], || unassign(&c, &s, &json!({ "object": T, "all": true }))).unwrap();
+    assert_eq!(out, json!({ "object": T, "ended": true }));
+    assert_eq!(
+        s.orders.borrow().clone(),
+        vec![json!({ "ops": [
+            { "op": "unlink", "id": T, "end": "assignedDocuments" },
+            { "op": "detach", "id": T, "type": "dms:Documents" },
+        ], "expectVersions": { T: CARRIER_VERSION } })]
+    );
+    // nothing attached: nothing to do
+    let s = carrier(seen(&target(false, &[]), &[]), false);
+    let out = atomically(&[&c, &s], || unassign(&c, &s, &json!({ "object": T, "all": true }))).unwrap();
+    assert_eq!(out, json!({ "object": T, "ended": false }));
+    assert!(s.orders.borrow().is_empty());
+    // a writer is needed, and documents and all do not go together
+    let r = caller(target(false, &[]), &[]);
+    let s = carrier(carrying(&[DOC]), false);
+    let e = atomically(&[&r, &s], || unassign(&r, &s, &json!({ "object": T, "all": true }))).unwrap_err();
+    assert_eq!(error_id(&e), "rights.denied");
+    let e = atomically(&[&c, &s], || {
+        unassign(&c, &s, &json!({ "object": T, "all": true, "documents": [DOC] }))
+    })
+    .unwrap_err();
+    assert!(e.contains("\"param\":\"documents\""), "{e}");
+    let e = atomically(&[&c, &s], || unassign(&c, &s, &json!({ "object": T, "all": "yes" }))).unwrap_err();
+    assert!(e.contains("\"param\":\"all\""), "{e}");
+    assert!(s.orders.borrow().is_empty());
 }
 
 /// `onGone` (a part with content deleted with its whole) ends the assignments too.
@@ -608,4 +674,19 @@ fn on_gone_ends_the_assignments_of_a_part() {
         s.ops()[0],
         json!({ "op": "unlink", "id": T, "end": "assignedDocuments", "target": DOC })
     );
+    // the view before the delete shows no assignment (the hook of a direct delete ended them): no
+    // question
+    let s = carrier(carrying(&[DOC]), false);
+    let p = json!({ "id": DOC, "filter": "stored", "deleted": true, "old": { "id": DOC, "references": {} } });
+    crate::gone::on_gone_with(&system, &s, &p).unwrap();
+    assert!(s.blockers_asked.borrow().is_empty());
+    // shown, or the end cut short: asked
+    let p = json!({ "id": DOC, "filter": "stored", "deleted": true,
+                    "old": { "id": DOC, "references": { "assignedTo": [T] } } });
+    crate::gone::on_gone_with(&system, &s, &p).unwrap();
+    assert_eq!(s.blockers_asked.borrow().len(), 1);
+    let p = json!({ "id": DOC, "filter": "stored", "deleted": true,
+                    "old": { "id": DOC, "references": {}, "referencesTruncated": ["assignedTo"] } });
+    crate::gone::on_gone_with(&system, &s, &p).unwrap();
+    assert_eq!(s.blockers_asked.borrow().len(), 2);
 }

@@ -46,16 +46,30 @@
 //! object states (`params.objects`) the carrier read.
 //!
 //! **Deleting an assigned document.** A live link protects its target: the kernel refuses an order
-//! that deletes a document a live `dms:Documents` still points at (`object.referenced`). So the
-//! module ends the assignments of a deleted document in the same order ([`on_document_deleted`]):
-//! the hook after the delete of a document (also of a subtype), and the hook on a document with
-//! content that leaves the store (also a part deleted with its whole), ask the kernel as the carrier
-//! `facets` what still points at the document (`blockers`) and end each assignment, detaching
-//! `dms:Documents` where none is left. A clerk deletes a document without hunting its assignments.
-//! Not covered: assignments at objects hidden from the carrier, more than 100 at once, and a part
-//! without content deleted with its whole (no hook runs for it): the kernel then refuses the delete
-//! as before, and an `unassign` first makes way. A frozen object keeps the link: its references do
-//! not protect their target, and it shows the document as it was when the object was frozen.
+//! that deletes a document a live `dms:Documents` still points at (`object.referenced`). A delete
+//! someone asks for ends the assignments in the same order ([`on_document_deleted`]): the hook
+//! after the delete of a document (also of a subtype) asks the kernel as the carrier `facets` what
+//! still points at the document (`blockers`), ends each assignment it names, and asks again, at
+//! most [`UNASSIGN_ROUNDS`] rounds of up to 100; `onGone` does the same for a part with content
+//! deleted with its whole, where its view of the document before the delete shows assignments.
+//! `dms:Documents` stays attached, empty, at an object left without documents. Not covered:
+//! assignments at objects hidden from the carrier, more than the rounds reach, and a part without
+//! content deleted with its whole (no hook runs for it); a lock someone holds on an assigned object,
+//! or a hook of its module that refuses the unlink, makes the delete fail. The kernel then refuses
+//! as before, and an `unassign` first makes way.
+//!
+//! The module's own batches (parts of earlier content, images, records) are different: they keep
+//! an assigned document and report it in `referenced` ([`crate::blocked`]), rather than taking a
+//! document away from the object someone assigned it to.
+//!
+//! An object created with `dms:Documents` would carry it from its creation, and the type would
+//! then count for deleting and freezing the object; only the carrier may create the type, and it
+//! only attaches it to objects that exist. A frozen object keeps its link: its references do not
+//! protect their target, and it shows the document as it was when it was frozen.
+//!
+//! **Known limit.** `dms:Documents` is an explicit type: the kernel asks the right on it to place or
+//! remove the object and on a whole-object write check (`may(id, "write")`), and only the carrier
+//! holds it. The feature waits for a kernel facet type that never counts there.
 
 use serde_json::{Value, json};
 
@@ -108,7 +122,22 @@ pub fn assign(caller: &dyn Host, facets: &dyn Host, params: &Value) -> Result<Va
 /// `assignedDocuments` and detaches `dms:Documents` when no other document is left at the end.
 /// `changed` lists the documents unassigned now, `unchanged` those that were not assigned; nothing
 /// is written when none was.
+///
+/// `unassign {object, all: true} -> {object, ended}` ends every assignment at the object and
+/// detaches `dms:Documents`, for a caller who may write the object; no read on the documents is
+/// needed, and none is named. `ended` is `false` when the object carried no `dms:Documents`.
 pub fn unassign(caller: &dyn Host, facets: &dyn Host, params: &Value) -> Result<Value, String> {
+    match params.get("all") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) => return unassign_all(caller, facets, params),
+        Some(_) => {
+            return Err(bad_param(
+                "all",
+                "expected true or false",
+                "pass all: true to end every assignment at the object",
+            ));
+        }
+    }
     let r = check(caller, facets, params)?;
     let (changed, unchanged): (Vec<String>, Vec<String>) = r.documents.iter().cloned().partition(|d| r.assigned.contains(d));
     if changed.is_empty() {
@@ -125,10 +154,40 @@ pub fn unassign(caller: &dyn Host, facets: &dyn Host, params: &Value) -> Result<
     Ok(answer(&r, &changed, &unchanged))
 }
 
-/// `assigned {object, offset?} -> {object, documents, hidden, next?}`: the documents assigned to an
-/// object the caller reads (otherwise `dms.bad_target`), read by the carrier and checked one by one
-/// in the caller's identity: `documents` the ids the caller reads, `hidden` the number of the
-/// others, without ids. At most [`ASSIGNED_PER_CALL`] links per call from `offset` (default 0);
+/// `unassign` with `all: true`: the object's checks ([`check_object`]), then one order that ends the
+/// end `assignedDocuments` and detaches the type.
+fn unassign_all(caller: &dyn Host, facets: &dyn Host, params: &Value) -> Result<Value, String> {
+    if params.get("documents").is_some_and(|d| !d.is_null()) {
+        return Err(bad_param(
+            "documents",
+            "give either documents or all",
+            "leave documents out with all: true",
+        ));
+    }
+    let object = required(params, "object", "give the id of the object")?.to_string();
+    let view = check_object(caller, facets, &object)?;
+    if !has_type(&view, DOCUMENTS) {
+        return Ok(json!({ "object": object, "ended": false }));
+    }
+    let r = Request {
+        object,
+        documents: vec![],
+        view,
+        attached: true,
+        assigned: vec![],
+    };
+    let ops = vec![
+        json!({ "op": "unlink", "id": r.object, "end": END_ASSIGNED_DOCUMENTS }),
+        json!({ "op": "detach", "id": r.object, "type": DOCUMENTS }),
+    ];
+    write(facets, &r, ops)?;
+    Ok(json!({ "object": r.object, "ended": true }))
+}
+
+/// `assigned {object, offset?} -> {object, documents, moreHidden, next?}`: the documents assigned to
+/// an object the caller reads (otherwise `dms.bad_target`), read by the carrier and checked one by
+/// one in the caller's identity: `documents` the ids the caller reads, `moreHidden` whether the page
+/// held others, neither named nor counted. At most [`ASSIGNED_PER_CALL`] links per call from `offset` (default 0);
 /// `next` is the offset of the next call, absent once a page came back empty.
 pub fn assigned(caller: &dyn Host, facets: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = required(params, "object", "give the id of the object")?.to_string();
@@ -153,15 +212,15 @@ pub fn assigned(caller: &dyn Host, facets: &dyn Host, params: &Value) -> Result<
         Err(e) => return Err(e),
     };
     let mut documents = vec![];
-    let mut hidden = 0;
+    let mut hidden = false;
     for d in &page {
         match caller.get(d) {
             Ok(_) => documents.push(d.clone()),
-            Err(e) if is_not_found(&e) => hidden += 1,
+            Err(e) if is_not_found(&e) => hidden = true,
             Err(e) => return Err(e),
         }
     }
-    let mut out = json!({ "object": id, "documents": documents, "hidden": hidden });
+    let mut out = json!({ "object": id, "documents": documents, "moreHidden": hidden });
     if !page.is_empty() {
         out["next"] = json!(offset + ASSIGNED_PER_CALL);
     }
@@ -184,35 +243,47 @@ pub fn on_document_deleted(facets: &dyn Host, params: &Value) -> Result<Value, S
     Ok(json!({ "unassigned": end_assignments(facets, id)? }))
 }
 
+/// Rounds of [`end_assignments`]: each ends the assignments one question names (at most 100).
+pub const UNASSIGN_ROUNDS: usize = 10;
+
 /// Ends the assignments of the deleted document `id` (see [`on_document_deleted`]); the number
-/// ended.
+/// ended. Each round asks `blockers` (a question of the call's budget), ends the assignments it
+/// names in the open order, and asks again, at most [`UNASSIGN_ROUNDS`] rounds; past them, or once
+/// the budget is spent or the kernel refuses the question, the rest stays and the kernel refuses
+/// the delete. `dms:Documents` stays attached at an object left without documents (the next
+/// `assign` links again, `unassign` with `all` detaches it): a detach here would have to be bound to
+/// the version of every holder.
 pub fn end_assignments(facets: &dyn Host, id: &str) -> Result<usize, String> {
-    let Ok(answer) = facets.blockers(&[id.to_string()]) else {
-        return Ok(0);
-    };
-    let mut holders: Vec<String> = vec![];
-    for b in answer.get("blockers").and_then(Value::as_array).into_iter().flatten() {
-        let ours = b.get("type").and_then(Value::as_str) == Some(DOCUMENTS)
-            && b.get("field").and_then(Value::as_str) == Some(END_ASSIGNED_DOCUMENTS)
-            && b.get("target").and_then(Value::as_str).is_none_or(|t| t == id);
-        if let Some(h) = b.get("object").and_then(Value::as_str).filter(|_| ours)
-            && !holders.iter().any(|x| x == h)
-        {
-            holders.push(h.to_string());
+    let mut ended = 0;
+    for _ in 0..UNASSIGN_ROUNDS {
+        if !crate::blocked::take_question() {
+            break;
         }
-    }
-    if holders.is_empty() {
-        return Ok(0);
-    }
-    let mut ops = vec![];
-    for h in &holders {
-        ops.push(json!({ "op": "unlink", "id": h, "end": END_ASSIGNED_DOCUMENTS, "target": id }));
-        if all_assigned(facets, h)?.iter().all(|d| d == id) {
-            ops.push(json!({ "op": "detach", "id": h, "type": DOCUMENTS }));
+        let Ok(answer) = facets.blockers(&[id.to_string()]) else {
+            break;
+        };
+        let mut holders: Vec<String> = vec![];
+        for b in answer.get("blockers").and_then(Value::as_array).into_iter().flatten() {
+            let ours = b.get("type").and_then(Value::as_str) == Some(DOCUMENTS)
+                && b.get("field").and_then(Value::as_str) == Some(END_ASSIGNED_DOCUMENTS)
+                && b.get("target").and_then(Value::as_str) == Some(id);
+            if let Some(h) = b.get("object").and_then(Value::as_str).filter(|_| ours)
+                && !holders.iter().any(|x| x == h)
+            {
+                holders.push(h.to_string());
+            }
         }
+        if holders.is_empty() {
+            break;
+        }
+        let ops: Vec<Value> = holders
+            .iter()
+            .map(|h| json!({ "op": "unlink", "id": h, "end": END_ASSIGNED_DOCUMENTS, "target": id }))
+            .collect();
+        facets.order(&Value::Array(ops))?;
+        ended += holders.len();
     }
-    facets.order(&Value::Array(ops))?;
-    Ok(holders.len())
+    Ok(ended)
 }
 
 fn answer(r: &Request, changed: &[String], unchanged: &[String]) -> Value {
@@ -291,38 +362,8 @@ fn check(caller: &dyn Host, facets: &dyn Host, params: &Value) -> Result<Request
             "leave the object out of documents",
         ));
     }
-    // 1: the object, in the caller's identity
-    let target = match caller.get(&object) {
-        Ok(v) => v,
-        Err(e) if is_not_found(&e) => return Err(bad_target(&object)),
-        Err(e) => return Err(e),
-    };
-    // the whole object, as the carrier reads it: every explicit type
-    let view = match facets.get(&object) {
-        Ok(v) => v,
-        Err(e) if is_not_found(&e) => return Err(bad_target(&object)),
-        Err(e) => return Err(e),
-    };
-    if structural(&target) || structural(&view) {
-        return Err(bad_target(&object));
-    }
+    let view = check_object(caller, facets, &object)?;
     let attached = has_type(&view, DOCUMENTS);
-    // 2: the right to write it
-    if !may_write(caller, &object, &view, attached)? {
-        return Err(error(
-            "rights.denied",
-            "assigning documents to an object needs the right to write it",
-            json!({ "object": object, "hint": "use an account that may write the object" }),
-        ));
-    }
-    // 3
-    if is_frozen(&target) || is_frozen(&view) {
-        return Err(error(
-            "dms.target_frozen",
-            "the object is frozen; its documents stay as they are",
-            json!({ "object": object, "hint": "assign documents to an object that is not frozen" }),
-        ));
-    }
     // 4: each document, read by the caller, a document as the carrier reads it
     for document in &documents {
         match caller.get(document) {
@@ -347,6 +388,44 @@ fn check(caller: &dyn Host, facets: &dyn Host, params: &Value) -> Result<Request
         attached,
         assigned,
     })
+}
+
+/// Steps 1 to 3 of the module text: the object read, the right to write it, not frozen; its view
+/// as the carrier reads it.
+fn check_object(caller: &dyn Host, facets: &dyn Host, object: &str) -> Result<Value, String> {
+    // 1: the object, in the caller's identity
+    let target = match caller.get(object) {
+        Ok(v) => v,
+        Err(e) if is_not_found(&e) => return Err(bad_target(object)),
+        Err(e) => return Err(e),
+    };
+    // the whole object, as the carrier reads it: every explicit type
+    let view = match facets.get(object) {
+        Ok(v) => v,
+        Err(e) if is_not_found(&e) => return Err(bad_target(object)),
+        Err(e) => return Err(e),
+    };
+    if structural(&target) || structural(&view) {
+        return Err(bad_target(object));
+    }
+    let attached = has_type(&view, DOCUMENTS);
+    // 2: the right to write it
+    if !may_write(caller, object, &view, attached)? {
+        return Err(error(
+            "rights.denied",
+            "assigning documents to an object needs the right to write it",
+            json!({ "object": object, "hint": "use an account that may write the object" }),
+        ));
+    }
+    // 3
+    if is_frozen(&target) || is_frozen(&view) {
+        return Err(error(
+            "dms.target_frozen",
+            "the object is frozen; its documents stay as they are",
+            json!({ "object": object, "hint": "assign documents to an object that is not frozen" }),
+        ));
+    }
+    Ok(view)
 }
 
 /// The kernel's structural types: objects carrying one of them (or a subtype, seen in `parts`) take

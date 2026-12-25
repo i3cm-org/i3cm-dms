@@ -170,6 +170,8 @@ pub const LINK_ASSIGNED_DOCUMENTS: &str = "dms:Documents.assignedDocuments";
 pub const END_IMAGES: &str = "images";
 /// End of an object's `dms:Documents` at the documents assigned to it.
 pub const END_ASSIGNED_DOCUMENTS: &str = "assignedDocuments";
+/// End of a document at the objects it is assigned to (opposite of [`END_ASSIGNED_DOCUMENTS`]).
+pub const END_ASSIGNED_TO: &str = "assignedTo";
 pub const END_PARTS: &str = "parts";
 pub const END_CONTAINER: &str = "container";
 pub const END_SOURCE: &str = "source";

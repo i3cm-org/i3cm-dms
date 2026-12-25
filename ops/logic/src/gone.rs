@@ -42,10 +42,15 @@ pub const HINT_LOCKED: &str = "a renderer or unpacker is working on this documen
 
 /// [`on_gone`], and first the assignments of the deleted document ended as the carrier `facets`
 /// ([`crate::assign::end_assignments`]): a part with content deleted with its whole gets no delete
-/// hook of its own. The answer adds `unassigned` when some were ended.
+/// hook of its own. Only when the hook's view of the document before the delete (`old`) shows
+/// assignments at `assignedTo` (or cuts that end short, or is missing): a document deleted directly
+/// had them ended by `onDocumentDeleted` already, and a question then finds nothing. The answer
+/// adds `unassigned` when some were ended.
 pub fn on_gone_with(system: &dyn Host, facets: &dyn Host, params: &Value) -> Result<Value, String> {
     let ended = match params.get("id").and_then(Value::as_str) {
-        Some(id) if params.get("deleted").and_then(Value::as_bool) == Some(true) => crate::assign::end_assignments(facets, id)?,
+        Some(id) if params.get("deleted").and_then(Value::as_bool) == Some(true) && was_assigned(params) => {
+            crate::assign::end_assignments(facets, id)?
+        }
         _ => 0,
     };
     let mut out = on_gone(system, params)?;
@@ -53,6 +58,21 @@ pub fn on_gone_with(system: &dyn Host, facets: &dyn Host, params: &Value) -> Res
         out["unassigned"] = json!(ended);
     }
     Ok(out)
+}
+
+/// Whether the hook's view of the deleted document (`old`) shows it assigned: links at
+/// `assignedTo`, or that end cut short; without the view, assumed so.
+fn was_assigned(params: &Value) -> bool {
+    let Some(old) = params.get("old").filter(|o| o.is_object()) else {
+        return true;
+    };
+    let end = crate::END_ASSIGNED_TO;
+    !crate::view::listed(old, end).is_empty()
+        || old.get("referencesTruncated").is_some_and(|t| match t {
+            Value::Array(a) => a.iter().any(|e| e.as_str() == Some(end)),
+            Value::Object(o) => o.contains_key(end),
+            _ => false,
+        })
 }
 
 pub fn on_gone(system: &dyn Host, params: &Value) -> Result<Value, String> {

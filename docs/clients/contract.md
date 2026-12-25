@@ -880,7 +880,8 @@ document's rooms: if it lies in `room` and not in `from`, the item is `done`.
 `assign` assigns documents (1 to 100 per call) to an object of any type, also of another module;
 `unassign` ends the assignments. The links lie at the object, in the type `dms:Documents`
 (`assignedDocuments`; a document shows the objects at `assignedTo`), which only the module's
-carrier writes: it attaches the type when needed and detaches it when no document is left.
+carrier writes: it attaches the type when needed, and `unassign` detaches it when no document is
+left.
 Objects of the kernel's own structure take no documents (`dms.bad_target`): rooms, groups and
 group memberships, accounts (person, agent, drone) and drone configurations, delegations,
 assignments, modules, profiles and registered keys, person settings, module configurations and
@@ -896,7 +897,17 @@ another module's own type is written through that module.
 `may(id, "write")`). Once it carries the type, the caller needs write on every other explicit type
 of the object, apart from `dms:Documents`, also on types the caller cannot read. The assignment
 never changes who may delete or freeze the object: `dms:Documents` is attached after the object's
-creation and does not count there.
+creation and does not count there. (An object created with `dms:Documents` would carry it since
+its creation, and the type would count there; only the module's carrier may create it, and it
+only attaches it to objects that exist.)
+
+**Known limit.** `dms:Documents` is an explicit type of the object. The kernel asks for the right
+on every explicit type when an object is moved to another room (place and remove) and when the
+whole object is written (`may(id, "write")`); only the module's carrier holds that right on
+`dms:Documents`. After an assignment, nobody without the right on every type (`*`) can therefore
+move the object or pass a whole-object write check on it, and other modules that ask that check
+refuse (for example a module that reserves parts for itself). The assignments wait for a kernel
+with a facet type that never counts there; until then the feature is not released.
 
 Answer: `{"object": "<object id>", "changed": ["<document id>"], "unchanged": ["<document id>"]}`:
 `changed` the documents assigned (or unassigned) now, `unchanged` those that were assigned already
@@ -905,23 +916,38 @@ Answer: `{"object": "<object id>", "changed": ["<document id>"], "unchanged": ["
 **Deleting an assigned document.** A live assignment protects the document: the kernel refuses
 to delete a document a live object still points at (`object.referenced`). The module ends the
 assignments of a deleted document itself, in the same order, so a clerk deletes a document
-without unassigning it first. Not covered (the kernel refuses the delete as before; `unassign`
-first): assignments at objects hidden from the module's carrier, more than 100 of them, and a part
-without content deleted together with its archive. A frozen object keeps its link and shows the
+without unassigning it first; `dms:Documents` stays attached, empty, at an object left without
+documents. Not covered (the kernel refuses the delete as before; `unassign` first): assignments at
+objects hidden from the module's carrier, more than 1,000 of them, and a part without content
+deleted together with its archive. A lock someone holds on an assigned object, or a hook of its
+module that refuses the unlink, makes the document's delete fail. The module's own batches
+(earlier parts, images, records it deletes) are different: they keep an assigned document and
+name it as referenced, rather than taking it away from the object someone assigned it to. A frozen object keeps its link and shows the
 document as it was when the object was frozen; its link does not protect the document.
 
 **Repeat behaviour.** Idempotent: a repeat finds the documents assigned (or not) and names them in
 `unchanged`.
 
+`unassign` with `all` ends every assignment at the object and detaches `dms:Documents`:
+
+```json
+{"object": "<object id>", "all": true}
+```
+
+Answer: `{"object": "<object id>", "ended": true}` (`false` when the object carried no
+`dms:Documents`; nothing is written then). Needs the object's checks above (read, write, not
+frozen), no right on the documents: the documents are neither read nor named. `all` and
+`documents` do not go together (`dms.bad_params`). Repeatable.
+
 | Status | Error id or answer | Class | Attempt |
 |---|---|---|---|
-| 200 | `{object, changed, unchanged}` | `done` | — |
+| 200 | `{object, changed, unchanged}`; `{object, ended}` for `all` | `done` | — |
 | 404 | `dms.bad_target` | `stop` (also for an object the caller cannot read, for an object of the kernel's structure, and where the kernel refuses the attach: `assignment.fixed`, `object.fixed_room`, `personal.type_not_allowed`, `park.type_not_allowed`, `base.managed`) | — |
 | 404 | `dms.bad_document` (`params.document`) | `stop` (also for a document the caller cannot read); nothing of the call is written | — |
 | 409 | `dms.not_a_document` | `stop` (an object named in `documents` is no document) | — |
 | 409 | `dms.target_frozen` | `stop`: the object is frozen | — |
 | 404 | `rights.denied` | base: `skip`, `rights_denied` (an object the caller reads but may not write) | — |
-| 400 | `dms.bad_params` (`object` or `documents` missing, an empty list, more than 100, or the object among the documents) | `stop` | — |
+| 400 | `dms.bad_params` (`object` or `documents` missing, an empty list, more than 100, the object among the documents, `all` not a boolean, or `all` with `documents`) | `stop` | — |
 | 409 | `dms.no_version` | `stop`: the object was read without its version; nothing was written | — |
 | 409 | `version.changed` | base reading: another call wrote the object at the same time; repeat (`params.objects` is left out) | no |
 | 409 | `lock.held` | base reading (section 6) | no |
@@ -932,9 +958,10 @@ document as it was when the object was frozen; its link does not protect the doc
 {"object": "<object id>", "offset"?: 0}
 ```
 
-Answer: `{"object": "<object id>", "documents": ["<document id>"], "hidden": 1, "next"?: 100}`.
+Answer: `{"object": "<object id>", "documents": ["<document id>"], "moreHidden": true, "next"?: 100}`.
 Needs the right to read the object (otherwise `dms.bad_target`, 404). Up to 100 links per call
-from `offset`; `documents` are those the caller reads, `hidden` counts the others without ids.
+from `offset`; `documents` are those the caller reads, `moreHidden` tells whether the page held
+others, which are neither named nor counted.
 Call again with `offset = next` until `next` is absent. Reading only; repeatable.
 
 ### 4.2 drone
