@@ -453,7 +453,7 @@ fn a_report_brings_the_fields_of_an_earlier_version_over() {
     assert_eq!((f["since"].clone(), f["run"].clone()), (json!("2026-12-18T09:00:00Z"), json!(5)));
     assert_eq!(
         part_now(&system, "dms:RejectedCases").unwrap(),
-        json!({ "cases": [{ "code": "x", "ref": "a" }], "open": 1, "reportedAt": null })
+        json!({ "cases": [{ "code": "x", "ref": "a" }], "open": 1 })
     );
 }
 
@@ -989,8 +989,12 @@ fn adopt_channel_attaches_the_channel() {
     assert_eq!(
         system.ops(),
         vec![
-            json!({ "op": "attach", "id": MB, "type": "dms:Channel", "values": { "name": "info@", "kind": "mailbox", "state": "active",
-                "ingestTypes": ["mail:Mail", "mail:MailAttachment"], "ingestRooms": ["room-mails"] } }),
+            crate::declared::attach(
+                MB,
+                "dms:Channel",
+                json!({ "name": "info@", "kind": "mailbox", "state": "active",
+                        "ingestTypes": ["mail:Mail", "mail:MailAttachment"], "ingestRooms": ["room-mails"] })
+            ),
             json!({ "op": "link", "reference": "dms:Channel.channelRoom", "from": MB, "to": "room-mb" }),
         ]
     );
@@ -1279,8 +1283,11 @@ fn every_scan_source_becomes_a_channel_frozen_ones_are_reported() {
     assert_eq!(
         system.orders.borrow()[0],
         json!([
-            { "op": "attach", "id": "s1", "type": "dms:Channel", "values": { "name": "Scanner s1", "kind": "scanner", "state": "active",
-                "location": "/srv/scans" } },
+            crate::declared::attach(
+                "s1",
+                "dms:Channel",
+                json!({ "name": "Scanner s1", "kind": "scanner", "state": "active", "location": "/srv/scans" })
+            ),
             { "op": "link", "reference": "dms:Channel.channelRoom", "from": "s1", "to": "room-1" },
         ])
     );

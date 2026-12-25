@@ -1,6 +1,7 @@
 mod channel;
 mod checks;
 mod content;
+mod declared;
 mod fake;
 mod filters;
 mod hooks;

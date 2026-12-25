@@ -2406,7 +2406,7 @@ fn unpack_record(system: &dyn Host, run: &mut Run, id: &str, view: &Value, attem
             let at = |n: &str| attribute(&record, UNPACK_RECORD, n).and_then(Value::as_str);
             let closed = state.is_none() && matches!(at("unpackOutcome"), Some("ok" | "empty" | "skipped"));
             if closed && !has_type(view, UNPACK_LOG) {
-                ops.push(json!({ "op": "attach", "id": id, "type": UNPACK_LOG, "values": log_values(&record, sha) }));
+                ops.push(crate::declared::attach(id, UNPACK_LOG, log_values(&record, sha)));
                 r.types_logs += 1;
             } else if !closed
                 && !has_failure(view)
@@ -2670,7 +2670,7 @@ fn unpack_types(system: &dyn Host, run: &mut Run, step: Step, record: &str, rv: 
         match step {
             Step::UnpackLogs if input.eq_ignore_ascii_case(sha) => {
                 if !has_type(&dv, UNPACK_LOG) {
-                    ops.push(json!({ "op": "attach", "id": doc, "type": UNPACK_LOG, "values": log_values(rv, sha) }));
+                    ops.push(crate::declared::attach(doc, UNPACK_LOG, log_values(rv, sha)));
                     run.report.types_logs += 1;
                 }
             }

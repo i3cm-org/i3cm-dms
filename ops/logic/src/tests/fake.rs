@@ -128,7 +128,17 @@ pub struct Fake {
     /// `may` answers `false` for every art on `tasks:Task` (a tenant without the module `tasks`, or
     /// a carrier without the rights); otherwise `true`, unless `rights` decides.
     pub tasks_denied: bool,
+    /// The kernel since 0.13.0-alpha.2: a re-attached type starts empty. Without it (the default),
+    /// the fake behaves as the kernels before: a detached type's values are kept
+    /// ([`Fake::detached`]) and an `attach` revives every one it leaves out; one it names as `null`
+    /// is cleared.
+    pub fresh_attach: bool,
+    /// The values of detached types, per object and type, shared with [`Fake::share_live`].
+    pub detached: Rc<RefCell<Detached>>,
 }
+
+/// The values of detached types, by object id and type.
+pub type Detached = HashMap<(String, String), serde_json::Map<String, Value>>;
 
 /// Whether the test files' hosts run with the read model (orders applied, after-hooks run): the
 /// default. A test whose expectations predate it (each operation's own ops only) opts out first.
@@ -867,6 +877,8 @@ impl Fake {
         other.live = true;
         other.state = self.state.clone();
         other.live_texts = self.live_texts.clone();
+        other.detached = self.detached.clone();
+        other.fresh_attach = self.fresh_attach;
         let mut state = self.state.borrow_mut();
         for (id, v) in &self.views {
             state.entry(id.clone()).or_insert_with(|| v.clone());
@@ -881,6 +893,39 @@ impl Fake {
                     .or_insert_with(|| self.views.get(id).cloned().unwrap_or_else(|| v.clone()));
             }
         }
+    }
+
+    /// The values type `t` gets when it is attached to `id` with `given`: the values it had when it
+    /// was detached (unless [`Fake::fresh_attach`]), overlaid with `given`, where `null` clears.
+    pub fn attached_values(&self, id: &str, t: &str, given: &Value) -> Value {
+        let mut out = if self.fresh_attach {
+            serde_json::Map::new()
+        } else {
+            self.detached
+                .borrow()
+                .get(&(id.to_string(), t.to_string()))
+                .cloned()
+                .unwrap_or_default()
+        };
+        for (k, x) in given.as_object().into_iter().flatten() {
+            if x.is_null() {
+                out.remove(k);
+            } else {
+                out.insert(k.clone(), x.clone());
+            }
+        }
+        Value::Object(out)
+    }
+
+    /// Keeps the values of type `t` at the view `v` of `id` as it is detached.
+    pub fn keep_detached(&self, id: &str, t: &str, v: &Value) {
+        let attrs = v["parts"]
+            .as_array()
+            .and_then(|p| p.iter().find(|x| x["type"] == t))
+            .and_then(|p| p["attributes"].as_object())
+            .cloned()
+            .unwrap_or_default();
+        self.detached.borrow_mut().insert((id.to_string(), t.to_string()), attrs);
     }
 
     /// The object as this identity reads it now, for [`Fake::apply`]; `None` when unknown or deleted.
@@ -945,10 +990,8 @@ impl Fake {
                         v["parts"] = json!([]);
                     }
                     v["types"].as_array_mut().unwrap().push(json!({ "type": t }));
-                    v["parts"]
-                        .as_array_mut()
-                        .unwrap()
-                        .push(json!({ "type": t, "attributes": op["values"].clone() }));
+                    let values = self.attached_values(id, t, &op["values"]);
+                    v["parts"].as_array_mut().unwrap().push(json!({ "type": t, "attributes": values }));
                 }
                 "detach" => {
                     let t = op["type"].as_str().unwrap_or("");
@@ -981,6 +1024,7 @@ impl Fake {
                             json!({ "id": id, "type": t, "requiredBy": part, "check": "type.precondition" }),
                         ));
                     }
+                    self.keep_detached(id, t, &v);
                     for key in ["types", "parts"] {
                         if let Some(a) = v[key].as_array_mut() {
                             a.retain(|x| x["type"] != t);

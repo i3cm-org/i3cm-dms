@@ -539,9 +539,9 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     if has_type(&a.view, UNPACK_LOG) {
         ops.push(json!({ "op": "update", "id": id, "types": { UNPACK_LOG: values } }));
     } else {
-        // an attached type takes no empty values
-        values.retain(|_, v| !v.is_null());
-        ops.push(json!({ "op": "attach", "id": id, "type": UNPACK_LOG, "values": values }));
+        // every optional attribute named, `null` where not set: the kernel may revive the values of
+        // an earlier log that was detached (see `declared`)
+        ops.push(crate::declared::attach(id, UNPACK_LOG, Value::Object(values)));
     }
     if let Some(md) = md {
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));

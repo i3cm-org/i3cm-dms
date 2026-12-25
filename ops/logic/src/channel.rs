@@ -461,7 +461,7 @@ pub fn report_channel(caller: &dyn Host, system: &dyn Host, params: &Value, now:
                 reported_by: ingester.clone(),
                 run: 1,
             };
-            ops.push(json!({ "op": "attach", "id": id, "type": CHANNEL_FAULT, "values": f.values() }));
+            ops.push(crate::declared::attach(&id, CHANNEL_FAULT, Value::Object(f.values())));
             1
         }
         (Some((code, text)), Some(f)) => {
@@ -919,7 +919,7 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     values.insert("name".into(), json!(name));
     values.insert("kind".into(), json!(kind));
     values.insert("state".into(), json!(STATE_ACTIVE));
-    let attach = json!({ "op": "attach", "id": id, "type": CHANNEL, "values": values });
+    let attach = crate::declared::attach(&id, CHANNEL, Value::Object(values));
     let link = json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room });
     match lies_in {
         LiesIn::Yes => {
@@ -1608,7 +1608,7 @@ pub fn scan_source_ops(system: &dyn Host, id: &str, view: &Value) -> Result<(Vec
             values.insert(f.into(), v.clone());
         }
     }
-    let mut ops = vec![json!({ "op": "attach", "id": id, "type": CHANNEL, "values": values })];
+    let mut ops = vec![crate::declared::attach(id, CHANNEL, Value::Object(values))];
     let mut linked = false;
     if let Some(room) = listed(view, END_ROOM).into_iter().next() {
         let taken = system

@@ -42,6 +42,7 @@
 pub mod archives;
 pub mod channel;
 pub mod content;
+pub mod declared;
 pub mod docling;
 pub mod fault;
 pub mod file;

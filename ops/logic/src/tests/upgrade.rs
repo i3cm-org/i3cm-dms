@@ -177,14 +177,6 @@ fn sync(f: &mut Fake) {
 
 /// Applies the orders to the views as the kernel would, then forgets them.
 /// Values as the kernel keeps them: an attribute named empty is not there.
-fn without_nulls(values: &Value) -> Value {
-    let mut v = values.clone();
-    if let Some(m) = v.as_object_mut() {
-        m.retain(|_, x| !x.is_null());
-    }
-    v
-}
-
 fn apply(f: &mut Fake) {
     let orders: Vec<Value> = f.orders.borrow_mut().drain(..).collect();
     // new ids never repeat, also after objects were deleted
@@ -320,20 +312,22 @@ fn apply(f: &mut Fake) {
                     }
                 }
                 "attach" => {
-                    let v = f.views.get_mut(&resolve(&locals, &op["id"])).unwrap();
+                    let id = resolve(&locals, &op["id"]);
                     let t = op["type"].clone();
+                    // the values of an earlier detach come back unless named (see `Fake::detached`)
+                    let values = f.attached_values(&id, t.as_str().unwrap_or(""), &op["values"]);
+                    let v = f.views.get_mut(&id).unwrap();
                     v["types"].as_array_mut().unwrap().push(json!({ "type": t }));
                     if v.get("parts").is_none() {
                         v["parts"] = json!([]);
                     }
-                    v["parts"]
-                        .as_array_mut()
-                        .unwrap()
-                        .push(json!({ "type": t, "attributes": without_nulls(&op["values"]) }));
+                    v["parts"].as_array_mut().unwrap().push(json!({ "type": t, "attributes": values }));
                 }
                 "detach" => {
-                    let v = f.views.get_mut(op["id"].as_str().unwrap()).unwrap();
+                    let id = op["id"].as_str().unwrap().to_string();
                     let t = op["type"].clone();
+                    f.keep_detached(&id, t.as_str().unwrap_or(""), &f.views[&id]);
+                    let v = f.views.get_mut(&id).unwrap();
                     v["types"].as_array_mut().unwrap().retain(|x| x["type"] != t);
                     v["parts"].as_array_mut().unwrap().retain(|x| x["type"] != t);
                 }
@@ -584,7 +578,8 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
     }
     assert!(
         ops.contains(&json!({ "op": "attach", "id": "d08", "type": "dms:UnpackLog", "values": {
-        "sha256": "sha-d08", "tool": "unknown", "at": TRIED, "partCount": 2, "byteCount": 20 } })),
+        "sha256": "sha-d08", "tool": "unknown", "at": TRIED, "partCount": 2, "byteCount": 20,
+        "toolVersion": null, "total": null, "notes": null } })),
         "{ops:?}"
     );
     // missing records: a frozen PDF without md, a PNG; a PDF with md as stage unknown; no DOCX with

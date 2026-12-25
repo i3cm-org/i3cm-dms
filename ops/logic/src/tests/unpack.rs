@@ -982,10 +982,7 @@ fn a_discarded_failure_leaves_a_log_the_hook_takes() {
     );
     let log =
         json!({ "sha256": "abc", "tool": "unknown", "at": NOW, "partCount": 1, "byteCount": 7, "notes": [ { "code": "discarded" } ] });
-    assert_eq!(
-        system.ops(),
-        vec![json!({ "op": "attach", "id": ID, "type": UNPACK_LOG, "values": log })]
-    );
+    assert_eq!(system.ops(), vec![crate::declared::attach(ID, UNPACK_LOG, log.clone())]);
     // the end state of the order, with the log: taken, parts of earlier content and all
     let (_, system) = hosts(with_type(after_discard.clone(), UNPACK_LOG, log.clone()), parts.clone());
     assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
@@ -1179,7 +1176,7 @@ fn an_archive_containing_itself_gets_no_pending() {
         log,
         json!({ "op": "attach", "id": "self", "type": UNPACK_LOG, "values": {
             "sha256": "ABC", "tool": "unknown", "at": NOW, "partCount": 0, "byteCount": 0,
-            "notes": [ { "code": "archive.recursive" } ] } })
+            "notes": [ { "code": "archive.recursive" } ], "toolVersion": null, "total": null } })
     );
     assert_eq!(recursive_log_of(&system, "up")["values"]["at"], json!("2026-12-01T10:00:00Z"));
     // with the log, both pass the transaction hook; the same bytes again write nothing
@@ -1342,6 +1339,23 @@ fn a_rejudged_log_with_another_note_ends_the_work() {
     assert!(crate::archives::rejudge(&system, "self", &same, Some(NOW)).unwrap().is_empty());
 }
 
+/// A part that was rejudged (its log `archive.recursive` detached, the work attached) and is then
+/// unpacked: `finishUnpack` attaches a fresh log without notes, and the notes of the detached log
+/// do not come back, also on a kernel that keeps a detached type's values.
+#[test]
+fn a_fresh_log_after_a_rejudge_has_no_old_notes() {
+    let (caller, mut system) = hosts(archive("application/zip", &[]), vec![]);
+    system.live = true;
+    system.detached.borrow_mut().insert(
+        (ID.to_string(), UNPACK_LOG.to_string()),
+        skip_log_values("abc", "archive.recursive").as_object().unwrap().clone(),
+    );
+    finish_unpack(&caller, &system, &finish("empty"), NOW).unwrap();
+    let v = crate::Host::get(&system, ID).unwrap();
+    assert_eq!(crate::view::attribute(&v, UNPACK_LOG, "tool"), Some(&json!("unzip")), "{v}");
+    assert_eq!(crate::view::attribute(&v, UNPACK_LOG, "notes"), None, "{v}");
+}
+
 /// `finishUnpack` notes, besides the parts whose content is that of an archive above, the parts
 /// that carry a log instead of the work: `archive.recursive` (a circle of archives) and
 /// `archive.nesting_limit`, each with its path.
@@ -1410,7 +1424,7 @@ fn an_archive_at_the_nesting_limit_gets_a_log_not_the_work() {
         log,
         json!({ "op": "attach", "id": ID, "type": UNPACK_LOG, "values": {
             "sha256": "abc", "tool": "unknown", "at": NOW, "partCount": 0, "byteCount": 0,
-            "notes": [ { "code": "archive.nesting_limit" } ] } })
+            "notes": [ { "code": "archive.nesting_limit" } ], "toolVersion": null, "total": null } })
     );
     let (_, logged) = hosts(
         with_type(without(inside("c00"), UNPACK_PENDING), UNPACK_LOG, log["values"].clone()),

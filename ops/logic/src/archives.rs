@@ -55,7 +55,7 @@ pub fn part_sha(view: &Value) -> Option<&str> {
 
 /// Attaches `dms:UnpackPending` for content `sha` to archive `id`.
 pub fn attach_pending(id: &str, sha: &str) -> Value {
-    json!({ "op": "attach", "id": id, "type": UNPACK_PENDING, "values": { "sha256": sha } })
+    crate::declared::attach(id, UNPACK_PENDING, json!({ "sha256": sha }))
 }
 
 /// Moves `dms:UnpackPending` of archive `id` to content `sha`.
@@ -95,7 +95,7 @@ pub fn skip_log(id: &str, view: &Value, sha: &str, now: Option<&str>, note: &str
         values.insert("total".into(), Value::Null);
         json!({ "op": "update", "id": id, "types": { UNPACK_LOG: values } })
     } else {
-        json!({ "op": "attach", "id": id, "type": UNPACK_LOG, "values": values })
+        crate::declared::attach(id, UNPACK_LOG, Value::Object(values))
     })
 }
 
@@ -326,7 +326,7 @@ pub fn on_unpack_detached(system: &dyn Host, params: &Value, now: &str) -> Resul
         values.insert("total".into(), Value::Null);
         json!({ "op": "update", "id": id, "types": { UNPACK_LOG: values } })
     } else {
-        json!({ "op": "attach", "id": id, "type": UNPACK_LOG, "values": values })
+        crate::declared::attach(id, UNPACK_LOG, Value::Object(values))
     };
     system.order(&json!([op]))?;
     Ok(json!({ "logged": true }))

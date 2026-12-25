@@ -8,6 +8,13 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 ### Fixed
 
+- **An attached type no longer brings back values of an earlier attach.** Kernels before
+  0.13.0-alpha.2 keep the values of a detached type and revive every one a later `attach` leaves
+  out. A part whose log was detached and that was unpacked again got its old notes (such as
+  `archive.recursive`) back in the fresh `dms:UnpackLog`; a channel attached again could get its
+  old fault fields and rooms back. Every `attach` of the module's types (`dms:UnpackLog`,
+  `dms:UnpackPending`, `dms:Channel`, `dms:ChannelFault`, `dms:RejectedCases`) now names each
+  optional attribute, `null` where it is not set, which clears it on every kernel.
 - **A stale `archive.recursive` log is judged again.** A part whose content was that of the archive
   or of an archive above it carries a log with the note `archive.recursive` instead of the work.
   When the archive above got new content and `addParts` kept the part for it (same path, same

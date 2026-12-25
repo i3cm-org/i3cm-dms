@@ -111,8 +111,11 @@ pub fn rejected_of(view: &Value) -> Option<(Vec<Value>, i64)> {
 
 /// The attach of `dms:RejectedCases` with every attribute named.
 pub fn attach_rejected(id: &str, cases: &[Value], open: i64, at: Option<&str>) -> Value {
-    json!({ "op": "attach", "id": id, "type": REJECTED_CASES,
-            "values": { "cases": cases, "open": open, "reportedAt": at.map_or(Value::Null, |a| json!(a)) } })
+    crate::declared::attach(
+        id,
+        REJECTED_CASES,
+        json!({ "cases": cases, "open": open, "reportedAt": at.map_or(Value::Null, |a| json!(a)) }),
+    )
 }
 
 /// The detach of a channel's fault.
@@ -193,7 +196,7 @@ pub fn legacy_ops(id: &str, view: &Value, fallback: &str, keep_fault: bool) -> (
         && !has_type(view, CHANNEL_FAULT)
         && let Some(f) = legacy_fault(view, fallback)
     {
-        ops.push(json!({ "op": "attach", "id": id, "type": CHANNEL_FAULT, "values": f.values() }));
+        ops.push(crate::declared::attach(id, CHANNEL_FAULT, Value::Object(f.values())));
         done.fault = true;
     }
     let cases = attribute(view, CHANNEL, "rejectedCases")
