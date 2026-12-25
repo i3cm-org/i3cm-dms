@@ -144,6 +144,10 @@ separate features:
 `alignRooms` is also called by other modules (as their carrier) after they move frozen documents
 of `dms`.
 
+`releaseFromChannel` and `returnToChannel` (since 0.7.0-alpha.4) belong to no feature set: only the
+carrier of the module that adopted a channel calls them, from its own operations (see
+[../developer/operations.md](../developer/operations.md#releasefromchannel-and-returntochannel-since-070-alpha4)).
+
 Since 0.6.0-alpha.1: `reportChannel` and `myChannels` join **ingest**, `createChannel` and `setChannelState` join
 **admin** (section [3.3](#33-channels)); since 0.7.0-alpha.1 `resolveChannel` joins **admin**.
 
@@ -309,7 +313,7 @@ a channel's room anyway. The rule makes `channelRoom` a room end: only the modul
 it (others get the kernel's `placement.end_reserved`, 409, also for a channel the same order
 creates). When this version is installed, the kernel applies the rule to the whole stock. The
 link `channel` of a document is the module's as well: only its own code makes or ends it
-(`import`, `upgradeStock`); anyone else gets `dms.channel_managed` (409), and a caller who cannot
+(`import`, `upgradeStock`, `releaseFromChannel`, `returnToChannel`); anyone else gets `dms.channel_managed` (409), and a caller who cannot
 see the document gets the kernel's answer for an unknown object. Documents of other modules' types
 are never linked (see `adoptChannel`).
 

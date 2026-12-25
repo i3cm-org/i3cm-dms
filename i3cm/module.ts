@@ -334,6 +334,12 @@ export const carriers: CarrierDef[] = [
  * - `file {id, room, from?}` places a document in a room, or moves it from `from`, for a clerk in
  *   both rooms (a document that is not frozen also needs the write right on it); the carrier moves
  *   and aligns the document's loose images and parts with its rooms;
+ * - `releaseFromChannel {id, room}` takes a document out of its channel: the link `channel` ends
+ *   and the document lies in `room` instead of the channel's room, with its loose images and parts;
+ *   `returnToChannel {id, channel, from}` links a document without a channel to `channel` again and
+ *   takes it out of `from`; both only for the carrier of the module whose type the channel carries
+ *   (an adopted channel), which places in `room` and removes from `from` in its own identity; the
+ *   rooms of channels and the reserved rooms are refused as `room` and `from`;
  * - `alignRooms {id, at?} | {ids, at?}` puts the loose images and parts of documents into the rooms
  *   of their whole, for any reader of the documents (50 movements and 500 reads per call, `next`
  *   to go on); a module that moves frozen documents of this module calls it afterwards;
@@ -389,6 +395,8 @@ export const operations: OperationDef[] = [
   { name: "mayIngest", impersonates: ["system"] },
   { name: "adoptChannel", impersonates: ["system"] },
   { name: "file", impersonates: ["system"] },
+  { name: "releaseFromChannel", impersonates: ["system"] },
+  { name: "returnToChannel", impersonates: ["system"] },
   { name: "retry", impersonates: ["system"] },
   { name: "dismiss", impersonates: ["system"] },
   { name: "sweepRecords", impersonates: ["system"] },
@@ -473,7 +481,7 @@ export const hooks: HookDef[] = [
   { type: "dms:Channel", on: "delete", phase: "before", op: "guardChannel" },
   /**
    * The link of a document to its channel decides the document's room (the filing rule): only the
-   * module's carriers make or end it (`import`, `upgradeStock`).
+   * module's carriers make or end it (`import`, `upgradeStock`, `releaseFromChannel`, `returnToChannel`).
    */
   { type: "dms:Document", on: "link", end: "channel", phase: "before", op: "guardChannel" },
   { type: "dms:Document", on: "unlink", end: "channel", phase: "before", op: "guardChannel" },

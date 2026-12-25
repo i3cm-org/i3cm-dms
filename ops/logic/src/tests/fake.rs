@@ -92,7 +92,8 @@ pub struct Fake {
     /// object created earlier in the same call (by any identity), and `move` also `remove` for an
     /// object from before the call; `link` needs `write` on the holder's type (`create` suffices for
     /// an object of the call) and `read` on the target's type, or `write` (`create`) when the
-    /// target's end is a datum too (`@partOf`); `hold` needs `write` on one of the object's types.
+    /// target's end is a datum too (`@partOf`); `remove` needs `remove` on each explicit type of an
+    /// object from before the call; `hold` needs `write` on one of the object's types.
     /// Failures answer `rights.denied` with `art`, `type` and `op_index` (counted in that order).
     /// Types unknown to the test host are not checked.
     pub rights: Option<Vec<String>>,
@@ -1158,6 +1159,13 @@ impl Fake {
                         if kind == "move" && !new && !has("remove", t) {
                             return denied("remove", t, i);
                         }
+                    }
+                }
+                // removing needs `remove` on each explicit type of the object
+                "remove" => {
+                    let (new, types) = self.types_of(&resolve(op["id"].as_str().unwrap_or("")));
+                    if let Some(t) = types.iter().find(|t| !new && !has("remove", t)) {
+                        return denied("remove", t, i);
                     }
                 }
                 // holding an object needs `write` on at least one of its types; an object created

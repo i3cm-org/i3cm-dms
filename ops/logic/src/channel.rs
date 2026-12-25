@@ -642,7 +642,7 @@ pub const FACET_CREATE_KEYS: [&str; 5] = ["name", "kind", "state", "description"
 
 /// The types of an object view: those in `types` and those of its `parts` (an object of a
 /// subtype lists the part of its supertype there).
-fn all_types(view: &Value) -> Vec<String> {
+pub(crate) fn all_types(view: &Value) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for key in ["types", "parts"] {
         for t in view.get(key).and_then(Value::as_array).into_iter().flatten() {
@@ -1086,7 +1086,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
             })
     };
     // the link of a document to its channel decides the document's room (the filing rule): only
-    // the module's carriers make or end it (`import`, `upgradeStock`)
+    // the module's carriers make or end it (`import`, `upgradeStock`, `releaseFromChannel`, `returnToChannel`)
     if reference == crate::LINK_CHANNEL {
         return if for_the_kernel() { ok } else { Err(managed("channel")) };
     }

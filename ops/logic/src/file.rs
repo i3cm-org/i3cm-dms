@@ -74,11 +74,7 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
     caller.get(id)?;
     let view = system.get(id)?;
     if !crate::view::is_document(&view) {
-        return Err(error(
-            "dms.not_a_document",
-            "only documents are filed",
-            json!({ "id": id, "hint": "images and records follow their document; file the document" }),
-        ));
+        return Err(not_a_document(id));
     }
     // 2: the rooms, rights first
     let mut rooms_read = vec![];
@@ -114,20 +110,7 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
         return Err(denied(id, "filing a document that is not frozen needs the right to write it", id));
     }
     // 4: what is never filed
-    if !listed(&view, END_CONTAINER).is_empty() || !listed(&view, END_CONTAINER_OF).is_empty() {
-        return Err(error(
-            "dms.part_follows_whole",
-            "a part lies where its whole lies",
-            json!({ "id": id, "hint": "file the whole; its parts follow it" }),
-        ));
-    }
-    if let Some(t) = foreign_type(&view) {
-        return Err(error(
-            "dms.foreign_type",
-            "the object has a type of another module",
-            json!({ "id": id, "type": t, "hint": "the object is moved by its own module" }),
-        ));
-    }
+    check_movable(&view, id)?;
     let reserved = reserved_rooms(system)?;
     for (r, rv) in &rooms_read {
         let param = if *r == room { "room" } else { "from" };
@@ -140,23 +123,11 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
     }
     // 5: the loose objects come along; only the module's own count (others may link objects of
     // theirs to the document, which must not block filing it)
-    let loose = loose_objects(system, id, &view)?;
-    let own = count_own_loose(system, &system.me()?, id, &loose, MAX_LOOSE_CHECK)?;
-    let mut alignment = Alignment::default();
-    if own > 0 {
-        let clerk = clerk_in_any(caller, &current)?;
-        if !clerk {
-            check_loose_count(id, own)?;
-        }
-        let mut target: Vec<String> = current.iter().filter(|c| Some(c.as_str()) != from).cloned().collect();
-        if !target.iter().any(|c| c == room) {
-            target.push(room.to_string());
-        }
-        alignment.add(system, &system.me()?, id, &target, &loose, 0, ALIGN_PER_CALL)?;
-        if !clerk {
-            check_loose_writes(caller, id, &alignment.taken)?;
-        }
+    let mut target: Vec<String> = current.iter().filter(|c| Some(c.as_str()) != from).cloned().collect();
+    if !target.iter().any(|c| c == room) {
+        target.push(room.to_string());
     }
+    let (own, alignment) = plan_loose(caller, system, id, &view, &current, &target)?;
     let unchanged = from.is_none() && current.iter().any(|c| c == room);
     Ok(Filing {
         id: id.into(),
@@ -187,15 +158,79 @@ pub fn file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
     }
     let rooms = rooms_of(&system.get(&f.id)?);
     let mut out = json!({ "id": f.id, "rooms": rooms });
-    if f.loose > 0 {
-        for (k, v) in f.alignment.answer().as_object().into_iter().flatten() {
-            out[k] = v.clone();
+    loose_answer(&mut out, &f.id, f.loose, &f.alignment);
+    Ok(out)
+}
+
+/// The error for an object that is no document.
+pub(crate) fn not_a_document(id: &str) -> String {
+    error(
+        "dms.not_a_document",
+        "only documents are filed",
+        json!({ "id": id, "hint": "images and records follow their document; file the document" }),
+    )
+}
+
+/// Step 4 of `file` for the document itself, shared with the operations that release a document
+/// from its channel and return it: a part lies where its whole lies, and an object with a type of
+/// another module is moved by that module.
+pub(crate) fn check_movable(view: &Value, id: &str) -> Result<(), String> {
+    if !listed(view, END_CONTAINER).is_empty() || !listed(view, END_CONTAINER_OF).is_empty() {
+        return Err(error(
+            "dms.part_follows_whole",
+            "a part lies where its whole lies",
+            json!({ "id": id, "hint": "file the whole; its parts follow it" }),
+        ));
+    }
+    if let Some(t) = foreign_type(view) {
+        return Err(error(
+            "dms.foreign_type",
+            "the object has a type of another module",
+            json!({ "id": id, "type": t, "hint": "the object is moved by its own module" }),
+        ));
+    }
+    Ok(())
+}
+
+/// Step 5 of `file`, shared as [`check_movable`]: the module's own loose images and parts of the
+/// document (counted up to one more than [`MAX_LOOSE_CHECK`]) and the plan of their movements to
+/// `target`, the rooms the document will have. The caller needs the right to write each loose
+/// object the plan takes along, unless it is a clerk in one of `current`, the document's rooms now.
+pub(crate) fn plan_loose(
+    caller: &dyn Host,
+    system: &dyn Host,
+    id: &str,
+    view: &Value,
+    current: &[String],
+    target: &[String],
+) -> Result<(usize, Alignment), String> {
+    let loose = loose_objects(system, id, view)?;
+    let own = count_own_loose(system, &system.me()?, id, &loose, MAX_LOOSE_CHECK)?;
+    let mut alignment = Alignment::default();
+    if own > 0 {
+        let clerk = clerk_in_any(caller, current)?;
+        if !clerk {
+            check_loose_count(id, own)?;
         }
-        if let Some((_, at)) = &f.alignment.stop {
-            out["next"] = json!({ "id": f.id, "at": at });
+        alignment.add(system, &system.me()?, id, target, &loose, 0, ALIGN_PER_CALL)?;
+        if !clerk {
+            check_loose_writes(caller, id, &alignment.taken)?;
         }
     }
-    Ok(out)
+    Ok((own, alignment))
+}
+
+/// The fields of the answer about loose objects (`placed`, `removed`, `more`, `next`, `skipped`),
+/// only at a document with loose objects of its own.
+pub(crate) fn loose_answer(out: &mut Value, id: &str, loose: usize, alignment: &Alignment) {
+    if loose > 0 {
+        for (k, v) in alignment.answer().as_object().into_iter().flatten() {
+            out[k] = v.clone();
+        }
+        if let Some((_, at)) = &alignment.stop {
+            out["next"] = json!({ "id": id, "at": at });
+        }
+    }
 }
 
 /// The first type of the object outside this module, if any.

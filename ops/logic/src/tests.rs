@@ -10,6 +10,7 @@ mod mdplain;
 mod parts;
 mod readers;
 mod records;
+mod release;
 mod render;
 mod retry;
 mod source;

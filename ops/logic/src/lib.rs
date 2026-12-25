@@ -19,6 +19,8 @@
 //!   of archives together.
 //! * `file` places a document in a room, or moves it between rooms, for a clerk of both rooms;
 //!   the carrier `system` moves it.
+//! * `releaseFromChannel` and `returnToChannel` take a document out of its channel into a room, and
+//!   back, for the carrier of the module that adopted the channel (see [`release`]).
 //! * `retry` starts rendering or unpacking of a document again; `sweepRecords` deletes records
 //!   whose document is gone, and loose images and parts whose whole is gone.
 //! * `alignRooms` puts the loose images and parts of documents into the rooms of their whole.
@@ -50,6 +52,7 @@ pub mod mdplain;
 pub mod parts;
 pub mod readers;
 pub mod records;
+pub mod release;
 pub mod render;
 pub mod retry;
 pub mod source;
@@ -70,6 +73,7 @@ pub use gone::on_gone;
 pub use import::import;
 pub use loose::align_rooms;
 pub use readers::keep_readers;
+pub use release::{release_from_channel, return_to_channel};
 pub use render::render;
 pub use retry::{dismiss, retry, sweep_records};
 pub use source::{create_channel, delete_channel};
@@ -353,7 +357,9 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.channel_managed"
         | "dms.document_managed"
         | "dms.sweep_locked"
-        | "dms.channel_retired" => 409,
+        | "dms.channel_retired"
+        | "dms.not_in_channel"
+        | "dms.in_channel" => 409,
         // `dms.bad_source` is raised by no operation since 0.6.0 (`dms.bad_channel`); kept for older callers
         "dms.bad_source" | "dms.bad_channel" | "dms.no_module_room" | "dms.no_record" | "rights.denied" => 404,
         "dms.render_mail"

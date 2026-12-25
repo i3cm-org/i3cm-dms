@@ -90,6 +90,14 @@ impl Guest for Dms {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::file::file(&caller, &Kernel(&system), &params)
             }
+            "releaseFromChannel" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::release_from_channel(&caller, &Kernel(&system), &params)
+            }
+            "returnToChannel" => {
+                let system = conn.impersonate(CARRIER_SYSTEM)?;
+                dms_logic::return_to_channel(&caller, &Kernel(&system), &params)
+            }
             "retry" => {
                 let system = conn.impersonate(CARRIER_SYSTEM)?;
                 dms_logic::retry(&caller, &Kernel(&system), &params)

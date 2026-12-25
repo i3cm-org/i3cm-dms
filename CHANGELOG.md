@@ -4,6 +4,24 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.4 (unreleased)
+
+### Added
+
+- **`releaseFromChannel {id, room}` and `returnToChannel {id, channel, from}`.** The module that
+  adopted a channel takes a document that arrived through it out of the channel into a room of
+  its choice (a confidential room), and puts it back. Only the carrier of a module other than
+  `dms` calls them, and only at a channel that carries a type of that module (`rights.denied`
+  otherwise). The caller places the document in `room` (release) and removes it from `from`
+  (return) in its own identity, so the kernel checks `place` and `remove` there; the profile
+  `dms:clerk` is not needed. The module's carrier ends or makes the link `channel`, takes the
+  document out of the channel's room or into it, and carries loose images and parts along as
+  `file` does. The rooms of channels and the reserved rooms are refused (`dms.reserved_room`).
+  New errors: `dms.not_in_channel` and `dms.in_channel` (409). A released document no longer
+  counts for the channel's last delivery, no longer blocks `deleteChannel`
+  (`dms.source_in_use`), and the channel's readers no longer read it. See
+  [docs/developer/operations.md](docs/developer/operations.md#releasefromchannel-and-returntochannel-since-070-alpha4).
+
 ## 0.7.0-alpha.3 (2026-12-25)
 
 Requires kernel 0.13.0, as 0.7.0-alpha.2. Two changes: unpacking has no business nesting limit

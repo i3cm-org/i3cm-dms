@@ -719,6 +719,88 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 clerk `rights.denied`: no profile for people has `place` and `remove`. Filing
 goes only through `dms:file`; the UI has nothing for it yet.
 
+### `releaseFromChannel` and `returnToChannel` (since 0.7.0-alpha.4)
+
+`releaseFromChannel` `{id, room}` → `{id, channel, room, placed?, removed?, more?, next?, skipped?}`
+
+`returnToChannel` `{id, channel, from}` → `{id, channel, placed?, removed?, more?, next?, skipped?}`
+
+A module that adopted a channel (`adoptChannel`) takes a document that
+arrived through it out of the channel into a room of its choice, for example a
+confidential room, and can put it back. Neither the module nor its users can
+do this with `file`: the link `channel` belongs to the module's carriers (hook
+`guardChannel`), and `file` refuses a channel's room as `from`.
+
+**Who calls.** Only the carrier of another module: the caller's account is a
+`base:AgentAccount` with `base:Registered` whose key is `<module>:<carrier>`,
+the module not `dms` (recognised as in `adoptChannel`), and the channel carries
+a type of that module's namespace (read as the caller, who reads its own types,
+and as the carrier of `dms`). Everyone else, also a person with every right,
+gets `rights.denied` (404) before anything is written; for `returnToChannel`
+also at a channel of another module.
+
+`releaseFromChannel`, checked in this order:
+
+1. The caller is such a carrier (above).
+2. The caller and the module's carrier read the document (the kernel's
+   `object.not_found` otherwise, as in `file`); it is a `dms:Document`
+   (`dms.not_a_document`).
+3. The document is linked to a channel (`dms.not_in_channel`, 409, with `id`;
+   also for a second call after the document has left), and that channel
+   carries a type of the caller's module (`rights.denied`).
+4. `room` is a room (`dms.bad_params`), not the room of a channel or scan
+   source and neither `dms-nobody` nor `dms-work` (`dms.reserved_room`).
+5. The document is no part of an archive (`dms.part_follows_whole`) and
+   carries no type of another module (`dms.foreign_type`), as in `file`.
+6. Loose images and parts come along as in `file` (step 5 there): planned for
+   the rooms the document will have (its rooms, minus the channel's room, plus
+   `room`); the caller needs the right to write each loose object taken along
+   unless it is a clerk in one of the document's rooms.
+
+Then, in the call's one order: the **caller** places the document in `room`
+in its own identity, so that the kernel checks `place` there for each explicit
+type of the document (a document that lies in `room` already is not placed);
+the carrier `system` takes the document out of the channel's room (only a
+placement of its own there: the filing rule's placement ends with the link,
+and removing it would answer `placement.owned`), ends `channel` and aligns the
+loose objects. The kernel's `may` answers no question about `place`, so the
+right cannot be asked beforehand: a caller without `place` in `room` gets the
+kernel's `rights.denied` (`params.art: "place"`) and the whole call is taken
+back. The profile `dms:clerk` is not needed.
+
+`returnToChannel`, checked in this order:
+
+1. The caller is such a carrier.
+2. The document as in step 2 above; it is linked to no channel
+   (`dms.in_channel`, 409, with `id` and `channel`).
+3. `channel` carries a type of the caller's module (`rights.denied`) and has a
+   room (`dms.bad_channel`).
+4. `from` is a room, not a channel's or a reserved one (as `room` above), and
+   the document lies in it (`dms.bad_params`).
+5. Part, foreign type and loose objects as above, for the rooms the document
+   will have (its rooms, minus `from`, plus the channel's room).
+
+Then, in the call's one order: the carrier `system` places the document in the
+channel's room (unless it lies there already), links `channel` and aligns the
+loose objects; the **caller** takes the document out of `from` in its own
+identity (the kernel checks `remove` there; `rights.denied` with
+`params.art: "remove"` otherwise, and the whole call is taken back). The
+channel's state is not looked at: returning is no delivery.
+
+**What changes for the channel.** A released document is no longer at the
+channel's end `arrivals`: it no longer counts for the channel's last delivery
+(its newest document), no longer blocks `deleteChannel` (`dms.source_in_use`),
+and the channel's readers no longer read it, as it has left the channel's room.
+A returned document counts again for all three. The answers name `placed`,
+`removed`, `skipped`, `more` and `next` as `file` does, only at a document with
+loose objects of its own; align the rest with `alignRooms` and `next`.
+
+```sh
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  "$I3CM/v1/modules/dms/ops/releaseFromChannel" -d '{"id": "<document id>", "room": "<room id>"}'
+# answers {"id": "<document id>", "channel": "<channel id>", "room": "<room id>"}
+```
+
 ### `alignRooms`
 
 `{id, at?}` or `{ids: [id, …], at?}` → `{placed, removed, more?, next?, skipped?}`
@@ -1577,7 +1659,7 @@ next step) and `status` (the HTTP status).
 | `dms.archive_earlier_parts` | 409 | hook `checkArchives`: an order would leave an archive without `dms:UnpackPending` with parts of earlier content |
 | `dms.no_record` | 404 | `retry` (caller no clerk in the document's rooms), `dismiss`: the document has no record of that kind of work (`params.what`) |
 | `dms.no_module_room` | 404 | the module room `dms` is missing in this tenant |
-| `rights.denied` | 404 | `render`: the caller may not write the document's record or lacks `derive` on the document; `addParts`, `finishUnpack`: the caller may not write `dms:UnpackPending` at the archive or lacks `derive` on it; `retry`: the caller is no clerk in a room of the document (for a gone document: in the module room); `sweepRecords`: the caller is no clerk in the module room; `file`: the caller is no clerk in `room` or `from`, may not write a document that is not frozen, or may not write a loose image or part of the document (`params.at`) |
+| `rights.denied` | 404 | `render`: the caller may not write the document's record or lacks `derive` on the document; `addParts`, `finishUnpack`: the caller may not write `dms:UnpackPending` at the archive or lacks `derive` on it; `retry`: the caller is no clerk in a room of the document (for a gone document: in the module room); `sweepRecords`: the caller is no clerk in the module room; `file`: the caller is no clerk in `room` or `from`, may not write a document that is not frozen, or may not write a loose image or part of the document (`params.at`); `releaseFromChannel`, `returnToChannel`: the caller is no carrier of another module, the channel carries no type of the caller's module, the caller may not write a loose object taken along, or (the kernel's answer to the caller's own operation, `params.art`) lacks `place` in `room` or `remove` in `from` |
 | `dms.duplicate` | 409 | no longer answered since 0.7.0-alpha.1 (`import` stores every duplicate); up to 0.6.0-alpha.5 `import`: the file was already imported from this channel or scan source (`params.existing`, if readable) |
 | `dms.duplicate_part` | 409 | `addParts`: the archive has parts for some of the paths already (`params.existing`) |
 | `dms.unpack_closed` | 409 | `addParts`, `finishUnpack`: the archive carries no `dms:UnpackPending` (unpacked, or not up for unpacking); to unpack it again a clerk calls `retry` with `what: "unpack"`. Removed in 0.7.0-alpha.1 (raised by no operation any more): `dms.unpack_stale`, `dms.outermost_in_progress`, `dms.container_in_progress`, `dms.archive_waiting`, `dms.too_many_parts`, `dms.outermost_not_unpacked` |
@@ -1586,10 +1668,10 @@ next step) and `status` (the HTTP status).
 | `dms.not_renderable` | 409 | `render`: the document has no rendering record (no tool family handles its media type, or the document has no record yet: use `retry`); `retry` with `what: "render"`: no tool family handles the document's media type, or it is a mail |
 | `dms.not_given_up` | 409 | `dismiss`: the document's rendering or unpacking is not given up (or it has no record of that kind); use `retry` |
 | `dms.not_final` | 409 | `acceptFailure`: the mark counts fewer than three failures; the upgrade tries the object again |
-| `dms.reserved_room` | 409 | `file`: `room` or `from` is `dms-nobody`, the work room `dms-work` or the room of a channel or scan source; `import`: `room` is one of these |
-| `dms.part_follows_whole` | 409 | `file`: the document is a part of an archive; file the archive |
-| `dms.foreign_type` | 409 | `file`: the object has a type of another module, which moves it |
-| `dms.not_a_document` | 409 | `file`, `alignRooms`: the object is not a document |
+| `dms.reserved_room` | 409 | `file` (and `releaseFromChannel`: `room`; `returnToChannel`: `from`): `room` or `from` is `dms-nobody`, the work room `dms-work` or the room of a channel or scan source; `import`: `room` is one of these |
+| `dms.part_follows_whole` | 409 | `file`, `releaseFromChannel`, `returnToChannel`: the document is a part of an archive; file the archive |
+| `dms.foreign_type` | 409 | `file`, `releaseFromChannel`, `returnToChannel`: the object has a type of another module, which moves it |
+| `dms.not_a_document` | 409 | `file`, `alignRooms`, `releaseFromChannel`, `returnToChannel`: the object is not a document |
 | `dms.not_a_part` | 409 | hook `onContent`, `retry` with `what: "unpack"`: a document to delete is not bound to the archive by `container` or `containerOf`; nothing is written and the new content is refused. A clerk unlinks the reference at the named document (`params.id`) or deletes it, then writes the content again |
 | `dms.bad_binding` | 409 | `render`, `retry`, deleting parts (`alignRooms` and `file` pass such an object over, `skipped`): an image is bound by both `document` and `of`, or a document by both `container` and `containerOf` (`params.ends`); a clerk unlinks one |
 | `dms.upgrade_object_failed` | 409 | `upgradeStock`: writing one document or binder failed (`params.id`, `params.step`, `params.cause`, for a real failure `params.tries`); nothing of the call was written. Call again with `params.next`: it redoes the work before the object, passes the object over as open and goes on; a real failure is counted at the object's mark first (`dms:UpgradeFailure`), a lock is not |
@@ -1605,9 +1687,11 @@ next step) and `status` (the HTTP status).
 | `dms.sweep_locked` | 409 | since 0.6.0-alpha.5: `sweepRecords` met a lock on a record of a marked document; `params.next` passes over it |
 | `dms.document_managed` | 409 | since 0.6.0-alpha.5: a create or update of a document that sets or empties `contentPending`, by anyone but the module's carriers (hook `guardDocument`) |
 | `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes` or `ingestRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
+| `dms.not_in_channel` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`: the document is linked to no channel (`params.id`), also at a second call |
+| `dms.in_channel` | 409 | since 0.7.0-alpha.4, `returnToChannel`: the document is linked to a channel already (`params.id`, `params.channel`); release it first |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |
 | `dms.channel_retired` | 409 | `import`: the channel is retired |
-| `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |
+| `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`, `returnToChannel`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |
 | `dms.not_an_archive` | 422 | `addParts`, `finishUnpack`: the document's content is no archive media type; `retry` with `what: "unpack"`: the document is no archive and has no unpacking record |
 | `dms.nesting_limit` | 422 | since 0.7.0-alpha.3, `addParts`, `finishUnpack`: 32 archives or more lie above the archive (`params.length`, `params.max`); a technical limit of replacing and deleting parts, not a business limit; the unpacker reports the attempt as a final failure |
 | `dms.container_chain` | 422 | `addParts`, `finishUnpack`: the chain of archives runs in a circle (before 0.7.0-alpha.3 also: deeper than 16); deleting the parts of an archive (`addParts`, `finishUnpack`, hook `onContent`): the parts nest deeper than 32 or in a circle |
