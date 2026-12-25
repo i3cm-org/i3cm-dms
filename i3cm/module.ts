@@ -276,16 +276,21 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["base:Carrier", "base:Room"], room: "root" } ] },
   /**
    * Only for the module's carrier `facets`: attaches `dms:Channel` to an object of another module
-   * (`adoptChannel`, after its checks). The kernel lets only a reader of an object change its
-   * types, and an object of another module carries no type the carrier `system` reads before the
-   * attach; the module cannot know the object's type beforehand, so this profile reads every type.
-   * It writes nothing else: `system` links the channel's room and does the rest.
+   * (`adoptChannel`, after its checks), and `dms:Documents` to an object of any type (`assign`,
+   * `unassign`, after their checks: links and unlinks its documents, detaches it when it holds
+   * none; `assigned` reads it). The kernel lets only a reader of an object change its types, and
+   * an object of another module carries no type the carrier `system` reads before the attach; the
+   * module cannot know the object's type beforehand, so this profile reads every type. It writes
+   * nothing else: `system` links a channel's room and does the rest. Only this profile names
+   * `dms:Documents`: a person who reads one part of an object reads the whole object, so a right of
+   * people on it at the root room would let them read every object that carries it.
    */
   { name: "facetKeeper", assign: "account",
     selfService: "held only by the module's carrier, which attaches the module's types to objects of other modules inside the module's operations, after their checks",
     rights: [
     { sign: "+", art: ["read"], types: ["*"], room: "root" },
-    { sign: "+", art: ["create"], types: ["dms:Channel"], room: "root" } ] },
+    { sign: "+", art: ["create"], types: ["dms:Channel"], room: "root" },
+    { sign: "+", art: ["create", "write", "delete"], types: ["dms:Documents"], room: "root" } ] },
 ];
 
 /** The module's own identities for its operations and hooks. */
@@ -371,6 +376,12 @@ export const carriers: CarrierDef[] = [
  *   is closed as `skipped` with the note `dismissed`, and its task comes off (an unpacking given up
  *   is resolved in the kernel's failure list); `sweepRecords {after?}` deletes records whose document is gone,
  *   and loose images and parts whose whole is gone, for a clerk in the module room;
+ * - `assign {id, document}` and `unassign {id, document}` assign a document to an object of any
+ *   type that is not frozen, or end the assignment, for a caller who may write the object and read
+ *   the document (also a frozen document): the carrier `facets` attaches `dms:Documents` to the object when
+ *   needed, links or unlinks the document at `assigned` and detaches the type once it holds none,
+ *   in one order bound to the object's version; `assigned {id, offset?}` lists the documents
+ *   assigned to an object the caller reads, those the caller reads by id, the others counted;
  * - `onContent`, `onText` and `onGone` are hooks: new content (an archive gets `dms:UnpackPending`), a
  *   written or ended `md`, a deleted document (its records and its loose images and parts go);
  *   `checkArchives`, a transaction hook, refuses an order that leaves an archive with content
@@ -431,6 +442,10 @@ export const operations: OperationDef[] = [
   { name: "onUnpackDetached", impersonates: ["system"], hookOnly: true },
   { name: "upgradeStock", impersonates: ["system"] },
   { name: "acceptFailure", impersonates: ["system"] },
+  /** documents assigned to an object of any type through `dms:Documents` (also frozen documents) */
+  { name: "assign", impersonates: ["facets"] },
+  { name: "unassign", impersonates: ["facets"] },
+  { name: "assigned", impersonates: ["facets"] },
   /** lifecycle hook: runs as the first carrier, `system`; links no readers (the step `readers` of `upgradeStock` grants) */
   { name: "upgradeChannels", hookOnly: true },
   /** hook after a link of a channel's readers: the readers' assignments, as `readers`; a removed reader's former scan-source link, as `system` */

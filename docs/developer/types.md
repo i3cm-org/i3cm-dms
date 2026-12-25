@@ -273,6 +273,31 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   earlier versions filed that way, and the operation `upgradeStock` (see
   [operations.md](operations.md#upgradestock)) moves such links to `items`,
   except at a binder frozen under 0.4.3.
+- `dms:Documents` (since 0.7.0-alpha.9): the documents assigned to an object
+  from outside, `assigned` (`Ref<Document, "assignedTo">[]`). A type without
+  `@requires`: the module's carrier `facets` attaches it to an object of any type, also
+  of another module, through the operations `assign` and `unassign` (see
+  [operations.md](operations.md#assign-unassign-and-assigned)), and detaches it again
+  when it holds no document. `assigned` is a datum of the object, so assigning
+  needs the right to write the object and to read the document, works for a
+  frozen document as well (whose own `concerns` stays as it was frozen), and
+  gives the object a new version, not the document. Every document shows the
+  objects it is assigned to at the opposite end `assignedTo`. A frozen object
+  keeps its documents as they were. `dms` knows only this type: a field for
+  documents that another module declares on its own type is that module's
+  business, and `dms` neither reads nor writes it. No profile of people names
+  the type: only the carrier's profile `facetKeeper` (which reads every type)
+  creates, writes and detaches it.
+  The kernel lets an identity read a whole object once it reads one part of
+  it, so a right of people on `dms:Documents` at the root room would let them
+  read every object that carries it. People list the assigned documents with
+  the operation `assigned`. **An assignment does not protect the document from
+  deletion:** deleting the document ends the link and gives the object a new
+  version. A frozen object keeps the link: the kernel (since 0.13.0-alpha.2) lets
+  such a document be deleted and shows it through the frozen object in the state
+  it had when the object was frozen. When the last assigned document is deleted, the type stays
+  attached and empty (the next `assign` links again). The object page shows no
+  tab for the assigned documents yet.
 
 ## Records
 

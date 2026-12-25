@@ -6,6 +6,27 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 ## 0.7.0-alpha.9 (unreleased)
 
+### Added
+
+- **Documents assigned from outside: `assign` and `unassign` `{id, document}`, `assigned {id,
+  offset?}`.** A document can be assigned to an object of any type, also of another module, even
+  when the document is frozen (a frozen document cannot get a new `concerns`). The link lies at the
+  object, in the new type `dms:Documents` (`assigned`, the document's end `assignedTo`), which only
+  the module's carrier `facets` writes: it attaches the type when needed and detaches it when the
+  end holds no other document, in one order bound to the object's version. Needs the right to read
+  the object and the document and to write the object (before the attach every explicit type of
+  it; afterwards every explicit type but `dms:Documents`, also those the caller cannot read, as
+  the carrier reads them). A frozen object is refused (`dms.target_frozen`, 409); unknown or
+  unreadable objects and objects of the kernel's structure (rooms, groups, accounts, assignments,
+  settings and the like; persons and companies take documents) are `dms.bad_target` (404),
+  unknown or unreadable documents `dms.bad_document` (404); conflicts pass as the kernel's
+  `version.changed` and `lock.held`. `assigned` lists the assigned documents the caller reads and
+  counts the others. `dms` knows only `dms:Documents`; a field for documents on another module's
+  own type stays that module's. No profile of people names the type (reading one part of an
+  object reads the whole object). An assignment does not protect the document from deletion
+  (deleting it ends the link; a frozen object keeps showing it as it was frozen, on kernels from
+  0.13.0-alpha.2), and the object page has no tab for these documents yet.
+
 ### Fixed
 
 - **`adoptChannel` adopts an existing object of another module on kernels from 0.13.0-alpha.2.**

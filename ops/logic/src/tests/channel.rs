@@ -1352,8 +1352,8 @@ fn module_declares_channels() {
     assert!(
         facet_keeper.contains(r#"{ sign: "+", art: ["read"], types: ["*"], room: "root" }"#)
             && facet_keeper.contains(r#"{ sign: "+", art: ["create"], types: ["dms:Channel"], room: "root" }"#)
-            && facet_keeper.matches("{ sign:").count() == 2,
-        "facetKeeper reads every type and creates only channels: {facet_keeper}"
+            && facet_keeper.matches("{ sign:").count() == 3,
+        "facetKeeper reads every type and creates only channels and assigned documents: {facet_keeper}"
     );
     for flag in ["hookOnly", "directOnly", "humanOnly"] {
         let at = flat.find(r#"name: "adoptChannel""#).unwrap();

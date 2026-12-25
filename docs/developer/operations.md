@@ -14,8 +14,8 @@ of parameters; files are uploaded first and passed by their pickup ticket
 The caller's rights are checked first; what callers may not do themselves the
 operations do as the carriers `system` (profile `keeper`), `rooms` (profile
 `roomMaker`), `readers` (profile `readerGrantor`) and `facets` (profile
-`facetKeeper`, which reads every type and attaches `dms:Channel` to objects of
-other modules). The kernel has no savepoints: an error anywhere takes back
+`facetKeeper`, which reads every type and attaches `dms:Channel` and
+`dms:Documents` to objects of other modules). The kernel has no savepoints: an error anywhere takes back
 everything the call ordered, in every identity.
 
 ### Records and `done`
@@ -1768,6 +1768,89 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 # answers {"id": "<mark id>", "accepted": true, "task": "detached"}
 ```
 
+### `assign`, `unassign` and `assigned`
+
+`assign {id, document}` → `{id, document, changed}` assigns a document to an
+object of any type (since 0.7.0-alpha.9); `unassign {id, document}` →
+`{id, document, changed}` ends the assignment; `assigned {id, offset?}` →
+`{id, documents, hidden, next?}` lists the assigned documents. The link lies in
+the type `dms:Documents` at the object (`assigned`, see
+[types.md](types.md#types)), not in the document's `concerns`: a frozen
+document cannot get a new `concerns`, but it can be assigned to an object that
+is not frozen. Only the module's carrier `facets` (profile `facetKeeper`)
+writes `dms:Documents`. It reads every type: the kernel (since 0.13.0-alpha.2)
+lets only a reader of an object change its types, and the object may be of any
+type. Its view of the object is complete.
+
+`assign` and `unassign` check first, in the caller's identity and in this
+order:
+
+1. the caller reads the object, and it shows none of the kernel's structural
+   types to the caller or to the carrier (in its types or, for another
+   module's subtype such as its settings, its parts): rooms, groups and group memberships, accounts (person, agent, drone) and drone configurations, delegations, assignments, modules, profiles and registered keys, person settings, module configurations and tenant settings, tokens and invitations, backup scopes, generators and their templates, hosts, deployments, registry entries and installs; otherwise
+   `dms.bad_target` (404). `base:Person` and `base:Company` are business
+   objects and take documents. The kernel's own refusals of the attach are
+   answered the same: `assignment.fixed`, `object.fixed_room`,
+   `personal.type_not_allowed` (an object in a person's own room),
+   `park.type_not_allowed` (an object in a module's park room) and
+   `base.managed` (a type only the kernel writes);
+2. the caller may write the object (otherwise `rights.denied`). While the
+   object does not carry `dms:Documents`, the module asks the kernel
+   `may(id, "write")`: write on every explicit type of the object, also those
+   the caller cannot read. Once it carries the type, that question would ask
+   for `dms:Documents` too, which no person may write; the module then asks
+   for write on every other explicit type of the object, as the carrier reads
+   them (also those the caller cannot read; at least one). The kernel's
+   `may-with` with `exceptOwn` would leave out every type of `dms`, also
+   `dms:Channel` of an adopted channel, so the module does not use it;
+3. the object is not frozen (otherwise `dms.target_frozen`, 409);
+4. the caller reads the document (otherwise `dms.bad_document`, 404), and it
+   is a document (otherwise `dms.not_a_document`); `document` and `id` differ.
+
+Then the carrier `facets` writes, in one order bound to the object's version as
+it read it (`expectVersions`; an object read without a version is not written,
+`dms.no_version`): `assign` attaches `dms:Documents` when the object does not
+carry it and links the document at `assigned`; `unassign` unlinks it and
+detaches `dms:Documents` when the end holds no other document. The module
+reads the end page by page (`ends`) rather than from the object view, which
+lists at most 100. A document hidden from the carrier is not seen: an
+`unassign` of the last document it does see then asks for the detach, which
+the kernel refuses while a link is left, and the call fails; nothing is lost.
+A document already assigned
+(`assign`) or not assigned (`unassign`) answers `changed: false` and writes
+nothing, so both are repeatable.
+
+Conflicts: a change by someone else meanwhile fails the call with
+`version.changed` and a lock with `lock.held`, both passed through without the
+object states the carrier read (`params.objects` is left out).
+
+`assigned` needs only the right to read the object (otherwise
+`dms.bad_target`). The carrier reads up to 100 links of `assigned` from
+`offset` (default 0); each document is read in the caller's identity:
+`documents` are the ids the caller reads, `hidden` counts the others without
+naming them. `next` is the offset of the next call; it is absent once a page
+comes back empty. Documents the carrier cannot read (hidden from it) are
+neither listed nor counted.
+
+`dms` knows only `dms:Documents`; a field for documents that another module
+declares on its own type stays that module's business. An assignment does not
+keep the document from being deleted: the kernel ends the link and gives the
+object a new version. When the last assigned document is deleted,
+`dms:Documents` stays attached and empty. A frozen object keeps its link: the
+kernel (since 0.13.0-alpha.2) lets a document be deleted that a frozen object
+points to, and shows it through the frozen object in the state it had when the
+object was frozen.
+
+```http
+POST /v1/modules/dms/ops/assign
+{"id": "<object id>", "document": "<document id>"}
+# answers {"id": "<object id>", "document": "<document id>", "changed": true}
+
+POST /v1/modules/dms/ops/assigned
+{"id": "<object id>"}
+# answers {"id": "<object id>", "documents": ["<document id>"], "hidden": 1, "next": 100}
+```
+
 ### Hook `onContent`
 
 Runs after new content of a document (also of subtypes), on every way of
@@ -1942,7 +2025,7 @@ hooks, or beyond the 50, are cleared by `sweepRecords`.
 
 ### Links without an operation
 
-The module has no operation and no hook for links; the kernel checks them by
+The module has no hook for links, and no operation for the links below; the kernel checks them by
 the kind of each end:
 
 - **`source`, `concerns`, `duplicateOf`** are data of the document. Linking
@@ -1959,6 +2042,9 @@ the kind of each end:
   id>"}`): it needs the right to write the binder and to read the document, also
   when the document is frozen, and gives the binder a new version, not the
   document.
+- **`assigned` of `dms:Documents`** is a datum of the object that carries
+  the type; only the module's carrier writes it, through `assign` and
+  `unassign` (see [`assign`, `unassign` and `assigned`](#assign-unassign-and-assigned)).
 
 ## Errors
 
@@ -1995,11 +2081,13 @@ next step) and `status` (the HTTP status).
 | `dms.part_follows_whole` | 409 | `file`, `releaseFromChannel`, `returnToChannel`: the document is a part of an archive; file the archive |
 | `dms.foreign_type` | 409 | `file`, `releaseFromChannel`, `returnToChannel`: the object has a type of another module, which moves it |
 | `dms.not_a_document` | 409 | `file`, `alignRooms`, `releaseFromChannel`, `returnToChannel`: the object is not a document |
+| `dms.target_frozen` | 409 | since 0.7.0-alpha.9: `assign`, `unassign`: the object is frozen; its documents stay as they are |
 | `dms.not_a_part` | 409 | hook `onContent`, `retry` with `what: "unpack"`: a document to delete is not bound to the archive by `container` or `containerOf`; nothing is written and the new content is refused. A clerk unlinks the reference at the named document (`params.id`) or deletes it, then writes the content again |
 | `dms.bad_binding` | 409 | `render`, `retry`, deleting parts (`alignRooms` and `file` pass such an object over, `skipped`): an image is bound by both `document` and `of`, or a document by both `container` and `containerOf` (`params.ends`); a clerk unlinks one |
 | `dms.upgrade_object_failed` | 409 | `upgradeStock`: writing one document or binder failed (`params.id`, `params.step`, `params.cause`, for a real failure `params.tries`); nothing of the call was written. Call again with `params.next`: it redoes the work before the object, passes the object over as open and goes on; a real failure is counted at the object's mark first (`dms:UpgradeFailure`), a lock is not |
 | `dms.upgrade_mark_failed` | 409 | `upgradeStock`: writing the failure mark of an object failed (`params.id`, `params.step`, `params.cause`); nothing of the call was written. Call again with `params.next`, which goes on without the mark (`unmarkedIds`); the object stays open |
 | `dms.too_many_loose` | 409 | `file`: more than 500 loose images and parts to check one by one, for a caller who is a clerk in none of the document's rooms (`params.count`); file it as a clerk of one of its rooms |
+| `dms.no_version` | 400 | since 0.7.0-alpha.9: `assign`, `unassign`: the object was read without its version; nothing is written |
 | `dms.render_mail` | 422 | `render`: mails are not rendered |
 | `dms.bad_stage` | 422 | `render`: the stage `ocr` of earlier versions; docling renders every PDF and image |
 | `dms.stage_mismatch` | 422 | `render`: the tool family `stage` does not handle the document's media type |
@@ -2023,6 +2111,8 @@ next step) and `status` (the HTTP status).
 | `dms.channel_foreign_documents` | 409 | `adoptChannel` with another room: a document of the channel carries a type of another module (`params.document`). Up to 0.7.0-alpha.7 the module answered it with status 400 |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |
 | `dms.channel_retired` | 409 | `import`, `returnToChannel` (since 0.7.0-alpha.4): the channel is retired |
+| `dms.bad_target` | 404 | since 0.7.0-alpha.9: `assign`, `unassign`, `assigned`: no object under `id`, or one the caller cannot read; `assign`, `unassign`: an object of the kernel's structure (room, group, account, assignment, settings and the like; not persons and companies), or one the kernel refuses to attach to (`assignment.fixed`, `object.fixed_room`, `personal.type_not_allowed`, `park.type_not_allowed`, `base.managed`) |
+| `dms.bad_document` | 404 | since 0.7.0-alpha.9: `assign`, `unassign`: no document under `document`, or one the caller cannot read |
 | `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`, `releaseFromChannel`, `returnToChannel`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |
 | `dms.not_an_archive` | 422 | `addParts`, `finishUnpack`: the document's content is no archive media type; `retry` with `what: "unpack"`: the document is no archive and has no unpacking record |
 | `dms.nesting_limit` | 422 | since 0.7.0-alpha.3, `addParts`, `finishUnpack`: 32 archives or more lie above the archive (`params.length`, `params.max`); a technical limit of replacing and deleting parts, not a business limit; the unpacker reports the attempt as a final failure. Since 0.7.0-alpha.7 also deleting the parts of an archive (`addParts`, `finishUnpack`, `retry`, `upgradeStock`): the parts nest deeper than 32 (`params.max`) |
