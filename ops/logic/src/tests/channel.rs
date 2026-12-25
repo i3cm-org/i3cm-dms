@@ -1434,15 +1434,15 @@ fn module_declares_channels() {
         rest[..rest.find("] },").unwrap()].to_string()
     };
     // channels go only through deleteChannel; no administering profile creates or writes the
-    // deprecated scan sources any more, and the former name has no rights
+    // deprecated scan sources any more, and the former name is no longer declared
     assert!(profile("channelAdmin").contains(r#"art: ["read", "write", "create"], types: ["dms:Channel"], room: "dms" }"#));
     assert!(!profile("channelAdmin").contains("dms:ScanSource"));
     let rights = |name: &str| {
         let p = profile(name);
         p[p.find("rights: [").unwrap()..].to_string()
     };
-    assert_eq!(rights("sourceAdmin"), "rights: [");
-    assert!(flat.contains(r#"{ name: "sourceAdmin", rights: [] },"#));
+    assert!(rights("channelAdmin").contains("dms:Channel"));
+    assert!(!flat.contains(r#"{ name: "sourceAdmin""#));
     assert!(profile("intakeResponsible").contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:Channel"], room: "root" }"#));
     assert!(
         profile("preparationResponsible")
@@ -1504,7 +1504,7 @@ fn module_declares_channels() {
         profile("intakeResponsible")
             .contains(r#"{ sign: "+", art: ["read", "write", "delete"], types: ["dms:RejectedCases"], room: "root" }"#)
     );
-    assert!(flat.contains(r#"{ name: "sourceReader", assign: "data", rights: [] },"#));
+    assert!(!flat.contains(r#"{ name: "sourceReader""#));
     for reader in ["channelReader", "readerGrantor"] {
         assert!(profile(reader).contains(r#""dms:ChannelFault", "dms:RejectedCases"]"#), "{reader}");
     }

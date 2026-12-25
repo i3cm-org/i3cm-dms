@@ -186,7 +186,7 @@ fn grants_in_one_order_use_names_of_their_own() {
 }
 
 /// `missing` names the readers without their assignment of `channelReader`: one that holds only
-/// the deprecated `sourceReader` is missing it, at a scan source too.
+/// the former `sourceReader` is missing it, at a scan source too.
 #[test]
 fn missing_names_the_readers_without_assignment() {
     let views = vec![
@@ -201,72 +201,28 @@ fn missing_names_the_readers_without_assignment() {
     assert_eq!(missing(&f, CH, &views[0]).unwrap(), vec!["g1".to_string(), "g2".to_string()]);
 }
 
-/// A reader linked at a channel whose room it reads through the deprecated `sourceReader` gets
-/// `channelReader` there, and then every assignment of it to `sourceReader` at that room ends,
-/// also one an administrator made; one at another room stays. A reader unlinked loses only the
-/// ones the module made, of both profiles.
+/// Assignments left of the former `sourceReader` (no longer declared since 0.7.0-alpha.14, without
+/// rights since 0.7.0-alpha.12) are never touched by the hook, whoever made them: a link grants
+/// `channelReader` only, an unlink ends only the module's `channelReader`.
 #[test]
-fn a_link_replaces_the_source_reader_and_an_unlink_ends_only_the_modules() {
-    let f = host(vec![
-        channel(&["g1"], Some(ROOM), true),
-        holder("g1", &["a1", "a2", "a3"]),
-        assignment("a1", SOURCE_READER, ROOM, Some("module:dms")),
-        assignment("a2", SOURCE_READER, ROOM, None),
-        assignment("a3", SOURCE_READER, "room-other", Some("module:dms")),
-    ]);
-    let out = keep_readers(&f, &f, &hook("link", "g1")).unwrap();
-    assert_eq!(out, json!({ "granted": 1, "revoked": 2 }));
-    assert_eq!(created(&f), vec![(ROOM.into(), CHANNEL_READER.into(), "g1".into())]);
-    let orders = f.orders.borrow().clone();
-    assert_eq!(orders.len(), 2, "the grant first, then the end: {orders:?}");
-    assert_eq!(orders[1], json!([{ "op": "delete", "id": "a1" }, { "op": "delete", "id": "a2" }]));
-
-    // a hand-made channelReader counts: nothing granted, the old profile ends all the same
-    let f = host(vec![
-        channel(&["g1"], Some(ROOM), false),
-        holder("g1", &["a1", "a4"]),
-        assignment("a1", SOURCE_READER, ROOM, None),
-        assignment("a4", CHANNEL_READER, ROOM, None),
-    ]);
-    assert_eq!(
-        keep_readers(&f, &f, &hook("link", "g1")).unwrap(),
-        json!({ "granted": 0, "revoked": 1 })
-    );
-    assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": "a1" })]);
-
-    let f = host(vec![
-        channel(&[], Some(ROOM), true),
-        holder("g1", &["a1", "a2", "a5"]),
-        assignment("a1", SOURCE_READER, ROOM, Some("module:dms")),
-        assignment("a2", SOURCE_READER, ROOM, None),
-        assignment("a5", CHANNEL_READER, ROOM, Some("module:dms")),
-    ]);
-    assert_eq!(
-        keep_readers(&f, &f, &hook("unlink", "g1")).unwrap(),
-        json!({ "granted": 0, "revoked": 2 })
-    );
-    assert_eq!(
-        f.ops(),
-        vec![json!({ "op": "delete", "id": "a5" }), json!({ "op": "delete", "id": "a1" })]
-    );
-}
-
-/// An assignment of `sourceReader` of another origin (the copy of an invited agent, a rule) is
-/// never ended by the hook: the kernel lets only its person, a tenant administrator or the kernel
-/// end it, and the refusal would abort the whole order.
-#[test]
-fn the_hook_leaves_source_readers_of_another_origin() {
+fn the_hook_leaves_former_source_readers_alone() {
     for on in ["link", "unlink"] {
         let f = host(vec![
-            channel(&["g1"], Some(ROOM), false),
-            holder("g1", &["a1", "a2", "a4"]),
-            assignment("a1", SOURCE_READER, ROOM, Some("agentCopy:acc-1")),
-            assignment("a2", SOURCE_READER, ROOM, Some("rule:r-1")),
-            assignment("a4", CHANNEL_READER, ROOM, None),
+            channel(if on == "link" { &["g1"] } else { &[] }, Some(ROOM), true),
+            holder("g1", &["a1", "a2", "a3", "a5"]),
+            assignment("a1", SOURCE_READER, ROOM, Some("module:dms")),
+            assignment("a2", SOURCE_READER, ROOM, None),
+            assignment("a3", SOURCE_READER, ROOM, Some("agentCopy:acc-1")),
+            assignment("a5", CHANNEL_READER, ROOM, Some("module:dms")),
         ]);
         let out = keep_readers(&f, &f, &hook(on, "g1")).unwrap();
-        assert_eq!(out, json!({ "granted": 0, "revoked": 0 }), "{on}");
-        assert!(f.ops().is_empty(), "{on}: {:?}", f.ops());
+        if on == "link" {
+            assert_eq!(out, json!({ "granted": 0, "revoked": 0 }));
+            assert!(f.ops().is_empty(), "{:?}", f.ops());
+        } else {
+            assert_eq!(out, json!({ "granted": 0, "revoked": 1 }));
+            assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": "a5" })]);
+        }
     }
 }
 

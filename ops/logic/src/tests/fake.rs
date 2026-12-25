@@ -318,14 +318,6 @@ impl Fake {
                     && crate::view::has_type(v, crate::CHANNEL)
                     && v["references"]["channelRoom"].as_array().is_some_and(|a| !a.is_empty())
             }
-            // `profile in ('dms:sourceReader', 'dms:sourceAdmin')`
-            "SourceAssignments" => {
-                crate::view::has_type(v, crate::readers::ASSIGNMENT)
-                    && matches!(
-                        crate::view::attribute(v, crate::readers::ASSIGNMENT, "profile").and_then(Value::as_str),
-                        Some(crate::readers::SOURCE_READER | crate::readers::SOURCE_ADMIN)
-                    )
-            }
             // `channel.exists() and not(_room.channel.exists()) and not(_frozen = true)`: in no room
             // a channel of the test host links at `channelRoom`
             "InputRender" => crate::view::attribute(v, crate::RENDER_RECORD, "inputSha256").is_none(),

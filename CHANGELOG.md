@@ -4,6 +4,33 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.14 (unreleased)
+
+### Removed
+
+- **`dms:sourceReader` and `dms:sourceAdmin` are no longer declared.** They were deprecated since
+  0.7.0-alpha.3 and without rights since 0.7.0-alpha.12. The kernel keeps both profiles, with
+  their empty rights, and every assignment left of them, and warns at the sync that they are no
+  longer defined by the module (kept). **Upgrade from 0.7.0-alpha.12 or later only**: from an
+  earlier version the kernel would keep their old rights for good.
+- **The step `sourceAssignments` of `upgradeStock`**, its counters `sourceAssignments` and the
+  named filter `dms:upgradeSourceAssignments`. A paused run whose `next` names the step is refused
+  (`dms.bad_params`); start it again without `next`.
+- **The hook `keepReaders` no longer ends assignments of `dms:sourceReader`** at a channel's room.
+
+### Unchanged
+
+- `deprecatedProfiles` in the last answer of `upgradeStock` still counts the assignments left of
+  both profiles, now by name. A tenant administrator ends them
+  (`DELETE /v1/assignments/<assignment id>`).
+- `dms:ScanSource` and `dms:Document.source` stay declared and only read.
+
+### Documentation
+
+- A document of a channel always stays in the channel's room (placement rule
+  `documentsAtChannel`): `file` and the kernel's `move` only add a room, and only a module that
+  adopted the channel takes a document out (`releaseFromChannel`).
+
 ## 0.7.0-alpha.13 (2026-12-25)
 
 ### Changed

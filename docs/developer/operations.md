@@ -467,8 +467,8 @@ points to their channel (the same object), and a scan source frozen before
 0.6.0 never became a channel. No operation creates a scan source or sets
 `source` any more; both go in a later version. See
 [ADR 0022](../decisions/0022-scan-sources-become-channels.md) for the order of
-the change and the deprecated profiles `dms:sourceReader` and
-`dms:sourceAdmin`.
+the change and the former profiles `dms:sourceReader` and
+`dms:sourceAdmin` (no longer declared since 0.7.0-alpha.14).
 
 ### Channels (since 0.6.0-alpha.1)
 
@@ -651,16 +651,14 @@ errors in the client contract
   (`create` with `profile` and the holder link, under a local name of its own,
   as local names are unique in the whole order, hooks included; `import` and
   `createChannel` name their objects the same way, `local_ref`). A reader
-  unlinked loses the assignments of `dms:channelReader` and `dms:sourceReader`
-  at that room whose `origin` is `module:dms`, and, at a scan source, leaves
-  its former list `readers` (as `system`, which reads the deprecated type), so
-  that the upgrade does not name it again. A reader linked also ends, after its
-  `dms:channelReader` is there, every assignment of it to the deprecated
-  `dms:sourceReader` at that room, also one an administrator made: the
-  replacement of the step `sourceAssignments` of `upgradeStock`. The kernel
+  unlinked loses the assignments of `dms:channelReader` at that room whose
+  `origin` is `module:dms`, and, at a scan source, leaves its former list
+  `readers` (as `system`, which reads the deprecated type), so that the upgrade
+  does not name it again. Up to 0.7.0-alpha.13 the hook also ended assignments
+  of the deprecated `dms:sourceReader` at that room; since 0.7.0-alpha.14,
+  which no longer declares that profile, it leaves them alone. The kernel
   asks the carrier for every right of a profile when it ends an assignment as
-  when it makes one; `dms:sourceReader` holds the rights of
-  `dms:channelReader` only, which the carrier holds. An existing assignment
+  when it makes one. An existing assignment
   of the profile, holder and room (without
   `profileRooms`) is not made twice. A channel without a room grants nothing.
   Finding the module's assignments reads every assignment of the holder: the
@@ -766,7 +764,11 @@ errors in the client contract
 `{id, room, from?}` → `{id, rooms, placed?, removed?, more?, next?, skipped?}`
 
 Places the document `id` in one more room (`room`), or, with `from`, moves it
-from `from` to `room`. `rooms` lists the document's rooms afterwards. Checked
+from `from` to `room`. `rooms` lists the document's rooms afterwards. A
+document with `channel` stays in its channel's room whatever `file` or the
+kernel's `move` does (placement rule `documentsAtChannel`): they only add a
+room, and the channel's readers keep reading it; only a module that adopted
+the channel takes a document out, with `releaseFromChannel`. Checked
 in this order, before anything is written:
 
 1. The caller and the module's carrier read the document (else
@@ -1374,7 +1376,7 @@ more calls.
 
 ### `upgradeStock`
 
-`{next?, retryFailed?, skipMdplain?, only?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders, channels, readers, sourceAssignments, rooms, movedChannels,
+`{next?, retryFailed?, skipMdplain?, only?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders, channels, readers, rooms, movedChannels,
 frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, unmigratable?,
 unmigratableIds?, passes?, more?, next?}`
 
@@ -1449,35 +1451,17 @@ The steps, in this order:
    makes the assignments (the carrier `system` reads assignments but grants
    none). Counted in `readers.channels` and, after the order went through,
    `readers.granted`. Since 0.7.0-alpha.3 the readers of a scan source get
-   `dms:channelReader` too: a reader that holds only the deprecated
-   `dms:sourceReader` counts as missing its assignment, and the hook on the new
-   link ends the old one.
-7a. **Assignments of the deprecated profiles** (`sourceAssignments`, since
-   0.7.0-alpha.3). Each assignment of `dms:sourceReader` (named filter
-   `dms:upgradeSourceAssignments`, on `base:Assignment`) at the room of a
-   channel `dms` made that is not frozen: its holder is linked at the channel's
-   `channelReaders` (unlinked and linked again when it is named already), and
-   the hook `keepReaders` makes the holder's `dms:channelReader` at the room
-   (unless it has one) and ends its assignments to `dms:sourceReader` there
-   made by the module or by an administrator, as the carrier `readers`. The
-   assignment is gone then and drops out of the search: the step is safe to
-   run again, and a second run writes nothing. The holder is named as a reader
-   of the channel afterwards, which it was in effect. Left and counted, and
-   listed in `unmigratable` (with `unmigratableIds`) for an administrator: every
-   assignment of `dms:sourceAdmin` (`sourceAssignments.admin`; the module's
-   carriers may not hand on the rights of `dms:channelAdmin`, so an
-   administrator assigns `dms:channelAdmin` instead and ends the old one), and
-   one of `dms:sourceReader` at a room that is no room of a channel `dms` made,
-   with the profile's own rooms, at a frozen channel, of a holder that is
-   gone, or of another origin (the copy of an invited agent, a rule: only its
-   person, a tenant administrator or the kernel may end it, and the hook leaves
-   it too) (`sourceAssignments.left`). Counted in `sourceAssignments.assignments`
-   and, after the order went through, `sourceAssignments.replaced`. Both
-   profiles stay declared. From 0.7.0-alpha.3 to 0.7.0-alpha.11 they had the
-   rights of `dms:channelReader` and `dms:channelAdmin` and none on
-   `dms:ScanSource`, so that no reader lost access to documents before the
-   step ran; since 0.7.0-alpha.12 they have no rights, and the report counts
-   what is left of them (step 13); see
+   `dms:channelReader` too: a reader that holds only the former
+   `dms:sourceReader` counts as missing its assignment (the old one stays,
+   without rights, since 0.7.0-alpha.14).
+7a. **Assignments of the deprecated profiles** (`sourceAssignments`, from
+   0.7.0-alpha.3 to 0.7.0-alpha.13): replaced each assignment of
+   `dms:sourceReader` at the room of a channel `dms` made by `dms:channelReader`
+   and left the rest for an administrator. **Gone since 0.7.0-alpha.14**, with
+   its counters `sourceAssignments` and its named filter: the module no longer
+   declares `dms:sourceReader` and `dms:sourceAdmin` (the kernel keeps them,
+   without rights since 0.7.0-alpha.12, with their assignments). The report
+   still counts what is left of them (step 13); see
    [ADR 0022](../decisions/0022-scan-sources-become-channels.md).
 8. **Rooms** (since 0.6.0-alpha.2). Each document of a channel that lies in no
    channel's room and is not frozen is placed into its channel's room; the
@@ -1590,8 +1574,10 @@ The steps, in this order:
    never takes the last section's work back with it. It reads at most 1000
    marks per call and goes on with `more`, carrying the count in `next`. Then
    (since 0.7.0-alpha.12) it counts the assignments left of the deprecated
-   profiles `dms:sourceReader` and `dms:sourceAdmin` (named filter
-   `dms:upgradeSourceAssignments`, read as the carrier `system`), within the
+   profiles `dms:sourceReader` and `dms:sourceAdmin` (by name, `profile in
+   ('dms:sourceReader', 'dms:sourceAdmin')` on `base:Assignment`; up to
+   0.7.0-alpha.13 the named filter `dms:upgradeSourceAssignments`; read as the
+   carrier `system`), within the
    same 1000 objects read per call, carrying the position and the counts in
    `next` (`deprecated`). It writes nothing. A run with `retryFailed` begins
    with a step `clearFailures` before step 1.
@@ -1609,7 +1595,6 @@ over drops out of it:
 | 5 | `dms:upgradeBinder` | binders still linked by `concerns` (`documents.exists()`) |
 | 6 | `dms:upgradeChannel` | documents with `source`, without `channel`, not frozen |
 | 7 | `dms:upgradeReaders` | channels with a room, not frozen: whether a reader or an assignment is missing is no filter, so this step compares |
-| 7a | `dms:upgradeSourceAssignments` | assignments (`base:Assignment`) of `dms:sourceReader` or `dms:sourceAdmin` |
 | 8 | `dms:upgradeRoom` | documents with `channel` that lie in no channel's room (`not(_room.channel.exists())`), not frozen |
 | 9 | `dms:upgradeInputRender`, `dms:upgradeInputUnpack` | records without `inputSha256` |
 | 10 | `dms:upgradeContentHash` | documents with `contentHash`, not frozen |

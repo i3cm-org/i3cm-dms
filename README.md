@@ -79,9 +79,9 @@ The reference documentation is in [docs/](docs/README.md):
   `releaseChannel` (since 0.7.0-alpha.8), `alignRooms`, `retry`, `sweepRecords`, `upgradeStock` (see
   [Upgrading from 0.4](#upgrading-from-04)); hooks `onContent`, `onText`, `onGone`.
 - **Profiles:** `reader`, `clerk`, `channelReader`, `renderer`, `unpacker`, `importer`,
-  `channelAdmin`, `intakeResponsible`, `preparationResponsible`, `stockResponsible`; the
-  deprecated `sourceReader` and `sourceAdmin` (since 0.7.0-alpha.3, not to be assigned; without
-  rights since 0.7.0-alpha.12).
+  `channelAdmin`, `intakeResponsible`, `preparationResponsible`, `stockResponsible`. The
+  former `sourceReader` and `sourceAdmin` are no longer declared since 0.7.0-alpha.14 (without
+  rights since 0.7.0-alpha.12; the kernel keeps them, with what is left of their assignments).
 
 ## Types
 
@@ -135,11 +135,9 @@ or above. The full table is in
 |---|---|
 | `reader` | reads documents, images, binders and the deprecated scan sources |
 | `clerk` | `reader`, plus writing, creating and deleting documents and binders, writing and deleting images (it creates none); puts documents into binders (`items`), frozen ones too; files documents into rooms through `file` (no `place` or `remove` of its own); reads rooms; reads the records and failure marks in `dms-work` and starts work again through `retry`; clears orphaned records with `sweepRecords` |
-| `sourceReader` | deprecated since 0.7.0-alpha.3, do not assign: no rights since 0.7.0-alpha.12 (before, those of `channelReader`); `upgradeStock` replaces its assignments and counts what is left |
 | `renderer` | reads documents and images everywhere, reads and writes rendering records, `derive` on documents; results only through `render` |
 | `unpacker` | reads documents everywhere, reads and writes unpacking records, `derive` on documents; parts only through `addParts` and `finishUnpack` |
 | `importer` | creates documents in the module room and so in the rooms of the module's channels (documents come into those rooms only through `channel` in `import`); reads nothing |
-| `sourceAdmin` | deprecated since 0.7.0-alpha.3, do not assign: no rights since 0.7.0-alpha.12 (before, those of `channelAdmin`); replace its assignments by `channelAdmin` by hand |
 | `channelReader` | reads the documents and images of one channel and the channel itself, when assigned at the channel's room (since 0.6.0-alpha.1) |
 | `channelAdmin` | manages channels, scanners included, and names their readers (since 0.6.0-alpha.1) |
 | `intakeResponsible`, `preparationResponsible`, `stockResponsible` | read what the tasks of their process will need (since 0.6.0-alpha.1; no tasks yet) |
@@ -148,8 +146,8 @@ or above. The full table is in
 group at the channel's `channelReaders`, and the module assigns
 `dms:channelReader` at the channel's room and ends it when the reader is
 removed. Up to 0.7.0-alpha.2 the readers of a scan source held
-`dms:sourceReader` there; `upgradeStock` replaces those assignments (see
-[docs/operator/](docs/operator/README.md#upgrading-to-070-alpha3)).
+`dms:sourceReader` there; `upgradeStock` of 0.7.0-alpha.3 to 0.7.0-alpha.13 replaced those
+assignments (see [docs/operator/](docs/operator/README.md#upgrading-to-070-alpha14)).
 
 - An assignment **without `room`** acts at the placeholder room `dms-nobody`
   and reads nothing.

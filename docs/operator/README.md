@@ -36,6 +36,7 @@ render and unpack documents.
 | 0.7.0-alpha.11 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.12 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.13 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.14 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later; **upgrade from 0.7.0-alpha.12 or later only** | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -115,9 +116,38 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.7.0-alpha.13
+## Upgrading to 0.7.0-alpha.14
 
 > Not released yet; describes the state of the main line.
+
+The module no longer declares the profiles `dms:sourceReader` and `dms:sourceAdmin`. The kernel
+keeps a profile a module stops declaring, with its last rights and all its assignments, and its
+sync reports "profile dms:sourceReader is no longer defined by the module (kept)" (the same for
+`dms:sourceAdmin`): expected, not an error.
+
+1. **Run 0.7.0-alpha.12 or later first.** That version emptied the rights of both profiles. A
+   tenant that comes from 0.7.0-alpha.11 or earlier straight to this version keeps the old rights
+   for good: the kernel would keep `sourceReader` with the rights of `channelReader` and
+   `sourceAdmin` with those of `channelAdmin`, and nothing in the module could end them. Upgrade to
+   0.7.0-alpha.12 or 0.7.0-alpha.13 first, follow its section (replace the assignments
+   `upgradeStock` leaves), then come here.
+2. **Upgrade the module.** No data changes. The step `sourceAssignments` of `upgradeStock` is gone
+   with its counters; a run paused with a `next` of an earlier version that names that step is
+   refused (`dms.bad_params`): start it again without `next`. The hook `keepReaders` no longer
+   ends assignments of `dms:sourceReader`.
+3. **End what is left.** Run `upgradeStock` to its end and check `deprecatedProfiles`
+   (`{sourceReader, sourceAdmin, ids?}`): it still counts the assignments of both profiles, by
+   name. They give nothing. A tenant administrator lists them as the assignments
+   (`base:Assignment`) whose `profile` is `dms:sourceReader` or `dms:sourceAdmin` and ends each
+   with `DELETE /v1/assignments/<assignment id>`. The kernel lets any account with `grant` on
+   assignments at the assignment's room end it, since the profile asks no right of its own; the
+   module no longer ends them. Nobody should create new ones: the kernel still accepts the kept
+   profile names, and such an assignment gives nothing.
+
+`dms:ScanSource` and `dms:Document.source` stay declared and only read, for frozen documents. From
+an earlier version: first follow the section for 0.7.0-alpha.13.
+
+## Upgrading to 0.7.0-alpha.13
 
 From 0.7.0-alpha.12: upgrade the module; no data changes and no new `upgradeStock` step. The id
 lists of `upgradeStock` (`failedIds`, `unmarkedIds`, `openIds`, `unmigratableIds`) now name only

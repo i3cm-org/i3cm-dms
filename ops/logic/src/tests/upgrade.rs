@@ -259,27 +259,6 @@ fn apply(f: &mut Fake) {
                             h["assignments"] = json!([]);
                         }
                         h["assignments"].as_array_mut().unwrap().push(json!(a));
-                        // and the holder's assignments of the deprecated `dms:sourceReader` there end
-                        let old: Vec<String> = crate::view::listed(&f.views[&to], "assignments")
-                            .into_iter()
-                            .filter(|x| {
-                                f.views.get(x).is_some_and(|v| {
-                                    v["parts"][0]["attributes"]["profile"] == crate::readers::SOURCE_READER
-                                        && crate::view::rooms_of(v).contains(&room)
-                                        && crate::readers::Made::of(v) != crate::readers::Made::Other
-                                })
-                            })
-                            .collect();
-                        for x in old {
-                            f.views.remove(&x);
-                            for v in f.views.values_mut() {
-                                if let Some(refs) = v["references"].as_object_mut() {
-                                    for ids in refs.values_mut().filter_map(Value::as_array_mut) {
-                                        ids.retain(|i| i.as_str() != Some(x.as_str()));
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
                 "place" => {
@@ -518,7 +497,6 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "binders": { "linked": 2, "present": 0, "unlinked": 1, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0 },
             "readers": { "channels": 2, "granted": 1, "removedAdopted": 0, "roomMoved": 0 },
-            "sourceAssignments": { "assignments": 0, "replaced": 0, "admin": 0, "left": 0 },
             "rooms": { "placed": 1, "withoutRoom": 0 },
             "movedChannels": { "documents": 0, "skipped": 0, "looseLeft": 0, "channels": 0 },
             "contentHash": { "cleared": 1, "otherMethod": 1 },
@@ -659,7 +637,6 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "binders": { "linked": 0, "present": 1, "unlinked": 0, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0 },
             "readers": { "channels": 2, "granted": 0, "removedAdopted": 0, "roomMoved": 0 },
-            "sourceAssignments": { "assignments": 0, "replaced": 0, "admin": 0, "left": 0 },
             "rooms": { "placed": 0, "withoutRoom": 0 },
             "movedChannels": { "documents": 0, "skipped": 0, "looseLeft": 0, "channels": 0 },
             "contentHash": { "cleared": 0, "otherMethod": 1 },
@@ -690,8 +667,6 @@ fn every_step_is_repeatable_on_its_own() {
             input_stock()
         } else if matches!(step, Step::ArchiveHashes | Step::OpenRuns | Step::UnpackPending | Step::UnpackLogs) {
             types_stock()
-        } else if step == Step::SourceAssignments {
-            source_stock()
         } else if matches!(step, Step::MovedDocuments | Step::MovedChannels) {
             moved_stock()
         } else {
@@ -3284,7 +3259,7 @@ fn a_dismissed_note_keeps_the_known_earlier_reason() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// the step `sourceAssignments`: the deprecated profiles of scan sources
+// the former profiles of scan sources: counted by the report
 
 /// An assignment of `profile` at `room` for `holder`, made by the module or by hand.
 fn assignment_of(id: &str, profile: &str, room: &str, holder: &str, by_module: bool) -> Value {
@@ -3450,83 +3425,38 @@ fn held(f: &Fake, holder: &str, room: &str, profile: &str) -> usize {
         .count()
 }
 
-/// Every assignment of `dms:sourceReader` at the room of a channel the module made becomes one of
-/// `dms:channelReader`: the holder is linked as a reader of the channel (unlinked and linked again
-/// when it is named already) and the module's hook makes the new assignment and ends the old one,
-/// also one an administrator made. `system` grants and ends nothing itself. The one at the module
-/// room and the `dms:sourceAdmin` are left, counted and listed as unmigratable for an
-/// administrator. A second run writes nothing.
+/// The last answer counts the assignments left of the former profiles (`deprecatedProfiles`), by
+/// their names: since 0.7.0-alpha.14 nothing replaces them, so all three of `dms:sourceReader` and
+/// the one of `dms:sourceAdmin` stay and are counted, and none is unmigratable. A caller who reads
+/// `a4` gets only that id listed; counting writes nothing.
 #[test]
-fn source_reader_assignments_become_channel_reader() {
-    use crate::readers::{CHANNEL_READER, SOURCE_READER};
-    let mut f = source_stock();
-    let reads = reading_assignments(&f, &["a3", "a4"]);
-    let (total, _, _) = upgrade_all_as(&reads, &mut f);
-    assert_eq!(
-        total["sourceAssignments"],
-        json!({ "assignments": 4, "replaced": 2, "admin": 1, "left": 1 }),
-        "{total}"
-    );
-    // the readers of the channels, and what they hold now
-    assert_eq!(crate::view::listed(&f.views["s1"], "channelReaders"), vec!["g1".to_string()]);
-    assert_eq!(crate::view::listed(&f.views["c1"], "channelReaders"), vec!["g1".to_string()]);
-    assert_eq!(held(&f, "g1", "r-s1", SOURCE_READER) + held(&f, "g1", "r-c1", SOURCE_READER), 0);
-    assert_eq!(held(&f, "g1", "r-s1", CHANNEL_READER), 1);
-    assert!(held(&f, "g1", "r-c1", CHANNEL_READER) >= 1);
-    assert!(!f.views.contains_key("a1") && !f.views.contains_key("a2"));
-    // left for an administrator: listed as unmigratable at the end of the run
-    assert!(f.views.contains_key("a3") && f.views.contains_key("a4"));
-    let ids = total["unmigratableIds"].as_array().cloned().unwrap_or_default();
-    assert!(ids.contains(&json!("a3")) && ids.contains(&json!("a4")), "{total}");
-
-    // again: nothing to write, the two left are counted again
-    let (again, _, orders) = upgrade_all(&mut f);
-    assert_eq!(orders, 0, "{again}");
-    assert_eq!(
-        again["sourceAssignments"],
-        json!({ "assignments": 2, "replaced": 0, "admin": 1, "left": 1 })
-    );
-}
-
-/// An assignment of `dms:sourceReader` of another origin (the copy of an invited agent, a rule)
-/// is left and listed, also at a channel's room: the kernel lets only its person, a tenant
-/// administrator or the kernel end it, and the module's order would be refused. The hand-made one
-/// of the same holder at that room is still replaced, and the other stays.
-#[test]
-fn source_readers_of_another_origin_are_left() {
-    use crate::readers::SOURCE_READER;
-    let mut a6 = assignment_of("a6", SOURCE_READER, "r-c1", "g1", false);
-    a6["parts"][0]["attributes"]["origin"] = json!("agentCopy:acc-1");
-    let mut f = source_stock_with(vec![a6]);
-    let reads = reading_assignments(&f, &["a3", "a4", "a6"]);
-    let (total, _, _) = upgrade_all_as(&reads, &mut f);
-    assert_eq!(
-        total["sourceAssignments"],
-        json!({ "assignments": 5, "replaced": 2, "admin": 1, "left": 2 }),
-        "{total}"
-    );
-    assert!(f.views.contains_key("a6") && !f.views.contains_key("a2"));
-    assert_eq!(held(&f, "g1", "r-c1", SOURCE_READER), 1);
-    let ids = total["unmigratableIds"].as_array().cloned().unwrap_or_default();
-    assert!(ids.contains(&json!("a6")), "{total}");
-}
-
-/// The last answer counts the assignments left of the deprecated profiles
-/// (`deprecatedProfiles`): after the step `sourceAssignments` the one of `dms:sourceReader` at the
-/// module room and the `dms:sourceAdmin`. A caller who reads no assignment gets the counts without
-/// ids; one who reads `a4` gets only that id listed. Counting writes nothing.
-#[test]
-fn the_report_counts_what_is_left_of_the_deprecated_profiles() {
-    use crate::readers::SOURCE_ADMIN;
+fn the_report_counts_what_is_left_of_the_former_profiles() {
+    use crate::readers::{SOURCE_ADMIN, SOURCE_READER};
     let mut f = source_stock();
     let (total, _, _) = upgrade_all(&mut f);
     assert_eq!(
         total["deprecatedProfiles"],
-        json!({ "sourceReader": 1, "sourceAdmin": 1 }),
+        json!({ "sourceReader": 3, "sourceAdmin": 1 }),
         "{total}"
     );
-    // the caller reads `a4` only: listed, `a3` counted but not listed (here and among the
-    // unmigratable objects of the step `sourceAssignments`)
+    assert!(total.get("sourceAssignments").is_none(), "{total}");
+    // a paused run of an earlier version at the step that is gone starts again
+    assert_eq!(
+        Cursor::from_state(&json!({ "step": "sourceAssignments", "after": null, "pass": 1 })),
+        None
+    );
+    let e = upgrade_stock(
+        &clerk(),
+        &f,
+        &json!({ "next": { "step": "sourceAssignments", "after": null, "pass": 1 } }),
+    )
+    .unwrap_err();
+    assert!(e.contains("dms.bad_params"), "{e}");
+    for a in ["a1", "a2", "a3", "a4"] {
+        assert!(f.views.contains_key(a), "{a}");
+    }
+    assert_eq!(held(&f, "g1", "r-c1", SOURCE_READER), 1);
+    // the caller reads `a4` only: listed, the others counted but not listed
     let mut caller = reading_assignments(&f, &["a4"]);
     caller.typed_queries = true;
     caller.query_items = vec![assignment_of("a4", SOURCE_ADMIN, "r-dms", "g2", false)];
@@ -3541,16 +3471,11 @@ fn the_report_counts_what_is_left_of_the_deprecated_profiles() {
     };
     assert_eq!(
         last["deprecatedProfiles"],
-        json!({ "sourceReader": 1, "sourceAdmin": 1, "ids": ["a4"] }),
+        json!({ "sourceReader": 3, "sourceAdmin": 1, "ids": ["a4"] }),
         "{last}"
     );
-    assert_eq!(last["unmigratable"], 2, "{last}");
-    assert_eq!(last["unmigratableIds"], json!(["a4"]), "{last}");
-    // a caller who reads neither: both counted, none listed
-    let (none, _, _) = upgrade_all_as(&strict_clerk(), &mut f);
-    assert_eq!(none["unmigratable"], 2, "{none}");
-    assert!(none.get("unmigratableIds").is_none(), "{none}");
-    // nothing left: zero counts, no ids, and the caller is not asked
+    assert_eq!(last["unmigratable"], 0, "{last}");
+    // nothing left: zero counts, no ids
     let mut empty = tenant(vec![], &[]);
     let (total, _, _) = upgrade_all(&mut empty);
     assert_eq!(
@@ -3624,27 +3549,6 @@ fn marks_ending_at_the_budget_leave_the_assignments_to_the_next_call() {
     assert_eq!(last["failed"], crate::upgrade::MARKS_PER_REPORT_CALL as u64, "{last}");
     assert_eq!(last["deprecatedProfiles"], json!({ "sourceReader": 0, "sourceAdmin": 1 }), "{last}");
     assert!(f.orders.borrow().is_empty());
-}
-
-/// The step writes only links of readers at the channel, as `system` (the hook on the link grants
-/// and ends as the carrier `readers`): no create or delete of an assignment of its own.
-#[test]
-fn the_source_step_only_links_readers() {
-    let f = source_stock();
-    let mut run = Run::default();
-    let mut cursor = Some(Cursor::start(Step::SourceAssignments));
-    while let Some(c) = cursor.filter(|c| c.step == Step::SourceAssignments) {
-        cursor = section(&f, &mut run, c).unwrap();
-    }
-    assert_eq!(
-        f.ops(),
-        vec![
-            json!({ "op": "link", "reference": "dms:Channel.channelReaders", "from": "s1", "to": "g1" }),
-            json!({ "op": "unlink", "id": "c1", "end": "channelReaders", "target": "g1" }),
-            json!({ "op": "link", "reference": "dms:Channel.channelReaders", "from": "c1", "to": "g1" }),
-        ]
-    );
-    assert_eq!(run.report.source_replaced, 2);
 }
 
 /// The types a profile of module.ts reads (its first right).

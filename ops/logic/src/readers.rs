@@ -4,32 +4,27 @@
 //! them the module's carrier `readers` keeps one assignment of the profile `dms:channelReader` at
 //! the channel's room (`channelRoom`), for every channel, also a scan source of an earlier version
 //! (since 0.7.0-alpha.3; earlier versions gave the readers of a scan source `dms:sourceReader`).
-//! The hook `keepReaders` runs after each link and unlink of `channelReaders`; the steps `readers`
-//! and `sourceAssignments` of `upgradeStock` bring the channels of earlier versions in step. A
+//! The hook `keepReaders` runs after each link and unlink of `channelReaders`; the step `readers`
+//! of `upgradeStock` brings the channels of earlier versions in step. A
 //! channel with readers is deleted only through `deleteChannel`, which unlinks the readers first (a
 //! hook cannot write when an object is deleted).
 //!
-//! `dms:sourceReader` is deprecated: still declared, without rights since 0.7.0-alpha.12 (up to
-//! 0.7.0-alpha.11 with the rights of `dms:channelReader`), and never assigned by the module any
-//! more. Linking a reader ends every assignment of it to `dms:sourceReader` at the channel's
-//! room, also one an administrator made, once its `dms:channelReader` is there: the reader keeps
-//! what it read, under the profile that stays. One of another `origin` (the copy of an invited
-//! agent, a rule) is left: the kernel lets the module not end it. Unlinking ends only the ones the
-//! module made.
+//! `dms:sourceReader` and `dms:sourceAdmin` are no longer declared (since 0.7.0-alpha.14; without
+//! rights since 0.7.0-alpha.12). The kernel keeps them, without rights, with their assignments;
+//! the module neither makes nor ends those any more (up to 0.7.0-alpha.13 linking a reader ended
+//! its `dms:sourceReader` at the channel's room). Unlinking ends only the ones the module made.
 //!
 //! Finding what the module made reads every assignment of the holder (the kernel's filters
 //! cannot name a holder or a room by id): the cost grows with the assignments a group holds.
 //!
 //! - The module makes an assignment only where none of that profile, holder and room exists yet
 //!   (also one an administrator made by hand), and ends only the ones it made itself (`origin`
-//!   `module:dms`, set by the kernel): it takes back what it gave, nothing else. The one exception
-//!   is the deprecated `dms:sourceReader`, replaced at a link as above.
+//!   `module:dms`, set by the kernel): it takes back what it gave, nothing else.
 //! - A channel without a room gets no assignments; they come with the link of its room.
 //! - An assignment is created in an order with its holder link and carries no other type; the
 //!   carrier hands on only rights it holds itself at that room (it reads documents, images,
 //!   channels, their faults and refused items everywhere and may grant assignments; nothing else).
-//!   The kernel asks the same when an assignment ends: `dms:sourceReader` holds no right at all
-//!   any more, so the carrier may end it.
+//!   The kernel asks the same when an assignment ends.
 
 use serde_json::{Value, json};
 
@@ -43,11 +38,11 @@ pub const END_ASSIGNMENTS: &str = "assignments";
 /// The `origin` the kernel gives assignments made by the module's code.
 pub const ORIGIN: &str = "module:dms";
 pub const CHANNEL_READER: &str = "dms:channelReader";
-/// The former profile of the readers of a scan source: deprecated, replaced by
-/// [`CHANNEL_READER`] (see the module documentation above).
+/// The former profile of the readers of a scan source, no longer declared (since 0.7.0-alpha.14):
+/// `upgradeStock` counts what is left of its assignments.
 pub const SOURCE_READER: &str = "dms:sourceReader";
-/// The former name of `dms:channelAdmin`: deprecated, assigned by administrators, never by the
-/// module; `upgradeStock` reports its assignments.
+/// The former name of `dms:channelAdmin`, no longer declared (since 0.7.0-alpha.14):
+/// `upgradeStock` counts what is left of its assignments.
 pub const SOURCE_ADMIN: &str = "dms:sourceAdmin";
 
 /// Who made an assignment, by its `origin`.
@@ -108,17 +103,12 @@ pub fn grant(grantor: &dyn Host, room: &str, holder: &str, profile: &str) -> Res
     Ok(true)
 }
 
-/// Ends the assignments of `profile` for `holder` at `room` that the module made; how many.
+/// Ends the assignments of `profile` for `holder` at `room` that the module made (never one made
+/// by hand or of another origin); how many.
 pub fn revoke(grantor: &dyn Host, room: &str, holder: &str, profile: &str) -> Result<usize, String> {
-    end(grantor, room, holder, profile, true)
-}
-
-/// Ends the assignments of `profile` for `holder` at `room` that the module made, with `ours_only`
-/// those alone, else also those made by hand; never one of another origin; how many.
-fn end(grantor: &dyn Host, room: &str, holder: &str, profile: &str, ours_only: bool) -> Result<usize, String> {
     let ours: Vec<Value> = assignments_at(grantor, holder, room, profile)?
         .into_iter()
-        .filter(|(_, made)| *made == Made::Module || (*made == Made::Hand && !ours_only))
+        .filter(|(_, made)| *made == Made::Module)
         .map(|(id, _)| json!({ "op": "delete", "id": id }))
         .collect();
     let n = ours.len();
@@ -147,11 +137,8 @@ pub fn missing(reader: &dyn Host, id: &str, view: &Value) -> Result<Vec<String>,
 /// The hook `keepReaders` (phase `after`, on `link` and `unlink` of `dms:Channel` at the end
 /// `channelReaders`), acting as the carrier `readers` (`grantor`):
 /// - a reader linked: its assignment of `dms:channelReader` at the channel's room, when that room
-///   is one the module made ([`crate::channel::is_dms_room`]); none while the channel has no room.
-///   Then every assignment of it to the deprecated `dms:sourceReader` there ends (also one an
-///   administrator made): the reader reads on under `dms:channelReader`;
-/// - a reader unlinked: the module's assignments of it there end (`dms:channelReader`, and
-///   `dms:sourceReader` of an earlier version).
+///   is one the module made ([`crate::channel::is_dms_room`]); none while the channel has no room;
+/// - a reader unlinked: the module's assignments of `dms:channelReader` of it there end.
 ///
 /// The room is linked only by the module's code, before any reader (`createChannel`); the
 /// lifecycle hook links no readers, so it grants nothing. The view is read as `grantor`, which
@@ -176,12 +163,9 @@ pub fn keep_readers(grantor: &dyn Host, system: &dyn Host, params: &Value) -> Re
             if grant(grantor, &room, other, CHANNEL_READER)? {
                 granted += 1;
             }
-            // the deprecated profile goes once the one that stays is there
-            revoked += end(grantor, &room, other, SOURCE_READER, false)?;
         }
         "unlink" => {
             revoked += revoke(grantor, &room, other, CHANNEL_READER)?;
-            revoked += revoke(grantor, &room, other, SOURCE_READER)?;
         }
         _ => {}
     }

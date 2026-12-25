@@ -109,9 +109,7 @@ below it. Profiles are assigned by a tenant administrator
 |---|---|---|
 | `dms:importer` | ingest | create documents in the module room `dms` and below it (which includes the rooms of channels). It **reads no documents**: `duplicateOf` and `params.existing` are answered only for documents the caller may read, so an importer usually gets neither. |
 | `dms:clerk` | admin, and ingest with `file` | read, write, create and delete documents and binders; edit and delete images; read rooms; read the records the module keeps for later processing and the failure marks of the upgrade. Calls `file`, `retry`, `alignRooms`; in the module room also `sweepRecords` and `upgradeStock`. |
-| `dms:sourceAdmin` | admin | **deprecated since 0.7.0-alpha.3**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelAdmin`); not to be assigned, replace its assignments by `channelAdmin`. Up to 0.7.0-alpha.2 it read, wrote and created scan sources (`createScanSource`) |
 | `dms:reader` | reading | read documents, images and binders, and the deprecated scan sources |
-| `dms:sourceReader` | reading | **deprecated since 0.7.0-alpha.3**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelReader`); `upgradeStock` replaces its assignments at the rooms of channels by `channelReader`. Up to 0.7.0-alpha.2 it was assigned at a scan source's room and read the scan source too |
 | `dms:channelAdmin` (since 0.6.0-alpha.1) | admin | replaces `sourceAdmin`: read, write and create channels in the module room (scanners too); needed for `createChannel` and `setChannelState`. Since 0.6.0-alpha.2 it is the profile that names a channel's readers (which grants them) and deletes channels, through `deleteChannel` only; it is recognised by `create@dms:Channel` at the module room. Up to 0.7.0-alpha.2 it also created and deleted scan sources (`createScanSource`, `deleteScanSource`, both gone). |
 | `dms:channelReader` (since 0.6.0-alpha.1) | reading | replaces `sourceReader`: read documents, images and the channel, assigned at a channel's room (since 0.7.0-alpha.3 at a scanner's room too). `dms:reader` does not read channels (they carry the ingesters' error texts and refused items). |
 | `dms:intakeResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the inbound channels (section 3.3): reads channels wherever they lie (also adopted channels outside the module room) and the accounts and groups named as readers; writes a channel's name, description, location and `state` (directly, or through `setChannelState`, which also ends the run of errors): it reports, pauses and retires channels. Since 0.6.0-alpha.2 it does not name readers: naming a reader grants it the reader profile, which is for channel admins (`dms.channel_managed`). Room, `kind`, `ingestTypes` and `ingestRooms` are written by the module only: writing them is refused with `dms.channel_managed`. |
@@ -360,8 +358,10 @@ readable (read only). Up to 0.7.0-alpha.2 the old names stayed accepted as alias
 0.7.0-alpha.3** `import` refuses `source` (`dms.bad_params`, `params.param: "source"`),
 `createScanSource` and `deleteScanSource` are gone (a scanner is created with `createChannel`
 `kind: "scanner"` and deleted with `deleteChannel`), and the two profiles are deprecated with the
-rights of `channelReader` and `channelAdmin`. `Document.source` itself stays readable for as long
-as frozen documents need it.
+rights of `channelReader` and `channelAdmin`; **since 0.7.0-alpha.12** they have no rights, and
+**since 0.7.0-alpha.14** the module no longer declares them (the kernel keeps them, without
+rights, with what is left of their assignments; a client never assigns them). `Document.source`
+itself stays readable for as long as frozen documents need it.
 
 **The channel of a document.** The channel of a document is its `channel`; if that is empty, its
 `source` (documents from a scan source stored before 0.6.0, and frozen ones); for a mail
@@ -810,6 +810,12 @@ with an id by hand.
 Places a document in one more room, or moves it with `from`. Needs a clerk in `room` (and
 `from`).
 
+**A document of a channel always stays in the channel's room.** The placement rule
+`documentsAtChannel` holds every document with `channel` in that channel's room. `file` (also with
+`from`) and the kernel's `move` therefore only add another room: the document lies in both rooms
+afterwards, and the channel's readers keep reading it. This is by design. Only a module that adopted
+the channel can take a document out of it, with `releaseFromChannel`.
+
 ```json
 {"id": "<document id>", "room": "<room id>", "from"?: "<room id>"}
 ```
@@ -1215,11 +1221,14 @@ hook makes the new assignment and ends the old one (made by the module or by han
 channel, a holder gone, the profile's own rooms, or another origin such as the copy of an invited
 agent or a rule), are left and listed as unmigratable. Counted in `sourceAssignments`:
 `assignments` (looked at), `replaced` (after the order went through), `admin`, `left`. A second
-run writes nothing.
+run writes nothing. **Gone since 0.7.0-alpha.14**, with its counters: the profiles are no longer
+declared, and a `next` of an earlier version that names the step is refused (`dms.bad_params`,
+start the run again without `next`).
 
 **Since 0.7.0-alpha.12:** both deprecated profiles give no rights, and the last answer of a run
 has `deprecatedProfiles: {sourceReader, sourceAdmin, ids?}`: the assignments of the two profiles
-still there (counted as the module's carrier sees them) and `ids`, the first 50 of them the caller
+still there (counted as the module's carrier sees them, by the profile's name; since
+0.7.0-alpha.14 also after the module stopped declaring them) and `ids`, the first 50 of them the caller
 can read; one the caller cannot read is counted, not listed. In the same way `unmigratableIds`
 lists no assignment the caller cannot read (still counted in `unmigratable`). The count belongs to the step that
 reports and only reads; it goes over calls like the count of the marks (at most 1,000 objects read
@@ -1442,4 +1451,5 @@ each case's name:
 | 0.7.0-alpha.10 (2026-12-25) | **Security:** an id the caller cannot read (unknown, deleted, or not readable for it) gets one answer in every operation, before the caller's rights and the object's state (section 1, "Unknown and unreadable ids"): `object.not_found` (404, `params: {id}`, no hint) for documents. Before, `retry` and `dismiss` answered an unknown id with `rights.denied` or `done: "document_gone"` and an unreadable one with `object.not_found`, `render` added the hint `check the id` to an unknown id, `addParts` and `finishUnpack` answered an unknown id `done: "document_gone"` even to an account without the unpacker profile, `import` answered a channel the caller cannot read with `rights.denied` and an unknown one with `dms.bad_channel`, `import` with `room` told any caller whether the room is reserved or a channel's (now checked after the caller's create, so a caller without the right to create there gets the kernel's refusal), and `acceptFailure` accepted a mark the caller cannot read. `retry` and `dismiss` answer `done: "document_gone"` only to a clerk in the module room or the preparation responsible who reads a record of the document. `object.not_found` raised by the module carries status 404 (400 before). |
 | 0.7.0-alpha.12 (2026-12-25) | `dms:sourceReader` and `dms:sourceAdmin` give no rights (section 2). `upgradeStock`: the last answer adds `deprecatedProfiles: {sourceReader, sourceAdmin, ids?}`, and `next` may carry `deprecated` in the step that reports. `unmigratableIds` lists no assignment the caller cannot read. |
 | 0.7.0-alpha.13 (2026-12-25) | `upgradeStock`: `failedIds`, `unmarkedIds`, `openIds` and `unmigratableIds` name only what the caller can open (section 4.3); the counts stay tenant-wide. Stated: callers of the stock operations see ids of stock objects tenant-wide in `next`, in errors and in the failure marks. |
+| 0.7.0-alpha.14 (unreleased) | `dms:sourceReader` and `dms:sourceAdmin` are no longer declared (section 2; the kernel keeps them without rights, with what is left of their assignments). `upgradeStock`: the step `sourceAssignments` and its counters `sourceAssignments` are gone; `deprecatedProfiles` stays. `keepReaders` no longer ends assignments of `dms:sourceReader`. Section 3.3 states that `file` and `move` only add rooms to a document of a channel. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |
