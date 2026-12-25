@@ -4,6 +4,20 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.9 (unreleased)
+
+### Fixed
+
+- **`adoptChannel` adopts an existing object of another module on kernels from 0.13.0-alpha.2.**
+  These kernels let only a reader of an object change its types (`object.not_found` otherwise),
+  and the carrier `system` reads no type of another module: its attach of `dms:Channel` to an
+  object that carried no type of `dms` failed, and with it the call. Only an object created in the
+  same call, or one that was a channel already, came through. A new carrier `facets` (profile
+  `facetKeeper`, `assign: "account"`) now attaches the type. It reads every type, since the module
+  cannot know the object's type beforehand, and creates nothing but `dms:Channel`; `system` links
+  the room as before. `adoptChannel` impersonates both. A tenant administrator sees the new
+  carrier and its profile after the update.
+
 ## 0.7.0-alpha.8 (2026-12-25)
 
 ### Added

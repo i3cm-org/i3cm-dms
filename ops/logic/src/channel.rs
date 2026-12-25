@@ -690,13 +690,14 @@ fn denied_adopt() -> String {
 /// type of `dms` (a document is no channel) and be no channel the module made (one whose room lies
 /// directly under the module room, [`dms_room_checked`]: `dms.bad_params` with `param` `id`, also
 /// when another module attached a type of its own to it), and `room` must be a room it lies in
-/// whose end `channel` is free or names the object. The carrier `system` attaches `dms:Channel` and links the
-/// room, which stays where it lies. For an object that is a channel already with a room, only
+/// whose end `channel` is free or names the object. The carrier `facets` attaches `dms:Channel` (the
+/// kernel lets only a reader of an object change its types, and `system` reads no type of another
+/// module), and `system` links the room, which stays where it lies. For an object that is a channel already with a room, only
 /// `ingestTypes` and `ingestRooms` change, and only when given (`adopted: false`). A channel without
 /// a room (one its module's carrier created together with its facet type) gets its room linked
 /// after the same checks as a first adoption, and the lists when given; its name, kind and state
 /// stay (`adopted: true`).
-pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, params: &Value) -> Result<Value, String> {
     // 1: who calls, before any parameter is checked: no answer tells an account more
     if !is_module_carrier(system, &caller.me()?) {
         return Err(denied_adopt());
@@ -923,16 +924,17 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
     let link = json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room });
     match lies_in {
         LiesIn::Yes => {
-            system.order(&json!([attach, link]))?;
+            facets.order(&json!([attach]))?;
+            system.order(&json!([link]))?;
         }
         LiesIn::No => return Err(not_its_room()),
         // neither identity sees the object in the room: an object of another module that carries
         // no type of dms yet is invisible to the carrier, and its own carrier may not read rooms.
-        // The carrier attaches `dms:Channel` first and reads the object again, now with every room
-        // it lies in (reads see the open order); a room it does not lie in fails the call, and
-        // the kernel takes the attach back with it
+        // The carrier `facets` attaches `dms:Channel` first, and `system` reads the object again,
+        // now with every room it lies in (reads see the open order); a room it does not lie in
+        // fails the call, and the kernel takes the attach back with it
         LiesIn::Unknown => {
-            system.order(&json!([attach]))?;
+            facets.order(&json!([attach]))?;
             let seen = system.get(&id).is_ok_and(|v| crate::view::rooms_of(&v).contains(&room));
             if !seen {
                 // as below: the error aborts the call, the attach with it

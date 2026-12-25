@@ -88,6 +88,10 @@ pub const CARRIER_SYSTEM: &str = "dms:system";
 pub const CARRIER_ROOMS: &str = "dms:rooms";
 /// The carrier that makes and ends the assignments of channel readers (see [`readers`]).
 pub const CARRIER_READERS: &str = "dms:readers";
+/// The carrier that attaches the module's types to objects of other modules (`adoptChannel`): it
+/// reads every object, since the kernel lets only a reader of an object change its types, and the
+/// carrier `system` reads no type of another module.
+pub const CARRIER_FACETS: &str = "dms:facets";
 
 pub const DOCUMENT: &str = "dms:Document";
 /// The attached rendering record of versions before 0.5: only read and detached.

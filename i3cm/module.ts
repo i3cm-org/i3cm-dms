@@ -197,8 +197,8 @@ export const profiles: ProfileDef[] = [
     /**
      * channels: links a new one to its room, holds one during an import into it (`hold` needs
      * `write`), keeps what ingesters report, and
-     * attaches `dms:Channel` to scan sources (upgrade) and to the objects of other modules
-     * (`adoptChannel`), wherever these lie
+     * attaches `dms:Channel` to scan sources (upgrade), wherever these lie; the objects of other
+     * modules get it from the carrier `facets` (`adoptChannel`)
      */
     { sign: "+", art: ["read", "create", "write"], types: ["dms:Channel"], room: "root" },
     /**
@@ -274,6 +274,18 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["grant", "read"], types: ["base:Assignment"], room: "root" },
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"], room: "root" },
     { sign: "+", art: ["read"], types: ["base:Carrier", "base:Room"], room: "root" } ] },
+  /**
+   * Only for the module's carrier `facets`: attaches `dms:Channel` to an object of another module
+   * (`adoptChannel`, after its checks). The kernel lets only a reader of an object change its
+   * types, and an object of another module carries no type the carrier `system` reads before the
+   * attach; the module cannot know the object's type beforehand, so this profile reads every type.
+   * It writes nothing else: `system` links the channel's room and does the rest.
+   */
+  { name: "facetKeeper", assign: "account",
+    selfService: "held only by the module's carrier, which attaches the module's types to objects of other modules inside the module's operations, after their checks",
+    rights: [
+    { sign: "+", art: ["read"], types: ["*"], room: "root" },
+    { sign: "+", art: ["create"], types: ["dms:Channel"], room: "root" } ] },
 ];
 
 /** The module's own identities for its operations and hooks. */
@@ -281,6 +293,7 @@ export const carriers: CarrierDef[] = [
   { name: "system", profiles: ["keeper"] },
   { name: "rooms", profiles: ["roomMaker"] },
   { name: "readers", profiles: ["readerGrantor"] },
+  { name: "facets", profiles: ["facetKeeper"] },
 ];
 /**
  * Code in `ops/` (WebAssembly component):
@@ -401,7 +414,7 @@ export const operations: OperationDef[] = [
   { name: "resolveChannel", impersonates: ["system"] },
   { name: "myChannels", impersonates: ["system"] },
   { name: "mayIngest", impersonates: ["system"] },
-  { name: "adoptChannel", impersonates: ["system"] },
+  { name: "adoptChannel", impersonates: ["system", "facets"] },
   { name: "file", impersonates: ["system"] },
   { name: "releaseFromChannel", impersonates: ["system"] },
   { name: "returnToChannel", impersonates: ["system"] },

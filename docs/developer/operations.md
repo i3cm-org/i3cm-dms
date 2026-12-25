@@ -12,8 +12,10 @@ of parameters; files are uploaded first and passed by their pickup ticket
 (see [Files and tickets](#files-and-tickets)). The module interface is
 `i3cm:module@0.11.0` (kernel 0.12.4 or later). Each call is one order: if any step fails, nothing is written.
 The caller's rights are checked first; what callers may not do themselves the
-operations do as the carriers `system` (profile `keeper`) and `rooms` (profile
-`roomMaker`). The kernel has no savepoints: an error anywhere takes back
+operations do as the carriers `system` (profile `keeper`), `rooms` (profile
+`roomMaker`), `readers` (profile `readerGrantor`) and `facets` (profile
+`facetKeeper`, which reads every type and attaches `dms:Channel` to objects of
+other modules). The kernel has no savepoints: an error anywhere takes back
 everything the call ordered, in every identity.
 
 ### Records and `done`
@@ -485,11 +487,14 @@ errors in the client contract
   `rights.denied`; an object with no type outside `dms` is refused alike. Then:
   no type of `dms` at the object, `room` a room the object lies in and no other
   channel's (another `dms:Channel` at `channelRoom`; objects of other types at
-  the room's end `channel` do not count). The carrier of `dms` attaches
-  `dms:Channel` and links `channelRoom`. "Lies in" counts a room listed in
+  the room's end `channel` do not count). The carrier `facets` attaches
+  `dms:Channel` and the carrier `system` links `channelRoom` (since
+  0.7.0-alpha.9; the kernel since 0.13.0-alpha.2 lets only a reader of an
+  object change its types, and `system` reads no type of another module, so
+  its own attach failed with `object.not_found`). "Lies in" counts a room listed in
   the caller's view or the carrier's (each lists only rooms it may read, and
   the carrier sees no object without a type of `dms`); when neither lists it,
-  the carrier attaches first, reads the object again and fails the call if
+  `facets` attaches first, `system` reads the object again and fails the call if
   the room is not among its rooms (since 0.6.0-alpha.3). A task part
   (`tasks:Task`) at the object is no type of an owner: it does not count
   as a type outside `dms`.

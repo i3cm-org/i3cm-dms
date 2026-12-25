@@ -58,14 +58,17 @@ assignment names, and in the rooms below it.
 | `preparationResponsible` | root; records in `dms-work` | reads rendering and unpacking records (with their earlier versions), documents and images (since 0.6.0-alpha.1); since 0.6.0-alpha.2 calls `retry` itself for documents with a record of that kind. **It reads every document and image of the tenant**, in every room: give it only to people who may see all documents. Since 0.6.0-alpha.3 reads and writes the tasks (`tasks:Task`) in `dms-work`: those of renderings and unpackings given up |
 | `stockResponsible` | `dms-work`; `dms` | reads the failure marks of `upgradeStock` (since 0.6.0-alpha.1); since 0.6.0-alpha.2 calls `upgradeStock` itself; the module recognises it by `create` on the failure marks in `dms-work`, which no other profile shipped carries: whoever holds that right may run the upgrade. Its holders may also create failure marks, and the upgrade passes over every object that has one. Since 0.6.0-alpha.3 reads and writes the tasks (`tasks:Task`) in `dms-work`: those of final failure marks |
 
-`keeper` and `roomMaker` belong to the module's own identities, the carriers `system` and `rooms`,
-which act only inside the module's operations and hooks. They are not meant for accounts.
+`keeper`, `roomMaker`, `readerGrantor` and `facetKeeper` belong to the module's own identities, the
+carriers `system`, `rooms`, `readers` and `facets`, which act only inside the module's operations and
+hooks. They are not meant for other accounts. `facetKeeper` (since 0.7.0-alpha.9) reads every
+object of the tenant: `adoptChannel` attaches `dms:Channel` to an object of another module, and the
+kernel lets only a reader of an object change its types. It creates nothing but that type.
 
 **Who a profile is meant for** (`assign`, since 0.6.0-alpha.4; a hint for user interfaces, the
 kernel does not enforce it): `channelReader` and the deprecated `sourceReader` are `data`, assigned by the module
 from a channel's readers, never by hand (name readers at the channel instead); `renderer`,
-`unpacker` and `importer` (drones and importers) and `keeper`, `roomMaker` and `readerGrantor` (the
-module's carriers) are `account`; every other profile is for persons. A generic user administration
+`unpacker` and `importer` (drones and importers) and `keeper`, `roomMaker`, `readerGrantor` and
+`facetKeeper` (the module's carriers) are `account`; every other profile is for persons. A generic user administration
 offers only the profiles for persons.
 
 **Assignments at a room and the records.** An assignment that names a room lets all rights of the

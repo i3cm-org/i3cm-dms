@@ -85,7 +85,7 @@ system are functions of the kernel. The module uses them and does not rebuild th
 
 Every operation first checks what the caller may do, in the caller's identity. Steps the caller may
 not do itself are done as one of the module's carriers. A carrier is an account the kernel creates
-for the module. The module has two carriers:
+for the module. The module has these carriers:
 
 - `system` (profile `keeper`): duplicate search, links to sources and originals, `contentHash`, the
   texts and images of renderers (with `derive`, also on frozen documents), the parts of archives,
@@ -95,6 +95,10 @@ for the module. The module has two carriers:
   `file`, and the link from a new channel to its room.
 - `rooms` (profile `roomMaker`): the rooms of channels; it has no right on channels, the
   caller creates the channel directly in the new room.
+- `readers` (profile `readerGrantor`): the assignments of a channel's readers at its room.
+- `facets` (profile `facetKeeper`): attaches `dms:Channel` to an object of another module
+  (`adoptChannel`). The kernel lets only a reader of an object change its types, and `system` reads
+  no type of another module, so this carrier reads every type; it writes nothing else.
 
 Carriers act only inside the module's operations and hooks. Their profiles are not meant for people
 or agents.
