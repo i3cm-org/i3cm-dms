@@ -119,8 +119,6 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 
 ## Upgrading to 0.7.0-alpha.15
 
-> Not released yet; describes the state of the main line.
-
 From 0.7.0-alpha.14: upgrade the module; no data changes and no new `upgradeStock` step, and nothing is switched on: the
 reading of e-invoices (first form) runs only in channels whose `einvoiceDetection` a channel admin
 sets to `true`, and only for content stored after that (a clerk's `retry` with
