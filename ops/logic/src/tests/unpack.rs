@@ -941,18 +941,124 @@ fn the_carrier_creates_only_linked_parts_and_ignores_foreign_fields() {
     assert!(system.ops().is_empty() && blind.ops().is_empty());
 }
 
-/// More parts than the count reads (20 pages of 500): the log says so with the note
-/// `count.partial`.
+/// `n` stored parts of the current content, ids in order.
+fn many(n: usize) -> Vec<Value> {
+    (0..n)
+        .map(|i| stored(&format!("p{i:06}"), &format!("{i}.pdf"), &hex('a'), Some("abc"), false))
+        .collect()
+}
+
+/// More parts than one call counts (10 pages of 500): the answers carry `more` and `next` and
+/// write nothing until the last call, which counts every part and writes the log; a repeat with
+/// the same `next` (a lost answer) gives the same answer.
 #[test]
-fn a_count_that_cannot_read_every_part_is_noted() {
-    let parts: Vec<Value> = (0..20 * 500 + 1)
-        .map(|i| stored(&format!("p{i:05}"), &format!("{i}.pdf"), &hex('a'), Some("abc"), false))
-        .collect();
-    let (caller, system) = hosts(archive("application/zip", &["p00000"]), parts);
-    let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
-    assert_eq!(out["parts"], json!(10000), "{out}");
+fn a_large_archive_is_counted_over_several_calls() {
+    let n = 2 * 5000 + 2001;
+    let (caller, system) = hosts(archive("application/zip", &["p000000"]), many(n));
+    let first = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert_eq!(first["more"], true, "{first}");
+    assert_eq!(first["counted"], 5000, "{first}");
+    assert_eq!(first["next"]["parts"], 5000, "{first}");
+    assert!(system.ops().is_empty(), "nothing written while counting");
+    let mut p = finish("ok");
+    p["next"] = first["next"].clone();
+    let second = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(second["counted"], 10000, "{second}");
+    // the same call again, as after a lost answer
+    assert_eq!(finish_unpack(&caller, &system, &p, NOW).unwrap(), second);
+    assert!(system.ops().is_empty());
+    p["next"] = second["next"].clone();
+    let last = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(last, json!({ "id": ID, "parts": n, "bytes": n * 10 }), "{last}");
     let attach = system.ops().into_iter().find(|o| o["type"] == UNPACK_LOG).unwrap();
-    assert_eq!(attach["values"]["notes"], json!([{ "code": crate::unpack::NOTE_COUNT_PARTIAL }]));
+    assert_eq!(attach["values"]["partCount"], json!(n));
+    assert!(attach["values"]["notes"].is_null(), "no count.partial any more: {attach}");
+    assert!(system.ops().iter().any(|o| o["op"] == "detach" && o["type"] == UNPACK_PENDING));
+}
+
+/// A `next` of other content, or not of the module's form, is refused before anything is read.
+#[test]
+fn a_bad_next_is_refused() {
+    let (caller, system) = hosts(archive("application/zip", &[]), vec![]);
+    for next in [
+        json!("abc"),
+        json!({ "sha256": "other", "after": "p1", "parts": 1, "bytes": 1 }),
+        json!({ "sha256": "abc", "after": "p1", "parts": -1, "bytes": 1 }),
+        json!({ "sha256": "abc", "parts": 1, "bytes": 1 }),
+        json!({ "sha256": "abc", "after": "p1", "parts": 1, "bytes": 1, "recursive": ["../x"] }),
+    ] {
+        let mut p = finish("ok");
+        p["next"] = next.clone();
+        let e = finish_unpack(&caller, &system, &p, NOW).unwrap_err();
+        assert!(e.contains("\"dms.bad_params\"") && e.contains("\"next\""), "{next}: {e}");
+    }
+    assert!(system.ops().is_empty());
+}
+
+/// The cost of `finishUnpack` does not grow with the parts of the current content beyond the count's
+/// queries: no part is read one by one (before 0.7.0-alpha.11 every part was read to find those of
+/// earlier content).
+#[test]
+fn finishing_reads_no_part_one_by_one() {
+    let n = 3000;
+    let parts = many(n);
+    let ids: Vec<&str> = parts.iter().map(|p| p["id"].as_str().unwrap()).collect();
+    let mut view = archive("application/zip", &ids);
+    view["referencesTruncated"] = json!(["parts"]);
+    let (caller, system) = hosts(view, parts);
+    let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert_eq!(out["parts"], n, "{out}");
+    let gets = system.trace.borrow().iter().filter(|t| t.starts_with("get p")).count();
+    assert_eq!(gets, 0, "parts read one by one");
+    let queries = system.queries.borrow().len();
+    assert!(queries <= 12, "{queries} queries");
+}
+
+/// `addParts` that replaces a part of earlier content reads that part only, not every part of the
+/// archive.
+#[test]
+fn replacing_a_part_reads_no_other_part() {
+    let mut parts = many(3000);
+    parts.push(stored("old-a", "a-new.pdf", &hex('b'), Some("old"), false));
+    let mut ids: Vec<String> = parts.iter().map(|p| p["id"].as_str().unwrap().to_string()).collect();
+    ids.sort();
+    let mut view = archive("application/zip", &ids.iter().map(String::as_str).collect::<Vec<_>>());
+    view["referencesTruncated"] = json!(["parts"]);
+    let (caller, system) = hosts(view, parts);
+    let out = add_parts(&caller, &system, &params(vec![part("a-new.pdf", 7)]), NOW).unwrap();
+    assert_eq!(out["replaced"], 1, "{out}");
+    assert!(system.ops().contains(&json!({ "op": "delete", "id": "old-a" })));
+    let gets = system.trace.borrow().iter().filter(|t| t.starts_with("get p")).count();
+    assert_eq!(gets, 0, "parts read one by one");
+}
+
+/// Inside one order (a kernel transaction: every call joins it) the calls see each other's
+/// writes; the deletion of earlier parts and the count go on across them, and the last call
+/// writes the log.
+#[test]
+fn a_large_archive_is_finished_inside_one_order() {
+    let n = 5000 + 10;
+    let mut parts = many(n);
+    // two parts of earlier content: deleted by the first call
+    parts.push(stored("old-1", "x.pdf", &hex('b'), Some("old"), false));
+    parts.push(stored("old-2", "y.pdf", &hex('c'), None, false));
+    let mut view = archive("application/zip", &["old-1", "old-2"]);
+    view["referencesTruncated"] = json!(["parts"]);
+    let (mut caller, mut system) = hosts(view, parts);
+    system.share_live(&mut caller);
+    let out = super::fake::atomically(&[&caller, &system], || {
+        let first = finish_unpack(&caller, &system, &finish("ok"), NOW)?;
+        assert_eq!(first["more"], true, "{first}");
+        assert_eq!(first["partsDeleted"], 2, "{first}");
+        let mut p = finish("ok");
+        p["next"] = first["next"].clone();
+        finish_unpack(&caller, &system, &p, NOW)
+    })
+    .unwrap();
+    assert_eq!(out["parts"], n, "{out}");
+    let ops = system.ops();
+    assert!(ops.contains(&json!({ "op": "delete", "id": "old-1" })) && ops.contains(&json!({ "op": "delete", "id": "old-2" })));
+    assert!(ops.iter().any(|o| o["type"] == UNPACK_LOG));
 }
 
 /// The table of contents links the parts and embeds nothing.

@@ -4,6 +4,26 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.11 (unreleased)
+
+### Fixed
+
+- **`finishUnpack` finishes large archives.** It ran into the kernel's 10 s limit for module code
+  (`module.timeout`) from about 1,500 parts on, with and without a transaction: to find the parts
+  of earlier content it read every part of the archive one by one (one `get` per part, the bulk of
+  the time), and it counted the parts in one call (at most 10,000, then the note `count.partial`).
+  Without a transaction the parts stayed without a log, and after three attempts the archive went
+  to the kernel's failure list. Now the parts of earlier content are found by a query on
+  `archiveId` and `archiveSha256`, and only they are read; the count goes in steps of 5,000 parts
+  (10 queries of 500) per call, answered `{id, more: true, next, counted}` until the last call,
+  which writes the log and detaches `dms:UnpackPending`. A call with `next` writes nothing until
+  then, so a repeat after a lost answer gives the same answer, and inside a transaction the calls
+  add no objects but the deletions, the log, `md` and the detach. Every part is counted: no
+  `count.partial` any more. An archive of 50,000 parts finishes in ten calls (drone contract,
+  section 9.4).
+- **`addParts` reads only the parts it replaces**, not every part of the archive: replacing a
+  part of earlier content in a large archive no longer runs out of time.
+
 ## 0.7.0-alpha.10 (2026-12-25)
 
 ### Security

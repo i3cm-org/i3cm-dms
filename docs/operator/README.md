@@ -33,6 +33,7 @@ render and unpack documents.
 | 0.7.0-alpha.8 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.9 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.10 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.11 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -112,9 +113,19 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.7.0-alpha.10
+## Upgrading to 0.7.0-alpha.11
 
 > Not released yet; describes the state of the main line.
+
+From 0.7.0-alpha.10: upgrade the module; no data changes and no `upgradeStock` step.
+`finishUnpack` of a large archive may now answer `more: true` with `next` and expects the same
+call again with that `next` (drone contract, section 9.4): update the unpacking drones together
+with the module, or before it; a drone that does not know `more` stops after the first answer and
+leaves the archive in the list `unpack`. Archives left without a log by the timeouts of earlier
+versions (on the kernel's failure list) are unpacked again after their failure is retried in the
+failure list. From an earlier version: first follow the section for 0.7.0-alpha.10.
+
+## Upgrading to 0.7.0-alpha.10
 
 From 0.7.0-alpha.9: upgrade the module; no data changes and no `upgradeStock` step. Answers to ids
 a caller cannot read change (see the changelog): drones of your own that relied on

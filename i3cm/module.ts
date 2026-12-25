@@ -14,7 +14,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.10", minKernel: "0.13.0" };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.11", minKernel: "0.13.0" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -315,10 +315,11 @@ export const carriers: CarrierDef[] = [
  *   up to 50 files of an archive that carries `dms:UnpackPending` (filter `unpack`, profile
  *   `unpacker`) as its parts, each with `archiveSha256` of the archive's content, or confirms an
  *   unchanged part of earlier content; an inner archive gets its own `dms:UnpackPending` at once;
- * - `finishUnpack {id, outcome, contentHash, tool?, toolVersion?, total?, notes?, md?}` closes the
- *   unpacking with `ok` or `empty` (not with parts): deletes the parts of earlier content, writes
- *   `dms:UnpackLog` and the table of contents as `md`, and detaches `dms:UnpackPending`; a failed
- *   attempt is reported to the kernel (`POST /v1/objects/{id}/fail`), not here;
+ * - `finishUnpack {id, outcome, contentHash, tool?, toolVersion?, total?, notes?, md?, next?}` closes
+ *   the unpacking with `ok` or `empty` (not with parts): deletes the parts of earlier content, counts
+ *   the parts 5,000 per call (`more` and `next` until the last call), writes `dms:UnpackLog` and the
+ *   table of contents as `md`, and detaches `dms:UnpackPending`; a failed attempt is reported to the
+ *   kernel (`POST /v1/objects/{id}/fail`), not here;
  * - `createChannel {name, kind, parent?, location?, description?}` creates an inbound channel with its
  *   own room directly under the module room `dms` (`parent` only that room, else `dms.bad_parent`):
  *   the carrier `rooms` creates the room, the caller creates the channel in it, the carrier `system`

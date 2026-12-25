@@ -419,8 +419,9 @@ archive among them are parts again.
 
 ### `finishUnpack`
 
-`{id, outcome, contentHash, tool?, toolVersion?, total?, notes?, note?, md?}` →
-`{id, parts, bytes, partsDeleted?, partsKept?}`, `{id, partsDeleted, partsMore}` or `{id, done}`
+`{id, outcome, contentHash, tool?, toolVersion?, total?, notes?, note?, md?, next?}` →
+`{id, parts, bytes, partsDeleted?, partsKept?}`, `{id, partsDeleted, partsMore}`,
+`{id, more, next, counted, partsDeleted?}` or `{id, done}`
 
 Closes the unpacking with `ok` (every file is a part) or `empty` (no files; refused with parts of
 the current content, `dms.unpack_outcome`). `failed` and `skipped` are refused
@@ -432,7 +433,17 @@ deprecated free text of earlier versions, becomes one note whose code is `archiv
 (since 0.7.0-alpha.2; 0.7.0-alpha.1 took the text up to the first `:` or `;` as the code).
 
 First the parts and loose parts of earlier content go (frozen ones stay, `partsKept`), at most 50
-per call (`partsMore: true`: the same call again). Then, as the carrier, in one order:
+per call (`partsMore: true`: the same call again). Since 0.7.0-alpha.11 they are found by a query
+on `archiveId` and `archiveSha256` (`not(archiveSha256 = <sha>)`, and `archiveSha256.empty()`,
+both `not(_frozen = true)`, a page of 50) and only they are read; the walk of
+`plan_delete_listed` checks each as before (bound by `container`, or a loose part by
+`containerOf` and `looseOf`). Then the parts of the current content are counted, 10 pages of 500
+per call (`COUNT_PAGES_PER_CALL`): with more left the call answers `more: true` and `next`
+(`{sha256, after, parts, bytes, recursive?, limited?}`, the count so far), writes nothing beyond
+the deletions of earlier parts of the first call, and the same call with that `next` goes on; a
+repeat with the same `next` counts the same pages again. Up to 0.7.0-alpha.10 the deletion read
+every part of the archive one by one (about 1,500 parts took the 10 s of a call) and the count
+stopped at 10,000 parts (`count.partial`). The last call, as the carrier, in one order:
 `dms:UnpackLog` written (attached, or replaced) with `sha256`, `tool` (`unknown` when none is
 named), `toolVersion`, `at`, `partCount` and `byteCount` (the parts of the current content and the
 sizes of their contents, counted by the module), `total` and `notes`; `md`; `dms:UnpackPending`

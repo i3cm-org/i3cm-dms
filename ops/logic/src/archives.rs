@@ -312,7 +312,7 @@ pub fn on_unpack_detached(system: &dyn Host, params: &Value, now: &str) -> Resul
     if log_sha(&view) == Some(sha.as_str()) {
         return Ok(json!({ "logged": false }));
     }
-    let counted = crate::unpack::count_parts(system, id, &sha, &Default::default(), &[])?;
+    let (counted, _) = crate::unpack::count_parts(system, id, &sha, &[])?;
     let (count, bytes) = (counted.count, counted.bytes);
     let mut values = serde_json::Map::new();
     values.insert("sha256".into(), json!(sha));

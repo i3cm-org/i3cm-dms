@@ -71,6 +71,52 @@ pub fn plan_delete_some(system: &dyn Host, archive: &str, limit: usize, select: 
     Ok(walk.out)
 }
 
+/// As [`plan_delete_some`], but for the direct parts `ids` of `archive` only, found by the caller
+/// (a query by `archiveId`), without reading every part of the archive: each is read and checked as
+/// the walk checks a part (bound to the archive by `container`, or a loose part of it by
+/// `containerOf` and `looseOf`); one that is not bound to the archive, or gone, is passed over.
+/// The cost is that of the listed parts and their own parts, whatever the size of the archive.
+pub fn plan_delete_listed(system: &dyn Host, archive: &str, ids: &[String], limit: usize) -> Result<Parts, String> {
+    let mut walk = Walk {
+        system,
+        limit,
+        cost: 0,
+        full: false,
+        out: Parts::default(),
+        seen: HashSet::from([archive.to_string()]),
+        me: None,
+        select: &|_, _| true,
+    };
+    for part in ids {
+        if !walk.seen.insert(part.clone()) {
+            continue;
+        }
+        let pv = match system.get(part) {
+            Ok(v) => v,
+            Err(e) if crate::is_not_found(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        let regular = listed(&pv, END_CONTAINER).iter().any(|c| c == archive);
+        if !regular {
+            if !listed(&pv, END_CONTAINER_OF).iter().any(|c| c == archive) {
+                continue;
+            }
+            if walk.me.is_none() {
+                walk.me = Some(system.me()?);
+            }
+            if !is_loose_of(&pv, archive, walk.me.as_deref().unwrap_or("")) {
+                continue;
+            }
+        }
+        walk.one(part, &pv, 0)?;
+        if walk.out.more {
+            break;
+        }
+    }
+    walk.out.deleted = walk.out.ops.len();
+    Ok(walk.out)
+}
+
 /// Deletes the parts of `archive` within `limit` as `system` (one order) and reports the batch.
 pub fn delete_parts(system: &dyn Host, archive: &str, limit: usize) -> Result<Parts, String> {
     let parts = plan_delete_parts(system, archive, limit)?;
@@ -128,42 +174,50 @@ impl Walk<'_> {
                     json!({ "id": part, "archive": whole, "hint": "only parts bound to the archive by container or containerOf are deleted with it" }),
                 ));
             }
-            check_binding(&pv, &part)?;
             if depth == 0 && !(self.select)(&part, &pv) {
+                check_binding(&pv, &part)?;
                 continue;
             }
-            if is_frozen(&pv) {
-                self.out.kept += 1;
+            if !self.one(&part, &pv, depth)? {
                 emptied = false;
-                continue;
             }
-            let inner = self.empty(&part, &pv, depth + 1)?;
             if self.out.more {
                 return Ok(false);
             }
-            if !inner {
-                emptied = false;
-                continue;
-            }
-            // deletable now
-            let images = if self.full {
-                0
-            } else {
-                all_ends(self.system, &part, &pv, END_IMAGES)?.len()
-            };
-            if self.full || (self.cost > 0 && self.cost + 1 + images > self.limit) {
-                self.full = true;
-                self.out.more = true;
-                return Ok(false);
-            }
-            self.out.ops.push(json!({ "op": "delete", "id": part }));
-            self.out.images += images;
-            self.cost += 1 + images;
-            if self.cost >= self.limit {
-                self.full = true;
-            }
         }
         Ok(emptied)
+    }
+
+    /// One part, bound to its whole: kept when frozen, else emptied and deleted within the
+    /// budget; true when it is deleted with this batch.
+    fn one(&mut self, part: &str, pv: &Value, depth: usize) -> Result<bool, String> {
+        check_binding(pv, part)?;
+        if is_frozen(pv) {
+            self.out.kept += 1;
+            return Ok(false);
+        }
+        let inner = self.empty(part, pv, depth + 1)?;
+        if self.out.more || !inner {
+            return Ok(false);
+        }
+        // deletable now
+        let images = if self.full {
+            0
+        } else {
+            all_ends(self.system, part, pv, END_IMAGES)?.len()
+        };
+        if self.full || (self.cost > 0 && self.cost + 1 + images > self.limit) {
+            self.full = true;
+            self.out.more = true;
+            return Ok(false);
+        }
+        self.out.ops.push(json!({ "op": "delete", "id": part }));
+        self.out.images += images;
+        self.cost += 1 + images;
+        if self.cost >= self.limit {
+            self.full = true;
+        }
+        Ok(true)
     }
 }
 

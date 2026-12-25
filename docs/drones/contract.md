@@ -550,6 +550,7 @@ The other cases, in short:
 | 0.7.0-alpha.7 | No change of the calls. Section 9.3: an archive with 32 archives or more above it, and an archive whose chain above runs in a circle, get no `dms:UnpackPending` but a log of their content with the note `archive.nesting_limit` or `archive.recursive`; `dms.container_chain` carries `params.note: "archive.recursive"`; deleting parts deeper than 32 levels is answered `dms.nesting_limit` instead of `dms.container_chain` (both final). A part with the log `archive.recursive` that is kept for new content of the outer archive and no longer contains itself comes into the list `unpack`. Section 9.4: `finishUnpack` also notes parts with the log `archive.nesting_limit`, and parts with the log `archive.recursive` from a circle, each with its path. |
 | 0.7.0-alpha.9 | No change of the calls. Section 9.2: on kernel 0.13.0-alpha.3 and later a drone may run one archive's unpacking in one kernel transaction (`POST /v1/transactions`, `addParts` and `finishUnpack` with `?transaction=<id>`); rules for it (any `dms` error aborts it except temporary conflicts, a ticket is used once, `fail` only after the end, the object limit counts rendering records, mapping of `tx.too_large` and `tx.expired`, inner archives one after another). The path without a transaction stays valid. |
 | 0.7.0-alpha.10 | `render`, `addParts` and `finishUnpack` answer an id the caller cannot read (unknown, deleted, or not readable for it) with one answer, `object.not_found` (404, `params: {id}`, no hint), before the caller's rights and the document's state; an account without the drone's profile no longer gets `done: "document_gone"` or `rights.denied` for an id it cannot read. `render` answers `done: "document_gone"` only to a renderer that still reads its own rendering record (section 4, [Gone documents](#gone-documents)); `addParts` and `finishUnpack` answer a gone archive always `object.not_found`; a drone with its profile reads that 404 as `done`. `addParts` and `finishUnpack` ask `derive` before the archive's state, and `write` on `dms:UnpackPending` as soon as the archive carries the type (`dms.not_an_archive`, `dms.unpack_closed`, `dms.failure_open`, `done: "no_content"` stay answers for the unpacker). |
+| 0.7.0-alpha.11 | Section 9.4: `finishUnpack` of a large archive goes over several calls. A new answer `{id, more: true, next, counted}` asks for the same call again with `next`; the count takes 5,000 parts per call, all parts are counted (no `count.partial` any more), only the last call writes the log and detaches `dms:UnpackPending`, and a repeat with the same `next` gives the same answer. New parameter `next`, refused with `dms.bad_params` when it is not of the archive's current content. The parts of earlier content are found by a query (`archiveId`), not by reading every part; `addParts` reads only the parts it replaces. Each call stays within the kernel's 10 s limit for module code, with or without a transaction; an archive of 50,000 parts finishes in ten calls. |
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
 | 0.6.0-alpha.5 | Section 4, `addParts`: an entry without `ticket` is a query (`path`, `sha256`, `size`, `mediaType`, `filename`?), answered `kept: true` (confirmed for the current run) or `needsUpload: true`; nothing created or deleted for it; uploads and queries mix in one call of at most 50 entries; an older `dms` refuses a query with `dms.bad_params`, `param` `ticket`. Section 6: new content no longer waits for a drone's lock (the known limit of 0.6.0-alpha.4 is gone): the record is stale, the drone on the earlier content gets `dms.content_changed`, the work lists offer the record by the document's mark `contentPending`, and the next call with the current content resets it. The mark is set and emptied by the module only (`dms.document_managed`). A record taken by the mark for a tool family that does not handle the current media type is answered `done: "content_changed"` (reset, nothing stored), a stale archive inside an unfinished one `done: "archive_waiting"`. Answers of `addParts` keep the order of `parts`; a query's `size` and `mediaType` are checked but not compared, a confirmed part counts with its stored size; a call of queries only resets a stale record and opens an attempt (a new version of the record), one that changes nothing writes nothing; `finishUnpack` `ok` only after every `needsUpload` entry is uploaded. |
@@ -782,17 +783,40 @@ for each part that carries the log `archive.nesting_limit`.
 ```json
 {"id": "<archive id>", "contentHash": "sha256:<hex>", "outcome": "ok" | "empty",
  "tool"?: "…", "toolVersion"?: "…", "total"?: 12, "md"?: "…",
- "notes"?: [{"code": "link.skipped", "path"?: "…", "id"?: "…", "count"?: 3}], "note"?: "…"}
+ "notes"?: [{"code": "link.skipped", "path"?: "…", "id"?: "…", "count"?: 3}], "note"?: "…",
+ "next"?: {…}}
 ```
 
-Answer: `{"id", "parts", "bytes", "partsDeleted"?, "partsKept"?}`, or `{"id", "partsDeleted",
-"partsMore": true}`: parts of earlier content were deleted and nothing else was written; send the
-same call again.
+Answer: `{"id", "parts", "bytes", "partsDeleted"?, "partsKept"?}` (done), or one of the two
+answers that ask for the same call again:
+
+- `{"id", "partsDeleted", "partsMore": true}`: parts of earlier content were deleted (at most 50
+  objects per call) and nothing else was written; send the same call again.
+- `{"id", "more": true, "next": {…}, "counted", "partsDeleted"?}` (since 0.7.0-alpha.11): the
+  parts of the current content are being counted, 5,000 per call (10 pages of 500); `counted` is
+  the number so far. Send the same call again with `next` set to the answer's `next`, unchanged,
+  until an answer comes without `more`. A call with `next` writes nothing until the last one,
+  which writes the log and detaches the work type; repeating a call with the same `next` (after a
+  lost answer) gives the same answer. `next` belongs to the archive's current content: one of
+  other content, or changed, is refused with `dms.bad_params` (`param: "next"`); start again
+  without it. Send no `addParts` for the archive between these calls: parts stored meanwhile may be
+  missed by the count.
+
+The kernel's limit for module code (10 s, `module.timeout`) bounds each call on its own, also
+inside a transaction, where every call joins it. Up to 0.7.0-alpha.10 `finishUnpack` read every
+part of the archive one by one to find those of earlier content and counted at most 10,000 parts
+in one call (the note `count.partial` beyond): from about 1,500 parts it ran out of time. Since
+0.7.0-alpha.11 the parts of earlier content are found by a query and only they are read, and the
+count goes in steps of 5,000: an archive of 50,000 parts takes ten calls to finish, each with a
+bounded cost (10 queries of 500 parts), and nothing is written but the deletions of earlier parts
+until the last call. Inside a transaction the calls add no objects beyond the deletions, the log,
+`md` and the detach.
 
 - `ok`: every file of the archive is a part (all `needsUpload` entries uploaded); `md` is the table
   of contents. `empty`: the archive holds no files; refused when it has parts of the current content.
 - The parts and loose parts of earlier content (another `archiveSha256`, or none) are deleted first,
-  frozen ones kept (`partsKept`).
+  frozen ones kept (`partsKept`). Since 0.7.0-alpha.11 they are found by `archiveId`, as `dms`
+  stores every part.
 - Then, in one order: `dms:UnpackLog` written with the hash, the tool (`unknown` when none is
   named), the time, the parts and bytes of the current content as `dms` counts them, `total` and the
   notes (at most 100; `note`, the deprecated free text of section 4, becomes one note whose code is

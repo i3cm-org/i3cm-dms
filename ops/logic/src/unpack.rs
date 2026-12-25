@@ -132,6 +132,8 @@ const MAX_NOTE_FIELD: usize = 1024;
 /// The tool named in the log when the unpacker names none.
 pub const UNKNOWN_TOOL: &str = "unknown";
 /// The code of a note when the parts could not all be counted.
+/// Written by `finishUnpack` up to 0.7.0-alpha.10 only (it counted at most 10,000 parts); since
+/// 0.7.0-alpha.11 it counts all of them over several calls.
 pub const NOTE_COUNT_PARTIAL: &str = "count.partial";
 /// The code of a note for a part whose content is that of the archive or of an archive above it:
 /// it is not unpacked again.
@@ -356,7 +358,10 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     let replacing = if replaced.is_empty() {
         crate::parts::Parts::default()
     } else {
-        let p = crate::parts::plan_delete_some(system, id, crate::parts::PARTS_PER_CALL, &|i, _| replaced.contains(i))?;
+        // the replaced parts only, read one by one: never all parts of a large archive
+        let mut ids: Vec<String> = replaced.iter().cloned().collect();
+        ids.sort();
+        let p = crate::parts::plan_delete_listed(system, id, &ids, crate::parts::PARTS_PER_CALL)?;
         if p.more {
             // more than one call deletes (parts inside replaced archives count): this call only
             // deletes, as the carrier; the same call again goes on
@@ -498,34 +503,48 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     content_check(&a, params)?;
     let chain = chain(system, id, &a.view)?;
 
+    let cursor = cursor_of(params, &a.sha)?;
+
     // the parts of earlier content go first, in batches: an answer with `partsMore` asks for the
-    // same call again
-    let sha = a.sha.clone();
-    let select = |_: &str, pv: &Value| part_sha(pv) != Some(sha.as_str());
-    let leftovers = crate::parts::plan_delete_some(system, id, crate::parts::PARTS_PER_CALL, &select)?;
+    // same call again. They are found by a query, never by reading every part of the archive
+    // (a call with `next` has deleted them already: the content is the same)
+    let leftovers = if cursor.after.is_none() {
+        leftovers(system, id, &a.sha)?
+    } else {
+        crate::parts::Parts::default()
+    };
     if leftovers.more {
         system.order(&Value::Array(leftovers.ops.clone()))?;
         return Ok(json!({ "id": id, "partsDeleted": leftovers.deleted, "partsMore": true,
                           "hint": "parts of earlier content are being deleted; call finishUnpack again with the same parameters" }));
     }
-    let deleted: HashSet<String> = leftovers.ops.iter().filter_map(|o| o["id"].as_str().map(String::from)).collect();
     // the archive's own content and that of the archives above it: a part with one of them is not
     // unpacked again, and the log says so
     let mut loops = chain.shas.clone();
     loops.push(a.sha.to_ascii_lowercase());
-    let counted = count_parts(system, id, &a.sha, &deleted, &loops)?;
-    let (count, bytes, complete) = (counted.count, counted.bytes, counted.complete);
-    if outcome == "empty" && count > 0 {
+    // the parts of the current content, counted over several calls: an answer with `more` and
+    // `next` asks for the same call again with that `next`; only the last call writes the log
+    let counted = count_some(system, id, &a.sha, &loops, cursor, COUNT_PAGES_PER_CALL)?;
+    if outcome == "empty" && counted.count > 0 {
         return Err(error(
             "dms.unpack_outcome",
             "an archive with parts is not empty",
-            json!({ "id": id, "parts": count, "hint": "report ok" }),
+            json!({ "id": id, "parts": counted.count, "hint": "report ok" }),
         ));
     }
-    // the partial count first: it is not to be crowded out by the notes of recursive parts
-    if !complete && notes.len() < MAX_NOTES {
-        notes.push(json!({ "code": NOTE_COUNT_PARTIAL }));
+    if let Some(next) = counted.next {
+        // deletions of this call are written now: the count goes on in the next call
+        if !leftovers.ops.is_empty() {
+            system.order(&Value::Array(leftovers.ops.clone()))?;
+        }
+        let mut out = json!({ "id": id, "more": true, "next": next, "counted": counted.count,
+                              "hint": "the parts are being counted; call finishUnpack again with the same parameters and this next" });
+        if leftovers.deleted > 0 {
+            out["partsDeleted"] = json!(leftovers.deleted);
+        }
+        return Ok(out);
     }
+    let (count, bytes) = (counted.count, counted.bytes);
     let skipped = counted
         .recursive
         .iter()
@@ -566,8 +585,9 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     if leftovers.deleted > 0 {
         out["partsDeleted"] = json!(leftovers.deleted);
     }
-    if leftovers.kept > 0 {
-        out["partsKept"] = json!(leftovers.kept);
+    let kept = kept_frozen(system, id, &a.sha)?;
+    if kept > 0 {
+        out["partsKept"] = json!(kept);
     }
     Ok(out)
 }
@@ -632,41 +652,106 @@ fn notes(params: &Value) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
+/// Pages of [`PAGE`] parts `finishUnpack` counts per call (5,000 parts): one call stays well within
+/// the kernel's limit for module code (10 s, `module.timeout`), whatever the size of the archive.
+pub const COUNT_PAGES_PER_CALL: usize = 10;
+
 /// The parts of an archive of its current content, as counted for the log.
+#[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Counted {
     pub count: i64,
     pub bytes: i64,
-    /// False when there were more parts than the pages read.
-    pub complete: bool,
     /// The paths of the parts whose content is one of the hashes asked for, or that carry a log
-    /// with `archive.recursive` written instead of the work (a circle of archives).
+    /// with `archive.recursive` written instead of the work (a circle of archives); at most
+    /// [`MAX_NOTES`].
     pub recursive: Vec<String>,
     /// The paths of the parts that carry a log with `archive.nesting_limit` written instead of the
-    /// work.
+    /// work; at most [`MAX_NOTES`].
     pub limited: Vec<String>,
+    /// The count goes on after this part (ordered by id); `None` at the start.
+    pub after: Option<String>,
 }
 
-/// The parts (also loose parts) of archive `id` of content `sha`, not deleted in this call, and the
-/// size of their contents, page by page, with the paths of those whose content is one of `loops`
-/// (lowercase hex).
-pub(crate) fn count_parts(system: &dyn Host, id: &str, sha: &str, deleted: &HashSet<String>, loops: &[String]) -> Result<Counted, String> {
+/// Where a count of `finishUnpack` stands between its calls (the [`Counted`] of the answer's `next`):
+/// `{sha256, after, parts, bytes, recursive?, limited?}`. It is the call's own state, handed back
+/// unchanged by the drone: a call with `next` writes nothing until the count is through, so the
+/// same call with the same `next` (a repeat after a lost answer) counts the same pages again.
+/// The `next` of the call (see [`Counted`]), for the archive's content `sha`; the start without one.
+pub(crate) fn cursor_of(params: &Value, sha: &str) -> Result<Counted, String> {
+    {
+        let bad = || {
+            bad_param(
+                "next",
+                "not a next of an answer of finishUnpack for this content",
+                "pass next of the previous answer unchanged, or leave it out to start the count",
+            )
+        };
+        let n = match params.get("next") {
+            None | Some(Value::Null) => return Ok(Counted::default()),
+            Some(Value::Object(n)) => n,
+            Some(_) => return Err(bad()),
+        };
+        if n.get("sha256").and_then(Value::as_str) != Some(sha) {
+            return Err(bad());
+        }
+        let num = |k: &str| n.get(k).and_then(Value::as_i64).filter(|v| *v >= 0).ok_or_else(bad);
+        let paths = |k: &str| -> Result<Vec<String>, String> {
+            match n.get(k) {
+                None | Some(Value::Null) => Ok(vec![]),
+                Some(Value::Array(a)) if a.len() <= MAX_NOTES => a
+                    .iter()
+                    .map(|p| p.as_str().filter(|p| is_archive_path(p)).map(String::from).ok_or_else(bad))
+                    .collect(),
+                Some(_) => Err(bad()),
+            }
+        };
+        let after = n.get("after").and_then(Value::as_str).filter(|a| !a.is_empty()).ok_or_else(bad)?;
+        Ok(Counted {
+            count: num("parts")?,
+            bytes: num("bytes")?,
+            recursive: paths("recursive")?,
+            limited: paths("limited")?,
+            after: Some(after.to_string()),
+        })
+    }
+}
+
+/// The result of [`count_some`]: the count so far, and the `next` of the answer when parts are left.
+pub(crate) struct CountStep {
+    pub count: i64,
+    pub bytes: i64,
+    pub recursive: Vec<String>,
+    pub limited: Vec<String>,
+    pub next: Option<Value>,
+}
+
+/// Counts the parts (also loose parts) of archive `id` of content `sha` from `from` on, at most
+/// `pages` pages of [`PAGE`], with the paths of those whose content is one of `loops` (lowercase
+/// hex) or that carry a log written instead of the work. `next` is set when parts are left.
+pub(crate) fn count_some(
+    system: &dyn Host,
+    id: &str,
+    sha: &str,
+    loops: &[String],
+    from: Counted,
+    pages: usize,
+) -> Result<CountStep, String> {
     let filter = format!("archiveId = {} and {ARCHIVE_SHA} = {}", quote(id), quote(sha));
-    let mut count = 0i64;
-    let mut bytes = 0i64;
-    let mut recursive = vec![];
-    let mut limited = vec![];
-    let mut after: Option<String> = None;
-    for _ in 0..PAGES {
+    let Counted {
+        mut count,
+        mut bytes,
+        mut recursive,
+        mut limited,
+        mut after,
+    } = from;
+    for _ in 0..pages.max(1) {
         let mut q = json!({ "where": filter, "limit": PAGE });
         if let Some(a) = &after {
             q["after"] = json!(a);
         }
         let page = system.query(DOCUMENT, &q)?;
         for item in page.get("items").and_then(Value::as_array).into_iter().flatten() {
-            let Some(pid) = item.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            if deleted.contains(pid) || part_sha(item) != Some(sha) {
+            if item.get("id").and_then(Value::as_str).is_none() || part_sha(item) != Some(sha) {
                 continue;
             }
             count += 1;
@@ -677,31 +762,99 @@ pub(crate) fn count_parts(system: &dyn Host, id: &str, sha: &str, deleted: &Hash
             // the log a part carries instead of the work, when the query item shows its types
             let skip = content_sha(item).and_then(|s| crate::archives::skip_note(item, s));
             if content_sha(item).is_some_and(|s| loops.iter().any(|l| l.eq_ignore_ascii_case(s))) || skip == Some(NOTE_RECURSIVE) {
-                recursive.push(p.to_string());
-            } else if skip == Some(NOTE_NESTING_LIMIT) {
+                if recursive.len() < MAX_NOTES {
+                    recursive.push(p.to_string());
+                }
+            } else if skip == Some(NOTE_NESTING_LIMIT) && limited.len() < MAX_NOTES {
                 limited.push(p.to_string());
             }
         }
         match page.get("next").and_then(Value::as_str) {
             Some(n) => after = Some(n.to_string()),
             None => {
-                return Ok(Counted {
+                return Ok(CountStep {
                     count,
                     bytes,
-                    complete: true,
                     recursive,
                     limited,
+                    next: None,
                 });
             }
         }
     }
-    Ok(Counted {
+    let mut next = json!({ "sha256": sha, "after": after, "parts": count, "bytes": bytes });
+    if !recursive.is_empty() {
+        next["recursive"] = json!(recursive);
+    }
+    if !limited.is_empty() {
+        next["limited"] = json!(limited);
+    }
+    Ok(CountStep {
         count,
         bytes,
-        complete: false,
         recursive,
         limited,
+        next: Some(next),
     })
+}
+
+/// The parts of archive `id` of content `sha`, counted in one call over at most [`PAGES`] pages
+/// (10,000 parts; the hook `onUnpackDetached`); `complete` is false when parts were left.
+pub(crate) fn count_parts(system: &dyn Host, id: &str, sha: &str, loops: &[String]) -> Result<(CountStep, bool), String> {
+    let step = count_some(system, id, sha, loops, Counted::default(), PAGES)?;
+    let complete = step.next.is_none();
+    Ok((step, complete))
+}
+
+/// One batch of the deletion of the parts of archive `id` of earlier content (`archiveSha256` of
+/// another content, or none) that are not frozen, as `system`; frozen ones stay. The parts are found by query, at most a page of
+/// [`crate::parts::PARTS_PER_CALL`] at a time, and only they are read: the cost does not grow with
+/// the parts of the current content.
+fn leftovers(system: &dyn Host, id: &str, sha: &str) -> Result<crate::parts::Parts, String> {
+    let limit = crate::parts::PARTS_PER_CALL;
+    let other = format!(
+        "archiveId = {} and not({ARCHIVE_SHA} = {}) and not(_frozen = true)",
+        quote(id),
+        quote(sha)
+    );
+    let none = format!("archiveId = {} and {ARCHIVE_SHA}.empty() and not(_frozen = true)", quote(id));
+    let mut ids: Vec<String> = vec![];
+    let mut left = false;
+    for filter in [other, none] {
+        let page = system.query(DOCUMENT, &json!({ "where": filter, "limit": limit }))?;
+        left |= page.get("next").and_then(Value::as_str).is_some();
+        for item in page.get("items").and_then(Value::as_array).into_iter().flatten() {
+            let Some(pid) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if is_frozen(item) || part_sha(item) == Some(sha) || attribute(item, DOCUMENT, "archiveId").and_then(Value::as_str) != Some(id)
+            {
+                continue;
+            }
+            if !ids.iter().any(|i| i == pid) {
+                ids.push(pid.to_string());
+            }
+        }
+    }
+    let mut p = crate::parts::plan_delete_listed(system, id, &ids, limit)?;
+    // a full page may hide more: another batch, as long as this one deletes something
+    if left && !p.more && !p.ops.is_empty() {
+        p.more = true;
+    }
+    Ok(p)
+}
+
+/// The frozen parts of archive `id` of earlier content, which stay (at most a page of [`PAGE`]).
+fn kept_frozen(system: &dyn Host, id: &str, sha: &str) -> Result<usize, String> {
+    let frozen = format!("archiveId = {} and _frozen = true", quote(id));
+    let page = system.query(DOCUMENT, &json!({ "where": frozen, "limit": PAGE }))?;
+    Ok(page
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|v| is_frozen(v) && part_sha(v) != Some(sha) && attribute(v, DOCUMENT, "archiveId").and_then(Value::as_str) == Some(id))
+        .count())
 }
 
 /// Whether the media type is one the unpackers take (parameters after `;` and case ignored).

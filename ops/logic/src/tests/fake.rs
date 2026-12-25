@@ -1391,6 +1391,10 @@ pub fn matches_where(item: &Value, type_: &str, filter: &str) -> bool {
         }
         let value = |name: &str| -> Option<Value> {
             // the kernel's fields of the content: `_content.sha256`, `_content.mediaType`
+            // the kernel's field of the frozen state
+            if name == "_frozen" {
+                return Some(json!(crate::view::is_frozen(item)));
+            }
             if let Some(field) = name.strip_prefix("_content.") {
                 return item.get("content").and_then(|c| c.get(field)).filter(|v| !v.is_null()).cloned();
             }
