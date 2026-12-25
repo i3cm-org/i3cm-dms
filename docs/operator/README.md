@@ -26,6 +26,7 @@ render and unpack documents.
 | 0.7.0-alpha.1 (pre-release) | **0.13.0 or later** (`minKernel` 0.13.0; a pre-release 0.13.0-alpha.1 counts); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.2 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.3 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.4 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -105,9 +106,17 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.7.0-alpha.3
+## Upgrading to 0.7.0-alpha.4
 
 > Not released yet; describes the state of the main line.
+
+From 0.7.0-alpha.3: upgrade the module; no data changes and no `upgradeStock` step. The release
+adds `releaseFromChannel` and `returnToChannel` for modules that adopted a channel and the
+reference `dms:Channel.channelReleased`. A module that calls them needs `place` and `remove` on
+the document types listed in the developer documentation in the rooms it uses. From an earlier
+version: first follow the section for 0.7.0-alpha.3.
+
+## Upgrading to 0.7.0-alpha.3
 
 The scan source becomes the channel: a scanner is a channel of kind `scanner`. The operations
 `createScanSource` and `deleteScanSource`, the view `sources` and the parameter `source` of

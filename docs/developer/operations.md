@@ -782,6 +782,9 @@ refused anyway (`dms.foreign_type`). With the loose parts of a document the
 caller also needs the right to write each one taken along, unless it is a clerk
 in one of the document's rooms (as in `file`). On newer kernels a target room
 the caller cannot read answers `room.unknown` before `rights.denied`.
+Both operations write the channel (its reference `channelReleased`), so a call
+while an import into the same channel runs may wait or end in the kernel's
+retryable answer (`lock.held`); repeat the call then.
 
 `releaseFromChannel`, checked in this order:
 
