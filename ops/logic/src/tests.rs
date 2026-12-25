@@ -2,6 +2,7 @@ mod channel;
 mod checks;
 mod content;
 mod declared;
+mod einvoice;
 mod fake;
 mod filters;
 mod hooks;
@@ -45,6 +46,7 @@ fn module_declares_carriers_operations_and_hook() {
         "render",
         "addParts",
         "finishUnpack",
+        "finishEInvoice",
         "file",
         "retry",
         "sweepRecords",
@@ -128,6 +130,16 @@ fn module_declares_carriers_operations_and_hook() {
     assert!(unpacker.contains(r#"{ sign: "+", art: ["read"], types: ["dms:UnpackLog"], room: "root" }"#));
     assert!(!unpacker.contains("dms:UnpackRecord"), "no records of unpacking any more");
     assert_eq!(unpacker.matches(r#"sign: "+""#).count(), 3, "three rights");
+    // the e-invoice drone reads documents, locks and fails its work type, reads the log; writes
+    // no document and creates nothing
+    let reader = &flat[flat.find(r#"name: "einvoiceReader""#).unwrap()..flat.find(r#"name: "channelAdmin""#).unwrap()];
+    assert!(reader.contains(r#"name: "einvoiceReader", assign: "account", rights: ["#));
+    assert!(reader.contains(r#"{ sign: "+", art: ["read"], types: ["dms:Document"], room: "root" }"#));
+    assert!(reader.contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:EInvoicePending"], room: "root" }"#));
+    assert!(reader.contains(r#"{ sign: "+", art: ["read"], types: ["dms:EInvoiceLog"], room: "root" }"#));
+    assert_eq!(reader.matches(r#"sign: "+""#).count(), 3, "three rights");
+    assert!(!reader.contains(r#""create""#) && !reader.contains(r#""delete""#) && !reader.contains(r#""derive""#));
+    assert!(component.contains(r#""finishEInvoice" =>"#));
     // the transaction hook, run once at the end of an order
     assert!(flat.contains(r#"{ name: "checkArchives", hookOnly: true }"#));
     assert!(flat.contains(
@@ -343,9 +355,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.7.0-alpha.13", minKernel: "0.13.0""#));
+    assert!(flat.contains(r#"version: "0.7.0-alpha.15", minKernel: "0.13.0""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.7.0-alpha.13""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.7.0-alpha.15""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's
@@ -564,6 +576,22 @@ fn work_lists_leave_out_no_frozen_document() {
     for d in ["@noFreeze", "@movesWithHost", "@retries(3)", "@failureContext(\"unpack\")"] {
         assert!(deco.contains(d), "UnpackPending {d}");
     }
+    // the e-invoice drones' work list, on their work type, as the unpackers'
+    assert!(flat.contains(r#"einvoice: { type: "dms:EInvoicePending", where: "sha256.exists()" }"#));
+    let from = types.find("export class EInvoicePending {").expect("EInvoicePending");
+    let deco = &types[types[..from].rfind("@ns(").unwrap()..from];
+    for d in [
+        "@requires(Document)",
+        "@noFreeze",
+        "@movesWithHost",
+        "@retries(3)",
+        "@failureContext(\"einvoice\")",
+    ] {
+        assert!(deco.contains(d), "EInvoicePending {d}");
+    }
+    let from = types.find("export class EInvoiceLog {").expect("EInvoiceLog");
+    let deco = &types[types[..from].rfind("@ns(").unwrap()..from];
+    assert!(!deco.contains("@noFreeze"), "the log freezes with its document");
 }
 
 /// The kernel the module is built and checked against is the one it requires: `minKernel`, the
@@ -608,11 +636,13 @@ fn profiles_say_who_they_are_meant_for() {
             &rest[..rest.find('"').unwrap()]
         })
         .collect();
-    assert_eq!(names.len(), 16, "{names:?}");
+    assert_eq!(names.len(), 17, "{names:?}");
     for name in names {
         let assign = match name {
             "channelReader" | "sourceReader" => Some("data"),
-            "renderer" | "unpacker" | "importer" | "keeper" | "roomMaker" | "readerGrantor" | "facetKeeper" => Some("account"),
+            "renderer" | "unpacker" | "einvoiceReader" | "importer" | "keeper" | "roomMaker" | "readerGrantor" | "facetKeeper" => {
+                Some("account")
+            }
             _ => None,
         };
         let head = format!("{{ name: \"{name}\",");
@@ -661,7 +691,14 @@ fn arts_at_root(profile: &str, next: &str, art: &str) -> Vec<String> {
 /// and so may the carrier, which deletes parts and archives.
 #[test]
 fn a_clerk_and_the_carrier_may_delete_an_archive_with_each_facet() {
-    let facets = ["dms:UnpackPending", "dms:UnpackLog", "dms:UnpackPendingFailure"];
+    let facets = [
+        "dms:UnpackPending",
+        "dms:UnpackLog",
+        "dms:UnpackPendingFailure",
+        "dms:EInvoicePending",
+        "dms:EInvoiceLog",
+        "dms:EInvoicePendingFailure",
+    ];
     for (profile, next) in [("clerk", "channelReader"), ("keeper", "roomMaker")] {
         let deletes = arts_at_root(profile, next, "delete");
         assert!(deletes.iter().any(|t| t == "dms:Document"), "{profile}: {deletes:?}");

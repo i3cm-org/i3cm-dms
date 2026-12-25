@@ -14,7 +14,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.13", minKernel: "0.13.0" };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.15", minKernel: "0.13.0" };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -52,6 +52,8 @@ export const profiles: ProfileDef[] = [
      * document in the kernel's failure list (`retry`, `discard`), which is intended
      */
     { sign: "+", art: ["read", "delete"], types: ["dms:UnpackPending", "dms:UnpackPendingFailure", "dms:UnpackLog"], room: "root" },
+    /** the reading of an e-invoice, as for unpacking: deleting a document checks all three */
+    { sign: "+", art: ["read", "delete"], types: ["dms:EInvoicePending", "dms:EInvoicePendingFailure", "dms:EInvoiceLog"], room: "root" },
     /** `history`: who accepted a failure, and when, is in the mark's version list */
     { sign: "+", art: ["read", "history"], types: ["dms:UpgradeFailure"], room: "dms-work" } ] },
   /**
@@ -66,8 +68,9 @@ export const profiles: ProfileDef[] = [
    * 0.7.0-alpha.11 it had the rights of `channelReader`; `upgradeStock` (step `sourceAssignments`)
    * replaces its assignments at the rooms of channels by `channelReader`, and the report of
    * `upgradeStock` (`deprecatedProfiles`) counts those left for an administrator to end. It stays
-   * declared, empty, until a later version drops it: the kernel keeps a profile a module no longer
-   * declares, with its last rights and assignments, so the module empties it first.
+   * declared without rights for good: the kernel keeps a profile a module no longer declares, with
+   * its last rights and assignments, so a module that stopped declaring it would leave its last
+   * rights in force.
    */
   { name: "sourceReader", assign: "data", rights: [] },
   /**
@@ -96,6 +99,18 @@ export const profiles: ProfileDef[] = [
   /** For importers: may create documents in the module room and the rooms of the channels below it, reads nothing. */
   { name: "importer", assign: "account", rights: [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" } ] },
+  /**
+   * For drones that read e-invoices (since 0.7.0-alpha.15, first form): read documents everywhere
+   * (the rooms of adopted channels, such as mailboxes, lie in other modules' rooms) and their work
+   * type `dms:EInvoicePending`, through which they lock a document (named filter `einvoice`) and
+   * report a failed attempt to the kernel (`write` on the work type); read the last reading
+   * (`dms:EInvoiceLog`). Writes no document; the reading is closed through `finishEInvoice`. The
+   * data read is written into another module's type with the drone's rights in that module.
+   */
+  { name: "einvoiceReader", assign: "account", rights: [
+    { sign: "+", art: ["read"], types: ["dms:Document"], room: "root" },
+    { sign: "+", art: ["read", "write"], types: ["dms:EInvoicePending"], room: "root" },
+    { sign: "+", art: ["read"], types: ["dms:EInvoiceLog"], room: "root" } ] },
   /** Manages the inbound channels in the module room (also those of kind `scanner`) and names their readers. */
   { name: "channelAdmin",
     selfService: "naming the readers of a channel is the purpose of this administering profile; the readers read the channel's room through an assignment of dms:channelReader the module makes at the room",
@@ -111,7 +126,7 @@ export const profiles: ProfileDef[] = [
    * Up to 0.7.0-alpha.11 it had the rights of `channelAdmin`. The module does not replace its
    * assignments (its carriers may not hand on those rights); the report of `upgradeStock`
    * (`deprecatedProfiles`) counts them, and an administrator assigns `channelAdmin` instead and
-   * ends them. It stays declared, empty, until a later version drops it.
+   * ends them. It stays declared without rights for good, as `sourceReader`.
    */
   { name: "sourceAdmin", rights: [] },
   /**
@@ -134,7 +149,7 @@ export const profiles: ProfileDef[] = [
     /** the tasks of channels with a fault the module made (named filter `intakeTasks`) */
     { sign: "+", art: ["read", "write"], types: ["tasks:Task"], room: "dms" } ] },
   /**
-   * The role responsible for rendering and unpacking: reads the records in the work room, with
+   * The role responsible for rendering, unpacking and the reading of e-invoices: reads the records in the work room, with
    * their earlier versions (`history`, by which `retry` recognises the role), and the documents
    * (with their images) they belong to, wherever these lie; starts the work again with `retry`.
    * For unpacking: reads the work type, its failures (the kernel's failure list, context
@@ -146,6 +161,9 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "history"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
     { sign: "+", art: ["read", "history"], types: ["dms:UnpackPending", "dms:UnpackLog"], room: "root" },
     { sign: "+", art: ["read", "history", "delete"], types: ["dms:UnpackPendingFailure"], room: "root" },
+    /** the reading of e-invoices, as for unpacking (failure context `dms:einvoice`) */
+    { sign: "+", art: ["read", "history"], types: ["dms:EInvoicePending", "dms:EInvoiceLog"], room: "root" },
+    { sign: "+", art: ["read", "history", "delete"], types: ["dms:EInvoicePendingFailure"], room: "root" },
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image"], room: "root" },
     /** the tasks at records given up (named filter `preparationTasks`) */
     { sign: "+", art: ["read", "write"], types: ["tasks:Task"], room: "dms-work" } ] },
@@ -214,7 +232,7 @@ export const profiles: ProfileDef[] = [
      * a move checks every explicit type of the object, so also the attached records and the
      * failure type the kernel attaches (the work type and the log move with their document)
      */
-    { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Rendition", "dms:UnpackAttempt", "dms:UnpackPendingFailure"], room: "root" },
+    { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Rendition", "dms:UnpackAttempt", "dms:UnpackPendingFailure", "dms:EInvoicePendingFailure"], room: "root" },
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" },
     /**
      * the unpacking of archives: the work type attached with new content, by `retry` and the stock
@@ -224,6 +242,13 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:UnpackPending", "dms:UnpackLog"], room: "root" },
     /** deleting an archive with its failure (`onGone`, `retry`, the deletion of parts) */
     { sign: "+", art: ["read", "delete"], types: ["dms:UnpackPendingFailure"], room: "root" },
+    /**
+     * the reading of e-invoices: the work type attached with new content in a channel whose switch
+     * is on and by `retry`, detached by `finishEInvoice`; the log written by `finishEInvoice`; the
+     * failure type read (written by the kernel alone) and deleted with its document
+     */
+    { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:EInvoicePending", "dms:EInvoiceLog"], room: "root" },
+    { sign: "+", art: ["read", "delete"], types: ["dms:EInvoicePendingFailure"], room: "root" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:RenderRecord", "dms:UnpackRecord"], room: "dms-work" },
     { sign: "+", art: ["read", "create", "write", "delete"], types: ["dms:UpgradeFailure"], room: "dms-work" },
     { sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" },
@@ -313,7 +338,11 @@ export const carriers: CarrierDef[] = [
  *   the parts 5,000 per call (`more` and `next` until the last call), writes `dms:UnpackLog` and the
  *   table of contents as `md`, and detaches `dms:UnpackPending`; a failed attempt is reported to the
  *   kernel (`POST /v1/objects/{id}/fail`), not here;
- * - `createChannel {name, kind, parent?, location?, description?}` creates an inbound channel with its
+ * - `finishEInvoice {id, outcome, contentHash, tool?, toolVersion?, notes?}` closes the reading of an
+ *   e-invoice at a document that carries `dms:EInvoicePending` (filter `einvoice`, profile
+ *   `einvoiceReader`) with `found`, `none` or `failed`: writes `dms:EInvoiceLog` and detaches the
+ *   work type; repeated after that, `dms.einvoice_closed`; a failed attempt goes to the kernel;
+ * - `createChannel {name, kind, parent?, location?, description?, einvoiceDetection?}` creates an inbound channel with its
  *   own room directly under the module room `dms` (`parent` only that room, else `dms.bad_parent`):
  *   the carrier `rooms` creates the room, the caller creates the channel in it, the carrier `system`
  *   links the channel to its room; a scanner is a channel of kind `scanner`;
@@ -358,14 +387,16 @@ export const carriers: CarrierDef[] = [
  * - `alignRooms {id, at?} | {ids, at?}` puts the loose images and parts of documents into the rooms
  *   of their whole, for any reader of the documents (50 movements and 500 reads per call, `next`
  *   to go on); a module that moves frozen documents of this module calls it afterwards;
- * - `retry {id, what}` starts rendering (`render`) or unpacking (`unpack`) of a document again, for a
+ * - `retry {id, what}` starts rendering (`render`), unpacking (`unpack`) or the reading of an
+ *   e-invoice (`einvoice`: `dms:EInvoicePending` for the current content) of a document again, for a
  *   clerk in a room of the document or the role responsible for the preparation (unpacking: the parts
  *   go, `dms:UnpackPending` is attached for the current content); `dismiss {id, what, note?}`,
  *   for the same callers, accepts a rendering given up without trying again: the record
  *   is closed as `skipped` with the note `dismissed`, and its task comes off (an unpacking given up
  *   is resolved in the kernel's failure list); `sweepRecords {after?}` deletes records whose document is gone,
  *   and loose images and parts whose whole is gone, for a clerk in the module room;
- * - `onContent`, `onText` and `onGone` are hooks: new content (an archive gets `dms:UnpackPending`), a
+ * - `onContent`, `onText` and `onGone` are hooks: new content (an archive gets `dms:UnpackPending`, a
+ *   document in a channel whose switch `einvoiceDetection` is on `dms:EInvoicePending`), a
  *   written or ended `md`, a deleted document (its records and its loose images and parts go);
  *   `checkArchives`, a transaction hook, refuses an order that leaves an archive with content
  *   without its unpacking (`dms:UnpackPending`, its failure, or `dms:UnpackLog` for the current
@@ -403,6 +434,7 @@ export const operations: OperationDef[] = [
   { name: "render", impersonates: ["system"] },
   { name: "addParts", impersonates: ["system"] },
   { name: "finishUnpack", impersonates: ["system"] },
+  { name: "finishEInvoice", impersonates: ["system"] },
   { name: "createChannel", impersonates: ["rooms", "system"] },
   { name: "setChannelState", impersonates: ["system"] },
   { name: "reportChannel", impersonates: ["system"] },
@@ -632,6 +664,12 @@ export const filters: Record<string, FilterDef> = {
    * Replaces the work list on unpacking records of versions before 0.7.0.
    */
   unpack: { type: "dms:UnpackPending", where: "sha256.exists()" },
+  /**
+   * Work list of the drones that read e-invoices (since 0.7.0-alpha.15), on the work type
+   * `dms:EInvoicePending`: a drone locks documents by it (`POST /v1/locks {"filter": "@dms:einvoice"}`),
+   * as the unpackers do by `unpack`.
+   */
+  einvoice: { type: "dms:EInvoicePending", where: "sha256.exists()" },
   /**
    * The steps of `upgradeStock`, each finding what is not brought over yet (an object brought over
    * drops out): documents with an attached `dms:Rendition` (step 1), with an attached

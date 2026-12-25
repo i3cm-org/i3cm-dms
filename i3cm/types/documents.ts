@@ -359,6 +359,45 @@ export class UnpackLog {
 }
 
 /**
+ * Work to do (since 0.7.0-alpha.15, first form): read the e-invoice in the content whose hex
+ * SHA-256 is `sha256`. Attached by the module to a document that is not frozen, with content of
+ * the media type `application/xml`, `text/xml` or `application/pdf`, in a channel whose switch
+ * `einvoiceDetection` is on, when its content arrives or is replaced, and by `dms:retry` with
+ * `what: "einvoice"`; detached by `dms:finishEInvoice`. A drone finds the documents through the
+ * named filter `einvoice` and locks them there. The data the drone reads is no type of this module:
+ * the drone writes it into another module's type with its own rights there. While the work hangs at
+ * a document, the document cannot be frozen. The kernel counts the failed attempts (reported with
+ * `POST /v1/objects/{id}/fail`, or a lock by the filter that expired): after three, or at once for
+ * an attempt reported as final, it attaches the failure type `dms:EInvoicePendingFailure` (failure
+ * context `dms:einvoice`), and the document leaves the filter until the failure is resolved
+ * through the kernel's failure list.
+ */
+@ns("dms") @requires(Document) @noFreeze @movesWithHost @retries(3) @failureContext("einvoice")
+export class EInvoicePending {
+  @indexed sha256!: string;
+}
+
+/**
+ * The last reading of an e-invoice that came through (`dms:finishEInvoice`), written by the module;
+ * freezes with the document.
+ * - `sha256`: the hex SHA-256 of the content read; new content with the same hash gets no work.
+ * - `outcome`: `found` (an e-invoice was read), `none` (the content holds none, such as a PDF
+ *   without an embedded invoice) or `failed` (it holds one that cannot be read).
+ * - `at`: when the reading was finished; `tool`, `toolVersion`: the drone.
+ * - `notes`: what the drone noted, each with a `code` (such as `einvoice.none`,
+ *   `einvoice.invalid`) and optionally a `path`, an `id` and a `count`.
+ */
+@ns("dms") @requires(Document) @movesWithHost
+export class EInvoiceLog {
+  sha256!: string;
+  @indexed outcome!: Enum<"found" | "none" | "failed">;
+  at!: DateTime;
+  tool!: string;
+  toolVersion?: string;
+  notes?: Struct<{ code: string; path?: string; id?: string; count?: Int }>[];
+}
+
+/**
  * An image taken from a document. Of a document that is not frozen, it is a part (`document`),
  * deleted with it, and `md` links to it as `images/<name>/<name>`. Of a frozen document, it is a
  * loose image (`of`, the document's end `looseImages`): an object of its own that the module
@@ -421,6 +460,13 @@ export class Image {
  *   `dms:returnToChannel` takes them back. Held by the channel, which is never frozen, so that a
  *   released document frozen later blocks neither the link's end nor the channel's delete; deleting
  *   the channel ends the links. Linked and unlinked by the module's carriers only.
+ * - `einvoiceDetection` (since 0.7.0-alpha.15, first form): when true, documents of the channel
+ *   (linked at `channel`, or lying in `channelRoom`) with content of the media type
+ *   `application/xml`, `text/xml` or `application/pdf` get `dms:EInvoicePending` with each new
+ *   content, for a drone that reads e-invoices. Off when absent. Set by `dms:createChannel` or
+ *   written by whoever may write the channel (a channel admin). Turning it on attaches nothing to
+ *   documents already stored (`dms:retry` with `what: "einvoice"` does, per document); turning it
+ *   off detaches nothing: work attached stays until it is finished or started again.
  * - `formerRooms` (since 0.7.0-alpha.6): the rooms an adopted channel lay in before
  *   `dms:adoptChannel` moved it, while documents of the channel may still lie there by a placement
  *   of their own (from `dms:import`); emptied once they are through (`dms:adoptChannel` with `next`,
@@ -437,6 +483,7 @@ export class Channel {
   ingestTypes?: string[];
   ingestRooms?: string[];
   formerRooms?: string[];
+  einvoiceDetection?: boolean;
   channelReaders!: Ref<Carrier, "readableChannels">[];
   channelReleased!: Ref<Document, "releasedFrom", "0..1">[];
   @indexed state!: Enum<"active" | "paused" | "failing" | "retired">;

@@ -1,4 +1,4 @@
-//! `createChannel {name, kind, parent?, location?, description?} -> {id, room}`
+//! `createChannel {name, kind, parent?, location?, description?, einvoiceDetection?} -> {id, room}`
 //!
 //! Three steps, all in the one order of the call. As the carrier `rooms`: a room for the channel
 //! under `dms`, linked to its parent. In the caller's identity: the channel, created directly in
@@ -69,6 +69,18 @@ pub fn create_channel(caller: &dyn Host, rooms: &dyn Host, system: &dyn Host, pa
             "give the path or device without user and password; credentials belong to the importer's configuration",
         ));
     }
+    // the reading of e-invoices in the channel's documents: off unless given as true
+    let einvoice = match params.get(crate::einvoice::SWITCH) {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(bad_param(
+                crate::einvoice::SWITCH,
+                "expected true or false",
+                "give true to have the channel's documents read for e-invoices, or leave it out",
+            ));
+        }
+    };
     let module = module_room(rooms)?;
     if let Some(p) = parent_param
         && p != module
@@ -100,6 +112,9 @@ pub fn create_channel(caller: &dyn Host, rooms: &dyn Host, system: &dyn Host, pa
     }
     channel.insert("kind".into(), json!(kind));
     channel.insert("state".into(), json!(STATE_ACTIVE));
+    if einvoice {
+        channel.insert(crate::einvoice::SWITCH.into(), json!(true));
+    }
     let mut types = Map::new();
     types.insert(CHANNEL.into(), Value::Object(channel));
     let ops = vec![json!({ "op": "create", "ref": source_ref, "room": room, "types": types })];

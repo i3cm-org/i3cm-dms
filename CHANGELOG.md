@@ -4,6 +4,41 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.15 (unreleased)
+
+### Added
+
+- **Reading e-invoices, first form** (the calls may still change before 0.7.0). `dms` keeps only the
+  state of the work; the drone reads the invoice and writes its data into another module's type
+  with its own rights there (no invoice data type in `dms`).
+  - `dms:Channel` has the switch `einvoiceDetection` (boolean, off when absent), a parameter of
+    `createChannel` and written like `description` by whoever may write the channel.
+  - The work type `dms:EInvoicePending` (`sha256`; `@noFreeze`, `@retries(3)`, failure context
+    `dms:einvoice`, failure type `dms:EInvoicePendingFailure`) is attached by the content hook to a
+    document that is not frozen, with content of `application/xml`, `text/xml` or
+    `application/pdf`, in a channel whose switch is on (the document links the channel, or lies in
+    its room). New content moves it to the new hash, or takes it off when the switch is off or the
+    media type is another; a log of the current content stops it.
+  - The log `dms:EInvoiceLog` (`sha256`, `outcome`: `found` | `none` | `failed`, `at`, `tool`,
+    `toolVersion`, `notes`).
+  - The named filter `einvoice` (work list), the drone profile `dms:einvoiceReader` and the
+    operation `finishEInvoice {id, outcome, contentHash, tool?, toolVersion?, notes?}`, which
+    writes the log and takes the work off; a repeat after that is `dms.einvoice_closed` (409,
+    final); an id the caller cannot read is `object.not_found`.
+  - `retry` with `what: "einvoice"` attaches the work for the current content (whatever the
+    switch says), with the new errors `dms.not_einvoice_media` (422) and `dms.einvoice_frozen`
+    (409); `dismiss` with `what: "einvoice"` answers `dms.not_given_up`.
+  - Turning the switch on gives documents already stored no work; turning it off takes no work
+    off. A failure discarded in the kernel's failure list leaves no log.
+  - Clerks may delete, and the module's carrier keeps, the new types; `dms:preparationResponsible`
+    reads them with their versions and resolves their failures. A module that freezes documents
+    of `dms` needs `freeze` on `dms:EInvoiceLog`.
+
+### Changed
+
+- The text of the error `dms.failure_open` names the work in general (it is now answered for
+  unpacking and for the reading of e-invoices).
+
 ## 0.7.0-alpha.14 (unreleased)
 
 ### Documentation

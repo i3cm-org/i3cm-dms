@@ -140,6 +140,24 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   that freezes documents of `dms` needs `freeze` on `dms:UnpackLog` (and on
   `dms:UnpackPendingFailure`) as well; moving one needs `place`/`remove` on the
   failure type (the work type and the log move with their host).
+- `dms:EInvoicePending` (since 0.7.0-alpha.15, first form): attached to a
+  document, `sha256`: work to do, read the e-invoice in the content with this
+  hash. `@noFreeze`, `@movesWithHost`, `@retries(3)`, failure context
+  `dms:einvoice` (failure type `dms:EInvoicePendingFailure`). Attached by the
+  content hook in a channel whose `einvoiceDetection` is `true`, to documents
+  of `application/xml`, `text/xml` and `application/pdf`, and by `retry` with
+  `what: "einvoice"`; detached by `finishEInvoice`. A drone locks documents by
+  the named filter `einvoice`.
+- `dms:EInvoiceLog` (since 0.7.0-alpha.15, first form): attached to a document,
+  the last reading that came through: `sha256`, `outcome` (`found`, `none`,
+  `failed`; indexed), `at`, `tool`, `toolVersion`, `notes` (as in
+  `dms:UnpackLog`). Moves and freezes with the document. The invoice data is
+  no type of `dms`. As for unpacking, deleting a document needs `delete` on
+  each of these types it carries (clerks and the carrier have it), freezing one
+  `freeze` on `dms:EInvoiceLog` (and the failure type), moving one
+  `place`/`remove` on the failure type.
+- `einvoiceDetection` (since 0.7.0-alpha.15) at `dms:Channel`: boolean, off when
+  absent; the switch for the reading of e-invoices in the channel's documents.
 - `archiveSha256` (since 0.7.0, indexed) at a part: the hash of the archive's
   content the part was stored or confirmed for; replaces `archiveRun`, which
   `upgradeStock` ends (deprecated).
@@ -314,6 +332,7 @@ the lists like any other.
 | `needsMdDoclingAfter` | `dms:RenderRecord` | docling after an earlier stage, current work: PDFs with `md` from their text layer (judged `ok` or `poor`), and PDFs and images with `md` from OCR of an earlier version judged `ok` or `poor`; not tried by docling yet or `failed` fewer than three times; no record of the backlog |
 | `needsMdDoclingBacklog` | `dms:RenderRecord` | docling after an earlier stage, backlog: PDFs and images with `md` whose record is marked `doclingBacklog`, whatever their stage; not tried by docling yet or `failed` fewer than three times |
 | `unpack` | `dms:UnpackPending` | archives (ZIP, tar, gzip, 7z: `application/zip`, `application/x-zip-compressed`, `application/x-tar`, `application/gzip`, `application/x-gzip`, `application/x-gtar`, `application/x-compressed-tar`, `application/x-7z-compressed`) to be unpacked; the kernel leaves out those with an open failure or in their waiting time; for unpackers (since 0.7.0; replaces `needsUnpack`) |
+| `einvoice` | `dms:EInvoicePending` | documents to be read for an e-invoice (`application/xml`, `text/xml`, `application/pdf` in a channel whose switch `einvoiceDetection` is on, or started by `retry`); the kernel leaves out those with an open failure or in their waiting time; for drones with `dms:einvoiceReader` (since 0.7.0-alpha.15) |
 | `stored` | `dms:Document` | every document with content; only for the hook `onGone` |
 
 A record is in a family's list while its document has no `md`

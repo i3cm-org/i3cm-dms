@@ -1,6 +1,6 @@
 //! Inbound channels (`dms:Channel`): the streams through which documents arrive.
 //!
-//! * `createChannel {name, kind, parent?, location?, description?} -> {id, room}`: a channel with its
+//! * `createChannel {name, kind, parent?, location?, description?, einvoiceDetection?} -> {id, room}`: a channel with its
 //!   own room directly under the module room (see [`crate::source`], which makes both).
 //! * `setChannelState {channel, state} -> {channel, state, previous}`: `active`, `paused` or
 //!   `retired`, written in the caller's identity (the kernel checks `write` on the channel).
@@ -638,7 +638,7 @@ pub fn carrier_module(system: &dyn Host, account: &str) -> Option<String> {
 
 /// The attributes another module's carrier may give a new channel of its facet type (see
 /// [`guard_channel`]); everything else is the module's.
-pub const FACET_CREATE_KEYS: [&str; 5] = ["name", "kind", "state", "description", "location"];
+pub const FACET_CREATE_KEYS: [&str; 6] = ["name", "kind", "state", "description", "location", crate::einvoice::SWITCH];
 
 /// The explicit types of an object view outside `dms` (those in `types`, not the implied ones of
 /// `parts`), without the task part (`tasks:Task`), which names no owner: the types by which
@@ -1243,7 +1243,7 @@ fn managed(what: &str) -> String {
     error(
         "dms.channel_managed",
         "this part of a channel is set by the module only",
-        json!({ "what": what, "hint": "channelRoom, kind, ingestTypes, ingestRooms and formerRooms are set by createChannel and adoptChannel; the state through setChannelState; name, description, location and channelReaders may be written" }),
+        json!({ "what": what, "hint": "channelRoom, kind, ingestTypes, ingestRooms and formerRooms are set by createChannel and adoptChannel; the state through setChannelState; name, description, location, einvoiceDetection and channelReaders may be written" }),
     )
 }
 

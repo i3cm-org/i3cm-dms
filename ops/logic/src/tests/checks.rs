@@ -192,7 +192,8 @@ fn file_moves_as_the_carrier() {
             "dms:Image",
             "dms:Rendition",
             "dms:UnpackAttempt",
-            "dms:UnpackPendingFailure"
+            "dms:UnpackPendingFailure",
+            "dms:EInvoicePendingFailure"
         ]
     );
     let rendered = doc(json!({ "types": [{ "type": "dms:Document" }, { "type": "dms:Rendition" }] }));

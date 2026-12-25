@@ -22,7 +22,9 @@
 //! * `releaseFromChannel` and `returnToChannel` take a document out of its channel into a room, and
 //!   back, for the carrier of the module that adopted the channel (see [`release`]);
 //!   `releaseChannel` gives such a channel up again.
-//! * `retry` starts rendering or unpacking of a document again; `sweepRecords` deletes records
+//! * `finishEInvoice` closes the reading of an e-invoice at a document that carries
+//!   `dms:EInvoicePending` with its log `dms:EInvoiceLog` (see [`einvoice`]).
+//! * `retry` starts rendering, unpacking or the reading of an e-invoice of a document again; `sweepRecords` deletes records
 //!   whose document is gone, and loose images and parts whose whole is gone.
 //! * `alignRooms` puts the loose images and parts of documents into the rooms of their whole.
 //! * Hooks: `onContent` (new content: records, `dms:UnpackPending` of an archive, derived results discarded), `onText`
@@ -45,6 +47,7 @@ pub mod channel;
 pub mod content;
 pub mod declared;
 pub mod docling;
+pub mod einvoice;
 pub mod fault;
 pub mod file;
 pub mod gone;
@@ -70,6 +73,7 @@ use serde_json::{Value, json};
 pub use archives::{check_archives, on_unpack_detached};
 pub use channel::{adopt_channel, guard_channel, may_ingest, my_channels, report_channel, set_channel_state, upgrade_channels};
 pub use content::{guard_document, on_content, on_content_at};
+pub use einvoice::finish_einvoice;
 pub use fault::resolve_channel;
 pub use gone::on_gone;
 pub use import::import;
@@ -122,6 +126,12 @@ pub const UNPACK_PENDING: &str = "dms:UnpackPending";
 pub const UNPACK_FAILURE: &str = "dms:UnpackPendingFailure";
 /// The last unpacking of an archive that came through.
 pub const UNPACK_LOG: &str = "dms:UnpackLog";
+/// Work to do at a document: read the e-invoice in its content (see [`einvoice`]).
+pub const EINVOICE_PENDING: &str = "dms:EInvoicePending";
+/// The failure type the kernel generates for `dms:EInvoicePending` and attaches after the last attempt.
+pub const EINVOICE_FAILURE: &str = "dms:EInvoicePendingFailure";
+/// The last reading of an e-invoice that came through.
+pub const EINVOICE_LOG: &str = "dms:EInvoiceLog";
 /// The mark of an object that `upgradeStock` passed over because writing it failed.
 pub const UPGRADE_FAILURE: &str = "dms:UpgradeFailure";
 
@@ -352,6 +362,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.not_given_up"
         | "dms.not_final"
         | "dms.unpack_closed"
+        | "dms.einvoice_closed"
+        | "dms.einvoice_frozen"
         | "dms.failure_open"
         | "dms.archive_frozen"
         | "dms.archive_without_work"
@@ -406,6 +418,7 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.nesting_limit"
         | "dms.unpack_payload"
         | "dms.unpack_outcome"
+        | "dms.not_einvoice_media"
         | "dms.too_deep"
         | "dms.bad_parent" => 422,
         _ => 400,

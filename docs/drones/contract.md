@@ -47,13 +47,14 @@ room below it.
 | Profile | Use | Rights in plain words |
 |---|---|---|
 | `dms:renderer` | drone | read documents and images everywhere, `derive` on documents (write their derived texts), read and write rendering records in the work room |
+| `dms:einvoiceReader` | drone | since 0.7.0-alpha.15: read documents everywhere, read and write the work type `dms:EInvoicePending` (lock it, report failures to the kernel), read `dms:EInvoiceLog`; writes no document (section 10). The invoice data goes into another module with the rights the drone has there. |
 | `dms:unpacker` | drone | read documents everywhere, `derive` on documents; since 0.7.0 read and write the work type `dms:UnpackPending` (lock it, report failures to the kernel) and read `dms:UnpackLog` (before 0.7.0: read and write unpacking records in the work room). Places as many parts as an archive holds: give it to trusted agents only. |
 
 ## 3. Feature set drone
 
 | Feature | Operations | Kernel parts used |
 |---|---|---|
-| **drone** | `render`, `addParts`, `finishUnpack` | named filters, locks (`POST /v1/locks`, `I3cm-Lock`), upload tickets |
+| **drone** | `render`, `addParts`, `finishUnpack`, `finishEInvoice` (section 10) | named filters, locks (`POST /v1/locks`, `I3cm-Lock`), upload tickets |
 
 The feature **drone** is used by drones only. Its skip reasons describe the drone's own work list,
 not the state of a stored item. Storing never waits for a drone: a client that stores documents is
@@ -551,6 +552,7 @@ The other cases, in short:
 | 0.7.0-alpha.9 | No change of the calls. Section 9.2: on kernel 0.13.0-alpha.3 and later a drone may run one archive's unpacking in one kernel transaction (`POST /v1/transactions`, `addParts` and `finishUnpack` with `?transaction=<id>`); rules for it (any `dms` error aborts it except temporary conflicts, a ticket is used once, `fail` only after the end, the object limit counts rendering records, mapping of `tx.too_large` and `tx.expired`, inner archives one after another). The path without a transaction stays valid. |
 | 0.7.0-alpha.10 | `render`, `addParts` and `finishUnpack` answer an id the caller cannot read (unknown, deleted, or not readable for it) with one answer, `object.not_found` (404, `params: {id}`, no hint), before the caller's rights and the document's state; an account without the drone's profile no longer gets `done: "document_gone"` or `rights.denied` for an id it cannot read. `render` answers `done: "document_gone"` only to a renderer that still reads its own rendering record (section 4, [Gone documents](#gone-documents)); `addParts` and `finishUnpack` answer a gone archive always `object.not_found`; a drone with its profile reads that 404 as `done`. `addParts` and `finishUnpack` ask `derive` before the archive's state, and `write` on `dms:UnpackPending` as soon as the archive carries the type (`dms.not_an_archive`, `dms.unpack_closed`, `dms.failure_open`, `done: "no_content"` stay answers for the unpacker). |
 | 0.7.0-alpha.11 | Section 9.4: `finishUnpack` of a large archive goes over several calls. A new answer `{id, more: true, next, counted}` asks for the same call again with `next`; the count takes 5,000 parts per call, all parts are counted (no `count.partial` any more), only the last call writes the log and detaches `dms:UnpackPending`, and a repeat with the same `next` gives the same answer. New parameter `next`, refused with `dms.bad_params` when it is not of the archive's current content. The parts of earlier content are found by a query (`archiveId`), not by reading every part; `addParts` reads only the parts it replaces. Each counting call stays within the kernel's 10 s limit for module code, with or without a transaction. Limit of 25,000 parts per archive, 10,000 inside a transaction (`archive.too_large` beyond), because the kernel's checks after the last call's detach grow with the parts; the HTTP client waits at least 60 s for the last call. Drones must know `more` before the module is updated: an older drone takes the archive again and again without a counted failure. |
+| 0.7.0-alpha.15 | Section 10, first form: reading e-invoices. New work list `einvoice` on the work type `dms:EInvoicePending`, attached in channels whose switch `einvoiceDetection` is on to documents of `application/xml`, `text/xml` and `application/pdf`; new profile `dms:einvoiceReader`; new operation `finishEInvoice {id, outcome: found \| none \| failed, contentHash, tool?, toolVersion?, notes?}` writing `dms:EInvoiceLog`; new error `dms.einvoice_closed` (409, final). The data read is written by the drone into another module's type. |
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
 | 0.6.0-alpha.5 | Section 4, `addParts`: an entry without `ticket` is a query (`path`, `sha256`, `size`, `mediaType`, `filename`?), answered `kept: true` (confirmed for the current run) or `needsUpload: true`; nothing created or deleted for it; uploads and queries mix in one call of at most 50 entries; an older `dms` refuses a query with `dms.bad_params`, `param` `ticket`. Section 6: new content no longer waits for a drone's lock (the known limit of 0.6.0-alpha.4 is gone): the record is stale, the drone on the earlier content gets `dms.content_changed`, the work lists offer the record by the document's mark `contentPending`, and the next call with the current content resets it. The mark is set and emptied by the module only (`dms.document_managed`). A record taken by the mark for a tool family that does not handle the current media type is answered `done: "content_changed"` (reset, nothing stored), a stale archive inside an unfinished one `done: "archive_waiting"`. Answers of `addParts` keep the order of `parts`; a query's `size` and `mediaType` are checked but not compared, a confirmed part counts with its stored size; a call of queries only resets a stale record and opens an attempt (a new version of the record), one that changes nothing writes nothing; `finishUnpack` `ok` only after every `needsUpload` entry is uploaded. |
@@ -910,3 +912,100 @@ The errors are those of `addParts`, and 422 `dms.unpack_outcome`, `dms.unpack_pa
   open failure (`dms.failure_open`) and a frozen archive (`dms.archive_frozen`).
 - **Frozen archives** are not unpacked: they get no work type. Archives frozen before 0.7.0 keep
   their parts and their unpacking record of an earlier version, read only.
+
+## 10. Reading e-invoices
+
+Since module 0.7.0-alpha.15, in a **first form**: the calls below may still change before 0.7.0.
+`dms` keeps only the state of the work. Reading an e-invoice (an XML invoice, or one embedded in a
+PDF) is the drone's work, and **the data it reads is no type of `dms`**: the drone writes it into
+the type of the module that keeps invoice data (for example `einvoice:Data`), attached to the
+document, with its own rights in that module. `dms` neither reads nor checks that data.
+
+### 10.1 Which documents get the work
+
+| What | Where | Meaning |
+|---|---|---|
+| `einvoiceDetection` | attribute of `dms:Channel` | the switch: when `true`, documents of the channel get the work with each new content. Off by default (absent). Set with `createChannel` or written by whoever may write the channel (client contract). |
+| `dms:EInvoicePending {sha256}` | attached to the document | work to do: read the content with this hash. It holds the document open for freezing (`@noFreeze`). |
+| `dms:EInvoicePendingFailure` | attached by the kernel | the work failed for good (after the last attempt, or at once with `final`). Resolved in the kernel's failure list (failure context `dms:einvoice`). |
+| `dms:EInvoiceLog {sha256, outcome, at, tool, toolVersion?, notes?}` | attached to the document | the last reading that came through: written by `finishEInvoice`. |
+
+`dms` attaches the work when a document that is not frozen gets content of the media type
+`application/xml`, `text/xml` or `application/pdf` and lies in a channel whose switch is on: the
+document links the channel (`channel`) or lies in the channel's own room (documents that another
+module stores into a channel it adopted lie there without the link). The choice is coarse on
+purpose: a PDF without an embedded invoice ends with the outcome `none`. New content moves the
+work to the new hash; a log of the current content means the work is done, and the same bytes
+written again get no new work. With the switch off, or with another media type, new content takes
+the work of the earlier content off. Turning the switch on gives documents already stored no work
+(a clerk starts them one by one with `retry`, `what: "einvoice"`); turning it off takes no work
+off: what is attached stays until it is finished or started again.
+
+### 10.2 Taking work
+
+1. **Lock documents** of the named filter `einvoice`:
+   `POST /v1/locks {"filter": "@dms:einvoice", "limit": 5}`. The kernel leaves out a document with
+   an open failure or in its waiting time after a failed attempt; a lock by this filter that
+   expires while the work type hangs counts an attempt.
+2. **Read the document** (`GET /v1/objects/<id>`) and its content: `sha256:` followed by the
+   `sha256` of its `dms:EInvoicePending` is the `contentHash` of `finishEInvoice`.
+3. **Write the invoice data** into the other module's type, with the drone's rights there, when an
+   e-invoice is found. That write is the other module's business; `dms` does not take part in it.
+4. **Call `finishEInvoice`** with the lock (`I3cm-Lock: lk_…`), then **release the lock**.
+5. **A failed attempt** (the drone could not finish, for a reason that may pass) goes to the
+   kernel, not to `dms`: `POST /v1/objects/<id>/fail {"type": "dms:EInvoicePending",
+   "message": "…", "final"?: true}`, then release the lock. Without `final` the kernel counts the
+   attempt (three in all). The `message` carries a fixed code (such as `einvoice.timeout`,
+   `einvoice.read_refused`), never a name or a value from the document. An invoice that cannot be
+   read is no failed attempt: it is the outcome `failed` of `finishEInvoice`.
+
+While the drone holds its lock, new content of the document cannot arrive (the writer gets
+`lock.held`): keep the lock short.
+
+### 10.3 `finishEInvoice`
+
+```json
+{"id": "<document id>", "contentHash": "sha256:<hex>", "outcome": "found" | "none" | "failed",
+ "tool"?: "…", "toolVersion"?: "…",
+ "notes"?: [{"code": "einvoice.invalid", "path"?: "…", "id"?: "…", "count"?: 1}]}
+```
+
+Answer: `{"id", "outcome"}`, or `{"id", "done": "no_content"}`.
+
+- `found`: an e-invoice was read (and the drone wrote its data); `none`: the content holds no
+  e-invoice (note `einvoice.none` if wanted); `failed`: it holds one that cannot be read, such as
+  one that is invalid (note `einvoice.invalid`). All three are final results of the reading.
+- In one order: `dms:EInvoiceLog` written (attached or replaced) with the hash, the outcome, the
+  time, the tool (`unknown` when none is named) and the notes, and `dms:EInvoicePending`
+  detached. The document leaves the list.
+- **Notes** as in `finishUnpack` (9.4): at most 100, `{code, path?, id?, count?}`, fixed codes of
+  the drone (lower case, dots, underscores), never a name or value from the document.
+- **Read first**: an id the caller cannot read (unknown, deleted, or not readable for it) is
+  `object.not_found` (404) before anything else; a drone with its profile reads it as `done`.
+- A document whose content was removed is answered `done: "no_content"`, and `dms` takes the work
+  type off (not while a failure is open).
+
+| Error | Status | Drone |
+|---|---|---|
+| `object.not_found` | 404 | done: release the lock, report nothing |
+| `dms.einvoice_closed` | 409 | done, final: the reading was closed (also a repeat after a lost answer) or the document is not up for reading; release the lock, report nothing |
+| `dms.content_changed` | 409 | the content changed outside the lock; release the lock, report nothing: the document comes back with the new hash |
+| `dms.failure_open` | 409 | the kernel's failure stands; release the lock, report nothing |
+| `rights.denied` | 404 | stop: the account lacks `write` on `dms:EInvoicePending` (profile `dms:einvoiceReader`) |
+| `dms.bad_params` | 400 | stop: the drone's own error (`outcome`, `contentHash`, `notes`) |
+| `lock.held` | 409 | another holder's lock: release the own lock, report nothing, wait until `params.expires` |
+
+### 10.4 After the drone
+
+- **A failure for good** stays until someone with the right resolves it in the kernel's failure
+  list (`POST /v1/failures/{id}/dms:EInvoicePending/retry` or `…/discard`). A discard takes the
+  failure and the work off and writes no log (unlike unpacking): the same bytes written again then
+  get the work again. `dms:dismiss` with `what: "einvoice"` is refused (`dms.not_given_up`) and
+  names these routes.
+- **`retry` with `what: "einvoice"`** (a clerk in a room of the document, or
+  `dms:preparationResponsible`) attaches the work for the current content and takes the log off,
+  whatever the channel's switch says; it refuses an open failure (`dms.failure_open`), a frozen
+  document (`dms.einvoice_frozen`, 409) and another media type (`dms.not_einvoice_media`, 422).
+- **Freezing**: a document cannot be frozen while it carries the work type. A module that freezes
+  documents of `dms` needs `freeze` on `dms:EInvoiceLog` (and on `dms:EInvoicePendingFailure`
+  while a failure stands) as well as on `dms:Document`.

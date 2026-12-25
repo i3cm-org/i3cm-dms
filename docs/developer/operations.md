@@ -455,6 +455,33 @@ current content whose content is that of the archive or of an archive above it (
 with `archive.recursive` (a circle of archives), and `{code: "archive.nesting_limit", path}` for
 each part that carries a log with that note.
 
+### `finishEInvoice` (since 0.7.0-alpha.15, first form)
+
+`{id, outcome, contentHash, tool?, toolVersion?, notes?}` → `{id, outcome}` or
+`{id, done: "no_content"}`
+
+Closes the reading of an e-invoice at a document that carries `dms:EInvoicePending`, for a drone
+with `dms:einvoiceReader` (list `einvoice`). `outcome` is `found`, `none` or `failed` (an invoice
+that cannot be read; a failed attempt goes to the kernel, `POST /v1/objects/{id}/fail` with
+`type: "dms:EInvoicePending"`). `notes` as in `finishUnpack`. Checked in this order: the
+parameters (`dms.bad_params`); the document read as the caller (`object.not_found`); without
+content `done: "no_content"` (the work type detached unless a failure stands); the work type
+attached (`dms.einvoice_closed`, 409, final, also for a repeat after a lost answer); `write` on
+`dms:EInvoicePending` (`rights.denied`); no open failure (`dms.failure_open`); `contentHash` the
+current content and the content the work names (`dms.content_changed`). Then, as the carrier, in
+one order: `dms:EInvoiceLog` written (attached or replaced) with `sha256`, `outcome`, `at`,
+`tool` (`unknown` when none is named), `toolVersion` and `notes`, and `dms:EInvoicePending`
+detached. The data the drone read is not stored by `dms`: the drone writes it into another
+module's type with its own rights there.
+
+The content hook attaches the work to a document that is not frozen, with content of the media
+type `application/xml`, `text/xml` or `application/pdf`, in a channel whose `einvoiceDetection` is
+`true`: one the document links at `channel`, or one whose `channelRoom` the document lies in (read
+as the carrier: the document's rooms and the channels at their end `channel`). New content moves
+the work to its hash or, with the switch off or another media type, detaches it; a log of the
+current content stops it; the same bytes written again change nothing. Turning the switch on or
+off changes no document. See the drone contract, section 10.
+
 ### Scanners (since 0.7.0-alpha.3)
 
 A scanner is a channel of kind `scanner`, created with `createChannel` like any
@@ -1218,7 +1245,8 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 
 `{id, what}` → `{id, kept, more?}` or `{id, done}`
 
-Starts rendering (`what: "render"`) or unpacking (`what: "unpack"`) of the
+Starts rendering (`what: "render"`), unpacking (`what: "unpack"`) or, since
+0.7.0-alpha.15, the reading of an e-invoice (`what: "einvoice"`) of the
 document `id` again: it puts the document's record back to "not tried yet", so
 that the document is back in its work list, and clears what the earlier
 attempt stored. The caller reads the document and is a clerk in at least one of
@@ -1278,6 +1306,17 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
   "$I3CM/v1/modules/dms/ops/retry" -d '{"id": "<archive id>", "what": "unpack"}'
 # answers {"id": "<archive id>", "kept": 0, "more": true} while parts remain; call again
 ```
+
+With `what: "einvoice"` (since 0.7.0-alpha.15) the answer is `{id, sha256}`: as the carrier, in
+one order, `dms:EInvoicePending` is attached for the current content (or moved there) and the
+earlier `dms:EInvoiceLog` detached; nothing is written when the work of the current content stands
+already. The channel's switch is not asked. Refused: an open failure (`dms.failure_open`), a frozen
+document (`dms.einvoice_frozen`, 409), another media type than `application/xml`, `text/xml` and
+`application/pdf` (`dms.not_einvoice_media`, 422); a document without content loses the work type
+and is answered `done: "no_content"`. A caller who is no clerk in the document's rooms is
+recognised as `dms:preparationResponsible` by `history` on `dms:EInvoicePending` or
+`dms:EInvoiceLog`. `dismiss` with `what: "einvoice"` answers `dms.not_given_up`: given up, the
+reading is the kernel's failure, resolved in its failure list.
 
 ### `dismiss` (since 0.6.0-alpha.4)
 

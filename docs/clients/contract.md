@@ -294,6 +294,7 @@ below). Channels are never frozen.
 | `description?`, `location?` | shown only; `location` never holds credentials |
 | `channelRoom` | the channel's own room (opposite end at the room: `channel`). Only this end makes a room a channel's room |
 | `ingestTypes?`, `ingestRooms?` | what an ingester must be allowed to do to deliver into the channel: create an object of every type in `ingestTypes` (absent: `dms:Document`) in every room in `ingestRooms` (absent: the channel's `channelRoom`). No read right is required: an ingester may be blind. Absent on channels made with `createChannel`; set by `adoptChannel`, for a mailbox the mail module's types and the rooms in which its import actually creates mails. Checked by `mayIngest`, read by `myChannels`. A type that needs a host type (a facet) must be named together with its host: alone it can never be created, so no ingester could ever deliver into the channel; the module cannot check this at run time. |
+| `einvoiceDetection?` | since 0.7.0-alpha.15 (first form): when `true`, documents of the channel (linked at `channel`, or lying in its `channelRoom`) with content of the media type `application/xml`, `text/xml` or `application/pdf` get the work type `dms:EInvoicePending` with each new content, for a drone that reads e-invoices (drone contract, section 10). Off when absent. Set with `createChannel`, or written like `description` by whoever may write the channel (a channel admin for channels in the module room, the intake responsible for every channel). Turning it on gives documents already stored no work (`retry` with `what: "einvoice"` does, per document); turning it off takes no work off: work attached stays until it is finished or started again; new content after that gets none. |
 | `formerRooms?` | since 0.7.0-alpha.6: the rooms an adopted channel lay in before `adoptChannel` moved it, while its documents may still lie there by a placement of their own; emptied once they are through. Written by the module only (`dms.channel_managed` for anyone else) |
 | (managed) | `channelRoom`, `kind`, `ingestTypes` and `ingestRooms` decide who may deliver into the channel: only the module's carriers set them (in `createChannel`, `adoptChannel` and the upgrade; up to 0.7.0-alpha.2 also `createScanSource`). Any other change of them (an update that repeats the current value passes), a link or unlink of `channelRoom` (also for a channel the same order creates: a channel a writer creates directly has no room and takes nothing), attaching `dms:Channel` to an existing object, and a create of a channel together with other types (since 0.7.0-alpha.3 `dms:ScanSource` included), with ingest lists, or of the kind `mailbox` answer `dms.channel_managed` (409, `stop`). |
 | `channelReaders` | the accounts and groups that read the channel's documents: since 0.6.0-alpha.2 the module gives each of them an assignment of `dms:channelReader` at the channel's room (up to 0.7.0-alpha.2 `dms:sourceReader` at a scan source), and ends it when the reader is removed or the channel is deleted through `deleteChannel`. Set only on channels with a room made by `dms` (directly under the module room), and only by a channel admin (`create@dms:Channel` at the module room); any other link answers `dms.channel_managed` (409), a caller who cannot see the channel gets the kernel's answer for an unknown object. An adopted channel has no readers here: who reads it is answered by the module that owns the object. An invited agent cannot name readers (the kernel refuses module code to create rights for it). |
@@ -899,14 +900,16 @@ Creates an inbound channel with its own room directly below the module room (see
 
 ```json
 {"name": "…", "kind": "scanner", "parent"?: "<module room id>", "location"?: "…",
- "description"?: "…"}
+ "description"?: "…", "einvoiceDetection"?: true}
 ```
 
 Answer: `{"id": "<channel id>", "room": "<room id>"}`. Needs `dms:channelAdmin`. The channel starts
 `active`. `parent`, if given, must be the module room. `kind` is free (section 3.3 gives its form),
 except `mailbox` (the mail module's), whose channels carry a type of their own; `scanner` is taken
 since 0.7.0-alpha.3 (before, it was refused in favour of `createScanSource`);
-`location` must not hold credentials. Readers are named afterwards by linking the channel's
+`location` must not hold credentials. `einvoiceDetection` (since 0.7.0-alpha.15) switches the
+reading of e-invoices on for the channel's documents; absent or `false` leaves it off (anything but
+a boolean is `dms.bad_params`). Readers are named afterwards by linking the channel's
 `channelReaders`; a channel without readers opens a task (planned, section 3.3). Another module calls
 `createChannel` from its own operation and attaches its facet type in the same order.
 
@@ -919,7 +922,7 @@ by name.
 |---|---|---|---|
 | 200 | `{id, room}` | `done` | — |
 | 422 | `dms.bad_parent` | `stop` | — |
-| 400 | `dms.bad_params` (`location` with credentials, a `kind` of the wrong form, `readers` given) | `stop` | — |
+| 400 | `dms.bad_params` (`location` with credentials, a `kind` of the wrong form, `readers` given, an `einvoiceDetection` that is no boolean) | `stop` | — |
 | 404 | `rights.denied` | `stop` (names no object: an account-wide refusal) | — |
 
 #### `setChannelState` (since 0.6.0-alpha.1)
@@ -1073,14 +1076,18 @@ before creating, so that the list and the import answer alike. It is not part of
 
 #### `retry`
 
-Starts rendering or unpacking of a document again.
+Starts rendering, unpacking or (since 0.7.0-alpha.15) the reading of an e-invoice of a document
+again.
 
 ```json
-{"id": "<document id>", "what": "render"}
+{"id": "<document id>", "what": "render" | "unpack" | "einvoice"}
 ```
 
-Answer: `{"id", "kept", "more"?}` or `{"id", "done"}`. With `"what": "unpack"` and `more: true`,
-call again with the same parameters until `more` is absent.
+Answer: `{"id", "kept", "more"?}` or `{"id", "done"}`; with `"what": "einvoice"`
+`{"id", "sha256"}`. With `"what": "unpack"` and `more: true`, call again with the same parameters
+until `more` is absent. `einvoice` attaches `dms:EInvoicePending` for the current content and takes
+the earlier `dms:EInvoiceLog` off, whatever the switch of the document's channel says: this is the
+way to have documents read that were stored before the switch was turned on.
 
 **Repeat behaviour.** Each call resets again: a repeat throws away a result that later processing has
 already stored. Use an `Idempotency-Key`; repeat only on `more`.
@@ -1094,6 +1101,8 @@ already stored. Use an `Idempotency-Key`; repeat only on `more`.
 | 409 | `dms.bad_binding`, `dms.not_a_part` | `skip`, `bad_binding` | — |
 | 409 | `lock.held` | base reading: a drone holds the record, `wait` until `params.expires`, then `skip`, `locked` | no |
 | 422 | `dms.not_an_archive` | `skip`, `not_an_archive` | — |
+| 422 | `dms.not_einvoice_media` (`einvoice`: not `application/xml`, `text/xml` or `application/pdf`) | `skip`, `not_einvoice_media` | — |
+| 409 | `dms.einvoice_frozen`, `dms.failure_open` (`einvoice`: a frozen document; a failure open in the kernel's failure list) | `skip` | — |
 | 404 | `rights.denied` | `skip`, `rights_denied` | — |
 | 404 | `object.not_found` | `skip`, `not_found`; since 0.7.0-alpha.10 also for a deleted document whose records the caller does not read (a clerk in the module room or the preparation responsible who reads a record of it gets `done: "document_gone"`) | — |
 
@@ -1447,5 +1456,6 @@ each case's name:
 | 0.7.0-alpha.8 (2026-12-25) | `releaseChannel` between modules: the module that adopted a channel gives it up (section 3.3, "Giving a channel up"), with `dryRun` for its delete dialog. New error `dms.channel_active` (409); readers and released documents end in pages of 100 (`more`, `next`). `dms.source_in_use` and `dms.channel_foreign_documents` now carry status 409, as this contract named them; the module answered 400 before. |
 | 0.7.0-alpha.10 (2026-12-25) | **Security:** an id the caller cannot read (unknown, deleted, or not readable for it) gets one answer in every operation, before the caller's rights and the object's state (section 1, "Unknown and unreadable ids"): `object.not_found` (404, `params: {id}`, no hint) for documents. Before, `retry` and `dismiss` answered an unknown id with `rights.denied` or `done: "document_gone"` and an unreadable one with `object.not_found`, `render` added the hint `check the id` to an unknown id, `addParts` and `finishUnpack` answered an unknown id `done: "document_gone"` even to an account without the unpacker profile, `import` answered a channel the caller cannot read with `rights.denied` and an unknown one with `dms.bad_channel`, `import` with `room` told any caller whether the room is reserved or a channel's (now checked after the caller's create, so a caller without the right to create there gets the kernel's refusal), and `acceptFailure` accepted a mark the caller cannot read. `retry` and `dismiss` answer `done: "document_gone"` only to a clerk in the module room or the preparation responsible who reads a record of the document. `object.not_found` raised by the module carries status 404 (400 before). |
 | 0.7.0-alpha.12 (2026-12-25) | `dms:sourceReader` and `dms:sourceAdmin` give no rights (section 2). `upgradeStock`: the last answer adds `deprecatedProfiles: {sourceReader, sourceAdmin, ids?}`, and `next` may carry `deprecated` in the step that reports. `unmigratableIds` lists no assignment the caller cannot read. |
+| 0.7.0-alpha.15 | First form of reading e-invoices: the channel attribute `einvoiceDetection` (section 3.3; parameter of `createChannel`), `retry` with `what: "einvoice"` and its errors `dms.not_einvoice_media`, `dms.einvoice_frozen`; `dismiss` with `what: "einvoice"` answers `dms.not_given_up`. The drone side is section 10 of the drone contract. |
 | 0.7.0-alpha.13 (2026-12-25) | `upgradeStock`: `failedIds`, `unmarkedIds`, `openIds` and `unmigratableIds` name only what the caller can open (section 4.3); the counts stay tenant-wide. Stated: callers of the stock operations see ids of stock objects tenant-wide in `next`, in errors and in the failure marks. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

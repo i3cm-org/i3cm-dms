@@ -612,6 +612,21 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
 /// reason when the text starts with one, else `legacy.note` ([`crate::upgrade::legacy_note_code`]);
 /// the text itself is not kept.
 fn notes(params: &Value) -> Result<Vec<Value>, String> {
+    let mut out = note_list(params)?;
+    // the deprecated free text: a known earlier reason, else `legacy.note`; the text is not kept;
+    // not added beyond the limit or when its code is already among the notes
+    if let Some(code) = opt_str(params, "note")?.and_then(crate::upgrade::legacy_note_code)
+        && out.len() < MAX_NOTES
+        && !out.iter().any(|n| n["code"] == code)
+    {
+        out.push(json!({ "code": code }));
+    }
+    Ok(out)
+}
+
+/// The parameter `notes`: at most [`MAX_NOTES`] notes `{code, path?, id?, count?}` (also for
+/// `finishEInvoice`).
+pub(crate) fn note_list(params: &Value) -> Result<Vec<Value>, String> {
     let bad = || {
         bad_param(
             "notes",
@@ -655,14 +670,6 @@ fn notes(params: &Value) -> Result<Vec<Value>, String> {
             }
         }
         Some(_) => return Err(bad()),
-    }
-    // the deprecated free text: a known earlier reason, else `legacy.note`; the text is not kept;
-    // not added beyond the limit or when its code is already among the notes
-    if let Some(code) = opt_str(params, "note")?.and_then(crate::upgrade::legacy_note_code)
-        && out.len() < MAX_NOTES
-        && !out.iter().any(|n| n["code"] == code)
-    {
-        out.push(json!({ "code": code }));
     }
     Ok(out)
 }

@@ -1,4 +1,4 @@
-//! Operations `retry {id, what: "render" | "unpack"}`, `dismiss {id, what, note?}` and
+//! Operations `retry {id, what: "render" | "unpack" | "einvoice"}`, `dismiss {id, what, note?}` and
 //! `sweepRecords {after?}`, for clerks.
 //!
 //! `retry` starts the work on a document again: it resets the document's record so that the
@@ -33,9 +33,9 @@ use crate::records::{
 use crate::unpack::failure_open;
 use crate::view::{all_ends, attribute, content_sha, has_type, is_frozen, is_mail, listed, media_type, rooms_of};
 use crate::{
-    DOCUMENT, END_CONTAINER_OF, END_IMAGES, END_LOOSE_IMAGES, END_LOOSE_PARTS, END_OF, END_PARTS, Host, IMAGE, RENDER_RECORD, RENDITION,
-    UNPACK, UNPACK_FAILURE, UNPACK_LOG, UNPACK_PENDING, UNPACK_RECORD, bad_param, error, error_id, is_clerk_in, is_not_found, module_room,
-    opt_str, required, with_hint,
+    DOCUMENT, EINVOICE_FAILURE, EINVOICE_LOG, EINVOICE_PENDING, END_CONTAINER_OF, END_IMAGES, END_LOOSE_IMAGES, END_LOOSE_PARTS, END_OF,
+    END_PARTS, Host, IMAGE, RENDER_RECORD, RENDITION, UNPACK, UNPACK_FAILURE, UNPACK_LOG, UNPACK_PENDING, UNPACK_RECORD, bad_param, error,
+    error_id, is_clerk_in, is_not_found, module_room, opt_str, required, with_hint,
 };
 
 /// What `retry` does.
@@ -43,6 +43,8 @@ use crate::{
 pub enum What {
     Render,
     Unpack,
+    /// The reading of an e-invoice (since 0.7.0-alpha.15).
+    EInvoice,
 }
 
 /// A checked request of `retry`.
@@ -58,10 +60,11 @@ pub enum Retry {
 
 pub fn check_retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Retry, String> {
     let id = required(params, "id", "give the id of the document")?;
-    let what = match required(params, "what", "give what to start again: render or unpack")? {
+    let what = match required(params, "what", "give what to start again: render, unpack or einvoice")? {
         "render" => What::Render,
         "unpack" => What::Unpack,
-        _ => return Err(bad_param("what", "unknown kind of work", "use render or unpack")),
+        "einvoice" => What::EInvoice,
+        _ => return Err(bad_param("what", "unknown kind of work", "use render, unpack or einvoice")),
     };
     // the document as the caller reads it first: an id it cannot read is answered alike, whether
     // unknown, deleted or not readable for it
@@ -89,7 +92,13 @@ pub fn check_retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
     // say so rather than "denied" (the caller reads the document)
     let unpack_state = what == What::Unpack
         && (has_type(&view, UNPACK_PENDING) || has_type(&view, UNPACK_LOG) || has_type(&view, UNPACK_FAILURE) || log_sha(&view).is_some());
-    if !unpack_state && crate::records::find_record_ids(system, record_type(what), id)?.is_empty() {
+    let einvoice_state =
+        what == What::EInvoice && (has_type(&view, EINVOICE_PENDING) || has_type(&view, EINVOICE_LOG) || has_type(&view, EINVOICE_FAILURE));
+    let no_records = match record_type(what) {
+        Some(t) => crate::records::find_record_ids(system, t, id)?.is_empty(),
+        None => true,
+    };
+    if !unpack_state && !einvoice_state && no_records {
         return Err(no_record(id, what));
     }
     if is_responsible_for(caller, system, id, what)? {
@@ -138,15 +147,20 @@ fn unseen(caller: &dyn Host, system: &dyn Host, id: &str, what: What) -> Result<
 /// also of the archive's `dms:UnpackPending` or `dms:UnpackLog` (`history` on the document for
 /// these types). A document without any of them gives false: then only a clerk starts it again.
 pub fn is_responsible_for(caller: &dyn Host, system: &dyn Host, id: &str, what: What) -> Result<bool, String> {
-    if what == What::Unpack {
+    let on_document: &[&str] = match what {
         // since 0.7.0 on the archive itself: `history` on its work type or its log
-        for t in [UNPACK_PENDING, UNPACK_LOG] {
-            if caller.may(id, &format!("history@{t}")).unwrap_or(false) {
-                return Ok(true);
-            }
+        What::Unpack => &[UNPACK_PENDING, UNPACK_LOG],
+        What::EInvoice => &[EINVOICE_PENDING, EINVOICE_LOG],
+        What::Render => &[],
+    };
+    for t in on_document {
+        if caller.may(id, &format!("history@{t}")).unwrap_or(false) {
+            return Ok(true);
         }
     }
-    let type_ = record_type(what);
+    let Some(type_) = record_type(what) else {
+        return Ok(false);
+    };
     for r in crate::records::find_record_ids(system, type_, id)? {
         if caller.may(&r, &format!("history@{type_}")).unwrap_or(false) {
             return Ok(true);
@@ -181,11 +195,12 @@ pub fn check_sweep(caller: &dyn Host, params: &Value) -> Result<Option<String>, 
     Ok(after)
 }
 
-/// The record type of a kind of work.
-fn record_type(what: What) -> &'static str {
+/// The record type of a kind of work; none for the reading of e-invoices, which has no records.
+fn record_type(what: What) -> Option<&'static str> {
     match what {
-        What::Render => RENDER_RECORD,
-        What::Unpack => UNPACK_RECORD,
+        What::Render => Some(RENDER_RECORD),
+        What::Unpack => Some(UNPACK_RECORD),
+        What::EInvoice => None,
     }
 }
 
@@ -195,6 +210,7 @@ fn no_record(id: &str, what: What) -> String {
     let (what, label) = match what {
         What::Render => ("render", "rendering"),
         What::Unpack => ("unpack", "unpacking"),
+        What::EInvoice => ("einvoice", "e-invoice"),
     };
     error(
         "dms.no_record",
@@ -212,7 +228,7 @@ fn denied(id: &str) -> String {
     )
 }
 
-/// `retry {id, what: "render" | "unpack"} -> {id, kept, more?: true} | {id, done}`: the
+/// `retry {id, what: "render" | "unpack" | "einvoice"} -> {id, kept, more?: true} | {id, sha256} | {id, done}`: the
 /// checks of [`check_retry`], then as the carrier `system`, in one order:
 ///
 /// * `render`: the rendering record is reset
@@ -234,6 +250,7 @@ fn denied(id: &str) -> String {
 ///   archive with content and has no unpacking state and no parts is `dms.not_an_archive`; one that is
 ///   no archive any more (its content was replaced) loses its `dms:UnpackPending` and records once
 ///   its leftover parts are cleared, and keeps its texts and its log.
+/// * `einvoice` (since 0.7.0-alpha.15): see [`retry_einvoice`]; answered `{id, sha256}`.
 pub fn retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let (checked, answer) = start_retry(caller, system, params)?;
     if let Some(a) = answer {
@@ -246,6 +263,7 @@ pub fn retry(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Val
     match what {
         What::Render => retry_render(system, &id, &view),
         What::Unpack => retry_unpack(system, &id, &view),
+        What::EInvoice => retry_einvoice(system, &id, &view),
     }
 }
 
@@ -425,6 +443,7 @@ pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
     let (type_, kind, outcome_attr, note_attr, label) = match what {
         What::Render => (RENDER_RECORD, crate::task::Kind::Render, "mdOutcome", "mdNote", "rendering"),
         What::Unpack => return Err(dismiss_unpack(system, &id)),
+        What::EInvoice => return Err(dismiss_einvoice(system, &id)),
     };
     let records = find_records(system, type_, &id)?;
     if records.is_empty() {
@@ -480,6 +499,74 @@ pub fn dismiss(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<V
     let mut out = json!({ "id": id, "dismissed": true });
     crate::task::answer(&mut out, crate::task::sync(system, kind, r)?);
     Ok(out)
+}
+
+/// `dismiss` of the reading of an e-invoice: given up, it is the kernel's failure of
+/// `dms:EInvoicePending`, resolved in its failure list; the module dismisses nothing.
+fn dismiss_einvoice(system: &dyn Host, id: &str) -> String {
+    let failed = system.get(id).is_ok_and(|v| crate::einvoice::has_failure(&v));
+    let hint = if failed {
+        "discard the failure: POST /v1/failures/{id}/dms:EInvoicePending/discard (or …/retry to try again)"
+    } else {
+        "use retry to start it again, or wait for the work"
+    };
+    error(
+        "dms.not_given_up",
+        "the reading of an e-invoice is not dismissed by the module",
+        json!({ "id": id, "what": "einvoice", "hint": hint }),
+    )
+}
+
+/// `retry` of the reading of an e-invoice: an open failure of the kernel is `dms.failure_open`,
+/// a frozen document `dms.einvoice_frozen`; a document without content loses its work and is
+/// answered `done: "no_content"`; content of another media type than the ones read
+/// ([`crate::einvoice::MEDIA_TYPES`]) is `dms.not_einvoice_media`. Otherwise, as the carrier, in
+/// one order: `dms:EInvoicePending` for the current content attached (or moved there) and the
+/// earlier `dms:EInvoiceLog` detached. The switch of the document's channel is not asked: a clerk
+/// starts the reading of one document on purpose, also in a channel whose switch is off.
+fn retry_einvoice(system: &dyn Host, id: &str, view: &Value) -> Result<Value, String> {
+    use crate::einvoice::{
+        attach_pending as attach, detach_pending as detach, has_failure as failed, is_pending as pending, pending_sha as on,
+    };
+    if failed(view) {
+        return Err(crate::einvoice::failure_open(id));
+    }
+    if is_frozen(view) {
+        return Err(error(
+            "dms.einvoice_frozen",
+            "the e-invoice of a frozen document is not read again",
+            json!({ "id": id, "hint": "its log stays as it is" }),
+        ));
+    }
+    let Some(sha) = content_sha(view) else {
+        if pending(view) {
+            system.order(&json!([detach(id)])).map_err(locked)?;
+        }
+        return Ok(done(id, DONE_NO_CONTENT));
+    };
+    let media = if is_mail(view) { None } else { record_media_type(view) };
+    if !crate::einvoice::readable_media(media.as_deref()) {
+        return Err(error(
+            "dms.not_einvoice_media",
+            "the document's media type is not read for e-invoices",
+            json!({ "id": id, "mediaType": media, "hint": "only application/xml, text/xml and application/pdf are read" }),
+        ));
+    }
+    let mut ops = vec![];
+    if pending(view) {
+        if on(view) != Some(sha) {
+            ops.push(crate::einvoice::update_pending(id, sha));
+        }
+    } else {
+        ops.push(attach(id, sha));
+    }
+    if has_type(view, EINVOICE_LOG) {
+        ops.push(json!({ "op": "detach", "id": id, "type": EINVOICE_LOG }));
+    }
+    if !ops.is_empty() {
+        system.order(&Value::Array(ops)).map_err(locked)?;
+    }
+    Ok(json!({ "id": id, "sha256": sha }))
 }
 
 /// `dismiss` of an unpacking: since 0.7.0 an unpacking given up is the kernel's failure of

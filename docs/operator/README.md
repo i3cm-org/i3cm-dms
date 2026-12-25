@@ -36,6 +36,7 @@ render and unpack documents.
 | 0.7.0-alpha.11 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.12 (pre-release) | 0.13.0 or later; requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.13 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
+| 0.7.0-alpha.15 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -115,9 +116,20 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.7.0-alpha.13
+## Upgrading to 0.7.0-alpha.15
 
 > Not released yet; describes the state of the main line.
+
+Upgrade the module; no data changes and no new `upgradeStock` step, and nothing is switched on: the
+reading of e-invoices (first form) runs only in channels whose `einvoiceDetection` a channel admin
+sets to `true`, and only for content stored after that (a clerk's `retry` with
+`"what": "einvoice"` starts documents stored before, one by one). To use it, run an agent with the
+new profile `dms:einvoiceReader` (and the rights it needs in the module that keeps the invoice
+data) on the named filter `einvoice`; see the drone contract, section 10. A module that freezes
+documents of `dms` needs `freeze` on the new type `dms:EInvoiceLog` as well, and a document cannot
+be frozen while it carries `dms:EInvoicePending`.
+
+## Upgrading to 0.7.0-alpha.13
 
 From 0.7.0-alpha.12: upgrade the module; no data changes and no new `upgradeStock` step. The id
 lists of `upgradeStock` (`failedIds`, `unmarkedIds`, `openIds`, `unmigratableIds`) now name only

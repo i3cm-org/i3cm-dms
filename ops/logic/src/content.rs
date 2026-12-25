@@ -26,6 +26,12 @@
 //!    before 0.7.0 that has its unpacking record and neither type is left to `dms:upgradeStock`,
 //!    unless its content was replaced. The work type is the archive's own type, not a record a
 //!    drone locks: whoever writes content writes past no lock of an unpacker.
+//!
+//!    **E-invoices** (since 0.7.0-alpha.15): a document that is not frozen, with content of the
+//!    media type `application/xml`, `text/xml` or `application/pdf`, in a channel whose switch
+//!    `einvoiceDetection` is on, gets `dms:EInvoicePending` for the current hash, moved there when
+//!    it carries one, nothing when its `dms:EInvoiceLog` is of this content; with the switch off or
+//!    another media type, new content loses the work of earlier content (see [`crate::einvoice`]).
 //! 2. **Same or new content?** The kernel runs the hook on every content write, also of the same
 //!    bytes, and reports only the current hash. Each record keeps the hash of the content its work
 //!    is on (`inputSha256`, written when the record is created, reset, and with each result), and
@@ -232,6 +238,13 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
         } else if !wants_unpack && is_pending(&view) && !has_failure(&view) {
             ops.push(detach_pending(id));
         }
+    }
+
+    // the reading of e-invoices in a channel whose switch is on: the work for the current content
+    let (einvoice_ops, einvoice) = crate::einvoice::hook_ops(host, id, &view, media.as_deref(), new_hash)?;
+    ops.extend(einvoice_ops);
+    if einvoice {
+        created.push("einvoice");
     }
 
     if ops.is_empty() {

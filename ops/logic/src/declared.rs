@@ -14,12 +14,16 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::{CHANNEL, CHANNEL_FAULT, REJECTED_CASES, RENDITION, SCAN_SOURCE, UNPACK, UNPACK_LOG, UNPACK_PENDING};
+use crate::{
+    CHANNEL, CHANNEL_FAULT, EINVOICE_LOG, EINVOICE_PENDING, REJECTED_CASES, RENDITION, SCAN_SOURCE, UNPACK, UNPACK_LOG, UNPACK_PENDING,
+};
 
 /// Per attachable type of the module, its optional attributes (references left out).
 pub const OPTIONAL: &[(&str, &[&str])] = &[
     (UNPACK_PENDING, &[]),
     (UNPACK_LOG, &["toolVersion", "total", "notes"]),
+    (EINVOICE_PENDING, &[]),
+    (EINVOICE_LOG, &["toolVersion", "notes"]),
     (
         CHANNEL,
         &[
@@ -28,6 +32,7 @@ pub const OPTIONAL: &[(&str, &[&str])] = &[
             "ingestTypes",
             "ingestRooms",
             "formerRooms",
+            "einvoiceDetection",
             "failingSince",
             "lastErrorAt",
             "lastError",
