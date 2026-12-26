@@ -10,7 +10,8 @@ logic in `ops/logic` with unit tests, a thin component in `ops/component`.
 Operations are called with `POST /v1/modules/dms/ops/<name>` and a JSON object
 of parameters; files are uploaded first and passed by their pickup ticket
 (see [Files and tickets](#files-and-tickets)). The module interface is
-`i3cm:module@0.13.0` since 0.7.0-alpha.16 (with `blockers`: kernel 0.13.0-beta.1 or later; up to
+`i3cm:module@0.13.0` since 0.7.0-alpha.16 (with `blockers`: kernel 0.13.0-beta.1 or later, which
+lists the features `blockers` and `clone` the module names in `kernelFeatures`; up to
 0.7.0-alpha.15 `i3cm:module@0.11.0`). Each call is one order: if any step fails, nothing is written.
 The caller's rights are checked first; what callers may not do themselves the
 operations do as the carriers `system` (profile `keeper`), `rooms` (profile

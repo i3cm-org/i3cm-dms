@@ -58,11 +58,13 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
 
 ### Changed
 
-- **Kernel pin.** The CI checks the module against kernel main at commit `ac43f37` (release 0.13.0,
-  after 0.13.0-alpha.4, the first with the clone marks in its type library, typecat and model):
-  `kernel-ref`, the load check and `tools/catalog-check` name that commit, and the CI step "Same
-  kernel everywhere" reads the release of a commit from the kernel's workspace version. Move the
-  pin to the tag v0.13.0-beta.1 once it exists.
+- **Kernel pin.** The CI checks the module against the kernel tag v0.13.0-beta.1 (before:
+  v0.13.0-alpha.4): `kernel-ref`, the load check and `tools/catalog-check` (the tag's commit) name
+  it, and the CI step "Same kernel everywhere" compares it with `minKernel` in full. The WIT of
+  the component (`ops/wit/module.wit`) is the tag's, unchanged in its interface (comments only).
+- **`kernelFeatures: ["blockers", "clone"]`** in the module declaration: a kernel that does not
+  list both features under `GET /v1/version` refuses the package
+  (`module.kernel_feature_missing`).
 
 - **Live references protect what they point at.** Kernel 0.13.0-beta.1 refuses a whole order
   (`object.referenced`) that deletes an object a live object outside the order still points at.
@@ -111,10 +113,7 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
   whether the drone stored its data says the note. Until the target type of the data is settled, a
   drone reports `found` with the note `einvoice.data_not_stored`.
 - The component is built against `i3cm:module@0.13.0` (before: `0.11.0`). `minKernel` is
-  `0.13.0-beta.1`: an earlier kernel refuses the package with `module.kernel_too_old`. The CI
-  compares the release `minKernel` and its kernel pin belong to, so the pin stays on a
-  commit of release 0.13.0 before the beta (see "Kernel pin" above) until the beta is tagged. To do with the move of the pin to v0.13.0-beta.1: compare
-  the full version again (CI step "Same kernel everywhere", and the test of the kernel versions).
+  `0.13.0-beta.1`: an earlier kernel refuses the package with `module.kernel_too_old`.
 
 ### Assumptions (to be confirmed)
 
