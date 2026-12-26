@@ -21,18 +21,20 @@ jobs:
       tag-runner: github                 # tag builds on GitHub-hosted runners
       rust-toolchain: stable
       typecat: true
-      # The kernel the module is checked against: the tag v0.13.0-beta.1 (commit b331ed3), the
-      # minKernel of the module (types, typecat, the kernel's model, WIT i3cm:module@0.13.0).
-      kernel-ref: v0.13.0-beta.1
+      # The kernel the module is checked against: kernel commit 53181cf (release 0.13.0, ahead
+      # of 0.13.0-beta.1: the reference mark @weak in types, typecat and the kernel's model), of the
+      # release 0.13.0 that minKernel 0.13.0-beta.1 belongs to; WIT i3cm:module@0.13.0 unchanged
+      # since the tag v0.13.0-beta.1. Move this pin to the tag v0.13.0-beta.2 once it exists.
+      kernel-ref: 53181cf9fd17030374cf5aeff92b667a23cb6a1b
       # The required module tasks (the oldest release the module supports; the same package as in
       # kernel-model below): its types are in the catalog the module is checked against.
       module-deps: |
         https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.11/tasks-0.7.0-alpha.11.tar.gz 1dbbc0d0c70160b684bdf82280664aa1dcfd272a7f1182db43db2c8b2c94126a
 
   # Loads the module's part into the kernel's model, whose checks (hook ends, paths, profiles)
-  # typecat leaves to the kernel. minKernel in i3cm/module.ts, kernel-ref above, the kernel tag
-  # here and the rev of i3cm-core in tools/catalog-check/Cargo.toml (the tag's commit) name the
-  # same version; the job fails when they drift apart. It then asks the model for the module's
+  # typecat leaves to the kernel. minKernel in i3cm/module.ts, kernel-ref above, the kernel ref
+  # here and the rev of i3cm-core in tools/catalog-check/Cargo.toml name the same release (a tag,
+  # or a commit judged by the kernel's workspace version); the job fails when they drift apart. It then asks the model for the module's
   # clone rules.
   kernel-model:
     runs-on: ubuntu-latest
@@ -46,7 +48,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: i3cm-org/i3cm-base
-          ref: v0.13.0-beta.1
+          ref: 53181cf9fd17030374cf5aeff92b667a23cb6a1b
           path: .i3cm-kernel
           persist-credentials: false
       - name: Same kernel everywhere
@@ -56,8 +58,17 @@ jobs:
           [ "$want" = "$have" ] || { echo "::error::tools/catalog-check uses $want, the kernel checked out is $have"; exit 1; }
           min=$(sed -n 's/.*minKernel: "\([0-9][0-9a-z.-]*\)".*/\1/p' i3cm/module.ts)
           [ -n "$min" ] || { echo "::error::no minKernel in i3cm/module.ts"; exit 1; }
-          refs=$(sed -n 's/^ *\(kernel-ref\|ref\): \(v[0-9][0-9a-z.-]*\).*/\2/p' .github/workflows/ci.yml | sort -u)
-          [ "$refs" = "v$min" ] || { echo "::error::minKernel $min, kernel refs in ci.yml: $refs"; exit 1; }
+          # until the kernel tag the pin is a commit: the release both belong to is compared, the
+          # commit's by the kernel's workspace version; with a tag again, compare the full strings:
+          # [ "$refs" = "v$min" ]
+          refs=$(sed -n 's/^ *\(kernel-ref\|ref\): \(v[0-9][0-9a-z.-]*\|[0-9a-f]\{40\}\).*/\2/p' .github/workflows/ci.yml | sort -u)
+          [ -n "$refs" ] && [ "$(printf '%s\n' "$refs" | wc -l)" = 1 ] || { echo "::error::kernel refs in ci.yml differ: $refs"; exit 1; }
+          case "$refs" in
+            v*) release=${refs#v} ;;
+            *) [ "$refs" = "$have" ] || { echo "::error::kernel ref $refs, checked out $have"; exit 1; }
+               release=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' .i3cm-kernel/Cargo.toml) ;;
+          esac
+          [ "${release%%-*}" = "${min%%-*}" ] || { echo "::error::minKernel $min, kernel refs in ci.yml: $refs (release $release)"; exit 1; }
       - name: Catalog with the module's part
         env:
           # the required module tasks, the same package as module-deps of the job ci

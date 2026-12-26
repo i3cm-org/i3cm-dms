@@ -3,7 +3,6 @@ mod checks;
 mod clone;
 mod content;
 mod declared;
-mod departed;
 mod einvoice;
 mod fake;
 mod filters;
@@ -60,7 +59,7 @@ fn module_declares_carriers_operations_and_hook() {
         );
     }
     // hook handlers run only as hooks
-    for op in ["onContent", "onText", "onGone", "onCloned", "onCarrierGone"] {
+    for op in ["onContent", "onText", "onGone", "onCloned"] {
         assert!(
             flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}"], hookOnly: true }}"#)),
             "hook operation {op}"
@@ -102,9 +101,10 @@ fn module_declares_carriers_operations_and_hook() {
             && flat.contains(r#"stored: { type: "dms:Document", where: "_content.exists()" }"#),
         "filter hook on deleted documents"
     );
+    // the readers' links are weak: the kernel ends them when a reader is deleted, no hook
     assert!(
-        flat.contains(r#"{ type: "base:Carrier", on: "delete", phase: "after", op: "onCarrierGone" }"#),
-        "hook on deleted carriers"
+        !flat.contains("onCarrierGone") && !flat.contains(r#"type: "base:Carrier""#),
+        "no hook on carriers"
     );
     // `source` is a datum of the document: the kernel asks for write on it, the module adds no hook
     assert!(
@@ -212,7 +212,7 @@ fn binders_hold_their_documents_in_items() {
     let deco = &types[types[..from].rfind("@ns(").unwrap()..from];
     assert!(deco.trim().starts_with(r#"@ns("dms") @noFreeze"#), "a binder never freezes: {deco}");
     // the document keeps `concerns` as its own datum
-    assert!(types.contains(r#"concerns!: Ref<AnyObject, "documents">[];"#));
+    assert!(types.contains(r#"@weak concerns!: Ref<AnyObject, "documents">[];"#));
 
     let aspects = flat_of(include_str!("../../../i3cm/aspects/documents.ts"));
     let view = &aspects[aspects.find(r#"export const binders = aspect("binders""#).unwrap()..];
@@ -363,9 +363,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.7.0-alpha.16", minKernel: "0.13.0-beta.1""#));
+    assert!(flat.contains(r#"version: "0.7.0-alpha.17", minKernel: "0.13.0-beta.1""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.7.0-alpha.16""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.7.0-alpha.17""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's
@@ -627,7 +627,10 @@ fn work_lists_leave_out_no_frozen_document() {
 fn the_kernel_versions_agree() {
     let module = include_str!("../../../i3cm/module.ts");
     let min = module.split(r#"minKernel: ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
-    let tag = format!("v{min}");
+    // until the next kernel pre-release is tagged, the checks pin a commit of the release
+    // `minKernel` belongs to (with the reference mark `@weak`); the CI reads the commit's release
+    // from the kernel's workspace version
+    let base = min.split('-').next().unwrap();
     let ci = include_str!("../../../.github/workflows/ci.yml");
     let refs: Vec<&str> = ci
         .lines()
@@ -637,25 +640,30 @@ fn the_kernel_versions_agree() {
         })
         .map(|r| r.split('#').next().unwrap().trim())
         .collect();
-    assert_eq!(refs, [tag.as_str(), tag.as_str()], "kernel-ref of ci, ref of kernel-model");
     let check = include_str!("../../../tools/catalog-check/Cargo.toml");
     let rev = check.split(r#"rev = ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
     assert_eq!(rev.len(), 40, "a full commit: {rev}");
-    assert!(
-        check.contains(&format!("(tag {tag}, its commit)")),
-        "tools/catalog-check names {tag}"
+    assert!(rev.chars().all(|c| c.is_ascii_hexdigit()), "{rev}");
+    assert_eq!(
+        refs,
+        [rev, rev],
+        "kernel-ref of ci, ref of kernel-model, the commit of tools/catalog-check"
     );
     assert!(
-        ci.contains(&format!("the tag {tag} (commit {})", &rev[..7])),
-        "ci.yml names the commit of {tag} that tools/catalog-check uses ({rev})"
+        ci.contains(&format!("kernel commit {} (release {base},", &rev[..7])),
+        "ci.yml names the commit and its release {base}"
     );
+    assert!(check.contains(&format!("kernel commit {}, release {base}", &rev[..7])));
     let wit = include_str!("../../wit/module.wit");
     assert!(
-        wit.lines().next().unwrap().contains(&format!("at the tag {tag} (commit {rev})")),
-        "the WIT copy names the tag"
+        wit.lines()
+            .next()
+            .unwrap()
+            .contains(&format!("at commit {rev} (ahead of release {min};")),
+        "the WIT copy names the commit"
     );
     // the features the module relies on
-    assert!(module.contains(r#"kernelFeatures: ["blockers", "clone"]"#));
+    assert!(module.contains(r#"kernelFeatures: ["blockers", "clone", "weak-references"]"#));
 }
 
 /// Who each profile is meant for (`assign`, a hint for user interfaces): the readers of channels
@@ -872,4 +880,27 @@ fn the_guards_let_every_writing_carrier_through() {
     let component = include_str!("../../component/src/lib.rs");
     assert_eq!(component.matches("let carriers = guard_carriers(conn)?;").count(), 2);
     assert!(component.contains("GUARD_CARRIERS.iter().map(|c| conn.impersonate(c)"));
+}
+
+/// The weak references (`@weak`, kernel feature `weak-references`): the readers, `concerns` and the
+/// links of the module's records and loose objects to their document protect nothing and end
+/// when the target is deleted; a channel's room, the parts' and images' wholes (`@partOf`, where
+/// the kernel refuses it) and `channel` of a document are not weak.
+#[test]
+fn weak_references_are_the_documented_ones() {
+    let types = flat_of(include_str!("../../../i3cm/types/documents.ts"));
+    for weak in [
+        r#"@weak concerns!: Ref<AnyObject, "documents">[];"#,
+        r#"@noClone @weak containerOf?: Ref<Document, "looseParts", "0..n">;"#,
+        r#"@weak document?: Ref<Document, "renderRecord", "0..1">;"#,
+        r#"@weak document?: Ref<Document, "unpackRecord", "0..1">;"#,
+        r#"@weak of?: Ref<Document, "looseImages", "0..n">;"#,
+        r#"@weak channelReaders!: Ref<Carrier, "readableChannels">[];"#,
+        r#"@weak readers!: Ref<Carrier, "readableScanSources">[];"#,
+    ] {
+        assert!(types.contains(weak), "{weak}");
+    }
+    assert_eq!(types.matches("@weak ").count(), 7, "no other weak reference");
+    assert!(!types.contains("@partOf @weak") && !types.contains("@weak @partOf"));
+    assert!(types.contains(r#"channelRoom?: Ref<Room, "channel", "0..1">;"#) && !types.contains("@weak channelRoom"));
 }

@@ -3,7 +3,9 @@
 //! exit 1 when the kernel's model checks refuse it. Catches what typecat leaves to the kernel, such
 //! as hook ends that name several references. Then asks the kernel's model what a clone does with
 //! the module's types (`Model::not_clonable`, `Model::drops_on_clone`, the marks of attributes and
-//! references) and exits 1 when it differs from what the module documents.
+//! references) and which of the module's references are weak (`@weak`: they protect no target, the
+//! kernel ends them when the target is deleted), and exits 1 when either differs from what the
+//! module documents.
 
 use i3cm_core::Model;
 
@@ -42,6 +44,41 @@ const REFERENCES: [&str; 3] = [
     "dms:Document.channel",
     "dms:Document.containerOf",
 ];
+
+/// The module's weak references: the readers (an account or group deleted ends them), `concerns`
+/// (a filing link to any object), and the links of the module's own records and loose objects to
+/// their document (`onGone` and `sweepRecords` find those by `documentId` and `looseOf`). Every
+/// other reference of the module protects its target (a live channel keeps its room).
+const WEAK: [&str; 7] = [
+    "dms:Channel.channelReaders",
+    "dms:ScanSource.readers",
+    "dms:Document.concerns",
+    "dms:RenderRecord.document",
+    "dms:UnpackRecord.document",
+    "dms:Image.of",
+    "dms:Document.containerOf",
+];
+
+/// Which references of the module the kernel's model takes as weak otherwise than documented.
+fn weak_rules(m: &Model) -> Vec<String> {
+    let mut wrong = vec![];
+    for name in WEAK {
+        if !m.catalog.references.iter().any(|r| r.name == name) {
+            wrong.push(format!("{name} is unknown"));
+        }
+    }
+    for r in m
+        .catalog
+        .references
+        .iter()
+        .filter(|r| r.name.starts_with("dms:"))
+    {
+        if r.weak != WEAK.contains(&r.name.as_str()) {
+            wrong.push(format!("{}: weak {}", r.name, r.weak));
+        }
+    }
+    wrong
+}
 
 /// What the kernel's model says otherwise than the module documents.
 fn clone_rules(m: &Model) -> Vec<String> {
@@ -114,11 +151,13 @@ fn main() {
     match Model::from_json(&json) {
         Ok(m) => {
             let wrong = clone_rules(&m);
+            let weak = weak_rules(&m);
+            let ok = wrong.is_empty() && weak.is_empty();
             println!(
                 "{}",
-                serde_json::json!({ "ok": wrong.is_empty(), "modules": m.catalog.modules.len(), "types": m.catalog.types.len(), "clone": wrong })
+                serde_json::json!({ "ok": ok, "modules": m.catalog.modules.len(), "types": m.catalog.types.len(), "clone": wrong, "weak": weak })
             );
-            if !wrong.is_empty() {
+            if !ok {
                 std::process::exit(1);
             }
         }

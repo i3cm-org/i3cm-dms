@@ -4,6 +4,41 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.17 (unreleased)
+
+Needs kernel 0.13.0-beta.2 or later (kernel feature `weak-references`): released only after that
+kernel is tagged. Until then the CI checks against a kernel commit ahead of 0.13.0-beta.1, and
+`minKernel` stays 0.13.0-beta.1; a kernel without the feature refuses the package with
+`module.kernel_feature_missing`.
+
+### Added
+
+- **Weak references** (`@weak`): `dms:Channel.channelReaders`, `dms:ScanSource.readers`,
+  `dms:Document.concerns`, `dms:RenderRecord.document`, `dms:UnpackRecord.document`,
+  `dms:Image.of` and `dms:Document.containerOf` protect no target; the kernel ends their links
+  when the target is deleted, in the same order, and runs no link hook for that. `kernelFeatures`
+  adds `weak-references`. The CI asks the kernel's model which references of the module are weak
+  (`tools/catalog-check`).
+
+### Changed
+
+- Deleting an account or group that reads channels ends its reader links through the kernel, also
+  for a group deleted along with its room and for any number of channels; its assignments end with
+  it.
+- Deleting an object that documents concern is no longer refused for them.
+- A document is never refused for the module's own records, loose images and loose parts, however
+  many it has (the limit for large archives of 0.7.0-alpha.16 is gone), and `blockers` on a
+  document no longer names its own rendering record (it did for every rendered document, since
+  the kernel's trial delete runs no hooks). `onGone` and `sweepRecords` find those objects by
+  `documentId` and `looseOf` as before.
+- A drone's lock on a record of a document being deleted refuses the delete with the kernel's
+  `lock.held` when the kernel ends the record's link, without the module's hint.
+
+### Removed
+
+- The hook `onCarrierGone` of 0.7.0-alpha.16 (on `base:Carrier`): the weak reader links replace
+  it. Its error `dms.readers_not_released` no longer occurs.
+
 ## 0.7.0-alpha.16 (2026-12-26)
 
 Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.

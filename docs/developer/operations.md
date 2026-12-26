@@ -133,6 +133,32 @@ and name it in `skipped`.
   archives, call [`sweepRecords`](#sweeprecords) until it gives no `next`. A second record of the same kind for a document (possible
 until the kernel can make `documentId` unique) is deleted on the way.
 
+### Weak references (since 0.7.0-alpha.17)
+
+Kernel feature `weak-references` (`kernelFeatures`; a kernel without it refuses the package): a
+reference marked `@weak` protects no target. The kernel does not count it in `object.referenced`,
+`blockers` does not list it, and a delete ends its links in the same order (the holder gets a
+version, without the caller's right to write it; a write lock someone else holds on the holder
+refuses the delete with `lock.held`). No `link` or `unlink` hook runs for a link ended so, and a
+link held by a frozen object stays. Weak in `dms`:
+
+| Reference | Why |
+|---|---|
+| `dms:Channel.channelReaders`, `dms:ScanSource.readers` | a deleted account or group stops being a reader; its assignments end with it |
+| `dms:Document.concerns` | a filing link to any object: deleting that object ends it |
+| `dms:RenderRecord.document`, `dms:UnpackRecord.document` | the module's records never hold up their document; `onGone` and `sweepRecords` find them by `documentId` |
+| `dms:Image.of`, `dms:Document.containerOf` | loose images and parts never hold up their whole; `onGone` and `sweepRecords` find them by `looseOf` |
+
+Not weak: `channelRoom` (a live channel keeps its room: deleting the room is refused, use
+`deleteChannel`), `channel`, `releasedFrom` and `source` of a document, and the wholes of parts and
+images (`container`, `document`: `@partOf`, where the kernel does not allow it). The CI checks the
+list against the kernel's model (`tools/catalog-check`).
+
+So since 0.7.0-alpha.17 a document is never refused for the module's own records or loose objects,
+however many it has, and `blockers` (and `GET /v1/objects/{id}/blockers`) on a document no longer
+names its own rendering record (it did for every rendered document: the kernel's trial delete runs
+no hooks).
+
 ### Live references and deletes (since 0.7.0-alpha.16)
 
 Since kernel 0.13.0-beta.1 references protect their target: an order is refused as a whole
@@ -143,12 +169,11 @@ one order, so one such reference would make all of them fail. Before such a batc
 kernel (host function `blockers`, as the identity that deletes, the carrier `system`), leaves the
 referenced objects out and goes on with the rest:
 
-- **What counts.** Every reference the kernel names, except a link of the module's own records
-  (`dms:RenderRecord.document`, `dms:UnpackRecord.document`) to a document that has content in
-  its view, or that the carrier cannot read any more (deleted earlier in the same order): the
-  hook `onGone` runs for documents with content and deletes those records in the same order (or
-  ends their link, below), so they never stand in the way. A record's link to a live document
-  without content counts like any other reference.
+- **What counts.** Every reference the kernel names. Since 0.7.0-alpha.17 the links of the
+  module's records and loose objects to their document are weak and never named (above). Before,
+  a link of a record (`dms:RenderRecord.document`, `dms:UnpackRecord.document`) to a document with
+  content in its view, or that the carrier could not read any more, did not count, since `onGone`
+  deleted those records in the same order; the module still passes such an entry over.
 - **Which object.** A reference names the object of the deleted set it points at; a part or an
   image deleted with a candidate is followed up along `container` or `document` to it (so an
   archive whose part is referenced counts as referenced too: it would take the part along). When
@@ -799,10 +824,13 @@ errors in the client contract
   carriers (`deleteChannel`), since a hook cannot write when
   an object is deleted. A caller who can neither read nor write the object nor
   create such objects where it lies is left to the kernel's own answer.
-- **A reader deleted** (since 0.7.0-alpha.16): the hook `onCarrierGone` (below)
-  ends the links of channels and scan sources to an account or group deleted on
-  its own in the same order, so that they do not refuse the delete (not for a
-  group deleted along with its room).
+- **A reader deleted** (since 0.7.0-alpha.17): `channelReaders` and the
+  scan source's `readers` are weak references; the kernel ends the links to a
+  deleted account or group in the same order (also to a group deleted along
+  with its room), runs no `unlink` hook for them (`keepReaders` does not run),
+  and ends the reader's assignments with the account or group. (In
+  0.7.0-alpha.16 the hook `onCarrierGone` did this for accounts and groups
+  deleted by name.)
 - **The lifecycle hook `upgradeChannels`** links no readers: linking grants,
   and the upgrade grants in the step `readers` of `upgradeStock`.
 - **Placement rule `documentsAtChannel`** (`module.ts`, `placements`):
@@ -2149,42 +2177,12 @@ give `contentPending`; `checkArchives` judges the clone of an archive at the end
 this hook attached its work. A clone of a very large archive runs this hook once per part in one
 order under the kernel's time budget: measured on kernel 0.13.0-beta.1 at about 45 to 50 ms per part, an archive of up to about 200 parts clones (200 parts in 9.5 s), and from about 300 parts the order fails with `module.timeout` and writes nothing.
 
-### Hook `onCarrierGone` (since 0.7.0-alpha.16)
+### Hook `onCarrierGone` (0.7.0-alpha.16 only)
 
-After a delete of a `base:Carrier` that the order names, so of an account or group deleted on its
-own (`hookOnly`, as the carrier `system`). The kernel refuses a delete at the end of the order
-while a live object points at what it deletes (`object.referenced`, checked after all hooks); the
-hook ends the module's own links to the deleted carrier in the same order: `channelReaders` of
-channels and the former list `readers` of scan sources (versions before 0.6.0). Nothing else: a
-channel's room (`channelRoom`) and a document that `concerns` the object still refuse the delete,
-and another module's references are left to the kernel's refusal as well.
-
-- **Only deletes the order names.** The kernel runs no hook for what a delete takes along: a group
-  that lies in a room being deleted goes without this hook, and its reader links refuse the delete
-  of the room. Take the group off its channels, or delete the group first, then the room.
-- **One question.** The hook asks the kernel once what still points at the deleted carrier
-  (`blockers` with its id; the carrier `system` reads and writes channels and scan sources
-  everywhere). A delete of a carrier that no object of the module names costs this question and
-  nothing more. An entry counts only when its `target` is the deleted carrier, its `object` another
-  object, and its type and field are `dms:Channel`/`channelReaders` or `dms:ScanSource`/`readers`.
-  Frozen holders are never named: they do not protect, and they cannot be written.
-- **One order** unlinks them by end with the deleted carrier as `target`, the scan sources'
-  `readers` first, then the channels' `channelReaders`. Each unlink of a reader runs the link hooks
-  as any reader removed (`guardChannel` lets the carrier pass; `keepReaders` finds no assignment of
-  a deleted holder to end: the kernel ends those with the account or group). When that order fails,
-  the delete fails with `dms.readers_not_released` (409), naming no ids.
-- **Long answers.** The kernel names at most 100 references per answer. When it counts more than it
-  names and named some of the module's, the hook asks again after its unlinks, at most four
-  questions per delete, within the call's budget of questions. When the first answer counts more
-  than 400 references, or says its count is capped (`total_capped`), the hook writes nothing and the
-  kernel refuses the delete at once: a carrier that reads more than about 400 channels cannot be
-  deleted in one go; take it off channels first. A page that names none of the module's links ends
-  the questions: it is full of other references, which refuse the delete anyway (for example 100
-  documents that `concerns` the carrier).
-- **Other answers.** A refused question (for an id the order deleted, only `object.not_found` or an
-  internal error) writes nothing; a detach of a type (the object stays, and its links with it) asks
-  nothing. The kernel decides.
-- **Answer** `{}`: a hook's answer may reach whoever deleted the carrier.
+In 0.7.0-alpha.16 an after-delete hook on `base:Carrier` ended the readers' links of channels and
+scan sources to a deleted account or group. Since 0.7.0-alpha.17 those references are weak (see
+[Weak references](#weak-references-since-070-alpha17)): the kernel ends them itself, also for a
+group deleted along with its room, and the hook is gone.
 
 ### Hook `onUnpackDetached` (since 0.7.0-alpha.1)
 
@@ -2243,6 +2241,10 @@ stays. Records past the first 20 of a kind and loose objects past the 50 (up to 
 each) are not deleted but let go of the document in the same order (`unlinked`), and
 `sweepRecords` deletes them, so that a direct delete of a big archive is not refused for them.
 The answer `{deleted, unlinked?, referenced?}` counts what stays and names no ids.
+Since 0.7.0-alpha.17 the links `document`, `of` and `containerOf` are weak: the kernel has ended
+them by the time the hook runs, so the hook finds its objects by `documentId` and `looseOf` as
+before, and ending a link that is gone already writes nothing. A drone's lock on a record now
+refuses the delete through the kernel's own ending of the link (`lock.held`, without the hint).
 
 ### Links without an operation
 
@@ -2256,7 +2258,9 @@ the kind of each end:
   source, even with the right to write the source. `source` is deprecated
   since 0.7.0-alpha.3: no operation of the module sets it, nobody should link
   it, and it moves no document (`channel` does). (In 0.4.3 the
-  hook `checkSourceLink` checked this for `source`; it is gone.)
+  hook `checkSourceLink` checked this for `source`; it is gone.) Since
+  0.7.0-alpha.17 `concerns` is weak: deleting the object a document concerns
+  ends the link, and the document gets a version (a frozen document keeps it).
 - **`items` of a binder** is a datum of the binder. Filing a document into a
   binder is an ordinary `link` at `dms:Binder.items` (`{"op": "link",
   "reference": "dms:Binder.items", "from": "<binder id>", "to": "<document
@@ -2285,7 +2289,7 @@ next step) and `status` (the HTTP status).
 | `dms.archive_without_work` | 409 | hook `checkArchives`: an order would leave an archive with content without its unpacking |
 | `dms.archive_earlier_parts` | 409 | hook `checkArchives`: an order would leave an archive without `dms:UnpackPending` with parts of earlier content |
 | `dms.part_clone` | 409 | hook `onCloned` (since 0.7.0-alpha.16): a file of an archive cloned without its archive (the clone would hang at the same archive as a second part at the same path) |
-| `dms.readers_not_released` | 409 | hook `onCarrierGone` (since 0.7.0-alpha.16): the links of channels or scan sources to a deleted account or group could not be ended; names no ids. Take the account or group off its channels first |
+| `dms.readers_not_released` | 409 | 0.7.0-alpha.16 only, hook `onCarrierGone` (gone since 0.7.0-alpha.17, the readers are weak references): the links of channels or scan sources to a deleted account or group could not be ended; names no ids. Take the account or group off its channels first |
 | `dms.no_record` | 404 | `retry` (caller no clerk in the document's rooms), `dismiss`: the document has no record of that kind of work (`params.what`) |
 | `dms.no_module_room` | 404 | the module room `dms` is missing in this tenant |
 | `rights.denied` | 404 | `render`: the caller may not write the document's record or lacks `derive` on the document; `addParts`, `finishUnpack`: the caller may not write `dms:UnpackPending` at the archive or lacks `derive` on it; `retry`: the caller is no clerk in a room of the document (for a gone document: in the module room); `sweepRecords`: the caller is no clerk in the module room; `file`: the caller is no clerk in `room` or `from`, may not write a document that is not frozen, or may not write a loose image or part of the document (`params.at`); `releaseFromChannel`, `returnToChannel`, `releaseChannel`: the caller is no carrier of another module, the channel carries no type of the caller's module (or `dms` made it; for `releaseChannel` also: the caller cannot read the object or write its types), the caller may not write a loose object taken along, or (the kernel's answer to the caller's own operation, `params.art`) lacks `place` in `room` or `remove` in `from` |

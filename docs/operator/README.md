@@ -38,7 +38,8 @@ render and unpack documents.
 | 0.7.0-alpha.13 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.14 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later; needed with `tasks` 0.8 | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.15 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later; needed with `tasks` 0.8 | `i3cm:module@0.11.0` |
-| 0.7.0-alpha.16 (not released yet) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.7.0-alpha.16 (pre-release) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.7.0-alpha.17 (not released yet) | **0.13.0-beta.2 or later** (kernel feature `weak-references`: a kernel without it, 0.13.0-beta.1 included, refuses the package with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -118,6 +119,33 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
+## Upgrading to 0.7.0-alpha.17
+
+Not released yet; needs kernel 0.13.0-beta.2.
+
+From 0.7.0-alpha.16: upgrade the kernel to 0.13.0-beta.2 or later first, then the module. The
+module relies on the kernel feature `weak-references` (`kernelFeatures`); a kernel without it
+(0.13.0-beta.1 included) refuses the package cleanly with `module.kernel_feature_missing`.
+`minKernel` stays `0.13.0-beta.1` until 0.13.0-beta.2 is tagged. No data changes and no new
+`upgradeStock` step: the mark applies to the links that exist.
+
+Some references of `dms` are now weak: they protect nothing, and the kernel ends them when their
+target is deleted, in the same order. This lifts limits of 0.7.0-alpha.16:
+
+- **Readers.** Deleting an account or group named as a reader of a channel (`channelReaders`) or a
+  scan source (`readers`) ends those links; its assignments end with it. Also a group deleted along
+  with its room, and an account or group that reads any number of channels. The hook
+  `onCarrierGone` of 0.7.0-alpha.16 is gone.
+- **`concerns`.** Deleting an object that documents concern ends those links; it is no longer
+  refused for them (a frozen document keeps its link, which does not protect).
+- **The module's own objects of a document.** The links of rendering and unpacking records
+  (`document`) and of loose images and parts (`of`, `containerOf`) to their document are weak: a
+  document, also an archive with many loose parts, is never refused for them, and the kernel's
+  `blockers` (and `GET /v1/objects/{id}/blockers`) no longer names a document's own rendering record.
+  `onGone` and `sweepRecords` still delete those objects.
+- **Still refused:** deleting a room that is a channel's room (`channelRoom`; use
+  `deleteChannel`), and any reference of another module that is not weak.
+
 ## Upgrading to 0.7.0-alpha.16
 
 From 0.7.0-alpha.15: upgrade the kernel to 0.13.0-beta.1 or later first, then the module. The
@@ -147,7 +175,7 @@ once the reference is gone. `deleteChannel` refuses a channel that live objects 
   channel's room (`channelRoom`) and any object a document `concerns` still cannot be deleted while
   the link lives (`object.referenced`, the holder possibly hidden from the caller): a clerk unlinks
   `concerns`, `deleteChannel` removes a channel with its room link. For persons and accounts,
-  deactivating instead of deleting keeps the channel's history readable.
+  deactivating instead of deleting keeps the channel's history readable. (Readers, `concerns` and groups deleted with their room: lifted in 0.7.0-alpha.17, the links are weak.)
 - **Deleting a document inside an explicit kernel transaction.** On kernel 0.13.0-beta.1 the end of
   a transaction that deletes a document with a rendering record answers `object.referenced` (the
   record still points at the document) and the transaction is aborted; the same delete outside a
@@ -173,7 +201,7 @@ once the reference is gone. `deleteChannel` refuses a channel that live objects 
   it. An archive with more own objects than that is still refused for them, and `sweepRecords`
   does not help (it handles only documents that are gone): delete the archive's loose parts first
   (or unpack it again, which replaces its parts in batches), then delete the archive. A record of the module that links a document without content is not covered by
-  the hook (it runs for documents with content only) and counts as a reference.
+  the hook (it runs for documents with content only) and counts as a reference. (The module's own objects no longer refuse a delete since 0.7.0-alpha.17: their links are weak.)
 - **`upgradeStock` and a referenced unpacking record.** Such a record is not brought over (its
   types would go with a record that stays): it is counted in `referenced` and as unmigratable, and
   the archive keeps working through the record. Way out: whoever holds the reference (for example

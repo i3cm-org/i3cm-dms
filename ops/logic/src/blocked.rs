@@ -71,11 +71,6 @@ pub fn left() -> Option<usize> {
     LEFT.with(Cell::get)
 }
 
-/// Takes one question of the budget, unless none is left (for callers that ask on their own).
-pub(crate) fn take_question() -> bool {
-    take(0)
-}
-
 /// Takes one question of the budget, unless no more than `keep` are left.
 fn take(keep: usize) -> bool {
     LEFT.with(|l| match l.get() {
