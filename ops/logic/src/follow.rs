@@ -28,10 +28,20 @@
 //! call's walk), the walk stops and answers where it stood ([`Frame`]s, at most one per level):
 //! the movements planned so far go, and the next call goes on from there instead of reading the
 //! followers done again. Size alone never stops a document for good. The walk gives up
-//! ([`Follow::Stuck`]: nothing of it is planned, the caller leaves the document) only at a follower
-//! the module cannot move: one with a type of another module, one whose types the carrier `facets`
-//! cannot read, a view without `placements`, or a chain deeper than
-//! [`MAX_DEPTH`](crate::parts::MAX_DEPTH).
+//! ([`Follow::Stuck`]: nothing more of it is planned in this call, the caller leaves the document)
+//! only at a follower the module cannot move: one with a type of another module, one whose types
+//! the carrier `facets` cannot read, one listed that the carrier `system` does not read although
+//! it is there, a view without `placements`, or a chain deeper than
+//! [`MAX_DEPTH`](crate::parts::MAX_DEPTH). When earlier calls moved part of the walk already, those
+//! movements stay: the document is left with some of its followers in the new room.
+//!
+//! A resumed walk is checked first: each frame must still be the object before the position of
+//! the frame above it (a loose one still the module's loose object of its node, with a valid
+//! binding), and the position of the top frame must lie within its end; otherwise the walk starts
+//! again from the document. Positions are positions in the kernel's ends: a follower deleted or
+//! unlinked between two calls shifts them, so the resumed walk may pass a follower over. The
+//! closing pass of the move (one that finds nothing to move) walks every document again from the
+//! start and takes such a follower along.
 
 use std::collections::HashSet;
 
@@ -89,11 +99,6 @@ impl<'a> Budget<'a> {
             reads: 0,
             ops: 0,
         }
-    }
-
-    /// The budget of one call of `adoptChannel`, from now.
-    pub fn call(clock: &'a dyn Host) -> Self {
-        Budget::new(clock, clock.millis(), FOLLOW_MILLIS, FOLLOW_READS, FOLLOW_MOVES)
     }
 
     /// Whether the reads, the movements or the time are spent.
@@ -266,7 +271,16 @@ pub fn follow(
         budget.reads += 1;
         let v = match system.get(&o) {
             Ok(v) => v,
-            Err(e) if is_not_found(&e) => continue,
+            // listed but not read: gone (deleted since the list was read) is passed over; one that
+            // is there and the carrier does not read is not moved blindly
+            Err(e) if is_not_found(&e) => {
+                budget.reads += 1;
+                match system.all_types(&o) {
+                    Err(e) if is_not_found(&e) => continue,
+                    Err(e) => return Err(e),
+                    Ok(_) => return Ok(Follow::Stuck),
+                }
+            }
             Err(e) => return Err(e),
         };
         // at the loose ends only the module's own loose objects of this node follow
@@ -357,10 +371,16 @@ fn resumed(
             Err(e) if is_not_found(&e) => return Ok(None),
             Err(e) => return Err(e),
         };
-        if ENDS[end].1 && !is_loose_of(&v, &parent.frame.id, me) {
+        if ENDS[end].1 && (check_binding(&v, &f.id).is_err() || !is_loose_of(&v, &parent.frame.id, me)) {
             return Ok(None);
         }
         nodes.push(Node::new(f, v));
+    }
+    // the position of the top frame lies within its end: the object before it is there
+    let top = nodes.last_mut().expect("the document's frame");
+    let (end, pos) = (top.frame.end, top.frame.pos);
+    if pos > 0 && top.child(system, budget, end, pos - 1)?.is_none() {
+        return Ok(None);
     }
     Ok(Some(nodes))
 }

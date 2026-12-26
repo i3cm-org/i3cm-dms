@@ -74,6 +74,10 @@ pub struct Fake {
     pub track_rooms: bool,
     /// Rooms changed by orders, when `track_rooms` is set.
     pub moved: RefCell<HashMap<String, Vec<String>>>,
+    /// When set, reads see the `place` and `remove` operations ordered so far (the kernel's reads
+    /// see the open order): a place adds a placement of origin `own`, a remove ends it, and
+    /// `rooms` follows.
+    pub live_placements: bool,
     /// The account of this identity; [`CARRIER_ACCOUNT`] when empty.
     pub me: String,
     /// When set, a query of a type that is no record type answers the items carrying the type
@@ -510,6 +514,30 @@ impl Host for Fake {
             .ok_or_else(|| error("object.not_found", "no object under this id", json!({ "id": id })))?;
         if let Some(rooms) = self.moved.borrow().get(id) {
             v["rooms"] = json!(rooms);
+        }
+        if self.live_placements {
+            for op in self.ops().iter().filter(|o| o["id"] == id) {
+                let room = op["room"].clone();
+                let Some(p) = v.get_mut("placements").and_then(Value::as_array_mut) else {
+                    continue;
+                };
+                match op["op"].as_str() {
+                    Some("place") => p.push(json!({ "room": room, "origin": "own" })),
+                    Some("remove") => {
+                        if let Some(at) = p.iter().position(|x| x["room"] == room && x["origin"] == "own") {
+                            p.remove(at);
+                        }
+                    }
+                    _ => continue,
+                }
+                let mut rooms: Vec<Value> = vec![];
+                for x in p.iter() {
+                    if !rooms.contains(&x["room"]) {
+                        rooms.push(x["room"].clone());
+                    }
+                }
+                v["rooms"] = json!(rooms);
+            }
         }
         if let Some(reads) = &self.reads {
             let attached = if OPEN.with(Cell::get) {

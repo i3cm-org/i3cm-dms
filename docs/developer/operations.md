@@ -903,7 +903,12 @@ errors in the client contract
   the fourth level) are placed in the rooms the document will lie in where they
   do not lie yet, then taken out of the old rooms. The rooms the document will
   lie in are its rooms without the rooms of `formerRooms` where it lies only by
-  a placement of its own or of the filing rule, plus the channel's room.
+  a placement of its own or of the filing rule, plus the channel's room. A
+  placement names no rule, so a rule placement counts as the filing rule's only
+  in the room the filing rule places in as the documents are read: the old room
+  in the call that moves the channel, the channel's room in later calls and in
+  `upgradeStock`; a rule placement in a room of `formerRooms` there is another
+  module's rule, and that room stays one of the document's rooms.
   Placements of other origins, other rooms and objects at the loose ends that
   the module did not create are not touched; an object reached twice is moved
   once. This also holds for a document whose own placement left the old room
@@ -921,18 +926,48 @@ errors in the client contract
   the call stopped within its followers, `walk` (`{id, frames}`), where the
   walk stood, so the next call does not read the followers done again. Every
   call gets at least one document or follower through; size alone never
-  leaves a document. A `walk` that no longer leads from the document at `at`
-  (documents shifted meanwhile) starts that document's walk again; one that is
-  not of the form the module hands out is refused (`dms.bad_params`, `param`
-  `walk`). A pass that went on over a `walk` never counts as a pass of a single
+  leaves a document. A document counts in `moved` once, in the call that ends
+  its walk. A `walk` is checked before it is taken up: each frame must still
+  be the object before the position of the frame above it (a loose one still the
+  module's loose object of its node), and the position of the top frame must lie
+  within its end; a `walk` that no longer leads from the document at `at`
+  (documents or followers shifted meanwhile) starts that document's walk again,
+  and one that is not of the form the module hands out is refused
+  (`dms.bad_params`, `param` `walk`). Positions are positions in the kernel's
+  ends: a follower deleted or unlinked between two calls shifts them, so a
+  resumed walk may pass a follower over; the closing pass (one that finds
+  nothing to move, from 0) walks every document from the start and takes it
+  along. A pass that went on over a `walk` never counts as a pass of a single
   page.
+
+  **The check before the move** is bounded the same way (since
+  0.7.0-alpha.19): the call that moves the channel first reads the types of
+  every document at `arrivals` (`dms.channel_foreign_documents`), one read per
+  page and per document. When the budget is spent before the check gets
+  through, nothing moves yet: the answer is `{id, room, adopted: false,
+  rehomed: false, more: true, next}`, and `next` carries `checked`, the
+  position (a multiple of 100) up to which the documents were checked; the call
+  with `next` goes on checking from there and then moves the channel. A
+  `checked` of another form is refused (`dms.bad_params`, `param` `checked`);
+  it is read only by the call that moves the channel. A document that takes a
+  type of another module after its page was checked is not refused: the move
+  leaves it (`skipped`, the channel keeps `formerRooms`). The move itself
+  relinks the channel's room in the call's order; the kernel then moves every
+  document by the filing rule (and the parts with their wholes) within that
+  order, outside the module's clock: for a channel with very many documents
+  that part of the order takes the kernel's time, not the module's budget.
 
   **Left as it is:** a part, a document with a type of another module, a
   document the carrier cannot read, a view without `placements`, and (since
   0.7.0-alpha.19) a document with a follower that carries a type of another
   module, whose types the carrier `facets` cannot read, that has no
-  `placements`, or that lies more than 32 levels deep: `skipped` names at most
-  50 of them, `skippedCount` counts them all. A part at `arrivals` that its
+  `placements`, that the carrier `system` does not read although it is there,
+  or that lies more than 32 levels deep: `skipped` names at most 50 of them,
+  `skippedCount` counts them all. Such a follower can also be met after earlier
+  calls took part of the document's followers along: those stay in the new
+  room, the rest and the document stay as they are, and the channel keeps the
+  old room. A follower listed but gone (deleted since its whole was read) is
+  passed over. A part at `arrivals` that its
   whole's walk took along in the same call is not counted. Before
   0.7.0-alpha.19 parts and images kept their placement in the old room,
   `formerRooms` was emptied anyway, and each moved document with loose objects
@@ -1794,15 +1829,22 @@ The steps, in this order:
    What is planned goes; a document whose followers do not get through stays
    open for the next pass, which starts its walk anew (for a document with
    more followers than one walk reaches, repeat `adoptChannel` with the
-   channel's room: it goes on where it stopped). Before, only its loose objects
-   were aligned, up to 50 movements, the rest counted in
+   channel's room, whose calls go on where they stopped). Before, only its
+   loose objects were aligned, up to 50 movements, the rest counted in
    `movedChannels.looseLeft`, which stays 0 now. A part, a document with a
    type of another module, a view without `placements` and a document with a
-   follower the module cannot move are left (`movedChannels.skipped`,
-   unmigratable). Counted in `movedChannels.documents`.
+   follower the module cannot move are left (`movedChannels.skipped`, counted
+   in the first pass) and, since 0.7.0-alpha.19, stay open as well (before,
+   they counted as unmigratable and step 8b dropped the old rooms). Counted
+   in `movedChannels.documents` once its move is through.
 8b. **Moved channels done** (`movedChannels`). Each channel with
    `formerRooms` gets it emptied (`movedChannels.channels`), unless step 8a
-   left documents open in the same pass: then the channel stays open too.
+   left documents open in the same pass: then every channel with
+   `formerRooms` keeps it and stays open too, so the old rooms of a document
+   left stay known for a later pass, a later run, or `adoptChannel` with the
+   channel's room. While a document stays left for good (see "At most 10
+   unfinished moves"), its channel, and in that pass every other channel with
+   `formerRooms`, keeps the rooms.
    A second run finds nothing. Channels moved before 0.7.0-alpha.6 kept no
    `formerRooms`: their documents' placements in the old room are not found by
    these steps (the kernel's `placements` tell an own placement from `import`

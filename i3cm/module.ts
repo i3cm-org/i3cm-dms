@@ -246,9 +246,10 @@ export const profiles: ProfileDef[] = [
      * modules), and a right per type of another module cannot be declared ahead, so the carrier
      * holds them on every type (`*`). The module's code still decides what moves: documents and
      * their own loose objects, and (since 0.7.0-alpha.19, when a channel moves) the parts and
-     * images of a channel's documents at every level, after its own checks (`file`: a clerk in the rooms involved; a
-     * document with another module's type, read as `facets`, is moved by that module; the filing
-     * rule and the loose objects following their whole may move such documents).
+     * images of a channel's documents at every level, after its own checks (`file`: a clerk in
+     * the rooms involved; a document with another module's type, read as `facets`, is moved by
+     * that module; the filing rule and the loose objects following their whole may move such
+     * documents).
      */
     { sign: "+", art: ["place", "remove"], types: ["*"], room: "root" },
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" },
@@ -376,14 +377,15 @@ export const carriers: CarrierDef[] = [
  *   the fault and its task off, for a caller who may write the channel; an `import` into a channel
  *   takes its fault off as well; `myChannels {kind?}` lists the channels the caller may deliver
  *   into; `mayIngest {channel}` answers whether the caller may (for other modules, which call it
- *   before they import); `adoptChannel {id, kind, name, room, ingestTypes?, ingestRooms?, at?, clean?, left?}` makes an
+ *   before they import); `adoptChannel {id, kind, name, room, ingestTypes?, ingestRooms?, at?,
+ *   clean?, left?, walk?, checked?}` makes an
  *   object of another module a channel with the same id, for a module carrier who may write the
  *   object (another module's operation or upgrade hook, after the object exists), at a room the
  *   object lies in that is no other channel's; `upgradeChannels`, the lifecycle hook, makes every
  *   scan source of a version before 0.6.0 a channel of kind `scanner` (frozen ones are left: the kernel reports them as
  *   unmet requirements) and grants nothing; with another room it moves an adopted channel with
- *   its object and ends its documents' own placements in the old room, a page at a time (the rest
- *   with `next`); `guardChannel`,
+ *   its object and ends its documents' own placements in the old room, with their parts, images
+ *   and loose objects, within a budget per call (the rest with `next`); `guardChannel`,
  *   a hook, keeps the room, the kind and the ingest lists of a channel to the module's carriers
  *   (another module's carrier may create a new object of its own type with a channel, plain
  *   values only, and adopt it afterwards); `keepReaders`, a hook, makes and ends the assignments

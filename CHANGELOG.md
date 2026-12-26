@@ -28,16 +28,31 @@ Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.18.
     types, the followers), 500 movements and 4 seconds. Once it is spent, the call stops before
     the next document or within a document's followers, the movements planned so far go, and
     `next` goes on there: `at` (no longer a multiple of 100) and, within a document, `walk`, where
-    the walk stood. Pass `next` unchanged. Size alone never leaves a document.
+    the walk stood. Pass `next` unchanged. Size alone never leaves a document. A document counts
+    in `moved` once, in the call that ends its walk. A `walk` that no longer leads from the
+    document (another object at a position, a position beyond its end) starts the document's walk
+    again; a follower deleted between two calls can shift the positions and be passed over by a
+    resumed walk, and the closing pass of the move takes it along.
+  - **The check before the move is bounded too:** the types of the channel's documents are read
+    within the same budget; when it is spent, nothing moves yet and the answer has `more` and
+    `next` with the new `checked` (the position checked so far); the call with `next` goes on
+    from there. The kernel's own moving of the documents by the filing rule, within the order of
+    the move, is outside the module's clock.
   - **Left as it is:** a document one of whose followers carries a type of another module, cannot
-    be read in full, has no `placements` or lies deeper than 32 levels (`skipped`; the channel
-    keeps the room in `formerRooms` and the last answer says `left: true`). A part at `arrivals`
-    that its whole takes along in the same call is not counted as left.
+    be read in full, is not read by the carrier although it is there, has no `placements` or lies
+    deeper than 32 levels (`skipped`; the channel keeps the room in `formerRooms` and the last
+    answer says `left: true`). When earlier calls took part of its followers along already, those
+    stay in the new room. A part at `arrivals` that its whole takes along in the same call is not
+    counted as left. A room of `formerRooms` the document keeps by a placement through its whole,
+    or by another module's placement rule, stays a room of its followers.
   - The answer no longer has `align`.
   - Step `movedDocuments` of `upgradeStock` does the same, with the section's time and 500 reads
     and movements per document; a document whose followers do not get through stays open for the
-    next pass (each pass starts its walk anew; `adoptChannel` with the channel's room goes on
-    where it stopped). `movedChannels.looseLeft` stays 0.
+    next pass (each pass starts its walk anew), and so does a document left (before, it counted
+    as unmigratable). While a document of the pass is open, step `movedChannels` keeps
+    `formerRooms` of every moved channel (before, it emptied them, and the old room of a document
+    left was lost). `movedChannels.documents` counts a document once its move is through,
+    `skipped` the documents left in the first pass; `movedChannels.looseLeft` stays 0.
   - Not found: parts that a move by an earlier version left in an old room whose `formerRooms` is
     already empty, and the followers of a document of another module (it is not walked).
 

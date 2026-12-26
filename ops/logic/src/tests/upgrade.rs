@@ -3364,22 +3364,41 @@ fn moved_stock() -> Fake {
         ),
         d5,
     ];
-    tenant(objects, &[])
+    let mut f = tenant(objects, &[]);
+    // a later pass in the same section reads what the earlier one ordered, as in the kernel
+    f.live_placements = true;
+    f
+}
+
+/// Steps 8a and 8b of one run, section by section, each order applied as the kernel would before
+/// the next section: the run and every operation in order.
+fn moved_run(f: &mut Fake) -> (Run, Vec<Value>) {
+    let mut run = Run::default();
+    let mut ops = vec![];
+    let mut cursor = Some(Cursor::start(Step::MovedDocuments));
+    while let Some(c) = cursor.filter(|c| !matches!(c.step, Step::InputRenderRecords | Step::Report)) {
+        cursor = section(f, &mut run, c).unwrap();
+        ops.extend(f.ops());
+        apply(f);
+    }
+    (run, ops)
+}
+
+fn former_rooms_of(f: &Fake, id: &str) -> Value {
+    f.views[id]["parts"][0]["attributes"]
+        .get("formerRooms")
+        .cloned()
+        .unwrap_or(Value::Null)
 }
 
 /// Steps 8a and 8b: the own placements in the rooms of an earlier move end (placed in the channel's
-/// room first where the document has no own placement there; frozen documents too), a part is
-/// left, other documents are not touched; then `formerRooms` is emptied. A second run writes
-/// nothing.
+/// room first where the document has no own placement there; frozen documents too), other
+/// documents are not touched. A part is left (since 0.7.0-alpha.19 it stays open): the channel
+/// keeps `formerRooms`, counted once over the passes. A second run writes nothing.
 #[test]
 fn documents_of_a_moved_channel_leave_its_old_room() {
     let mut f = moved_stock();
-    let mut run = Run::default();
-    let mut cursor = Some(Cursor::start(Step::MovedDocuments));
-    while let Some(c) = cursor.filter(|c| !matches!(c.step, Step::InputRenderRecords | Step::Report)) {
-        cursor = section(&f, &mut run, c).unwrap();
-    }
-    let ops: Vec<Value> = f.ops();
+    let (run, ops) = moved_run(&mut f);
     for d in ["d1", "d2"] {
         let mine: Vec<&Value> = ops.iter().filter(|o| o["id"] == d).collect();
         assert_eq!(
@@ -3394,25 +3413,32 @@ fn documents_of_a_moved_channel_leave_its_old_room() {
     let d4: Vec<&Value> = ops.iter().filter(|o| o["id"] == "d4").collect();
     assert_eq!(d4, vec![&json!({ "op": "remove", "id": "d4", "room": "r-old" })]);
     assert!(!ops.iter().any(|o| o["id"] == "d3" || o["id"] == "d5"), "{ops:?}");
-    assert!(ops.contains(&json!({ "op": "update", "id": "c1", "types": { "dms:Channel": { "formerRooms": null } } })));
+    // the part left keeps the old room recorded
+    assert!(!ops.iter().any(|o| o["id"] == "c1"), "{ops:?}");
+    assert_eq!(former_rooms_of(&f, "c1"), json!(["r-old"]));
     let r = run.report.to_json();
     assert_eq!(
         r["movedChannels"],
-        json!({ "documents": 3, "skipped": 1, "looseLeft": 0, "channels": 1 })
+        json!({ "documents": 3, "skipped": 1, "looseLeft": 0, "channels": 0 })
     );
-    apply(&mut f);
     for d in ["d1", "d2", "d4"] {
         assert!(!crate::view::rooms_of(&f.views[d]).contains(&"r-old".to_string()), "{d}");
         assert!(crate::view::rooms_of(&f.views[d]).contains(&"r-new".to_string()), "{d}");
     }
     assert!(crate::view::rooms_of(&f.views["d5"]).contains(&"r-old".to_string()));
     // a second run writes nothing
-    let mut run = Run::default();
-    let mut cursor = Some(Cursor::start(Step::MovedDocuments));
-    while let Some(c) = cursor.filter(|c| !matches!(c.step, Step::InputRenderRecords | Step::Report)) {
-        cursor = section(&f, &mut run, c).unwrap();
-    }
-    assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
+    let (_, ops) = moved_run(&mut f);
+    assert!(ops.is_empty(), "{ops:?}");
+    // once the part is gone, a run empties `formerRooms`
+    f.views.remove("d3");
+    sync(&mut f);
+    let (run, ops) = moved_run(&mut f);
+    assert_eq!(
+        ops,
+        vec![json!({ "op": "update", "id": "c1", "types": { "dms:Channel": { "formerRooms": null } } })]
+    );
+    assert_eq!(run.report.moved_channels, 1);
+    assert_eq!(former_rooms_of(&f, "c1"), Value::Null);
 }
 
 /// Step 8a takes the followers of a document along (since 0.7.0-alpha.19): a part with a placement
@@ -3454,12 +3480,7 @@ fn documents_of_a_moved_channel_take_their_parts_along() {
         ),
     );
     sync(&mut f);
-    let mut run = Run::default();
-    let mut cursor = Some(Cursor::start(Step::MovedDocuments));
-    while let Some(c) = cursor.filter(|c| !matches!(c.step, Step::InputRenderRecords | Step::Report)) {
-        cursor = section(&f, &mut run, c).unwrap();
-    }
-    let ops: Vec<Value> = f.ops();
+    let (run, ops) = moved_run(&mut f);
     let d1 = ops
         .iter()
         .position(|o| *o == json!({ "op": "remove", "id": "d1", "room": "r-old" }))
@@ -3473,15 +3494,18 @@ fn documents_of_a_moved_channel_take_their_parts_along() {
     assert!(!ops.iter().any(|o| o["id"] == "p2" || o["id"] == "d6"), "{ops:?}");
     assert_eq!(
         run.report.to_json()["movedChannels"],
-        json!({ "documents": 4, "skipped": 1, "looseLeft": 0, "channels": 1 })
+        json!({ "documents": 4, "skipped": 1, "looseLeft": 0, "channels": 0 })
     );
 }
 
 /// Step 8a looks at the section's time within a document's followers too: once it is up, what is
-/// planned goes, and the document stays open for the next pass.
+/// planned goes, and the document stays open for the next pass: the channel keeps `formerRooms`
+/// in this pass, and a later pass takes the rest along and empties it.
 #[test]
 fn moved_documents_stop_within_the_followers_when_time_is_up() {
     let mut f = moved_stock();
+    // no part left at the channel: only the followers keep the old room
+    f.views.remove("d3");
     let parts: Vec<String> = (0..20).map(|i| format!("p{i:02}")).collect();
     f.views.get_mut("d1").unwrap()["references"]["parts"] = json!(parts);
     for p in &parts {
@@ -3504,6 +3528,49 @@ fn moved_documents_stop_within_the_followers_when_time_is_up() {
         .filter(|o| o["op"] == "remove" && o["id"].as_str().unwrap().starts_with('p'))
         .count();
     assert!((1..20).contains(&parts_moved), "{parts_moved}: {ops:?}");
+    assert!(!ops.iter().any(|o| o["id"] == "c1"), "{ops:?}");
+    let first = ops;
+    let next = next.unwrap();
+    assert!(next.open.ids.contains(&"d1".to_string()), "{next:?}");
+    assert!(next.open_steps.contains(&Step::MovedDocuments), "{next:?}");
+    // the rest of the run: step 8b of this pass passes the channel over and keeps its rooms; the
+    // second pass takes the rest along, and only then is `formerRooms` emptied
+    apply(&mut f);
+    f.clock.set(None);
+    let mut cursor = Some(next);
+    let mut ops = vec![];
+    while let Some(c) = cursor.filter(|c| !matches!(c.step, Step::InputRenderRecords | Step::Report)) {
+        cursor = section(&f, &mut run, c).unwrap();
+        ops.extend(f.ops());
+        apply(&mut f);
+    }
+    let empty = json!({ "op": "update", "id": "c1", "types": { "dms:Channel": { "formerRooms": null } } });
+    assert_eq!(ops.iter().filter(|o| **o == empty).count(), 1, "{ops:?}");
+    let emptied = ops.iter().position(|o| *o == empty).unwrap();
+    let last_part = ops
+        .iter()
+        .rposition(|o| o["op"] == "remove" && o["id"].as_str().unwrap().starts_with('p'))
+        .unwrap();
+    assert!(last_part < emptied, "{ops:?}");
+    assert_eq!(run.report.moved_channels, 1);
+    // the second pass takes the parts left along, each once over the run, and empties the rooms
+    for p in &parts {
+        let removes = first
+            .iter()
+            .chain(ops.iter())
+            .filter(|o| **o == json!({ "op": "remove", "id": p, "room": "r-old" }))
+            .count();
+        assert_eq!(removes, 1, "{p}");
+        let own_old = f.views[p]["placements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["origin"] == "own" && x["room"] == "r-old");
+        assert!(!own_old, "{p}");
+    }
+    assert!(ops.contains(&json!({ "op": "update", "id": "c1", "types": { "dms:Channel": { "formerRooms": null } } })));
+    assert_eq!(former_rooms_of(&f, "c1"), Value::Null);
+    assert_eq!(run.report.moved_documents, 3);
 }
 
 /// `formerRooms` stays while documents of step 8a are open in the pass: the channel is open too.

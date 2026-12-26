@@ -774,6 +774,22 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
             )
         })?),
     };
+    // how far an earlier call of this move checked `arrivals` for documents of another module
+    // (since 0.7.0-alpha.19; a multiple of the page, read only when the channel moves)
+    let checked = match params.get("checked") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v
+            .as_u64()
+            .and_then(|a| u32::try_from(a).ok())
+            .filter(|a| a % ARRIVALS_PAGE == 0 && a.checked_add(ARRIVALS_PAGE).is_some())
+            .ok_or_else(|| {
+                bad_param(
+                    "checked",
+                    "not a position the module hands out",
+                    "pass next of the previous answer unchanged, or leave checked out",
+                )
+            })?,
+    };
     // unknown types and rooms are refused: the check would be false for every ingester
     for t in types.iter().flatten() {
         if system.query(t, &json!({ "limit": 1 })).is_err() {
@@ -851,6 +867,8 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
                 clean,
                 left,
                 walk,
+                &room,
+                system.millis(),
             )?)
         };
         // the last page done and no document left in the pass: the rooms of the earlier moves are
@@ -917,14 +935,33 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
         // old room while the channel moves (an import after the order reads the new room)
         system.order(&json!([{ "op": "hold", "id": id }]))?;
         let mover = crate::Mover { system, facets };
-        if let Some(d) = first_foreign_arrival(&mover, &id, view)? {
-            return Err(error(
-                "dms.channel_foreign_documents",
-                "a document of this channel carries a type of another module, which the module cannot move",
-                json!({ "id": id, "document": d, "hint": "such documents block moving the channel; ask the tenant administrator to end their link channel or delete them" }),
-            ));
+        // the call's clock starts here: the check and the first page share it
+        let began = system.millis();
+        let mut budget = crate::follow::Budget::new(
+            system,
+            began,
+            crate::follow::FOLLOW_MILLIS,
+            crate::follow::FOLLOW_READS,
+            crate::follow::FOLLOW_MOVES,
+        );
+        match first_foreign_arrival(&mover, &id, view, checked, &mut budget)? {
+            Arrivals::Foreign(d) => {
+                return Err(error(
+                    "dms.channel_foreign_documents",
+                    "a document of this channel carries a type of another module, which the module cannot move",
+                    json!({ "id": id, "document": d, "hint": "such documents block moving the channel; ask the tenant administrator to end their link channel or delete them" }),
+                ));
+            }
+            // the budget is spent before the check got through: nothing moves yet, the next call
+            // goes on checking from `checked`
+            Arrivals::Checked(at) => {
+                let mut next = params.clone();
+                next["checked"] = json!(at);
+                return Ok(json!({ "id": id, "room": room, "adopted": false, "rehomed": false, "more": true, "next": next }));
+            }
+            Arrivals::Clear => {}
         }
-        let moves = move_page(&mover, &id, &room, &former, 0, true, false, None)?;
+        let moves = move_page(&mover, &id, &room, &former, 0, true, false, None, &current, began)?;
         let mut values = lists();
         // a document left in the old room (a part, one the carrier cannot read or move) keeps
         // the room in `formerRooms`: its own placement there stays known
@@ -993,19 +1030,38 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
     Ok(json!({ "id": id, "room": room, "adopted": true }))
 }
 
-/// The first document at the channel's `arrivals` that carries a type of another module, read page
-/// by page (at most [`ARRIVALS_PAGE`] at a time) and stopping at the first. The types are read as
-/// the identity that reads every type ([`Host::all_types`], the carrier `facets` beside `system`):
-/// neither the carrier `system` nor the caller sees a facet of a third module, and the move would
-/// skip such a document. The task part and its marks do not count; a document gone counts as none.
-fn first_foreign_arrival(mover: &dyn Host, id: &str, view: &Value) -> Result<Option<String>, String> {
+/// What [`first_foreign_arrival`] found.
+enum Arrivals {
+    /// A document with a type of another module.
+    Foreign(String),
+    /// None from the position given to the end.
+    Clear,
+    /// None before this position; the budget was spent there.
+    Checked(u32),
+}
+
+/// The first document at the channel's `arrivals` that carries a type of another module, from
+/// position `from` (a multiple of [`ARRIVALS_PAGE`]), read page by page and stopping at the first.
+/// The types are read as the identity that reads every type ([`Host::all_types`], the carrier
+/// `facets` beside `system`): neither the carrier `system` nor the caller sees a facet of a third
+/// module, and the move would skip such a document. The task part and its marks do not count; a
+/// document gone counts as none. Bounded by `budget` (one read per page and per document): once
+/// it is spent after a page, the position of the next page is returned (since 0.7.0-alpha.19).
+fn first_foreign_arrival(
+    mover: &dyn Host,
+    id: &str,
+    view: &Value,
+    from: u32,
+    budget: &mut crate::follow::Budget,
+) -> Result<Arrivals, String> {
     let first = listed(view, crate::source::END_ARRIVALS);
     let truncated = view
         .get("referencesTruncated")
         .and_then(Value::as_array)
         .is_some_and(|t| t.iter().any(|x| x.as_str() == Some(crate::source::END_ARRIVALS)));
-    let find = |page: &[String]| -> Result<Option<String>, String> {
+    let find = |budget: &mut crate::follow::Budget, page: &[String]| -> Result<Option<String>, String> {
         for d in page {
+            budget.reads += 1;
             match mover.all_types(d) {
                 Ok(types) if crate::file::foreign_type(&types).is_some() => return Ok(Some(d.clone())),
                 Ok(_) => {}
@@ -1015,19 +1071,26 @@ fn first_foreign_arrival(mover: &dyn Host, id: &str, view: &Value) -> Result<Opt
         }
         Ok(None)
     };
-    if !truncated {
-        return find(&first);
+    if !truncated && from == 0 {
+        return Ok(find(budget, &first)?.map_or(Arrivals::Clear, Arrivals::Foreign));
     }
-    let mut at = 0u32;
+    let mut at = from;
     loop {
+        if at > from && budget.spent() {
+            return Ok(Arrivals::Checked(at));
+        }
+        budget.reads += 1;
         let page = crate::view::strings(Some(&mover.ends(id, crate::source::END_ARRIVALS, at, ARRIVALS_PAGE)?));
-        if let Some(d) = find(&page)? {
-            return Ok(Some(d));
+        if let Some(d) = find(budget, &page)? {
+            return Ok(Arrivals::Foreign(d));
         }
         if page.len() < ARRIVALS_PAGE as usize {
-            return Ok(None);
+            return Ok(Arrivals::Clear);
         }
-        at += ARRIVALS_PAGE;
+        match at.checked_add(ARRIVALS_PAGE) {
+            Some(n) => at = n,
+            None => return Ok(Arrivals::Clear),
+        }
     }
 }
 
@@ -1183,8 +1246,16 @@ pub fn end_former(
     match follow {
         Some(f) if walk => {
             let vacated: Vec<String> = former.iter().filter(|r| r.as_str() != room).cloned().collect();
-            // a room of `former` the document keeps by another placement stays one of its rooms
-            let stays = |r: &str| crate::release::origins_in(view, r).iter().any(|o| o != "own" && o != "rule");
+            // a room of `former` the document keeps by another placement stays one of its rooms:
+            // through its whole, or a rule other than the module's filing rule (a placement names
+            // no rule, so a rule placement counts as the filing rule's only in the room that rule
+            // places in as the view was read)
+            let filed_at = f.filed_at;
+            let stays = |r: &str| {
+                crate::release::origins_in(view, r)
+                    .iter()
+                    .any(|o| o != "own" && (o != "rule" || r != filed_at))
+            };
             let mut target: Vec<String> = crate::view::rooms_of(view)
                 .into_iter()
                 .filter(|r| !vacated.contains(r) || stays(r))
@@ -1224,6 +1295,10 @@ pub struct Following<'b, 'h> {
     pub budget: &'b std::cell::RefCell<crate::follow::Budget<'h>>,
     pub seen: &'b std::cell::RefCell<std::collections::HashSet<String>>,
     pub resume: Option<Vec<crate::follow::Frame>>,
+    /// The room the module's filing rule places the channel's documents in as the views were
+    /// read (the old room while the move's order is planned, the channel's room afterwards): a
+    /// placement by a rule in another room of `former` is another module's rule, which stays.
+    pub filed_at: &'b str,
 }
 
 /// One page of a channel's documents (`arrivals`, from `at`) brought out of the rooms of earlier
@@ -1258,6 +1333,9 @@ impl Moves {
         out["skippedCount"] = json!(self.skipped_count);
         if let Some((at, clean, left)) = self.next {
             let mut next = params.clone();
+            if let Some(o) = next.as_object_mut() {
+                o.remove("checked");
+            }
             next["at"] = json!(at);
             next["clean"] = json!(clean);
             next["left"] = json!(left);
@@ -1311,8 +1389,16 @@ pub fn move_page(
     clean: bool,
     left: bool,
     walk: Option<Walk>,
+    filed_at: &str,
+    began: Option<u64>,
 ) -> Result<Moves, String> {
-    let budget = std::cell::RefCell::new(crate::follow::Budget::call(system));
+    let budget = std::cell::RefCell::new(crate::follow::Budget::new(
+        system,
+        began,
+        crate::follow::FOLLOW_MILLIS,
+        crate::follow::FOLLOW_READS,
+        crate::follow::FOLLOW_MOVES,
+    ));
     let seen = std::cell::RefCell::new(std::collections::HashSet::new());
     budget.borrow_mut().reads += 1;
     let page = crate::view::strings(Some(&system.ends(id, crate::source::END_ARRIVALS, at, ARRIVALS_PAGE)?));
@@ -1351,19 +1437,27 @@ pub fn move_page(
         } else {
             None
         };
+        let going_on = resume.is_some();
         let following = Following {
             budget: &budget,
             seen: &seen,
             resume,
+            filed_at,
         };
         let (outcome, rest) = end_former(system, d, view.as_ref(), room, former, Some(following))?;
+        // a document counts in `moved` once, in the call that ends its walk (a walk over several
+        // calls moved something in an earlier one unless the pass is still clean)
+        let through = rest.is_none();
         match outcome {
+            Former::Nothing if through && going_on && !clean => m.moved += 1,
             Former::Nothing => {}
             Former::Skipped if view.as_ref().is_some_and(is_part) => parts_left.push(d.clone()),
             Former::Skipped => m.skip(d),
             Former::Moved { ops, .. } => {
                 m.ops.extend(ops);
-                m.moved += 1;
+                if through {
+                    m.moved += 1;
+                }
             }
         }
         if let Some(frames) = rest {
@@ -1377,7 +1471,7 @@ pub fn move_page(
             m.skip(&d);
         }
     }
-    let clean = clean && m.moved == 0;
+    let clean = clean && m.ops.is_empty();
     m.left = left || m.skipped_count > 0;
     if let Some(i) = stop {
         // `at` was bounded on input and `i` lies within the page

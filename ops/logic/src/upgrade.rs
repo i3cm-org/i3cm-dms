@@ -76,11 +76,16 @@
 //!    first where it has no placement of its own there, then taken out (frozen documents too;
 //!    `place` and `remove` stay free at a frozen object), and its parts, images and loose objects
 //!    at every level leave those rooms in the same order (since 0.7.0-alpha.19; `looseLeft` stays
-//!    0). A part, a document with a type of another
-//!    module and a view without placements are left (`skipped`, unmigratable).
+//!    0). The followers of one document stop with the section's budget; the document then stays
+//!    open and a later pass walks them again. A part, a document with a type of another module, a
+//!    view without placements and a document with a follower the module cannot move are left
+//!    (`skipped`, counted in the first pass) and stay open as well (since 0.7.0-alpha.19; before,
+//!    they counted as unmigratable and the old rooms were dropped in step 8b).
 //! 8b. **Moved channels done** ([`Step::MovedChannels`], the step `movedChannels`): `formerRooms`
-//!    is emptied, unless step 8a left documents open in this pass (then the channel stays open).
-//!    Counted together as `movedChannels` (`documents`, `skipped`, `looseLeft`, `channels`).
+//!    is emptied, unless step 8a left documents open in this pass (then every moved channel keeps
+//!    its old rooms and stays open: the rooms of a document left stay known, for a later pass, a
+//!    later run or `adoptChannel` with the channel's room). Counted together as `movedChannels`
+//!    (`documents`, `skipped`, `looseLeft`, `channels`).
 //!
 //! 9. **Input hash** (the step `inputSha256`, since 0.6.0-alpha.3, in two parts:
 //!    [`Step::InputRenderRecords`], [`Step::InputUnpackRecords`]), before the step `contentHash`
@@ -1064,10 +1069,11 @@ pub struct Report {
     pub rooms_placed: u64,
     /// Documents whose channel has no room: left where they are.
     pub rooms_without_room: u64,
-    /// Documents brought out of the rooms of their channel's earlier moves (step `movedDocuments`).
+    /// Documents brought out of the rooms of their channel's earlier moves (step `movedDocuments`),
+    /// each once its followers are through.
     pub moved_documents: u64,
     /// Documents with own placements there left as they are (a part, a type of another module, a
-    /// view without placements).
+    /// view without placements, a follower the module cannot move), counted in the first pass.
     pub moved_skipped: u64,
     /// Moved documents whose loose images and parts were not all aligned in the same call (0 since
     /// 0.7.0-alpha.19: they follow in the same order, or the document is left).
@@ -1237,6 +1243,12 @@ pub struct Run {
     /// When the current section began, where the host has a clock (the step `movedDocuments`
     /// checks it within a document's followers too).
     section_began: Option<u64>,
+    /// The pass of the current section.
+    pass: u32,
+    /// The object the step just handled stays open for the next pass, whatever it wrote (the
+    /// step `movedDocuments`: a document left, or followers not all brought over in the call);
+    /// the section takes it after each object.
+    left_open: bool,
 }
 
 /// What the last answer of a run reports: the final marks counted, what the last pass left open,
@@ -1864,6 +1876,7 @@ pub fn section_as(caller: &dyn Host, system: &dyn Host, run: &mut Run, cursor: C
                 }
             } else {
                 let moved = run.moved;
+                run.pass = cursor.pass;
                 let (bytes, stuck) = handle(system, run, cursor.step, id)
                     .map_err(|e| failed(cursor.pass, cursor.step, id, mark.map_or(0, |m| m.tries), e))?;
                 md_bytes += bytes;
@@ -1873,6 +1886,14 @@ pub fn section_as(caller: &dyn Host, system: &dyn Host, run: &mut Run, cursor: C
                 // counted in the first pass only, which runs every step once
                 if stuck && cursor.pass == 1 {
                     cursor.unmigratable.add(id);
+                }
+                // left open for the next pass: its step runs again there, and a later step that
+                // waits for it (`movedChannels`) passes its objects over in this pass
+                if std::mem::take(&mut run.left_open) {
+                    cursor.open.add(id);
+                    if !cursor.open_steps.contains(&cursor.step) {
+                        cursor.open_steps.push(cursor.step);
+                    }
                 }
                 // done in the step that failed before: the mark goes
                 if let Some(m) = mark.filter(|m| m.step == cursor.step.name()) {
@@ -2249,9 +2270,13 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
 /// The followers of one document take at most [`crate::follow::FOLLOW_READS`] reads and
 /// [`crate::follow::FOLLOW_MOVES`] movements, and stop once the section's time is up: what is
 /// planned goes, and the document stays open for the next pass (each pass starts its walk from the
-/// document again; `adoptChannel` with the channel's room goes on where it stopped). Frozen
-/// documents too. Returns whether the step cannot bring it over (a part, a type of another
-/// module, a view without placements, a follower the module cannot move, followers not through).
+/// document again). A document left (a part, a type of another module, a view without placements,
+/// a follower the module cannot move, also after earlier passes moved some of its followers)
+/// stays open as well. While a document of the pass is open, step 8b keeps `formerRooms` of every
+/// moved channel, so the old rooms stay known for a later pass, a later run or `adoptChannel` with
+/// the channel's room. Frozen documents too. `documents` counts a document once its move is
+/// through, `skipped` the documents left in the first pass. Returns `false`: what is left is open,
+/// not unmigratable.
 fn moved_document_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
     let Some(channel) = listed(view, END_CHANNEL).into_iter().next() else {
         return Ok(false);
@@ -2276,20 +2301,34 @@ fn moved_document_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value)
         budget: &budget,
         seen: &seen,
         resume: None,
+        filed_at: &room,
     };
     let (outcome, rest) = crate::channel::end_former(system, id, Some(view), &room, &former, Some(following))?;
+    let partial = rest.is_some();
     match outcome {
-        crate::channel::Former::Nothing => Ok(rest.is_some()),
+        crate::channel::Former::Nothing => {}
         crate::channel::Former::Skipped => {
-            run.report.moved_skipped += 1;
-            Ok(true)
+            // counted in the first pass only: a later pass meets the same document again
+            if run.pass == 1 {
+                run.report.moved_skipped += 1;
+            }
+            run.left_open = true;
         }
         crate::channel::Former::Moved { ops, .. } => {
             order(system, run, ops)?;
-            run.report.moved_documents += 1;
-            Ok(rest.is_some())
+            // counted once, when its move is through (a walk cut short goes on in a later pass)
+            if !partial {
+                run.report.moved_documents += 1;
+            }
         }
     }
+    // a document left, or followers not all brought over: open, so the channel keeps the old
+    // rooms in `formerRooms` in this pass, and a later pass (or a repeat of `adoptChannel`)
+    // goes on
+    if partial {
+        run.left_open = true;
+    }
+    Ok(false)
 }
 
 /// Step 8b, `movedChannels` (since 0.7.0-alpha.6): `formerRooms` of a channel is emptied, once
