@@ -942,7 +942,7 @@ The errors are those of `addParts`, and 422 `dms.unpack_outcome`, `dms.unpack_pa
 Since module 0.7.0-alpha.15, in a **first form**: the calls below may still change before 0.7.0.
 `dms` keeps only the state of the work. Reading an e-invoice (an XML invoice, or one embedded in a
 PDF) is the drone's work, and **the data it reads is no type of `dms`**: the drone writes it into
-the type of the module that keeps invoice data (for example `einvoice:Data`), attached to the
+the type of the module that keeps invoice data (for example a procurement module's invoice data type, which also decides which account may write it), attached to the
 document, with its own rights in that module. `dms` neither reads nor checks that data.
 
 ### 10.1 Which documents get the work
