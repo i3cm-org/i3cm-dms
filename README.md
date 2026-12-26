@@ -32,7 +32,7 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.7.0-alpha.17` (not released yet), a
+**Version and kernel.** This branch holds module version `0.7.0-alpha.17`, a
 pre-release that **requires kernel 0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1; an
 earlier kernel refuses the package with `module.kernel_too_old`) and the module interface
 `i3cm:module@0.13.0` (see [docs/operator/README.md](docs/operator/README.md)); the released
