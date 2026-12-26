@@ -422,3 +422,39 @@ fn two_documents_deleted_in_one_order_take_their_records_along() {
     );
     assert!(!f.poisoned.get());
 }
+
+/// Since the links of records are weak, the kernel has ended them by the time the hook runs: the
+/// hook still finds the records by `documentId` and deletes them, and a referenced one gets an
+/// unlink of a link that is gone already, which is no error and protects nothing.
+#[test]
+fn records_whose_link_the_kernel_ended_are_still_taken() {
+    let ended = |t: &str, id: &str| {
+        let mut r = record(t, id, json!({}));
+        r["references"] = json!({ "document": [] });
+        r
+    };
+    let f = carrier("application/zip", &[], vec![ended(RR, RREC), ended(UR, "urec-1")]);
+    f.deleted_by_orders.borrow_mut().insert(ID.into());
+    let out = on_gone(&f, &json!({ "id": ID, "filter": "stored", "deleted": true })).unwrap();
+    assert_eq!(out, json!({ "deleted": 2 }));
+    assert_eq!(
+        f.ops(),
+        vec![json!({ "op": "delete", "id": RREC }), json!({ "op": "delete", "id": "urec-1" })]
+    );
+
+    let f = carrier("application/zip", &[], vec![ended(RR, RREC), ended(UR, "urec-1")]);
+    f.deleted_by_orders.borrow_mut().insert(ID.into());
+    f.referrers
+        .borrow_mut()
+        .push(("task-x".into(), "tasks:Task".into(), "concerns".into(), "urec-1".into()));
+    let out = on_gone(&f, &json!({ "id": ID, "filter": "stored", "deleted": true })).unwrap();
+    assert_eq!(out["deleted"], 1);
+    assert_eq!(
+        f.ops(),
+        vec![
+            json!({ "op": "delete", "id": RREC }),
+            json!({ "op": "unlink", "id": "urec-1", "end": "document" }),
+        ]
+    );
+    assert!(!f.poisoned.get());
+}

@@ -20,7 +20,7 @@ fn parse(text: String) -> Result<Value, String> {
 }
 
 impl dms_logic::Host for Kernel<'_> {
-    fn get(&self, id: &str) -> Result<Value, String> {
+    fn get_view(&self, id: &str) -> Result<Value, String> {
         parse(self.0.get(id)?)
     }
 
@@ -247,11 +247,6 @@ impl Guest for Dms {
                 "onText" => {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
                     dms_logic::on_text(&Kernel(&system), &params)
-                }
-                // after the delete of any carrier (account, group): one question, as `system`
-                "onCarrierGone" => {
-                    let system = conn.impersonate(CARRIER_SYSTEM)?;
-                    dms_logic::on_carrier_gone(&Kernel(&system), &params)
                 }
                 "onGone" => {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;

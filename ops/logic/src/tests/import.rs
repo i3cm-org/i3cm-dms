@@ -106,7 +106,7 @@ fn the_callers_order_comes_before_any_write_of_the_carrier() {
 fn a_caller_without_rights_never_reaches_the_carriers_writes() {
     struct Denied;
     impl crate::Host for Denied {
-        fn get(&self, _id: &str) -> Result<Value, String> {
+        fn get_view(&self, _id: &str) -> Result<Value, String> {
             Err("object.not_found".into())
         }
         fn order(&self, _ops: &Value) -> Result<Value, String> {

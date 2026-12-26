@@ -445,6 +445,8 @@ the lists like any other.
 | `unpack` | `dms:UnpackPending` | archives (ZIP, tar, gzip, 7z: `application/zip`, `application/x-zip-compressed`, `application/x-tar`, `application/gzip`, `application/x-gzip`, `application/x-gtar`, `application/x-compressed-tar`, `application/x-7z-compressed`) to be unpacked; the kernel leaves out those with an open failure or in their waiting time; for unpackers (since 0.7.0; replaces `needsUnpack`) |
 | `einvoice` | `dms:EInvoicePending` | documents to be read for an e-invoice (`application/xml`, `text/xml`, `application/pdf` in a channel whose switch `einvoiceDetection` is on, or started by `retry`); the kernel leaves out those with an open failure or in their waiting time; for drones with `dms:einvoiceReader` (since 0.7.0-alpha.15) |
 | `stored` | `dms:Document` | every document with content; only for the hook `onGone` |
+| `needsMdTextLayerEvents`, `needsMdDoclingEvents`, `needsMdConvertEvents`, `needsMdTextEvents`, `needsMdDoclingAfterEvents`, `needsMdEvents` | `dms:RenderRecord` | since 0.7.0-alpha.20: the work list of the same name without the branches of the mark of new content (the record's own fields only), so that the kernel carries events for them (`GET /v1/filters/{name}/events`); for following, not for locking ([drone contract, Taking work](../drones/contract.md#taking-work)) |
+| `contentPendingEvents` | `dms:Document` | since 0.7.0-alpha.20: documents with the mark of new content (`contentPending`); events for renderers, beside the lists above |
 
 A record is in a family's list while its document has no `md`
 (`hasMd = false`), and either was not tried yet or the same family failed

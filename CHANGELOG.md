@@ -4,6 +4,68 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.20 (unreleased)
+
+Needs kernel 0.13.0-beta.2 or later (`minKernel` 0.13.0-beta.2, kernel feature
+`weak-references`): an earlier kernel refuses the package with `module.kernel_too_old`. The CI
+checks against the tag v0.13.0-beta.2.
+
+### Added
+
+- **Event lists for the renderers.** The renderers' work lists (`needsMdTextLayer`,
+  `needsMdDocling`, `needsMdConvert`, `needsMdText`, `needsMdDoclingAfter`, `needsMd`) read the
+  document's mark of new content over the reference `document`, so the kernel carries no events
+  for them (`GET /v1/filters/{name}/events` answers `filter.not_bindable`). New named filters
+  without paths, `needsMdTextLayerEvents`, `needsMdDoclingEvents`, `needsMdConvertEvents`,
+  `needsMdTextEvents`, `needsMdDoclingAfterEvents` and `needsMdEvents` on `dms:RenderRecord` (each
+  its work list without the branches of the mark) and `contentPendingEvents` on `dms:Document`
+  (`contentPending.exists()`), carry events: a renderer follows them, locks by the work list, and
+  asks the work list in its pauses as a fallback (drone contract, section 4). Not for locking. The
+  profile `dms:renderer` reads both types. The CI asks the kernel's model that the event lists are
+  bindable and the work lists are not (`tools/catalog-check`).
+
+- **Weak references** (`@weak`): `dms:Channel.channelReaders`, `dms:ScanSource.readers`,
+  `dms:Document.concerns`, `dms:RenderRecord.document`, `dms:UnpackRecord.document`,
+  `dms:Image.of` and `dms:Document.containerOf` protect no target; the kernel ends their links
+  when the target is deleted, in the same order, and runs no link hook for that. `kernelFeatures`
+  adds `weak-references`. The CI asks the kernel's model which references of the module are weak
+  (`tools/catalog-check`).
+
+### Changed
+
+- Deleting an account or group that reads channels ends its reader links through the kernel, for
+  any number of channels; its assignments end with it. A group deleted by cascade (lying in a
+  deleted room, or in an account's own room) is covered as well: needs kernel 0.13.0-beta.2 (on
+  earlier kernel commits such a link stayed, pointing at the gone group and granting nothing).
+- Deleting an object that documents concern is no longer refused for them; the link ends for good
+  (only the document's history shows it), also for an object deleted by cascade (kernel
+  0.13.0-beta.2).
+- A document is never refused for the module's own records, loose images and loose parts, however
+  many it has (the limit for large archives of 0.7.0-alpha.16 is gone), and `blockers` on a
+  document no longer names its own rendering record (it did for every rendered document, since
+  the kernel's trial delete runs no hooks). `onGone` and `sweepRecords` find those objects by
+  `documentId` and `looseOf` as before.
+- A drone's lock on a record of a document being deleted refuses the delete with the kernel's
+  `lock.held` when the kernel ends the record's link, in the deleter's order and without the
+  module's hint; for a caller who cannot read the record it comes in a short form, where `expires`
+  may be absent. Clients then wait with a back-off (client contract, section 6).
+- Deleting a document inside an explicit kernel transaction: the limit of 0.7.0-alpha.16 is
+  lifted with kernel 0.13.0-beta.2 (the record's link is weak, and the kernel runs the `leave`
+  hooks at the end of a transaction with what was deleted); to be confirmed at the runtime test.
+
+- **Objects deleted earlier in the same order read as gone.** Kernel 0.13.0-beta.2 answers module
+  code's `get` of an object that the same order deleted with the object as it was before the
+  order, marked `"deleted": true`, where it answered `object.not_found`. The module's reads map
+  such an answer to `object.not_found` in one place, so every operation and hook (`onGone`,
+  `checkArchives`, deletes of records, parts and images followed by reads in the same call) treats
+  a deleted object as gone, as before; the unchanged answer stays available to code that needs
+  the state before the delete. No change for clients.
+
+### Removed
+
+- The hook `onCarrierGone` of 0.7.0-alpha.16 (on `base:Carrier`): the weak reader links replace
+  it. Its error `dms.readers_not_released` no longer occurs.
+
 ## 0.7.0-alpha.19 (2026-12-26)
 
 Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.18.

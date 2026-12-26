@@ -660,6 +660,12 @@ fn the_hook_passes_documents_it_does_not_judge() {
     p["changed"][0]["deleted"] = json!(true);
     assert_eq!(check_archives(&system, &p).unwrap(), json!({ "checked": 0 }));
     assert_eq!(check_archives(&system, &changed(&["gone"])).unwrap(), json!({ "checked": 0 }));
+    // deleted earlier in the order, read as kernel 0.13.0-beta.2 answers it (`deleted: true`):
+    // passed over as before, not judged on its state before the order
+    let mut gone = without(archive("application/zip", &[]), UNPACK_PENDING);
+    gone["deleted"] = json!(true);
+    let (_, system) = hosts(gone, vec![]);
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 0 }));
 }
 
 #[test]

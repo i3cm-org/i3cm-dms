@@ -253,7 +253,7 @@ fn a_gone_document_deletes_its_records_with_success() {
 fn only_object_not_found_means_gone() {
     struct Failing;
     impl crate::Host for Failing {
-        fn get(&self, _id: &str) -> Result<Value, String> {
+        fn get_view(&self, _id: &str) -> Result<Value, String> {
             Err(error("upload.not_found", "no upload", json!({})))
         }
         fn query(&self, _t: &str, _f: &Value) -> Result<Value, String> {

@@ -242,8 +242,8 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "i3cm-core"
-version = "0.13.0-beta.1"
-source = "git+https://github.com/i3cm-org/i3cm-base?rev=b331ed393f59414ad431afbaf63e63691a972e31#b331ed393f59414ad431afbaf63e63691a972e31"
+version = "0.13.0-beta.2"
+source = "git+https://github.com/i3cm-org/i3cm-base?rev=dd0639037c6014cce94345495e660ac6baec34cb#dd0639037c6014cce94345495e660ac6baec34cb"
 dependencies = [
  "chrono",
  "chrono-tz",

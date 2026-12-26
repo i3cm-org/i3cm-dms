@@ -482,7 +482,7 @@ impl Host for Fake {
             self.me.clone()
         })
     }
-    fn get(&self, id: &str) -> Result<Value, String> {
+    fn get_view(&self, id: &str) -> Result<Value, String> {
         self.trace.borrow_mut().push(format!("get {id}"));
         if self.fail_get.iter().any(|f| f == id) {
             return Err(error("kernel.unavailable", "the read failed", json!({ "id": id })));
@@ -498,7 +498,20 @@ impl Host for Fake {
             listed.then(|| json!({ "id": id, "types": [{ "type": "dms:Image" }] }))
         };
         if self.live && self.state.borrow().get(id).is_some_and(Value::is_null) {
-            return Err(error("object.not_found", "no object under this id", json!({ "id": id })));
+            // as kernel 0.13.0-beta.2: an object that existed before the order and was deleted in
+            // it is answered as it was before, marked `deleted`; one the order created is not found
+            let before = self
+                .views
+                .get(id)
+                .cloned()
+                .or_else(|| self.query_items.iter().find(|v| v["id"] == id).cloned());
+            return match before {
+                Some(mut v) => {
+                    v["deleted"] = json!(true);
+                    Ok(v)
+                }
+                None => Err(error("object.not_found", "no object under this id", json!({ "id": id }))),
+            };
         }
         let live = self.live.then(|| self.state.borrow().get(id).cloned()).flatten().or_else(|| {
             self.live

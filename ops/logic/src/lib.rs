@@ -48,7 +48,6 @@ pub mod channel;
 pub mod clone;
 pub mod content;
 pub mod declared;
-pub mod departed;
 pub mod docling;
 pub mod einvoice;
 pub mod fault;
@@ -78,7 +77,6 @@ pub use archives::{check_archives, on_unpack_detached};
 pub use channel::{adopt_channel, guard_channel, may_ingest, my_channels, report_channel, set_channel_state, upgrade_channels};
 pub use clone::{on_cloned, on_cloned_at};
 pub use content::{guard_document, on_content, on_content_at};
-pub use departed::on_carrier_gone;
 pub use einvoice::finish_einvoice;
 pub use fault::resolve_channel;
 pub use gone::on_gone;
@@ -212,7 +210,27 @@ pub const MAIL_MEDIA_TYPE: &str = "message/rfc822";
 pub trait Host {
     /// One object as the kernel's object view (`rooms`, `frozen`, `types`, `parts` with attributes per type,
     /// `content`, `texts`, `references`, `referencesTruncated`). An error if it cannot be read.
-    fn get(&self, id: &str) -> Result<Value, String>;
+    ///
+    /// An object deleted earlier in the same order (one that existed before the order) is answered
+    /// as `object.not_found`, as by kernels before 0.13.0-beta.2: the operations and hooks treat a
+    /// deleted object as gone. Code that needs the object as it was before the order reads
+    /// [`Host::get_view`].
+    fn get(&self, id: &str) -> Result<Value, String> {
+        let v = self.get_view(id)?;
+        if is_deleted_view(&v) {
+            return Err(error(
+                "object.not_found",
+                "the object was deleted in this order",
+                json!({ "id": id }),
+            ));
+        }
+        Ok(v)
+    }
+    /// The kernel's answer to `get` as it is: since kernel 0.13.0-beta.2 an object deleted earlier
+    /// in the same order is answered as it was before the order, with `"deleted": true` at the top
+    /// level ([`is_deleted_view`]) and its references as its links are now. Read it only where the
+    /// state before the delete is wanted; everything else reads [`Host::get`].
+    fn get_view(&self, id: &str) -> Result<Value, String>;
     /// The account this identity acts as; objects it creates carry it as `created_by`. Empty
     /// when unknown: then no object counts as created by it.
     fn me(&self) -> Result<String, String> {
@@ -284,8 +302,8 @@ pub struct Mover<'a> {
 }
 
 impl Host for Mover<'_> {
-    fn get(&self, id: &str) -> Result<Value, String> {
-        self.system.get(id)
+    fn get_view(&self, id: &str) -> Result<Value, String> {
+        self.system.get_view(id)
     }
     fn me(&self) -> Result<String, String> {
         self.system.me()
@@ -467,8 +485,7 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.source_in_use"
         | "dms.channel_active"
         | "dms.referenced"
-        | "dms.part_clone"
-        | "dms.readers_not_released" => 409,
+        | "dms.part_clone" => 409,
         // `dms.bad_source` is raised by no operation since 0.6.0 (`dms.bad_channel`); kept for older callers
         "dms.bad_source"
         | "dms.bad_channel"
@@ -612,6 +629,11 @@ pub(crate) fn error_id(e: &str) -> Option<String> {
 
 /// Whether a kernel error says the object is not there (or not visible to this identity): exactly
 /// `object.not_found`, not any other missing thing (an upload, a text).
+/// Whether a view of [`Host::get_view`] is of an object deleted earlier in the same order.
+pub fn is_deleted_view(view: &Value) -> bool {
+    view.get("deleted").and_then(Value::as_bool) == Some(true)
+}
+
 pub(crate) fn is_not_found(e: &str) -> bool {
     error_id(e).as_deref() == Some("object.not_found")
 }

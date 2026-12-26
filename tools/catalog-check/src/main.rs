@@ -3,7 +3,11 @@
 //! exit 1 when the kernel's model checks refuse it. Catches what typecat leaves to the kernel, such
 //! as hook ends that name several references. Then asks the kernel's model what a clone does with
 //! the module's types (`Model::not_clonable`, `Model::drops_on_clone`, the marks of attributes and
-//! references) and exits 1 when it differs from what the module documents.
+//! references) and which of the module's references are weak (`@weak`: they protect no target, the
+//! kernel ends them when the target is deleted), and exits 1 when either differs from what the
+//! module documents. Last it asks whether the module's event lists are bindable (the kernel carries
+//! events for them: no `%me`, time, paths over references or `first`) and the renderers' work lists
+//! are not, and exits 1 otherwise.
 
 use i3cm_core::Model;
 
@@ -42,6 +46,103 @@ const REFERENCES: [&str; 3] = [
     "dms:Document.channel",
     "dms:Document.containerOf",
 ];
+
+/// The module's weak references: the readers (an account or group deleted ends them), `concerns`
+/// (a filing link to any object), and the links of the module's own records and loose objects to
+/// their document (`onGone` and `sweepRecords` find those by `documentId` and `looseOf`). Every
+/// other reference of the module protects its target (a live channel keeps its room).
+const WEAK: [&str; 7] = [
+    "dms:Channel.channelReaders",
+    "dms:ScanSource.readers",
+    "dms:Document.concerns",
+    "dms:RenderRecord.document",
+    "dms:UnpackRecord.document",
+    "dms:Image.of",
+    "dms:Document.containerOf",
+];
+
+/// The event lists of the renderers, which the kernel must carry events for.
+const EVENTS: [&str; 7] = [
+    "dms:needsMdTextEvents",
+    "dms:needsMdTextLayerEvents",
+    "dms:needsMdDoclingEvents",
+    "dms:needsMdConvertEvents",
+    "dms:needsMdDoclingAfterEvents",
+    "dms:needsMdEvents",
+    "dms:contentPendingEvents",
+];
+/// The work lists the event lists stand for: they read the document's mark over a reference, so
+/// they carry no events (the reason the event lists exist).
+const LOCK_LISTS: [&str; 6] = [
+    "dms:needsMdText",
+    "dms:needsMdTextLayer",
+    "dms:needsMdDocling",
+    "dms:needsMdConvert",
+    "dms:needsMdDoclingAfter",
+    "dms:needsMd",
+];
+
+/// Why a named filter of the module cannot carry events, as the kernel decides it for
+/// `GET /v1/filters/{name}/events` (`None`: it can).
+fn not_bindable(m: &Model, name: &str) -> Result<Option<String>, String> {
+    let def = m
+        .named_filter(name, "dms")
+        .ok_or_else(|| format!("{name} is unknown"))?;
+    if def.first.is_some() {
+        return Ok(Some("first".into()));
+    }
+    let f = i3cm_core::paths::filter_in(
+        m,
+        &def.type_name,
+        &def.filter,
+        i3cm_core::paths::Origin::Catalog,
+        "dms",
+        &std::collections::BTreeSet::new(),
+    )
+    .map_err(|e| format!("{name}: {}", e.error_id))?;
+    Ok(f.not_bindable().map(String::from))
+}
+
+/// Event lists the kernel would not carry events for, and work lists it unexpectedly would.
+fn event_rules(m: &Model) -> Vec<String> {
+    let mut wrong = vec![];
+    for name in EVENTS {
+        match not_bindable(m, name) {
+            Ok(None) => {}
+            Ok(Some(why)) => wrong.push(format!("{name} is not bindable: {why}")),
+            Err(e) => wrong.push(e),
+        }
+    }
+    for name in LOCK_LISTS {
+        match not_bindable(m, name) {
+            Ok(Some(_)) => {}
+            Ok(None) => wrong.push(format!("{name} is bindable: its event list is not needed")),
+            Err(e) => wrong.push(e),
+        }
+    }
+    wrong
+}
+
+/// Which references of the module the kernel's model takes as weak otherwise than documented.
+fn weak_rules(m: &Model) -> Vec<String> {
+    let mut wrong = vec![];
+    for name in WEAK {
+        if !m.catalog.references.iter().any(|r| r.name == name) {
+            wrong.push(format!("{name} is unknown"));
+        }
+    }
+    for r in m
+        .catalog
+        .references
+        .iter()
+        .filter(|r| r.name.starts_with("dms:"))
+    {
+        if r.weak != WEAK.contains(&r.name.as_str()) {
+            wrong.push(format!("{}: weak {}", r.name, r.weak));
+        }
+    }
+    wrong
+}
 
 /// What the kernel's model says otherwise than the module documents.
 fn clone_rules(m: &Model) -> Vec<String> {
@@ -114,11 +215,14 @@ fn main() {
     match Model::from_json(&json) {
         Ok(m) => {
             let wrong = clone_rules(&m);
+            let weak = weak_rules(&m);
+            let events = event_rules(&m);
+            let ok = wrong.is_empty() && weak.is_empty() && events.is_empty();
             println!(
                 "{}",
-                serde_json::json!({ "ok": wrong.is_empty(), "modules": m.catalog.modules.len(), "types": m.catalog.types.len(), "clone": wrong })
+                serde_json::json!({ "ok": ok, "modules": m.catalog.modules.len(), "types": m.catalog.types.len(), "clone": wrong, "weak": weak, "events": events })
             );
-            if !wrong.is_empty() {
+            if !ok {
                 std::process::exit(1);
             }
         }

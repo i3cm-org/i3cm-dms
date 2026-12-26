@@ -14,6 +14,15 @@ use crate::docling::{DOCLING_AFTER_TYPES, DOCLING_AFTER_WHERE, DOCLING_BACKLOG_W
 use crate::render::{FAMILIES, handles, is_last_stage};
 
 const LISTS: [&str; 5] = ["needsMdTextLayer", "needsMdDocling", "needsMdConvert", "needsMdText", "needsMd"];
+/// The event lists of the renderers and the work list each stands for.
+const EVENTS: [(&str, &str); 6] = [
+    ("needsMdTextEvents", "needsMdText"),
+    ("needsMdTextLayerEvents", "needsMdTextLayer"),
+    ("needsMdDoclingEvents", "needsMdDocling"),
+    ("needsMdConvertEvents", "needsMdConvert"),
+    ("needsMdDoclingAfterEvents", "needsMdDoclingAfter"),
+    ("needsMdEvents", "needsMd"),
+];
 /// The stages a record may name: the families of `render`, and `ocr` of records from earlier
 /// versions.
 const STAGES: [&str; 4] = ["docling", "ocr", "convert", "text"];
@@ -398,8 +407,8 @@ fn every_filter_stays_within_the_kernels_term_limit() {
     }
     assert_eq!(
         seen,
-        LISTS.len() + 4,
-        "the five render lists, the two of docling after and the two records given up"
+        LISTS.len() + 4 + EVENTS.len(),
+        "the five render lists, the two of docling after, the two records given up and the event lists"
     );
 }
 
@@ -781,4 +790,79 @@ fn the_unpackers_list_is_the_work_type() {
     let src = crate::tests::module_src();
     assert!(src.contains("  unpack: { type: \"dms:UnpackPending\", where: \"sha256.exists()\" },"));
     assert!(!src.contains("needsUnpack:"));
+}
+
+/// The event lists are bindable (no path over a reference, no `%me`, no time, no `first`) and are
+/// their work lists without the mark of new content: a record of a document without the mark, or
+/// one that caught up, is in an event list exactly when it is in the work list; a record in a work
+/// list that is not in its event list is there by the mark of its document, which
+/// `contentPendingEvents` reports.
+#[test]
+fn event_lists_follow_the_work_lists_without_the_mark() {
+    let src = crate::tests::module_src();
+    assert!(src.contains(r#"  contentPendingEvents: { type: "dms:Document", where: "contentPending.exists()" },"#));
+    let mut media: Vec<&str> = FAMILIES.iter().flat_map(|(_, t)| t.iter().copied()).collect();
+    media.sort();
+    media.dedup();
+    media.extend(["application/zip", "message/rfc822"]);
+    let mut states = vec![None];
+    for stage in STAGES {
+        for outcome in OUTCOMES {
+            for tries in [1, 3] {
+                states.push(Some((stage, outcome, tries)));
+            }
+        }
+    }
+    let mut checked = 0;
+    let mut by_mark = 0;
+    for (ev, list) in EVENTS {
+        let events = &named(&[ev])[0].1;
+        let work = &named(&[list])[0].1;
+        assert!(
+            src.contains(&format!("  {ev}: {{ type: \"dms:RenderRecord\", where: `")),
+            "{ev} is a filter on rendering records"
+        );
+        // outside the quoted media types (`officedocument.…`)
+        let bare: String = events.split('\'').step_by(2).collect();
+        for bad in ["document.", "%me", "now()", "today()", "first", "contentPending", "caughtUp"] {
+            assert!(!bare.contains(bad), "{ev} uses {bad}");
+        }
+        // the fields of docling after count only in its list
+        let after = ev == "needsMdDoclingAfterEvents";
+        let dockets: &[Option<(&str, Option<i64>)>] = if after { &[None, Some(("failed", Some(1)))] } else { &[None] };
+        let backlogs: &[Option<bool>] = if after { &[None, Some(true)] } else { &[None] };
+        for m in &media {
+            for md in [false, true] {
+                for r in &states {
+                    for &d in dockets {
+                        for &backlog in backlogs {
+                            for pending in [None, Some(PDF)] {
+                                for caught in [None, Some(true)] {
+                                    let doc = Doc {
+                                        md,
+                                        media: m,
+                                        rendition: *r,
+                                        unpack: None,
+                                        state: None,
+                                        docling: d,
+                                        backlog,
+                                        pending,
+                                        caught,
+                                    };
+                                    let (e, w) = (matches(events, &doc), matches(work, &doc));
+                                    if pending.is_none() || caught == Some(true) {
+                                        assert_eq!(e, w, "{ev}: {m} md={md} {r:?} {d:?} {backlog:?} {pending:?} {caught:?}");
+                                    } else if w && !e {
+                                        by_mark += 1;
+                                    }
+                                    checked += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 10000 && by_mark > 0, "{checked} {by_mark}");
 }

@@ -4,25 +4,30 @@
 //! `system`, it deletes the records of rendering and unpacking whose `documentId` is the deleted
 //! id, and the loose images and parts of the deleted document (`looseOf` equal to its id), at most
 //! 50 per call, frozen ones left out, and the failure marks `upgradeStock` left for it
-//! (`dms:UpgradeFailure` whose `objectId` is the deleted id). Deleting a loose part runs the hook again for it. A record
-//! locked by a drone makes the whole delete fail with the kernel's `lock.held`; the module adds a
-//! hint. Records and loose objects left by ways without hooks, or beyond the 50, are cleared by
-//! `dms:sweepRecords`. A task part on any of them is detached first, in the same order.
+//! (`dms:UpgradeFailure` whose `objectId` is the deleted id). Deleting a loose part runs the hook
+//! again for it. Records and loose objects left by ways without hooks, or beyond the 50, are
+//! cleared by `dms:sweepRecords`. A task part on any of them is detached first, in the same order.
+//!
+//! Since 0.7.0-alpha.20 the links of records and loose objects to their document (`document`,
+//! `of`, `containerOf`) are weak: the kernel ends them when the document is deleted, before this
+//! hook runs, so nothing of the module points at the deleted document and none of them can refuse
+//! the delete. The kernel's ending of the link is also where a drone's lock on a record refuses the
+//! delete (`lock.held`, in the deleter's order). The hint this hook adds to a `lock.held` of its
+//! own order, and the unlinks below, stay as a fallback: ending a link that is gone already writes
+//! nothing.
 //!
 //! A record or loose object that a live reference points at (a task that concerns it), or that is
-//! not proven free of one, is not deleted ([`crate::blocked`]): the deletion of the document would
-//! fail with it. Its own link to the deleted document (`document` of a record, `of` or
-//! `containerOf` of a loose object) is ended instead, so that nothing of the module points at the
-//! deleted document any more, and `dms:sweepRecords` takes it once the reference is gone. A failure
-//! mark that a live reference points at stays.
+//! not proven free of one, is not deleted ([`crate::blocked`]): deleting it would fail the order.
+//! Its own link to the deleted document is ended instead (a no-op once the kernel ended it), and
+//! `dms:sweepRecords` takes it once the reference is gone. A failure mark that a live reference
+//! points at stays.
 //!
 //! Records past the first 20 of a kind, and loose objects past the first 50, are not deleted
 //! here: their link to the deleted document is ended in the same order (at most
-//! [`UNLINK_PER_GONE`] records of each kind and as many loose objects), which costs no question
-//! about references, and `dms:sweepRecords` deletes them. So a direct delete of a big archive is
-//! not refused for the module's own objects. The answer gives their number in `unlinked`;
-//! `referenced` ([`crate::blocked`]) names no ids, since a hook's answer may reach whoever deleted
-//! the document.
+//! [`UNLINK_PER_GONE`] records of each kind and as many loose objects; again a no-op once the
+//! kernel ended it), which costs no question about references, and `dms:sweepRecords` deletes
+//! them. The answer gives their number in `unlinked`; `referenced` ([`crate::blocked`]) names no
+//! ids, since a hook's answer may reach whoever deleted the document.
 
 use serde_json::{Value, json};
 

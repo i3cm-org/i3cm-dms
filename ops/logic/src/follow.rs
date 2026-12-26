@@ -42,6 +42,13 @@
 //! unlinked between two calls shifts them, so the resumed walk may pass a follower over. The
 //! closing pass of the move (one that finds nothing to move) walks every document again from the
 //! start and takes such a follower along.
+//!
+//! **Weak links of loose objects.** `of` and `containerOf` are weak references: deleting the whole
+//! a loose object hangs at (a part of an archive, or the document) ends the link in the same
+//! order, so the loose object is no longer listed at `looseImages` or `looseParts` and the walk does
+//! not meet it. It is not moved: the hook `onGone` (or `sweepRecords`) deletes it by its `looseOf`.
+//! A whole deleted in the call's own order reads as not found ([`Host::get`]), as before kernel
+//! 0.13.0-beta.2.
 
 use std::collections::HashSet;
 

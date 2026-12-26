@@ -47,6 +47,10 @@ operations; a record written by hand is reset by the next `retry` or new content
    `needsMdConvert`, `needsMdText`. There is no OCR list: docling renders every PDF and image and
    does its own OCR. A docling renderer also takes the two lists of
    [docling after an earlier stage](#docling-after-an-earlier-stage).
+   To learn when work comes, follow the events of the list's event list and of
+   `contentPendingEvents` (since 0.7.0-alpha.20; the work lists themselves carry no events, as they
+   read the document's mark over a reference), then lock by the work list; ask the work list in
+   pauses as well. See the [drone contract](../drones/contract.md#taking-work).
 2. **Lock a few records** by the filter, for example
    `POST /v1/locks {"filter": "@dms:needsMdDocling", "limit": 5}`. Frozen documents are in the lists
    like any other: do not skip them. The answer names the locked **records**, and each record

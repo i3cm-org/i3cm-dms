@@ -1,4 +1,4 @@
-// Copy of wit/module.wit from i3cm-org/i3cm-base at the tag v0.13.0-beta.1 (commit b331ed393f59414ad431afbaf63e63691a972e31), unchanged below this comment.
+// Copy of wit/module.wit from i3cm-org/i3cm-base at the tag v0.13.0-beta.2 (commit dd0639037c6014cce94345495e660ac6baec34cb), unchanged below this comment.
 
 package i3cm:module@0.13.0;
 

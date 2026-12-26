@@ -706,7 +706,7 @@ fn may_ingest_is_false_for_what_is_no_channel() {
     }
     struct Failing;
     impl Host for Failing {
-        fn get(&self, _id: &str) -> Result<Value, String> {
+        fn get_view(&self, _id: &str) -> Result<Value, String> {
             Err("object.not_found".into())
         }
         fn order(&self, _ops: &Value) -> Result<Value, String> {
@@ -855,7 +855,7 @@ struct RoomRights {
 }
 
 impl Host for RoomRights {
-    fn get(&self, id: &str) -> Result<Value, String> {
+    fn get_view(&self, id: &str) -> Result<Value, String> {
         Err(crate::error("object.not_found", "no object", json!({ "id": id })))
     }
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
@@ -1737,7 +1737,7 @@ fn the_guard_tells_nothing_to_writers_without_the_right() {
     // lazy: no managed attribute, no read
     struct NoReads;
     impl Host for NoReads {
-        fn get(&self, _id: &str) -> Result<Value, String> {
+        fn get_view(&self, _id: &str) -> Result<Value, String> {
             panic!("the guard read the channel")
         }
         fn order(&self, _ops: &Value) -> Result<Value, String> {

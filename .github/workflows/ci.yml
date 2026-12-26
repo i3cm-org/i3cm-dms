@@ -21,9 +21,10 @@ jobs:
       tag-runner: github                 # tag builds on GitHub-hosted runners
       rust-toolchain: stable
       typecat: true
-      # The kernel the module is checked against: the tag v0.13.0-beta.1 (commit b331ed3), the
-      # minKernel of the module (types, typecat, the kernel's model, WIT i3cm:module@0.13.0).
-      kernel-ref: v0.13.0-beta.1
+      # The kernel the module is checked against: the tag v0.13.0-beta.2 (commit dd06390), the
+      # minKernel of the module (types with @weak, typecat, the kernel's model, WIT
+      # i3cm:module@0.13.0).
+      kernel-ref: v0.13.0-beta.2
       # The required module tasks (the oldest release the module supports; the same package as in
       # kernel-model below): its types are in the catalog the module is checked against.
       module-deps: |
@@ -46,7 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: i3cm-org/i3cm-base
-          ref: v0.13.0-beta.1
+          ref: v0.13.0-beta.2
           path: .i3cm-kernel
           persist-credentials: false
       - name: Same kernel everywhere

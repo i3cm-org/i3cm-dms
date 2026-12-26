@@ -8,12 +8,16 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * Since kernel 0.12.7: a facet added to a type with objects (`dms:ScanSource` requires
  * `dms:Channel`) is checked only where an order changes the object's types.
  * Since 0.7.0-alpha.16 the code asks the kernel what stands in the way of a delete (`blockers`,
- * WIT `i3cm:module@0.13.0`), which kernels from 0.13.0-beta.1 offer: `minKernel` names that
- * pre-release (the kernel compares in SemVer order and refuses the package on an earlier one with
+ * WIT `i3cm:module@0.13.0`), which kernels from 0.13.0-beta.1 offer; since 0.7.0-alpha.20 it marks
+ * references `@weak`, which kernels from 0.13.0-beta.2 honour: `minKernel` names that pre-release
+ * (the kernel compares in SemVer order and refuses the package on an earlier one with
  * `module.kernel_too_old`). `kernelFeatures` names what the module relies on by the kernel's
  * feature names (`GET /v1/version`): `blockers` (the host function and references that protect
- * their target) and `clone` (the hook `onCloned` and the clone marks of its types); a kernel that
- * lacks one refuses the package with `module.kernel_feature_missing`.
+ * their target), `clone` (the hook `onCloned` and the clone marks of its types) and, since
+ * 0.7.0-alpha.20, `weak-references` (`@weak` on the readers of channels and scan sources, on
+ * `concerns`, and on the links of records and loose objects to their document: the kernel ends
+ * them when the target is deleted, and they protect nothing); a kernel that lacks one refuses the
+ * package with `module.kernel_feature_missing`.
  * Requires the module `tasks` 0.7.0-alpha.11 or later (the attribute `role` of `tasks:Task`, set
  * only by the carrier of the module whose type the object carries, and its checks right after
  * each operation; the named filter `tasks:open` without `done` and `cancelled`; the refusal of
@@ -21,7 +25,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.19", minKernel: "0.13.0-beta.1", kernelFeatures: ["blockers", "clone"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.20", minKernel: "0.13.0-beta.2", kernelFeatures: ["blockers", "clone", "weak-references"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -422,8 +426,6 @@ export const carriers: CarrierDef[] = [
  * - `onContent`, `onText` and `onGone` are hooks: new content (an archive gets `dms:UnpackPending`, a
  *   document in a channel whose switch `einvoiceDetection` is on `dms:EInvoicePending`), a
  *   written or ended `md`, a deleted document (its records and its loose images and parts go);
- *   `onCarrierGone`, after the delete of an account or group the order names (not one deleted
- *   along with its room), ends the readers' links of channels and scan sources to it;
  *   `onCloned`, after a create of a document, acts on a clone only: it refuses the clone of a file
  *   of an archive without its archive (`dms.part_clone`), sets `archiveId` at the parts cloned with
  *   their archive, and gives the clone its records and work as new content gets them;
@@ -483,7 +485,6 @@ export const operations: OperationDef[] = [
   { name: "onText", impersonates: ["system"], hookOnly: true },
   { name: "onGone", impersonates: ["system"], hookOnly: true },
   { name: "onCloned", impersonates: ["system"], hookOnly: true },
-  { name: "onCarrierGone", impersonates: ["system"], hookOnly: true },
   /** transaction hook: runs as the first carrier, `system`, and only reads */
   { name: "checkArchives", hookOnly: true },
   { name: "onUnpackDetached", impersonates: ["system"], hookOnly: true },
@@ -566,14 +567,6 @@ export const hooks: HookDef[] = [
    * deleted, so a direct delete would leave the assignments behind.
    */
   { type: "dms:Channel", on: "delete", phase: "before", op: "guardChannel" },
-  /**
-   * An account or group deleted by name (any subtype of `base:Carrier`; the kernel runs no hook
-   * for a group deleted along with its room): the module's links to it, the readers of channels
-   * (`channelReaders`) and the former list of scan sources (`readers`), end in the same order, as
-   * the carrier `system`, so that they do not refuse the delete. One question to the kernel
-   * (`blockers`) per delete; other holders (a room, `concerns`) are left to the kernel's refusal.
-   */
-  { type: "base:Carrier", on: "delete", phase: "after", op: "onCarrierGone" },
   /**
    * The link of a document to its channel decides the document's room (the filing rule): only the
    * module's carriers make or end it (`import`, `upgradeStock`, `releaseFromChannel`, `returnToChannel`).
@@ -710,6 +703,48 @@ export const filters: Record<string, FilterDef> = {
     and doclingBacklog = true
     and (doclingOutcome.empty() or (doclingOutcome = 'failed' and doclingTries < 3))
     and (document.contentPending.empty() or caughtUp = true)` },
+  /**
+   * Event lists of the renderers (since 0.7.0-alpha.20): the work lists above reach the document
+   * over the reference `document` (`document.contentPending`), so the kernel carries no events for
+   * them (`GET /v1/filters/{name}/events` answers `filter.not_bindable`). Each list here is its work
+   * list without the branches of the mark of new content: the record's own fields only, no path,
+   * no `%me`, no time, no `first`. A renderer follows the events of its list here and of
+   * `contentPendingEvents` (documents with the mark), then locks by its work list, which decides;
+   * an event may name a record the work list does not offer (yet), and the work list may offer a
+   * record no event named (the mark set or emptied at its document), so a renderer still asks its
+   * work list in its pauses. Not for locking.
+   */
+  needsMdTextEvents: { type: "dms:RenderRecord", where: `hasMd = false
+    and mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')
+    and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3))` },
+  needsMdTextLayerEvents: { type: "dms:RenderRecord", where: `hasMd = false
+    and mediaType = 'application/pdf'
+    and (mdStage.empty() or (mdStage = 'text' and mdOutcome = 'failed' and mdTries < 3))` },
+  needsMdDoclingEvents: { type: "dms:RenderRecord", where: `hasMd = false
+    and ((mediaType in ('application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage.empty())
+      or (mediaType = 'application/pdf' and mdStage = 'text' and not(mdOutcome = 'failed' and mdTries < 3))
+      or (mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage = 'ocr')
+      or (mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage = 'docling' and mdOutcome = 'failed' and mdTries < 3))` },
+  needsMdConvertEvents: { type: "dms:RenderRecord", where: `hasMd = false
+    and mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf')
+    and (mdStage.empty() or (mdStage = 'convert' and mdOutcome = 'failed' and mdTries < 3))` },
+  needsMdDoclingAfterEvents: { type: "dms:RenderRecord", where: `hasMd = true
+    and mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif')
+    and ((mediaType = 'application/pdf' and mdStage = 'text')
+      or (mdStage = 'ocr' and mdOutcome in ('ok', 'poor')))
+    and (doclingOutcome.empty() or (doclingOutcome = 'failed' and doclingTries < 3))
+    and doclingBacklog.empty()` },
+  needsMdEvents: { type: "dms:RenderRecord", where: `hasMd = false
+    and mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')
+    and (mdStage.empty()
+      or (mediaType = 'application/pdf' and mdStage = 'text')
+      or (mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif') and mdStage = 'ocr')
+      or (mdOutcome = 'failed' and mdTries < 3
+        and ((mdStage = 'docling' and mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif'))
+          or (mdStage = 'convert' and mediaType in ('application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf'))
+          or (mdStage = 'text' and mediaType in ('text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')))))` },
+  /** Documents with the mark of new content: events for the renderers, beside the lists above (not for locking). */
+  contentPendingEvents: { type: "dms:Document", where: "contentPending.exists()" },
   /**
    * Work list of the unpackers, on the work type `dms:UnpackPending` (only archives carry it: ZIP,
    * tar, gzip, 7z): an unpacker locks archives by it (`POST /v1/locks {"filter": "@dms:unpack"}`).

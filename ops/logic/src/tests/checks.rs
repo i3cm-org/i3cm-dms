@@ -305,8 +305,8 @@ fn file_moves_a_document_with_a_task() {
 fn without_a_reader_of_every_type_nothing_moves() {
     struct Blind<'a>(&'a super::fake::Fake);
     impl crate::Host for Blind<'_> {
-        fn get(&self, id: &str) -> Result<Value, String> {
-            self.0.get(id)
+        fn get_view(&self, id: &str) -> Result<Value, String> {
+            self.0.get_view(id)
         }
         fn order(&self, ops: &Value) -> Result<Value, String> {
             self.0.order(ops)

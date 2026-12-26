@@ -1,4 +1,4 @@
-import { ns, defaultView, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, noClone, notClonable, movesWithHost, retries, failureContext, indexed, searchable, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, Struct, AnyObject } from "@i3cm/lib";
+import { ns, defaultView, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, noClone, notClonable, weak, movesWithHost, retries, failureContext, indexed, searchable, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, Struct, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 
 /**
@@ -61,7 +61,7 @@ export class Document {
   @indexed title!: string;
   @indexed documentDate?: LocalDate;
   @indexed sender?: string;
-  concerns!: Ref<AnyObject, "documents">[];
+  @weak concerns!: Ref<AnyObject, "documents">[];
   @indexed contentHash?: string;
   @noClone source?: Ref<ScanSource, "imports", "0..n">;
   @noClone channel?: Ref<Channel, "arrivals", "0..n">;
@@ -84,7 +84,7 @@ export class Document {
    */
   @noClone archiveRun?: Int;
   /** Loose part of a frozen archive: the archive. */
-  @noClone containerOf?: Ref<Document, "looseParts", "0..n">;
+  @noClone @weak containerOf?: Ref<Document, "looseParts", "0..n">;
   /** Of a loose part: the id of its archive, set by the module; never changed. */
   @noClone @indexed looseOf?: string;
   /**
@@ -111,8 +111,9 @@ export class Document {
  * work room, for frozen documents as for any other. Created with the document's content by the
  * module, one per document whose media type a tool family handles; a renderer locks it through a
  * named filter and stores its result with `dms:render`. Never frozen.
- * - `document`: the document (optional, so that a record never holds up a delete); `documentId`
- *   repeats its id and stays when the document is gone.
+ * - `document`: the document (optional and weak, so that a record never holds up a delete: the
+ *   kernel ends the link when the document is deleted); `documentId` repeats its id and stays
+ *   when the document is gone.
  * - `mediaType`, `hasMd`: copies of the document's media type (lower case, without parameters)
  *   and of whether it has `md`, kept by the module for the filters.
  * - `mdStage`: the tool family of the last attempt (`docling`, `convert`, `text`; `ocr` only in
@@ -160,7 +161,7 @@ export class Document {
  */
 @ns("dms") @noFreeze @notClonable
 export class RenderRecord {
-  document?: Ref<Document, "renderRecord", "0..1">;
+  @weak document?: Ref<Document, "renderRecord", "0..1">;
   @indexed documentId!: string;
   @indexed mediaType!: string;
   @indexed hasMd!: boolean;
@@ -215,7 +216,7 @@ export class RenderRecord {
  */
 @ns("dms") @noFreeze @notClonable
 export class UnpackRecord {
-  document?: Ref<Document, "unpackRecord", "0..1">;
+  @weak document?: Ref<Document, "unpackRecord", "0..1">;
   @indexed documentId!: string;
   @indexed unpackState?: Enum<"waiting" | "stale">;
   @indexed unpackOutcome?: Enum<"partial" | "ok" | "empty" | "skipped" | "failed">;
@@ -422,7 +423,7 @@ export class EInvoiceLog {
 export class Image {
   @partOf document?: Ref<Document, "images">;
   /** Loose image of a frozen document: the document. */
-  of?: Ref<Document, "looseImages", "0..n">;
+  @weak of?: Ref<Document, "looseImages", "0..n">;
   /** Of a loose image: the id of its document, set by the module; never changed. */
   @indexed looseOf?: string;
   @indexed name!: string;
@@ -448,7 +449,9 @@ export class Image {
  *   channel: create an object of every type in `ingestTypes` (empty: `dms:Document`) in every room
  *   in `ingestRooms` (room ids; empty: `channelRoom`). No read right is needed. Set by `dms:adoptChannel`.
  * - `channelReaders`: the accounts and groups meant to read the channel's documents; the right itself
- *   comes from an assignment of `dms:channelReader` at the channel's room.
+ *   comes from an assignment of `dms:channelReader` at the channel's room. Weak: deleting an
+ *   account or group ends the link (no link hook runs; its assignments end with it); also a
+ *   group deleted by cascade, with its room (kernel 0.13.0-beta.2).
  * - `state`: `active`, `paused` (an administrator stopped the inbound direction) or `retired` (out
  *   of use; its documents stay). `failing` is deprecated (since 0.7.0-alpha.1): versions up to
  *   0.6.0-alpha.5 set it at three error reports in a row; the module no longer sets it, the step
@@ -501,7 +504,7 @@ export class Channel {
   ingestRooms?: string[];
   formerRooms?: string[];
   einvoiceDetection?: boolean;
-  channelReaders!: Ref<Carrier, "readableChannels">[];
+  @weak channelReaders!: Ref<Carrier, "readableChannels">[];
   channelReleased!: Ref<Document, "releasedFrom", "0..1">[];
   @indexed state!: Enum<"active" | "paused" | "failing" | "retired">;
   failingSince?: DateTime;
@@ -568,7 +571,7 @@ export class ScanSource {
   location?: string;
   description?: string;
   room!: Ref<Room, "scanSource", "0..1">;
-  readers!: Ref<Carrier, "readableScanSources">[];
+  @weak readers!: Ref<Carrier, "readableScanSources">[];
 }
 
 /**
