@@ -757,8 +757,9 @@ pub fn unwanted(system: &dyn Host, type_: &str, record: &Value) -> bool {
     !wanted && is_stale(record, type_, &document)
 }
 
-/// Step 2: the caller reads the document (unless it is gone), may write every record found and
-/// has the right `derive` on the document. A gone document without a record leaves nothing to do
+/// Step 2: the caller reads the document (unless it is gone), may write the record type's part of
+/// every record found (`write@<record type>`: a task part on a given-up record, which a drone may
+/// not write, does not refuse the work) and has the right `derive` on the document. A gone document without a record leaves nothing to do
 /// for anyone: `object.not_found`.
 pub fn guard(caller: &dyn Host, state: &RecordState) -> Result<(), String> {
     if state.gone() && state.records.is_empty() {
@@ -768,7 +769,7 @@ pub fn guard(caller: &dyn Host, state: &RecordState) -> Result<(), String> {
         crate::read_as_caller(caller, &state.id)?;
     }
     for (r, _) in &state.records {
-        if !caller.may(r, "write")? {
+        if !caller.may(r, &format!("write@{}", state.type_))? {
             return Err(error(
                 "rights.denied",
                 "the work needs the right to write the document's record",
@@ -955,7 +956,8 @@ pub fn start_render_on(caller: &dyn Host, system: &dyn Host, id: &str, docling: 
 
 /// A document the caller cannot read: unknown, deleted, or not readable for it. The answer depends
 /// only on what the caller sees, so it never tells an existing document from an unknown id: a
-/// caller with a rendering record of the id that it reads and may write (its own work item) gets
+/// caller with a record of the id that it reads and whose record part it may write (its own work
+/// item; a task part on the record does not count) gets
 /// `done: "document_gone"`, any other caller [`crate::not_found`]. The records are deleted only
 /// when the carrier does not see the document either (it is really gone); otherwise nothing is
 /// written. `None`: the caller reads the document.
@@ -970,7 +972,9 @@ fn unseen(caller: &dyn Host, system: &dyn Host, state: &RecordState) -> Result<O
         Err(e) if crate::is_not_found(&e) => vec![],
         Err(e) => return Err(e),
     };
-    let own = mine.iter().any(|r| caller.may(r, "write").unwrap_or(false));
+    let own = mine
+        .iter()
+        .any(|r| caller.may(r, &format!("write@{}", state.type_)).unwrap_or(false));
     if !own {
         return Err(crate::not_found(&state.id));
     }

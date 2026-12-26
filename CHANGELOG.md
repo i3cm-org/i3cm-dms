@@ -4,6 +4,22 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.18 (unreleased)
+
+Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.17.
+
+### Fixed
+
+- **A task on a loose object or a record no longer refuses the caller.** The kernel answers a
+  write check without a type for every explicit type of the object, the task part included, so a
+  caller that may write the module's part but not an attached `tasks:Task` (even a closed one) was
+  refused. The checks now ask for the module's own type: `file` (and `releaseFromChannel`,
+  `returnToChannel` with loose parts) asks `write@dms:Image` at a loose image and
+  `write@dms:Document` at a loose part instead of `write` (a clerk elsewhere got `rights.denied`),
+  and `render` asks `write@dms:RenderRecord` on the document's rendering record, also for the
+  answer `done: "document_gone"` (a renderer whose record carries a task, such as one given up
+  earlier, got `rights.denied` or `object.not_found`).
+
 ## 0.7.0-alpha.17 (2026-12-26)
 
 Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.16.

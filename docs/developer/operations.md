@@ -992,8 +992,10 @@ in this order, before anything is written:
    into a room where they are a clerk and change or delete them there. **First
    the cheap question:** is the caller a clerk in a room the document lies in
    already? The loose objects lie in the same rooms, so the caller may write
-   them there, and nothing more is asked. **Otherwise** `write` is asked per
-   loose object, for at most 500 of them (`dms.too_many_loose`, 409, above;
+   them there, and nothing more is asked. **Otherwise** the write right on the
+   module's own type is asked per loose object (`write@dms:Image` at an image,
+   `write@dms:Document` at a part; since 0.7.0-alpha.18 not on the whole object,
+   so a task attached to it does not refuse the call), for at most 500 of them (`dms.too_many_loose`, 409, above;
    only a caller who is a clerk in none of the document's rooms meets this
    limit); a missing right is `rights.denied`. Only the module's own loose
    objects count: objects that others link to the document by `of` or

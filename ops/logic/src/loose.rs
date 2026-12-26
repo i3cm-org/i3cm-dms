@@ -270,8 +270,9 @@ pub struct Alignment {
     /// Objects passed over (at most [`MAX_SKIPPED`] named): gone meanwhile, bound in both forms,
     /// or not a loose object of the whole (see [`is_loose_of`]).
     pub skipped: Vec<String>,
-    /// The loose objects of the whole read in this call and aligned (or in step already).
-    pub taken: Vec<String>,
+    /// The loose objects of the whole read in this call and aligned (or in step already), each with
+    /// its own type as the carrier reads it ([`loose_type`]).
+    pub taken: Vec<(String, &'static str)>,
     reads: usize,
 }
 
@@ -319,7 +320,7 @@ impl Alignment {
                 self.stop_at(whole, i);
                 return Ok(());
             }
-            self.taken.push(o.clone());
+            self.taken.push((o.clone(), loose_type(&view)));
             for (room, op) in places.iter().map(|r| (r, "place")).chain(removes.iter().map(|r| (r, "remove"))) {
                 if self.placed + self.removed >= budget {
                     // this object again in the next call: its places are done, its removes follow
@@ -540,11 +541,19 @@ pub fn check_loose_count(id: &str, count: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// The right to write each loose object `taken` along by `file`; a missing right is
-/// `rights.denied`.
-pub fn check_loose_writes(caller: &dyn Host, id: &str, taken: &[String]) -> Result<(), String> {
-    for o in taken {
-        if !caller.may(o, "write")? {
+/// The module's own type of a loose object: `dms:Image` for an image, else `dms:Document` (a part;
+/// `write@dms:Document` covers a subtype such as a mail).
+pub fn loose_type(view: &Value) -> &'static str {
+    if has_type(view, IMAGE) { IMAGE } else { DOCUMENT }
+}
+
+/// The right to write the module's own part of each loose object `taken` along by `file`
+/// (`write@dms:Image` or `write@dms:Document`); a missing right is `rights.denied`. Only the own
+/// type is asked: a foreign part on the object (a task attached to it) the caller may not write
+/// does not refuse the filing, which changes nothing of that part.
+pub fn check_loose_writes(caller: &dyn Host, id: &str, taken: &[(String, &'static str)]) -> Result<(), String> {
+    for (o, type_) in taken {
+        if !caller.may(o, &format!("write@{type_}"))? {
             return Err(error(
                 "rights.denied",
                 "filing a document takes its loose images and parts along, which needs the right to write them",

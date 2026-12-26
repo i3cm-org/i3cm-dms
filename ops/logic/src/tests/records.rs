@@ -2,7 +2,7 @@ use serde_json::{Map, Value, json};
 
 use super::fake::{Fake, ID, atomically};
 use crate::records::{Decision, Healing, Start, read_record_state, record_media_type, render_start, retry_start, start_render};
-use crate::{RENDER_RECORD, UNPACK_RECORD, error, normalize_media_type};
+use crate::{Host, RENDER_RECORD, UNPACK_RECORD, error, normalize_media_type};
 
 const REC: &str = "rec-1";
 
@@ -105,6 +105,49 @@ fn a_caught_order_failure_discards_the_call() {
     });
     assert!(out.unwrap_err().contains("order.failed"));
     assert!(sys.ops().is_empty());
+}
+
+/// A task on the record (given up earlier; closed or open, a part of `tasks` the drone may not
+/// write) does not refuse the work: the guard asks for the record type, `write@dms:RenderRecord`,
+/// not for the whole record. So does the answer to a drone that cannot read the document.
+#[test]
+fn a_task_on_the_record_does_not_refuse_the_drone() {
+    let with_task = || {
+        let mut r = record(REC, RENDER_RECORD, json!({ "mediaType": "application/pdf", "hasMd": false }));
+        r["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+        r["parts"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "type": "tasks:Task", "attributes": { "subject": "x", "status": "closed" } }));
+        r
+    };
+    let drone = |reads_document: bool| {
+        let mut f = if reads_document {
+            Fake::new(json!({ "id": ID }))
+        } else {
+            Fake::default()
+        };
+        f.may_on = vec![(REC.into(), format!("write@{RENDER_RECORD}")), (ID.into(), "derive".into())];
+        f.tasks_denied = true;
+        f.query_items.push(with_task());
+        f.with(REC, with_task())
+    };
+    let caller = drone(true);
+    assert!(!caller.may(REC, "write").unwrap(), "the whole record asks for the task too");
+    let sys = system(Some(document("application/pdf", &[])), vec![with_task()]);
+    let out = start_render(&caller, &sys, ID, false).map(answer).unwrap();
+    assert_eq!(out, json!({ "proceed": true }));
+    // the document unread by the drone: done, nothing written
+    let blind = drone(false);
+    let sys = system(Some(document("application/pdf", &[])), vec![with_task()]);
+    let out = start_render(&blind, &sys, ID, false).map(answer).unwrap();
+    assert_eq!(out, json!({ "id": ID, "done": "document_gone" }));
+    assert!(sys.ops().is_empty());
+    // the record type's right is still needed
+    let mut none = drone(true);
+    none.may_on.retain(|(_, a)| a == "derive");
+    let sys = system(Some(document("application/pdf", &[])), vec![with_task()]);
+    assert!(start_render(&none, &sys, ID, false).unwrap_err().contains("rights.denied"));
 }
 
 /// The caller's guard comes before any write of the carrier: without write on the record, or

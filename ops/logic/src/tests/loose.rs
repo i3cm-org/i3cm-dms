@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::fake::{CARRIER_ACCOUNT, Fake, ID};
 use crate::file::file;
 use crate::loose::{image_form, part_form, relink_images};
-use crate::{align_rooms, error, on_gone, retry, status_of, sweep_records};
+use crate::{Host, align_rooms, error, on_gone, retry, status_of, sweep_records};
 
 const CLERK: &str = "create@dms:Binder";
 const RR: &str = "dms:RenderRecord";
@@ -336,6 +336,54 @@ fn file_needs_write_on_loose_objects_of_a_clerk_elsewhere() {
     assert!(system.ops().is_empty() && reader.ops().is_empty());
     let writer = caller(&[("r-c", CLERK), ("l000", "write"), ("l001", "write")]);
     assert!(file(&writer, &system, &json!({ "id": ID, "room": "r-c" })).is_ok());
+}
+
+/// A task attached to a loose image and to a loose part (a foreign part the caller may not write)
+/// does not refuse `file`: it asks for the module's own type of each, `write@dms:Image` at an image
+/// and `write@dms:Document` at a part, not for the whole object. The right on the other type does
+/// not do.
+#[test]
+fn file_asks_for_the_own_type_of_a_loose_object_with_a_task() {
+    let task = json!({ "type": "tasks:Task" });
+    let task_part = json!({ "type": "tasks:Task", "attributes": { "subject": "check", "status": "closed" } });
+    let mut system = carrier(&["r-a"], 1, &["r-a"]);
+    let mut image = system.views["l000"].clone();
+    image["types"].as_array_mut().unwrap().push(task.clone());
+    image["parts"].as_array_mut().unwrap().push(task_part.clone());
+    let part = json!({ "id": "p000", "rooms": ["r-a"], "created_by": CARRIER_ACCOUNT,
+            "types": [{ "type": "dms:Document" }, task],
+            "parts": [{ "type": "dms:Document", "attributes": { "title": "p", "looseOf": ID } }, task_part],
+            "references": { "containerOf": [ID] } });
+    system.views.insert("l000".into(), image.clone());
+    system.views.insert("p000".into(), part.clone());
+    system.views.get_mut(ID).unwrap()["references"]["looseParts"] = json!(["p000"]);
+    let writer = |image_art: &str, part_art: &str| {
+        let mut f = caller(&[("r-c", CLERK), ("l000", image_art), ("p000", part_art)]);
+        f.tasks_denied = true;
+        f.with("l000", image.clone()).with("p000", part.clone())
+    };
+    let w = writer("write@dms:Image", "write@dms:Document");
+    assert!(
+        !w.may("l000", "write").unwrap() && !w.may("p000", "write").unwrap(),
+        "the whole object asks for the task too"
+    );
+    let out = file(&w, &system, &json!({ "id": ID, "room": "r-c" })).unwrap();
+    assert_eq!(out, json!({ "id": ID, "rooms": ["r-a", "r-c"], "placed": 2, "removed": 0 }));
+    // the right on the other type is no right on the loose object
+    system.moved.borrow_mut().clear();
+    system.orders.borrow_mut().clear();
+    let e = file(
+        &writer("write@dms:Document", "write@dms:Document"),
+        &system,
+        &json!({ "id": ID, "room": "r-c" }),
+    )
+    .unwrap_err();
+    let v = error_of(&e);
+    assert_eq!(
+        (v["error_id"].as_str(), v["params"]["at"].as_str()),
+        (Some("rights.denied"), Some("l000"))
+    );
+    assert!(system.ops().is_empty());
 }
 
 /// 60 loose objects: `file` moves 50 and says `more`; a second `file` with the same `from` fails

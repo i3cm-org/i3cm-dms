@@ -743,6 +743,11 @@ impl Host for Fake {
                 return Ok(false);
             }
         }
+        // as the kernel: `write` asks for each explicit type of the object, the task part too, each
+        // as `write@ns:Type` would; a foreign part the identity may not write refuses it
+        if art == "write" && !types.is_empty() {
+            return Ok(types.iter().all(|t| self.may(id, &format!("write@{t}")).unwrap_or(false)));
+        }
         if listed(art) {
             return Ok(true);
         }
@@ -752,11 +757,7 @@ impl Host for Fake {
                 None => !self.tasks_denied,
             });
         }
-        // as the kernel: `write` asks for each explicit type of the object, `write@ns:Type` for one
-        // type the object carries (checked above)
-        if art == "write" {
-            return Ok(!types.is_empty() && types.iter().all(|t| listed(&format!("write@{t}"))));
-        }
+        // `write@ns:Type` for one type the object carries (checked above)
         if art.starts_with("write@") {
             return Ok(listed("write"));
         }
