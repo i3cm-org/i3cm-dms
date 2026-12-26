@@ -120,8 +120,6 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 
 ## Upgrading to 0.7.0-alpha.16
 
-**Not released yet.** This version waits for kernel 0.13.0-beta.1 and is tagged only after it.
-
 From 0.7.0-alpha.15: upgrade the kernel to 0.13.0-beta.1 or later first, then the module. The
 component is built against `i3cm:module@0.13.0` and imports the host function `blockers`, which
 kernels before 0.13.0-beta.1 do not have. `minKernel` in the module declaration is
@@ -150,6 +148,11 @@ once the reference is gone. `deleteChannel` refuses a channel that live objects 
   the link lives (`object.referenced`, the holder possibly hidden from the caller): a clerk unlinks
   `concerns`, `deleteChannel` removes a channel with its room link. For persons and accounts,
   deactivating instead of deleting keeps the channel's history readable.
+- **Deleting a document inside an explicit kernel transaction.** On kernel 0.13.0-beta.1 the end of
+  a transaction that deletes a document with a rendering record answers `object.referenced` (the
+  record still points at the document) and the transaction is aborted; the same delete outside a
+  transaction works. Delete documents outside explicit transactions until a later version of the
+  module or the kernel lifts this.
 - **Monitoring.** Answers of `sweepRecords` and `upgradeStock` may carry `referenced: {count,
   items, moreHidden?, more?}`. `count` counts only what the calling account may read;
   `moreHidden: true` says the module's carrier saw more. A `referenced` that keeps coming back

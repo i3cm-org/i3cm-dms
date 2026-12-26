@@ -2147,7 +2147,7 @@ and leaves out, type by type, and who may clone, is in
 (`onText` runs once for the `md` the hook ends); `guardDocument` passes a clone unless its `types`
 give `contentPending`; `checkArchives` judges the clone of an archive at the end of the order, after
 this hook attached its work. A clone of a very large archive runs this hook once per part in one
-order and may reach the order's time budget; the limit is still to be measured.
+order under the kernel's time budget: measured on kernel 0.13.0-beta.1 at about 45 to 50 ms per part, an archive of up to about 200 parts clones (200 parts in 9.5 s), and from about 300 parts the order fails with `module.timeout` and writes nothing.
 
 ### Hook `onCarrierGone` (since 0.7.0-alpha.16)
 

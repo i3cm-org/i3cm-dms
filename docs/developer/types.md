@@ -362,7 +362,9 @@ archives with nested archives, and binders. Readers and the channel profiles
 hold no `create` on documents; the importer reads nothing. Types of other
 modules on a document count as well, a task attached to it in particular:
 
-- with tasks up to 0.8.0-alpha.3 a task on a document is taken over: the
+- with tasks up to 0.8.0-alpha.3 a task on a document is taken over when the
+  caller can read it (a caller who cannot read it clones the document without
+  the task, as the kernel leaves out what the caller cannot read): the
   caller needs `create` on `tasks:Task` and `tasks:Deadline` too, the clone
   carries the open task with its assignees a second time, and a document whose
   task is escalated (`tasks:Escalation`, which only the carrier of tasks
@@ -386,8 +388,7 @@ ended, see above), `dms:UnpackPending` for an archive, and
 `einvoiceDetection` is on. Nothing is written at the source. A clone of a
 frozen document is open and carries the state of the moment it was frozen.
 A clone is one order: a very large archive runs the hook once per part in the
-order and may reach the order's time budget; the limit is still to be
-measured.
+order under the kernel's time budget: measured on kernel 0.13.0-beta.1 at about 45 to 50 ms per part, an archive of up to about 200 parts clones (200 parts in 9.5 s), and from about 300 parts the order fails with `module.timeout` and writes nothing.
 
 **No collision in the same room.** No type of the module has a value unique
 per room or tenant (`@unique`, `@uniqueIn`): every duplicate of a content is

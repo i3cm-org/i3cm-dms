@@ -4,7 +4,7 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
-## 0.7.0-alpha.16 (unreleased)
+## 0.7.0-alpha.16 (2026-12-26)
 
 Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
 
@@ -33,9 +33,10 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
     `archiveRun` (deprecated). `contentHash` is taken over: another module may keep its key there.
   - No value of the module is unique per room or tenant: a clone into the room of its source does
     not collide; it is stored like every duplicate and is not marked `duplicateOf` its source.
-  - A task on a document (module tasks): with tasks up to 0.8.0-alpha.3 it is taken over (the
-    caller needs `create` on `tasks:Task` and `tasks:Deadline`; an escalated task makes the document
-    unclonable for a clerk); from tasks 0.8.0-alpha.4 it stays with the original. Take it off
+  - A task on a document (module tasks): with tasks up to 0.8.0-alpha.3 it is taken over when the caller can read it
+    (the caller then needs `create` on `tasks:Task` and `tasks:Deadline`, the clone carries the open
+    task a second time, and an escalated task makes the document unclonable for a clerk); a caller
+    who cannot read the task clones the document without it, silently; from tasks 0.8.0-alpha.4 it stays with the original. Take it off
     before cloning with an earlier tasks.
   - A live clone keeps its source from being deleted (`object.referenced` over `clonedFrom`) until
     the clone is deleted or the link is ended.
@@ -51,7 +52,7 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
   archive as a second part at the same path; told by the operation's `ref`, which the kernel gives
   only to the object the clone names) is refused with the new error `dms.part_clone` (409);
   `_may.clone` still says `true` for it. A single file is copied by downloading and importing it.
-  A very large archive clone may reach the order's time budget; the limit is still to be measured.
+  A clone is one order under the kernel's time budget: measured on kernel 0.13.0-beta.1 at about 45 to 50 ms per part, an archive of up to about 200 parts clones (200 parts in 9.5 s), and from about 300 parts the order fails with `module.timeout` and writes nothing. Clone larger archives by downloading and importing them.
 - **Hook `onCarrierGone`** (after a `delete` of `base:Carrier` that the order names, so of an
   account or group deleted on its own): the kernel refuses a delete while a live object points at
   it (`object.referenced`); the hook ends the module's links to the deleted carrier in the same
