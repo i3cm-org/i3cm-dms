@@ -44,7 +44,7 @@ render and unpack documents.
 | 0.7.0-alpha.19 (pre-release) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.20 (pre-release) | **0.13.0-beta.2 or later** (`minKernel` 0.13.0-beta.2 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.21 (pre-release) | **0.13.0-beta.2 or later** (`minKernel` 0.13.0-beta.2 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
-| 0.7.0-alpha.22 (not released yet) | **0.13.0-beta.2 or later** (`minKernel` 0.13.0-beta.2 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.7.0-alpha.22 (pre-release) | **0.13.0-beta.2 or later** (`minKernel` 0.13.0-beta.2 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -126,7 +126,7 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 
 ## Upgrading to 0.7.0-alpha.22
 
-Not released yet; needs kernel 0.13.0-beta.2 or later.
+Needs kernel 0.13.0-beta.2 or later.
 
 From 0.7.0-alpha.21: no kernel change, no schema change, no data changes, no new `upgradeStock`
 step and no change of profiles.

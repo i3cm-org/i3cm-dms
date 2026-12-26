@@ -4,7 +4,7 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
-## 0.7.0-alpha.22 (unreleased)
+## 0.7.0-alpha.22 (2026-12-26)
 
 Needs kernel 0.13.0-beta.2 or later, as 0.7.0-alpha.21 (`minKernel` unchanged). No schema change.
 
@@ -31,7 +31,10 @@ Needs kernel 0.13.0-beta.2 or later, as 0.7.0-alpha.21 (`minKernel` unchanged). 
   `followers.skipped` (with `left` and `recover`) while they keep a placement of their own in a
   room of `from`, and the followers of `dms` below them (rendered pages, the parts of an unpacked
   archive, the images of an attachment) move. So the module moves the document and its own-typed
-  followers itself, then calls `alignRooms`; a follower is named only in the call of the chain
+  followers itself, then calls `alignRooms` (the walk follows the ends `parts`, `images`,
+  `looseImages` and `looseParts`; a follower hung on the document only through a reference of the
+  module's own, such as attachments, is not reached from it and gets an `alignRooms` call by its
+  own id, which is not refused as a part); a follower is named only in the call of the chain
   that reaches it, so the module collects `skipped` across the calls. A follower `dms` would have
   to move (a placement of its own in a room of `from`) with a type of a third module is still
   passed over with everything below it; one that lies in the room left only through its whole is

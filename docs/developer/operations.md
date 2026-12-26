@@ -282,6 +282,10 @@ does the same for its own-typed followers with a placement of their own in the o
 `remove`, and `dms` has no rights on those types. Then it calls `alignRooms {id, from: [old room],
 room: <new room>}` and follows `next` while the answer says `more`. The followers of `dms` (at
 every level, also below the module's own-typed followers) follow as for `file` with `from`.
+The walk follows only the ends `parts`, `images`, `looseImages` and `looseParts`: an own-typed
+follower that hangs on the document only through a reference of the module's own (an `@partOf`
+reference with an end of its own, such as attachments) is not reached from the document, so the
+module calls `alignRooms` for it by its id as well (it is not refused as a part).
 
 - **Who counts as owner.** The calling carrier's module (never `dms`) owns an explicit, not
   implied type of the document (the task part and its marks name no owner), read as the caller
