@@ -34,6 +34,8 @@ pub struct Fake {
     /// reading advances it by `tick_ms`.
     pub clock: Cell<Option<u64>>,
     pub tick_ms: u64,
+    /// For each reading of the clock, the length of `trace` at that time.
+    pub clock_reads: RefCell<Vec<usize>>,
     pub views: HashMap<String, Value>,
     pub images: Vec<String>,
     /// Ids at other ends, by end name (any object).
@@ -849,6 +851,7 @@ impl Host for Fake {
         Ok(types)
     }
     fn millis(&self) -> Option<u64> {
+        self.clock_reads.borrow_mut().push(self.trace.borrow().len());
         let t = self.clock.get()?;
         self.clock.set(Some(t + self.tick_ms));
         Some(t)

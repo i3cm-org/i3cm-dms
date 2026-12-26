@@ -227,8 +227,11 @@ document's own move:
   first 10 followers passed over that the caller may read (`skipped`), counts those
   (`skippedCount`) and says `moreHidden: true` when others were passed over. They keep their
   placement in the room left. Recovery: once the obstacle is gone (the other module took its
-  type off), `alignRooms {id, from: [the room left], room}` takes them along. (The move of a
-  channel keeps its own rule: such a document is left there.)
+  type off), `alignRooms {id, from: [the room left], room}` takes them along; the answer gives
+  exactly these parameters in `followers.recover` whenever `left` is set. `left` and `skipped`
+  are per call: a walk over several calls (`more`) reports in each answer only what that call
+  passed over, so a client collects them across the calls. (The move of a channel keeps its own
+  rule: such a document is left there.)
 - **No provenance.** The kernel's view tells where a placement comes from (own or through the
   whole), not who made it. A part's own placement in a room its document leaves is removed,
   whoever made it, and the part gets one in the new room: a part cannot stay alone in a room its
@@ -241,17 +244,26 @@ document's own move:
 - **Budget.** At most 250 movements (the document's own and its loose objects' included), 500
   reads and 2.5 s of module time per call (counted from the start of the call, checks and loose
   objects included), after the loose objects (which keep their own budget of 50 movements). The
-  answer adds `followers: {placed, removed, left?, skipped?, skippedCount?, moreHidden?}` when the
+  answer adds `followers: {placed, removed, left?, skipped?, skippedCount?, moreHidden?, recover?}` when the
   walk planned movements or passed followers over, and `more: true` with `next` while loose
   objects or followers are left: `next` is `{id, at?, from, room, walk?}`, the parameters of
   [`alignRooms`](#alignrooms). Pass it unchanged and repeat while the answer says `more`.
-- **Who goes on.** `alignRooms` with `from` takes followers out of rooms, so it asks what `file`
-  asks: the caller is a clerk in every room of `from` (a room the carrier cannot read counts as
-  no right), or the caller is the carrier of another module whose module owns the channel the
-  document is linked to (`channel`) or was released from (`releasedFrom`), as for the `next` of
-  the release operations. Otherwise `rights.denied` (`params.at`: the room), before anything
-  moves. A part as `id` is refused with `dms.part_follows_whole`. A `walk` that does not lead from
-  the document along its ends starts again from the document.
+- **Who goes on.** `alignRooms` with `from` takes followers out of rooms, so it asks, per room
+  of `from`: the caller is a clerk there (a room the carrier cannot read counts as no right), or
+  the caller is the carrier of another module whose module owns the channel the document is
+  linked to (`channel`) or was released from (`releasedFrom`), and the room is that channel's
+  room or one of its `formerRooms` (this covers the `next` of `releaseFromChannel`). Otherwise
+  `rights.denied` (`params.at`: the room), before anything moves and before the document's types
+  are looked at; then a part as `id` is refused with `dms.part_follows_whole`, a document with a
+  type of another module with `dms.foreign_type`. A `walk` that does not lead from the document
+  along its ends starts again from the document.
+- **The `next` of `returnToChannel`** names `from`, a room that is not the channel's. The kernel
+  checked the caller's `remove` there, but it answers questions about rights at a room only for
+  `create`, so the module cannot ask again without writing, and nothing it keeps proves who left
+  that room. That continuation therefore needs a clerk in `from`: the module that returned the
+  document hands `next` to one (or a clerk calls `alignRooms {id, from: [from], room}` later).
+  Up to that, the followers not yet moved keep their placement in `from`. Most documents need no
+  continuation: one call moves up to 250 followers.
 - **Not walked.** A document placed in a further room without leaving one (`file` without
   `from`), and parts left behind by earlier versions: `alignRooms {id, from: [old room], room}`
   takes the latter out of a room the document no longer lies in.
@@ -292,7 +304,8 @@ deletes the parts of earlier content once its task is closed or detached: the ne
 the document (`retry` `unpack`, a new upload that `addParts` replaces), `finishUnpack`, or the
 step `openRuns` of `upgradeStock`. Until then a part kept by `addParts` and the new part created
 beside it may carry the same `archivePath`: a client that looks parts up by `archivePath` takes
-the one that is not frozen (the new one).
+the one whose `archiveSha256` equals the archive's current content hash; the kept one is named in
+`referenced` of the `addParts` answer.
 
 ### Live references and deletes (since 0.7.0-alpha.16)
 

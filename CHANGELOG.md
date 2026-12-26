@@ -20,14 +20,17 @@ Needs kernel 0.13.0-beta.2 or later, as 0.7.0-alpha.20 (`minKernel` unchanged).
   0.7.0-alpha.19), with its budget of 250 movements, 500 reads and 2.5 s of module time per call.
   The carrier `system` moves the followers; the caller's rights are asked for the document's own
   move as before. The answers add `followers: {placed, removed, left?, skipped?, skippedCount?,
-  moreHidden?}`; what does not fit in the call goes on with `alignRooms` and the answer's `next`,
+  moreHidden?, recover?}`; what does not fit in the call goes on with `alignRooms` and the answer's `next`,
   which may now carry `from`, `room` and `walk` (the new third form of `alignRooms`, which
-  therefore also impersonates the carrier `facets`). That form is only for a clerk in every room
-  of `from`, or for the carrier of the module that owns the document's channel (so the `next` of
-  the release operations works for it); anyone else gets `rights.denied`, and a part as `id` gets
-  `dms.part_follows_whole`. A follower the module cannot move (a type of another module) is
-  passed over with everything below it and the rest moves (`followers.left: true`, the readable
-  ids in `skipped`); `alignRooms {id, from, room}` takes it along once the obstacle is gone. The
+  therefore also impersonates the carrier `facets`). That form asks per room of `from`: a clerk
+  there, or the carrier of the module that owns the document's channel when the room is the
+  channel's room or one of its former rooms (so the `next` of `releaseFromChannel` works for it;
+  the `next` of `returnToChannel` goes on for a clerk in its `from`); anyone else gets
+  `rights.denied` before the document's types are looked at, and a part as `id` gets
+  `dms.part_follows_whole`. A follower the module cannot move (a type of another module, or below
+  the deepest level walked) is passed over with everything below it and the rest moves
+  (`followers.left: true`, the readable ids in `skipped`, per call); `alignRooms` with
+  `followers.recover` (`{id, from, room}`) takes it along once the obstacle is gone. The
   2.5 s count from the start of the call. `returnToChannel` moves the followers only after the
   caller's own `remove` went through. The kernel's view tells no provenance of a placement: a
   part's own placement in a room its document leaves is removed whoever made it, and placements

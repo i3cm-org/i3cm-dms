@@ -153,7 +153,7 @@ fn file_leaves_followers_it_cannot_move() {
     assert_eq!(
         out,
         json!({ "id": ID, "rooms": ["r-c"], "followers": { "placed": 2, "removed": 2, "left": true,
-                "skipped": ["p11"], "skippedCount": 1 } })
+                "skipped": ["p11"], "skippedCount": 1, "recover": { "id": ID, "from": ["r-a"], "room": "r-c" } } })
     );
     let mut want = vec![json!({ "op": "move", "id": ID, "room": "r-c", "from": "r-a" })];
     for d in ["p1", "i1"] {
@@ -169,7 +169,7 @@ fn file_leaves_followers_it_cannot_move() {
     let out = file(&clerk(), &system, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
     assert_eq!(
         out["followers"],
-        json!({ "placed": 2, "removed": 2, "left": true, "skipped": [], "skippedCount": 0, "moreHidden": true })
+        json!({ "placed": 2, "removed": 2, "left": true, "skipped": [], "skippedCount": 0, "moreHidden": true, "recover": { "id": ID, "from": ["r-a"], "room": "r-c" } })
     );
 
     // the foreign type gone: alignRooms with the same from and room takes the rest along (the
@@ -209,7 +209,7 @@ fn a_continuation_passes_over_followers_it_cannot_move() {
     assert_eq!(
         out,
         json!({ "placed": 0, "removed": 0, "followers": { "placed": 74, "removed": 74, "left": true,
-                "skipped": ["p150"], "skippedCount": 1 } })
+                "skipped": ["p150"], "skippedCount": 1, "recover": { "id": ID, "from": ["r-a"], "room": "r-c" } } })
     );
     for p in &parts {
         let want = if p == "p150" { json!(["r-a"]) } else { json!(["r-c"]) };
@@ -440,36 +440,150 @@ fn release_and_return_take_parts_and_images_along() {
     assert_eq!(followers, want);
 }
 
-/// The `next` of `releaseFromChannel` and `returnToChannel` goes on with `alignRooms` called by the
-/// carrier of the module that owns the document's channel, which is no clerk in the rooms left;
-/// another caller who is no clerk there is refused.
+/// The `next` of `releaseFromChannel` goes on with `alignRooms` called by the carrier of the module
+/// that owns the document's channel, which is no clerk in the rooms left: only in the channel's
+/// room and its former rooms. Out of another room (the `from` of `returnToChannel` included) it
+/// needs a clerk there; the carrier of a module that does not own the channel is refused.
 #[test]
 fn the_channel_module_goes_on_with_align_rooms() {
-    // returned to the channel: the document lies in the channel's room, its followers still in r-conf
-    let s = channel_carrier("r-conf", json!({ "channel": ["c-demo"] }));
-    let mut s = s;
+    // released: the document lies in r-conf and was released from the channel, its followers
+    // still in the channel's room
+    let mut s = channel_carrier("r-demo", json!({ "releasedFrom": ["c-demo"] }));
     let doc = s.views.get_mut(ID).unwrap();
-    doc["rooms"] = json!(["r-demo"]);
-    doc["placements"] = json!([{ "room": "r-demo", "origin": "own" }]);
-    let next = json!({ "id": ID, "from": ["r-conf"], "room": "r-demo" });
+    doc["rooms"] = json!(["r-conf"]);
+    doc["placements"] = json!([{ "room": "r-conf", "origin": "own" }]);
+    let next = json!({ "id": ID, "from": ["r-demo"], "room": "r-conf" });
     let e = align_rooms(&Fake::new(json!({ "id": ID })), &s, &next).unwrap_err();
     assert!(e.contains("rights.denied"), "{e}");
+    // the carrier of a module that does not own the channel
+    s.views.insert("acct-other".into(), account("acct-other", "other:system"));
+    let mut other = demo();
+    other.me = "acct-other".into();
+    let e = align_rooms(&other, &s, &next).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+    // the owner, out of a room that is not the channel's
+    let e = align_rooms(&demo(), &s, &json!({ "id": ID, "from": ["r-demo", "r-a"], "room": "r-conf" })).unwrap_err();
+    assert!(e.contains("rights.denied") && e.contains("\"at\":\"r-a\""), "{e}");
     assert!(s.orders.borrow().is_empty());
     let out = align_rooms(&demo(), &s, &next).unwrap();
     assert_eq!(out["followers"], json!({ "placed": 4, "removed": 4 }), "{out}");
     let mut want = vec![];
     for d in ["p1", "p11", "q1", "i1"] {
-        want.extend(moved(d, "r-demo", "r-conf"));
+        want.extend(moved(d, "r-conf", "r-demo"));
     }
     assert_eq!(movements(&s), want);
 
-    // released: the document lies in r-conf and was released from the channel
-    let mut s = channel_carrier("r-demo", json!({ "releasedFrom": ["c-demo"] }));
+    // a former room of the channel (a move under way) is the owner's as well
+    let mut s = channel_carrier("r-a", json!({ "releasedFrom": ["c-demo"] }));
+    s.views.get_mut("c-demo").unwrap()["parts"][0]["attributes"]["formerRooms"] = json!(["r-a"]);
     let doc = s.views.get_mut(ID).unwrap();
     doc["rooms"] = json!(["r-conf"]);
     doc["placements"] = json!([{ "room": "r-conf", "origin": "own" }]);
-    let out = align_rooms(&demo(), &s, &json!({ "id": ID, "from": ["r-demo"], "room": "r-conf" })).unwrap();
+    let out = align_rooms(&demo(), &s, &json!({ "id": ID, "from": ["r-a"], "room": "r-conf" })).unwrap();
     assert_eq!(out["followers"], json!({ "placed": 4, "removed": 4 }), "{out}");
+
+    // returned: the document lies in the channel's room, its followers still in r-conf; the room
+    // left is no room of the channel, so a clerk there goes on
+    let mut s = channel_carrier("r-conf", json!({ "channel": ["c-demo"] }));
+    let doc = s.views.get_mut(ID).unwrap();
+    doc["rooms"] = json!(["r-demo"]);
+    doc["placements"] = json!([{ "room": "r-demo", "origin": "own" }]);
+    let next = json!({ "id": ID, "from": ["r-conf"], "room": "r-demo" });
+    let e = align_rooms(&demo(), &s, &next).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+    assert!(s.orders.borrow().is_empty());
+    let mut clerk_conf = clerk();
+    clerk_conf.may_on.push(("r-conf".into(), CLERK.into()));
+    clerk_conf.room_ids.push("r-conf".into());
+    let out = align_rooms(&clerk_conf, &s, &next).unwrap();
+    assert_eq!(out["followers"], json!({ "placed": 4, "removed": 4 }), "{out}");
+}
+
+/// Without rights in the rooms of `from` the caller learns nothing of the document's types: the
+/// rights are asked before the document is checked.
+#[test]
+fn align_rooms_asks_rights_before_types() {
+    let mut views = tree("r-a", json!({}));
+    views[0]["types"].as_array_mut().unwrap().push(json!({ "type": "archive:Hold" }));
+    let system = carrier(views);
+    let e = align_rooms(&Fake::new(json!({ "id": ID })), &system, &json!({ "id": ID, "from": ["r-a"] })).unwrap_err();
+    assert!(e.contains("rights.denied") && !e.contains("archive:Hold"), "{e}");
+    let e = align_rooms(&clerk(), &system, &json!({ "id": ID, "from": ["r-a"] })).unwrap_err();
+    assert!(e.contains("dms.foreign_type"), "{e}");
+}
+
+/// The time budget of the followers counts from the start of the call: the clock is read before
+/// anything else, and not again when the walk starts.
+#[test]
+fn the_followers_clock_starts_with_the_call() {
+    let readings_before = |system: &Fake, first: &str| {
+        let at = system.trace.borrow().iter().position(|t| t == first).expect("walked");
+        let reads = system.clock_reads.borrow();
+        assert_eq!(reads.first(), Some(&0), "read first");
+        reads.iter().filter(|r| **r <= at).count()
+    };
+    let system = carrier(tree("r-a", json!({})));
+    system.clock.set(Some(0));
+    file(&clerk(), &system, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
+    assert_eq!(readings_before(&system, "get p1"), 1);
+
+    let mut views = tree("r-a", json!({}));
+    views[0]["rooms"] = json!(["r-c"]);
+    views[0]["placements"] = json!([{ "room": "r-c", "origin": "own" }]);
+    let system = carrier(views);
+    system.clock.set(Some(0));
+    align_rooms(&clerk(), &system, &json!({ "id": ID, "from": ["r-a"], "room": "r-c" })).unwrap();
+    assert_eq!(readings_before(&system, "get p1"), 1);
+
+    let s = channel_carrier("r-demo", json!({ "channel": ["c-demo"] }));
+    s.clock.set(Some(0));
+    let c = demo();
+    atomically(&[&c, &s], || release_from_channel(&c, &s, &json!({ "id": ID, "room": "r-conf" }))).unwrap();
+    assert_eq!(readings_before(&s, "get p1"), 1);
+
+    let s = channel_carrier("r-conf", json!({ "releasedFrom": ["c-demo"] }));
+    s.clock.set(Some(0));
+    let c = demo();
+    atomically(&[&c, &s], || {
+        return_to_channel(&c, &s, &json!({ "id": ID, "channel": "c-demo", "from": "r-conf" }))
+    })
+    .unwrap();
+    assert_eq!(readings_before(&s, "get p1"), 1);
+}
+
+/// A chain of parts deeper than the module walks: the follower below the last level is passed over
+/// with nothing planned for it, the levels above move, and the answer gives the parameters to take
+/// it along later.
+#[test]
+fn a_chain_too_deep_is_passed_over_below_the_last_level() {
+    let n = crate::parts::MAX_DEPTH + 3;
+    let ids: Vec<String> = (0..n).map(|i| format!("d{i:02}")).collect();
+    let mut views = vec![
+        json!({ "id": ID, "rooms": ["r-a"], "placements": [{ "room": "r-a", "origin": "own" }],
+                "types": [{ "type": "dms:Document" }], "parts": [{ "type": "dms:Document", "attributes": {} }],
+                "references": { "parts": [ids[0]] } }),
+    ];
+    for (i, d) in ids.iter().enumerate() {
+        let up = if i == 0 { ID.to_string() } else { ids[i - 1].clone() };
+        let mut refs = json!({ "container": [up] });
+        if let Some(down) = ids.get(i + 1) {
+            refs["parts"] = json!([down]);
+        }
+        views.push(follower(d, "dms:Document", &[("r-a", "own"), ("r-a", "whole")], refs, None));
+    }
+    let system = carrier(views);
+    let deep = &ids[crate::parts::MAX_DEPTH];
+    let caller = clerk().with(deep, json!({ "id": deep }));
+    let out = file(&caller, &system, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
+    let m = crate::parts::MAX_DEPTH;
+    assert_eq!(
+        out["followers"],
+        json!({ "placed": m, "removed": m, "left": true, "skipped": [deep], "skippedCount": 1,
+                "recover": { "id": ID, "from": ["r-a"], "room": "r-c" } })
+    );
+    assert!(system.ops().iter().all(|o| o["id"] != json!(deep)), "nothing planned for {deep}");
+    assert_eq!(system.get(deep).unwrap()["rooms"], json!(["r-a"]));
+    assert_eq!(system.get(&ids[m - 1]).unwrap()["rooms"], json!(["r-c"]));
 }
 
 /// In `returnToChannel` the followers move only after the caller's own remove went through: a

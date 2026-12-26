@@ -270,6 +270,9 @@ impl Leaving<'_> {
     /// `next` of the loose objects, if any) while the followers are not through.
     pub(crate) fn followers_answer(&self, out: &mut Value, caller: &dyn Host, id: &str, followers: &crate::follow::Followers) {
         followers.answer(out, caller);
+        if let Some(f) = out.get_mut("followers").filter(|f| f.get("recover").is_some()) {
+            f["recover"] = json!({ "id": id, "from": self.vacated, "room": self.room });
+        }
         if followers.pending || followers.rest.is_some() {
             let mut next = out.get("next").cloned().unwrap_or_else(|| json!({ "id": id }));
             let fields = json!({ "from": self.vacated, "room": self.room });

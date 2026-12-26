@@ -336,6 +336,11 @@ pub fn follow(
             continue;
         }
         seen.insert(o.clone());
+        // below the deepest level the module walks nothing is planned for the follower: passed over
+        // as a whole, or the walk gives up
+        if depth > crate::parts::MAX_DEPTH {
+            stuck!(o);
+        }
         // the loose objects directly at the document are the caller's to align: walked through only
         let mine = if loose && depth == 1 && !rooms.loose_at_document {
             vec![]
@@ -357,9 +362,6 @@ pub fn follow(
             }
             budget.ops += mine.len();
             ops.extend(mine);
-        }
-        if depth > crate::parts::MAX_DEPTH {
-            stuck!(o);
         }
         stack.push(Node::new(Frame { id: o, end: 0, pos: 0 }, v));
     }
@@ -462,10 +464,12 @@ pub struct Followers {
 pub const MAX_SKIPPED_NAMED: usize = 10;
 
 impl Followers {
-    /// `followers: {placed, removed, left?: true, skipped?, skippedCount?, moreHidden?}` in the
-    /// answer `out`, when the walk planned movements or passed followers over: `skipped` names the
-    /// first [`MAX_SKIPPED_NAMED`] followers passed over that `caller` may read, `skippedCount`
-    /// counts those, `moreHidden: true` says that the carrier passed over others.
+    /// `followers: {placed, removed, left?: true, skipped?, skippedCount?, moreHidden?, recover?}` in
+    /// the answer `out`, when the walk planned movements or passed followers over: `skipped` names
+    /// the first [`MAX_SKIPPED_NAMED`] followers passed over that `caller` may read, `skippedCount`
+    /// counts those, `moreHidden: true` says that the carrier passed over others. They are this
+    /// call's: a walk over several calls reports each call's own. `recover` (set by
+    /// [`crate::file::Leaving`]) is `{id, from, room}` for `alignRooms` once the obstacle is gone.
     pub fn answer(&self, out: &mut Value, caller: &dyn Host) {
         if self.ops.is_empty() && self.skipped.is_empty() {
             return;
@@ -479,6 +483,8 @@ impl Followers {
             if readable.len() < self.skipped.len() {
                 f["moreHidden"] = json!(true);
             }
+            // filled in by the operation: the parameters of `alignRooms` that take them along later
+            f["recover"] = Value::Null;
         }
         out["followers"] = f;
     }
