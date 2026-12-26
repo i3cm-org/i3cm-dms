@@ -885,17 +885,29 @@ errors in the client contract
   `next` starts another pass at 0 (`clean: true`). `at` must be a multiple of
   100 that the module could hand out (`dms.bad_params` otherwise); an `at` without
   `clean` counts as a pass that moved something, so a far `at` only starts a new
-  pass and never ends the move. **A document left keeps the rooms** (since
-  0.7.0-alpha.17): a pass that left a document (`skipped`) keeps the rooms in
-  `formerRooms` also once the move is done, so its own placement there stays
-  known; a repeat of `adoptChannel` with the channel's room tries again, and
-  the steps of `upgradeStock` treat it as before (`skipped`, the channel stays
-  open). A `left` that is not true or false is refused (`dms.bad_params`); an
-  `at` other than 0 without `left` counts as a pass that left one. **At most 10 unfinished moves.** The rooms of
+  pass and never ends the move.
+
+  **A document left keeps the rooms** (since 0.7.0-alpha.17): a pass that left
+  a document (`skipped`) keeps the rooms in `formerRooms` also once the move is
+  done, so its own placement there stays known; the last answer says so with
+  `left: true` (no `more`). A repeat of `adoptChannel` with the channel's room
+  tries again, and the steps of `upgradeStock` treat it as before (`skipped`,
+  the channel stays open). A `left` that is not true or false is refused
+  (`dms.bad_params`); an `at` other than 0 without `left` counts as a pass that
+  left one, and every new pass from 0 starts with `left: false`.
+
+  **At most 10 unfinished moves.** The rooms of
   moves not through yet are never dropped: a move of a channel that keeps 10
   rooms in `formerRooms` is refused with `dms.moves_pending` (409) before
   anything is written; repeat `adoptChannel` with the channel's current room
-  until the earlier moves are through, or run `upgradeStock`. A repeat of
+  until the earlier moves are through, or run `upgradeStock`. A document that
+  stays for good (a part, a document with a type of another module, one the
+  module cannot read) holds the rooms until it is released from the channel
+  (`releaseFromChannel`), its own placement in the old room is removed, or its
+  module removes its type. The error names such documents: `params.documents`,
+  the first 10 the caller may read, `params.count`, how many the caller may
+  read, `params.moreHidden` when others are among them, `params.countTruncated`
+  when the channel has more than 1000 documents (only those are read). A repeat of
   `adoptChannel` with the channel's room always goes on with the rooms in
   `formerRooms`. Both the move and a repeat hold the channel (`hold`, as
   `import` does) before they read `arrivals`, so no import adds a document
@@ -2367,7 +2379,7 @@ next step) and `status` (the HTTP status).
 | `dms.frozen_in_channel` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`, `returnToChannel`: the document is frozen and takes no link or unlink of `channel` (`params.id`); release a document before it is frozen |
 | `dms.no_placements` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`: the kernel's view of the document names no `placements`, so the module cannot tell whether the document lies in the channel's room by a placement of its own (`params.id`) |
 | `dms.channel_foreign_type` | 409 | since 0.7.0-alpha.5, `deleteChannel`: the channel carries a type of another module (`params.id`, `params.type`), which the module may neither detach nor delete; a tenant administrator detaches it, then `deleteChannel` again |
-| `dms.moves_pending` | 409 | since 0.7.0-alpha.6, `adoptChannel` with another room: the channel keeps 10 rooms of moves whose documents are not through yet (`params.id`); repeat `adoptChannel` with its current room until they are, or run `upgradeStock`, then move it |
+| `dms.moves_pending` | 409 | since 0.7.0-alpha.6, `adoptChannel` with another room: the channel keeps 10 rooms of moves whose documents are not through yet (`params.id`); repeat `adoptChannel` with its current room until they are, or run `upgradeStock`, then move it. Since 0.7.0-alpha.17 the documents still there are named (`params.documents`, at most 10 the caller may read, `params.count`, `params.moreHidden?`, `params.countTruncated?`); one that stays for good (a part, another module's type) is released from the channel (`releaseFromChannel`), its own placement in the old room removed, or its type removed by its module |
 | `dms.foreign_task` | 409 | `deleteChannel` (since 0.6.0-alpha.3): the channel carries a task part that is not the module's, or the module's with a parent, subtasks or a recurrence; `releaseChannel` (since 0.7.0-alpha.8): the module's task part has a parent, subtasks or a recurrence (`params.id`) |
 | `dms.channel_active` | 409 | since 0.7.0-alpha.8, `releaseChannel`: the channel still takes deliveries (`params.state`, neither `paused` nor `retired`); pause it first |
 | `dms.source_in_use` | 409 | `deleteChannel`: documents came from the channel or arrived through it (`params.documents`); `releaseChannel` (since 0.7.0-alpha.8): documents are linked to the channel (`params.documents`); take them out with `releaseFromChannel` or delete them. Up to 0.7.0-alpha.7 the module answered it with status 400 |

@@ -878,10 +878,14 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
         if !former.contains(&current) {
             // the rooms of unfinished moves are never dropped: the move waits for them
             if former.len() >= MAX_FORMER_ROOMS {
+                let mover = crate::Mover { system, facets };
+                let mut params = pending_documents(&mover, caller, &id, &current, &former_rooms(view))?;
+                params["id"] = json!(id);
+                params["hint"] = json!(MOVES_PENDING_HINT);
                 return Err(error(
                     "dms.moves_pending",
                     "the documents of earlier moves of this channel are not through yet",
-                    json!({ "id": id, "hint": "repeat adoptChannel with the channel's current room until the earlier moves are through, or run dms:upgradeStock; then move the channel" }),
+                    params,
                 ));
             }
             former.insert(0, current.clone());
@@ -1004,6 +1008,65 @@ fn first_foreign_arrival(mover: &dyn Host, id: &str, view: &Value) -> Result<Opt
     }
 }
 
+/// The hint of `dms.moves_pending`.
+const MOVES_PENDING_HINT: &str = "repeat adoptChannel with the channel's current room until the earlier moves are through, or run dms:upgradeStock. A document that stays (params.documents: a part, a document with a type of another module, one the module cannot read) holds the rooms until it is released from the channel (releaseFromChannel), its own placement in the old room is removed, or its module removes its type; then move the channel";
+
+/// Documents named in `dms.moves_pending` (`params.documents`).
+const MAX_PENDING_NAMED: usize = 10;
+
+/// Pages of `arrivals` read for `dms.moves_pending` at most (`params.countTruncated` beyond).
+const MAX_PENDING_PAGES: u32 = 10;
+
+/// The documents of the channel that still lie in a room of `former` (other than `room`, the
+/// channel's room now) by a placement of their own, for `dms.moves_pending`: `documents`, the first
+/// [`MAX_PENDING_NAMED`] the caller may read, `count`, how many the caller may read, `moreHidden`
+/// when others are among them, and `countTruncated` when more than [`MAX_PENDING_PAGES`] pages
+/// were not read. Ids the caller cannot read are never named nor counted.
+fn pending_documents(mover: &dyn Host, caller: &dyn Host, id: &str, room: &str, former: &[String]) -> Result<Value, String> {
+    let mut named = vec![];
+    let mut count = 0u64;
+    let mut hidden = false;
+    let mut truncated = false;
+    for n in 0..MAX_PENDING_PAGES {
+        let page = crate::view::strings(Some(&mover.ends(
+            id,
+            crate::source::END_ARRIVALS,
+            n * ARRIVALS_PAGE,
+            ARRIVALS_PAGE,
+        )?));
+        for d in &page {
+            let view = match mover.get(d) {
+                Ok(v) => v,
+                Err(e) if crate::is_not_found(&e) => continue,
+                Err(e) => return Err(e),
+            };
+            if end_former(mover, d, Some(&view), room, former) == Former::Nothing {
+                continue;
+            }
+            if caller.get(d).is_ok() {
+                count += 1;
+                if named.len() < MAX_PENDING_NAMED {
+                    named.push(d.clone());
+                }
+            } else {
+                hidden = true;
+            }
+        }
+        if page.len() < ARRIVALS_PAGE as usize {
+            break;
+        }
+        truncated = n + 1 == MAX_PENDING_PAGES;
+    }
+    let mut params = json!({ "documents": named, "count": count });
+    if hidden {
+        params["moreHidden"] = json!(true);
+    }
+    if truncated {
+        params["countTruncated"] = json!(true);
+    }
+    Ok(params)
+}
+
 /// Documents read per page when an adopted channel moves.
 const ARRIVALS_PAGE: u32 = 100;
 
@@ -1093,7 +1156,8 @@ pub struct Moves {
 
 impl Moves {
     /// `moved`, `skipped`, `skippedCount`, `align` (when any) and, unless done, `more` and `next`:
-    /// `params` with `at` and `clean` of the next call.
+    /// `params` with `at`, `clean` and `left` of the next call. Done with a document left in the
+    /// pass, `left: true`: the rooms stay in [`FORMER_ROOMS`].
     fn answer(&self, out: &mut Value, params: &Value) {
         out["moved"] = json!(self.moved);
         out["skipped"] = json!(self.skipped);
@@ -1108,6 +1172,8 @@ impl Moves {
             next["left"] = json!(left);
             out["more"] = json!(true);
             out["next"] = next;
+        } else if self.done && self.left {
+            out["left"] = json!(true);
         }
     }
 }

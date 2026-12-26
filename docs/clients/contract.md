@@ -410,9 +410,13 @@ ingest lists come through `adoptChannel`. Since 0.7.0-alpha.6, `adoptChannel` wi
 (the object moved) also takes the channel's documents out of the old room where they lie there
 by a placement of their own, a page of 100 at a time (`moved`, `skipped`, `skippedCount`,
 `align`, and `more` with `next` for the rest; pass `next` unchanged). Since 0.7.0-alpha.17 a
-document left (`skipped`) keeps the old room in `formerRooms` after the last page, and `next`
-carries `left` as well. A channel with 10 moves not
-through yet is not moved again (`dms.moves_pending`, 409).
+document left (`skipped`) keeps the old room in `formerRooms` after the last page, which then says
+`left: true`, and `next` carries `left` as well (the parameter `left?` of `adoptChannel`). A channel with 10 moves not
+through yet is not moved again (`dms.moves_pending`, 409; since 0.7.0-alpha.17 `params.documents`
+names up to 10 documents still there that the caller may read, with `count`, `moreHidden?` and
+`countTruncated?`). A document that stays for good holds the move until it is released from the
+channel (`releaseFromChannel`), its own placement in the old room is removed, or its module
+removes its type.
 
 **Readers and invited agents (kernel 0.13.0-alpha.2 and later).** An order started by an agent a
 person invited may not end assignments. Unlinking a reader of a channel, `deleteChannel` of a channel
@@ -1066,8 +1070,11 @@ with a type of another module cannot be moved by the module's carrier and blocks
 `dms.channel_foreign_documents` (409, `params.document`; the documents are read page by page and
 the check stops at the first; since 0.7.0-alpha.17 every type of a document counts, also one the
 calling module cannot read, except an attached task). No caller can resolve it in its own identity: the owning module
-reports it to the tenant administrator, who ends the document's `channel` or deletes it. There
-should be none, since such documents are never linked to a channel. The check reads every document
+reports it to the tenant administrator, who ends the document's `channel` or deletes it. `dms` links
+no such document to a channel, but a third module can attach a facet to a linked document later:
+one such document blocks moving the channel until it is resolved (released from the channel with
+`releaseFromChannel`, its own placement in the old room removed, or the facet removed by its
+module). The check reads every document
 of the channel when none is of another module's type, so moving a channel with many documents
 costs one read per document; accepted, as moves are rare. A channel that still has readers from
 an earlier version refuses the move (`dms.bad_params`): run `upgradeStock` first, whose step
@@ -1502,5 +1509,5 @@ each case's name:
 | 0.7.0-alpha.14 (2026-12-25) | Deleting an object with a task part (`deleteChannel`, records, failure marks, parts and images) detaches `tasks:Task` first in the same order, so that the marks of an open task under `tasks` 0.8 go with it (section 3.3); no change for clients. |
 | 0.7.0-alpha.15 | First form of reading e-invoices: the channel attribute `einvoiceDetection` (section 3.3; parameter of `createChannel`), `retry` with `what: "einvoice"` and its errors `dms.not_einvoice_media`, `dms.einvoice_frozen`; `dismiss` with `what: "einvoice"` takes the work off (`dms.not_given_up` while a failure is open). The drone side is section 10 of the drone contract. The switch is changed only by a channel admin at a channel `dms` made or by the owning module's carrier (`dms.channel_managed` otherwise). `dismiss` with `what: "einvoice"` takes the work off. Deleting a standalone document needs `delete@dms:Document` (or a module carrier; another module's subtype: `delete` on one of its own types): a right on a type attached later (a facet, a work or failure type) alone is refused with `rights.denied`, status 404 (hook `guardDocument` on `delete`, the module's own rule whatever the kernel's). |
 | 0.7.0-alpha.16 (2026-12-26) | Needs kernel 0.13.0-beta.1. Live references protect what they point at: where a call deletes several objects, those a live object of someone else points at stay and are named in the new answer field `referenced: {count, items: [{id}], moreHidden?, more?}` of `retry`, `sweepRecords`, `upgradeStock`, `render`, `addParts` and `finishUnpack` (section 3.1); the rest of the call goes through, where the kernel would have refused all of it. `deleteChannel` refuses a channel or room that live objects point at with `dms.referenced` (409, `params.count`, `params.moreHidden`). |
-| 0.7.0-alpha.17 (unreleased) | No change of the calls. Moves no longer fail with `rights.denied` (the filing rule: `placement.denied`) for a document that carries a type of another module (kernel 0.13.0-beta.1 checks `place` on every explicit type): the filing into a channel works again for such documents, and `file` for documents with an attached task. A document with an attached task (`tasks:Task`, `tasks:Open`, `tasks:Escalation`) is no longer refused with `dms.foreign_type` by `file`, `releaseFromChannel` and `returnToChannel`; other modules' types still are (read in full, whatever the caller sees). A task attached to a document moves with it, and where it can be seen follows the document's rooms; no right of the caller on tasks is asked. `adoptChannel` with another room reads every type of the channel's documents for `dms.channel_foreign_documents` (a facet the caller cannot read included, an attached task excepted); a document a move leaves keeps the old room in `formerRooms`, and `next` carries `left`. |
+| 0.7.0-alpha.17 (unreleased) | No change of the calls. Moves no longer fail with `rights.denied` (the filing rule: `placement.denied`) for a document that carries a type of another module (kernel 0.13.0-beta.1 checks `place` on every explicit type): the filing into a channel works again for such documents, and `file` for documents with an attached task. A document with an attached task (`tasks:Task`, `tasks:Open`, `tasks:Escalation`) is no longer refused with `dms.foreign_type` by `file`, `releaseFromChannel` and `returnToChannel`; other modules' types still are (read in full, whatever the caller sees). A task attached to a document moves with it, and where it can be seen follows the document's rooms; no right of the caller on tasks is asked. `adoptChannel` with another room reads every type of the channel's documents for `dms.channel_foreign_documents` (a facet the caller cannot read included, an attached task excepted); a document a move leaves keeps the old room in `formerRooms` (the last answer says `left: true`), and `next` carries `left`, the new parameter `left?` of `adoptChannel`; `dms.moves_pending` names the documents still in the old rooms (`params.documents`, `count`, `moreHidden?`, `countTruncated?`). |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

@@ -2167,6 +2167,8 @@ fn an_adopted_channel_moves_to_its_objects_new_room() {
                 "{e}"
             );
             assert_eq!(system.ops(), vec![json!({ "op": "hold", "id": MB })]);
+            // the refusal names the document, never the type the caller cannot read
+            assert!(!e.contains("archive:Hold"), "{e}");
         } else {
             // the task part and its marks do not block the move: the document follows
             let out = out.unwrap();
@@ -2245,7 +2247,7 @@ fn moving_a_channel_takes_its_documents_out_of_the_old_room() {
     let out = adopt_channel(&mail_carrier(), &system, &p).unwrap();
     assert_eq!(
         out,
-        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 4, "skipped": ["d3"], "skippedCount": 1, "align": ["d5"] })
+        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 4, "skipped": ["d3"], "skippedCount": 1, "align": ["d5"], "left": true })
     );
     // the channel is held before `arrivals` is read, as `import` holds it
     let trace = system.trace.borrow().clone();
@@ -2295,7 +2297,7 @@ fn a_document_left_keeps_the_former_rooms() {
     let out = adopt_channel(&mail_carrier(), &later, &new_room_params()).unwrap();
     assert_eq!(
         out,
-        json!({ "id": MB, "room": "room-new", "adopted": false, "moved": 0, "skipped": ["d000"], "skippedCount": 1 })
+        json!({ "id": MB, "room": "room-new", "adopted": false, "moved": 0, "skipped": ["d000"], "skippedCount": 1, "left": true })
     );
     assert!(!empties(&later));
     // a pass of two pages: the first leaves the part, the second nothing
@@ -2309,15 +2311,35 @@ fn a_document_left_keeps_the_former_rooms() {
     let later = moved_channel(docs.clone());
     let out = adopt_channel(&mail_carrier(), &later, &out["next"]).unwrap();
     assert_eq!((out["skippedCount"].clone(), out.get("more")), (json!(0), None));
+    assert_eq!(out["left"], true);
     assert!(!empties(&later));
     // the same last page with `left: false` ends the move
     let mut p = new_room_params();
     p["at"] = json!(100);
     p["clean"] = json!(true);
     p["left"] = json!(false);
-    let later = moved_channel(docs);
-    adopt_channel(&mail_carrier(), &later, &p).unwrap();
+    let later = moved_channel(docs.clone());
+    let out = adopt_channel(&mail_carrier(), &later, &p).unwrap();
     assert!(empties(&later));
+    assert_eq!(out.get("left"), None);
+    // without `left`, a call at another position than 0 counts as one of a pass that left one
+    p.as_object_mut().unwrap().remove("left");
+    let later = moved_channel(docs);
+    let out = adopt_channel(&mail_carrier(), &later, &p).unwrap();
+    assert!(!empties(&later));
+    assert_eq!(out["left"], true);
+    // a new pass from 0 starts with `left: false`: the last page of a pass that moved something
+    let own = |i: usize| placed_doc(&format!("d{i:03}"), &[("room-mb", "own"), ("room-mb", "rule")]);
+    let mut p = new_room_params();
+    p["at"] = json!(100);
+    p["clean"] = json!(false);
+    p["left"] = json!(true);
+    let out = adopt_channel(&mail_carrier(), &moved_channel((0..150).map(own).collect()), &p).unwrap();
+    assert_eq!(out["moved"], 50);
+    assert_eq!(
+        (out["next"]["at"].clone(), out["next"]["clean"].clone(), out["next"]["left"].clone()),
+        (json!(0), json!(true), json!(false))
+    );
     let mut p = new_room_params();
     p["left"] = json!("no");
     let e = adopt_channel(&mail_carrier(), &moved_channel(vec![]), &p).unwrap_err();
@@ -3120,4 +3142,71 @@ fn end_former_moves_a_document_with_a_task_and_skips_a_foreign_facet() {
         crate::channel::end_former(&f, "d1", Some(&view), "room-new", &former),
         crate::channel::Former::Skipped
     ));
+}
+
+/// The check for documents of other modules' types before a channel moves fails closed: a read
+/// of the carrier `facets` that fails (other than "not found") fails the call before anything
+/// moves; with `arrivals` truncated in the channel's view it reads page by page and finds a
+/// document beyond the first page.
+#[test]
+fn the_foreign_check_fails_closed_and_reads_every_page() {
+    let own = |i: usize| placed_doc(&format!("d{i:03}"), &[("room-mb", "own"), ("room-mb", "rule")]);
+    let system = moving(vec![own(0)], vec![]);
+    let mut facets = moving(vec![own(0)], vec![]);
+    facets.fail_get = vec!["d000".into()];
+    let e = crate::adopt_channel(&mail_carrier(), &system, &facets, &new_room_params()).unwrap_err();
+    assert!(e.contains("\"kernel.unavailable\""), "{e}");
+    assert_eq!(system.ops(), vec![json!({ "op": "hold", "id": MB })]);
+    // 150 documents, the channel's view lists only part of them; d120 carries a facet only the
+    // carrier `facets` reads
+    let docs: Vec<Value> = (0..150).map(own).collect();
+    let mut system = moving(docs.clone(), vec![]);
+    let mb = system.views.get_mut(MB).unwrap();
+    mb["references"]["arrivals"] = json!((0..100).map(|i| format!("d{i:03}")).collect::<Vec<_>>());
+    mb["referencesTruncated"] = json!(["arrivals"]);
+    system
+        .ends_of
+        .insert((MB.into(), "arrivals".into()), (0..150).map(|i| format!("d{i:03}")).collect());
+    let mut facets = moving(docs, vec![]);
+    facets.reads = Some(vec!["*".to_string()]);
+    facets.views.get_mut("d120").unwrap()["types"] = json!([{ "type": "dms:Document" }, { "type": "archive:Hold" }]);
+    let e = crate::adopt_channel(&mail_carrier(), &system, &facets, &new_room_params()).unwrap_err();
+    assert!(
+        e.contains("\"dms.channel_foreign_documents\"") && e.contains("\"document\":\"d120\""),
+        "{e}"
+    );
+    assert_eq!(system.ops(), vec![json!({ "op": "hold", "id": MB })]);
+}
+
+/// `dms.moves_pending` names the documents that still lie in a room of `formerRooms` by a
+/// placement of their own: those the caller may read (`documents`, `count`), the others only as
+/// `moreHidden`; documents through (no own placement there) are not named.
+#[test]
+fn moves_pending_names_the_documents_left() {
+    let ten: Vec<String> = (0..10).map(|i| format!("room-old{i}")).collect();
+    let mut system = moving(
+        vec![
+            placed_doc("d1", &[("room-old3", "own"), ("room-mb", "rule")]),
+            placed_doc("d2", &[("room-old0", "own"), ("room-mb", "rule")]),
+            placed_doc("d3", &[("room-mb", "own"), ("room-mb", "rule")]),
+        ],
+        vec![],
+    );
+    system.views.get_mut(MB).unwrap()["parts"][0]["attributes"]["formerRooms"] = json!(ten);
+    let caller = mail_carrier().with("d1", placed_doc("d1", &[]));
+    let e = adopt_channel(&caller, &system, &new_room_params()).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "dms.moves_pending", "{e}");
+    assert_eq!(
+        (
+            v["params"]["documents"].clone(),
+            v["params"]["count"].clone(),
+            v["params"]["moreHidden"].clone()
+        ),
+        (json!(["d1"]), json!(1), json!(true)),
+        "{e}"
+    );
+    assert_eq!(v["params"].get("countTruncated"), None);
+    assert!(v["params"]["hint"].as_str().unwrap().contains("releaseFromChannel"), "{e}");
+    assert!(system.orders.borrow().is_empty());
 }

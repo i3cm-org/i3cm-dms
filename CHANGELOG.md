@@ -44,7 +44,12 @@ Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.16.
 - **A document a move leaves keeps the old room in `formerRooms`.** A part, or a document the
   carrier cannot read or move, left by `adoptChannel` (`skipped`) no longer lets the last page empty
   `formerRooms`: the rooms stay, so the document's own placement there stays known, as the steps of
-  `upgradeStock` already kept them. `next` carries `left`, whether the pass left a document so far.
+  `upgradeStock` already kept them. `next` carries `left`, whether the pass left a document so far
+  (the new parameter `left?`), and the last answer says `left: true` when rooms were kept.
+- **`dms.moves_pending` names the documents still in the old rooms** (`params.documents`, at most
+  10 the caller may read, `count`, `moreHidden?`, `countTruncated?`), and its hint says what frees a
+  channel held by a document that stays: `releaseFromChannel`, removing its own placement in the
+  old room, or its module removing its type.
 
 ## 0.7.0-alpha.16 (2026-12-26)
 
