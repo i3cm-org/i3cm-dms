@@ -867,8 +867,6 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
                 clean,
                 left,
                 walk,
-                &room,
-                system.millis(),
             )?)
         };
         // the last page done and no document left in the pass: the rooms of the earlier moves are
@@ -912,8 +910,8 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
             ));
         }
         // the documents' own placements in the old room (from `import`) end: each is placed in the
-        // new room first, then taken out of the old one, one page now; the rest goes on from
-        // `next` (a repeat with the new room), and the old room is kept in `formerRooms` meanwhile,
+        // new room first, then taken out of the old one, in the calls with `next` (a repeat with
+        // the new room) after this one, and the old room is kept in `formerRooms` meanwhile,
         // with the rooms of earlier moves not through yet
         let mut former: Vec<String> = former_rooms(view).into_iter().filter(|r| *r != room).collect();
         if !former.contains(&current) {
@@ -935,11 +933,10 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
         // old room while the channel moves (an import after the order reads the new room)
         system.order(&json!([{ "op": "hold", "id": id }]))?;
         let mover = crate::Mover { system, facets };
-        // the call's clock starts here: the check and the first page share it
-        let began = system.millis();
+        // the call's clock starts here, for the check
         let mut budget = crate::follow::Budget::new(
             system,
-            began,
+            system.millis(),
             crate::follow::FOLLOW_MILLIS,
             crate::follow::FOLLOW_READS,
             crate::follow::FOLLOW_MOVES,
@@ -959,30 +956,38 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
                 next["checked"] = json!(at);
                 return Ok(json!({ "id": id, "room": room, "adopted": false, "rehomed": false, "more": true, "next": next }));
             }
-            Arrivals::Clear => {}
-        }
-        let moves = move_page(&mover, &id, &room, &former, 0, true, false, None, &current, began)?;
-        let mut values = lists();
-        // a document left in the old room (a part, one the carrier cannot read or move) keeps
-        // the room in `formerRooms`: its own placement there stays known
-        if moves.done && !moves.left {
-            if !former_rooms(view).is_empty() {
-                values.insert(FORMER_ROOMS.into(), Value::Null);
+            // a check that got through only by spending the budget leaves the relink, whose kernel
+            // work is outside the module's clock, to the next call (which finds the rest checked)
+            Arrivals::Clear(end) if end > checked && budget.spent() => {
+                let mut next = params.clone();
+                next["checked"] = json!(end);
+                return Ok(json!({ "id": id, "room": room, "adopted": false, "rehomed": false, "more": true, "next": next }));
             }
-        } else {
-            values.insert(FORMER_ROOMS.into(), json!(former));
+            Arrivals::Clear(_) => {}
         }
-        let mut ops = vec![];
-        if !values.is_empty() {
-            ops.push(json!({ "op": "update", "id": id, "types": { CHANNEL: values } }));
-        }
-        ops.push(json!({ "op": "unlink", "id": id, "end": END_CHANNEL_ROOM, "target": current }));
-        ops.push(json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room }));
-        ops.extend(moves.ops.iter().cloned());
+        // the call that moves the channel only relinks it (since 0.7.0-alpha.19): the kernel moves
+        // every document by the filing rule, and the parts with their wholes, within this order and
+        // outside the module's clock, so no document or follower is moved in the same call. The
+        // old room goes into `formerRooms` now; the calls with `next` (a repeat with the new room)
+        // end the own placements page by page
+        let mut values = lists();
+        values.insert(FORMER_ROOMS.into(), json!(former));
+        let ops = vec![
+            json!({ "op": "update", "id": id, "types": { CHANNEL: values } }),
+            json!({ "op": "unlink", "id": id, "end": END_CHANNEL_ROOM, "target": current }),
+            json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room }),
+        ];
         system.order(&at_version(view, json!(ops)))?;
-        let mut out = json!({ "id": id, "room": room, "adopted": false, "rehomed": true });
-        moves.answer(&mut out, params);
-        return Ok(out);
+        let mut next = params.clone();
+        if let Some(o) = next.as_object_mut() {
+            o.remove("checked");
+            o.remove("walk");
+        }
+        next["at"] = json!(0);
+        next["clean"] = json!(false);
+        next["left"] = json!(false);
+        return Ok(json!({ "id": id, "room": room, "adopted": false, "rehomed": true, "moved": 0,
+            "skipped": [], "skippedCount": 0, "more": true, "next": next }));
     }
     // a channel its own module's carrier created together with its facet type: no room yet; the
     // room is linked and the lists set as at a first adoption, name, kind and state stay
@@ -1034,8 +1039,9 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
 enum Arrivals {
     /// A document with a type of another module.
     Foreign(String),
-    /// None from the position given to the end.
-    Clear,
+    /// None from the position given to the end: the position of the last page read (a multiple
+    /// of the page, at or after the position given).
+    Clear(u32),
     /// None before this position; the budget was spent there.
     Checked(u32),
 }
@@ -1072,7 +1078,7 @@ fn first_foreign_arrival(
         Ok(None)
     };
     if !truncated && from == 0 {
-        return Ok(find(budget, &first)?.map_or(Arrivals::Clear, Arrivals::Foreign));
+        return Ok(find(budget, &first)?.map_or(Arrivals::Clear(0), Arrivals::Foreign));
     }
     let mut at = from;
     loop {
@@ -1085,11 +1091,11 @@ fn first_foreign_arrival(
             return Ok(Arrivals::Foreign(d));
         }
         if page.len() < ARRIVALS_PAGE as usize {
-            return Ok(Arrivals::Clear);
+            return Ok(Arrivals::Clear(at));
         }
         match at.checked_add(ARRIVALS_PAGE) {
             Some(n) => at = n,
-            None => return Ok(Arrivals::Clear),
+            None => return Ok(Arrivals::Clear(at)),
         }
     }
 }
@@ -1295,9 +1301,10 @@ pub struct Following<'b, 'h> {
     pub budget: &'b std::cell::RefCell<crate::follow::Budget<'h>>,
     pub seen: &'b std::cell::RefCell<std::collections::HashSet<String>>,
     pub resume: Option<Vec<crate::follow::Frame>>,
-    /// The room the module's filing rule places the channel's documents in as the views were
-    /// read (the old room while the move's order is planned, the channel's room afterwards): a
-    /// placement by a rule in another room of `former` is another module's rule, which stays.
+    /// The room the module's filing rule places the channel's documents in as the views are read
+    /// (the channel's room: since 0.7.0-alpha.19 the call that moves the channel moves no
+    /// document): a placement by a rule in a room of `former` is another module's rule, which
+    /// stays.
     pub filed_at: &'b str,
 }
 
@@ -1389,12 +1396,12 @@ pub fn move_page(
     clean: bool,
     left: bool,
     walk: Option<Walk>,
-    filed_at: &str,
-    began: Option<u64>,
 ) -> Result<Moves, String> {
+    // the filing rule places the channel's documents in its room: the channel lies there already
+    let filed_at = room;
     let budget = std::cell::RefCell::new(crate::follow::Budget::new(
         system,
-        began,
+        system.millis(),
         crate::follow::FOLLOW_MILLIS,
         crate::follow::FOLLOW_READS,
         crate::follow::FOLLOW_MOVES,

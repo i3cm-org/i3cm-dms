@@ -1771,13 +1771,22 @@ pub fn section_as(caller: &dyn Host, system: &dyn Host, run: &mut Run, cursor: C
     // the time budget, where the host has a clock; a section always handles one object
     let began = system.millis();
     run.section_began = began;
-    let late = || began.is_some_and(|b| system.millis().is_some_and(|n| n.saturating_sub(b) >= SECTION_MILLIS));
+    // the step `movedDocuments` stops earlier: its orders move wholes, whose parts the kernel moves
+    // along outside the module's clock
+    let late = |step: Step| {
+        let limit = if step == Step::MovedDocuments {
+            crate::follow::FOLLOW_MILLIS
+        } else {
+            SECTION_MILLIS
+        };
+        began.is_some_and(|b| system.millis().is_some_and(|n| n.saturating_sub(b) >= limit))
+    };
     loop {
         if cursor.step == Step::Report {
             return report(caller, system, run, cursor);
         }
         let (docs, bytes) = budget(cursor.step);
-        if used >= docs || md_bytes >= bytes || (used > 0 && late()) {
+        if used >= docs || md_bytes >= bytes || (used > 0 && late(cursor.step)) {
             return Ok(Some(cursor));
         }
         // a binder begun: its documents from the position reached
@@ -1796,7 +1805,7 @@ pub fn section_as(caller: &dyn Host, system: &dyn Host, run: &mut Run, cursor: C
             }
             let tries = mark.map_or(0, |m| m.tries);
             let moved = run.moved;
-            let (n, rest, stopped) = binder(system, run, &mut cursor, &b, tries, at, docs - used, &late)
+            let (n, rest, stopped) = binder(system, run, &mut cursor, &b, tries, at, docs - used, &|| late(Step::Binders))
                 .map_err(|f| failed(cursor.pass, Step::Binders, &f.id, f.tries, f.cause))?;
             used += n;
             if run.moved > moved {
@@ -1856,7 +1865,7 @@ pub fn section_as(caller: &dyn Host, system: &dyn Host, run: &mut Run, cursor: C
                 .collect()
         };
         for id in &ids {
-            if used >= docs || (used > 0 && (md_bytes >= bytes || late())) {
+            if used >= docs || (used > 0 && (md_bytes >= bytes || late(cursor.step))) {
                 return Ok(Some(cursor));
             }
             let mark = marks.get(id);
@@ -2292,7 +2301,7 @@ fn moved_document_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value)
     let budget = std::cell::RefCell::new(crate::follow::Budget::new(
         system,
         began,
-        SECTION_MILLIS,
+        crate::follow::FOLLOW_MILLIS,
         crate::follow::FOLLOW_READS,
         crate::follow::FOLLOW_MOVES,
     ));

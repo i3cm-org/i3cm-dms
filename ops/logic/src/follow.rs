@@ -56,12 +56,18 @@ use crate::{END_IMAGES, END_LOOSE_IMAGES, END_LOOSE_PARTS, END_PARTS, Host, is_n
 pub const FOLLOW_READS: usize = crate::loose::ALIGN_READS;
 
 /// Movements per call of `adoptChannel` (the documents' and their followers'), and per document in
-/// the step `movedDocuments` of `upgradeStock`.
-pub const FOLLOW_MOVES: usize = crate::loose::ALIGN_READS;
+/// the step `movedDocuments` of `upgradeStock`. Each one the kernel carries out after the module's
+/// time, in the call's order (and the move of a whole carries its parts along), so fewer than the
+/// reads.
+pub const FOLLOW_MOVES: usize = 250;
 
-/// Time per call of `adoptChannel`, in milliseconds, where the host has a clock: well below the
-/// kernel's deadline for an order of module code (10 s), as a section of `upgradeStock`.
-pub const FOLLOW_MILLIS: u64 = crate::upgrade::SECTION_MILLIS;
+/// Module time per call of `adoptChannel`, in milliseconds, where the host has a clock, and of a
+/// section of the step `movedDocuments`. The kernel's deadline for an order of module code is
+/// 10 s and covers the kernel's own work on the order as well: the movements, and for the move of
+/// a whole the placements of all its parts, which the module cannot time. Measured on kernel
+/// 0.13.0-beta.1 with a budget of 4 s: steady calls took 4.0 to 4.1 s in all, a call that also
+/// moved an archive of 1000 parts took 9.7 to 11.1 s. 2.5 s leaves about 7.5 s to the kernel.
+pub const FOLLOW_MILLIS: u64 = 2500;
 
 /// Ids read per page of an end that a view lists only in part.
 const ENDS_PAGE: u32 = 100;

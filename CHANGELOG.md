@@ -25,7 +25,8 @@ Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.18.
   for a document whose own placement left the old room in an earlier call: a repeat with the
   channel's room takes its followers out.
   - **Bounded per call:** each call has a budget of 500 reads (the page, the documents, their
-    types, the followers), 500 movements and 4 seconds. Once it is spent, the call stops before
+    types, the followers), 250 movements and 2.5 seconds of module time (the kernel's deadline of
+    10 s also covers its own work on the order). Once it is spent, the call stops before
     the next document or within a document's followers, the movements planned so far go, and
     `next` goes on there: `at` (no longer a multiple of 100) and, within a document, `walk`, where
     the walk stood. Pass `next` unchanged. Size alone never leaves a document. A document counts
@@ -46,8 +47,16 @@ Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.18.
     counted as left. A room of `formerRooms` the document keeps by a placement through its whole,
     or by another module's placement rule, stays a room of its followers.
   - The answer no longer has `align`.
-  - Step `movedDocuments` of `upgradeStock` does the same, with the section's time and 500 reads
-    and movements per document; a document whose followers do not get through stays open for the
+  - **The call that moves the channel only relinks it** (after the check): it writes
+    `formerRooms`, relinks the room and answers `more` with `next` (`at: 0`); the calls with
+    `next` move the documents and their followers. The kernel moves every document by the filing
+    rule, and the parts with their wholes, within the relink's order and outside the module's
+    clock; with the first page moved in the same call, a channel with an archive of 1000 parts
+    hit the kernel's deadline. For archives of several thousand parts the call that moves the
+    channel, or the one that moves that document, can still come near it; the kernel then rolls
+    the order back, and the same call can be repeated.
+  - Step `movedDocuments` of `upgradeStock` does the same, with 2.5 s of module time per section
+    (4 s for the other steps), 500 reads and 250 movements per document; a document whose followers do not get through stays open for the
     next pass (each pass starts its walk anew), and so does a document left (before, it counted
     as unmigratable). While a document of the pass is open, step `movedChannels` keeps
     `formerRooms` of every moved channel (before, it emptied them, and the old room of a document

@@ -890,6 +890,17 @@ errors in the client contract
   whoever made it, as long as the move is under way: a clerk's `file` into the
   old room during the move included. What is left is described below.
 
+  **The call that moves the channel only relinks it** (since 0.7.0-alpha.19).
+  After the check below it writes the old room into `formerRooms`, unlinks the
+  old room and links the new one, and moves no document and no follower: the
+  kernel moves every document by the filing rule, and the parts with their
+  wholes, within that order and outside the module's clock. The answer is
+  `{id, room, adopted: false, rehomed: true, moved: 0, skipped: [],
+  skippedCount: 0, more: true, next}` with `at: 0`, `clean: false` and `left:
+  false` in `next`; the calls with `next` (a repeat with the new room) end the
+  own placements and take the followers along. Up to 0.7.0-alpha.18 the first
+  page was moved in the same call.
+
   **The followers come along** (since 0.7.0-alpha.19). `addParts` and `render`
   create parts and images in the first room of their whole, the channel's
   room, so besides the placement through the whole they have one of their
@@ -919,9 +930,13 @@ errors in the client contract
 
   **Budget of a call.** One call spends at most 500 reads (the page of
   `arrivals`, the documents, their types, the followers' views, pages of their
-  ends and the types of each follower that moves), 500 movements and 4 seconds
-  (where the host has a clock), checked before each document and each
-  follower. Once spent, the movements planned so far go in the call's order,
+  ends and the types of each follower that moves), 250 movements and 2.5
+  seconds of module time (where the host has a clock), checked before each
+  document and each follower. The kernel's deadline of 10 s for the call
+  covers its own work on the order too: each movement, and for the move of a
+  whole the placements of all its parts. Measured on kernel 0.13.0-beta.1
+  with a budget of 4 s and 500 movements, steady calls took 4.0 to 4.1 s in
+  all; 2.5 s and 250 movements leave the kernel about 7.5 s. Once spent, the movements planned so far go in the call's order,
   and `next` goes on where the call stopped: `at` at that document and, when
   the call stopped within its followers, `walk` (`{id, frames}`), where the
   walk stood, so the next call does not read the followers done again. Every
@@ -947,15 +962,28 @@ errors in the client contract
   through, nothing moves yet: the answer is `{id, room, adopted: false,
   rehomed: false, more: true, next}`, and `next` carries `checked`, the
   position (a multiple of 100) up to which the documents were checked; the call
-  with `next` goes on checking from there and then moves the channel. A
+  with `next` goes on checking from there and then moves the channel. A check
+  that gets through only by spending the budget leaves the relink to the next
+  call as well (`next` with `checked` at the end), so the relink starts on a
+  fresh clock. A
   `checked` of another form is refused (`dms.bad_params`, `param` `checked`);
   it is read only by the call that moves the channel. A document that takes a
   type of another module after its page was checked is not refused: the move
-  leaves it (`skipped`, the channel keeps `formerRooms`). The move itself
-  relinks the channel's room in the call's order; the kernel then moves every
-  document by the filing rule (and the parts with their wholes) within that
-  order, outside the module's clock: for a channel with very many documents
-  that part of the order takes the kernel's time, not the module's budget.
+  leaves it (`skipped`, the channel keeps `formerRooms`).
+
+  **The kernel's share is beyond the module's control.** The relink, and in a
+  later call the move of a document's own placement, makes the kernel place
+  every part of the document with its whole within the call's order. The
+  module cannot time or split that work. Measured on kernel 0.13.0-beta.1, the
+  call that moved a channel together with an archive of 300 parts took 6.4 s
+  and one with an archive of 1000 parts 9.7 to 11.1 s, with a module budget of
+  4 s spent in the same call (up to then). For archives of several thousand
+  parts the call that moves the channel, or the call that moves that
+  document, can still come near the deadline (`module.timeout`): the kernel
+  then rolls the whole order back, nothing is lost, and repeating the same
+  call (with the same parameters, under less load) is safe, as every call is
+  idempotent. An archive of that size is better split before the channel
+  moves.
 
   **Left as it is:** a part, a document with a type of another module, a
   document the carrier cannot read, a view without `placements`, and (since
@@ -975,7 +1003,7 @@ errors in the client contract
   longer has `align`. Parts left in an old room by a move of an earlier
   version whose `formerRooms` is already empty are not found.
 
-  The answer adds `moved` (the count),
+  The answer of a repeat adds `moved` (the count),
   `skipped` and `skippedCount`. One page of 100 documents goes in the call, in
   the call's one order: a page fails as a whole when one of its documents cannot
   be placed or removed (a lock someone holds, an online office's lease), and the
@@ -1824,8 +1852,11 @@ The steps, in this order:
    `adoptChannel` (parts and images at every level get an own placement in
    the channel's room and lose theirs in the old rooms; loose objects at any
    level are placed in the document's rooms and taken out; also for a document
-   whose own placement left earlier), at most 500 reads and 500 movements per
-   document, and checked against the section's time within the followers too.
+   whose own placement left earlier), at most 500 reads and 250 movements per
+   document, and checked against the time within the followers too: a section
+   of this step ends after 2.5 s of module time instead of 4 s, so the kernel's
+   work on its orders (the parts of each whole moved) stays within the call's
+   deadline.
    What is planned goes; a document whose followers do not get through stays
    open for the next pass, which starts its walk anew (for a document with
    more followers than one walk reaches, repeat `adoptChannel` with the

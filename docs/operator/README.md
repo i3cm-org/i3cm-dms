@@ -128,8 +128,13 @@ Not released yet; needs kernel 0.13.0-beta.1 or later.
 From 0.7.0-alpha.18: replace the module. No data changes, no new `upgradeStock` step and no change
 of profiles. Moving an adopted channel (`adoptChannel` with another room, called by the module
 that owns the channel) now also takes the parts, images and loose objects of its documents out
-of the old room, in calls of at most 500 reads, 500 movements and 4 seconds that go on from
-`next` (also the check for documents of other modules before the move); a document with a
+of the old room, in calls of at most 500 reads, 250 movements and 2.5 seconds that go on from
+`next` (also the check for documents of other modules before the move); the call that moves the
+channel only relinks it, and the documents follow in the calls with `next`. The kernel places the
+parts of an archive with it within the order, outside the module's time: an archive of 1000 parts
+took 9.7 to 11.1 s in one call before this change (the kernel's limit is 10 s). For archives of
+several thousand parts that call can still time out (`module.timeout`); the order is rolled back,
+and the caller repeats the same call; a document with a
 follower the module cannot move (another module's type) stays, and the channel keeps the old room
 in `formerRooms`. The step `movedDocuments` of `upgradeStock` takes the followers along as well:
 a document whose followers do not get through in a section, and a document left, stay open, and

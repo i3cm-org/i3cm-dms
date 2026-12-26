@@ -2109,10 +2109,22 @@ fn an_adopted_channel_moves_to_its_objects_new_room() {
     p["room"] = json!("room-new");
     let system = moved();
     let out = adopt_channel(&mail_carrier(), &system, &p).unwrap();
+    // the call that moves the channel only relinks it; the calls with `next` move the documents
+    let mut next = p.clone();
+    next["at"] = json!(0);
+    next["clean"] = json!(false);
+    next["left"] = json!(false);
     assert_eq!(
         out,
-        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 0, "skipped": [], "skippedCount": 0 })
+        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 0, "skipped": [], "skippedCount": 0, "more": true, "next": next })
     );
+    assert_eq!(
+        system.ops()[1]["types"]["dms:Channel"]["formerRooms"],
+        json!(["room-mb"]),
+        "{:?}",
+        system.ops()
+    );
+    assert!(movements(&system).is_empty());
     let ops = system.ops();
     assert_eq!(
         &ops[ops.len() - 2..],
@@ -2170,8 +2182,12 @@ fn an_adopted_channel_moves_to_its_objects_new_room() {
             // the refusal names the document, never the type the caller cannot read
             assert!(!e.contains("archive:Hold"), "{e}");
         } else {
-            // the task part and its marks do not block the move: the document follows
+            // the task part and its marks do not block the move: the channel moves, and the
+            // document follows in the call with `next`
             let out = out.unwrap();
+            assert_eq!(out["rehomed"], true, "{out}");
+            relinked(&mut system);
+            let out = crate::adopt_channel(&mail_carrier(), &system, &facets, &out["next"]).unwrap();
             assert_eq!((out["moved"].clone(), out["skippedCount"].clone()), (json!(1), json!(0)), "{out}");
         }
     }
@@ -2232,7 +2248,7 @@ fn moving_a_channel_takes_its_documents_out_of_the_old_room() {
     d5["references"]["looseImages"] = json!(["l1"]);
     let mut released = placed_doc("r1", &[("room-mb", "own")]);
     released["references"] = json!({ "releasedFrom": [MB] });
-    let system = moving(
+    let mut system = moving(
         vec![
             placed_doc("d1", &own_rule),
             d2,
@@ -2245,10 +2261,10 @@ fn moving_a_channel_takes_its_documents_out_of_the_old_room() {
     );
     let mut p = adopt_params();
     p["room"] = json!("room-new");
-    let out = adopt_channel(&mail_carrier(), &system, &p).unwrap();
+    let out = move_and_go_on(&mut system, None, &p);
     assert_eq!(
         out,
-        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 4, "skipped": ["d3"], "skippedCount": 1, "left": true })
+        json!({ "id": MB, "room": "room-new", "adopted": false, "moved": 4, "skipped": ["d3"], "skippedCount": 1, "left": true })
     );
     // the channel is held before `arrivals` is read, as `import` holds it
     let trace = system.trace.borrow().clone();
@@ -2257,11 +2273,10 @@ fn moving_a_channel_takes_its_documents_out_of_the_old_room() {
     assert!(hold < read, "{trace:?}");
     let ops = system.ops();
     assert_eq!(ops[0], json!({ "op": "hold", "id": MB }));
-    let at = ops.iter().position(|o| o["op"] == "link").unwrap();
     let place = |d: &str| json!({ "op": "place", "id": d, "room": "room-new" });
     let remove = |d: &str| json!({ "op": "remove", "id": d, "room": "room-mb" });
     assert_eq!(
-        ops[at + 1..].to_vec(),
+        movements(&system),
         vec![
             place("d1"),
             remove("d1"),
@@ -2273,16 +2288,13 @@ fn moving_a_channel_takes_its_documents_out_of_the_old_room() {
         ]
     );
     // all in one page, but the part d3 keeps its own placement in the old room: the room stays in
-    // `formerRooms`, so the placement stays known
-    assert_eq!(ops[1]["types"]["dms:Channel"]["formerRooms"], json!(["room-mb"]), "{ops:?}");
-    // without a document left, no rooms are kept
-    let system = moving(vec![placed_doc("d1", &own_rule)], vec![]);
-    adopt_channel(&mail_carrier(), &system, &p).unwrap();
-    assert!(
-        !system.ops().iter().any(|o| o["types"]["dms:Channel"].get("formerRooms").is_some()),
-        "{:?}",
-        system.ops()
-    );
+    // `formerRooms` (written by the call that moved the channel), so the placement stays known
+    assert!(!empties(&system), "{ops:?}");
+    assert_eq!(system.views[MB]["parts"][0]["attributes"]["formerRooms"], json!(["room-mb"]));
+    // without a document left, the first call with `next` empties the rooms
+    let mut system = moving(vec![placed_doc("d1", &own_rule)], vec![]);
+    move_and_go_on(&mut system, None, &p);
+    assert!(empties(&system), "{:?}", system.ops());
 }
 
 /// A document left in a room of `formerRooms` (here a part with a placement of its own there)
@@ -2362,6 +2374,67 @@ fn new_room_params() -> Value {
     p
 }
 
+/// The kernel's state after the call that moved the channel (its orders, then forgotten): the
+/// channel's room and `formerRooms` as ordered, and the filing rule's placements of the documents
+/// at `arrivals` in the new room.
+fn relinked(system: &mut Fake) {
+    let ops = system.ops();
+    let mb = system.views.get_mut(MB).unwrap();
+    for o in &ops {
+        if o["op"] == "update"
+            && o["id"] == MB
+            && let Some(f) = o["types"]["dms:Channel"].get("formerRooms")
+        {
+            mb["parts"][0]["attributes"]["formerRooms"] = f.clone();
+        }
+        if o["op"] == "link" && o["from"] == MB {
+            mb["references"]["channelRoom"] = json!([o["to"]]);
+        }
+    }
+    let room = mb["references"]["channelRoom"][0].clone();
+    let former = mb["parts"][0]["attributes"]["formerRooms"].as_array().cloned().unwrap_or_default();
+    for d in crate::view::listed(mb, "arrivals") {
+        let Some(v) = system.views.get_mut(&d) else {
+            continue;
+        };
+        let Some(p) = v.get_mut("placements").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for x in p.iter_mut() {
+            if x["origin"] == "rule" && former.contains(&x["room"]) {
+                x["room"] = room.clone();
+            }
+        }
+        let mut rooms: Vec<Value> = vec![];
+        for x in p.iter() {
+            if !rooms.contains(&x["room"]) {
+                rooms.push(x["room"].clone());
+            }
+        }
+        v["rooms"] = json!(rooms);
+    }
+    system.orders.borrow_mut().clear();
+    system.trace.borrow_mut().clear();
+    system.moved.borrow_mut().clear();
+}
+
+/// Moves the mailbox channel to `params.room` as its module would: the call that relinks it, which
+/// moves no document (since 0.7.0-alpha.19), then the first call with its `next`, whose answer and
+/// orders are left (`facets`: the carrier that reads every type, `system` when none is given).
+fn move_and_go_on(system: &mut Fake, facets: Option<&Fake>, params: &Value) -> Value {
+    let first = {
+        let f = facets.unwrap_or(&*system);
+        crate::adopt_channel(&mail_carrier(), &*system, f, params).unwrap()
+    };
+    assert_eq!(first["rehomed"], true, "{first}");
+    assert_eq!(first["more"], true, "{first}");
+    assert!(movements(system).is_empty(), "{:?}", system.ops());
+    let next = first["next"].clone();
+    relinked(system);
+    let f = facets.unwrap_or(&*system);
+    crate::adopt_channel(&mail_carrier(), &*system, f, &next).unwrap()
+}
+
 /// Whether an order of the call empties `formerRooms`.
 fn empties(system: &Fake) -> bool {
     system.ops().iter().any(|o| {
@@ -2380,9 +2453,9 @@ fn a_move_goes_on_page_by_page() {
     let own = |i: usize| placed_doc(&format!("d{i:03}"), &[("room-mb", "own"), ("room-mb", "rule")]);
     let done = |i: usize| placed_doc(&format!("d{i:03}"), &[("room-new", "own"), ("room-new", "rule")]);
     let docs: Vec<Value> = (0..101).map(own).collect();
-    let system = moving(docs.clone(), vec![]);
+    let mut system = moving(docs.clone(), vec![]);
     let p = new_room_params();
-    let out = adopt_channel(&mail_carrier(), &system, &p).unwrap();
+    let out = move_and_go_on(&mut system, None, &p);
     assert_eq!(out["moved"], 100);
     assert_eq!(out["more"], true);
     let mut next = p.clone();
@@ -2390,7 +2463,8 @@ fn a_move_goes_on_page_by_page() {
     next["clean"] = json!(false);
     next["left"] = json!(false);
     assert_eq!(out["next"], next);
-    assert_eq!(system.ops()[1]["types"]["dms:Channel"]["formerRooms"], json!(["room-mb"]));
+    assert!(!empties(&system));
+    assert_eq!(system.views[MB]["parts"][0]["attributes"]["formerRooms"], json!(["room-mb"]));
     // the last page of the pass moved one: another pass from 0
     let later = moved_channel(docs);
     let out = adopt_channel(&mail_carrier(), &later, &next).unwrap();
@@ -2513,8 +2587,8 @@ fn a_page_names_at_most_50_skipped() {
         d["references"]["container"] = json!(["l000"]);
         docs.push(d);
     }
-    let system = moving(docs, vec![]);
-    let out = adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap();
+    let mut system = moving(docs, vec![]);
+    let out = move_and_go_on(&mut system, None, &new_room_params());
     assert_eq!(out["moved"], 60);
     assert_eq!(out.get("align"), None);
     // the page of 100: 60 moved, 40 parts skipped
@@ -2526,7 +2600,7 @@ fn a_page_names_at_most_50_skipped() {
         d["references"]["container"] = json!(["x"]);
         docs.push(d);
     }
-    let out = adopt_channel(&mail_carrier(), &moving(docs, vec![]), &new_room_params()).unwrap();
+    let out = move_and_go_on(&mut moving(docs, vec![]), None, &new_room_params());
     assert_eq!(out["skippedCount"], 70);
     assert_eq!(out["skipped"].as_array().unwrap().len(), 50);
 }
@@ -3343,10 +3417,10 @@ fn moving_a_channel_takes_parts_images_and_loose_objects_along() {
     let mut system = moving(vec![tree[0].clone()], tree[1..].to_vec());
     system.reads = Some(keeper_reads());
     system.track_rooms = true;
-    let out = adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap();
+    let out = move_and_go_on(&mut system, None, &new_room_params());
     assert_eq!(
         out,
-        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 1, "skipped": [], "skippedCount": 0 })
+        json!({ "id": MB, "room": "room-new", "adopted": false, "moved": 1, "skipped": [], "skippedCount": 0 })
     );
     let mut want = vec![];
     // depth first, in the order of the ends: parts, images, loose images, loose parts
@@ -3355,12 +3429,8 @@ fn moving_a_channel_takes_parts_images_and_loose_objects_along() {
         want.push(remove_old(d));
     }
     assert_eq!(movements(&system), want);
-    // nothing left: no room is kept
-    assert!(
-        !system.ops().iter().any(|o| o["types"]["dms:Channel"].get("formerRooms").is_some()),
-        "{:?}",
-        system.ops()
-    );
+    // nothing left: the call empties `formerRooms`
+    assert!(empties(&system), "{:?}", system.ops());
 }
 
 /// A document whose own placement left the old room in an earlier call but whose followers still
@@ -3406,15 +3476,16 @@ fn a_repeat_takes_followers_left_in_the_old_room() {
 #[test]
 fn a_follower_the_module_cannot_move_leaves_the_document() {
     let tree = archive_tree();
-    let stuck = |facets: &Fake, system: &Fake| {
-        let out = crate::adopt_channel(&mail_carrier(), system, facets, &new_room_params()).unwrap();
+    let stuck = |facets: &Fake, mut system: Fake| {
+        let out = move_and_go_on(&mut system, Some(facets), &new_room_params());
         assert_eq!(
             (out["moved"].clone(), out["skipped"].clone(), out["left"].clone()),
             (json!(0), json!(["a1"]), json!(true)),
             "{out}"
         );
-        assert!(movements(system).is_empty(), "{:?}", system.ops());
-        assert_eq!(system.ops()[1]["types"]["dms:Channel"]["formerRooms"], json!(["room-mb"]));
+        assert!(movements(&system).is_empty(), "{:?}", system.ops());
+        assert!(!empties(&system));
+        assert_eq!(system.views[MB]["parts"][0]["attributes"]["formerRooms"], json!(["room-mb"]));
     };
     // another module's facet, which the carrier `system` does not see
     let mut system = moving(vec![tree[0].clone()], tree[1..].to_vec());
@@ -3424,17 +3495,17 @@ fn a_follower_the_module_cannot_move_leaves_the_document() {
         .as_array_mut()
         .unwrap()
         .push(json!({ "type": "archive:Hold" }));
-    stuck(&facets, &system);
+    stuck(&facets, system);
     // `facets` cannot read a follower: it is not moved blindly
     let system = moving(vec![tree[0].clone()], tree[1..].to_vec());
     let mut facets = moving(vec![tree[0].clone()], tree[1..].to_vec());
     facets.views.remove("p11");
-    stuck(&facets, &system);
+    stuck(&facets, system);
     // the carrier `system` does not read a listed follower that is there: not passed over
     let mut system = moving(vec![tree[0].clone()], tree[1..].to_vec());
     system.views.remove("p11");
     let facets = moving(vec![tree[0].clone()], tree[1..].to_vec());
-    stuck(&facets, &system);
+    stuck(&facets, system);
     // a chain of parts deeper than the walk follows
     let n = crate::parts::MAX_DEPTH + 2;
     let mut a1 = placed_doc("a1", &[("room-mb", "own"), ("room-mb", "rule")]);
@@ -3448,7 +3519,7 @@ fn a_follower_the_module_cannot_move_leaves_the_document() {
         chain.push(c);
     }
     let system = moving(vec![a1.clone()], chain.clone());
-    stuck(&moving(vec![a1], chain), &system);
+    stuck(&moving(vec![a1], chain), system);
 }
 
 /// More followers than one call's budget (here behind an end the view lists only in part, read
@@ -3478,7 +3549,7 @@ fn large_followers_go_on_across_calls() {
     let mut calls = 0;
     loop {
         calls += 1;
-        assert!(calls < 12, "the move does not converge");
+        assert!(calls < 16, "the move does not converge");
         let out = crate::adopt_channel(&mail_carrier(), &system, &system, &params).unwrap();
         let ops = movements(&system);
         assert!(system.ops().len() <= crate::follow::FOLLOW_MOVES + 10, "{}", system.ops().len());
@@ -3493,29 +3564,16 @@ fn large_followers_go_on_across_calls() {
             }
         }
         if calls == 1 {
+            // the call that moves the channel only relinks it
+            assert!(ops.is_empty(), "{ops:?}");
+            assert_eq!(out["rehomed"], true, "{out}");
+            relinked(&mut system);
+            params = out["next"].clone();
+            continue;
+        }
+        if calls == 2 {
             assert_eq!(out["next"]["walk"]["id"], "a1", "{out}");
             assert_eq!(out["next"]["at"], 0);
-            // the channel's room moves in the first call
-            let mb = system.views.get_mut(MB).unwrap();
-            mb["references"]["channelRoom"] = json!(["room-new"]);
-            mb["parts"][0]["attributes"]["formerRooms"] = json!(["room-mb"]);
-            // the filing rule places the documents in the new room now
-            for d in ["a1", "a2"] {
-                let v = system.views.get_mut(d).unwrap();
-                for p in v["placements"].as_array_mut().unwrap() {
-                    if p["origin"] == "rule" {
-                        p["room"] = json!("room-new");
-                    }
-                }
-                let rooms: Vec<Value> = v["placements"].as_array().unwrap().iter().map(|p| p["room"].clone()).collect();
-                let mut unique: Vec<Value> = vec![];
-                for r in rooms {
-                    if !unique.contains(&r) {
-                        unique.push(r);
-                    }
-                }
-                v["rooms"] = json!(unique);
-            }
         }
         system.orders.borrow_mut().clear();
         system.trace.borrow_mut().clear();
@@ -3549,11 +3607,10 @@ fn a_call_stops_when_its_time_is_up() {
         }
         docs.push(v);
     }
-    let system = moving(docs, extra);
+    let mut system = moving(docs, extra);
     system.clock.set(Some(0));
-    let mut system = system;
     system.tick_ms = 1000;
-    let out = adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap();
+    let out = move_and_go_on(&mut system, None, &new_room_params());
     assert_eq!(out["more"], true, "{out}");
     let removes = movements(&system).iter().filter(|o| o["op"] == "remove").count();
     assert!(removes < 3 + 15, "{removes}");
@@ -3637,7 +3694,7 @@ fn followers_in_several_rooms_and_the_movement_cap() {
     ];
     let mut system = moving(vec![s1, a1], extra);
     system.track_rooms = true;
-    let out = adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap();
+    let out = move_and_go_on(&mut system, None, &new_room_params());
     assert_eq!((out["skippedCount"].clone(), out.get("left")), (json!(0), None), "{out}");
     let ops = movements(&system);
     assert_eq!(ops.iter().filter(|o| o["id"] == "i1").count(), 2, "{ops:?}");
@@ -3660,11 +3717,11 @@ fn followers_in_several_rooms_and_the_movement_cap() {
         a1
     };
     let kept = vec![place_new("a1"), remove_old("a1"), place_new("l1")];
-    let system = moving(
+    let mut system = moving(
         vec![with(&[("room-mb", "own"), ("room-mb", "rule"), ("room-mb", "whole")])],
         extra(),
     );
-    adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap();
+    move_and_go_on(&mut system, None, &new_room_params());
     assert_eq!(movements(&system), kept);
     let mut later = moved_channel(vec![with(&[("room-mb", "own"), ("room-new", "rule"), ("room-mb", "rule")])]);
     for v in extra() {
@@ -3672,8 +3729,8 @@ fn followers_in_several_rooms_and_the_movement_cap() {
     }
     adopt_channel(&mail_carrier(), &later, &new_room_params()).unwrap();
     assert_eq!(movements(&later), kept);
-    let system = moving(vec![with(&[("room-mb", "own"), ("room-mb", "rule")])], extra());
-    adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap();
+    let mut system = moving(vec![with(&[("room-mb", "own"), ("room-mb", "rule")])], extra());
+    move_and_go_on(&mut system, None, &new_room_params());
     assert_eq!(
         movements(&system),
         vec![
@@ -3785,4 +3842,54 @@ fn a_long_check_for_foreign_documents_goes_on_in_the_next_call() {
     let system = moving(docs, vec![]);
     let e = adopt_channel(&mail_carrier(), &system, &next).unwrap_err();
     assert!(e.contains("dms.channel_foreign_documents") && e.contains("d650"), "{e}");
+}
+
+/// The call that moves the channel only relinks it (since 0.7.0-alpha.19): it orders no movement
+/// of a document or a follower, writes the old room into `formerRooms` and answers `next` from 0;
+/// the calls with `next` take the documents and their followers along. A check for documents of
+/// other modules that got through only by spending the call's time leaves the relink to the next
+/// call too.
+#[test]
+fn the_call_that_moves_a_channel_only_relinks_it() {
+    let tree = archive_tree();
+    let system = moving(vec![tree[0].clone()], tree[1..].to_vec());
+    let out = adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap();
+    assert_eq!((out["rehomed"].clone(), out["more"].clone()), (json!(true), json!(true)), "{out}");
+    let kinds: Vec<Value> = system.ops().iter().map(|o| o["op"].clone()).collect();
+    assert_eq!(kinds, vec![json!("hold"), json!("update"), json!("unlink"), json!("link")]);
+    assert_eq!(system.ops()[1]["types"]["dms:Channel"]["formerRooms"], json!(["room-mb"]));
+    assert_eq!(
+        (out["next"]["at"].clone(), out["next"]["clean"].clone(), out["next"]["left"].clone()),
+        (json!(0), json!(false), json!(false))
+    );
+    // the next call moves the document and its followers, and the move ends
+    let mut system = moving(vec![tree[0].clone()], tree[1..].to_vec());
+    let out = move_and_go_on(&mut system, None, &new_room_params());
+    assert_eq!(out["moved"], 1, "{out}");
+    let moved: Vec<Value> = movements(&system).iter().map(|o| o["id"].clone()).collect();
+    for d in ["a1", "p1", "p11", "q1", "i1", "l1"] {
+        assert!(moved.contains(&json!(d)), "{d}: {moved:?}");
+    }
+    assert!(empties(&system));
+    // a check that spent the call's time: no relink yet, `checked` at the last page
+    let docs: Vec<Value> = (0..150)
+        .map(|i| placed_doc(&format!("d{i:03}"), &[("room-mb", "own"), ("room-mb", "rule")]))
+        .collect();
+    let mut system = moving(docs.clone(), vec![]);
+    system.clock.set(Some(0));
+    system.tick_ms = 2000;
+    let out = adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap();
+    assert_eq!(
+        (out["rehomed"].clone(), out["next"]["checked"].clone()),
+        (json!(false), json!(100)),
+        "{out}"
+    );
+    assert!(system.ops().iter().all(|o| o["op"] == "hold"), "{:?}", system.ops());
+    let mut system = moving(docs, vec![]);
+    system.clock.set(Some(0));
+    system.tick_ms = 2000;
+    let next = out["next"].clone();
+    let out = adopt_channel(&mail_carrier(), &system, &next).unwrap();
+    assert_eq!(out["rehomed"], true, "{out}");
+    assert!(movements(&system).is_empty());
 }
