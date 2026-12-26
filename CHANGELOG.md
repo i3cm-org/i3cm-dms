@@ -52,13 +52,16 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
   only to the object the clone names) is refused with the new error `dms.part_clone` (409);
   `_may.clone` still says `true` for it. A single file is copied by downloading and importing it.
   A very large archive clone may reach the order's time budget; the limit is still to be measured.
-- **Hook `onCarrierGone`** (after `delete` of `base:Carrier`, so of every account and group): the
-  kernel refuses a delete while a live object points at it (`object.referenced`); the hook ends the
-  module's links to the deleted carrier in the same order, as the carrier `system`: readers of
-  channels (`channelReaders`) and the former list of scan sources (`readers`). One question to the
-  kernel (`blockers`) per delete, a few more only when the kernel's answer is longer than a page.
-  A channel's room and `concerns` still refuse the delete. Not verified yet: whether deleting an
-  account through the kernel's account routes runs the hook.
+- **Hook `onCarrierGone`** (after a `delete` of `base:Carrier` that the order names, so of an
+  account or group deleted on its own): the kernel refuses a delete while a live object points at
+  it (`object.referenced`); the hook ends the module's links to the deleted carrier in the same
+  order, as the carrier `system`: readers of channels (`channelReaders`) and the former list of
+  scan sources (`readers`). One question to the kernel (`blockers`) per delete, a few more only
+  when the kernel's answer is longer than a page; when it counts more than 400 references, the hook
+  writes nothing and the delete is refused (take the carrier off its channels first). A failing
+  unlink fails the delete with the new error `dms.readers_not_released` (409). A channel's room and
+  `concerns` still refuse the delete, and so do the reader links of a group deleted along with its
+  room (the kernel runs no hook for it): take the group off its channels, or delete it first.
 - The CI asks the kernel's model what a clone does with each type (not clonable, left out, the
   marks of attributes and references, no facet of the module taken over) and fails when it differs
   from the documentation (`tools/catalog-check`).

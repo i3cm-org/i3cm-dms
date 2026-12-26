@@ -41,7 +41,7 @@ fn a_carrier_nobody_of_the_module_names_costs_one_question() {
     let f = fake();
     refer(&f, "task-1", "tasks:Task", "concerns", ACCOUNT);
     let out = crate::blocked::per_call(|| on_carrier_gone(&f, &params())).unwrap();
-    assert_eq!(out, json!({ "released": 0 }));
+    assert_eq!(out, json!({}));
     assert_eq!(*f.blockers_asked.borrow(), vec![vec![ACCOUNT.to_string()]]);
     assert!(f.orders.borrow().is_empty());
 }
@@ -57,7 +57,7 @@ fn readers_of_channels_and_scan_sources_are_released() {
     refer(&f, CH2, "dms:Channel", "channelReaders", "someone-else");
     refer(&f, "task-1", "tasks:Task", "concerns", ACCOUNT);
     let out = crate::blocked::per_call(|| on_carrier_gone(&f, &params())).unwrap();
-    assert_eq!(out, json!({ "released": 3 }));
+    assert_eq!(out, json!({}));
     assert_eq!(f.blockers_asked.borrow().len(), 1);
     assert_eq!(
         f.ops(),
@@ -81,7 +81,7 @@ fn other_ends_are_left_to_the_kernel() {
     refer(&f, "x-2", "other:Thing", "channelReaders", ACCOUNT);
     refer(&f, CH2, "dms:Document", "concerns", ACCOUNT);
     let out = crate::blocked::per_call(|| on_carrier_gone(&f, &params())).unwrap();
-    assert_eq!(out, json!({ "released": 0 }));
+    assert_eq!(out, json!({}));
     assert!(f.orders.borrow().is_empty());
 }
 
@@ -92,7 +92,7 @@ fn a_refused_question_or_a_detach_writes_nothing() {
     refer(&f, CH1, "dms:Channel", "channelReaders", ACCOUNT);
     f.refuse_blockers = Some(crate::error("blockers.unavailable", "no", json!({})));
     let out = crate::blocked::per_call(|| on_carrier_gone(&f, &params())).unwrap();
-    assert_eq!(out, json!({ "released": 0 }));
+    assert_eq!(out, json!({}));
     assert!(f.orders.borrow().is_empty());
 
     let f = fake();
@@ -100,7 +100,7 @@ fn a_refused_question_or_a_detach_writes_nothing() {
     let mut p = params();
     p["op"] = json!({ "op": "detach", "id": ACCOUNT, "type": "base:PersonAccount" });
     let out = crate::blocked::per_call(|| on_carrier_gone(&f, &p)).unwrap();
-    assert_eq!(out, json!({ "released": 0 }));
+    assert_eq!(out, json!({}));
     assert!(f.blockers_asked.borrow().is_empty() && f.orders.borrow().is_empty());
 }
 
@@ -116,7 +116,7 @@ fn a_spent_budget_asks_nothing() {
         on_carrier_gone(&f, &params())
     })
     .unwrap();
-    assert_eq!(out, json!({ "released": 0 }));
+    assert_eq!(out, json!({}));
     assert!(f.blockers_asked.borrow().is_empty());
 }
 
@@ -125,6 +125,16 @@ struct Paged {
     answers: RefCell<Vec<Value>>,
     asked: RefCell<usize>,
     orders: RefCell<Vec<Value>>,
+    refuse_order: bool,
+}
+
+fn paged(answers: Vec<Value>) -> Paged {
+    Paged {
+        answers: RefCell::new(answers),
+        asked: RefCell::new(0),
+        orders: RefCell::new(vec![]),
+        refuse_order: false,
+    }
 }
 
 impl Host for Paged {
@@ -133,6 +143,9 @@ impl Host for Paged {
     }
     fn order(&self, ops: &Value) -> Result<Value, String> {
         self.orders.borrow_mut().push(ops.clone());
+        if self.refuse_order {
+            return Err(crate::error("object.frozen", "the object is frozen", json!({ "id": CH1 })));
+        }
         Ok(json!({}))
     }
     fn blockers(&self, _ids: &[String]) -> Result<Value, String> {
@@ -162,16 +175,12 @@ fn a_long_answer_is_asked_again_within_the_rounds() {
             entry(CH2, "dms:Channel", "channelReaders", "another"),
             entry(ACCOUNT, "dms:Channel", "channelReaders", ACCOUNT),
             entry(SRC, "dms:Channel", "channelReaders", ""),
-        ], "total": 500, "more_hidden": false })
+        ], "total": 350, "more_hidden": false })
     };
-    let h = Paged {
-        answers: RefCell::new(vec![page("a"), page("b"), page("c"), page("d"), page("e")]),
-        asked: RefCell::new(0),
-        orders: RefCell::new(vec![]),
-    };
+    let h = paged(vec![page("a"), page("b"), page("c"), page("d"), page("e")]);
     let out = crate::blocked::per_call(|| on_carrier_gone(&h, &params())).unwrap();
     assert_eq!(*h.asked.borrow(), crate::departed::ROUNDS);
-    assert_eq!(out, json!({ "released": 5 }));
+    assert_eq!(out, json!({}));
     let orders = h.orders.borrow();
     assert_eq!(orders.len(), 4);
     assert_eq!(orders[0].as_array().unwrap().len(), 2);
@@ -181,13 +190,65 @@ fn a_long_answer_is_asked_again_within_the_rounds() {
     );
 
     // a complete answer ends the questions
-    let h = Paged {
-        answers: RefCell::new(vec![
-            json!({ "blockers": [entry(CH1, "dms:Channel", "channelReaders", ACCOUNT)], "total": 1, "more_hidden": true }),
-        ]),
-        asked: RefCell::new(0),
-        orders: RefCell::new(vec![]),
-    };
+    let h = paged(vec![
+        json!({ "blockers": [entry(CH1, "dms:Channel", "channelReaders", ACCOUNT)], "total": 1, "more_hidden": true }),
+    ]);
     let out = crate::blocked::per_call(|| on_carrier_gone(&h, &params())).unwrap();
-    assert_eq!((*h.asked.borrow(), out), (1, json!({ "released": 1 })));
+    assert_eq!((*h.asked.borrow(), out), (1, json!({})));
+    assert_eq!(h.orders.borrow().len(), 1);
+}
+
+/// More references than the rounds could reach, or a capped count: nothing is written, the kernel
+/// refuses the delete at once.
+#[test]
+fn too_many_references_write_nothing() {
+    let readers = json!([entry(CH1, "dms:Channel", "channelReaders", ACCOUNT)]);
+    for answer in [
+        json!({ "blockers": readers, "total": 401, "more_hidden": false }),
+        json!({ "blockers": readers, "total": 1, "more_hidden": false, "total_capped": true }),
+    ] {
+        let h = paged(vec![answer]);
+        let out = crate::blocked::per_call(|| on_carrier_gone(&h, &params())).unwrap();
+        assert_eq!((*h.asked.borrow(), out), (1, json!({})));
+        assert!(h.orders.borrow().is_empty());
+    }
+}
+
+/// A full page without the module's links ends the questions: the rest refuses anyway.
+#[test]
+fn a_full_page_without_reader_links_ends_the_questions() {
+    let items: Vec<Value> = (0..100)
+        .map(|i| entry(&format!("doc-{i}"), "dms:Document", "concerns", ACCOUNT))
+        .collect();
+    let h = paged(vec![json!({ "blockers": items, "total": 150, "more_hidden": false })]);
+    let out = crate::blocked::per_call(|| on_carrier_gone(&h, &params())).unwrap();
+    assert_eq!((*h.asked.borrow(), out), (1, json!({})));
+    assert!(h.orders.borrow().is_empty());
+}
+
+/// A failing unlink order fails the delete with a module error that names no ids.
+#[test]
+fn a_failing_unlink_names_no_ids() {
+    let mut h = paged(vec![
+        json!({ "blockers": [entry(CH1, "dms:Channel", "channelReaders", ACCOUNT)], "total": 1, "more_hidden": false }),
+    ]);
+    h.refuse_order = true;
+    let e = crate::blocked::per_call(|| on_carrier_gone(&h, &params())).unwrap_err();
+    assert!(e.contains("dms.readers_not_released"), "{e}");
+    assert!(!e.contains(CH1) && !e.contains(ACCOUNT), "{e}");
+    assert_eq!(crate::status_of("dms.readers_not_released"), 409);
+}
+
+/// Without an id the hook asks nothing.
+#[test]
+fn a_missing_or_empty_id_asks_nothing() {
+    for p in [
+        json!({ "on": "delete" }),
+        json!({ "on": "delete", "id": "" }),
+        json!({ "on": "delete", "id": 7 }),
+    ] {
+        let h = paged(vec![]);
+        let out = crate::blocked::per_call(|| on_carrier_gone(&h, &p)).unwrap();
+        assert_eq!((*h.asked.borrow(), out), (0, json!({})));
+    }
 }
