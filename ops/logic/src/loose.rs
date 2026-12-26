@@ -392,9 +392,10 @@ impl Alignment {
 /// order of the kernel's ends). A call without anything out of step changes nothing.
 ///
 /// **The followers of a document that left rooms** (since 0.7.0-alpha.21): `{id, at?, from,
-/// room?, walk?}`, only for a clerk in every room of `from` or, in the rooms of the document's
-/// channel, the carrier of the module that owns it ([`check_leaving`]; a part as `id` is refused as
-/// in `file`), as `next` of `file`, `releaseFromChannel` and `returnToChannel` (and of an
+/// room?, walk?}`, only for a clerk in every room of `from`, for the carrier of the module whose
+/// type the document is (since 0.7.0-alpha.22: such a module moves its documents itself, then goes
+/// on here; every room of `from`) or, in the rooms of the document's channel, for the carrier of the
+/// module that owns the channel ([`check_leaving`]; a part as `id` is refused as in `file`), as `next` of `file`, `releaseFromChannel` and `returnToChannel` (and of an
 /// earlier call of this kind) names it, goes on with the parts and images (at every level) of the
 /// document that still have a placement of their own in a room of `from` the document no longer
 /// lies in ([`crate::follow::followers`]): such a follower gets one in `room` (one of the
@@ -552,7 +553,12 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
     Ok(out)
 }
 
-/// The checks of `alignRooms` with `from` (since 0.7.0-alpha.21), before anything moves. First the
+/// The checks of `alignRooms` with `from` (since 0.7.0-alpha.21), before anything moves. The carrier
+/// of the module whose type the document is ([`owns_document_type`], since 0.7.0-alpha.22) passes
+/// for every room of `from`, and no type of the document is refused to it: it moved the document
+/// itself, and the walk only takes the module's own followers out of rooms the document no longer
+/// lies in, after placing them where it lies (followers of another module's type are passed over
+/// as for everyone); only a part as `id` is refused. Otherwise first the
 /// rights, per room of `from`: the caller is a clerk there (asked as in `file`; a room the carrier
 /// cannot read, or an object that is no room, counts as no right), or the caller is the carrier of
 /// another module whose module owns a channel the document is linked to (`channel`) or was
@@ -570,6 +576,10 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
 fn check_leaving(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value, from: &[String]) -> Result<(), String> {
     let mut channel_rooms: Vec<String> = vec![];
     if let Ok(module) = crate::release::calling_module(caller, system) {
+        // the module whose type the document is moves it itself and goes on here: every room
+        if owns_document_type(caller, system, id, view, &module)? {
+            return crate::file::check_part(view, id);
+        }
         let channels = listed(view, crate::END_CHANNEL)
             .into_iter()
             .chain(listed(view, crate::END_RELEASED_FROM));
@@ -597,6 +607,23 @@ fn check_leaving(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value, f
         }
     }
     crate::file::check_movable(system, view, id)
+}
+
+/// Whether `module` (the calling module, never `dms`) owns the document's type (since
+/// 0.7.0-alpha.22): the document was created as a subtype of `dms:Document` (it does not carry
+/// `dms:Document` itself, as the carrier that reads every type sees it), and it carries an explicit,
+/// not implied type of `module`'s namespace (the task part and its marks name no owner), as the
+/// caller reads it (its own types) or as the carrier does. A module that only attached a facet of
+/// its own to a plain `dms:Document` owns no document. The kernel's view does not tell a subtype
+/// from a facet another module attached beside it: on a document of a subtype every module with an
+/// explicit type counts.
+fn owns_document_type(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value, module: &str) -> Result<bool, String> {
+    if system.all_types(id)?.iter().any(|t| t == crate::DOCUMENT) {
+        return Ok(false);
+    }
+    let mut types = caller.get(id).map(|v| crate::channel::module_types(&v, true)).unwrap_or_default();
+    types.extend(crate::channel::module_types(view, true));
+    Ok(types.iter().any(|t| t.split_once(':').is_some_and(|(ns, _)| ns == module)))
 }
 
 /// Rooms named in `from` of `alignRooms` at most.

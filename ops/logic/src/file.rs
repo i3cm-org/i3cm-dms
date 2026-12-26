@@ -303,18 +303,24 @@ pub(crate) fn not_a_document(id: &str) -> String {
 /// are read as an identity that reads every type ([`Host::all_types`], the carrier `facets`):
 /// `system`'s own view never shows another module's facet, and `system` may place every type.
 pub(crate) fn check_movable(system: &dyn Host, view: &Value, id: &str) -> Result<(), String> {
-    if !listed(view, END_CONTAINER).is_empty() || !listed(view, END_CONTAINER_OF).is_empty() {
-        return Err(error(
-            "dms.part_follows_whole",
-            "a part lies where its whole lies",
-            json!({ "id": id, "hint": "file the whole; its parts follow it" }),
-        ));
-    }
+    check_part(view, id)?;
     if let Some(t) = foreign_type(&system.all_types(id)?) {
         return Err(error(
             "dms.foreign_type",
             "the object has a type of another module",
             json!({ "id": id, "type": t, "hint": "the object is moved by its own module" }),
+        ));
+    }
+    Ok(())
+}
+
+/// The first half of [`check_movable`]: a part is refused (`dms.part_follows_whole`).
+pub(crate) fn check_part(view: &Value, id: &str) -> Result<(), String> {
+    if !listed(view, END_CONTAINER).is_empty() || !listed(view, END_CONTAINER_OF).is_empty() {
+        return Err(error(
+            "dms.part_follows_whole",
+            "a part lies where its whole lies",
+            json!({ "id": id, "hint": "file the whole; its parts follow it" }),
         ));
     }
     Ok(())

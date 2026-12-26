@@ -598,3 +598,157 @@ fn return_moves_followers_after_the_callers_remove() {
     let followers: Vec<Value> = movements(&s).into_iter().filter(|o| o["id"] != ID).collect();
     assert!(followers.is_empty(), "{followers:?}");
 }
+
+const MAIL: &str = "acct-mail";
+
+/// The document as a mail (`mail:Mail`, a subtype of `dms:Document`, which it does not carry
+/// itself) that the mail module moved to `r-c` itself; its followers still lie in `r-a`. The
+/// carrier knows the accounts of the carriers of `mail`, `arch` and `other`.
+fn moved_mail(views: &mut [Value]) {
+    views[0]["types"] = json!([{ "type": "mail:Mail" }]);
+    views[0]["parts"] = json!([{ "type": "dms:Document", "attributes": {} }, { "type": "mail:Mail", "attributes": {} }]);
+    views[0]["rooms"] = json!(["r-c"]);
+    views[0]["placements"] = json!([{ "room": "r-c", "origin": "own" }]);
+}
+
+fn with_accounts(mut f: Fake) -> Fake {
+    for (id, key) in [(MAIL, "mail:system"), ("acct-arch", "arch:system"), ("acct-other", "other:system")] {
+        f.views.insert(id.into(), account(id, key));
+    }
+    f
+}
+
+/// The carrier of a module, reading the document with the types it reads.
+fn module_carrier(me: &str, doc_types: Value) -> Fake {
+    let mut f = Fake::new(json!({ "id": ID, "types": doc_types }));
+    f.me = me.into();
+    f
+}
+
+fn mail_carrier() -> Fake {
+    module_carrier(MAIL, json!([{ "type": "mail:Mail" }]))
+}
+
+/// A module whose subtype of `dms:Document` the document is moved it itself; `alignRooms` with
+/// `from` (any rooms: it is no clerk and there is no channel) takes the followers along, with
+/// `room` checked against the document's rooms. The document's own type is not refused to it.
+#[test]
+fn the_owning_module_goes_on_with_align_rooms() {
+    let mut views = tree("r-a", json!({}));
+    moved_mail(&mut views);
+    let system = with_accounts(carrier(views.clone()));
+    let out = align_rooms(
+        &mail_carrier(),
+        &system,
+        &json!({ "id": ID, "from": ["r-a", "r-elsewhere"], "room": "r-gone" }),
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        json!({ "placed": 0, "removed": 0, "followers": { "placed": 4, "removed": 4 } })
+    );
+    let mut want = vec![];
+    for d in ["p1", "p11", "q1", "i1"] {
+        want.extend(moved(d, "r-c", "r-a"));
+    }
+    assert_eq!(movements(&system), want);
+
+    // a follower of yet another module's type is passed over and named, the rest moves
+    views[4]["types"].as_array_mut().unwrap().push(json!({ "type": "archive:Hold" }));
+    let system = with_accounts(carrier(views));
+    let caller = mail_carrier().with("p11", json!({ "id": "p11" }));
+    let out = align_rooms(&caller, &system, &json!({ "id": ID, "from": ["r-a"], "room": "r-c" })).unwrap();
+    assert_eq!(
+        out["followers"],
+        json!({ "placed": 2, "removed": 2, "left": true, "skipped": ["p11"], "skippedCount": 1,
+                "recover": { "id": ID, "from": ["r-a"], "room": "r-c" } }),
+        "{out}"
+    );
+    // a part as the document is still refused: one of a plain type is not the module's at all,
+    // one of its own subtype is a part
+    let caller = mail_carrier().with("p1", json!({ "id": "p1" }));
+    let e = align_rooms(&caller, &system, &json!({ "id": "p1", "from": ["r-a"] })).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+    let mut views = tree("r-a", json!({}));
+    moved_mail(&mut views);
+    views[1]["types"] = json!([{ "type": "mail:MailAttachment" }]);
+    let system = with_accounts(carrier(views));
+    let caller = mail_carrier().with("p1", json!({ "id": "p1", "types": [{ "type": "mail:MailAttachment" }] }));
+    let e = align_rooms(&caller, &system, &json!({ "id": "p1", "from": ["r-a"] })).unwrap_err();
+    assert!(e.contains("dms.part_follows_whole"), "{e}");
+    assert!(system.orders.borrow().is_empty());
+}
+
+/// Everyone else is refused before the document's types are looked at: a reader, the carrier of an
+/// unrelated module, the carrier of a module that owns only a follower's type, and the carrier of a
+/// module that only attached a type of its own to a plain `dms:Document`. A clerk still gets
+/// `dms.foreign_type` for the mail.
+#[test]
+fn only_the_owning_module_goes_on_without_rights() {
+    let mut views = tree("r-a", json!({}));
+    moved_mail(&mut views);
+    views[1]["types"].as_array_mut().unwrap().push(json!({ "type": "arch:Hold" }));
+    let system = with_accounts(carrier(views));
+    let params = json!({ "id": ID, "from": ["r-a"], "room": "r-c" });
+    let refused = |caller: &Fake| {
+        let e = align_rooms(caller, &system, &params).unwrap_err();
+        assert!(e.contains("rights.denied") && !e.contains("mail:") && !e.contains("arch:"), "{e}");
+        assert!(system.orders.borrow().is_empty());
+    };
+    refused(&Fake::new(json!({ "id": ID })));
+    refused(&module_carrier("acct-other", json!([])));
+    refused(&module_carrier("acct-arch", json!([])).with("p1", json!({ "id": "p1", "types": [{ "type": "arch:Hold" }] })));
+    let e = align_rooms(&clerk(), &system, &params).unwrap_err();
+    assert!(e.contains("dms.foreign_type") && e.contains("mail:Mail"), "{e}");
+
+    // a type of the module attached to a plain document makes it no owner
+    let mut views = tree("r-a", json!({}));
+    views[0]["types"] = json!([{ "type": "dms:Document" }, { "type": "mail:Tag" }]);
+    views[0]["rooms"] = json!(["r-c"]);
+    views[0]["placements"] = json!([{ "room": "r-c", "origin": "own" }]);
+    let system = with_accounts(carrier(views));
+    let caller = module_carrier(MAIL, json!([{ "type": "dms:Document" }, { "type": "mail:Tag" }]));
+    let e = align_rooms(&caller, &system, &params).unwrap_err();
+    assert!(e.contains("rights.denied") && !e.contains("mail:Tag"), "{e}");
+    // an implied type of the module makes it no owner either
+    let mut views = tree("r-a", json!({}));
+    moved_mail(&mut views);
+    views[0]["types"] = json!([{ "type": "other:Letter" }, { "type": "mail:Mail", "implied": true }]);
+    let system = with_accounts(carrier(views));
+    let caller = module_carrier(MAIL, json!([{ "type": "mail:Mail", "implied": true }]));
+    let e = align_rooms(&caller, &system, &params).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+}
+
+/// More followers than one call takes: the owning module follows `next` until through.
+#[test]
+fn the_owning_module_follows_next() {
+    let (mut system, parts) = many_parts(200);
+    let doc = system.views.get_mut(ID).unwrap();
+    doc["types"] = json!([{ "type": "mail:Mail" }]);
+    doc["parts"] = json!([{ "type": "dms:Document", "attributes": {} }]);
+    doc["rooms"] = json!(["r-c"]);
+    doc["placements"] = json!([{ "room": "r-c", "origin": "own" }]);
+    let system = with_accounts(system);
+    let out = align_rooms(&mail_carrier(), &system, &json!({ "id": ID, "from": ["r-a"], "room": "r-c" })).unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    let next = out["next"].clone();
+    assert_eq!(
+        (next["from"].clone(), next["room"].clone()),
+        (json!(["r-a"]), json!("r-c")),
+        "{out}"
+    );
+    let mut placed = out["followers"]["placed"].as_u64().unwrap();
+    let mut next = Some(next);
+    while let Some(n) = next.take() {
+        let out = align_rooms(&mail_carrier(), &system, &n).unwrap();
+        placed += out["followers"]["placed"].as_u64().unwrap_or(0);
+        if out["more"] == true {
+            next = Some(out["next"].clone());
+        }
+    }
+    assert_eq!(placed, 200);
+    for p in &parts {
+        assert_eq!(system.get(p).unwrap()["rooms"], json!(["r-c"]), "{p}");
+    }
+}

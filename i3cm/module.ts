@@ -25,7 +25,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.21", minKernel: "0.13.0-beta.2", kernelFeatures: ["blockers", "clone", "weak-references"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.22", minKernel: "0.13.0-beta.2", kernelFeatures: ["blockers", "clone", "weak-references"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -421,7 +421,9 @@ export const carriers: CarrierDef[] = [
  *   it goes on with the parts and images that keep a placement of their own in the rooms the
  *   document left (since 0.7.0-alpha.21), per room of `from` only for a clerk there or, in the
  *   channel's room and its former rooms, the carrier of the module that owns the document's
- *   channel (`rights.denied` otherwise); a part as `id` is refused (`dms.part_follows_whole`);
+ *   channel; since 0.7.0-alpha.22 also, in every room of `from`, for the carrier of the module
+ *   whose subtype of `dms:Document` the document is, which moves its documents itself
+ *   (`rights.denied` otherwise); a part as `id` is refused (`dms.part_follows_whole`);
  * - `retry {id, what}` starts rendering (`render`), unpacking (`unpack`) or the reading of an
  *   e-invoice (`einvoice`: `dms:EInvoicePending` for the current content) of a document again, for a
  *   clerk in a room of the document or the role responsible for the preparation (unpacking: the parts

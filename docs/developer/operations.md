@@ -252,11 +252,15 @@ document's own move:
   of `from`: the caller is a clerk there (a room the carrier cannot read counts as no right), or
   the caller is the carrier of another module whose module owns the channel the document is
   linked to (`channel`) or was released from (`releasedFrom`), and the room is that channel's
-  room or one of its `formerRooms` (this covers the `next` of `releaseFromChannel`). Otherwise
+  room or one of its `formerRooms` (this covers the `next` of `releaseFromChannel`), or (since
+  0.7.0-alpha.22) the caller is the carrier of the module whose subtype of `dms:Document` the
+  document is, for every room of `from` (see
+  [A module moves its own documents](#a-module-moves-its-own-documents-since-070-alpha22)). Otherwise
   `rights.denied` (`params.at`: the room), before anything moves and before the document's types
   are looked at; then a part as `id` is refused with `dms.part_follows_whole`, a document with a
-  type of another module with `dms.foreign_type`. A `walk` that does not lead from the document
-  along its ends starts again from the document.
+  type of another module with `dms.foreign_type` (not for the module that owns the document's
+  type). A `walk` that does not lead from the document along its ends starts again from the
+  document.
 - **The `next` of `returnToChannel`** names `from`, a room that is not the channel's. The kernel
   checked the caller's `remove` there, but it answers questions about rights at a room only for
   `create`, so the module cannot ask again without writing, and nothing it keeps proves who left
@@ -267,6 +271,37 @@ document's own move:
 - **Not walked.** A document placed in a further room without leaving one (`file` without
   `from`), and parts left behind by earlier versions: `alignRooms {id, from: [old room], room}`
   takes the latter out of a room the document no longer lies in.
+
+### A module moves its own documents (since 0.7.0-alpha.22)
+
+A module whose documents are of its own subtype of `dms:Document` and never linked to a channel
+(mails, for example) moves them itself: `file` refuses them (`dms.foreign_type`), and no channel
+moves them. Its carrier places the document in the new room and removes it from the old one in
+one order (the kernel checks its `place` and `remove`), then calls `alignRooms {id, from: [old
+room], room: <new room>}` and follows `next` while the answer says `more`. The parts, images and
+deeper loose objects follow as for `file` with `from`.
+
+- **Who counts as owner.** The calling carrier's module (never `dms`) owns an explicit, not
+  implied type of the document (the task part and its marks name no owner), read as the caller
+  (which reads its own types) or as the carrier `system`, and the document does not carry
+  `dms:Document` itself, as the carrier `facets` reads every type: it was created as a subtype.
+  A module that only attached a type of its own to a plain `dms:Document` owns no document. The
+  kernel's view does not tell a subtype from a type another module attached beside it, so on a
+  document of a subtype every module with an explicit type of its own counts. That is harmless
+  for what the call does: the walk only takes the module's own followers out of rooms the
+  document no longer lies in, after placing them where it lies.
+- **What it may.** Every room of `from`; the document's types are not refused to it
+  (`dms.foreign_type` is for the others). `room` is still checked against the document's current
+  rooms (another room is replaced by its first), and rooms the document still lies in are never
+  left. A part as `id` is still refused (`dms.part_follows_whole`). Followers with a type of
+  another module are passed over and named (`followers.left`, `skipped`, `recover`), as for
+  everyone; that includes followers with a type of the calling module itself (its own
+  attachments, for example), which it moves itself.
+- **Order of the checks.** The ownership is the right: it is asked before anything else about
+  the document, and a caller without it (and without the other rights) gets `rights.denied`
+  without a type name.
+- **Large archives.** One document per walk: move a document with many parts in an order of its
+  own and finish its `next` chain before the next document.
 
 ### Open tasks and deletes (since 0.7.0-alpha.21)
 
@@ -1670,7 +1705,10 @@ nothing out of step changes nothing.
   The form with `from` (since 0.7.0-alpha.21) takes parts and images out of
   rooms, so it needs a clerk in every room of `from`, or the carrier of the
   module that owns the document's channel (see
-  [Parts and images follow their document](#parts-and-images-follow-their-document-since-070-alpha21));
+  [Parts and images follow their document](#parts-and-images-follow-their-document-since-070-alpha21)),
+  or (since 0.7.0-alpha.22) the carrier of the module whose subtype of `dms:Document` the
+  document is, in every room (see
+  [A module moves its own documents](#a-module-moves-its-own-documents-since-070-alpha22));
   `rights.denied` otherwise, and `dms.part_follows_whole` for a part as `id`.
 - **Only loose objects of the document move** (see
   [Loose images and parts](#loose-images-and-parts)). An object at the ends

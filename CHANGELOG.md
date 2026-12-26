@@ -4,6 +4,33 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.22 (unreleased)
+
+Needs kernel 0.13.0-beta.2 or later, as 0.7.0-alpha.21 (`minKernel` unchanged). No schema change.
+
+### Changed
+
+- **A module moves its own documents and their parts and images follow.** A module whose
+  documents are of its own subtype of `dms:Document` (and that never links them to a channel)
+  moves such a document to a new room itself (place in the new room, remove from the old one) and
+  then calls `alignRooms {id, from: [old room], room: <new room>}`, following `next` until `more`
+  is gone: the parts, images and deeper loose objects follow, as they do for `file`,
+  `releaseFromChannel` and `returnToChannel`. Until now `alignRooms` with `from` refused such a
+  caller (`rights.denied`: no clerk, no channel) and such a document (`dms.foreign_type`). Now the
+  carrier of the module (never `dms`) that owns an explicit, not implied type of the document
+  passes for every room of `from`, and the document's types are not refused to it. The document
+  must have been created as a subtype: a module that only attached a type of its own to a plain
+  `dms:Document` owns no document. The kernel's view does not tell a subtype from a type another
+  module attached beside it, so on a document of a subtype every module with an explicit type of
+  its own counts. `room` is still checked against the document's current rooms (another room is
+  replaced by its first), the walk still leaves only rooms the document no longer lies in, and
+  followers with a type of another module are still passed over and named (also those with a type
+  of the calling module itself, such as its own attachments: it moves them itself). The rights are still
+  asked before the types: a caller without rights gets `rights.denied` and learns no type. A part
+  as `id` is still refused. The existing rules (a clerk in each room of `from`; the module that
+  owns the document's channel in that channel's room and former rooms) are unchanged, and so is
+  the answer.
+
 ## 0.7.0-alpha.21 (2026-12-26)
 
 Needs kernel 0.13.0-beta.2 or later, as 0.7.0-alpha.20 (`minKernel` unchanged).
