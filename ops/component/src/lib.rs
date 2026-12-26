@@ -219,6 +219,13 @@ impl Guest for Dms {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
                     dms_logic::on_content_at(&Kernel(&system), &params, Some(&now()))
                 }
+                // a hook after every create of a document or an image: only a clone (`clonedFrom`) is
+                // looked at, as the carrier
+                "onCloned" if params.get("clonedFrom").and_then(Value::as_str).is_none_or(str::is_empty) => Ok(json!({ "cloned": false })),
+                "onCloned" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::on_cloned_at(&Kernel(&system), &params, Some(&now()))
+                }
                 "onText" => {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
                     dms_logic::on_text(&Kernel(&system), &params)

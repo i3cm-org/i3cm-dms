@@ -45,6 +45,7 @@
 pub mod archives;
 pub mod blocked;
 pub mod channel;
+pub mod clone;
 pub mod content;
 pub mod declared;
 pub mod docling;
@@ -73,6 +74,7 @@ use serde_json::{Value, json};
 
 pub use archives::{check_archives, on_unpack_detached};
 pub use channel::{adopt_channel, guard_channel, may_ingest, my_channels, report_channel, set_channel_state, upgrade_channels};
+pub use clone::{on_cloned, on_cloned_at};
 pub use content::{guard_document, on_content, on_content_at};
 pub use einvoice::finish_einvoice;
 pub use fault::resolve_channel;
@@ -405,7 +407,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.channel_foreign_documents"
         | "dms.source_in_use"
         | "dms.channel_active"
-        | "dms.referenced" => 409,
+        | "dms.referenced"
+        | "dms.part_clone" => 409,
         // `dms.bad_source` is raised by no operation since 0.6.0 (`dms.bad_channel`); kept for older callers
         "dms.bad_source"
         | "dms.bad_channel"

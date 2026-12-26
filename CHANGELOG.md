@@ -8,7 +8,46 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
 
+### Added
+
+- **Clone rules for the module's types** (kernel 0.13.0-beta.1 clones objects, `{"op": "clone"}`).
+  Documents (also other modules' subtypes), with their parts and images, and binders can be
+  cloned; the table per type is in the developer documentation (types, "Cloning").
+  - `@notClonable`: `dms:Channel` (a copy cannot work: its room and each released document take one
+    channel, its readers' rights come from a link hook a clone does not run, and room, kind and
+    ingest lists are the module's; any object carrying a channel, such as another module's
+    mailbox, answers `409 object.no_clone`), `dms:RenderRecord`, `dms:UnpackRecord` and
+    `dms:UpgradeFailure` (a second work item or failure mark for the same object).
+  - `@noClone` on facets: `dms:EInvoiceLog` (the data read lies in another module, for the
+    source), `dms:Rendition` and `dms:UnpackAttempt` (deprecated state). The work types
+    `dms:UnpackPending` and `dms:EInvoicePending` and their failure types are left out by the
+    kernel's default for `@noFreeze` facets; `dms:UnpackLog` comes along with the parts it
+    describes.
+  - `@noClone` on attributes and references of `dms:Document`: `channel` and `source` (a clone did
+    not arrive through a channel; the filing rule does not place it), `contentPending`,
+    `containerOf` and `looseOf` (a cloned loose part is a document of its own), `unpackState` and
+    `archiveRun` (deprecated).
+  - No value of the module is unique per room or tenant: a clone into the room of its source does
+    not collide; it is stored like every duplicate.
+- **Hook `onCloned`** (after `create` of `dms:Document` and `dms:Image`; other creates pass at
+  once): the kernel runs no content, text or link hook for what a clone takes over, so the hook
+  gives each cloned document what new content gets (a rendering record, `dms:UnpackPending` for an
+  archive without a log of its content, `dms:EInvoicePending` in the room of a channel whose switch
+  is on), sets `archiveId` at the parts cloned with their archive to the clone of the archive, and
+  empties `archiveId`, `archiveSha256` and `archivePath` at a clone in no archive. A file of an
+  archive or an image cloned without its whole (the kernel would hang the clone at the same whole
+  as a second copy) and a loose image are refused with the new error `dms.part_clone` (409).
+- The CI asks the kernel's model what a clone does with each type (not clonable, left out, the
+  marks of attributes and references) and fails when it differs from the documentation
+  (`tools/catalog-check`).
+
 ### Changed
+
+- **Kernel pin.** The CI checks the module against kernel main at commit `ac43f37` (release 0.13.0,
+  after 0.13.0-alpha.4, the first with the clone marks in its type library, typecat and model):
+  `kernel-ref`, the load check and `tools/catalog-check` name that commit, and the CI step "Same
+  kernel everywhere" reads the release of a commit from the kernel's workspace version. Move the
+  pin to the tag v0.13.0-beta.1 once it exists.
 
 - **Live references protect what they point at.** Kernel 0.13.0-beta.1 refuses a whole order
   (`object.referenced`) that deletes an object a live object outside the order still points at.
@@ -58,8 +97,8 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
   drone reports `found` with the note `einvoice.data_not_stored`.
 - The component is built against `i3cm:module@0.13.0` (before: `0.11.0`). `minKernel` is
   `0.13.0-beta.1`: an earlier kernel refuses the package with `module.kernel_too_old`. The CI
-  compares the release `minKernel` and its kernel pin belong to, so the pin stays on
-  0.13.0-alpha.4 until the beta is tagged. To do with the move of the pin to v0.13.0-beta.1: compare
+  compares the release `minKernel` and its kernel pin belong to, so the pin stays on a
+  commit of release 0.13.0 before the beta (see "Kernel pin" above) until the beta is tagged. To do with the move of the pin to v0.13.0-beta.1: compare
   the full version again (CI step "Same kernel everywhere", and the test of the kernel versions).
 
 ### Assumptions (to be confirmed)

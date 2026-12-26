@@ -2108,6 +2108,35 @@ document that is an archive with content, not frozen and not deleted:
    `archiveSha256` of other content, else `dms.archive_earlier_parts` (409); an archive whose log
    of the current content has the note `discarded` is not judged by this rule.
 
+### Hook `onCloned` (since 0.7.0-alpha.16)
+
+After every create of a `dms:Document` (also of a subtype) or a `dms:Image`; only a clone is looked
+at (kernel 0.13.0-beta.1 passes `clonedFrom`, the id of the object's own source, also for a part
+cloned with its whole), as the carrier `system`. Any other create passes at once. The kernel takes
+the content, the values, the texts, the links the source holds and the parts over, but runs no
+content, text or link hook for them; the hook gives each object of the clone, in the order of the
+clone:
+
+1. **A part only with its whole.** The kernel hangs the clone of a part at the whole of its source.
+   A file of an archive whose clone hangs at the archive of its source, an image whose clone hangs
+   at the document of its source, and a loose image (it belongs to its frozen document) are refused
+   with `dms.part_clone` (409): clone the archive or the document. A loose part cloned alone is a
+   document of its own (`containerOf` and `looseOf` are not taken over).
+2. **`archiveId`**: set to the clone of the archive at a part cloned with it; a clone in no archive
+   loses `archiveId`, `archiveSha256` and `archivePath`.
+3. **Records and work** as the hook `onContent` gives them to new content: a rendering record
+   (`hasMd` as the clone has `md`), `dms:UnpackPending` for an archive without a log of its content,
+   `dms:EInvoicePending` in the room of a channel whose switch `einvoiceDetection` is on. The
+   records and work of the source stay with the source; nothing is written at the source.
+
+The answer is `{cloned: false}` for a create that is no clone, else `{cloned: true, archiveId?:
+"set" | "cleared", content?}` with `content` the answer of the content work. What a clone takes over
+and leaves out, type by type, is in [types.md](types.md#cloning-since-070-alpha16). No other hook
+counts a clone twice: `onContent`, `onText` and the link hooks (`guardChannel`, `keepReaders`) do
+not run for what a clone takes over; `guardDocument` passes a clone (it carries no
+`contentPending`); `checkArchives` judges the clone of an archive at the end of the order, after
+this hook attached its work.
+
 ### Hook `onUnpackDetached` (since 0.7.0-alpha.1)
 
 After every detach on a document; only a detach of `dms:UnpackPending` is looked at, as the carrier
@@ -2206,6 +2235,7 @@ next step) and `status` (the HTTP status).
 | `dms.archive_frozen` | 409 | `retry` (`unpack`): a frozen archive is not unpacked again |
 | `dms.archive_without_work` | 409 | hook `checkArchives`: an order would leave an archive with content without its unpacking |
 | `dms.archive_earlier_parts` | 409 | hook `checkArchives`: an order would leave an archive without `dms:UnpackPending` with parts of earlier content |
+| `dms.part_clone` | 409 | hook `onCloned` (since 0.7.0-alpha.16): a file of an archive or an image cloned without its whole (the clone would hang at the same whole as a second copy), or a loose image cloned |
 | `dms.no_record` | 404 | `retry` (caller no clerk in the document's rooms), `dismiss`: the document has no record of that kind of work (`params.what`) |
 | `dms.no_module_room` | 404 | the module room `dms` is missing in this tenant |
 | `rights.denied` | 404 | `render`: the caller may not write the document's record or lacks `derive` on the document; `addParts`, `finishUnpack`: the caller may not write `dms:UnpackPending` at the archive or lacks `derive` on it; `retry`: the caller is no clerk in a room of the document (for a gone document: in the module room); `sweepRecords`: the caller is no clerk in the module room; `file`: the caller is no clerk in `room` or `from`, may not write a document that is not frozen, or may not write a loose image or part of the document (`params.at`); `releaseFromChannel`, `returnToChannel`, `releaseChannel`: the caller is no carrier of another module, the channel carries no type of the caller's module (or `dms` made it; for `releaseChannel` also: the caller cannot read the object or write its types), the caller may not write a loose object taken along, or (the kernel's answer to the caller's own operation, `params.art`) lacks `place` in `room` or `remove` in `from` |

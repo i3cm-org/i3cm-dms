@@ -405,6 +405,9 @@ export const carriers: CarrierDef[] = [
  * - `onContent`, `onText` and `onGone` are hooks: new content (an archive gets `dms:UnpackPending`, a
  *   document in a channel whose switch `einvoiceDetection` is on `dms:EInvoicePending`), a
  *   written or ended `md`, a deleted document (its records and its loose images and parts go);
+ *   `onCloned`, after a create of a document or an image, acts on a clone only: it refuses the
+ *   clone of a part without its whole (`dms.part_clone`), sets `archiveId` at the parts cloned with
+ *   their archive, and gives the clone its records and work as new content gets them;
  *   `checkArchives`, a transaction hook, refuses an order that leaves an archive with content
  *   without its unpacking (`dms:UnpackPending`, its failure, or `dms:UnpackLog` for the current
  *   content), or an archive without `dms:UnpackPending` with parts of earlier content;
@@ -460,6 +463,7 @@ export const operations: OperationDef[] = [
   { name: "onContent", impersonates: ["system"], hookOnly: true },
   { name: "onText", impersonates: ["system"], hookOnly: true },
   { name: "onGone", impersonates: ["system"], hookOnly: true },
+  { name: "onCloned", impersonates: ["system"], hookOnly: true },
   /** transaction hook: runs as the first carrier, `system`, and only reads */
   { name: "checkArchives", hookOnly: true },
   { name: "onUnpackDetached", impersonates: ["system"], hookOnly: true },
@@ -480,6 +484,13 @@ export const hooks: HookDef[] = [
   { type: "dms:Document", on: "text", textType: "dms:md", phase: "after", op: "onText" },
   /** A document with content deleted (also parts deleted with their whole): its records and its loose images and parts go. */
   { filter: "@stored", on: "leave", op: "onGone" },
+  /**
+   * A clone (the kernel runs the create hooks for each object of a clone, with `clonedFrom`, but no
+   * content, text or link hook for what it takes over): a part only with its whole, the archive's
+   * id at the cloned parts, and the records and work new content gets. Other creates pass at once.
+   */
+  { type: "dms:Document", on: "create", phase: "after", op: "onCloned" },
+  { type: "dms:Image", on: "create", phase: "after", op: "onCloned" },
   /**
    * Once at the end of every order that changed documents: an archive with content that is not
    * frozen carries its unpacking (`dms:UnpackPending`, its failure type, or `dms:UnpackLog` for the

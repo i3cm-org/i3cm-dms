@@ -1474,12 +1474,13 @@ fn module_declares_channels() {
         assert_eq!(profiles.matches(marker).count(), 1, "{role}: the marker {marker} once");
     }
     assert!(profile("importer").contains(r#"{ sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" }"#));
-    // the types: a scan source is a facet of a channel; a channel never freezes
+    // the types: a scan source is a facet of a channel; a channel never freezes and is never
+    // cloned (its room, its released documents and its readers' rights are the module's)
     let types = super::flat_of(include_str!("../../../../i3cm/types/documents.ts"));
     assert!(types.contains(r#"@ns("dms") @requires(Channel) export class ScanSource {"#));
-    assert!(
-        types.contains(r#"@ns("dms") @noFreeze @defaultView({ icon: "channel.svg", views: ["dms:channels"] }) export class Channel {"#)
-    );
+    assert!(types.contains(
+        r#"@ns("dms") @noFreeze @notClonable @defaultView({ icon: "channel.svg", views: ["dms:channels"] }) export class Channel {"#
+    ));
     assert!(types.contains(r#"channel?: Ref<Channel, "arrivals", "0..n">;"#));
     // `failing` stays declared while the stock may still carry it: the named filters of the upgrade
     // compare with it, and the kernel refuses a literal that is no value of the enumeration

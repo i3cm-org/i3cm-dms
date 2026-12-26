@@ -1,4 +1,4 @@
-import { ns, defaultView, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, movesWithHost, retries, failureContext, indexed, searchable, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, Struct, AnyObject } from "@i3cm/lib";
+import { ns, defaultView, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, noClone, notClonable, movesWithHost, retries, failureContext, indexed, searchable, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, Struct, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 
 /**
@@ -45,6 +45,10 @@ import { Carrier, Room } from "@i3cm/base";
  * at the fourth level are loose parts too, placed in the rooms of the outermost archive; a loose
  * part is a whole of its own, so the files of an archive among them are parts again.
  * A document is bound to an archive by at most one of `container` and `containerOf`.
+ * A clone of a document shares its content by hash and takes over its values, texts, links and
+ * parts, but not `channel`, `source`, `contentPending`, `containerOf`, `looseOf` and the deprecated
+ * `unpackState` and `archiveRun` (`@noClone`); the hook `onCloned` gives it its own records and
+ * work and sets `archiveId` at its parts. A part or an image is cloned only with its whole.
  */
 @ns("dms") @hasContent()
 @texts("txt:text/plain", "html:text/html", "md:text/markdown", "mdplain:text/markdown")
@@ -58,8 +62,8 @@ export class Document {
   @indexed sender?: string;
   concerns!: Ref<AnyObject, "documents">[];
   @indexed contentHash?: string;
-  source?: Ref<ScanSource, "imports", "0..n">;
-  channel?: Ref<Channel, "arrivals", "0..n">;
+  @noClone source?: Ref<ScanSource, "imports", "0..n">;
+  @noClone channel?: Ref<Channel, "arrivals", "0..n">;
   duplicateOf?: Ref<Document, "duplicates", "0..n">;
   @partOf @inheritsRights container?: Ref<Document, "parts", "0..n">;
   @indexed archivePath?: string;
@@ -77,17 +81,17 @@ export class Document {
    * versions before 0.7.0 wrote it. The step `archiveHashes` of `dms:upgradeStock` turns it into
    * `archiveSha256` and empties it; it goes in a later version.
    */
-  archiveRun?: Int;
+  @noClone archiveRun?: Int;
   /** Loose part of a frozen archive: the archive. */
-  containerOf?: Ref<Document, "looseParts", "0..n">;
+  @noClone containerOf?: Ref<Document, "looseParts", "0..n">;
   /** Of a loose part: the id of its archive, set by the module; never changed. */
-  @indexed looseOf?: string;
+  @noClone @indexed looseOf?: string;
   /**
    * Deprecated. Of an archive, written by versions before 0.5.0-alpha.2: `started` once it had
    * parts, `waiting` until the archive it is a part of was finished. Only read and ended now; since
    * 0.7.0 `dms:UnpackPending` and `dms:UnpackLog` carry the state of an unpacking.
    */
-  @indexed unpackState?: Enum<"waiting" | "started">;
+  @noClone @indexed unpackState?: Enum<"waiting" | "started">;
   /**
    * Set by the module: the media type (lower case, without parameters) of new content the
    * document's rendering or unpacking records have not caught up with yet. The content hook sets it
@@ -98,7 +102,7 @@ export class Document {
    * carriers set or empty it. A document frozen before that keeps it; its records then say
    * `caughtUp`.
    */
-  @indexed contentPending?: string;
+  @noClone @indexed contentPending?: string;
 }
 
 /**
@@ -153,7 +157,7 @@ export class Document {
  * Every way of starting again (new content, `md` ended, `dms:retry`) empties all fields of an
  * attempt, the docling fields, the backlog mark and the dismissal included.
  */
-@ns("dms") @noFreeze
+@ns("dms") @noFreeze @notClonable
 export class RenderRecord {
   document?: Ref<Document, "renderRecord", "0..1">;
   @indexed documentId!: string;
@@ -208,7 +212,7 @@ export class RenderRecord {
  * - `dismissed`: as at `dms:RenderRecord`, for an unpacking given up.
  * - `caughtUp`: as at `dms:RenderRecord`.
  */
-@ns("dms") @noFreeze
+@ns("dms") @noFreeze @notClonable
 export class UnpackRecord {
   document?: Ref<Document, "unpackRecord", "0..1">;
   @indexed documentId!: string;
@@ -246,7 +250,7 @@ export class UnpackRecord {
  *   carries no task.
  * When it was marked first is the object's own creation time.
  */
-@ns("dms") @noFreeze
+@ns("dms") @noFreeze @notClonable
 export class UpgradeFailure {
   @indexed objectId!: string;
   step!: string;
@@ -268,7 +272,7 @@ export class UpgradeFailure {
  * - `mdTries`: tries of the family in `mdStage`, counted by the module.
  * - `mdPages`, `mdChars`, `mdTables`: figures of the result, if the renderer reports them.
  */
-@ns("dms") @requires(Document)
+@ns("dms") @requires(Document) @noClone
 export class Rendition {
   @indexed mdStage!: Enum<"docling" | "ocr" | "convert" | "text">;
   @indexed mdOutcome!: Enum<"ok" | "poor" | "empty" | "skipped" | "failed">;
@@ -295,7 +299,7 @@ export class Rendition {
  *   archives inside it, which the module limits.
  * - `unpackTries`: finished attempts; `unpackTotal`: entries the archive lists, if reported.
  */
-@ns("dms") @requires(Document)
+@ns("dms") @requires(Document) @noClone
 export class UnpackAttempt {
   @indexed unpackOutcome!: Enum<"partial" | "ok" | "empty" | "skipped" | "failed">;
   unpackParts!: Int;
@@ -392,7 +396,7 @@ export class EInvoicePending {
  * - `einvoiceNotes`: what the drone noted, each with a `code` (such as `einvoice.none`,
  *   `einvoice.invalid`) and optionally a `path`, an `id` and a `count`.
  */
-@ns("dms") @requires(Document) @movesWithHost
+@ns("dms") @requires(Document) @movesWithHost @noClone
 export class EInvoiceLog {
   einvoiceSha256!: string;
   @indexed einvoiceOutcome!: Enum<"found" | "none" | "failed">;
@@ -474,13 +478,16 @@ export class Image {
  *   another module's data. Turning it on attaches nothing to
  *   documents already stored (`dms:retry` with `what: "einvoice"` does, per document); turning it
  *   off detaches nothing: work attached stays until it is finished or started again.
+ * - Never cloned (`@notClonable`): the room takes one channel and each released document one, the
+ *   readers' rights come from a link hook a clone does not run, and room, kind and ingest lists are
+ *   the module's.
  * - `formerRooms` (since 0.7.0-alpha.6): the rooms an adopted channel lay in before
  *   `dms:adoptChannel` moved it, while documents of the channel may still lie there by a placement
  *   of their own (from `dms:import`); emptied once they are through (`dms:adoptChannel` with `next`,
  *   or the steps `movedDocuments` and `movedChannels` of `dms:upgradeStock`). Written by the
  *   module's carriers only.
  */
-@ns("dms") @noFreeze @defaultView({ icon: "channel.svg", views: ["dms:channels"] })
+@ns("dms") @noFreeze @notClonable @defaultView({ icon: "channel.svg", views: ["dms:channels"] })
 export class Channel {
   @indexed @searchable name!: string;
   @indexed @searchable kind!: string;

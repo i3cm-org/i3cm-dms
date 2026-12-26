@@ -1,5 +1,6 @@
 mod channel;
 mod checks;
+mod clone;
 mod content;
 mod declared;
 mod einvoice;
@@ -58,7 +59,7 @@ fn module_declares_carriers_operations_and_hook() {
         );
     }
     // hook handlers run only as hooks
-    for op in ["onContent", "onText", "onGone"] {
+    for op in ["onContent", "onText", "onGone", "onCloned"] {
         assert!(
             flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}"], hookOnly: true }}"#)),
             "hook operation {op}"
@@ -614,7 +615,7 @@ fn work_lists_leave_out_no_frozen_document() {
 }
 
 /// The kernel the module is built and checked against is the one it requires: `minKernel`, the
-/// `kernel-ref` of the CI job, the kernel tag the load check checks out and the commit of
+/// `kernel-ref` of the CI job, the kernel commit the load check checks out and the commit of
 /// `i3cm-core` in `tools/catalog-check` name the same release.
 #[test]
 fn the_kernel_versions_agree() {
@@ -622,25 +623,32 @@ fn the_kernel_versions_agree() {
     let min = module.split(r#"minKernel: ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
     let ci = include_str!("../../../.github/workflows/ci.yml");
     // the checks compare the release a version belongs to: `minKernel` 0.13.0-beta.1 and the
-    // 0.13.0-alpha.4 the CI pins until the beta is tagged (the CI loads the catalog, not the
-    // component, which needs the beta)
+    // commit of kernel main the CI pins until the beta is tagged (after 0.13.0-alpha.4, with the
+    // clone marks; the CI loads the catalog, not the component, which needs the beta); the CI
+    // reads the commit's release from the kernel's workspace version
     let base = min.split('-').next().unwrap();
-    let tag = format!("v{base}-alpha.4");
     let refs: Vec<&str> = ci
         .lines()
         .filter_map(|l| {
             let l = l.trim();
-            l.strip_prefix("kernel-ref:").or_else(|| l.strip_prefix("ref: v").map(|_| &l[4..]))
+            l.strip_prefix("kernel-ref:").or_else(|| l.strip_prefix("ref:"))
         })
         .map(|r| r.split('#').next().unwrap().trim())
         .collect();
-    assert_eq!(refs, [tag.as_str(), tag.as_str()], "kernel-ref of ci, ref of kernel-model");
     let check = include_str!("../../../tools/catalog-check/Cargo.toml");
     let rev = check.split(r#"rev = ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
-    assert!(
-        ci.contains(&format!("{base}-alpha.4 (commit {})", &rev[..7])),
-        "ci.yml names the commit of {tag} that tools/catalog-check uses ({rev})"
+    assert_eq!(rev.len(), 40, "a full commit: {rev}");
+    assert!(rev.chars().all(|c| c.is_ascii_hexdigit()), "{rev}");
+    assert_eq!(
+        refs,
+        [rev, rev],
+        "kernel-ref of ci, ref of kernel-model, the commit of tools/catalog-check"
     );
+    assert!(
+        ci.contains(&format!("kernel main at commit {} (release {base},", &rev[..7])),
+        "ci.yml names the commit and its release {base}"
+    );
+    assert!(check.contains(&format!("kernel main at {}, release {base}", &rev[..7])));
 }
 
 /// Who each profile is meant for (`assign`, a hint for user interfaces): the readers of channels
