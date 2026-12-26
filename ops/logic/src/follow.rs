@@ -12,21 +12,26 @@
 //!   every room of the outermost document. The loose parts of an archive at the fourth level hang at
 //!   a part of the document, not at the document itself.
 //!
-//! [`follow`] walks the document's parts, images and loose objects at every level, and the parts
-//! and loose objects of those, and plans: for each part or loose object with a placement of origin
-//! `own` in a room the document leaves (`vacated`, the rooms of earlier moves), `remove` there;
-//! for each loose object also `place` in each room the document will lie in (`target`) where it
-//! does not lie yet, before its removes, so that no object loses its last room. Parts are not
-//! placed: they lie in the target rooms through their whole. Placements of other origins and in
-//! other rooms are never touched. Only the module's own loose objects count
-//! ([`is_loose_of`](crate::loose::is_loose_of)); anything else at the loose ends is passed over.
+//! [`follow`] walks the document's parts, images and loose objects at every level, depth first in
+//! the order of the kernel's ends, and plans for each follower with a placement of origin `own` in
+//! a room the document leaves (`vacated`, the rooms of earlier moves): a placement of its own in
+//! the channel's room first, where it has none (a part keeps the state it had before the move: one
+//! placement of its own beside the one through its whole, so that unlinking it from its whole later
+//! still leaves it a room), then `remove` there. A loose object is also placed in each room the
+//! document will lie in (`target`) where it does not lie yet. Places come before removes, so that
+//! no object loses its last room. Placements of other origins and in other rooms are never touched.
+//! Only the module's own loose objects count ([`is_loose_of`](crate::loose::is_loose_of)); anything
+//! else at the loose ends is passed over.
 //!
-//! **Bounded.** At most [`FOLLOW_READS`] reads (views, pages of ends, types) and
-//! [`FOLLOW_MOVES`] movements per document, and at most [`MAX_DEPTH`](crate::parts::MAX_DEPTH)
-//! levels. Beyond, and at a follower that the carrier cannot move (a type of another module, a view
-//! without `placements`), the walk gives up ([`Follow::Stuck`]): nothing of it is planned, and the
-//! caller leaves the document as it is (it counts as left, and the channel keeps the rooms in
-//! `formerRooms`, so the placements stay known).
+//! **Bounded, and resumed.** The walk shares a [`Budget`] of reads, movements and time with the
+//! rest of the call. Once it is spent (checked before each follower, after the first one of the
+//! call's walk), the walk stops and answers where it stood ([`Frame`]s, at most one per level):
+//! the movements planned so far go, and the next call goes on from there instead of reading the
+//! followers done again. Size alone never stops a document for good. The walk gives up
+//! ([`Follow::Stuck`]: nothing of it is planned, the caller leaves the document) only at a follower
+//! the module cannot move: one with a type of another module, one whose types the carrier `facets`
+//! cannot read, a view without `placements`, or a chain deeper than
+//! [`MAX_DEPTH`](crate::parts::MAX_DEPTH).
 
 use std::collections::HashSet;
 
@@ -36,33 +41,121 @@ use crate::loose::{check_binding, is_loose_of};
 use crate::view::{listed, rooms_of, strings};
 use crate::{END_IMAGES, END_LOOSE_IMAGES, END_LOOSE_PARTS, END_PARTS, Host, is_not_found};
 
-/// Reads for the followers of one document at most (views, pages of ends, the types of a follower
-/// that moves), and the reads after which `adoptChannel` takes up no further document with
-/// followers in the same call (the same as the reads of `alignRooms`).
+/// Reads per call of `adoptChannel` (the documents of the page, their types, and their followers:
+/// views, pages of ends, the types of a follower that moves), as in `alignRooms`.
 pub const FOLLOW_READS: usize = crate::loose::ALIGN_READS;
 
-/// Movements for the followers of one document at most.
+/// Movements per call of `adoptChannel` (the documents' and their followers'), and per document in
+/// the step `movedDocuments` of `upgradeStock`.
 pub const FOLLOW_MOVES: usize = crate::loose::ALIGN_READS;
+
+/// Time per call of `adoptChannel`, in milliseconds, where the host has a clock: well below the
+/// kernel's deadline for an order of module code (10 s), as a section of `upgradeStock`.
+pub const FOLLOW_MILLIS: u64 = crate::upgrade::SECTION_MILLIS;
 
 /// Ids read per page of an end that a view lists only in part.
 const ENDS_PAGE: u32 = 100;
 
 /// The ends a walk follows, and whether the objects there are loose (bound by a plain reference).
-const ENDS: [(&str, bool); 4] = [
+pub const ENDS: [(&str, bool); 4] = [
     (END_PARTS, false),
     (END_IMAGES, false),
     (END_LOOSE_IMAGES, true),
     (END_LOOSE_PARTS, true),
 ];
 
+/// What one call may spend: reads, movements (operations of the call's order) and time.
+pub struct Budget<'a> {
+    clock: &'a dyn Host,
+    began: Option<u64>,
+    millis: u64,
+    max_reads: usize,
+    max_ops: usize,
+    /// Reads so far.
+    pub reads: usize,
+    /// Movements so far.
+    pub ops: usize,
+}
+
+impl<'a> Budget<'a> {
+    /// A budget from `began` (a time of `clock`; `None`: no time limit).
+    pub fn new(clock: &'a dyn Host, began: Option<u64>, millis: u64, max_reads: usize, max_ops: usize) -> Self {
+        Budget {
+            clock,
+            began,
+            millis,
+            max_reads,
+            max_ops,
+            reads: 0,
+            ops: 0,
+        }
+    }
+
+    /// The budget of one call of `adoptChannel`, from now.
+    pub fn call(clock: &'a dyn Host) -> Self {
+        Budget::new(clock, clock.millis(), FOLLOW_MILLIS, FOLLOW_READS, FOLLOW_MOVES)
+    }
+
+    /// Whether the reads, the movements or the time are spent.
+    pub fn spent(&self) -> bool {
+        self.reads >= self.max_reads
+            || self.ops >= self.max_ops
+            || self
+                .began
+                .is_some_and(|b| self.clock.millis().is_some_and(|n| n.saturating_sub(b) >= self.millis))
+    }
+}
+
+/// Where a walk stood: an object of the walk, the end it was at ([`ENDS`]) and the position of the
+/// next object there. The first frame is the document; each further one is the object at the
+/// position before that of the frame above it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    pub id: String,
+    pub end: usize,
+    pub pos: usize,
+}
+
+/// The frames of a walk as `[[id, end, pos], …]`.
+pub fn frames_json(frames: &[Frame]) -> Value {
+    json!(frames.iter().map(|f| json!([f.id, f.end, f.pos])).collect::<Vec<_>>())
+}
+
+/// Frames from [`frames_json`]: at most one more than [`MAX_DEPTH`](crate::parts::MAX_DEPTH), each
+/// with an id, an end of [`ENDS`] and a position; `None` for anything else.
+pub fn frames_of(v: &Value) -> Option<Vec<Frame>> {
+    let a = v.as_array()?;
+    if a.is_empty() || a.len() > crate::parts::MAX_DEPTH + 1 {
+        return None;
+    }
+    a.iter()
+        .map(|f| {
+            let f = f.as_array().filter(|f| f.len() == 3)?;
+            let id = f[0].as_str().filter(|s| !s.is_empty())?.to_string();
+            let end = usize::try_from(f[1].as_u64()?).ok().filter(|e| *e < ENDS.len())?;
+            let pos = usize::try_from(f[2].as_u64()?).ok().filter(|p| *p <= u32::MAX as usize)?;
+            Some(Frame { id, end, pos })
+        })
+        .collect()
+}
+
 /// What the walk over the followers of one document comes to.
 #[derive(Debug, PartialEq)]
 pub enum Follow {
-    /// The movements (none when every follower lies right already) and the reads they took.
-    Done { ops: Vec<Value>, reads: usize },
-    /// Given up after `reads` reads: more than the budget, or a follower the carrier cannot move.
-    /// Nothing is planned.
-    Stuck { reads: usize },
+    /// Through: the movements (none when every follower lies right already).
+    Done { ops: Vec<Value> },
+    /// The budget is spent: the movements so far, and where the next call goes on.
+    Partial { ops: Vec<Value>, rest: Vec<Frame> },
+    /// A follower the module cannot move: nothing is planned.
+    Stuck,
+}
+
+/// Where the followers go: the channel's room, the rooms the document will lie in, the rooms it
+/// leaves.
+pub struct Rooms<'r> {
+    pub room: &'r str,
+    pub target: &'r [String],
+    pub vacated: &'r [String],
 }
 
 /// Whether a document view has objects that may follow it: parts, images, loose images or loose
@@ -77,100 +170,197 @@ fn truncated(view: &Value, end: &str) -> bool {
         .is_some_and(|t| t.iter().any(|x| x.as_str() == Some(end)))
 }
 
-/// The movements that bring the followers of document `id` (its carrier's `view`) out of the
-/// rooms `vacated` and, for loose objects, into the rooms `target` (see the module text); read as
-/// `system`, which reads every type of an object it moves through [`Host::all_types`].
-pub fn follow(system: &dyn Host, id: &str, view: &Value, target: &[String], vacated: &[String]) -> Result<Follow, String> {
-    let me = system.me()?;
-    let mut reads = 0usize;
-    let mut ops: Vec<Value> = vec![];
-    let mut seen: HashSet<String> = HashSet::from([id.to_string()]);
-    let mut todo: Vec<(String, Value, usize)> = vec![(id.to_string(), view.clone(), 0)];
-    while let Some((node, node_view, depth)) = todo.pop() {
-        if depth > crate::parts::MAX_DEPTH {
-            return Ok(Follow::Stuck { reads });
-        }
-        for (end, loose) in ENDS {
-            let Some(ids) = ends_within(system, &node, &node_view, end, &mut reads)? else {
-                return Ok(Follow::Stuck { reads });
-            };
-            for o in ids {
-                if !seen.insert(o.clone()) {
-                    continue;
-                }
-                reads += 1;
-                if reads > FOLLOW_READS {
-                    return Ok(Follow::Stuck { reads });
-                }
-                let v = match system.get(&o) {
-                    Ok(v) => v,
-                    Err(e) if is_not_found(&e) => continue,
-                    Err(e) => return Err(e),
-                };
-                // at the loose ends only the module's own loose objects of this node follow
-                if loose && (check_binding(&v, &o).is_err() || !is_loose_of(&v, &node, &me)) {
-                    continue;
-                }
-                let Some(placements) = v.get("placements").and_then(Value::as_array) else {
-                    return Ok(Follow::Stuck { reads });
-                };
-                let own = |r: &str| {
-                    placements
-                        .iter()
-                        .any(|p| p.get("room").and_then(Value::as_str) == Some(r) && p.get("origin").and_then(Value::as_str) == Some("own"))
-                };
-                let mut mine = vec![];
-                if loose {
-                    let have = rooms_of(&v);
-                    for r in target.iter().filter(|r| !have.contains(*r)) {
-                        mine.push(json!({ "op": "place", "id": o, "room": r }));
-                    }
-                }
-                for r in vacated.iter().filter(|r| !target.contains(*r) && own(r.as_str())) {
-                    mine.push(json!({ "op": "remove", "id": o, "room": r }));
-                }
-                if !mine.is_empty() {
-                    // a follower with a type of another module is moved by that module
-                    reads += 1;
-                    if reads > FOLLOW_READS || ops.len() + mine.len() > FOLLOW_MOVES {
-                        return Ok(Follow::Stuck { reads });
-                    }
-                    match system.all_types(&o) {
-                        Ok(types) if crate::file::foreign_type(&types).is_some() => return Ok(Follow::Stuck { reads }),
-                        Ok(_) => {}
-                        Err(e) if is_not_found(&e) => continue,
-                        Err(e) => return Err(e),
-                    }
-                    ops.extend(mine);
-                }
-                todo.push((o, v, depth + 1));
-            }
-        }
-    }
-    Ok(Follow::Done { ops, reads })
+/// An object of the walk with its view and the page of the end it is at, as read so far.
+struct Node {
+    frame: Frame,
+    view: Value,
+    page: Option<(usize, Vec<String>)>,
 }
 
-/// The ids at `end` of `id`: from the view, or page by page when the view lists only the first
-/// (each page one read); `None` once the reads or the ids pass [`FOLLOW_READS`].
-fn ends_within(system: &dyn Host, id: &str, view: &Value, end: &str, reads: &mut usize) -> Result<Option<Vec<String>>, String> {
-    if !truncated(view, end) {
-        return Ok(Some(listed(view, end)));
+impl Node {
+    fn new(frame: Frame, view: Value) -> Self {
+        Node { frame, view, page: None }
     }
-    let mut all: Vec<String> = vec![];
+
+    /// The id at position `pos` of the end `end`: from the view, or from a page of the kernel's
+    /// ends when the view lists only the first (one read per page).
+    fn child(&mut self, system: &dyn Host, budget: &mut Budget, end: usize, pos: usize) -> Result<Option<String>, String> {
+        let name = ENDS[end].0;
+        if !truncated(&self.view, name) {
+            return Ok(listed(&self.view, name).get(pos).cloned());
+        }
+        let cached = self
+            .page
+            .as_ref()
+            .filter(|(at, ids)| *at <= pos && pos < at + ids.len().max(1) && self.frame.end == end);
+        if cached.is_none() {
+            budget.reads += 1;
+            let ids = strings(Some(&system.ends(&self.frame.id, name, pos as u32, ENDS_PAGE)?));
+            self.page = Some((pos, ids));
+        }
+        let (at, ids) = self.page.as_ref().expect("read above");
+        Ok(ids.get(pos - at).cloned())
+    }
+}
+
+/// The movements that bring the followers of document `id` (its carrier's `view`) out of the
+/// rooms `rooms.vacated` (see the module text); read as `system`, which reads every type of an
+/// object it moves through [`Host::all_types`]. `resume`: where an earlier call stopped (a walk
+/// that does not lead from `id` along the ends as given starts again from the document). `seen`:
+/// the objects the call's walks went to so far (a follower reached twice is planned once); this
+/// walk adds its own.
+pub fn follow(
+    system: &dyn Host,
+    budget: &mut Budget,
+    seen: &mut HashSet<String>,
+    rooms: &Rooms,
+    id: &str,
+    view: &Value,
+    resume: Option<Vec<Frame>>,
+) -> Result<Follow, String> {
+    let me = system.me()?;
+    let mut stack = match resume {
+        Some(frames) => resumed(system, budget, &me, id, view, frames)?,
+        None => None,
+    }
+    .unwrap_or_else(|| {
+        vec![Node::new(
+            Frame {
+                id: id.to_string(),
+                end: 0,
+                pos: 0,
+            },
+            view.clone(),
+        )]
+    });
+    let mut ops: Vec<Value> = vec![];
+    let mut first = true;
     loop {
-        *reads += 1;
-        if *reads > FOLLOW_READS {
-            return Ok(None);
+        let depth = stack.len();
+        let Some(top) = stack.last_mut() else {
+            return Ok(Follow::Done { ops });
+        };
+        if top.frame.end >= ENDS.len() {
+            stack.pop();
+            continue;
         }
-        let page = strings(Some(&system.ends(id, end, all.len() as u32, ENDS_PAGE)?));
-        let n = page.len();
-        all.extend(page);
-        // each id costs a read of its own
-        if all.len() > FOLLOW_READS {
-            return Ok(None);
+        let (end, pos) = (top.frame.end, top.frame.pos);
+        let Some(o) = top.child(system, budget, end, pos)? else {
+            top.frame.end += 1;
+            top.frame.pos = 0;
+            top.page = None;
+            continue;
+        };
+        // the budget is looked at before each follower, after the first of this walk; the walk
+        // goes on at this follower
+        if !first && budget.spent() {
+            let rest = stack.iter().map(|n| n.frame.clone()).collect();
+            return Ok(Follow::Partial { ops, rest });
         }
-        if n < ENDS_PAGE as usize {
-            return Ok(Some(all));
+        first = false;
+        top.frame.pos += 1;
+        let node = top.frame.id.clone();
+        if seen.contains(&o) {
+            continue;
         }
+        budget.reads += 1;
+        let v = match system.get(&o) {
+            Ok(v) => v,
+            Err(e) if is_not_found(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        // at the loose ends only the module's own loose objects of this node follow
+        let loose = ENDS[end].1;
+        if loose && (check_binding(&v, &o).is_err() || !is_loose_of(&v, &node, &me)) {
+            continue;
+        }
+        seen.insert(o.clone());
+        let Some(mine) = movements(&v, &o, loose, rooms) else {
+            return Ok(Follow::Stuck);
+        };
+        if !mine.is_empty() {
+            // a follower with a type of another module is moved by that module; one whose types
+            // cannot be read is not moved blindly
+            budget.reads += 1;
+            match system.all_types(&o) {
+                Ok(types) if crate::file::foreign_type(&types).is_none() => {}
+                Ok(_) => return Ok(Follow::Stuck),
+                Err(e) if is_not_found(&e) => return Ok(Follow::Stuck),
+                Err(e) => return Err(e),
+            }
+            budget.ops += mine.len();
+            ops.extend(mine);
+        }
+        if depth > crate::parts::MAX_DEPTH {
+            return Ok(Follow::Stuck);
+        }
+        stack.push(Node::new(Frame { id: o, end: 0, pos: 0 }, v));
     }
+}
+
+/// The movements of one follower `o` (its view `v`; `loose`: reached at a loose end); `None` for a
+/// view without `placements`.
+fn movements(v: &Value, o: &str, loose: bool, rooms: &Rooms) -> Option<Vec<Value>> {
+    let placements = v.get("placements").and_then(Value::as_array)?;
+    let own = |r: &str| {
+        placements
+            .iter()
+            .any(|p| p.get("room").and_then(Value::as_str) == Some(r) && p.get("origin").and_then(Value::as_str) == Some("own"))
+    };
+    let removes: Vec<&String> = rooms
+        .vacated
+        .iter()
+        .filter(|r| !rooms.target.contains(*r) && own(r.as_str()))
+        .collect();
+    let mut mine = vec![];
+    if loose {
+        let have = rooms_of(v);
+        for r in rooms.target.iter().filter(|r| !have.contains(*r)) {
+            mine.push(json!({ "op": "place", "id": o, "room": r }));
+        }
+    } else if !removes.is_empty() && !own(rooms.room) {
+        mine.push(json!({ "op": "place", "id": o, "room": rooms.room }));
+    }
+    for r in removes {
+        mine.push(json!({ "op": "remove", "id": o, "room": r }));
+    }
+    Some(mine)
+}
+
+/// The nodes of a walk resumed at `frames`: each frame after the first must be the object at the
+/// position before that of the frame above it, read again (a loose one still the module's loose
+/// object of its node); `None` when they do not lead from `id` so.
+fn resumed(
+    system: &dyn Host,
+    budget: &mut Budget,
+    me: &str,
+    id: &str,
+    view: &Value,
+    frames: Vec<Frame>,
+) -> Result<Option<Vec<Node>>, String> {
+    if frames.first().is_none_or(|f| f.id != id) {
+        return Ok(None);
+    }
+    let mut nodes: Vec<Node> = vec![];
+    for f in frames {
+        let Some(parent) = nodes.last_mut() else {
+            nodes.push(Node::new(f, view.clone()));
+            continue;
+        };
+        let (end, pos) = (parent.frame.end, parent.frame.pos);
+        if pos == 0 || parent.child(system, budget, end, pos - 1)?.as_deref() != Some(f.id.as_str()) {
+            return Ok(None);
+        }
+        budget.reads += 1;
+        let v = match system.get(&f.id) {
+            Ok(v) => v,
+            Err(e) if is_not_found(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if ENDS[end].1 && !is_loose_of(&v, &parent.frame.id, me) {
+            return Ok(None);
+        }
+        nodes.push(Node::new(f, v));
+    }
+    Ok(Some(nodes))
 }

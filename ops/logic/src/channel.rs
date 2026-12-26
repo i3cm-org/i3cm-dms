@@ -762,6 +762,18 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
             )
         })?,
     };
+    // where the walk over the followers of the document at `at` stopped (since 0.7.0-alpha.19);
+    // it only says where to go on: a walk that no longer leads from that document starts again
+    let walk = match params.get("walk") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(Walk::of(v).ok_or_else(|| {
+            bad_param(
+                "walk",
+                "not a walk the module hands out",
+                "pass next of the previous answer unchanged, or leave walk out",
+            )
+        })?),
+    };
     // unknown types and rooms are refused: the check would be false for every ingester
     for t in types.iter().flatten() {
         if system.query(t, &json!({ "limit": 1 })).is_err() {
@@ -830,7 +842,16 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
             // held before `arrivals` is read, as `import` holds it: no import adds a document
             // while the page is read and moved
             system.order(&json!([{ "op": "hold", "id": id }]))?;
-            Some(move_page(&crate::Mover { system, facets }, &id, &room, &former, at, clean, left)?)
+            Some(move_page(
+                &crate::Mover { system, facets },
+                &id,
+                &room,
+                &former,
+                at,
+                clean,
+                left,
+                walk,
+            )?)
         };
         // the last page done and no document left in the pass: the rooms of the earlier moves are
         // through; a document left there keeps them in `formerRooms`, so its placement stays known
@@ -903,7 +924,7 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
                 json!({ "id": id, "document": d, "hint": "such documents block moving the channel; ask the tenant administrator to end their link channel or delete them" }),
             ));
         }
-        let moves = move_page(&mover, &id, &room, &former, 0, true, false)?;
+        let moves = move_page(&mover, &id, &room, &former, 0, true, false, None)?;
         let mut values = lists();
         // a document left in the old room (a part, one the carrier cannot read or move) keeps
         // the room in `formerRooms`: its own placement there stays known
@@ -1043,7 +1064,7 @@ fn pending_documents(mover: &dyn Host, caller: &dyn Host, id: &str, room: &str, 
                 Err(e) => return Err(e),
             };
             // the document's own placements only: its followers are not read here
-            if end_former(mover, d, Some(&view), room, former, false)?.0 == Former::Nothing {
+            if end_former(mover, d, Some(&view), room, former, None)?.0 == Former::Nothing {
                 continue;
             }
             if caller.get(d).is_ok() {
@@ -1115,33 +1136,39 @@ pub enum Former {
 ///
 /// With `follow` (since 0.7.0-alpha.19), the document's parts, images and loose objects at every
 /// level leave those rooms in the same operations ([`crate::follow::follow`]), also when the
-/// document itself left them earlier: the rooms it will lie in are its rooms without those of
-/// `former`, plus `room`. Followers it cannot take along within the budget leave the document as
-/// it is ([`Former::Skipped`]). Returns the reads the followers took besides.
+/// document itself left them earlier. The rooms the document will lie in are its rooms, without
+/// those of `former` where it lies only by a placement of its own or of the filing rule (both end
+/// with the move), plus `room`. A document that is a part, or carries a type of another module,
+/// is not walked (its whole, its module moves it). Followers the module cannot move leave the
+/// document as it is ([`Former::Skipped`]); a walk the budget stopped answers where it stood
+/// (the second value), with what it planned so far.
 pub fn end_former(
     system: &dyn Host,
     id: &str,
     view: Option<&Value>,
     room: &str,
     former: &[String],
-    follow: bool,
-) -> Result<(Former, usize), String> {
+    follow: Option<Following>,
+) -> Result<(Former, Option<Vec<crate::follow::Frame>>), String> {
     let Some(view) = view else {
-        return Ok((Former::Skipped, 0));
+        return Ok((Former::Skipped, None));
     };
     if view.get("placements").and_then(Value::as_array).is_none() {
-        return Ok((Former::Skipped, 0));
+        return Ok((Former::Skipped, None));
     }
     let own = |r: &str| crate::release::origins_in(view, r).iter().any(|o| o == "own");
     let from: Vec<String> = former.iter().filter(|r| r.as_str() != room && own(r)).cloned().collect();
-    let walk = follow && crate::follow::has_followers(view);
+    let walk = follow.as_ref().is_some() && crate::follow::has_followers(view);
     if from.is_empty() && !walk {
-        return Ok((Former::Nothing, 0));
+        return Ok((Former::Nothing, None));
+    }
+    if let Some(f) = &follow {
+        f.budget.borrow_mut().reads += 1;
     }
     if crate::file::check_movable(system, view, id).is_err() {
         // a part's followers go with its whole; a document of another module is its module's
         let left = if from.is_empty() { Former::Nothing } else { Former::Skipped };
-        return Ok((left, 0));
+        return Ok((left, None));
     }
     let mut ops = vec![];
     if !from.is_empty() {
@@ -1152,25 +1179,51 @@ pub fn end_former(
             ops.push(json!({ "op": "remove", "id": id, "room": r }));
         }
     }
-    let mut reads = 0;
-    if walk {
-        let vacated: Vec<String> = former.iter().filter(|r| r.as_str() != room).cloned().collect();
-        let mut target: Vec<String> = crate::view::rooms_of(view).into_iter().filter(|r| !vacated.contains(r)).collect();
-        if !target.iter().any(|r| r == room) {
-            target.push(room.to_string());
-        }
-        match crate::follow::follow(system, id, view, &target, &vacated)? {
-            crate::follow::Follow::Done { ops: more, reads: n } => {
-                ops.extend(more);
-                reads = n;
+    let mut rest = None;
+    match follow {
+        Some(f) if walk => {
+            let vacated: Vec<String> = former.iter().filter(|r| r.as_str() != room).cloned().collect();
+            // a room of `former` the document keeps by another placement stays one of its rooms
+            let stays = |r: &str| crate::release::origins_in(view, r).iter().any(|o| o != "own" && o != "rule");
+            let mut target: Vec<String> = crate::view::rooms_of(view)
+                .into_iter()
+                .filter(|r| !vacated.contains(r) || stays(r))
+                .collect();
+            if !target.iter().any(|r| r == room) {
+                target.push(room.to_string());
             }
-            crate::follow::Follow::Stuck { reads: n } => return Ok((Former::Skipped, n)),
+            let rooms = crate::follow::Rooms {
+                room,
+                target: &target,
+                vacated: &vacated,
+            };
+            f.budget.borrow_mut().ops += ops.len();
+            let mut budget = f.budget.borrow_mut();
+            let mut seen = f.seen.borrow_mut();
+            match crate::follow::follow(system, &mut budget, &mut seen, &rooms, id, view, f.resume)? {
+                crate::follow::Follow::Done { ops: more } => ops.extend(more),
+                crate::follow::Follow::Partial { ops: more, rest: r } => {
+                    ops.extend(more);
+                    rest = Some(r);
+                }
+                crate::follow::Follow::Stuck => return Ok((Former::Skipped, None)),
+            }
         }
+        Some(f) => f.budget.borrow_mut().ops += ops.len(),
+        None => {}
     }
     if ops.is_empty() {
-        return Ok((Former::Nothing, reads));
+        return Ok((Former::Nothing, rest));
     }
-    Ok((Former::Moved { ops, from }, reads))
+    Ok((Former::Moved { ops, from }, rest))
+}
+
+/// What [`end_former`] needs to walk the followers: the call's budget, the followers reached so
+/// far in the call, and where an earlier call stopped the walk of this document.
+pub struct Following<'b, 'h> {
+    pub budget: &'b std::cell::RefCell<crate::follow::Budget<'h>>,
+    pub seen: &'b std::cell::RefCell<std::collections::HashSet<String>>,
+    pub resume: Option<Vec<crate::follow::Frame>>,
 }
 
 /// One page of a channel's documents (`arrivals`, from `at`) brought out of the rooms of earlier
@@ -1186,6 +1239,9 @@ pub struct Moves {
     /// Where the next call goes on, unless done: its position and whether its pass found nothing
     /// to move so far, and whether it left a document so far.
     pub next: Option<(u32, bool, bool)>,
+    /// The walk over the followers of the document at the next position, where the budget stopped
+    /// it (`next.walk`).
+    pub walk: Option<Walk>,
     /// Whether the pass left a document so far, this page included ([`Former::Skipped`]): the
     /// rooms of the earlier moves stay in [`FORMER_ROOMS`] then, also once the move is done.
     pub left: bool,
@@ -1205,6 +1261,14 @@ impl Moves {
             next["at"] = json!(at);
             next["clean"] = json!(clean);
             next["left"] = json!(left);
+            match &self.walk {
+                Some(w) => next["walk"] = w.to_json(),
+                None => {
+                    if let Some(o) = next.as_object_mut() {
+                        o.remove("walk");
+                    }
+                }
+            }
             out["more"] = json!(true);
             out["next"] = next;
         } else if self.done && self.left {
@@ -1231,11 +1295,26 @@ impl Moves {
 /// (`clean: true`). A page empty because `at` lies beyond the end ends the pass the same way.
 /// `left`: the pass left a document before this page ([`Moves::left`]).
 ///
-/// Each document's followers come along ([`end_former`] with `follow`). Once they took
-/// [`FOLLOW_READS`](crate::follow::FOLLOW_READS) reads in the call, the page stops before the next
-/// document with followers, and `next` goes on at that position: every call decides at least one
-/// document, so a pass always ends.
-pub fn move_page(system: &dyn Host, id: &str, room: &str, former: &[String], at: u32, clean: bool, left: bool) -> Result<Moves, String> {
+/// Each document's followers come along ([`end_former`] with `follow`). The call has one
+/// [`Budget`](crate::follow::Budget) of reads (the page, the documents, their types and their
+/// followers), movements and time: once it is spent, the page stops before the next document, or
+/// within a document's walk, and `next` goes on at that position (with `walk`, where the walk
+/// stood). Every call decides at least one document or follower, so a pass always ends. A part at
+/// `arrivals` that its whole's walk in the same call took along does not count as left.
+#[allow(clippy::too_many_arguments)]
+pub fn move_page(
+    system: &dyn Host,
+    id: &str,
+    room: &str,
+    former: &[String],
+    at: u32,
+    clean: bool,
+    left: bool,
+    walk: Option<Walk>,
+) -> Result<Moves, String> {
+    let budget = std::cell::RefCell::new(crate::follow::Budget::call(system));
+    let seen = std::cell::RefCell::new(std::collections::HashSet::new());
+    budget.borrow_mut().reads += 1;
     let page = crate::view::strings(Some(&system.ends(id, crate::source::END_ARRIVALS, at, ARRIVALS_PAGE)?));
     let mut m = Moves {
         ops: vec![],
@@ -1244,34 +1323,58 @@ pub fn move_page(system: &dyn Host, id: &str, room: &str, former: &[String], at:
         skipped_count: 0,
         done: false,
         next: None,
+        walk: None,
         left: false,
     };
-    let mut spent = 0usize;
+    // a pass over a walk that spanned calls is no pass of a single page
+    let resumed = walk.is_some();
+    let mut walk = walk;
     let mut stop = None;
+    // documents left because they are parts: a part whose whole's walk in this call took it along
+    // is not left (its placement there ends in the same order)
+    let mut parts_left: Vec<String> = vec![];
     for (i, d) in page.iter().enumerate() {
+        // every call decides at least one document
+        if i > 0 && budget.borrow().spent() {
+            stop = Some(i);
+            break;
+        }
+        budget.borrow_mut().reads += 1;
         let view = match system.get(d) {
             Ok(v) => Some(v),
             Err(e) if crate::is_not_found(&e) => None,
             Err(e) => return Err(e),
         };
-        if spent >= crate::follow::FOLLOW_READS && view.as_ref().is_some_and(crate::follow::has_followers) {
-            stop = Some(i);
-            break;
-        }
-        let (outcome, reads) = end_former(system, d, view.as_ref(), room, former, true)?;
-        spent += reads;
+        // the walk an earlier call stopped goes on at its document, the first of the page
+        let resume = if i == 0 {
+            walk.take().filter(|w| w.id == *d).map(|w| w.frames)
+        } else {
+            None
+        };
+        let following = Following {
+            budget: &budget,
+            seen: &seen,
+            resume,
+        };
+        let (outcome, rest) = end_former(system, d, view.as_ref(), room, former, Some(following))?;
         match outcome {
             Former::Nothing => {}
-            Former::Skipped => {
-                m.skipped_count += 1;
-                if m.skipped.len() < MAX_NAMED {
-                    m.skipped.push(d.clone());
-                }
-            }
+            Former::Skipped if view.as_ref().is_some_and(is_part) => parts_left.push(d.clone()),
+            Former::Skipped => m.skip(d),
             Former::Moved { ops, .. } => {
                 m.ops.extend(ops);
                 m.moved += 1;
             }
+        }
+        if let Some(frames) = rest {
+            stop = Some(i);
+            m.walk = Some(Walk { id: d.clone(), frames });
+            break;
+        }
+    }
+    for d in parts_left {
+        if !seen.borrow().contains(&d) {
+            m.skip(&d);
         }
     }
     let clean = clean && m.moved == 0;
@@ -1282,13 +1385,49 @@ pub fn move_page(system: &dyn Host, id: &str, room: &str, former: &[String], at:
     } else if page.len() == ARRIVALS_PAGE as usize {
         // `at` was bounded on input, so the next position exists
         m.next = Some((at.saturating_add(ARRIVALS_PAGE), clean, m.left));
-    } else if clean || at == 0 {
+    } else if clean || (at == 0 && !resumed) {
         m.done = true;
     } else {
         // a new pass reads every document again, those left included
         m.next = Some((0, true, false));
     }
     Ok(m)
+}
+
+/// Whether a document view is a part (`container`) or a loose part (`containerOf`).
+fn is_part(view: &Value) -> bool {
+    !listed(view, crate::END_CONTAINER).is_empty() || !listed(view, crate::END_CONTAINER_OF).is_empty()
+}
+
+impl Moves {
+    fn skip(&mut self, d: &str) {
+        self.skipped_count += 1;
+        if self.skipped.len() < MAX_NAMED {
+            self.skipped.push(d.to_string());
+        }
+    }
+}
+
+/// Where the walk over a document's followers stopped (`next.walk` of `adoptChannel`:
+/// `{id, frames}`, see [`crate::follow::Frame`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Walk {
+    pub id: String,
+    pub frames: Vec<crate::follow::Frame>,
+}
+
+impl Walk {
+    fn to_json(&self) -> Value {
+        json!({ "id": self.id, "frames": crate::follow::frames_json(&self.frames) })
+    }
+
+    /// From [`Walk::to_json`]; `None` for anything else.
+    fn of(v: &Value) -> Option<Walk> {
+        let o = v.as_object().filter(|o| o.keys().all(|k| k == "id" || k == "frames"))?;
+        let id = o.get("id")?.as_str().filter(|s| !s.is_empty())?.to_string();
+        let frames = crate::follow::frames_of(o.get("frames")?)?;
+        Some(Walk { id, frames })
+    }
 }
 
 /// Whether an object view carries an explicit type of another module (a mail, an attachment of the

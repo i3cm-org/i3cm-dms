@@ -1234,6 +1234,9 @@ pub struct Run {
     end: Option<End>,
     /// The time of the call (RFC 3339), which a log the content hook writes bears.
     now: Option<String>,
+    /// When the current section began, where the host has a clock (the step `movedDocuments`
+    /// checks it within a document's followers too).
+    section_began: Option<u64>,
 }
 
 /// What the last answer of a run reports: the final marks counted, what the last pass left open,
@@ -1755,6 +1758,7 @@ pub fn section_as(caller: &dyn Host, system: &dyn Host, run: &mut Run, cursor: C
     let mut md_bytes = 0usize;
     // the time budget, where the host has a clock; a section always handles one object
     let began = system.millis();
+    run.section_began = began;
     let late = || began.is_some_and(|b| system.millis().is_some_and(|n| n.saturating_sub(b) >= SECTION_MILLIS));
     loop {
         if cursor.step == Step::Report {
@@ -2242,8 +2246,12 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
 /// ([`crate::channel::end_former`]); since 0.7.0-alpha.19 its parts, images and loose objects at
 /// every level leave those rooms in the same order ([`crate::follow`]; before, only its loose
 /// objects were aligned, up to 50 movements, the rest counted as `looseLeft`, which stays 0 now).
-/// Frozen documents too. Returns whether the step cannot bring it over (a part, a type of another
-/// module, a view without placements, followers it cannot take along).
+/// The followers of one document take at most [`crate::follow::FOLLOW_READS`] reads and
+/// [`crate::follow::FOLLOW_MOVES`] movements, and stop once the section's time is up: what is
+/// planned goes, and the document stays open for the next pass (each pass starts its walk from the
+/// document again; `adoptChannel` with the channel's room goes on where it stopped). Frozen
+/// documents too. Returns whether the step cannot bring it over (a part, a type of another
+/// module, a view without placements, a follower the module cannot move, followers not through).
 fn moved_document_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
     let Some(channel) = listed(view, END_CHANNEL).into_iter().next() else {
         return Ok(false);
@@ -2255,8 +2263,23 @@ fn moved_document_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value)
         return Ok(false);
     };
     let former = crate::channel::former_rooms(&cv);
-    match crate::channel::end_former(system, id, Some(view), &room, &former, true)?.0 {
-        crate::channel::Former::Nothing => Ok(false),
+    let began = run.section_began.or_else(|| system.millis());
+    let budget = std::cell::RefCell::new(crate::follow::Budget::new(
+        system,
+        began,
+        SECTION_MILLIS,
+        crate::follow::FOLLOW_READS,
+        crate::follow::FOLLOW_MOVES,
+    ));
+    let seen = std::cell::RefCell::new(HashSet::new());
+    let following = crate::channel::Following {
+        budget: &budget,
+        seen: &seen,
+        resume: None,
+    };
+    let (outcome, rest) = crate::channel::end_former(system, id, Some(view), &room, &former, Some(following))?;
+    match outcome {
+        crate::channel::Former::Nothing => Ok(rest.is_some()),
         crate::channel::Former::Skipped => {
             run.report.moved_skipped += 1;
             Ok(true)
@@ -2264,7 +2287,7 @@ fn moved_document_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value)
         crate::channel::Former::Moved { ops, .. } => {
             order(system, run, ops)?;
             run.report.moved_documents += 1;
-            Ok(false)
+            Ok(rest.is_some())
         }
     }
 }

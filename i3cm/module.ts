@@ -245,7 +245,8 @@ export const profiles: ProfileDef[] = [
      * exempt), also on types of other modules attached to a document (a task, facets of other
      * modules), and a right per type of another module cannot be declared ahead, so the carrier
      * holds them on every type (`*`). The module's code still decides what moves: documents and
-     * their own loose objects, after its own checks (`file`: a clerk in the rooms involved; a
+     * their own loose objects, and (since 0.7.0-alpha.19, when a channel moves) the parts and
+     * images of a channel's documents at every level, after its own checks (`file`: a clerk in the rooms involved; a
      * document with another module's type, read as `facets`, is moved by that module; the filing
      * rule and the loose objects following their whole may move such documents).
      */

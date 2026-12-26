@@ -3477,6 +3477,35 @@ fn documents_of_a_moved_channel_take_their_parts_along() {
     );
 }
 
+/// Step 8a looks at the section's time within a document's followers too: once it is up, what is
+/// planned goes, and the document stays open for the next pass.
+#[test]
+fn moved_documents_stop_within_the_followers_when_time_is_up() {
+    let mut f = moved_stock();
+    let parts: Vec<String> = (0..20).map(|i| format!("p{i:02}")).collect();
+    f.views.get_mut("d1").unwrap()["references"]["parts"] = json!(parts);
+    for p in &parts {
+        let mut v = doc(p, Some(PDF));
+        v["references"]["container"] = json!(["d1"]);
+        v["placements"] = json!([{ "room": "r-old", "origin": "own" }, { "room": "r-old", "origin": "whole" }]);
+        v["rooms"] = json!(["r-old"]);
+        f.views.insert(p.clone(), v);
+    }
+    sync(&mut f);
+    f.clock.set(Some(0));
+    f.tick_ms = 1000;
+    let mut run = Run::default();
+    let next = section(&f, &mut run, Cursor::start(Step::MovedDocuments)).unwrap();
+    assert!(next.is_some());
+    let ops = f.ops();
+    assert!(ops.contains(&json!({ "op": "remove", "id": "d1", "room": "r-old" })), "{ops:?}");
+    let parts_moved = ops
+        .iter()
+        .filter(|o| o["op"] == "remove" && o["id"].as_str().unwrap().starts_with('p'))
+        .count();
+    assert!((1..20).contains(&parts_moved), "{parts_moved}: {ops:?}");
+}
+
 /// `formerRooms` stays while documents of step 8a are open in the pass: the channel is open too.
 #[test]
 fn a_moved_channel_keeps_its_rooms_while_documents_are_open() {

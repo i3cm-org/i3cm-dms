@@ -16,20 +16,30 @@ Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.18.
   `adoptChannel` moved a channel to another room, it ended only the documents' own placements in
   the old room; their parts and images kept theirs (parts are not at `arrivals`), `formerRooms`
   was emptied all the same, and readers of the old room still saw them. Loose images and parts
-  stayed there as well until the caller aligned them (`align`). Now each document's parts and
-  images at every level lose their own placement in the rooms of earlier moves, and the module's
-  loose objects at the document or at any of its parts (also the loose parts below the fourth
-  level) are placed in the new room and taken out of the old one, in the same order as the
-  document. This also holds for a document whose own placement left the old room in an earlier
-  call: a repeat with the channel's room takes its followers out. At most 500 reads and 500
-  movements per document; a document whose followers do not fit, or one of whose followers carries
-  a type of another module, is left as it is (`skipped`): the channel keeps the room in
-  `formerRooms` and the last answer says `left: true`. The followers of one call share a budget
-  of 500 reads: once it is spent, the call stops before the next document with followers, and
-  `next` goes on at its position (`at` is no longer a multiple of 100). The answer no longer has
-  `align`. Step `movedDocuments` of `upgradeStock` does the same (its `movedChannels.looseLeft`
-  stays 0). Parts that a move by an earlier version left in an old room whose `formerRooms` is
-  already empty are not found.
+  stayed there as well until the caller aligned them (`align`). Now, in the same order as the
+  document, each part and image at every level that has a placement of its own in a room of
+  earlier moves gets one in the channel's new room and loses the old one (it keeps one of its
+  own, so unlinking it from its whole later still leaves it a room), and the module's loose
+  objects at the document or at any of its parts (also the loose parts below the fourth level)
+  are placed in the rooms the document will lie in and taken out of the old ones. This also holds
+  for a document whose own placement left the old room in an earlier call: a repeat with the
+  channel's room takes its followers out.
+  - **Bounded per call:** each call has a budget of 500 reads (the page, the documents, their
+    types, the followers), 500 movements and 4 seconds. Once it is spent, the call stops before
+    the next document or within a document's followers, the movements planned so far go, and
+    `next` goes on there: `at` (no longer a multiple of 100) and, within a document, `walk`, where
+    the walk stood. Pass `next` unchanged. Size alone never leaves a document.
+  - **Left as it is:** a document one of whose followers carries a type of another module, cannot
+    be read in full, has no `placements` or lies deeper than 32 levels (`skipped`; the channel
+    keeps the room in `formerRooms` and the last answer says `left: true`). A part at `arrivals`
+    that its whole takes along in the same call is not counted as left.
+  - The answer no longer has `align`.
+  - Step `movedDocuments` of `upgradeStock` does the same, with the section's time and 500 reads
+    and movements per document; a document whose followers do not get through stays open for the
+    next pass (each pass starts its walk anew; `adoptChannel` with the channel's room goes on
+    where it stopped). `movedChannels.looseLeft` stays 0.
+  - Not found: parts that a move by an earlier version left in an old room whose `formerRooms` is
+    already empty, and the followers of a document of another module (it is not walked).
 
 ### Documentation
 

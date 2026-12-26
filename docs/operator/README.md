@@ -128,8 +128,10 @@ Not released yet; needs kernel 0.13.0-beta.1 or later.
 From 0.7.0-alpha.18: replace the module. No data changes, no new `upgradeStock` step and no change
 of profiles. Moving an adopted channel (`adoptChannel` with another room, called by the module
 that owns the channel) now also takes the parts, images and loose objects of its documents out
-of the old room; a document whose followers cannot come along stays, and the channel keeps the
-old room in `formerRooms` (the step `movedDocuments` of `upgradeStock` tries again). Parts that a
+of the old room, in calls of at most 500 reads, 500 movements and 4 seconds that go on from
+`next`; a document with a follower the module cannot move (another module's type) stays, and
+the channel keeps the old room in `formerRooms` (the step `movedDocuments` of `upgradeStock`
+tries again). Parts that a
 channel move of an earlier version left in an old room are not found once that move is through
 (`formerRooms` empty). Filing the outermost archive still leaves its loose parts below the fourth
 level behind until `dms:alignRooms` names the archive at the fourth level, and the parts of a

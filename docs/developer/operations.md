@@ -888,32 +888,57 @@ errors in the client contract
   in other rooms and documents released from the channel (no longer at
   `arrivals`) are not touched. An own placement in the old room is ended
   whoever made it, as long as the move is under way: a clerk's `file` into the
-  old room during the move included. A part, a document with a type of
-  another module, a document the carrier cannot read and a view without
-  `placements` are left: `skipped` names at most 50 of them, `skippedCount`
-  counts them all.
+  old room during the move included. What is left is described below.
 
   **The followers come along** (since 0.7.0-alpha.19). `addParts` and `render`
   create parts and images in the first room of their whole, the channel's
   room, so besides the placement through the whole they have one of their
-  own there. In the same order as each document, its parts and images at
-  every level lose their placement of their own in the old rooms (they lie in
-  the new room through the document), and the module's loose images and parts
-  at the document or at any of its parts (also the loose parts below the
-  fourth level) are placed in the new room where they do not lie yet and then
-  taken out of the old rooms. Placements of other origins, other rooms and
-  objects at the loose ends that the module did not create are not touched.
-  This also holds for a document whose own placement left the old room
+  own there. In the same order as each document, each of its parts and
+  images at every level with a placement of its own in a room of
+  `formerRooms` is placed in the channel's new room (where it has no own
+  placement there yet) and then removed from the old rooms: it keeps one
+  placement of its own, as before the move, so that unlinking it from its
+  whole later (`container`) still leaves it a room. The module's loose images
+  and parts at the document or at any of its parts (also the loose parts below
+  the fourth level) are placed in the rooms the document will lie in where they
+  do not lie yet, then taken out of the old rooms. The rooms the document will
+  lie in are its rooms without the rooms of `formerRooms` where it lies only by
+  a placement of its own or of the filing rule, plus the channel's room.
+  Placements of other origins, other rooms and objects at the loose ends that
+  the module did not create are not touched; an object reached twice is moved
+  once. This also holds for a document whose own placement left the old room
   earlier: its followers still there are taken out, and it counts as `moved`.
-  At most 500 reads (views, pages of ends, the types of a follower that
-  moves) and 500 movements per document: a document whose followers do not
-  fit, or one of whose followers carries a type of another module, is left as
-  it is, with its own placement (`skipped`; the rooms stay in `formerRooms`).
-  Before 0.7.0-alpha.19 the parts and images kept their placement in the old
-  room, `formerRooms` was emptied anyway, and each moved document with loose
-  objects was named in `align` for the caller to align (`alignRooms`); the
-  answer no longer has `align`. Parts left in an old room by a move of an
-  earlier version whose `formerRooms` is already empty are not found.
+  A document that is a part, or has a type of another module, is not walked
+  (its whole, or its module, moves it): the followers of another module's
+  document stay where they are.
+
+  **Budget of a call.** One call spends at most 500 reads (the page of
+  `arrivals`, the documents, their types, the followers' views, pages of their
+  ends and the types of each follower that moves), 500 movements and 4 seconds
+  (where the host has a clock), checked before each document and each
+  follower. Once spent, the movements planned so far go in the call's order,
+  and `next` goes on where the call stopped: `at` at that document and, when
+  the call stopped within its followers, `walk` (`{id, frames}`), where the
+  walk stood, so the next call does not read the followers done again. Every
+  call gets at least one document or follower through; size alone never
+  leaves a document. A `walk` that no longer leads from the document at `at`
+  (documents shifted meanwhile) starts that document's walk again; one that is
+  not of the form the module hands out is refused (`dms.bad_params`, `param`
+  `walk`). A pass that went on over a `walk` never counts as a pass of a single
+  page.
+
+  **Left as it is:** a part, a document with a type of another module, a
+  document the carrier cannot read, a view without `placements`, and (since
+  0.7.0-alpha.19) a document with a follower that carries a type of another
+  module, whose types the carrier `facets` cannot read, that has no
+  `placements`, or that lies more than 32 levels deep: `skipped` names at most
+  50 of them, `skippedCount` counts them all. A part at `arrivals` that its
+  whole's walk took along in the same call is not counted. Before
+  0.7.0-alpha.19 parts and images kept their placement in the old room,
+  `formerRooms` was emptied anyway, and each moved document with loose objects
+  was named in `align` for the caller to align (`alignRooms`); the answer no
+  longer has `align`. Parts left in an old room by a move of an earlier
+  version whose `formerRooms` is already empty are not found.
 
   The answer adds `moved` (the count),
   `skipped` and `skippedCount`. One page of 100 documents goes in the call, in
@@ -925,10 +950,7 @@ errors in the client contract
   `left`, since 0.7.0-alpha.17, whether it left a document so far):
   `adoptChannel` with the new room and `next` goes on (`{id, room, adopted:
   false, moved, skipped, skippedCount, more?, next?}`). Pass `next`
-  unchanged. The followers of one call share a budget of 500 reads: once it is
-  spent, the call stops before the next document with followers, and `next`
-  goes on at its position (since 0.7.0-alpha.19), so every call decides at
-  least one document. Meanwhile the channel keeps the old room in `formerRooms` (managed:
+  unchanged (since 0.7.0-alpha.19 it may carry `walk`, see the budget above). Meanwhile the channel keeps the old room in `formerRooms` (managed:
   only the module's carriers write it, `dms.channel_managed` otherwise).
   **Passes.** The calls go over `arrivals` in passes from position 0 to a page
   shorter than 100 (also an empty one, when `at` lies beyond the end).
@@ -1764,16 +1786,20 @@ The steps, in this order:
    placements there as `adoptChannel` ends them: placed in the channel's room
    first where it has no own placement there, then removed; frozen documents
    too. Since 0.7.0-alpha.19 its followers come along in the same order, as in
-   `adoptChannel` (parts and images at every level lose their own placement
-   there, loose objects at any level are placed in the channel's room and
-   taken out; also for a document whose own placement left earlier), at most
-   500 reads and 500 movements per document; before, only its loose objects
+   `adoptChannel` (parts and images at every level get an own placement in
+   the channel's room and lose theirs in the old rooms; loose objects at any
+   level are placed in the document's rooms and taken out; also for a document
+   whose own placement left earlier), at most 500 reads and 500 movements per
+   document, and checked against the section's time within the followers too.
+   What is planned goes; a document whose followers do not get through stays
+   open for the next pass, which starts its walk anew (for a document with
+   more followers than one walk reaches, repeat `adoptChannel` with the
+   channel's room: it goes on where it stopped). Before, only its loose objects
    were aligned, up to 50 movements, the rest counted in
    `movedChannels.looseLeft`, which stays 0 now. A part, a document with a
-   type of another module, a view without `placements` and a document whose
-   followers do not fit or carry a type of another module are left
-   (`movedChannels.skipped`, unmigratable). Counted in
-   `movedChannels.documents`.
+   type of another module, a view without `placements` and a document with a
+   follower the module cannot move are left (`movedChannels.skipped`,
+   unmigratable). Counted in `movedChannels.documents`.
 8b. **Moved channels done** (`movedChannels`). Each channel with
    `formerRooms` gets it emptied (`movedChannels.channels`), unless step 8a
    left documents open in the same pass: then the channel stays open too.
