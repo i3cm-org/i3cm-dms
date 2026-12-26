@@ -417,9 +417,11 @@ export const carriers: CarrierDef[] = [
  * - `alignRooms {id, at?} | {ids, at?}` puts the loose images and parts of documents into the rooms
  *   of their whole, for any reader of the documents (50 movements and 500 reads per call, `next`
  *   to go on); a module that moves frozen documents of this module calls it afterwards; with
- *   `from`, `room` and `walk?` (the `next` of `file`, `releaseFromChannel` and `returnToChannel`)
+ *   `from`, `room?` and `walk?` (the `next` of `file`, `releaseFromChannel` and `returnToChannel`)
  *   it goes on with the parts and images that keep a placement of their own in the rooms the
- *   document left (since 0.7.0-alpha.21);
+ *   document left (since 0.7.0-alpha.21), only for a clerk in every room of `from` or the carrier
+ *   of the module that owns the document's channel (`rights.denied` otherwise); a part as `id` is
+ *   refused (`dms.part_follows_whole`);
  * - `retry {id, what}` starts rendering (`render`), unpacking (`unpack`) or the reading of an
  *   e-invoice (`einvoice`: `dms:EInvoicePending` for the current content) of a document again, for a
  *   clerk in a room of the document or the role responsible for the preparation (unpacking: the parts

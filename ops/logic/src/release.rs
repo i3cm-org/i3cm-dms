@@ -40,7 +40,10 @@
 //! the channel's room; moved by the carrier `system`. The caller's own operation (the document's
 //! `place` in `room`, its `remove` from `from`) is checked by the kernel in the caller's identity
 //! as before; the followers ask nothing more of the caller. What does not fit in the call goes on
-//! with `dms:alignRooms` and `next`.
+//! with `dms:alignRooms` and `next`, which the calling module may call for the document as the
+//! carrier of the module that owns its channel. In `returnToChannel` the followers' order comes
+//! after the caller's own `remove`: a refused remove fails the call before any follower moves (and
+//! the whole call is taken back in any case).
 //!
 //! [`adopt_channel`]: crate::channel::adopt_channel
 
@@ -56,7 +59,7 @@ use crate::{
 };
 
 /// The module of the caller: a carrier of a module other than `dms`, else `rights.denied`.
-fn calling_module(caller: &dyn Host, system: &dyn Host) -> Result<String, String> {
+pub(crate) fn calling_module(caller: &dyn Host, system: &dyn Host) -> Result<String, String> {
     match carrier_module(system, &caller.me()?) {
         Some(m) if m != "dms" => Ok(m),
         _ => Err(denied_caller()),
@@ -82,7 +85,7 @@ fn denied_channel(channel: &str) -> String {
 /// Whether the channel carries an explicit type of `module`'s namespace ([`module_types`]: not a
 /// task part, not implied), as the caller reads it (its own types, which the carrier of `dms` does not read) or
 /// as the carrier does.
-fn of_module(caller: &dyn Host, system: &dyn Host, channel: &str, module: &str) -> bool {
+pub(crate) fn of_module(caller: &dyn Host, system: &dyn Host, channel: &str, module: &str) -> bool {
     let mut types = caller.get(channel).map(|v| module_types(&v, true)).unwrap_or_default();
     types.extend(system.get(channel).map(|v| module_types(&v, true)).unwrap_or_default());
     types.iter().any(|t| t.split_once(':').is_some_and(|(ns, _)| ns == module)) && adopted(system, channel)
@@ -180,6 +183,7 @@ pub(crate) fn origins_in(view: &Value, room: &str) -> Vec<String> {
 /// loose objects with the rooms the document will have (its rooms, minus the channel's room, plus
 /// `room`).
 pub fn release_from_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    let began = system.millis();
     let module = calling_module(caller, system)?;
     let id = required(params, "id", "give the id of the document")?;
     let room = required(params, "room", "give the id of the room the document goes to")?;
@@ -243,12 +247,16 @@ pub fn release_from_channel(caller: &dyn Host, system: &dyn Host, params: &Value
     // under way, with the document (since 0.7.0-alpha.21)
     let mut vacated = vec![channel_room_id.clone()];
     vacated.extend(former.iter().cloned());
-    let leaving = Leaving { vacated: &vacated, room };
+    let leaving = Leaving {
+        vacated: &vacated,
+        room,
+        began,
+    };
     let followers = leaving.walk(system, id, &view, &target, &alignment, None, ops.len())?;
     ops.extend(followers.ops.iter().cloned());
     system.order(&Value::Array(ops))?;
     let mut out = json!({ "id": id, "channel": channel, "room": room });
-    leaving.answer(&mut out, id, loose, &alignment, &followers);
+    leaving.answer(&mut out, caller, id, loose, &alignment, &followers);
     Ok(out)
 }
 
@@ -267,6 +275,7 @@ pub fn release_from_channel(caller: &dyn Host, system: &dyn Host, params: &Value
 /// aligns the loose objects; the caller takes the document out of `from` (the kernel checks
 /// `remove` there in the caller's identity).
 pub fn return_to_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    let began = system.millis();
     let module = calling_module(caller, system)?;
     let id = required(params, "id", "give the id of the document")?;
     let channel = required(params, "channel", "give the id of the channel")?;
@@ -329,15 +338,20 @@ pub fn return_to_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -
     let leaving = Leaving {
         vacated: &vacated,
         room: &channel_room_id,
+        began,
     };
     let followers = leaving.walk(system, id, &view, &target, &alignment, None, ops.len())?;
-    ops.extend(followers.ops.iter().cloned());
     system.order(&Value::Array(ops))?;
     // the caller takes it out: the kernel checks `remove` in `from` in the caller's identity; the
     // document lies in the channel's room already, so `from` is not its last room
     caller.order(&json!([{ "op": "remove", "id": id, "room": from }]))?;
+    // the followers only after the caller's own remove went through (a refusal fails the whole
+    // call, and nothing of it stays, either way)
+    if !followers.ops.is_empty() {
+        system.order(&Value::Array(followers.ops.clone()))?;
+    }
     let mut out = json!({ "id": id, "channel": channel });
-    leaving.answer(&mut out, id, loose, &alignment, &followers);
+    leaving.answer(&mut out, caller, id, loose, &alignment, &followers);
     Ok(out)
 }
 

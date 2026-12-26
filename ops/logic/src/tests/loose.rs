@@ -401,7 +401,8 @@ fn file_moves_fifty_and_align_rooms_the_rest() {
     );
     let e = file(&clerk, &system, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap_err();
     assert_eq!(error_of(&e)["params"]["param"], "from");
-    let reader = Fake::new(json!({ "id": ID }));
+    // the `next` of `file` with `from` goes on for a clerk in the rooms left
+    let reader = caller(&[("r-a", CLERK)]);
     let out = align_rooms(&reader, &system, &out["next"]).unwrap();
     assert_eq!(
         out,

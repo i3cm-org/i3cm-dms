@@ -428,8 +428,9 @@ removes its type.
 Since 0.7.0-alpha.21 `releaseFromChannel` and `returnToChannel` take the document's parts and
 images (at every level) out of the room the document leaves (the channel's room, or `from`), in
 the same order as the document, as `file` with `from` does: the answer adds `followers: {placed,
-removed, left?}`, and `next` may carry `from`, `room` and `walk`; the calling module passes it
-unchanged to `alignRooms` until no `more`.
+removed, left?, skipped?, skippedCount?, moreHidden?}`, and `next` may carry `from`, `room` and
+`walk`; the calling module passes it unchanged to `alignRooms` (as the same carrier) until no
+`more`. `returnToChannel` moves the followers only after the caller's own `remove` went through.
 
 **Readers and invited agents (kernel 0.13.0-alpha.2 and later).** An order started by an agent a
 person invited may not end assignments. Unlinking a reader of a channel, `deleteChannel` of a channel
@@ -869,10 +870,15 @@ Answer: `{"id", "rooms": [...], "placed"?, "removed"?, "followers"?, "skipped"?,
 With `more: true`, call **`alignRooms` with `next` as its parameters** until no `more` (never a
 second `file`). Since 0.7.0-alpha.21 `file` with `from` takes the document's parts and images (at
 every level) out of `from` as well, in the same order, and gives each a placement of its own in
-`room` where it loses one: `followers: {placed, removed, left?}` counts those movements, and
-`next` may carry `from`, `room` and `walk` for `alignRooms`. `left: true`: a part or image the
-module cannot move (a type of another module) stopped that walk; the document moved all the same
-(`done`), its parts keep their placement in `from`.
+`room` where it loses one: `followers: {placed, removed, left?, skipped?, skippedCount?,
+moreHidden?}` counts those movements, and `next` may carry `from`, `room` and `walk` for
+`alignRooms`. `left: true`: a part or image the module cannot move (a type of another module) was
+passed over with everything below it and keeps its placement in `from`; the rest moved, and so did
+the document (`done`). `skipped` names up to 10 of those the caller may read, `skippedCount`
+counts them, `moreHidden: true` says there are others. Once the other module took its type off,
+`alignRooms {id, from: [the room left], room}` takes them along. The kernel tells no provenance of
+a placement: a part's own placement in `from` goes whoever made it (re-place the part afterwards
+to keep it there); placements in rooms the module cannot read stay.
 
 **Repeat behaviour.** Without `from`: a repeat finds the document in `room` and answers success
 (aligning loose objects again if needed). With `from`: once the document has left `from`, a repeat
@@ -1187,9 +1193,13 @@ open failure it answers `dms.not_given_up` and names the failure list; without t
 the parameters of the next call until `more` is absent. The third form (since 0.7.0-alpha.21) is
 the `next` of `file`, `releaseFromChannel` and `returnToChannel`: it goes on with the document's
 parts and images that keep a placement of their own in a room of `from` the document no longer
-lies in (`followers: {placed, removed, left?}`, at most 250 movements per call). `from` (at most
-16 rooms), `room` and `walk` go with `id` only, `room` and `walk` with `from` (`dms.bad_params`
-otherwise); clients do not build `walk` themselves.
+lies in (`followers: {placed, removed, left?, skipped?, skippedCount?, moreHidden?}`, at most 250
+movements per call). `from` (at most 16 rooms), `room` and `walk` go with `id` only, `room` and
+`walk` with `from` (`dms.bad_params` otherwise); clients do not build `walk` themselves (one that
+does not lead from the document starts the walk again). The third form needs a clerk in every
+room of `from`, or the carrier of the module that owns the document's channel (`channel` or
+`releasedFrom`); otherwise `rights.denied` and nothing moves. A part as `id` is refused with
+`dms.part_follows_whole`.
 
 **Repeat behaviour.** Idempotent: a call with nothing out of step changes nothing.
 
@@ -1199,7 +1209,9 @@ otherwise); clients do not build `walk` themselves.
 | 200 | `more: true` | call again with `next` | no |
 | 409 | `object.not_in_room` | `retry` (two aligners met) | yes |
 | 409 | `dms.not_a_document` | `skip`, `not_a_document` (nothing moved for the other ids either) | — |
+| 409 | `dms.part_follows_whole` | `skip`, `part_of_archive` (third form) | — |
 | 404 | `object.not_found` | `skip`, `not_found` (nothing moved for the other ids either), with the base's stop threshold | — |
+| 404 | `rights.denied` | `skip` (third form: no clerk in a room of `from`) | — |
 | 400 | `module.timeout` | `retry` 2 or 3 times, then `skip`, `timeout` | yes |
 
 #### `sweepRecords`
@@ -1550,5 +1562,5 @@ each case's name:
 | 0.7.0-alpha.18 (2026-12-26) | No change of the calls. `file` (and `releaseFromChannel`, `returnToChannel` with loose parts) asks for the write right on the module's own type of each loose object it takes along (`write@dms:Image`, `write@dms:Document`), not on the whole object: any other type attached to a loose object (such as a task, or a work type of the module) is left out of the check and no longer gives `rights.denied`; loose objects follow their whole without the check for another module's type, as in `alignRooms`. |
 | 0.7.0-alpha.19 (2026-12-26) | `adoptChannel` with another room (section 3.3): the parts, images and loose objects of the channel's documents leave the old room in the same order as the documents (parts and images keep a placement of their own, in the new room); the call that moves the channel only relinks it and answers `more` with `next` (`at: 0`), the documents and followers move in the calls with `next`; a call stops once 500 reads, 250 movements or 2.5 seconds are spent and answers `next` with `at` (any position) and, within a document's followers, the new `walk` (`{id, frames}`; pass it unchanged, `dms.bad_params` with `param: "walk"` for another form); a move whose check for documents of other modules does not get through answers `rehomed: false`, `more` and `next` with the new `checked` (`dms.bad_params` with `param: "checked"` for another form); a document with a follower the module cannot move is `skipped` (the channel keeps `formerRooms`, `left: true`). The answer no longer has `align`. No other change of the calls. |
 | 0.7.0-alpha.20 (2026-12-26) | Needs kernel 0.13.0-beta.2 (`minKernel`, feature `weak-references`). No change of the calls. `concerns`, the readers of channels and the links of the module's records and loose objects to their document are weak references: deleting their target ends them instead of being refused with `object.referenced`. A client that deletes an object documents concern, an account or group that reads channels, or a document with records or loose parts is no longer refused for those links, and `blockers` on a document no longer names its rendering record. Section 6: a delete of a document whose record a drone holds answers `lock.held` from the kernel; for a caller who cannot read the record `params.expires` may be absent: wait with a back-off. |
-| 0.7.0-alpha.21 (unreleased) | `file` with `from`, `releaseFromChannel` and `returnToChannel` take the parts and images of the document (at every level) out of the rooms it leaves, in the same order (sections 3.3 and 4.1, `file`): new answer field `followers: {placed, removed, left?}`, and `next` may carry `from`, `room` and `walk`, which `alignRooms` takes (third form, section 4.3). `retry` refuses to delete images or parts that carry open tasks: new error `dms.open_tasks` (409, `params.objects`, `params.count`, `params.moreHidden`), skip reason `open_tasks`. `render`, `addParts`, `finishUnpack`, `upgradeStock` and new content keep such an image or part and name it in `referenced`. |
+| 0.7.0-alpha.21 (unreleased) | `file` with `from`, `releaseFromChannel` and `returnToChannel` take the parts and images of the document (at every level) out of the rooms it leaves, in the same order (sections 3.3 and 4.1, `file`): new answer field `followers: {placed, removed, left?, skipped?, skippedCount?, moreHidden?}` (a follower the module cannot move is passed over with everything below it, the rest moves), and `next` may carry `from`, `room` and `walk`, which `alignRooms` takes (third form, section 4.3; only a clerk in every room of `from` or the carrier of the module that owns the document's channel, `rights.denied` otherwise; a part as `id` is `dms.part_follows_whole`). `retry` refuses to delete images or parts that carry open tasks: new error `dms.open_tasks` (409, `params.objects`, `params.count`, `params.moreHidden`), skip reason `open_tasks`. `render`, `addParts`, `finishUnpack`, `upgradeStock` and new content keep such an image or part and name it in `referenced`. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

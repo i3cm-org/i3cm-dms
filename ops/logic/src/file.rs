@@ -41,10 +41,17 @@
 //! in `from`; the loose objects of parts and loose objects are placed in every room the document
 //! will lie in and leave `from`. They are moved by the carrier `system` without a right of the
 //! caller per follower: they are parts of the document the caller files. At most 250 movements
-//! in all, 500 reads and 2.5 s of module time per call; the rest goes on with `dms:alignRooms`
-//! and `next` (`from`, `room`, `walk`), after the loose objects. A follower the module cannot
-//! move (a type of another module, one it cannot read) stops the walk: nothing of it moves in that
-//! call, the answer says `followers.left: true`, the document moves all the same.
+//! in all, 500 reads and 2.5 s of module time per call (counted from the start of the call); the
+//! rest goes on with `dms:alignRooms` and `next` (`from`, `room`, `walk`), after the loose objects.
+//! A follower the module cannot move (a type of another module, one it cannot read) is passed over
+//! with everything below it; the rest moves, and the answer says `followers.left: true` with the
+//! ids the caller may read (`skipped`, `skippedCount`, `moreHidden`). Once the obstacle is gone,
+//! `dms:alignRooms {id, from, room}` takes them out of the room left.
+//!
+//! The kernel's view tells no provenance of a placement: a part's own placement in the room its
+//! document leaves is removed whoever made it (the part gets one in `room`). A part cannot stay
+//! alone in a room its document leaves; whoever wants it there places it again afterwards.
+//! Placements in rooms the carrier cannot read are not in its view and stay.
 
 use serde_json::{Value, json};
 
@@ -165,6 +172,9 @@ fn checked_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<
 /// in one order; `rooms` as the carrier reads them afterwards. `placed`, `removed` (and `more`,
 /// `next`, `skipped`) only at a document with loose objects.
 pub fn file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    // the call's clock starts here: the walk of the followers counts the checks and the loose
+    // objects' plan too
+    let began = system.millis();
     let (f, view, target) = checked_file(caller, system, params)?;
     let mut ops = vec![];
     if !f.unchanged {
@@ -179,6 +189,7 @@ pub fn file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
     let leaving = Leaving {
         vacated: &vacated,
         room: &f.room,
+        began,
     };
     let followers = leaving.walk(system, &f.id, &view, &target, &f.alignment, None, ops.len())?;
     ops.extend(followers.ops.iter().cloned());
@@ -187,7 +198,7 @@ pub fn file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
     }
     let rooms = rooms_of(&system.get(&f.id)?);
     let mut out = json!({ "id": f.id, "rooms": rooms });
-    leaving.answer(&mut out, &f.id, f.loose, &f.alignment, &followers);
+    leaving.answer(&mut out, caller, &f.id, f.loose, &f.alignment, &followers);
     Ok(out)
 }
 
@@ -198,6 +209,8 @@ pub fn file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
 pub(crate) struct Leaving<'a> {
     pub vacated: &'a [String],
     pub room: &'a str,
+    /// The start of the call on the module's clock: the walk's 2.5 s count from there.
+    pub began: Option<u64>,
 }
 
 impl Leaving<'_> {
@@ -231,23 +244,32 @@ impl Leaving<'_> {
                 ..Default::default()
             });
         }
-        crate::follow::followers(system, id, view, self.room, target, self.vacated, resume, used)
+        crate::follow::followers(system, id, view, self.room, target, self.vacated, resume, used, self.began)
     }
 
     /// The fields of the answer: those about loose objects ([`loose_answer`]), `followers:
-    /// {placed, removed, left?}` when the walk planned movements or gave up, and `more` with `next`
+    /// {placed, removed, left?, skipped?, skippedCount?, moreHidden?}` when the walk planned
+    /// movements or passed followers over, and `more` with `next`
     /// when loose objects or followers are left for `dms:alignRooms`: `next` is `{id, at}` for the
     /// loose objects, with `from` and `room` when the followers still have to move, and `walk` where
     /// their walk stopped.
-    pub(crate) fn answer(&self, out: &mut Value, id: &str, loose: usize, alignment: &Alignment, followers: &crate::follow::Followers) {
+    pub(crate) fn answer(
+        &self,
+        out: &mut Value,
+        caller: &dyn Host,
+        id: &str,
+        loose: usize,
+        alignment: &Alignment,
+        followers: &crate::follow::Followers,
+    ) {
         loose_answer(out, id, loose, alignment);
-        self.followers_answer(out, id, followers);
+        self.followers_answer(out, caller, id, followers);
     }
 
     /// `followers` of the answer, and `more` with `next` (`from`, `room` and `walk` added to the
     /// `next` of the loose objects, if any) while the followers are not through.
-    pub(crate) fn followers_answer(&self, out: &mut Value, id: &str, followers: &crate::follow::Followers) {
-        followers.answer(out);
+    pub(crate) fn followers_answer(&self, out: &mut Value, caller: &dyn Host, id: &str, followers: &crate::follow::Followers) {
+        followers.answer(out, caller);
         if followers.pending || followers.rest.is_some() {
             let mut next = out.get("next").cloned().unwrap_or_else(|| json!({ "id": id }));
             let fields = json!({ "from": self.vacated, "room": self.room });

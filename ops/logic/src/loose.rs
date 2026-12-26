@@ -392,7 +392,8 @@ impl Alignment {
 /// order of the kernel's ends). A call without anything out of step changes nothing.
 ///
 /// **The followers of a document that left rooms** (since 0.7.0-alpha.21): `{id, at?, from,
-/// room, walk?}`, as `next` of `file`, `releaseFromChannel` and `returnToChannel` (and of an
+/// room?, walk?}`, only for a clerk in every room of `from` or the carrier of the module that owns
+/// the document's channel ([`check_leaving`]; a part as `id` is refused as in `file`), as `next` of `file`, `releaseFromChannel` and `returnToChannel` (and of an
 /// earlier call of this kind) names it, goes on with the parts and images (at every level) of the
 /// document that still have a placement of their own in a room of `from` the document no longer
 /// lies in ([`crate::follow::followers`]): such a follower gets one in `room` (one of the
@@ -400,9 +401,11 @@ impl Alignment {
 /// then loses the one in the room left. `walk` is where the walk stood; without it the loose
 /// objects are aligned first and the walk starts at the document. The budget is that of the walk
 /// (500 reads, 250 movements, 2.5 s of module time). `from` and `room` only with `id`; at most
-/// [`MAX_FROM`] rooms in `from`. The answer adds `followers: {placed, removed, left?}`, and
-/// `more` with `next` while the walk is not through; `left: true` when the walk met a follower
-/// the module cannot move (a type of another module, one it cannot read): the walk gives up there.
+/// [`MAX_FROM`] rooms in `from`. The answer adds `followers: {placed, removed, left?, skipped?,
+/// skippedCount?, moreHidden?}`, and `more` with `next` while the walk is not through; `left: true`
+/// when the walk passed over followers the module cannot move (a type of another module, one it
+/// cannot read) with everything below them; the rest moves. A later call with the same `from` and
+/// `room` takes them once the obstacle is gone.
 pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = opt_str(params, "id")?;
     let has_ids = params.get("ids").is_some_and(|v| !v.is_null());
@@ -476,6 +479,12 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
         }
         views.push(view);
     }
+    // taking followers out of rooms: the rights of `file` in those rooms, or the module that owns
+    // the document's channel (the `next` of its `releaseFromChannel` and `returnToChannel`)
+    if !from.is_empty() {
+        check_leaving(caller, system, &ids[0], &views[0], &from)?;
+    }
+    let began = system.millis();
     let me = system.me()?;
     let mut alignment = Alignment::default();
     let mut rest = vec![];
@@ -513,6 +522,7 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
         let leaving = crate::file::Leaving {
             vacated: &from,
             room: &leaving_room,
+            began,
         };
         followers = leaving.walk(system, &ids[0], &views[0], &target, &alignment, walk, alignment.ops.len())?;
     }
@@ -533,10 +543,42 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
         let leaving = crate::file::Leaving {
             vacated: &from,
             room: &leaving_room,
+            began,
         };
-        leaving.followers_answer(&mut out, &ids[0], &followers);
+        leaving.followers_answer(&mut out, caller, &ids[0], &followers);
     }
     Ok(out)
+}
+
+/// The checks of `alignRooms` with `from` (since 0.7.0-alpha.21), before anything moves: the
+/// document is no part and has no type of another module (as in `file`), and the caller is a clerk
+/// in every room of `from` (asked as in `file`; a room the carrier cannot read, or an object that is
+/// no room, counts as no right), or the carrier of another module whose module owns a channel the
+/// document is linked to (`channel`) or was released from (`releasedFrom`), as
+/// `releaseFromChannel` and `returnToChannel` recognise it. Otherwise `rights.denied`.
+fn check_leaving(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value, from: &[String]) -> Result<(), String> {
+    crate::file::check_movable(system, view, id)?;
+    if let Ok(module) = crate::release::calling_module(caller, system) {
+        let channels = listed(view, crate::END_CHANNEL)
+            .into_iter()
+            .chain(listed(view, crate::END_RELEASED_FROM));
+        for c in channels {
+            if crate::release::of_module(caller, system, &c, &module) {
+                return Ok(());
+            }
+        }
+    }
+    for r in from {
+        let room = matches!(system.get(r), Ok(v) if has_type(&v, crate::ROOM));
+        if !room || !crate::is_clerk_in(caller, r)? {
+            return Err(error(
+                "rights.denied",
+                "taking the parts and images of a document out of a room needs the profile dms:clerk in that room",
+                json!({ "id": id, "at": r, "hint": "use an account with the profile dms:clerk in the rooms of from, or pass the next of file unchanged as the clerk who filed" }),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Rooms named in `from` of `alignRooms` at most.

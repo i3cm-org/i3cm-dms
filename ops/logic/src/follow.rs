@@ -38,7 +38,10 @@
 //! the carrier `facets` cannot read, one listed that the carrier `system` does not read although
 //! it is there, a view without `placements`, or a chain deeper than
 //! [`MAX_DEPTH`](crate::parts::MAX_DEPTH). When earlier calls moved part of the walk already, those
-//! movements stay: the document is left with some of its followers in the new room.
+//! movements stay: the document is left with some of its followers in the new room. That is the
+//! move of a channel; the operations that take a document out of a room ([`followers`], since
+//! 0.7.0-alpha.21) do not give up there but pass over such a follower with everything below it
+//! ([`Rooms::skip`]) and move the rest.
 //!
 //! A resumed walk is checked first: each frame must still be the object before the position of
 //! the frame above it (a loose one still the module's loose object of its node, with a valid
@@ -184,6 +187,11 @@ pub struct Rooms<'r> {
     /// them by [`crate::loose::Alignment`] and pass `false`: the walk still goes through them to
     /// their own parts, images and loose objects.
     pub loose_at_document: bool,
+    /// When set (the operations that take a document out of a room, since 0.7.0-alpha.21), a
+    /// follower the module cannot move is passed over with everything below it and noted here,
+    /// and the walk goes on with the rest; without it (the move of a channel) the walk gives up
+    /// ([`Follow::Stuck`]) and the caller leaves the document.
+    pub skip: Option<&'r std::cell::RefCell<Vec<String>>>,
 }
 
 /// Whether a document view has objects that may follow it: parts, images, loose images or loose
@@ -263,6 +271,22 @@ pub fn follow(
     });
     let mut ops: Vec<Value> = vec![];
     let mut first = true;
+    // a follower the module cannot move: the walk gives up, or (with `rooms.skip`) passes over it
+    // and everything below it
+    macro_rules! stuck {
+        ($o:expr) => {{
+            match rooms.skip {
+                Some(s) => {
+                    seen.insert($o.clone());
+                    if !s.borrow().contains(&$o) {
+                        s.borrow_mut().push($o.clone());
+                    }
+                    continue;
+                }
+                None => return Ok(Follow::Stuck),
+            }
+        }};
+    }
     loop {
         let depth = stack.len();
         let Some(top) = stack.last_mut() else {
@@ -301,7 +325,7 @@ pub fn follow(
                 match system.all_types(&o) {
                     Err(e) if is_not_found(&e) => continue,
                     Err(e) => return Err(e),
-                    Ok(_) => return Ok(Follow::Stuck),
+                    Ok(_) => stuck!(o),
                 }
             }
             Err(e) => return Err(e),
@@ -318,7 +342,7 @@ pub fn follow(
         } else {
             match movements(&v, &o, loose, rooms) {
                 Some(m) => m,
-                None => return Ok(Follow::Stuck),
+                None => stuck!(o),
             }
         };
         if !mine.is_empty() {
@@ -327,15 +351,15 @@ pub fn follow(
             budget.reads += 1;
             match system.all_types(&o) {
                 Ok(types) if crate::file::foreign_type(&types).is_none() => {}
-                Ok(_) => return Ok(Follow::Stuck),
-                Err(e) if is_not_found(&e) => return Ok(Follow::Stuck),
+                Ok(_) => stuck!(o),
+                Err(e) if is_not_found(&e) => stuck!(o),
                 Err(e) => return Err(e),
             }
             budget.ops += mine.len();
             ops.extend(mine);
         }
         if depth > crate::parts::MAX_DEPTH {
-            return Ok(Follow::Stuck);
+            stuck!(o);
         }
         stack.push(Node::new(Frame { id: o, end: 0, pos: 0 }, v));
     }
@@ -424,24 +448,37 @@ pub struct Followers {
     pub removed: usize,
     /// Where the budget stopped the walk: the next call goes on there.
     pub rest: Option<Vec<Frame>>,
-    /// A follower the module cannot move ([`Follow::Stuck`]): nothing of the walk is planned in
-    /// this call, and the followers keep their placements in the rooms left.
-    pub left: bool,
+    /// Followers the module cannot move (a type of another module, one the carrier cannot read
+    /// although it is listed, a view without `placements`, a chain deeper than
+    /// [`MAX_DEPTH`](crate::parts::MAX_DEPTH)): passed over with everything below them; they keep
+    /// their placements in the rooms left. The rest of the walk goes on.
+    pub skipped: Vec<String>,
     /// The walk did not start in this call (the loose objects did not get through): the next
     /// call walks.
     pub pending: bool,
 }
 
+/// Followers named in `followers.skipped` at most.
+pub const MAX_SKIPPED_NAMED: usize = 10;
+
 impl Followers {
-    /// `followers: {placed, removed, left?: true}` in the answer `out`, when the walk planned
-    /// movements or gave up.
-    pub fn answer(&self, out: &mut Value) {
-        if self.ops.is_empty() && !self.left {
+    /// `followers: {placed, removed, left?: true, skipped?, skippedCount?, moreHidden?}` in the
+    /// answer `out`, when the walk planned movements or passed followers over: `skipped` names the
+    /// first [`MAX_SKIPPED_NAMED`] followers passed over that `caller` may read, `skippedCount`
+    /// counts those, `moreHidden: true` says that the carrier passed over others.
+    pub fn answer(&self, out: &mut Value, caller: &dyn Host) {
+        if self.ops.is_empty() && self.skipped.is_empty() {
             return;
         }
         let mut f = json!({ "placed": self.placed, "removed": self.removed });
-        if self.left {
+        if !self.skipped.is_empty() {
+            let readable: Vec<&String> = self.skipped.iter().filter(|o| caller.get(o).is_ok()).collect();
             f["left"] = json!(true);
+            f["skipped"] = json!(readable.iter().take(MAX_SKIPPED_NAMED).collect::<Vec<_>>());
+            f["skippedCount"] = json!(readable.len());
+            if readable.len() < self.skipped.len() {
+                f["moreHidden"] = json!(true);
+            }
         }
         out["followers"] = f;
     }
@@ -452,9 +489,11 @@ impl Followers {
 /// where it has none, then loses the one in the left room; the loose objects below the document's
 /// own (those of its parts and loose objects) are placed in every room of `target` and leave the
 /// rooms left. The loose objects directly at the document are walked through, not moved: the
-/// caller aligns them ([`crate::loose::Alignment`]). Rooms of `target` are never left. One walk
-/// with a budget of [`FOLLOW_READS`] reads, [`FOLLOW_MOVES`] movements (`used` of them spent by the
-/// call already) and [`FOLLOW_MILLIS`] of module time, resumed at `resume`.
+/// caller aligns them ([`crate::loose::Alignment`]). Rooms of `target` are never left. A follower
+/// the module cannot move is passed over with everything below it ([`Followers::skipped`]). One
+/// walk with a budget of [`FOLLOW_READS`] reads, [`FOLLOW_MOVES`] movements (`used` of them spent
+/// by the call already) and [`FOLLOW_MILLIS`] of module time from `began` (the start of the call),
+/// resumed at `resume`.
 #[allow(clippy::too_many_arguments)]
 pub fn followers(
     system: &dyn Host,
@@ -465,25 +504,24 @@ pub fn followers(
     vacated: &[String],
     resume: Option<Vec<Frame>>,
     used: usize,
+    began: Option<u64>,
 ) -> Result<Followers, String> {
-    let mut budget = Budget::new(system, system.millis(), FOLLOW_MILLIS, FOLLOW_READS, FOLLOW_MOVES);
+    let mut budget = Budget::new(system, began, FOLLOW_MILLIS, FOLLOW_READS, FOLLOW_MOVES);
     budget.ops = used;
     let mut seen = HashSet::new();
+    let skipped = std::cell::RefCell::new(vec![]);
     let rooms = Rooms {
         room,
         target,
         vacated,
         loose_at_document: false,
+        skip: Some(&skipped),
     };
     let (ops, rest) = match follow(system, &mut budget, &mut seen, &rooms, id, view, resume)? {
         Follow::Done { ops } => (ops, None),
         Follow::Partial { ops, rest } => (ops, Some(rest)),
-        Follow::Stuck => {
-            return Ok(Followers {
-                left: true,
-                ..Default::default()
-            });
-        }
+        // not met with `skip` set
+        Follow::Stuck => (vec![], None),
     };
     let count = |op: &str| ops.iter().filter(|o| o["op"] == op).count();
     Ok(Followers {
@@ -491,6 +529,7 @@ pub fn followers(
         removed: count("remove"),
         ops,
         rest,
+        skipped: skipped.into_inner(),
         ..Default::default()
     })
 }

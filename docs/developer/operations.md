@@ -222,14 +222,36 @@ document's own move:
   nothing more of the caller: they are parts of the document the caller moves.
 - **A follower the module cannot move** (a type of another module other than the task part and
   its marks, one the carrier cannot read although it is listed, a view without `placements`, a
-  chain deeper than 32 levels) stops the walk: nothing of the walk moves in that call, the answer
-  says `followers.left: true`, and the document moves all the same.
+  chain deeper than 32 levels) is passed over with everything below it; the rest of the walk
+  moves, and the document moves all the same. The answer says `followers.left: true`, names the
+  first 10 followers passed over that the caller may read (`skipped`), counts those
+  (`skippedCount`) and says `moreHidden: true` when others were passed over. They keep their
+  placement in the room left. Recovery: once the obstacle is gone (the other module took its
+  type off), `alignRooms {id, from: [the room left], room}` takes them along. (The move of a
+  channel keeps its own rule: such a document is left there.)
+- **No provenance.** The kernel's view tells where a placement comes from (own or through the
+  whole), not who made it. A part's own placement in a room its document leaves is removed,
+  whoever made it, and the part gets one in the new room: a part cannot stay alone in a room its
+  document leaves. Whoever wants it there places it again afterwards.
+- **Rooms the carrier cannot read.** A follower's own placements in rooms the carrier does not
+  see are not in its view and stay.
+- **Order.** `file` and `releaseFromChannel` move the followers in the one order of the call.
+  `returnToChannel` sends them after the caller's own `remove` went through: a refused remove fails
+  the call before any follower moves (and the kernel takes back the whole call in any case).
 - **Budget.** At most 250 movements (the document's own and its loose objects' included), 500
-  reads and 2.5 s of module time per call, after the loose objects (which keep their own budget of
-  50 movements). The answer adds `followers: {placed, removed, left?}` when the walk planned
-  movements or gave up, and `more: true` with `next` while loose objects or followers are left:
-  `next` is `{id, at?, from, room, walk?}`, the parameters of [`alignRooms`](#alignrooms). Pass it
-  unchanged and repeat while the answer says `more`.
+  reads and 2.5 s of module time per call (counted from the start of the call, checks and loose
+  objects included), after the loose objects (which keep their own budget of 50 movements). The
+  answer adds `followers: {placed, removed, left?, skipped?, skippedCount?, moreHidden?}` when the
+  walk planned movements or passed followers over, and `more: true` with `next` while loose
+  objects or followers are left: `next` is `{id, at?, from, room, walk?}`, the parameters of
+  [`alignRooms`](#alignrooms). Pass it unchanged and repeat while the answer says `more`.
+- **Who goes on.** `alignRooms` with `from` takes followers out of rooms, so it asks what `file`
+  asks: the caller is a clerk in every room of `from` (a room the carrier cannot read counts as
+  no right), or the caller is the carrier of another module whose module owns the channel the
+  document is linked to (`channel`) or was released from (`releasedFrom`), as for the `next` of
+  the release operations. Otherwise `rights.denied` (`params.at`: the room), before anything
+  moves. A part as `id` is refused with `dms.part_follows_whole`. A `walk` that does not lead from
+  the document along its ends starts again from the document.
 - **Not walked.** A document placed in a further room without leaving one (`file` without
   `from`), and parts left behind by earlier versions: `alignRooms {id, from: [old room], room}`
   takes the latter out of a room the document no longer lies in.
@@ -264,6 +286,13 @@ objects with open tasks the caller may read), `params.count` (how many the calle
 it, or takes it off the object (detach `tasks:Task`), then the call is made again. A kept part
 stays with the parts above it, as a frozen one; a part whose image carries an open task is kept
 as well. The images of a part are read for that only when the part goes in the batch.
+
+A part kept for an open task is not deleted later on its own. It goes with the next call that
+deletes the parts of earlier content once its task is closed or detached: the next unpacking of
+the document (`retry` `unpack`, a new upload that `addParts` replaces), `finishUnpack`, or the
+step `openRuns` of `upgradeStock`. Until then a part kept by `addParts` and the new part created
+beside it may carry the same `archivePath`: a client that looks parts up by `archivePath` takes
+the one that is not frozen (the new one).
 
 ### Live references and deletes (since 0.7.0-alpha.16)
 
@@ -1625,6 +1654,11 @@ nothing out of step changes nothing.
   `dms.not_a_document`. Nothing moves then, also for
   the other ids. The call only mirrors where the whole lies;
   whoever moved the whole decided that.
+  The form with `from` (since 0.7.0-alpha.21) takes parts and images out of
+  rooms, so it needs a clerk in every room of `from`, or the carrier of the
+  module that owns the document's channel (see
+  [Parts and images follow their document](#parts-and-images-follow-their-document-since-070-alpha21));
+  `rights.denied` otherwise, and `dms.part_follows_whole` for a part as `id`.
 - **Only loose objects of the document move** (see
   [Loose images and parts](#loose-images-and-parts)). An object at the ends
   that the module did not create for this document, an object gone

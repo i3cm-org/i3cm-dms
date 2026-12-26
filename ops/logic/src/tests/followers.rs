@@ -139,27 +139,122 @@ fn file_with_from_takes_parts_and_images_along() {
 }
 
 /// A follower the module cannot move (another module's type, read in full through `all_types`)
-/// stops the walk: none of the followers moves in that call, the answer says `left`, and the
-/// document moves all the same.
+/// is passed over with everything below it; the rest moves with the document. The answer says
+/// `left` and names the followers passed over that the caller may read; those the caller cannot
+/// read are only counted as hidden. Once the foreign type is gone, `alignRooms {id, from, room}`
+/// takes them along.
 #[test]
 fn file_leaves_followers_it_cannot_move() {
     let mut views = tree("r-a", json!({}));
     views[4]["types"].as_array_mut().unwrap().push(json!({ "type": "archive:Hold" }));
+    let system = carrier(views.clone());
+    let caller = clerk().with("p11", json!({ "id": "p11" }));
+    let out = file(&caller, &system, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": ID, "rooms": ["r-c"], "followers": { "placed": 2, "removed": 2, "left": true,
+                "skipped": ["p11"], "skippedCount": 1 } })
+    );
+    let mut want = vec![json!({ "op": "move", "id": ID, "room": "r-c", "from": "r-a" })];
+    for d in ["p1", "i1"] {
+        want.extend(moved(d, "r-c", "r-a"));
+    }
+    assert_eq!(system.ops(), want);
+    for d in ["p11", "q1"] {
+        assert_eq!(system.get(d).unwrap()["rooms"], json!(["r-a"]), "{d}");
+    }
+
+    // a caller who cannot read the follower learns only that some were passed over
     let system = carrier(views);
     let out = file(&clerk(), &system, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
     assert_eq!(
-        out,
-        json!({ "id": ID, "rooms": ["r-c"], "followers": { "placed": 0, "removed": 0, "left": true } })
+        out["followers"],
+        json!({ "placed": 2, "removed": 2, "left": true, "skipped": [], "skippedCount": 0, "moreHidden": true })
     );
-    assert_eq!(system.ops(), vec![json!({ "op": "move", "id": ID, "room": "r-c", "from": "r-a" })]);
+
+    // the foreign type gone: alignRooms with the same from and room takes the rest along (the
+    // document and the followers moved before lie in r-c now)
+    let mut views = tree("r-a", json!({}));
+    let in_c = [("r-c", "own"), ("r-c", "whole")];
+    views[0]["rooms"] = json!(["r-c"]);
+    views[0]["placements"] = json!([{ "room": "r-c", "origin": "own" }]);
+    views[1] = follower("p1", "dms:Document", &in_c, json!({ "container": [ID], "parts": ["p11"] }), None);
+    views[2] = follower("p2", "dms:Document", &[("r-c", "whole")], json!({ "container": [ID] }), None);
+    views[3] = follower("i1", "dms:Image", &in_c, json!({ "document": [ID] }), None);
+    let system = carrier(views);
+    let out = align_rooms(&clerk(), &system, &json!({ "id": ID, "from": ["r-a"], "room": "r-c" })).unwrap();
+    assert_eq!(out["followers"], json!({ "placed": 2, "removed": 2 }), "{out}");
+    let mut want = vec![];
+    for d in ["p11", "q1"] {
+        want.extend(moved(d, "r-c", "r-a"));
+    }
+    assert_eq!(movements(&system), want);
 }
 
-/// More followers than one call's budget of 250 movements: `file` moves what fits and answers
-/// `more` with `next` (`from`, `room`, `walk`); `alignRooms` with that `next`, for any reader of
-/// the document, goes on from there without reading the followers done again, until through.
+/// A follower the module cannot move met in a continuation (`alignRooms` with the `walk` of
+/// `file`) is passed over as in the first call; the rest of the walk moves.
 #[test]
-fn file_goes_on_with_align_rooms() {
-    let n = 200;
+fn a_continuation_passes_over_followers_it_cannot_move() {
+    let (system, parts) = many_parts(200);
+    let mut stuck = system.get("p150").unwrap();
+    stuck["types"].as_array_mut().unwrap().push(json!({ "type": "archive:Hold" }));
+    let mut system = system;
+    system.views.insert("p150".into(), stuck);
+    let out = file(&clerk(), &system, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
+    assert_eq!(out["followers"], json!({ "placed": 125, "removed": 125 }), "{out}");
+    let next = out["next"].clone();
+    system.orders.borrow_mut().clear();
+    let caller = clerk().with("p150", json!({ "id": "p150" }));
+    let out = align_rooms(&caller, &system, &next).unwrap();
+    assert_eq!(
+        out,
+        json!({ "placed": 0, "removed": 0, "followers": { "placed": 74, "removed": 74, "left": true,
+                "skipped": ["p150"], "skippedCount": 1 } })
+    );
+    for p in &parts {
+        let want = if p == "p150" { json!(["r-a"]) } else { json!(["r-c"]) };
+        assert_eq!(system.get(p).unwrap()["rooms"], want, "{p}");
+    }
+}
+
+/// A `walk` that does not lead from the document along its ends (forged, or the objects changed)
+/// starts again from the document; one that is no walk is refused before anything moves.
+#[test]
+fn a_forged_walk_starts_again_from_the_document() {
+    let mut views = tree("r-a", json!({}));
+    views[0]["rooms"] = json!(["r-c"]);
+    views[0]["placements"] = json!([{ "room": "r-c", "origin": "own" }]);
+    for walk in [json!([["p2", 0, 0]]), json!([[ID, 0, 1], ["p2", 0, 0]]), json!([[ID, 0, 99]])] {
+        let system = carrier(views.clone());
+        let out = align_rooms(
+            &clerk(),
+            &system,
+            &json!({ "id": ID, "from": ["r-a"], "room": "r-c", "walk": walk }),
+        )
+        .unwrap();
+        assert_eq!(out["followers"], json!({ "placed": 4, "removed": 4 }), "{walk}: {out}");
+    }
+    for walk in [
+        json!([]),
+        json!([[ID, "0", 1]]),
+        json!([[ID, 0]]),
+        json!([["", 0, 0]]),
+        json!([[ID, 99, 0]]),
+    ] {
+        let system = carrier(views.clone());
+        let e = align_rooms(
+            &clerk(),
+            &system,
+            &json!({ "id": ID, "from": ["r-a"], "room": "r-c", "walk": walk }),
+        )
+        .unwrap_err();
+        assert!(e.contains("\"param\":\"walk\""), "{walk}: {e}");
+        assert!(system.ops().is_empty());
+    }
+}
+
+/// The carrier with a document in r-a and `n` parts with a placement of their own there.
+fn many_parts(n: usize) -> (Fake, Vec<String>) {
     let parts: Vec<String> = (0..n).map(|i| format!("p{i:03}")).collect();
     let mut views = vec![
         json!({ "id": ID, "rooms": ["r-a"], "placements": [{ "room": "r-a", "origin": "own" }],
@@ -175,7 +270,16 @@ fn file_goes_on_with_align_rooms() {
             None,
         ));
     }
-    let system = carrier(views);
+    (carrier(views), parts)
+}
+
+/// More followers than one call's budget of 250 movements: `file` moves what fits and answers
+/// `more` with `next` (`from`, `room`, `walk`); `alignRooms` with that `next`, for a clerk in the
+/// rooms of `from`, goes on from there without reading the followers done again, until through. A
+/// reader who is no clerk there is refused before anything moves.
+#[test]
+fn file_goes_on_with_align_rooms() {
+    let (system, parts) = many_parts(200);
     let out = file(&clerk(), &system, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
     assert_eq!(out["more"], true, "{out}");
     let next = out["next"].clone();
@@ -188,7 +292,31 @@ fn file_goes_on_with_align_rooms() {
     assert_eq!(out["followers"], json!({ "placed": 125, "removed": 125 }));
     system.orders.borrow_mut().clear();
     system.trace.borrow_mut().clear();
+    // a reader of the document who is no clerk in r-a may not take the parts out of it
     let reader = Fake::new(json!({ "id": ID }));
+    let e = align_rooms(&reader, &system, &next).unwrap_err();
+    assert!(e.contains("rights.denied") && e.contains("\"at\":\"r-a\""), "{e}");
+    assert!(system.orders.borrow().is_empty());
+    // nor may a clerk in another room only
+    let mut other = clerk();
+    other.may_on.retain(|(r, _)| r != "r-a");
+    let e = align_rooms(&other, &system, &next).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+    assert!(system.orders.borrow().is_empty());
+    // a room the carrier cannot read counts as no right
+    let e = align_rooms(&clerk(), &system, &json!({ "id": ID, "from": ["r-gone"] })).unwrap_err();
+    assert!(e.contains("rights.denied") && e.contains("r-gone"), "{e}");
+    // a part as the document: its whole is what leaves rooms
+    let e = align_rooms(
+        &clerk().with("p000", json!({ "id": "p000" })),
+        &system,
+        &json!({ "id": "p000", "from": ["r-a"] }),
+    )
+    .unwrap_err();
+    assert!(e.contains("dms.part_follows_whole"), "{e}");
+    assert!(system.orders.borrow().is_empty());
+    system.trace.borrow_mut().clear();
+    let reader = clerk();
     let out = align_rooms(&reader, &system, &next).unwrap();
     assert_eq!(
         out,
@@ -221,7 +349,7 @@ fn align_rooms_with_from_leaves_only_rooms_the_document_left() {
     views[0]["rooms"] = json!(["r-c"]);
     views[0]["placements"] = json!([{ "room": "r-c", "origin": "own" }]);
     let system = carrier(views.clone());
-    let reader = Fake::new(json!({ "id": ID }));
+    let reader = clerk();
     let out = align_rooms(&reader, &system, &json!({ "id": ID, "from": ["r-a"], "room": "r-gone" })).unwrap();
     assert_eq!(out["followers"], json!({ "placed": 4, "removed": 4 }), "{out}");
     let mut want = vec![];
@@ -310,4 +438,49 @@ fn release_and_return_take_parts_and_images_along() {
     }
     let followers: Vec<Value> = movements(&s).into_iter().filter(|o| o["id"] != ID).collect();
     assert_eq!(followers, want);
+}
+
+/// The `next` of `releaseFromChannel` and `returnToChannel` goes on with `alignRooms` called by the
+/// carrier of the module that owns the document's channel, which is no clerk in the rooms left;
+/// another caller who is no clerk there is refused.
+#[test]
+fn the_channel_module_goes_on_with_align_rooms() {
+    // returned to the channel: the document lies in the channel's room, its followers still in r-conf
+    let s = channel_carrier("r-conf", json!({ "channel": ["c-demo"] }));
+    let mut s = s;
+    let doc = s.views.get_mut(ID).unwrap();
+    doc["rooms"] = json!(["r-demo"]);
+    doc["placements"] = json!([{ "room": "r-demo", "origin": "own" }]);
+    let next = json!({ "id": ID, "from": ["r-conf"], "room": "r-demo" });
+    let e = align_rooms(&Fake::new(json!({ "id": ID })), &s, &next).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+    assert!(s.orders.borrow().is_empty());
+    let out = align_rooms(&demo(), &s, &next).unwrap();
+    assert_eq!(out["followers"], json!({ "placed": 4, "removed": 4 }), "{out}");
+    let mut want = vec![];
+    for d in ["p1", "p11", "q1", "i1"] {
+        want.extend(moved(d, "r-demo", "r-conf"));
+    }
+    assert_eq!(movements(&s), want);
+
+    // released: the document lies in r-conf and was released from the channel
+    let mut s = channel_carrier("r-demo", json!({ "releasedFrom": ["c-demo"] }));
+    let doc = s.views.get_mut(ID).unwrap();
+    doc["rooms"] = json!(["r-conf"]);
+    doc["placements"] = json!([{ "room": "r-conf", "origin": "own" }]);
+    let out = align_rooms(&demo(), &s, &json!({ "id": ID, "from": ["r-demo"], "room": "r-conf" })).unwrap();
+    assert_eq!(out["followers"], json!({ "placed": 4, "removed": 4 }), "{out}");
+}
+
+/// In `returnToChannel` the followers move only after the caller's own remove went through: a
+/// refused remove leaves no follower order behind.
+#[test]
+fn return_moves_followers_after_the_callers_remove() {
+    let s = channel_carrier("r-conf", json!({ "releasedFrom": ["c-demo"] }));
+    let mut c = demo();
+    c.rights = Some(vec!["place@dms:Document".into()]);
+    let e = return_to_channel(&c, &s, &json!({ "id": ID, "channel": "c-demo", "from": "r-conf" })).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+    let followers: Vec<Value> = movements(&s).into_iter().filter(|o| o["id"] != ID).collect();
+    assert!(followers.is_empty(), "{followers:?}");
 }
