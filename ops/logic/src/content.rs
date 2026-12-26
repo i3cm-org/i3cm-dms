@@ -106,14 +106,33 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
         )
     })?;
     let view = host.get(id)?;
+    work(host, id, &view, now, None)
+}
+
+/// The content work of document `id` (`view`, as read). With `clone` (the operations the clone
+/// hook writes first, in the same order) the document is a clone: it has no records (none are
+/// looked up), and a clone that gets a rendering record is rendered anew, so its taken-over `md`
+/// is ended in the same order (its images, parts of the source, are not cloned).
+pub(crate) fn work(host: &dyn Host, id: &str, view: &Value, now: Option<&str>, clone: Option<Vec<Value>>) -> Result<Value, String> {
+    let view = view.clone();
     if !view.get("content").is_some_and(Value::is_object) {
-        return Ok(unchanged("no content"));
+        return match clone {
+            Some(ops) if !ops.is_empty() => {
+                host.order(&Value::Array(ops))?;
+                Ok(json!({ "changed": true, "replaced": false, "records": [] }))
+            }
+            _ => Ok(unchanged("no content")),
+        };
     }
+    let is_clone = clone.is_some();
     let media = if is_mail(&view) { None } else { record_media_type(&view) };
     let wants_render = renderable(media.as_deref());
     let wants_unpack = unpackable(media.as_deref());
-    let renders = find_records(host, RENDER_RECORD, id)?;
-    let unpacks = find_records(host, UNPACK_RECORD, id)?;
+    let (renders, unpacks) = if is_clone {
+        (vec![], vec![])
+    } else {
+        (find_records(host, RENDER_RECORD, id)?, find_records(host, UNPACK_RECORD, id)?)
+    };
 
     let new_hash = content_sha(&view).filter(|_| !is_mail(&view));
     let other_method = new_hash.is_some() && compared_hash(&view).is_none();
@@ -131,7 +150,7 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
             attribute(rv, RENDER_RECORD, "mediaType").and_then(Value::as_str) != Some(media.as_deref().unwrap_or(""))
         });
 
-    let mut ops = vec![];
+    let mut ops = clone.unwrap_or_default();
     // the mark first: the text hook, which ending `md` runs within this order, finds it and leaves
     // the records alone
     // a mark that stands follows the current media type, also when the content is the same as the
@@ -152,7 +171,8 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
     // a missing rendering record, before `md` is ended: ending `md` runs the hook on `md` within
     // this order, and the hook creates a missing record of a renderable document itself; created
     // here first, the hook finds it
-    let has_md = has_text(&view, TEXT_MD) && !replaced && !media_changed;
+    // a clone is rendered anew: its `md` links images of the source, which are not cloned
+    let has_md = has_text(&view, TEXT_MD) && !replaced && !media_changed && !is_clone;
     let mut created = vec![];
     // an archive that contains itself, or lies too deep, got a log instead of the work
     let mut skipped: Option<&str> = None;
@@ -172,7 +192,7 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
         created.push("render");
     }
 
-    if replaced || media_changed {
+    if replaced || media_changed || (is_clone && created.contains(&"render")) {
         ops.extend(crate::mdplain::end_md_texts(id, &view));
     }
     // the images of the earlier `md` are derived from the earlier content: they go with it

@@ -297,6 +297,40 @@ fn a_part_of_the_current_content_is_there_already() {
     assert!(system.ops().is_empty());
 }
 
+/// The clone of an archive is unpacked anew (the hook `onCloned` attaches the work), while the
+/// parts that came along with it hang at it already, with the clone's id in `archiveId` and the
+/// hash of the content they share in `archiveSha256`: they are parts of the current content. The
+/// unpacking keeps them and makes no second part of a path: a query of the same bytes is `kept`,
+/// an upload is `dms.duplicate_part` (the drone leaves it out), a path not there yet is stored,
+/// and `finishUnpack` deletes none of them and counts them.
+#[test]
+fn the_unpacking_of_a_clone_keeps_the_parts_that_came_along() {
+    let parts = vec![
+        stored("p-a", "a.pdf", &hex('a'), Some("abc"), false),
+        stored("p-b", "b.pdf", &hex('b'), Some("abc"), false),
+    ];
+    let (caller, system) = hosts(archive("application/zip", &["p-a", "p-b"]), parts);
+    let out = add_parts(
+        &caller,
+        &system,
+        &params(vec![query("a.pdf", &hex('a')), query("c.pdf", &hex('c'))]),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        json!({ "parts": [ { "path": "a.pdf", "id": "p-a", "kept": true }, { "path": "c.pdf", "needsUpload": true } ] })
+    );
+    assert!(system.ops().is_empty(), "{:?}", system.ops());
+    let e = add_parts(&caller, &system, &params(vec![part("b.pdf", 10)]), NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.duplicate_part", "{e}");
+    assert!(e.contains("p-b"), "{e}");
+    assert!(system.ops().is_empty(), "no second part: {:?}", system.ops());
+    let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert_eq!(out, json!({ "id": ID, "parts": 2, "bytes": 20 }), "{out}");
+    assert!(system.ops().iter().all(|o| o["op"] != "delete"), "{:?}", system.ops());
+}
+
 #[test]
 fn finishing_writes_the_log_and_the_table_of_contents_and_ends_the_work() {
     let parts = vec![

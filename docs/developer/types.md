@@ -318,48 +318,80 @@ reference, "Cloning"): the clone takes over the types, the values, the content
 (`@partOf`), and links to its source over `clonedFrom`. The kernel runs the
 `create` hooks for every object of a clone, but no content, text or link hook
 for what it takes over. The module marks its types with `@notClonable` (an
-object carrying the type cannot be cloned, `409 object.no_clone`) and
-`@noClone` (a facet, an attribute or a reference is not taken over); the
-kernel's default leaves out every facet marked `@noFreeze` (work still to
-do and its failures). The CI asks the kernel's model for each rule below
-(`tools/catalog-check`).
+object carrying the type cannot be cloned, `409 object.no_clone`; a part of
+such a type is left out of the clone of its whole) and `@noClone` (a facet, an
+attribute or a reference is not taken over); the kernel's default leaves out
+every facet marked `@noFreeze` (work still to do and its failures). The CI asks
+the kernel's model for each rule below (`tools/catalog-check`).
+
+**A clone is a new document: it is rendered, unpacked and read anew.** Its
+images, the logs of unpacking and of e-invoices and the work of its source are
+not taken over; the hook `onCloned` gives it what new content gets (below).
+Work the source gave up (a failure, a dismissed rendering) is tried again on
+the clone.
 
 | Type | A clone | Why |
 |---|---|---|
-| `dms:Document` (and other modules' subtypes) | clonable; takes over title, date, sender, `concerns`, `duplicateOf`, the texts `md` and `mdplain` as they are, the content by its hash, and its parts (the files of an archive, its images) | a copy of a document is a document of its own; the binders hold their documents, so the clone is in no binder |
+| `dms:Document` (and other modules' subtypes) | clonable; takes over title, date, sender, `concerns`, `duplicateOf`, `contentHash`, the content by its hash, the texts, and its parts (the files of an archive, nested archives too) | a copy of a document is a document of its own; the binders hold their documents, so the clone is in no binder |
+| `md` and `mdplain` of a clone that gets a rendering record | ended by the hook | `md` links the images of the source, which are not cloned; the clone is rendered anew (its record says `hasMd = false`). A mail's texts, and the table of contents of an archive until its unpacking replaces it, stay |
 | `dms:Document.channel`, `.source` | `@noClone` | the clone did not arrive through the channel: the link decides the document's room (the filing rule) and is made by the module only, and the channel's last delivery is the newest document at `arrivals`. A clone lies where it is cloned to. `releasedFrom` is held by the channel and is not taken over either |
-| `dms:Document.contentPending` | `@noClone` | the mark of records on earlier content belongs to the source's records; the clone gets records of its own. Taken over, the hook `guardDocument` would refuse the clone for anyone but the module |
-| `dms:Document.containerOf`, `.looseOf` | `@noClone` | a loose part of a frozen archive is not cloned with the archive (it is no part); cloned alone it is a document of its own, which the module neither moves nor deletes with the archive |
+| `dms:Document.contentPending` | `@noClone` | the mark of records on earlier content belongs to the source's records; the clone gets records of its own. Given in the clone's `types`, the hook `guardDocument` refuses it for anyone but the module (`dms.document_managed`) |
+| `dms:Document.containerOf`, `.looseOf` | `@noClone` | a loose part of a frozen archive is no part, so it is not cloned with the archive; cloned alone it is a document of its own, which the module neither moves nor deletes with the archive |
 | `dms:Document.unpackState`, `.archiveRun` | `@noClone` | deprecated state of an earlier unpacking; the clone of an archive gets its own unpacking |
+| `dms:Document.contentHash` | taken over | deprecated for files (the module no longer reads it for a document without records, and `upgradeStock` removes it); a value with another prefix is another module's key (a mail's duplicate key), which that module decides about |
 | `dms:Document.archiveId` | taken over, then set by the hook `onCloned` | a part cloned with its archive gets the id of the clone of the archive; a clone that lies in no archive loses `archiveId`, `archiveSha256` and `archivePath` |
-| `dms:Document.archiveSha256`, `.archivePath` | taken over | the clone of the archive has the same content, so its parts belong to it as they belonged to the source |
-| a file of an archive (a part), cloned alone | refused, `409 dms.part_clone` | the kernel hangs the clone of a part at the same whole: a second part at the same path. Clone the archive |
-| `dms:Image` | clonable with its document only; alone refused, `409 dms.part_clone` | an image cloned alone would be a second image of the same name at the same document (`md` links it by name); a loose image belongs to its frozen document |
+| `dms:Document.archiveSha256`, `.archivePath` | taken over | the clone of the archive has the same content, so the parts that came along are parts of its current content: its unpacking keeps them (a query of the same bytes is `kept`, an upload of a path there is `dms.duplicate_part`, which the drone leaves out), stores the paths not there yet and makes no second part of a path |
+| a file of an archive (a part), cloned alone | refused, `409 dms.part_clone` | the kernel hangs the clone of a part at the same whole: a second part at the same path. `_may.clone` still says `true` for a part (the kernel's answer knows no module hook). Clone the archive, or copy the one file by downloading and importing it |
+| `dms:Image` | `@notClonable` | left out of the clone of its document, which is rendered anew; cloned alone it would be a second image of the same name at the same document. A clerk holds no `create` on images |
 | `dms:Binder` | clonable; takes over name, description and `items` | a binder of the same documents, as filing does it (`items` is a datum of the binder); the kernel leaves out links to documents the caller cannot read |
 | `dms:Channel` (and its facets `dms:ScanSource`, `dms:ChannelFault`, `dms:RejectedCases`, other modules' facets such as a mailbox) | `@notClonable` | a copy cannot work: its room takes one channel (`channelRoom`, at most one link) and each released document one channel (`channelReleased`), so the clone would fail on the end state; its readers would be named without their rights (the module makes the assignments in a link hook, which a clone does not run); the room, the kind and the ingest lists are the module's. Make a new channel with `createChannel` |
 | `dms:RenderRecord`, `dms:UnpackRecord` | `@notClonable` | a second work item for the same document (the link to it takes one record); the hook gives a clone its own record |
 | `dms:UpgradeFailure` | `@notClonable` | a failure mark is about one object in one run of `upgradeStock` |
 | `dms:UnpackPending`, `dms:EInvoicePending` and their failure types | left out (kernel default: `@noFreeze` facets) | work still to do belongs to the source; the hook attaches the work the clone's content needs |
-| `dms:UnpackLog` | taken over | the log describes the archive's content and its parts, which come along with the clone |
+| `dms:UnpackLog` | `@noClone` | the clone is unpacked anew (`checkArchives` then finds its work); a clerk holds no `create` on the log |
 | `dms:EInvoiceLog` | `@noClone` | the data the drone read lies in another module, for the source; a log at the clone would claim a reading whose result is not there |
 | `dms:Rendition`, `dms:UnpackAttempt` | `@noClone` | deprecated state of versions before 0.5.0-alpha.2; the clone gets its own record |
 
-**What the hook `onCloned` does** (after `create` of `dms:Document` and
-`dms:Image`; other creates pass at once): it refuses the clone of a part
-without its whole (above), corrects `archiveId`, and gives the clone what new
-content gets from the hook `onContent`: a rendering record (`hasMd` as the
-clone has `md`; the texts taken over stay), `dms:UnpackPending` for an archive
-without a log of its content, and `dms:EInvoicePending` when the clone lies in
-the room of a channel whose switch `einvoiceDetection` is on. A clone of a
-frozen document is open and carries the state of the moment it was frozen: a
-derived text written after freezing (and the loose images and parts that came
-with it) is not taken over, so such a clone is rendered and unpacked anew.
+**Who may clone.** The kernel checks the right `create` in the target room, as
+the caller, for every explicit type of every object of the clone, its parts
+included. A clone of a document or a binder carries no type of this module but
+its main type (`dms:Document`, `dms:Binder`; the CI checks that every facet of
+the module is left out, except those of the channel, which cannot be cloned),
+so a clerk (`dms:clerk`: `create` on both at the root room) clones documents,
+archives with nested archives, and binders. Readers and the channel profiles
+hold no `create` on documents; the importer reads nothing. Types of other
+modules on a document count as well: a task attached to it (`tasks:Task`) is
+left out when the module tasks marks it `@noClone` (a version with clone
+marks); with an older tasks, the clone of a document with a task needs `create`
+on `tasks:Task` too. Another module's subtype of `dms:Document` needs `create`
+on that subtype.
+
+**What the hook `onCloned` does** (after `create` of `dms:Document`; other
+creates pass at once; one order per object): it refuses the clone of a file of
+an archive without its archive (`archiveId` naming the archive it hangs at;
+only a part without `archiveId` has its source read), corrects `archiveId`, and
+gives the clone what the hook `onContent` gives new content, without looking
+for records: a rendering record with `hasMd = false` (the texts taken over
+ended, see above), `dms:UnpackPending` for an archive, and
+`dms:EInvoicePending` when the clone lies in the room of a channel whose switch
+`einvoiceDetection` is on. Nothing is written at the source. A clone of a
+frozen document is open and carries the state of the moment it was frozen.
+A clone is one order: a very large archive runs the hook once per part in the
+order and may reach the order's time budget; the limit is still to be
+measured.
 
 **No collision in the same room.** No type of the module has a value unique
 per room or tenant (`@unique`, `@uniqueIn`): every duplicate of a content is
 stored, also a clone into the room of its source. The clone is not linked as a
 duplicate of its source (`duplicateOf` is taken over as the source holds it);
 `clonedFrom` names the source.
+
+**A clone protects its source.** While a live clone holds `clonedFrom`, the
+source cannot be deleted (`object.referenced`; a clone the caller cannot read
+counts, without being named): delete the clone first, or end its link
+(`{"op": "unlink", "id": "<clone>", "end": "clonedFrom"}`). Only the clone
+itself holds the link, not its cloned parts. A loose part's clone is a document
+of its own and protects the loose part it was cloned from in the same way.
 
 ## Records
 

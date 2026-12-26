@@ -47,8 +47,9 @@ import { Carrier, Room } from "@i3cm/base";
  * A document is bound to an archive by at most one of `container` and `containerOf`.
  * A clone of a document shares its content by hash and takes over its values, texts, links and
  * parts, but not `channel`, `source`, `contentPending`, `containerOf`, `looseOf` and the deprecated
- * `unpackState` and `archiveRun` (`@noClone`); the hook `onCloned` gives it its own records and
- * work and sets `archiveId` at its parts. A part or an image is cloned only with its whole.
+ * `unpackState` and `archiveRun` (`@noClone`), nor its images (`dms:Image` is `@notClonable`); the
+ * hook `onCloned` gives it its own records and work (it is rendered and unpacked anew) and sets
+ * `archiveId` at its parts. A file of an archive is cloned only with its archive.
  */
 @ns("dms") @hasContent()
 @texts("txt:text/plain", "html:text/html", "md:text/markdown", "mdplain:text/markdown")
@@ -350,7 +351,7 @@ export class UnpackPending {
  *   free-text note as `archive.encrypted` or `archive.limit` when it named one of them, else as
  *   `legacy.note`; the text itself is not kept.
  */
-@ns("dms") @requires(Document) @movesWithHost
+@ns("dms") @requires(Document) @movesWithHost @noClone
 export class UnpackLog {
   sha256!: string;
   tool!: string;
@@ -414,8 +415,10 @@ export class EInvoiceLog {
  * `loose-images/<name>/<name>`. `looseOf` is the document's id, set by the module when it creates
  * the loose image and never to be changed; the module moves and deletes only loose images it
  * created itself with a matching `looseOf`. An image carries `document` or `of`, not both.
+ * Never cloned (`@notClonable`): a clone of a document leaves its images out and is rendered anew;
+ * an image cloned alone would be a second image of the same name at the same document.
  */
-@ns("dms") @hasContent()
+@ns("dms") @hasContent() @notClonable
 export class Image {
   @partOf document?: Ref<Document, "images">;
   /** Loose image of a frozen document: the document. */

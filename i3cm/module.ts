@@ -405,8 +405,8 @@ export const carriers: CarrierDef[] = [
  * - `onContent`, `onText` and `onGone` are hooks: new content (an archive gets `dms:UnpackPending`, a
  *   document in a channel whose switch `einvoiceDetection` is on `dms:EInvoicePending`), a
  *   written or ended `md`, a deleted document (its records and its loose images and parts go);
- *   `onCloned`, after a create of a document or an image, acts on a clone only: it refuses the
- *   clone of a part without its whole (`dms.part_clone`), sets `archiveId` at the parts cloned with
+ *   `onCloned`, after a create of a document, acts on a clone only: it refuses the clone of a file
+ *   of an archive without its archive (`dms.part_clone`), sets `archiveId` at the parts cloned with
  *   their archive, and gives the clone its records and work as new content gets them;
  *   `checkArchives`, a transaction hook, refuses an order that leaves an archive with content
  *   without its unpacking (`dms:UnpackPending`, its failure, or `dms:UnpackLog` for the current
@@ -486,11 +486,11 @@ export const hooks: HookDef[] = [
   { filter: "@stored", on: "leave", op: "onGone" },
   /**
    * A clone (the kernel runs the create hooks for each object of a clone, with `clonedFrom`, but no
-   * content, text or link hook for what it takes over): a part only with its whole, the archive's
-   * id at the cloned parts, and the records and work new content gets. Other creates pass at once.
+   * content, text or link hook for what it takes over): a file of an archive only with its archive,
+   * the archive's id at the cloned parts, and the records and work new content gets (a clone is
+   * rendered and unpacked anew). Other creates pass at once.
    */
   { type: "dms:Document", on: "create", phase: "after", op: "onCloned" },
-  { type: "dms:Image", on: "create", phase: "after", op: "onCloned" },
   /**
    * Once at the end of every order that changed documents: an archive with content that is not
    * frozen carries its unpacking (`dms:UnpackPending`, its failure type, or `dms:UnpackLog` for the

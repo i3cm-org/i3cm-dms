@@ -8,17 +8,18 @@
 use i3cm_core::Model;
 
 /// Objects carrying these types cannot be cloned.
-const NOT_CLONABLE: [&str; 4] = [
+const NOT_CLONABLE: [&str; 5] = [
     "dms:Channel",
+    "dms:Image",
     "dms:RenderRecord",
     "dms:UnpackRecord",
     "dms:UpgradeFailure",
 ];
 /// Clonable main types.
-const CLONABLE: [&str; 3] = ["dms:Document", "dms:Binder", "dms:Image"];
+const CLONABLE: [&str; 2] = ["dms:Document", "dms:Binder"];
 /// Facets a clone leaves out: the work types and their failures (by the default for `@noFreeze`),
-/// the facets of earlier versions and the log of e-invoices (`@noClone`).
-const LEFT_OUT: [&str; 7] = [
+/// the facets of earlier versions and the logs (`@noClone`).
+const LEFT_OUT: [&str; 8] = [
     "dms:UnpackPending",
     "dms:UnpackPendingFailure",
     "dms:EInvoicePending",
@@ -26,9 +27,13 @@ const LEFT_OUT: [&str; 7] = [
     "dms:Rendition",
     "dms:UnpackAttempt",
     "dms:EInvoiceLog",
+    "dms:UnpackLog",
 ];
-/// Facets a clone takes over.
-const TAKEN_OVER: [&str; 1] = ["dms:UnpackLog"];
+/// Facets of the module a clone could take over: only those of a type that cannot be cloned. So a
+/// clone of a document or a binder carries no type of the module but its main type, and needs the
+/// right `create` on that type only (`dms:Document`, `dms:Binder`, which a clerk holds).
+const FACETS_OF_NOT_CLONABLE: [&str; 3] =
+    ["dms:ScanSource", "dms:ChannelFault", "dms:RejectedCases"];
 /// Attributes of `dms:Document` a clone leaves empty.
 const DOCUMENT_ATTRIBUTES: [&str; 4] = ["archiveRun", "looseOf", "unpackState", "contentPending"];
 /// References a clone of the holder does not take over.
@@ -58,9 +63,17 @@ fn clone_rules(m: &Model) -> Vec<String> {
             wrong.push(format!("{t} is taken over by a clone"));
         }
     }
-    for t in TAKEN_OVER {
-        if m.drops_on_clone(t) {
-            wrong.push(format!("{t} is left out of a clone"));
+    for t in m
+        .catalog
+        .types
+        .iter()
+        .map(|t| t.name.as_str())
+        .filter(|t| t.starts_with("dms:"))
+    {
+        if m.is_facet(t) && !m.drops_on_clone(t) && !FACETS_OF_NOT_CLONABLE.contains(&t) {
+            wrong.push(format!(
+                "{t} is taken over by a clone: its create right is asked of the caller"
+            ));
         }
     }
     match m.type_def("dms:Document") {

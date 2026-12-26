@@ -11,35 +11,45 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
 ### Added
 
 - **Clone rules for the module's types** (kernel 0.13.0-beta.1 clones objects, `{"op": "clone"}`).
-  Documents (also other modules' subtypes), with their parts and images, and binders can be
-  cloned; the table per type is in the developer documentation (types, "Cloning").
+  Documents (also other modules' subtypes, with their parts, nested archives included) and binders
+  can be cloned; a clone is a new document, rendered, unpacked and read anew. The table per type,
+  and who may clone, is in the developer documentation (types, "Cloning").
   - `@notClonable`: `dms:Channel` (a copy cannot work: its room and each released document take one
     channel, its readers' rights come from a link hook a clone does not run, and room, kind and
     ingest lists are the module's; any object carrying a channel, such as another module's
-    mailbox, answers `409 object.no_clone`), `dms:RenderRecord`, `dms:UnpackRecord` and
-    `dms:UpgradeFailure` (a second work item or failure mark for the same object).
-  - `@noClone` on facets: `dms:EInvoiceLog` (the data read lies in another module, for the
-    source), `dms:Rendition` and `dms:UnpackAttempt` (deprecated state). The work types
-    `dms:UnpackPending` and `dms:EInvoicePending` and their failure types are left out by the
-    kernel's default for `@noFreeze` facets; `dms:UnpackLog` comes along with the parts it
-    describes.
+    mailbox, answers `409 object.no_clone`), `dms:Image` (left out of a document's clone, which is
+    rendered anew; a clerk may not create images, so a clone carrying them would be refused),
+    `dms:RenderRecord`, `dms:UnpackRecord` and `dms:UpgradeFailure` (a second work item or failure
+    mark for the same object).
+  - `@noClone` on facets: `dms:UnpackLog` (the clone is unpacked anew; a clerk may not create the
+    log), `dms:EInvoiceLog` (the data read lies in another module, for the source),
+    `dms:Rendition` and `dms:UnpackAttempt` (deprecated state). The work types `dms:UnpackPending`
+    and `dms:EInvoicePending` and their failure types are left out by the kernel's default for
+    `@noFreeze` facets. A clone of a document or a binder thus needs `create` on `dms:Document` or
+    `dms:Binder` only, which a clerk holds.
   - `@noClone` on attributes and references of `dms:Document`: `channel` and `source` (a clone did
     not arrive through a channel; the filing rule does not place it), `contentPending`,
     `containerOf` and `looseOf` (a cloned loose part is a document of its own), `unpackState` and
-    `archiveRun` (deprecated).
+    `archiveRun` (deprecated). `contentHash` is taken over: another module may keep its key there.
   - No value of the module is unique per room or tenant: a clone into the room of its source does
-    not collide; it is stored like every duplicate.
-- **Hook `onCloned`** (after `create` of `dms:Document` and `dms:Image`; other creates pass at
-  once): the kernel runs no content, text or link hook for what a clone takes over, so the hook
-  gives each cloned document what new content gets (a rendering record, `dms:UnpackPending` for an
-  archive without a log of its content, `dms:EInvoicePending` in the room of a channel whose switch
-  is on), sets `archiveId` at the parts cloned with their archive to the clone of the archive, and
-  empties `archiveId`, `archiveSha256` and `archivePath` at a clone in no archive. A file of an
-  archive or an image cloned without its whole (the kernel would hang the clone at the same whole
-  as a second copy) and a loose image are refused with the new error `dms.part_clone` (409).
+    not collide; it is stored like every duplicate and is not marked `duplicateOf` its source.
+  - A live clone keeps its source from being deleted (`object.referenced` over `clonedFrom`) until
+    the clone is deleted or the link is ended.
+- **Hook `onCloned`** (after `create` of `dms:Document`; other creates pass at once): the kernel
+  runs no content, text or link hook for what a clone takes over, so the hook gives each cloned
+  document, in one order, what new content gets without looking for records: a rendering record
+  with `hasMd = false` and the taken-over `md` and `mdplain` ended (their images were not cloned;
+  a mail keeps its texts), `dms:UnpackPending` for an archive (its unpacking keeps the parts that
+  came along and makes no second part of a path), `dms:EInvoicePending` in the room of a channel
+  whose switch is on. It sets `archiveId` at the parts cloned with their archive to the clone of
+  the archive and empties `archiveId`, `archiveSha256` and `archivePath` at a clone in no archive.
+  A file of an archive cloned without its archive (the kernel would hang the clone at the same
+  archive as a second part at the same path) is refused with the new error `dms.part_clone` (409);
+  `_may.clone` still says `true` for it. A single file is copied by downloading and importing it.
+  A very large archive clone may reach the order's time budget; the limit is still to be measured.
 - The CI asks the kernel's model what a clone does with each type (not clonable, left out, the
-  marks of attributes and references) and fails when it differs from the documentation
-  (`tools/catalog-check`).
+  marks of attributes and references, no facet of the module taken over) and fails when it differs
+  from the documentation (`tools/catalog-check`).
 
 ### Changed
 

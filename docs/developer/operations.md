@@ -2110,32 +2110,38 @@ document that is an archive with content, not frozen and not deleted:
 
 ### Hook `onCloned` (since 0.7.0-alpha.16)
 
-After every create of a `dms:Document` (also of a subtype) or a `dms:Image`; only a clone is looked
-at (kernel 0.13.0-beta.1 passes `clonedFrom`, the id of the object's own source, also for a part
-cloned with its whole), as the carrier `system`. Any other create passes at once. The kernel takes
-the content, the values, the texts, the links the source holds and the parts over, but runs no
-content, text or link hook for them; the hook gives each object of the clone, in the order of the
-clone:
+After every create of a `dms:Document` (also of a subtype); only a clone is looked at (kernel
+0.13.0-beta.1 passes `clonedFrom`, the id of the object's own source, also for a part cloned with
+its whole), as the carrier `system`. Any other create passes at once. The kernel takes the content,
+the values, the texts, the links the source holds and the parts over, but runs no content, text or
+link hook for them; the hook gives each document of the clone, in one order per document:
 
-1. **A part only with its whole.** The kernel hangs the clone of a part at the whole of its source.
-   A file of an archive whose clone hangs at the archive of its source, an image whose clone hangs
-   at the document of its source, and a loose image (it belongs to its frozen document) are refused
-   with `dms.part_clone` (409): clone the archive or the document. A loose part cloned alone is a
-   document of its own (`containerOf` and `looseOf` are not taken over).
+1. **A file of an archive only with its archive.** The kernel hangs the clone of a part at the whole
+   of its source. A part whose `container` is the archive its `archiveId` names was cloned alone and
+   is refused with `dms.part_clone` (409): clone the archive, or copy the file by downloading and
+   importing it. Only for a part without `archiveId` the source is read to tell (a source the
+   carrier cannot read is not judged). The kernel's `_may.clone` is `true` for a part all the same.
+   A loose part cloned alone is a document of its own (`containerOf` and `looseOf` are not taken
+   over). Images are `@notClonable`: the kernel leaves them out of a document's clone.
 2. **`archiveId`**: set to the clone of the archive at a part cloned with it; a clone in no archive
    loses `archiveId`, `archiveSha256` and `archivePath`.
-3. **Records and work** as the hook `onContent` gives them to new content: a rendering record
-   (`hasMd` as the clone has `md`), `dms:UnpackPending` for an archive without a log of its content,
-   `dms:EInvoicePending` in the room of a channel whose switch `einvoiceDetection` is on. The
-   records and work of the source stay with the source; nothing is written at the source.
+3. **Records and work** as the hook `onContent` gives them to new content, without looking for
+   records (a clone has none): a rendering record with `hasMd = false`, and `md` and `mdplain`
+   ended after it (the clone is rendered anew: its images were not cloned); `dms:UnpackPending` for
+   an archive (its unpacking keeps the parts that came along, see
+   [types.md](types.md#cloning-since-070-alpha16)); `dms:EInvoicePending` in the room of a channel
+   whose switch `einvoiceDetection` is on. Work its source gave up is tried again on the clone.
+   Nothing is written at the source.
 
 The answer is `{cloned: false}` for a create that is no clone, else `{cloned: true, archiveId?:
-"set" | "cleared", content?}` with `content` the answer of the content work. What a clone takes over
-and leaves out, type by type, is in [types.md](types.md#cloning-since-070-alpha16). No other hook
-counts a clone twice: `onContent`, `onText` and the link hooks (`guardChannel`, `keepReaders`) do
-not run for what a clone takes over; `guardDocument` passes a clone (it carries no
-`contentPending`); `checkArchives` judges the clone of an archive at the end of the order, after
-this hook attached its work.
+"set" | "cleared", content}` with `content` the answer of the content work. What a clone takes over
+and leaves out, type by type, and who may clone, is in
+[types.md](types.md#cloning-since-070-alpha16). No other hook counts a clone twice: `onContent`,
+`onText` and the link hooks (`guardChannel`, `keepReaders`) do not run for what a clone takes over
+(`onText` runs once for the `md` the hook ends); `guardDocument` passes a clone unless its `types`
+give `contentPending`; `checkArchives` judges the clone of an archive at the end of the order, after
+this hook attached its work. A clone of a very large archive runs this hook once per part in one
+order and may reach the order's time budget; the limit is still to be measured.
 
 ### Hook `onUnpackDetached` (since 0.7.0-alpha.1)
 
@@ -2235,7 +2241,7 @@ next step) and `status` (the HTTP status).
 | `dms.archive_frozen` | 409 | `retry` (`unpack`): a frozen archive is not unpacked again |
 | `dms.archive_without_work` | 409 | hook `checkArchives`: an order would leave an archive with content without its unpacking |
 | `dms.archive_earlier_parts` | 409 | hook `checkArchives`: an order would leave an archive without `dms:UnpackPending` with parts of earlier content |
-| `dms.part_clone` | 409 | hook `onCloned` (since 0.7.0-alpha.16): a file of an archive or an image cloned without its whole (the clone would hang at the same whole as a second copy), or a loose image cloned |
+| `dms.part_clone` | 409 | hook `onCloned` (since 0.7.0-alpha.16): a file of an archive cloned without its archive (the clone would hang at the same archive as a second part at the same path) |
 | `dms.no_record` | 404 | `retry` (caller no clerk in the document's rooms), `dismiss`: the document has no record of that kind of work (`params.what`) |
 | `dms.no_module_room` | 404 | the module room `dms` is missing in this tenant |
 | `rights.denied` | 404 | `render`: the caller may not write the document's record or lacks `derive` on the document; `addParts`, `finishUnpack`: the caller may not write `dms:UnpackPending` at the archive or lacks `derive` on it; `retry`: the caller is no clerk in a room of the document (for a gone document: in the module room); `sweepRecords`: the caller is no clerk in the module room; `file`: the caller is no clerk in `room` or `from`, may not write a document that is not frozen, or may not write a loose image or part of the document (`params.at`); `releaseFromChannel`, `returnToChannel`, `releaseChannel`: the caller is no carrier of another module, the channel carries no type of the caller's module (or `dms` made it; for `releaseChannel` also: the caller cannot read the object or write its types), the caller may not write a loose object taken along, or (the kernel's answer to the caller's own operation, `params.art`) lacks `place` in `room` or `remove` in `from` |

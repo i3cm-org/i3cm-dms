@@ -31,16 +31,6 @@ fn document(id: &str, media: &str, texts: &[&str], refs: Value, attrs: Value, ty
     })
 }
 
-fn image(id: &str, refs: Value) -> Value {
-    json!({
-        "id": id,
-        "types": [ { "type": "dms:Image", "implied": false } ],
-        "parts": [ { "type": "dms:Image", "attributes": { "name": "p1.png" } } ],
-        "content": { "sha256": "cccc", "mediaType": "image/png", "size": 10, "filename": "p1.png" },
-        "references": refs,
-    })
-}
-
 fn run(f: &Fake, from: Option<&str>) -> Result<Value, String> {
     let mut params = json!({ "phase": "after", "on": "create", "type": "dms:Document", "id": ID, "op": "onCloned" });
     if let Some(s) = from {
@@ -72,12 +62,12 @@ fn a_create_that_is_no_clone_passes() {
 }
 
 /// A clone of a document gets the records new content gets: the content hook does not run for
-/// content taken over, so without the hook a clone would never be rendered. A clone that has `md`
-/// already gets its record with `hasMd`.
+/// content taken over, so without the hook a clone would never be rendered. It is rendered anew:
+/// its record says `hasMd = false` and the `md` taken over (whose images were not cloned) is ended
+/// in the same order, after the record is made. The records are not looked up.
 #[test]
-fn a_cloned_document_gets_its_own_rendering_record() {
-    let source = document(SOURCE, "application/pdf", &[], json!({}), json!({ "title": "a" }), &[]);
-    let f = Fake::new(document(ID, "application/pdf", &[], json!({}), json!({ "title": "a" }), &[])).with(SOURCE, source.clone());
+fn a_cloned_document_is_rendered_anew() {
+    let f = Fake::new(document(ID, "application/pdf", &[], json!({}), json!({ "title": "a" }), &[]));
     let out = run(&f, Some(SOURCE)).unwrap();
     assert_eq!(out["cloned"], true, "{out}");
     assert_eq!(out["content"]["records"], json!(["render"]), "{out}");
@@ -86,8 +76,11 @@ fn a_cloned_document_gets_its_own_rendering_record() {
     assert_eq!(create["types"][RR]["documentId"], ID);
     assert_eq!(create["types"][RR]["hasMd"], false);
     assert_eq!(create["types"][RR]["inputSha256"], "bbbb");
-    // nothing is written at the source
-    assert!(ops.iter().all(|o| o["id"] != SOURCE && o["to"] != SOURCE), "{ops:?}");
+    assert!(
+        ops.iter().all(|o| o["id"] != SOURCE && o["to"] != SOURCE),
+        "nothing at the source: {ops:?}"
+    );
+    assert!(f.queries.borrow().is_empty(), "no records looked up: {:?}", f.queries.borrow());
 
     let f = Fake::new(document(
         ID,
@@ -96,67 +89,101 @@ fn a_cloned_document_gets_its_own_rendering_record() {
         json!({}),
         json!({ "title": "a" }),
         &[],
-    ))
-    .with(SOURCE, source);
+    ));
     run(&f, Some(SOURCE)).unwrap();
     let ops = f.ops();
-    assert_eq!(ops.iter().find(|o| o["op"] == "create").unwrap()["types"][RR]["hasMd"], true);
-    // the texts taken over stay
+    let record = ops.iter().position(|o| o["op"] == "create").unwrap();
+    assert_eq!(ops[record]["types"][RR]["hasMd"], false);
+    let ended = ops
+        .iter()
+        .position(|o| o == &json!({ "op": "text", "id": ID, "textType": "dms:md", "content": null }));
+    assert!(ended.is_some_and(|e| e > record), "md ended after the record: {ops:?}");
+    assert_eq!(f.orders.borrow().len(), 1, "one order");
+
+    // a mail is not rendered: its texts stay
+    let mut mail = document(
+        ID,
+        "message/rfc822",
+        &["dms:md", "dms:mdplain"],
+        json!({}),
+        json!({ "title": "a" }),
+        &[],
+    );
+    mail["content"]["mediaType"] = json!("message/rfc822");
+    let f = Fake::new(mail);
+    run(&f, Some(SOURCE)).unwrap();
+    assert!(f.ops().iter().all(|o| o["op"] != "text"), "{:?}", f.ops());
+}
+
+/// A clone of an archive is unpacked anew: the kernel leaves the work type (a `@noFreeze` facet)
+/// and the log (`@noClone`) out, so the hook attaches the work for the clone's content; otherwise
+/// the transaction hook `checkArchives` would refuse the clone. Its table of contents stays until
+/// the unpacking replaces it.
+#[test]
+fn a_cloned_archive_is_unpacked_anew() {
+    let f = Fake::new(document(
+        ID,
+        "application/zip",
+        &["dms:md"],
+        json!({}),
+        json!({ "title": "a" }),
+        &[],
+    ));
+    let out = run(&f, Some(SOURCE)).unwrap();
+    assert!(out["content"]["records"].as_array().unwrap().contains(&json!("unpack")), "{out}");
+    let ops = f.ops();
+    let attach = ops.iter().find(|o| o["op"] == "attach").expect("the work");
+    assert_eq!(
+        attach,
+        &json!({ "op": "attach", "id": ID, "type": "dms:UnpackPending", "values": { "sha256": "bbbb" } })
+    );
     assert!(ops.iter().all(|o| o["op"] != "text"), "{ops:?}");
 }
 
-/// A clone of an archive whose unpacking was still open: the kernel leaves the work type out (it is
-/// marked `@noFreeze`), so the hook attaches it for the clone's content; otherwise the
-/// transaction hook `checkArchives` would refuse the clone. An archive whose log of the same
-/// content came along (with its parts) gets no work.
+/// An archive inside an archive, cloned with the outer one: it gets the id of the outer clone and
+/// its own unpacking, in one order.
 #[test]
-fn a_cloned_archive_gets_its_unpacking() {
-    let source = document(
-        SOURCE,
+fn a_nested_archive_cloned_with_its_whole() {
+    let attrs = json!({ "title": "inner.zip", "archiveId": ARCHIVE, "archivePath": "inner.zip", "archiveSha256": "aaaa" });
+    let outer = document(
+        ARCHIVE_CLONE,
         "application/zip",
         &[],
         json!({}),
-        json!({ "title": "a" }),
-        &[("dms:UnpackPending", json!({ "sha256": "bbbb" }))],
+        json!({ "title": "outer.zip" }),
+        &[],
     );
-    let f = Fake::new(document(ID, "application/zip", &[], json!({}), json!({ "title": "a" }), &[])).with(SOURCE, source);
+    let mut outer = outer;
+    outer["content"]["sha256"] = json!("aaaa");
+    let f = Fake::new(document(
+        ID,
+        "application/zip",
+        &[],
+        json!({ "container": [ARCHIVE_CLONE] }),
+        attrs,
+        &[],
+    ))
+    .with(ARCHIVE_CLONE, outer);
     let out = run(&f, Some(SOURCE)).unwrap();
-    assert!(out["content"]["records"].as_array().unwrap().contains(&json!("unpack")), "{out}");
-    let attach = f.ops().into_iter().find(|o| o["op"] == "attach").expect("the work");
-    assert_eq!(attach["id"], ID);
-    assert_eq!(attach["type"], "dms:UnpackPending");
-    assert_eq!(attach["values"]["sha256"], "bbbb");
-
-    let log = (
-        "dms:UnpackLog",
-        json!({ "sha256": "bbbb", "tool": "t", "at": "2026-12-01T00:00:00Z", "partCount": 2, "byteCount": 9 }),
+    assert_eq!(out["archiveId"], "set", "{out}");
+    let ops = f.ops();
+    assert_eq!(
+        ops[0],
+        json!({ "op": "update", "id": ID, "types": { "dms:Document": { "archiveId": ARCHIVE_CLONE } } })
     );
-    let source = document(
-        SOURCE,
-        "application/zip",
-        &[],
-        json!({}),
-        json!({ "title": "a" }),
-        std::slice::from_ref(&log),
+    assert!(
+        ops.iter().any(|o| o["op"] == "attach" && o["type"] == "dms:UnpackPending"),
+        "{ops:?}"
     );
-    let f = Fake::new(document(ID, "application/zip", &[], json!({}), json!({ "title": "a" }), &[log])).with(SOURCE, source);
-    run(&f, Some(SOURCE)).unwrap();
-    assert!(f.ops().iter().all(|o| o["op"] != "attach"), "{:?}", f.ops());
+    assert_eq!(f.orders.borrow().len(), 1, "one order");
 }
 
-/// A part cloned with its archive hangs at the clone of the archive; its `archiveId` is set to the
-/// clone's id, so that a search of the clone's parts finds it.
+/// A part cloned with its archive hangs at the clone of the archive while its `archiveId` names the
+/// source's archive: set to the clone's id in the order of the content work, without reading the
+/// source.
 #[test]
 fn a_part_cloned_with_its_archive_names_the_clone() {
     let attrs = json!({ "title": "p", "archiveId": ARCHIVE, "archivePath": "a/p.pdf", "archiveSha256": "aaaa" });
-    let source = document(
-        SOURCE,
-        "application/pdf",
-        &[],
-        json!({ "container": [ARCHIVE] }),
-        attrs.clone(),
-        &[],
-    );
     let f = Fake::new(document(
         ID,
         "application/pdf",
@@ -164,8 +191,7 @@ fn a_part_cloned_with_its_archive_names_the_clone() {
         json!({ "container": [ARCHIVE_CLONE] }),
         attrs,
         &[],
-    ))
-    .with(SOURCE, source);
+    ));
     let out = run(&f, Some(SOURCE)).unwrap();
     assert_eq!(out["archiveId"], "set", "{out}");
     let ops = f.ops();
@@ -176,13 +202,23 @@ fn a_part_cloned_with_its_archive_names_the_clone() {
     // path and hash of the archive's content stay: the clone of the archive has the same content
     assert!(ops[0]["types"]["dms:Document"].get("archivePath").is_none());
     assert!(ops.iter().any(|o| o["op"] == "create"), "and its record: {ops:?}");
+    assert_eq!(f.orders.borrow().len(), 1, "one order");
 }
 
 /// A file of an archive cloned alone would hang at the same archive as a second part at the same
-/// path: refused, nothing written.
+/// path: refused, nothing written. Its `archiveId` tells; a part without one is judged by its
+/// source, and a source the carrier cannot read is not judged.
 #[test]
 fn a_part_is_cloned_only_with_its_archive() {
     let attrs = json!({ "title": "p", "archiveId": ARCHIVE, "archivePath": "a/p.pdf" });
+    let f = Fake::new(document(ID, "application/pdf", &[], json!({ "container": [ARCHIVE] }), attrs, &[]));
+    let e = run(&f, Some(SOURCE)).unwrap_err();
+    assert_eq!(error_id(&e), "dms.part_clone", "{e}");
+    assert_eq!(crate::status_of("dms.part_clone"), 409);
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+
+    // without `archiveId`: the source's archive decides
+    let attrs = json!({ "title": "p", "archivePath": "a/p.pdf" });
     let source = document(
         SOURCE,
         "application/pdf",
@@ -191,11 +227,30 @@ fn a_part_is_cloned_only_with_its_archive() {
         attrs.clone(),
         &[],
     );
-    let f = Fake::new(document(ID, "application/pdf", &[], json!({ "container": [ARCHIVE] }), attrs, &[])).with(SOURCE, source);
-    let e = run(&f, Some(SOURCE)).unwrap_err();
-    assert_eq!(error_id(&e), "dms.part_clone", "{e}");
-    assert_eq!(crate::status_of("dms.part_clone"), 409);
-    assert!(f.ops().is_empty(), "{:?}", f.ops());
+    let f = Fake::new(document(
+        ID,
+        "application/pdf",
+        &[],
+        json!({ "container": [ARCHIVE] }),
+        attrs.clone(),
+        &[],
+    ))
+    .with(SOURCE, source.clone());
+    assert_eq!(error_id(&run(&f, Some(SOURCE)).unwrap_err()), "dms.part_clone");
+    let f = Fake::new(document(
+        ID,
+        "application/pdf",
+        &[],
+        json!({ "container": [ARCHIVE_CLONE] }),
+        attrs.clone(),
+        &[],
+    ))
+    .with(SOURCE, source);
+    assert_eq!(run(&f, Some(SOURCE)).unwrap()["archiveId"], "set");
+    // a source the carrier cannot read: not judged, the part takes its whole's id
+    let f = Fake::new(document(ID, "application/pdf", &[], json!({ "container": [ARCHIVE] }), attrs, &[]));
+    let out = run(&f, Some(SOURCE)).unwrap();
+    assert_eq!(out["archiveId"], "set", "{out}");
 }
 
 /// A loose part of a frozen archive cloned: `containerOf` and `looseOf` are not taken over, so the
@@ -203,15 +258,7 @@ fn a_part_is_cloned_only_with_its_archive() {
 #[test]
 fn a_cloned_loose_part_is_a_document_of_its_own() {
     let attrs = json!({ "title": "p", "archiveId": ARCHIVE, "archivePath": "a/p.pdf", "archiveSha256": "aaaa" });
-    let source = document(
-        SOURCE,
-        "application/pdf",
-        &[],
-        json!({ "containerOf": [ARCHIVE] }),
-        json!({ "title": "p", "archiveId": ARCHIVE, "looseOf": ARCHIVE }),
-        &[],
-    );
-    let f = Fake::new(document(ID, "application/pdf", &[], json!({}), attrs, &[])).with(SOURCE, source);
+    let f = Fake::new(document(ID, "application/pdf", &[], json!({}), attrs, &[]));
     let out = run(&f, Some(SOURCE)).unwrap();
     assert_eq!(out["archiveId"], "cleared", "{out}");
     assert_eq!(
@@ -219,28 +266,48 @@ fn a_cloned_loose_part_is_a_document_of_its_own() {
         json!({ "op": "update", "id": ID, "types": { "dms:Document": { "archiveId": null, "archiveSha256": null, "archivePath": null } } })
     );
     // a plain document clone has nothing of an archive to clear
-    let f = Fake::new(document(ID, "application/pdf", &[], json!({}), json!({ "title": "a" }), &[])).with(
-        SOURCE,
-        document(SOURCE, "application/pdf", &[], json!({}), json!({ "title": "a" }), &[]),
-    );
+    let f = Fake::new(document(ID, "application/pdf", &[], json!({}), json!({ "title": "a" }), &[]));
     let out = run(&f, Some(SOURCE)).unwrap();
     assert!(out.get("archiveId").is_none(), "{out}");
     assert!(f.ops().iter().all(|o| o["op"] != "update"), "{:?}", f.ops());
 }
 
-/// An image comes along with the clone of its document; cloned alone it would be a second image of
-/// the same name at the same document (and a loose image belongs to its frozen document): refused.
+/// A clone in the room of a channel whose switch `einvoiceDetection` is on gets the reading of
+/// e-invoices like a new document there (the log of the source is not taken over).
 #[test]
-fn an_image_is_cloned_only_with_its_document() {
-    let along = Fake::new(image(ID, json!({ "document": [ARCHIVE_CLONE] }))).with(SOURCE, image(SOURCE, json!({ "document": [ARCHIVE] })));
-    assert_eq!(run(&along, Some(SOURCE)).unwrap(), json!({ "cloned": true }));
-    assert!(along.ops().is_empty(), "{:?}", along.ops());
+fn a_clone_in_a_detecting_channel_room_gets_the_einvoice_work() {
+    let mut v = document(ID, "application/pdf", &[], json!({}), json!({ "title": "Invoice" }), &[]);
+    v["rooms"] = json!(["room-ch"]);
+    let channel = json!({ "id": "ch-1", "types": [ { "type": "dms:Channel" } ],
+        "parts": [ { "type": "dms:Channel", "attributes": { "name": "Invoices", "kind": "mailbox", "state": "active", "einvoiceDetection": true } } ],
+        "references": { "channelRoom": ["room-ch"] } });
+    let room = json!({ "id": "room-ch", "types": [ { "type": "base:Room" } ], "references": { "channel": ["ch-1"] } });
+    let f = Fake::new(v).with("ch-1", channel).with("room-ch", room);
+    let out = run(&f, Some(SOURCE)).unwrap();
+    assert!(out["content"]["records"].as_array().unwrap().contains(&json!("einvoice")), "{out}");
+    assert!(
+        f.ops()
+            .contains(&json!({ "op": "attach", "id": ID, "type": "dms:EInvoicePending", "values": { "einvoiceSha256": "bbbb" } }))
+    );
+}
 
-    let alone = Fake::new(image(ID, json!({ "document": [ARCHIVE] }))).with(SOURCE, image(SOURCE, json!({ "document": [ARCHIVE] })));
-    assert_eq!(error_id(&run(&alone, Some(SOURCE)).unwrap_err()), "dms.part_clone");
-    let loose = Fake::new(image(ID, json!({ "of": [ARCHIVE] }))).with(SOURCE, image(SOURCE, json!({ "of": [ARCHIVE] })));
-    assert_eq!(error_id(&run(&loose, Some(SOURCE)).unwrap_err()), "dms.part_clone");
-    assert!(alone.ops().is_empty() && loose.ops().is_empty());
+/// A clone whose order gives `contentPending` in `types` (values the clone operation gives are in
+/// `op.types` of the create hooks): refused by `guardDocument` for anyone but the module.
+#[test]
+fn a_clone_cannot_give_the_mark_of_new_content() {
+    let params = json!({ "phase": "before", "on": "create", "type": "dms:Document", "clonedFrom": SOURCE,
+        "op": { "op": "create", "ref": "c", "room": "room-a", "types": { "dms:Document": { "title": "a", "contentPending": "application/pdf" } } } });
+    assert!(crate::content::gives_content_pending(&params));
+    let caller = Fake {
+        me: "clerk-1".into(),
+        ..Default::default()
+    };
+    let e = crate::guard_document(&caller, &Fake::default(), &["carrier-1".to_string()], &params).unwrap_err();
+    assert_eq!(error_id(&e), "dms.document_managed", "{e}");
+    // without it (the attribute is not taken over) the guard has nothing to look at
+    let mut plain = params.clone();
+    plain["op"]["types"]["dms:Document"] = json!({ "title": "a" });
+    assert!(!crate::content::gives_content_pending(&plain));
 }
 
 /// `i3cm/types/documents.ts` with every run of white space made one space.
@@ -280,23 +347,23 @@ fn name_of(decl: &str) -> &str {
 /// The clone marks of the module's types, as the developer documentation lists them:
 /// - `@notClonable` on what a copy would break or falsify: the channel (its room takes one channel,
 ///   its released documents one channel each, its readers' rights and the room's filing rule come
-///   from the module), the records and the failure marks of the upgrade (a second work item for the
-///   same document);
-/// - `@noClone` on the facets of earlier versions and on the log of a reading whose data lies with
-///   the source in another module;
+///   from the module), the images (a clone is rendered anew; a clerk may not create images), the
+///   records and the failure marks of the upgrade (a second work item for the same document);
+/// - `@noClone` on the facets of earlier versions and on the logs (a clone is unpacked and read
+///   anew; a clerk may not create them);
 /// - no mark on the work types: they are `@noFreeze` facets, which a clone leaves out by default;
-/// - documents, binders, images and the logs of unpacking clonable.
+/// - documents and binders clonable: a clone needs `create` on these types only.
 #[test]
 fn the_types_carry_their_clone_marks() {
     let types = types();
-    for class in ["Channel", "RenderRecord", "UnpackRecord", "UpgradeFailure"] {
+    for class in ["Channel", "Image", "RenderRecord", "UnpackRecord", "UpgradeFailure"] {
         assert!(
             deco_of(&types, class).contains("@notClonable"),
             "{class}: {}",
             deco_of(&types, class)
         );
     }
-    for class in ["Rendition", "UnpackAttempt", "EInvoiceLog"] {
+    for class in ["Rendition", "UnpackAttempt", "EInvoiceLog", "UnpackLog"] {
         let d = deco_of(&types, class);
         assert!(d.contains("@noClone") && d.contains("@requires(Document)"), "{class}: {d}");
     }
@@ -308,15 +375,7 @@ fn the_types_carry_their_clone_marks() {
         );
         assert!(!d.contains("@noClone"), "{class}: the default leaves it out: {d}");
     }
-    for class in [
-        "Document",
-        "Binder",
-        "Image",
-        "UnpackLog",
-        "ChannelFault",
-        "RejectedCases",
-        "ScanSource",
-    ] {
+    for class in ["Document", "Binder", "ChannelFault", "RejectedCases", "ScanSource"] {
         let d = deco_of(&types, class);
         assert!(!d.contains("@noClone") && !d.contains("@notClonable"), "{class}: {d}");
     }
@@ -364,14 +423,14 @@ fn the_types_carry_their_clone_marks() {
     );
 }
 
-/// The hook is declared after creates of documents and images, as a hook operation that
+/// The hook is declared after creates of documents, as a hook operation that
 /// impersonates the carrier `system`.
 #[test]
 fn the_clone_hook_is_declared() {
     let flat = super::module_flat();
     assert!(flat.contains(r#"{ name: "onCloned", impersonates: ["system"], hookOnly: true }"#));
     assert!(flat.contains(r#"{ type: "dms:Document", on: "create", phase: "after", op: "onCloned" }"#));
-    assert!(flat.contains(r#"{ type: "dms:Image", on: "create", phase: "after", op: "onCloned" }"#));
+    assert!(!flat.contains(r#"{ type: "dms:Image", on: "create""#), "images are not clonable");
     let component = include_str!("../../../component/src/lib.rs");
     assert!(component.contains("dms_logic::on_cloned_at(&Kernel(&system), &params, Some(&now()))"));
 }

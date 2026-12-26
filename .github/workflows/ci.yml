@@ -33,10 +33,11 @@ jobs:
         https://github.com/i3cm-org/i3cm-tasks/releases/download/v0.7.0-alpha.11/tasks-0.7.0-alpha.11.tar.gz 1dbbc0d0c70160b684bdf82280664aa1dcfd272a7f1182db43db2c8b2c94126a
 
   # Loads the module's part into the kernel's model, whose checks (hook ends, paths, profiles)
-  # typecat leaves to the kernel. minKernel in i3cm/module.ts, kernel-ref above, the kernel tag
-  # here and the rev of i3cm-core in tools/catalog-check/Cargo.toml name the same release (a
-  # pre-release tag v<minKernel>-<pre> counts as release minKernel); the job fails when they drift
-  # apart.
+  # typecat leaves to the kernel. minKernel in i3cm/module.ts, kernel-ref above, the kernel ref
+  # (tag or commit) here and the rev of i3cm-core in tools/catalog-check/Cargo.toml name the same
+  # release (a pre-release tag v<minKernel>-<pre>, or a commit whose workspace version is one,
+  # counts as release minKernel); the job fails when they drift apart. It then asks the model for
+  # the module's clone rules.
   kernel-model:
     runs-on: ubuntu-latest
     steps:
@@ -56,7 +57,7 @@ jobs:
         run: |
           want=$(sed -n 's/^i3cm-core = .*rev = "\([0-9a-f]*\)".*/\1/p' tools/catalog-check/Cargo.toml)
           have=$(git -C .i3cm-kernel rev-parse HEAD)
-          [ "$want" = "$have" ] || { echo "::error::tools/catalog-check uses $want, the kernel tag is $have"; exit 1; }
+          [ "$want" = "$have" ] || { echo "::error::tools/catalog-check uses $want, the kernel checked out is $have"; exit 1; }
           # minKernel may name a pre-release (0.13.0-beta.1); the release both belong to is compared,
           # so the pin may stay on an earlier pre-release or a commit of it until the one named is
           # tagged: this job loads the catalog, not the component. A commit is judged by the
