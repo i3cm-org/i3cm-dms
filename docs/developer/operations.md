@@ -283,7 +283,7 @@ decides.
 |---|---|---|
 | `retry` `render` | the images and loose images of the document | refused: `dms.open_tasks` (409), nothing written |
 | `retry` `unpack` | the parts and loose parts (and the images that go with a part) | refused: `dms.open_tasks` (409), nothing of the call deleted; parts deleted by earlier calls of the same `retry` stay deleted |
-| `render` | the images of the earlier `md` | kept, named in `referenced`: the renderer cannot close the task |
+| `render` | the images of the earlier `md` | kept, named in `referenced`: the renderer cannot close the task; the kept image stays in the document's `images` beside the new ones |
 | hook `onContent` | the images of the earlier content | kept, named in `referenced` (`count` 0, `moreHidden`): the content write goes through |
 | `addParts` | parts replaced by an upload | kept as a frozen part, named in `referenced`; the new part is created beside it |
 | `finishUnpack`, `upgradeStock` (step `openRuns`) | parts of earlier content | kept as a frozen part, named in `referenced` |
