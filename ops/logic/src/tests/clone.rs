@@ -206,51 +206,38 @@ fn a_part_cloned_with_its_archive_names_the_clone() {
 }
 
 /// A file of an archive cloned alone would hang at the same archive as a second part at the same
-/// path: refused, nothing written. Its `archiveId` tells; a part without one is judged by its
-/// source, and a source the carrier cannot read is not judged.
+/// path: refused, nothing written. The kernel's marker tells: only the object the clone operation
+/// names gets `op.ref`. Values the clone gives (an `archiveId` of another archive in `types`) do
+/// not hide it; a part cloned along with its archive has no `ref` and passes. The source is not
+/// read.
 #[test]
 fn a_part_is_cloned_only_with_its_archive() {
+    let named = |f: &Fake| {
+        on_cloned(
+            f,
+            &json!({ "phase": "after", "on": "create", "type": "dms:Document", "id": ID, "clonedFrom": SOURCE,
+                     "op": { "op": "create", "ref": "c", "room": "room-a", "types": {} } }),
+        )
+    };
+    for archive_id in [json!(ARCHIVE), json!(ARCHIVE_CLONE), Value::Null] {
+        let attrs = json!({ "title": "p", "archiveId": archive_id, "archivePath": "a/p.pdf" });
+        let f = Fake::new(document(ID, "application/pdf", &[], json!({ "container": [ARCHIVE] }), attrs, &[]));
+        let e = named(&f).unwrap_err();
+        assert_eq!(error_id(&e), "dms.part_clone", "{archive_id}: {e}");
+        assert!(f.ops().is_empty(), "{:?}", f.ops());
+    }
+    assert_eq!(crate::status_of("dms.part_clone"), 409);
+    // a part cloned along (no `ref`) whose `archiveId` happens to name the archive it hangs at
     let attrs = json!({ "title": "p", "archiveId": ARCHIVE, "archivePath": "a/p.pdf" });
     let f = Fake::new(document(ID, "application/pdf", &[], json!({ "container": [ARCHIVE] }), attrs, &[]));
-    let e = run(&f, Some(SOURCE)).unwrap_err();
-    assert_eq!(error_id(&e), "dms.part_clone", "{e}");
-    assert_eq!(crate::status_of("dms.part_clone"), 409);
-    assert!(f.ops().is_empty(), "{:?}", f.ops());
-
-    // without `archiveId`: the source's archive decides
-    let attrs = json!({ "title": "p", "archivePath": "a/p.pdf" });
-    let source = document(
-        SOURCE,
-        "application/pdf",
-        &[],
-        json!({ "container": [ARCHIVE] }),
-        attrs.clone(),
-        &[],
-    );
-    let f = Fake::new(document(
-        ID,
-        "application/pdf",
-        &[],
-        json!({ "container": [ARCHIVE] }),
-        attrs.clone(),
-        &[],
-    ))
-    .with(SOURCE, source.clone());
-    assert_eq!(error_id(&run(&f, Some(SOURCE)).unwrap_err()), "dms.part_clone");
-    let f = Fake::new(document(
-        ID,
-        "application/pdf",
-        &[],
-        json!({ "container": [ARCHIVE_CLONE] }),
-        attrs.clone(),
-        &[],
-    ))
-    .with(SOURCE, source);
-    assert_eq!(run(&f, Some(SOURCE)).unwrap()["archiveId"], "set");
-    // a source the carrier cannot read: not judged, the part takes its whole's id
-    let f = Fake::new(document(ID, "application/pdf", &[], json!({ "container": [ARCHIVE] }), attrs, &[]));
-    let out = run(&f, Some(SOURCE)).unwrap();
-    assert_eq!(out["archiveId"], "set", "{out}");
+    let mut p = json!({ "id": ID, "clonedFrom": SOURCE, "op": { "op": "create", "room": "room-a", "types": {} } });
+    assert!(on_cloned(&f, &p).unwrap().get("archiveId").is_none());
+    // `ref: null` is no ref
+    p["op"]["ref"] = Value::Null;
+    assert!(on_cloned(&f, &p).is_ok());
+    // a document the operation names that lies in no archive passes
+    let f = Fake::new(document(ID, "application/pdf", &[], json!({}), json!({ "title": "a" }), &[]));
+    assert_eq!(named(&f).unwrap()["cloned"], true);
 }
 
 /// A loose part of a frozen archive cloned: `containerOf` and `looseOf` are not taken over, so the

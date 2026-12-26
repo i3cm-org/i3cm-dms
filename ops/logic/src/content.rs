@@ -114,7 +114,6 @@ pub fn on_content_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resu
 /// looked up), and a clone that gets a rendering record is rendered anew, so its taken-over `md`
 /// is ended in the same order (its images, parts of the source, are not cloned).
 pub(crate) fn work(host: &dyn Host, id: &str, view: &Value, now: Option<&str>, clone: Option<Vec<Value>>) -> Result<Value, String> {
-    let view = view.clone();
     if !view.get("content").is_some_and(Value::is_object) {
         return match clone {
             Some(ops) if !ops.is_empty() => {
@@ -125,7 +124,7 @@ pub(crate) fn work(host: &dyn Host, id: &str, view: &Value, now: Option<&str>, c
         };
     }
     let is_clone = clone.is_some();
-    let media = if is_mail(&view) { None } else { record_media_type(&view) };
+    let media = if is_mail(view) { None } else { record_media_type(view) };
     let wants_render = renderable(media.as_deref());
     let wants_unpack = unpackable(media.as_deref());
     let (renders, unpacks) = if is_clone {
@@ -134,18 +133,18 @@ pub(crate) fn work(host: &dyn Host, id: &str, view: &Value, now: Option<&str>, c
         (find_records(host, RENDER_RECORD, id)?, find_records(host, UNPACK_RECORD, id)?)
     };
 
-    let new_hash = content_sha(&view).filter(|_| !is_mail(&view));
-    let other_method = new_hash.is_some() && compared_hash(&view).is_none();
-    let render_input = renders.first().map(|(_, rv)| judge(rv, RENDER_RECORD, &view));
+    let new_hash = content_sha(view).filter(|_| !is_mail(view));
+    let other_method = new_hash.is_some() && compared_hash(view).is_none();
+    let render_input = renders.first().map(|(_, rv)| judge(rv, RENDER_RECORD, view));
     // the content the unpacking is on: the work type, the log, else a record of an earlier version
-    let unpack_input = match pending_sha(&view).or_else(|| log_sha(&view)) {
+    let unpack_input = match pending_sha(view).or_else(|| log_sha(view)) {
         Some(on) => new_hash.map(|h| if on.eq_ignore_ascii_case(h) { Input::Same } else { Input::Other }),
-        None => unpacks.first().map(|(_, uv)| judge(uv, UNPACK_RECORD, &view)),
+        None => unpacks.first().map(|(_, uv)| judge(uv, UNPACK_RECORD, view)),
     };
     let replaced = render_input == Some(Input::Other) || unpack_input == Some(Input::Other);
     // the same content under another media type: the rendering starts again
     let media_changed = !replaced
-        && compared_hash(&view).is_some()
+        && compared_hash(view).is_some()
         && renders.first().is_some_and(|(_, rv)| {
             attribute(rv, RENDER_RECORD, "mediaType").and_then(Value::as_str) != Some(media.as_deref().unwrap_or(""))
         });
@@ -157,11 +156,11 @@ pub(crate) fn work(host: &dyn Host, id: &str, view: &Value, now: Option<&str>, c
     // records' again (earlier content back before they caught up): what was derived from them is
     // ended, so they are stale all the same; without records the mark has nothing to wait for
     let had = !renders.is_empty() || !unpacks.is_empty();
-    let marked = pending_media(&view).is_some();
+    let marked = pending_media(view).is_some();
     let pending = had && (replaced || media_changed || marked);
     if pending {
         let mark = media.as_deref().unwrap_or(UNKNOWN_MEDIA);
-        if pending_media(&view) != Some(mark) {
+        if pending_media(view) != Some(mark) {
             ops.push(json!({ "op": "update", "id": id, "types": { DOCUMENT: { CONTENT_PENDING: mark } } }));
         }
     } else if marked {
@@ -172,7 +171,7 @@ pub(crate) fn work(host: &dyn Host, id: &str, view: &Value, now: Option<&str>, c
     // this order, and the hook creates a missing record of a renderable document itself; created
     // here first, the hook finds it
     // a clone is rendered anew: its `md` links images of the source, which are not cloned
-    let has_md = has_text(&view, TEXT_MD) && !replaced && !media_changed && !is_clone;
+    let has_md = has_text(view, TEXT_MD) && !replaced && !media_changed && !is_clone;
     let mut created = vec![];
     // an archive that contains itself, or lies too deep, got a log instead of the work
     let mut skipped: Option<&str> = None;
@@ -193,7 +192,7 @@ pub(crate) fn work(host: &dyn Host, id: &str, view: &Value, now: Option<&str>, c
     }
 
     if replaced || media_changed || (is_clone && created.contains(&"render")) {
-        ops.extend(crate::mdplain::end_md_texts(id, &view));
+        ops.extend(crate::mdplain::end_md_texts(id, view));
     }
     // the images of the earlier `md` are derived from the earlier content: they go with it
     // a frozen image cannot be deleted: kept and counted, as in `render`, so that it never stops
@@ -202,7 +201,7 @@ pub(crate) fn work(host: &dyn Host, id: &str, view: &Value, now: Option<&str>, c
     let mut images_kept = 0;
     let mut referenced = crate::blocked::Blocked::default();
     if replaced {
-        for image in all_ends(host, id, &view, END_IMAGES)? {
+        for image in all_ends(host, id, view, END_IMAGES)? {
             match host.get(&image) {
                 Ok(iv) if is_frozen(&iv) => images_kept += 1,
                 Err(e) if crate::is_not_found(&e) => {}
@@ -220,56 +219,56 @@ pub(crate) fn work(host: &dyn Host, id: &str, view: &Value, now: Option<&str>, c
             ops.extend(crate::task::delete_ops(image, iv));
         }
     }
-    let has_parts = !listed(&view, END_PARTS).is_empty() || !listed(&view, END_LOOSE_PARTS).is_empty();
+    let has_parts = !listed(view, END_PARTS).is_empty() || !listed(view, END_LOOSE_PARTS).is_empty();
     if replaced {
-        if !listed(&view, END_DUPLICATE).is_empty() {
+        if !listed(view, END_DUPLICATE).is_empty() {
             ops.push(json!({ "op": "unlink", "id": id, "end": END_DUPLICATE }));
         }
         // what earlier versions attached to the document
         for t in [RENDITION, UNPACK] {
-            if has_type(&view, t) {
+            if has_type(view, t) {
                 ops.push(json!({ "op": "detach", "id": id, "type": t }));
             }
         }
-        if attribute(&view, DOCUMENT, "unpackState").is_some() {
+        if attribute(view, DOCUMENT, "unpackState").is_some() {
             ops.push(json!({ "op": "update", "id": id, "types": { DOCUMENT: { "unpackState": null } } }));
         }
     }
 
     // the unpacking of an archive that is not frozen: the work type for the current content; an
     // archive of an earlier version with its record is left to `upgradeStock` unless replaced
-    if !is_frozen(&view) && !is_mail(&view) {
+    if !is_frozen(view) && !is_mail(view) {
         if let (true, Some(sha)) = (wants_unpack, new_hash) {
-            let stock = !is_pending(&view) && log_sha(&view).is_none() && !unpacks.is_empty();
-            if let Some(note) = crate::unpack::above(host, id, &view, sha)?.note() {
+            let stock = !is_pending(view) && log_sha(view).is_none() && !unpacks.is_empty();
+            if let Some(note) = crate::unpack::above(host, id, view, sha)?.note() {
                 // an archive that contains itself, or one too deep in other archives: a log of its
                 // content instead of the work, and the work of earlier content ended (the log
                 // first, so the detach hook finds it)
-                if let Some(op) = skip_log(id, &view, sha, now, note) {
+                if let Some(op) = skip_log(id, view, sha, now, note) {
                     ops.push(op);
                     skipped = Some(note);
                 }
-                if is_pending(&view) && !has_failure(&view) {
+                if is_pending(view) && !has_failure(view) {
                     ops.push(detach_pending(id));
                 }
-            } else if skip_note(&view, sha).is_some() && !is_pending(&view) {
+            } else if skip_note(view, sha).is_some() && !is_pending(view) {
                 // a log written instead of the work that no longer holds (what lies above
                 // changed): the work as for a fresh archive, the stale log detached
                 ops.extend(rearm(id, sha));
                 created.push("unpack");
             } else if (!stock || replaced)
-                && let Some(op) = pending_for(id, &view, sha)
+                && let Some(op) = pending_for(id, view, sha)
             {
                 ops.push(op);
                 created.push("unpack");
             }
-        } else if !wants_unpack && is_pending(&view) && !has_failure(&view) {
+        } else if !wants_unpack && is_pending(view) && !has_failure(view) {
             ops.push(detach_pending(id));
         }
     }
 
     // the reading of e-invoices in a channel whose switch is on: the work for the current content
-    let (einvoice_ops, einvoice) = crate::einvoice::hook_ops(host, id, &view, media.as_deref(), new_hash)?;
+    let (einvoice_ops, einvoice) = crate::einvoice::hook_ops(host, id, view, media.as_deref(), new_hash)?;
     ops.extend(einvoice_ops);
     if einvoice {
         created.push("einvoice");
@@ -277,7 +276,7 @@ pub(crate) fn work(host: &dyn Host, id: &str, view: &Value, now: Option<&str>, c
 
     if ops.is_empty() {
         return Ok(unchanged(if new_hash.is_none() {
-            if is_mail(&view) { "mail" } else { "no hash" }
+            if is_mail(view) { "mail" } else { "no hash" }
         } else if other_method {
             "hash of another method"
         } else {

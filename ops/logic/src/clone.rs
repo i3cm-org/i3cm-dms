@@ -6,12 +6,12 @@
 //! content hook gives a new document, in one order:
 //!
 //! 1. **A part is cloned with its whole only.** The kernel hangs the clone of a part at the same
-//!    whole: a file of an archive cloned alone would be a second part at the same path. A part
-//!    cloned with its archive hangs at the clone of the archive while its `archiveId` still names
-//!    the source's archive; a part whose `container` is the archive its `archiveId` names was cloned
-//!    alone and is refused with `dms.part_clone`. Only a part without `archiveId` (stored before
-//!    the module kept it) needs the source read to tell. The clone of a loose part (`containerOf`
-//!    and `looseOf` are not taken over) is a document of its own. Images are `@notClonable`: left
+//!    whole: a file of an archive cloned alone would be a second part at the same path. The kernel
+//!    gives `op.ref` (the local name of the clone operation) only to the object the operation
+//!    names, not to the parts cloned along with it: a document with `container` and `op.ref` is a
+//!    part cloned alone and is refused with `dms.part_clone`, whatever values the clone gives
+//!    (`archiveId` in `types`, say). The source is not read. The clone of a loose part
+//!    (`containerOf` and `looseOf` are not taken over) is a document of its own. Images are `@notClonable`: left
 //!    out of a clone of their document, and refused by the kernel when cloned alone.
 //! 2. **The archive's id at its parts.** `archiveId` repeats the id of the whole: a part cloned with
 //!    its archive gets the id of the clone of the archive. A clone that lies in no archive (the
@@ -30,7 +30,7 @@
 use serde_json::{Value, json};
 
 use crate::view::{attribute, listed};
-use crate::{DOCUMENT, END_CONTAINER, END_CONTAINER_OF, Host, error, is_not_found};
+use crate::{DOCUMENT, END_CONTAINER, END_CONTAINER_OF, Host, error};
 
 /// Attributes that tie a document to its archive.
 const ARCHIVE_ATTRIBUTES: [&str; 3] = ["archiveId", "archiveSha256", "archivePath"];
@@ -38,7 +38,7 @@ const ARCHIVE_ATTRIBUTES: [&str; 3] = ["archiveId", "archiveSha256", "archivePat
 /// The hook after a create of a document; nothing to do for an object that is no clone. `now`
 /// (RFC 3339) is the time a log written instead of the work bears, as in the content hook.
 pub fn on_cloned_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Result<Value, String> {
-    let Some(from) = params.get("clonedFrom").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+    let Some(_from) = params.get("clonedFrom").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
         return Ok(json!({ "cloned": false }));
     };
     let id = params.get("id").and_then(Value::as_str).ok_or_else(|| {
@@ -55,16 +55,8 @@ pub fn on_cloned_at(host: &dyn Host, params: &Value, now: Option<&str>) -> Resul
     let mut values = serde_json::Map::new();
     match &container {
         Some(c) => {
-            let alone = match archive_id {
-                Some(a) => a == c,
-                // a part without `archiveId`: its source tells; a source the carrier cannot read
-                // is not judged
-                None => match host.get(from) {
-                    Ok(s) => listed(&s, END_CONTAINER).first() == Some(c),
-                    Err(e) if is_not_found(&e) => false,
-                    Err(e) => return Err(e),
-                },
-            };
+            // the object the clone operation names carries its `ref`; the parts cloned along do not
+            let alone = params["op"].get("ref").is_some_and(|r| !r.is_null());
             if alone {
                 return Err(error(
                     "dms.part_clone",

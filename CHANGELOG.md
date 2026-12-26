@@ -33,6 +33,10 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
     `archiveRun` (deprecated). `contentHash` is taken over: another module may keep its key there.
   - No value of the module is unique per room or tenant: a clone into the room of its source does
     not collide; it is stored like every duplicate and is not marked `duplicateOf` its source.
+  - A task on a document (module tasks): with tasks up to 0.8.0-alpha.3 it is taken over (the
+    caller needs `create` on `tasks:Task` and `tasks:Deadline`; an escalated task makes the document
+    unclonable for a clerk); from tasks 0.8.0-alpha.4 it stays with the original. Take it off
+    before cloning with an earlier tasks.
   - A live clone keeps its source from being deleted (`object.referenced` over `clonedFrom`) until
     the clone is deleted or the link is ended.
 - **Hook `onCloned`** (after `create` of `dms:Document`; other creates pass at once): the kernel
@@ -40,11 +44,12 @@ Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.
   document, in one order, what new content gets without looking for records: a rendering record
   with `hasMd = false` and the taken-over `md` and `mdplain` ended (their images were not cloned;
   a mail keeps its texts), `dms:UnpackPending` for an archive (its unpacking keeps the parts that
-  came along and makes no second part of a path), `dms:EInvoicePending` in the room of a channel
+  came along and makes no second part of a path; an unpacker that uploads without querying first gets `dms.duplicate_part` for those paths), `dms:EInvoicePending` in the room of a channel
   whose switch is on. It sets `archiveId` at the parts cloned with their archive to the clone of
   the archive and empties `archiveId`, `archiveSha256` and `archivePath` at a clone in no archive.
   A file of an archive cloned without its archive (the kernel would hang the clone at the same
-  archive as a second part at the same path) is refused with the new error `dms.part_clone` (409);
+  archive as a second part at the same path; told by the operation's `ref`, which the kernel gives
+  only to the object the clone names) is refused with the new error `dms.part_clone` (409);
   `_may.clone` still says `true` for it. A single file is copied by downloading and importing it.
   A very large archive clone may reach the order's time budget; the limit is still to be measured.
 - The CI asks the kernel's model what a clone does with each type (not clonable, left out, the

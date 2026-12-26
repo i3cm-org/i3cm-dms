@@ -340,7 +340,7 @@ the clone.
 | `dms:Document.unpackState`, `.archiveRun` | `@noClone` | deprecated state of an earlier unpacking; the clone of an archive gets its own unpacking |
 | `dms:Document.contentHash` | taken over | deprecated for files (the module no longer reads it for a document without records, and `upgradeStock` removes it); a value with another prefix is another module's key (a mail's duplicate key), which that module decides about |
 | `dms:Document.archiveId` | taken over, then set by the hook `onCloned` | a part cloned with its archive gets the id of the clone of the archive; a clone that lies in no archive loses `archiveId`, `archiveSha256` and `archivePath` |
-| `dms:Document.archiveSha256`, `.archivePath` | taken over | the clone of the archive has the same content, so the parts that came along are parts of its current content: its unpacking keeps them (a query of the same bytes is `kept`, an upload of a path there is `dms.duplicate_part`, which the drone leaves out), stores the paths not there yet and makes no second part of a path |
+| `dms:Document.archiveSha256`, `.archivePath` | taken over | the clone of the archive has the same content, so the parts that came along are parts of its current content: its unpacking keeps them (a query of the same bytes is `kept`, an upload of a path there is `dms.duplicate_part`, which the drone leaves out), stores the paths not there yet and makes no second part of a path. An unpacker that uploads without querying first gets `dms.duplicate_part` for every path that came along: query first |
 | a file of an archive (a part), cloned alone | refused, `409 dms.part_clone` | the kernel hangs the clone of a part at the same whole: a second part at the same path. `_may.clone` still says `true` for a part (the kernel's answer knows no module hook). Clone the archive, or copy the one file by downloading and importing it |
 | `dms:Image` | `@notClonable` | left out of the clone of its document, which is rendered anew; cloned alone it would be a second image of the same name at the same document. A clerk holds no `create` on images |
 | `dms:Binder` | clonable; takes over name, description and `items` | a binder of the same documents, as filing does it (`items` is a datum of the binder); the kernel leaves out links to documents the caller cannot read |
@@ -360,16 +360,25 @@ the module is left out, except those of the channel, which cannot be cloned),
 so a clerk (`dms:clerk`: `create` on both at the root room) clones documents,
 archives with nested archives, and binders. Readers and the channel profiles
 hold no `create` on documents; the importer reads nothing. Types of other
-modules on a document count as well: a task attached to it (`tasks:Task`) is
-left out when the module tasks marks it `@noClone` (a version with clone
-marks); with an older tasks, the clone of a document with a task needs `create`
-on `tasks:Task` too. Another module's subtype of `dms:Document` needs `create`
-on that subtype.
+modules on a document count as well, a task attached to it in particular:
+
+- with tasks up to 0.8.0-alpha.3 a task on a document is taken over: the
+  caller needs `create` on `tasks:Task` and `tasks:Deadline` too, the clone
+  carries the open task with its assignees a second time, and a document whose
+  task is escalated (`tasks:Escalation`, which only the carrier of tasks
+  creates) cannot be cloned by any clerk;
+- from tasks 0.8.0-alpha.4, `tasks:Task`, `tasks:Open`, `tasks:Escalation` and
+  `tasks:Tray` are marked `@noClone`: the task stays with the original.
+
+With an earlier tasks, take the task off the document before cloning it.
+Another module's subtype of `dms:Document` needs `create` on that subtype.
 
 **What the hook `onCloned` does** (after `create` of `dms:Document`; other
 creates pass at once; one order per object): it refuses the clone of a file of
-an archive without its archive (`archiveId` naming the archive it hangs at;
-only a part without `archiveId` has its source read), corrects `archiveId`, and
+an archive without its archive (a document with `container` that the clone
+operation names itself: the kernel gives the operation's `ref` to that object
+only, not to the parts cloned along; the source is not read), corrects
+`archiveId`, and
 gives the clone what the hook `onContent` gives new content, without looking
 for records: a rendering record with `hasMd = false` (the texts taken over
 ended, see above), `dms:UnpackPending` for an archive, and

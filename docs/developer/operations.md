@@ -2117,10 +2117,11 @@ the values, the texts, the links the source holds and the parts over, but runs n
 link hook for them; the hook gives each document of the clone, in one order per document:
 
 1. **A file of an archive only with its archive.** The kernel hangs the clone of a part at the whole
-   of its source. A part whose `container` is the archive its `archiveId` names was cloned alone and
-   is refused with `dms.part_clone` (409): clone the archive, or copy the file by downloading and
-   importing it. Only for a part without `archiveId` the source is read to tell (a source the
-   carrier cannot read is not judged). The kernel's `_may.clone` is `true` for a part all the same.
+   of its source. The kernel gives the clone operation's `ref` (in `op.ref`) only to the object the
+   operation names, not to the parts cloned along with it: a document with `container` and
+   `op.ref` is a part cloned alone and is refused with `dms.part_clone` (409), whatever values the
+   clone gives; clone the archive, or copy the file by downloading and importing it. The source is
+   not read. The kernel's `_may.clone` is `true` for a part all the same.
    A loose part cloned alone is a document of its own (`containerOf` and `looseOf` are not taken
    over). Images are `@notClonable`: the kernel leaves them out of a document's clone.
 2. **`archiveId`**: set to the clone of the archive at a part cloned with it; a clone in no archive
