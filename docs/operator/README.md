@@ -139,13 +139,15 @@ once the reference is gone. `deleteChannel` refuses a channel that live objects 
 `dms.referenced` (409).
 
 - **Deleting objects that `dms` points at.** The same kernel rule protects what live objects of
-  `dms` point at, and `dms` has no hooks on other modules' types to let go first: a person or
-  account named as a reader of a channel (`channelReaders`, or `readers` of a scan source that is
-  not frozen), a room that is a channel's room (`channelRoom`), and any object a document
-  `concerns`, cannot be deleted while the link lives (`object.referenced`, the holder possibly
-  hidden from the caller). End the link first: a channel admin takes the reader off the channel, a
-  clerk unlinks `concerns`, `deleteChannel` removes a channel with its room link. For persons and
-  accounts, deactivating instead of deleting keeps the channel's history readable.
+  `dms` point at. Readers are released automatically: deleting an account or group named as a
+  reader of a channel (`channelReaders`, or `readers` of a scan source) ends those links in the same
+  order (hook `onCarrierGone`, one question to the kernel per delete). Not verified yet: whether a
+  delete through the kernel's routes for accounts runs that hook; if such a delete is refused with
+  `object.referenced`, a channel admin takes the reader off the channel first. A room that is a
+  channel's room (`channelRoom`) and any object a document `concerns` still cannot be deleted while
+  the link lives (`object.referenced`, the holder possibly hidden from the caller): a clerk unlinks
+  `concerns`, `deleteChannel` removes a channel with its room link. For persons and accounts,
+  deactivating instead of deleting keeps the channel's history readable.
 - **Monitoring.** Answers of `sweepRecords` and `upgradeStock` may carry `referenced: {count,
   items, moreHidden?, more?}`. `count` counts only what the calling account may read;
   `moreHidden: true` says the module's carrier saw more. A `referenced` that keeps coming back

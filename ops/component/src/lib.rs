@@ -230,6 +230,11 @@ impl Guest for Dms {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
                     dms_logic::on_text(&Kernel(&system), &params)
                 }
+                // after the delete of any carrier (account, group): one question, as `system`
+                "onCarrierGone" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::on_carrier_gone(&Kernel(&system), &params)
+                }
                 "onGone" => {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
                     dms_logic::on_gone(&Kernel(&system), &params)

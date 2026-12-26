@@ -408,7 +408,8 @@ export const carriers: CarrierDef[] = [
  * - `onContent`, `onText` and `onGone` are hooks: new content (an archive gets `dms:UnpackPending`, a
  *   document in a channel whose switch `einvoiceDetection` is on `dms:EInvoicePending`), a
  *   written or ended `md`, a deleted document (its records and its loose images and parts go);
- *   `onCloned`, after a create of a document, acts on a clone only: it refuses the clone of a file
+ *   `onCarrierGone`, after the delete of an account or group, ends the readers' links of channels
+ *   and scan sources to it; `onCloned`, after a create of a document, acts on a clone only: it refuses the clone of a file
  *   of an archive without its archive (`dms.part_clone`), sets `archiveId` at the parts cloned with
  *   their archive, and gives the clone its records and work as new content gets them;
  *   `checkArchives`, a transaction hook, refuses an order that leaves an archive with content
@@ -467,6 +468,7 @@ export const operations: OperationDef[] = [
   { name: "onText", impersonates: ["system"], hookOnly: true },
   { name: "onGone", impersonates: ["system"], hookOnly: true },
   { name: "onCloned", impersonates: ["system"], hookOnly: true },
+  { name: "onCarrierGone", impersonates: ["system"], hookOnly: true },
   /** transaction hook: runs as the first carrier, `system`, and only reads */
   { name: "checkArchives", hookOnly: true },
   { name: "onUnpackDetached", impersonates: ["system"], hookOnly: true },
@@ -549,6 +551,14 @@ export const hooks: HookDef[] = [
    * deleted, so a direct delete would leave the assignments behind.
    */
   { type: "dms:Channel", on: "delete", phase: "before", op: "guardChannel" },
+  /**
+   * An account or group deleted (any subtype of `base:Carrier`): the module's links to it, the
+   * readers of channels (`channelReaders`) and the former list of scan sources (`readers`), end in
+   * the same order, as the carrier `system`, so that they do not refuse the delete. One question to
+   * the kernel (`blockers`) per delete; other holders (a room, `concerns`) are left to the kernel's
+   * refusal.
+   */
+  { type: "base:Carrier", on: "delete", phase: "after", op: "onCarrierGone" },
   /**
    * The link of a document to its channel decides the document's room (the filing rule): only the
    * module's carriers make or end it (`import`, `upgradeStock`, `releaseFromChannel`, `returnToChannel`).

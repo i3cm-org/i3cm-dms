@@ -3,6 +3,7 @@ mod checks;
 mod clone;
 mod content;
 mod declared;
+mod departed;
 mod einvoice;
 mod fake;
 mod filters;
@@ -59,7 +60,7 @@ fn module_declares_carriers_operations_and_hook() {
         );
     }
     // hook handlers run only as hooks
-    for op in ["onContent", "onText", "onGone", "onCloned"] {
+    for op in ["onContent", "onText", "onGone", "onCloned", "onCarrierGone"] {
         assert!(
             flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}"], hookOnly: true }}"#)),
             "hook operation {op}"
@@ -100,6 +101,10 @@ fn module_declares_carriers_operations_and_hook() {
         flat.contains(r#"{ filter: "@stored", on: "leave", op: "onGone" }"#)
             && flat.contains(r#"stored: { type: "dms:Document", where: "_content.exists()" }"#),
         "filter hook on deleted documents"
+    );
+    assert!(
+        flat.contains(r#"{ type: "base:Carrier", on: "delete", phase: "after", op: "onCarrierGone" }"#),
+        "hook on deleted carriers"
     );
     // `source` is a datum of the document: the kernel asks for write on it, the module adds no hook
     assert!(

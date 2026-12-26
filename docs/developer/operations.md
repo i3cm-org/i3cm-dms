@@ -799,6 +799,9 @@ errors in the client contract
   carriers (`deleteChannel`), since a hook cannot write when
   an object is deleted. A caller who can neither read nor write the object nor
   create such objects where it lies is left to the kernel's own answer.
+- **A reader deleted** (since 0.7.0-alpha.16): the hook `onCarrierGone` (below)
+  ends the links of channels and scan sources to a deleted account or group in
+  the same order, so that they do not refuse the delete.
 - **The lifecycle hook `upgradeChannels`** links no readers: linking grants,
   and the upgrade grants in the step `readers` of `upgradeStock`.
 - **Placement rule `documentsAtChannel`** (`module.ts`, `placements`):
@@ -2144,6 +2147,38 @@ and leaves out, type by type, and who may clone, is in
 give `contentPending`; `checkArchives` judges the clone of an archive at the end of the order, after
 this hook attached its work. A clone of a very large archive runs this hook once per part in one
 order and may reach the order's time budget; the limit is still to be measured.
+
+### Hook `onCarrierGone` (since 0.7.0-alpha.16)
+
+After every delete of a `base:Carrier`, so of every account and group (`hookOnly`, as the carrier
+`system`). The kernel refuses a delete at the end of the order while a live object points at what
+it deletes (`object.referenced`, checked after all hooks); the hook ends the module's own links to
+the deleted carrier in the same order: `channelReaders` of channels and the former list `readers`
+of scan sources (versions before 0.6.0). Nothing else: a channel's room (`channelRoom`) and a
+document that `concerns` the object still refuse the delete, and another module's references are
+left to the kernel's refusal as well.
+
+- **One question.** The hook asks the kernel once what still points at the deleted carrier
+  (`blockers` with its id; the carrier `system` reads and writes channels and scan sources
+  everywhere). A delete of a carrier that no object of the module names costs this question and
+  nothing more. An entry counts only when its `target` is the deleted carrier, its `object` another
+  object, and its type and field are `dms:Channel`/`channelReaders` or `dms:ScanSource`/`readers`.
+  Frozen holders are never named: they do not protect, and they cannot be written.
+- **One order** unlinks them by end with the deleted carrier as `target`, the scan sources'
+  `readers` first, then the channels' `channelReaders`. Each unlink of a reader runs the link hooks
+  as any reader removed (`guardChannel` lets the carrier pass; `keepReaders` finds no assignment of
+  a deleted holder to end: the kernel ends those with the account or group).
+- **Long answers.** The kernel names at most 100 references. When it counts more than it names
+  and named some of the module's, the hook asks again after its unlinks, at most four questions per
+  delete, within the call's budget of questions. A page that names none of the module's ends the
+  questions.
+- **Other answers.** A refused question (`blockers.unavailable`, …) writes nothing; a detach of a
+  type (the object stays, and its links with it) asks nothing. The kernel decides.
+- **Answer** `{"released": n}`, the number of links ended; no ids (a hook's answer may reach whoever
+  deleted the carrier).
+- **Not verified yet:** whether a delete through the kernel's routes for accounts (rather than
+  through `POST /v1/orders` or `DELETE /v1/objects/{id}`) runs the object hooks of module code.
+  Where it does not, end the links first (see the operator documentation).
 
 ### Hook `onUnpackDetached` (since 0.7.0-alpha.1)
 
