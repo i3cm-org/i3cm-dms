@@ -35,6 +35,16 @@ Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.16.
   other type of another module still refuses, as before (that module moves the document). A
   calling module's carrier (`releaseFromChannel`, `returnToChannel`) needs `place` and `remove` on
   `tasks:Task` too (or on `*`).
+- **Moving an adopted channel refuses a document with a facet the caller cannot read.**
+  `adoptChannel` with another room read the channel's documents as the caller for
+  `dms.channel_foreign_documents`, so a document with a type of a third module that neither the
+  caller nor the carrier reads passed the check; the move then skipped it (`skipped`), its own
+  placement stayed in the old room and `formerRooms` was emptied. The check now reads every type
+  (the carrier `facets`), an attached task excepted, and refuses the move before anything changes.
+- **A document a move leaves keeps the old room in `formerRooms`.** A part, or a document the
+  carrier cannot read or move, left by `adoptChannel` (`skipped`) no longer lets the last page empty
+  `formerRooms`: the rooms stay, so the document's own placement there stays known, as the steps of
+  `upgradeStock` already kept them. `next` carries `left`, whether the pass left a document so far.
 
 ## 0.7.0-alpha.16 (2026-12-26)
 

@@ -237,7 +237,7 @@ pub(crate) fn loose_answer(out: &mut Value, id: &str, loose: usize, alignment: &
 /// The first of `types` outside this module and the base, if any; since 0.7.0-alpha.17 the task
 /// part and its marks (`tasks:Task`, `tasks:Open`, `tasks:Escalation`: a task attached to the
 /// document) do not count: the document stays the module's, and the task moves with it.
-fn foreign_type(types: &[String]) -> Option<String> {
+pub(crate) fn foreign_type(types: &[String]) -> Option<String> {
     types
         .iter()
         .find(|t| !t.starts_with("dms:") && !t.starts_with("base:") && !crate::task::is_task_type(t))

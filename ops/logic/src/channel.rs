@@ -748,6 +748,18 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
             )
         })?,
     };
+    // whether the pass left a document in a room of `formerRooms` so far (a part, a document the
+    // carrier cannot read or move): without it, a call that goes on counts as one that left one
+    let left = match params.get("left") {
+        None | Some(Value::Null) => at != 0,
+        Some(v) => v.as_bool().ok_or_else(|| {
+            bad_param(
+                "left",
+                "not true or false",
+                "pass next of the previous answer unchanged, or leave left out",
+            )
+        })?,
+    };
     // unknown types and rooms are refused: the check would be false for every ingester
     for t in types.iter().flatten() {
         if system.query(t, &json!({ "limit": 1 })).is_err() {
@@ -816,10 +828,11 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
             // held before `arrivals` is read, as `import` holds it: no import adds a document
             // while the page is read and moved
             system.order(&json!([{ "op": "hold", "id": id }]))?;
-            Some(move_page(&crate::Mover { system, facets }, &id, &room, &former, at, clean)?)
+            Some(move_page(&crate::Mover { system, facets }, &id, &room, &former, at, clean, left)?)
         };
-        // the last page done: the rooms of the earlier moves are through
-        if moves.as_ref().is_some_and(|m| m.done) {
+        // the last page done and no document left in the pass: the rooms of the earlier moves are
+        // through; a document left there keeps them in `formerRooms`, so its placement stays known
+        if moves.as_ref().is_some_and(|m| m.done && !m.left) {
             values.insert(FORMER_ROOMS.into(), Value::Null);
         }
         let mut ops = vec![];
@@ -876,16 +889,19 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
         // held before `arrivals` is read, as `import` holds it: no import adds a document to the
         // old room while the channel moves (an import after the order reads the new room)
         system.order(&json!([{ "op": "hold", "id": id }]))?;
-        if let Some(d) = first_foreign_arrival(caller, system, &id, view)? {
+        let mover = crate::Mover { system, facets };
+        if let Some(d) = first_foreign_arrival(&mover, &id, view)? {
             return Err(error(
                 "dms.channel_foreign_documents",
                 "a document of this channel carries a type of another module, which the module cannot move",
                 json!({ "id": id, "document": d, "hint": "such documents block moving the channel; ask the tenant administrator to end their link channel or delete them" }),
             ));
         }
-        let moves = move_page(&crate::Mover { system, facets }, &id, &room, &former, 0, true)?;
+        let moves = move_page(&mover, &id, &room, &former, 0, true, false)?;
         let mut values = lists();
-        if moves.done {
+        // a document left in the old room (a part, one the carrier cannot read or move) keeps
+        // the room in `formerRooms`: its own placement there stays known
+        if moves.done && !moves.left {
             if !former_rooms(view).is_empty() {
                 values.insert(FORMER_ROOMS.into(), Value::Null);
             }
@@ -951,24 +967,35 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
 }
 
 /// The first document at the channel's `arrivals` that carries a type of another module, read page
-/// by page (at most [`ARRIVALS_PAGE`] at a time) and stopping at the first.
-fn first_foreign_arrival(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value) -> Result<Option<String>, String> {
+/// by page (at most [`ARRIVALS_PAGE`] at a time) and stopping at the first. The types are read as
+/// the identity that reads every type ([`Host::all_types`], the carrier `facets` beside `system`):
+/// neither the carrier `system` nor the caller sees a facet of a third module, and the move would
+/// skip such a document. The task part and its marks do not count; a document gone counts as none.
+fn first_foreign_arrival(mover: &dyn Host, id: &str, view: &Value) -> Result<Option<String>, String> {
     let first = listed(view, crate::source::END_ARRIVALS);
     let truncated = view
         .get("referencesTruncated")
         .and_then(Value::as_array)
         .is_some_and(|t| t.iter().any(|x| x.as_str() == Some(crate::source::END_ARRIVALS)));
-    // read as the caller: the module that adopted the channel reads its own types, which the
-    // carrier's view never shows; a document the caller cannot read counts as none
-    let foreign = |d: &String| caller.get(d).is_ok_and(|v| has_foreign_type(&v));
+    let find = |page: &[String]| -> Result<Option<String>, String> {
+        for d in page {
+            match mover.all_types(d) {
+                Ok(types) if crate::file::foreign_type(&types).is_some() => return Ok(Some(d.clone())),
+                Ok(_) => {}
+                Err(e) if crate::is_not_found(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(None)
+    };
     if !truncated {
-        return Ok(first.iter().find(|d| foreign(d)).cloned());
+        return find(&first);
     }
     let mut at = 0u32;
     loop {
-        let page = crate::view::strings(Some(&system.ends(id, crate::source::END_ARRIVALS, at, ARRIVALS_PAGE)?));
-        if let Some(d) = page.iter().find(|d| foreign(d)) {
-            return Ok(Some(d.clone()));
+        let page = crate::view::strings(Some(&mover.ends(id, crate::source::END_ARRIVALS, at, ARRIVALS_PAGE)?));
+        if let Some(d) = find(&page)? {
+            return Ok(Some(d));
         }
         if page.len() < ARRIVALS_PAGE as usize {
             return Ok(None);
@@ -1057,8 +1084,11 @@ pub struct Moves {
     /// The pass is through and found nothing left to move: the rooms of earlier moves are done.
     pub done: bool,
     /// Where the next call goes on, unless done: its position and whether its pass found nothing
-    /// to move so far.
-    pub next: Option<(u32, bool)>,
+    /// to move so far, and whether it left a document so far.
+    pub next: Option<(u32, bool, bool)>,
+    /// Whether the pass left a document so far, this page included ([`Former::Skipped`]): the
+    /// rooms of the earlier moves stay in [`FORMER_ROOMS`] then, also once the move is done.
+    pub left: bool,
 }
 
 impl Moves {
@@ -1071,10 +1101,11 @@ impl Moves {
         if !self.align.is_empty() {
             out["align"] = json!(self.align);
         }
-        if let Some((at, clean)) = self.next {
+        if let Some((at, clean, left)) = self.next {
             let mut next = params.clone();
             next["at"] = json!(at);
             next["clean"] = json!(clean);
+            next["left"] = json!(left);
             out["more"] = json!(true);
             out["next"] = next;
         }
@@ -1097,7 +1128,8 @@ impl Moves {
 /// only after a pass that found nothing to move, or a pass of a single page (read and moved in one
 /// call, one order); after any other pass that moved something, another pass starts at 0
 /// (`clean: true`). A page empty because `at` lies beyond the end ends the pass the same way.
-pub fn move_page(system: &dyn Host, id: &str, room: &str, former: &[String], at: u32, clean: bool) -> Result<Moves, String> {
+/// `left`: the pass left a document before this page ([`Moves::left`]).
+pub fn move_page(system: &dyn Host, id: &str, room: &str, former: &[String], at: u32, clean: bool, left: bool) -> Result<Moves, String> {
     let page = crate::view::strings(Some(&system.ends(id, crate::source::END_ARRIVALS, at, ARRIVALS_PAGE)?));
     let mut m = Moves {
         ops: vec![],
@@ -1107,6 +1139,7 @@ pub fn move_page(system: &dyn Host, id: &str, room: &str, former: &[String], at:
         align: vec![],
         done: false,
         next: None,
+        left: false,
     };
     for d in &page {
         let view = match system.get(d) {
@@ -1132,13 +1165,15 @@ pub fn move_page(system: &dyn Host, id: &str, room: &str, former: &[String], at:
         }
     }
     let clean = clean && m.moved == 0;
+    m.left = left || m.skipped_count > 0;
     if page.len() == ARRIVALS_PAGE as usize {
         // `at` was bounded on input, so the next position exists
-        m.next = Some((at.saturating_add(ARRIVALS_PAGE), clean));
+        m.next = Some((at.saturating_add(ARRIVALS_PAGE), clean, m.left));
     } else if clean || at == 0 {
         m.done = true;
     } else {
-        m.next = Some((0, true));
+        // a new pass reads every document again, those left included
+        m.next = Some((0, true, false));
     }
     Ok(m)
 }

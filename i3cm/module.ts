@@ -375,7 +375,7 @@ export const carriers: CarrierDef[] = [
  *   the fault and its task off, for a caller who may write the channel; an `import` into a channel
  *   takes its fault off as well; `myChannels {kind?}` lists the channels the caller may deliver
  *   into; `mayIngest {channel}` answers whether the caller may (for other modules, which call it
- *   before they import); `adoptChannel {id, kind, name, room, ingestTypes?, ingestRooms?, at?, clean?}` makes an
+ *   before they import); `adoptChannel {id, kind, name, room, ingestTypes?, ingestRooms?, at?, clean?, left?}` makes an
  *   object of another module a channel with the same id, for a module carrier who may write the
  *   object (another module's operation or upgrade hook, after the object exists), at a room the
  *   object lies in that is no other channel's; `upgradeChannels`, the lifecycle hook, makes every

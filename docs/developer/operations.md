@@ -662,7 +662,7 @@ errors in the client contract
   `dms:ChannelFault` off with the version read, and the task with it;
   `resolved` says whether there was a fault. Refused items stay.
 - `myChannels` `{kind?}` → `{items, truncated?}`, `mayIngest` `{channel}` → `{ok}`.
-- `adoptChannel` `{id, kind, name, room, ingestTypes?, ingestRooms?, at?, clean?}` →
+- `adoptChannel` `{id, kind, name, room, ingestTypes?, ingestRooms?, at?, clean?, left?}` →
   `{id, room, adopted}`. First, before any parameter: the caller is a module
   carrier (its account is a `base:AgentAccount` with `base:Registered`, read by
   the carrier of `dms`, which reads both parts) and may write the object's
@@ -870,7 +870,8 @@ errors in the client contract
   be placed or removed (a lock someone holds, an online office's lease), and the
   caller repeats the call. With more to do, the answer has `more: true` and
   `next`, the parameters of the next call (the same with `at`, the position in
-  `arrivals`, and `clean`, whether the pass found nothing to move so far):
+  `arrivals`, `clean`, whether the pass found nothing to move so far, and
+  `left`, since 0.7.0-alpha.17, whether it left a document so far):
   `adoptChannel` with the new room and `next` goes on (`{id, room, adopted:
   false, moved, skipped, skippedCount, align?, more?, next?}`). Pass `next`
   unchanged. Meanwhile the channel keeps the old room in `formerRooms` (managed:
@@ -884,7 +885,13 @@ errors in the client contract
   `next` starts another pass at 0 (`clean: true`). `at` must be a multiple of
   100 that the module could hand out (`dms.bad_params` otherwise); an `at` without
   `clean` counts as a pass that moved something, so a far `at` only starts a new
-  pass and never ends the move. **At most 10 unfinished moves.** The rooms of
+  pass and never ends the move. **A document left keeps the rooms** (since
+  0.7.0-alpha.17): a pass that left a document (`skipped`) keeps the rooms in
+  `formerRooms` also once the move is done, so its own placement there stays
+  known; a repeat of `adoptChannel` with the channel's room tries again, and
+  the steps of `upgradeStock` treat it as before (`skipped`, the channel stays
+  open). A `left` that is not true or false is refused (`dms.bad_params`); an
+  `at` other than 0 without `left` counts as a pass that left one. **At most 10 unfinished moves.** The rooms of
   moves not through yet are never dropped: a move of a channel that keeps 10
   rooms in `formerRooms` is refused with `dms.moves_pending` (409) before
   anything is written; repeat `adoptChannel` with the channel's current room
@@ -2364,7 +2371,7 @@ next step) and `status` (the HTTP status).
 | `dms.foreign_task` | 409 | `deleteChannel` (since 0.6.0-alpha.3): the channel carries a task part that is not the module's, or the module's with a parent, subtasks or a recurrence; `releaseChannel` (since 0.7.0-alpha.8): the module's task part has a parent, subtasks or a recurrence (`params.id`) |
 | `dms.channel_active` | 409 | since 0.7.0-alpha.8, `releaseChannel`: the channel still takes deliveries (`params.state`, neither `paused` nor `retired`); pause it first |
 | `dms.source_in_use` | 409 | `deleteChannel`: documents came from the channel or arrived through it (`params.documents`); `releaseChannel` (since 0.7.0-alpha.8): documents are linked to the channel (`params.documents`); take them out with `releaseFromChannel` or delete them. Up to 0.7.0-alpha.7 the module answered it with status 400 |
-| `dms.channel_foreign_documents` | 409 | `adoptChannel` with another room: a document of the channel carries a type of another module (`params.document`). Up to 0.7.0-alpha.7 the module answered it with status 400 Since 0.7.0-alpha.17 an attached task does not count. |
+| `dms.channel_foreign_documents` | 409 | `adoptChannel` with another room: a document of the channel carries a type of another module (`params.document`). Up to 0.7.0-alpha.7 the module answered it with status 400. Since 0.7.0-alpha.17 an attached task does not count, and the types are read as the carrier `facets` (every type), so a facet neither the caller nor `system` reads refuses as well. |
 | `dms.channel_paused` | 409 | `import`: the channel is paused; repeat later |
 | `dms.channel_retired` | 409 | `import`, `returnToChannel` (since 0.7.0-alpha.4): the channel is retired |
 | `dms.bad_channel` | 404 | `import`, `reportChannel`, `setChannelState`, `releaseFromChannel`, `returnToChannel`: the id names no channel with a room (also a scan source frozen before 0.6, which could not become a channel); `resolveChannel`: the id names no channel, or one the caller cannot read (a channel without a room is resolved) |

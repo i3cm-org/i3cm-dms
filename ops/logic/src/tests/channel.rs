@@ -2143,19 +2143,36 @@ fn an_adopted_channel_moves_to_its_objects_new_room() {
     system.views.get_mut(MB).unwrap()["references"]["channelReaders"] = json!(["g1"]);
     let e = adopt_channel(&mail_carrier(), &system, &p).unwrap_err();
     assert!(e.contains("upgradeStock"), "{e}");
-    // a document of another module's type at the channel; the carrier reads as the kernel shows it
-    // (none of the other module's types), so the caller's view decides
-    let mut system = moved();
-    system.reads = Some(keeper_reads());
-    system.views.get_mut(MB).unwrap()["references"]["arrivals"] = json!(["m1"]);
-    system.views.insert(
-        "m1".into(),
-        json!({ "id": "m1", "types": [{ "type": "mail:Mail" }], "references": {} }),
-    );
-    // the carrier cannot see the type of the other module: decided on what the caller reads
-    let caller = mail_carrier().with("m1", json!({ "id": "m1", "types": [{ "type": "mail:Mail" }], "references": {} }));
-    let e = adopt_channel(&caller, &system, &p).unwrap_err();
-    assert!(e.contains("\"dms.channel_foreign_documents\""), "{e}");
+    // a document with a facet of a third module at the channel: neither the carrier `system` nor
+    // the caller reads that type (as in the kernel); the carrier `facets` reads every type and
+    // decides, before anything moves
+    for (t, refused) in [("archive:Hold", true), ("tasks:Task", false)] {
+        let m1 = json!({ "id": "m1", "types": [{ "type": "dms:Document" }, { "type": t }],
+                         "parts": [{ "type": "dms:Document", "attributes": {} }],
+                         "placements": [{ "room": "room-mb", "origin": "own" }], "rooms": ["room-mb"],
+                         "references": { "channel": [MB] } });
+        let mut system = moved();
+        system.reads = Some(keeper_reads());
+        system.views.get_mut(MB).unwrap()["references"]["arrivals"] = json!(["m1"]);
+        system.views.insert("m1".into(), m1.clone());
+        let mut facets = moved();
+        facets.reads = Some(vec!["*".to_string()]);
+        facets.views.insert("m1".into(), m1);
+        // the caller has no view of m1: it cannot read the document at all
+        let out = crate::adopt_channel(&mail_carrier(), &system, &facets, &p);
+        if refused {
+            let e = out.unwrap_err();
+            assert!(
+                e.contains("\"dms.channel_foreign_documents\"") && e.contains("\"document\":\"m1\""),
+                "{e}"
+            );
+            assert_eq!(system.ops(), vec![json!({ "op": "hold", "id": MB })]);
+        } else {
+            // the task part and its marks do not block the move: the document follows
+            let out = out.unwrap();
+            assert_eq!((out["moved"].clone(), out["skippedCount"].clone()), (json!(1), json!(0)), "{out}");
+        }
+    }
     // a channel made by dms keeps its room
     let mut system = moved();
     system.rooms = json!({ "dms": "r-dms" });
@@ -2252,11 +2269,59 @@ fn moving_a_channel_takes_its_documents_out_of_the_old_room() {
             remove("d5")
         ]
     );
-    // all in one page: no rooms kept
+    // all in one page, but the part d3 keeps its own placement in the old room: the room stays in
+    // `formerRooms`, so the placement stays known
+    assert_eq!(ops[1]["types"]["dms:Channel"]["formerRooms"], json!(["room-mb"]), "{ops:?}");
+    // without a document left, no rooms are kept
+    let system = moving(vec![placed_doc("d1", &own_rule)], vec![]);
+    adopt_channel(&mail_carrier(), &system, &p).unwrap();
     assert!(
-        !ops.iter().any(|o| o["types"]["dms:Channel"].get("formerRooms").is_some()),
-        "{ops:?}"
+        !system.ops().iter().any(|o| o["types"]["dms:Channel"].get("formerRooms").is_some()),
+        "{:?}",
+        system.ops()
     );
+}
+
+/// A document left in a room of `formerRooms` (here a part with a placement of its own there)
+/// keeps the rooms in `formerRooms` once the move is done: in one call, and in a pass over several
+/// calls (`left` in `next`), where the page that ends the pass left nothing itself.
+#[test]
+fn a_document_left_keeps_the_former_rooms() {
+    let mut part = placed_doc("d000", &[("room-mb", "own"), ("room-mb", "rule")]);
+    part["references"]["container"] = json!(["x"]);
+    let done = |i: usize| placed_doc(&format!("d{i:03}"), &[("room-new", "own"), ("room-new", "rule")]);
+    // a repeat with the channel's room, one page
+    let later = moved_channel(vec![part.clone(), done(1)]);
+    let out = adopt_channel(&mail_carrier(), &later, &new_room_params()).unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": MB, "room": "room-new", "adopted": false, "moved": 0, "skipped": ["d000"], "skippedCount": 1 })
+    );
+    assert!(!empties(&later));
+    // a pass of two pages: the first leaves the part, the second nothing
+    let docs: Vec<Value> = std::iter::once(part).chain((1..101).map(done)).collect();
+    let later = moved_channel(docs.clone());
+    let out = adopt_channel(&mail_carrier(), &later, &new_room_params()).unwrap();
+    assert_eq!(
+        (out["next"]["at"].clone(), out["next"]["clean"].clone(), out["next"]["left"].clone()),
+        (json!(100), json!(true), json!(true))
+    );
+    let later = moved_channel(docs.clone());
+    let out = adopt_channel(&mail_carrier(), &later, &out["next"]).unwrap();
+    assert_eq!((out["skippedCount"].clone(), out.get("more")), (json!(0), None));
+    assert!(!empties(&later));
+    // the same last page with `left: false` ends the move
+    let mut p = new_room_params();
+    p["at"] = json!(100);
+    p["clean"] = json!(true);
+    p["left"] = json!(false);
+    let later = moved_channel(docs);
+    adopt_channel(&mail_carrier(), &later, &p).unwrap();
+    assert!(empties(&later));
+    let mut p = new_room_params();
+    p["left"] = json!("no");
+    let e = adopt_channel(&mail_carrier(), &moved_channel(vec![]), &p).unwrap_err();
+    assert!(e.contains("\"param\":\"left\""), "{e}");
 }
 
 /// The channel after a move from `room-mb` to `room-new` that is not through, with these documents.
@@ -2300,6 +2365,7 @@ fn a_move_goes_on_page_by_page() {
     let mut next = p.clone();
     next["at"] = json!(100);
     next["clean"] = json!(false);
+    next["left"] = json!(false);
     assert_eq!(out["next"], next);
     assert_eq!(system.ops()[1]["types"]["dms:Channel"]["formerRooms"], json!(["room-mb"]));
     // the last page of the pass moved one: another pass from 0
@@ -2314,6 +2380,7 @@ fn a_move_goes_on_page_by_page() {
     let mut again = p.clone();
     again["at"] = json!(0);
     again["clean"] = json!(true);
+    again["left"] = json!(false);
     assert_eq!(out["next"], again);
     assert!(!empties(&later));
     assert_eq!(
