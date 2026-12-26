@@ -451,7 +451,7 @@ export class Image {
  * - `channelReaders`: the accounts and groups meant to read the channel's documents; the right itself
  *   comes from an assignment of `dms:channelReader` at the channel's room. Weak: deleting an
  *   account or group ends the link (no link hook runs; its assignments end with it); also a
- *   group deleted by cascade, with its room (kernel 0.13.0-beta.2).
+ *   group deleted by cascade, with its room.
  * - `state`: `active`, `paused` (an administrator stopped the inbound direction) or `retired` (out
  *   of use; its documents stay). `failing` is deprecated (since 0.7.0-alpha.1): versions up to
  *   0.6.0-alpha.5 set it at three error reports in a row; the module no longer sets it, the step

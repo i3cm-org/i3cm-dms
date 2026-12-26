@@ -371,23 +371,19 @@ fn a_referenced_record_of_a_deleted_document_lets_go_of_it() {
     assert!(!f.poisoned.get());
 }
 
-/// Records past the first 20 of a kind are not deleted by the hook: their link to the deleted
-/// document ends in the same order (no question about references for them), and `sweepRecords`
-/// deletes them; the deletion of the document is not refused for them.
+/// Records past the first 20 of a kind are not deleted by the hook: `sweepRecords` deletes them.
+/// Their links to the deleted document are weak (the kernel ended them before the hook), so the
+/// hook neither unlinks nor counts them, and the deletion of the document is not refused for them.
 #[test]
-fn records_past_the_cap_let_go_of_the_deleted_document() {
+fn records_past_the_cap_are_left_to_the_sweep() {
     let records: Vec<Value> = (0..23).map(|i| record(RR, &format!("rr-{i:02}"), json!({}))).collect();
     let f = carrier("application/pdf", &[], records);
     f.deleted_by_orders.borrow_mut().insert(ID.into());
     let out = on_gone(&f, &json!({ "id": ID, "filter": "stored", "deleted": true })).unwrap();
-    assert_eq!(out, json!({ "deleted": 20, "unlinked": 3 }));
+    assert_eq!(out, json!({ "deleted": 20 }));
     let ops = f.ops();
-    for i in 20..23 {
-        assert!(
-            ops.contains(&json!({ "op": "unlink", "id": format!("rr-{i:02}"), "end": "document" })),
-            "{ops:?}"
-        );
-    }
+    assert!(ops.iter().all(|o| o["op"] == "delete"), "{ops:?}");
+    assert!(!ops.iter().any(|o| o["id"].as_str() >= Some("rr-20")), "{ops:?}");
     assert_eq!(f.blockers_asked.borrow().len(), 1, "one question, for the 20 deleted");
     assert!(f.blockers_asked.borrow()[0].iter().all(|r| r.as_str() < "rr-20"));
 }
@@ -449,12 +445,7 @@ fn records_whose_link_the_kernel_ended_are_still_taken() {
         .push(("task-x".into(), "tasks:Task".into(), "concerns".into(), "urec-1".into()));
     let out = on_gone(&f, &json!({ "id": ID, "filter": "stored", "deleted": true })).unwrap();
     assert_eq!(out["deleted"], 1);
-    assert_eq!(
-        f.ops(),
-        vec![
-            json!({ "op": "delete", "id": RREC }),
-            json!({ "op": "unlink", "id": "urec-1", "end": "document" }),
-        ]
-    );
+    // the referenced record stays; its link is gone already, so nothing is unlinked
+    assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": RREC })]);
     assert!(!f.poisoned.get());
 }

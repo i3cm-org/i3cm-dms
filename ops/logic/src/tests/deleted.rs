@@ -46,32 +46,45 @@ fn an_object_deleted_in_the_open_order_reads_as_gone() {
 }
 
 /// `onGone` at the end of an order that deleted the document and, before it, one of its loose
-/// images and its rendering record: the loose image is not deleted a second time, and the record
-/// is not read as live (no detach of a task part in front of its delete).
+/// images and its rendering record: the kernel's query no longer lists them, so the hook deletes
+/// only the loose image still live, and nothing it deleted already.
 #[test]
 fn on_gone_passes_over_objects_its_order_deleted_already() {
     let me = super::fake::CARRIER_ACCOUNT;
-    let mut img = json!({ "id": "img-1", "created_by": me, "types": [{ "type": "dms:Image" }],
-        "parts": [{ "type": "dms:Image", "attributes": { "looseOf": ID } }], "references": {} });
-    img["deleted"] = json!(true);
+    let image = |id: &str| {
+        json!({ "id": id, "created_by": me, "types": [{ "type": "dms:Image" }],
+            "parts": [{ "type": "dms:Image", "attributes": { "looseOf": ID } }], "references": {} })
+    };
+    let mut gone_image = image("img-1");
+    gone_image["deleted"] = json!(true);
     let mut rec = json!({ "id": "rrec-1", "types": [{ "type": "dms:RenderRecord" }, { "type": "tasks:Task" }],
         "parts": [{ "type": "dms:RenderRecord", "attributes": { "documentId": ID } },
                   { "type": "tasks:Task", "attributes": { "status": "open" } }], "references": {} });
     rec["deleted"] = json!(true);
     let mut f = Fake::new(doc());
     f.typed_queries = true;
-    for v in [img.clone(), rec.clone()] {
+    for v in [gone_image, image("img-2"), rec] {
         f.views.insert(v["id"].as_str().unwrap().into(), v.clone());
         f.query_items.push(v);
     }
     let out = on_gone(&f, &json!({ "id": ID, "filter": "stored", "deleted": true })).unwrap();
-    let ops = f.ops();
-    let trace = f.trace.borrow();
-    assert!(
-        trace.iter().any(|t| t == "get img-1") && trace.iter().any(|t| t == "get rrec-1"),
-        "{trace:?}"
-    );
-    assert!(!ops.iter().any(|o| o["id"] == "img-1"), "{ops:?}");
-    assert!(!ops.iter().any(|o| o["op"] == "detach"), "{ops:?}");
-    assert!(out["deleted"].as_u64().unwrap() <= 1, "{out}");
+    assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": "img-2" })]);
+    assert_eq!(out, json!({ "deleted": 1 }));
+}
+
+/// `ends` of an object deleted earlier in the same order: not found, as `get`; `ends_view` lists
+/// its links as the kernel does.
+#[test]
+fn ends_of_a_deleted_object_are_not_found() {
+    let mut v = doc();
+    v["references"] = json!({ "parts": ["p-1", "p-2"] });
+    v["deleted"] = json!(true);
+    let f = Fake::new(v);
+    let e = f.ends(ID, "parts", 0, 10).unwrap_err();
+    assert_eq!(error_id(&e).as_deref(), Some("object.not_found"), "{e}");
+    assert_eq!(f.ends_view(ID, "parts", 0, 10).unwrap(), json!(["p-1", "p-2"]));
+    // a live object answers its ends
+    let mut live = doc();
+    live["references"] = json!({ "parts": ["p-1"] });
+    assert_eq!(Fake::new(live).ends(ID, "parts", 0, 10).unwrap(), json!(["p-1"]));
 }

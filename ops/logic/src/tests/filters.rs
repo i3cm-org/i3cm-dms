@@ -15,12 +15,13 @@ use crate::render::{FAMILIES, handles, is_last_stage};
 
 const LISTS: [&str; 5] = ["needsMdTextLayer", "needsMdDocling", "needsMdConvert", "needsMdText", "needsMd"];
 /// The event lists of the renderers and the work list each stands for.
-const EVENTS: [(&str, &str); 6] = [
+const EVENTS: [(&str, &str); 7] = [
     ("needsMdTextEvents", "needsMdText"),
     ("needsMdTextLayerEvents", "needsMdTextLayer"),
     ("needsMdDoclingEvents", "needsMdDocling"),
     ("needsMdConvertEvents", "needsMdConvert"),
     ("needsMdDoclingAfterEvents", "needsMdDoclingAfter"),
+    ("needsMdDoclingBacklogEvents", "needsMdDoclingBacklog"),
     ("needsMdEvents", "needsMd"),
 ];
 /// The stages a record may name: the families of `render`, and `ocr` of records from earlier
@@ -828,7 +829,7 @@ fn event_lists_follow_the_work_lists_without_the_mark() {
             assert!(!bare.contains(bad), "{ev} uses {bad}");
         }
         // the fields of docling after count only in its list
-        let after = ev == "needsMdDoclingAfterEvents";
+        let after = ev.starts_with("needsMdDoclingAfter") || ev.starts_with("needsMdDoclingBacklog");
         let dockets: &[Option<(&str, Option<i64>)>] = if after { &[None, Some(("failed", Some(1)))] } else { &[None] };
         let backlogs: &[Option<bool>] = if after { &[None, Some(true)] } else { &[None] };
         for m in &media {

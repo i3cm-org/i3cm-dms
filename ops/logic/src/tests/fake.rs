@@ -632,7 +632,7 @@ impl Host for Fake {
         }
         Ok(v)
     }
-    fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
+    fn ends_view(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
         self.trace.borrow_mut().push(format!("ends {id} {end}"));
         let stored = self.views.get(id).map(|v| crate::view::listed(v, end));
         let ids: Vec<String> = if let Some(ids) = self.ends_of.get(&(id.to_string(), end.to_string())) {
@@ -669,6 +669,8 @@ impl Host for Fake {
         } else {
             self.query_items.clone()
         };
+        // as the kernel: a query never answers a deleted object (marked as `get_view` shows it)
+        let base: Vec<Value> = base.into_iter().filter(|v| !crate::is_deleted_view(v)).collect();
         let named = filter
             .get("where")
             .and_then(Value::as_str)

@@ -28,7 +28,7 @@ impl dms_logic::Host for Kernel<'_> {
         Ok(self.0.me())
     }
 
-    fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
+    fn ends_view(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
         parse(self.0.ends(id, end, offset, limit)?)
     }
 

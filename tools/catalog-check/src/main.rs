@@ -62,23 +62,25 @@ const WEAK: [&str; 7] = [
 ];
 
 /// The event lists of the renderers, which the kernel must carry events for.
-const EVENTS: [&str; 7] = [
+const EVENTS: [&str; 8] = [
     "dms:needsMdTextEvents",
     "dms:needsMdTextLayerEvents",
     "dms:needsMdDoclingEvents",
     "dms:needsMdConvertEvents",
     "dms:needsMdDoclingAfterEvents",
+    "dms:needsMdDoclingBacklogEvents",
     "dms:needsMdEvents",
     "dms:contentPendingEvents",
 ];
 /// The work lists the event lists stand for: they read the document's mark over a reference, so
 /// they carry no events (the reason the event lists exist).
-const LOCK_LISTS: [&str; 6] = [
+const LOCK_LISTS: [&str; 7] = [
     "dms:needsMdText",
     "dms:needsMdTextLayer",
     "dms:needsMdDocling",
     "dms:needsMdConvert",
     "dms:needsMdDoclingAfter",
+    "dms:needsMdDoclingBacklog",
     "dms:needsMd",
 ];
 

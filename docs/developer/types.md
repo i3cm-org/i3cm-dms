@@ -25,7 +25,8 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   documents that are not frozen, earlier versions keep it; it goes in a later
   version; a value with another prefix belongs to the module that wrote it).
   References:
-  `concerns` (any objects; each shows its documents at the end `documents`),
+  `concerns` (any objects; each shows its documents at the end `documents`;
+  weak since 0.7.0-alpha.20: it protects nothing, and deleting the target ends the link),
   `source` (deprecated since 0.7.0-alpha.3, only read: the scan source a
   document stored before 0.6.0 was imported from, the same object as its
   channel; frozen documents keep only this, no operation sets it any more),
@@ -40,7 +41,7 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   archive, `archiveId` repeats the archive's id so that its parts can be
   searched (queries do not follow references). A file taken out of a **frozen**
   archive is a **loose part** instead: `containerOf` points to the archive (a
-  plain reference; the archive shows its loose parts at the end `looseParts`),
+  plain reference, weak since 0.7.0-alpha.20; the archive shows its loose parts at the end `looseParts`),
   and `looseOf` holds the archive's id, set by the module and never to be
   changed. The module places a loose part in all rooms of the archive and
   deletes it with the archive; it is read with the rights on documents in those
@@ -70,7 +71,8 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `dms.document_managed`).
 - `dms:RenderRecord`: the rendering record of a document, an object of its own
   in the work room `dms-work` (see [Records](#records)). `documentId` and the
-  end `document` name the document; `mediaType` (lower case, without
+  end `document` name the document (`document` is weak since 0.7.0-alpha.20: the
+  record never holds up its document, and deleting the document ends the link); `mediaType` (lower case, without
   parameters) and `hasMd` are copies of the document's, kept by the module.
   `mdStage` is the tool family of the last attempt (`docling`, `convert`,
   `text`; `ocr` only in records of earlier versions), `mdOutcome` its result
@@ -166,7 +168,7 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
 - `dms:UnpackRecord` (deprecated since 0.7.0: `upgradeStock` turns the records
   of documents that are not frozen into `dms:UnpackPending` and
   `dms:UnpackLog`; those of frozen documents stay, only read): the unpacking record of an archive, in the work room.
-  `documentId` and `document` as above. Before 0.7.0-alpha.1: `unpackState` was
+  `documentId` and `document` as above (`document` weak as well). Before 0.7.0-alpha.1: `unpackState` was
   `waiting` while the archive lay in another that was not finished, and `stale`
   while parts of earlier content were still to be cleared (`retry`); since then
   only records of frozen archives remain, read only. `unpackOutcome` is
@@ -206,7 +208,7 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   that name), and optionally `page` and `caption`. The images of a document
   belong to its `md`: a new rendering replaces them, new content deletes them.
   An image of a **frozen** document is a **loose image** instead: `of` points
-  to the document (a plain reference; the document shows its loose images at
+  to the document (a plain reference, weak since 0.7.0-alpha.20; the document shows its loose images at
   the end `looseImages`), and `looseOf` holds the document's id, set by the
   module and never to be changed. `md` links it as
   `loose-images/<name>/<name>`. The module places a loose image in all rooms of
@@ -217,7 +219,8 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   its own room (`channelRoom`): directly below the module room for a channel
   made by `createChannel`, wherever it lies for a channel adopted from another
   module. `name`, `kind` (searchable, free: `scanner`, `folder`, `upload`,
-  `mailbox`, `phone`, …), `description`, `location`, `channelReaders`,
+  `mailbox`, `phone`, …), `description`, `location`, `channelReaders` (weak
+  since 0.7.0-alpha.20: deleting a reader ends the link),
   `state` (`active`, `paused`, `retired`), and
   `ingestTypes`/`ingestRooms` (what an ingester must be allowed to create
   where). No times: since 0.7.0-alpha.1 `lastImportAt` and `lastSeenAt` are no
@@ -278,8 +281,8 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   from before 0.6.0 channels, and so that frozen documents still show where
   they came from (`source`, end `imports`); a scan source frozen before 0.6.0
   never became a channel and is read by `dms:reader`. `name`, `location`
-  (shown only, never credentials), `description`; `readers`, the former list
-  of its readers, is moved to the channel's `channelReaders` by the step
+  (shown only, never credentials), `description`; `readers` (weak since
+  0.7.0-alpha.20), the former list of its readers, is moved to the channel's `channelReaders` by the step
   `readers` of `upgradeStock`. It goes in a later version, with
   `dms:Document.source`.
 - `dms:Binder`: a file folder collecting documents (`name`, `description`,
@@ -445,7 +448,7 @@ the lists like any other.
 | `unpack` | `dms:UnpackPending` | archives (ZIP, tar, gzip, 7z: `application/zip`, `application/x-zip-compressed`, `application/x-tar`, `application/gzip`, `application/x-gzip`, `application/x-gtar`, `application/x-compressed-tar`, `application/x-7z-compressed`) to be unpacked; the kernel leaves out those with an open failure or in their waiting time; for unpackers (since 0.7.0; replaces `needsUnpack`) |
 | `einvoice` | `dms:EInvoicePending` | documents to be read for an e-invoice (`application/xml`, `text/xml`, `application/pdf` in a channel whose switch `einvoiceDetection` is on, or started by `retry`); the kernel leaves out those with an open failure or in their waiting time; for drones with `dms:einvoiceReader` (since 0.7.0-alpha.15) |
 | `stored` | `dms:Document` | every document with content; only for the hook `onGone` |
-| `needsMdTextLayerEvents`, `needsMdDoclingEvents`, `needsMdConvertEvents`, `needsMdTextEvents`, `needsMdDoclingAfterEvents`, `needsMdEvents` | `dms:RenderRecord` | since 0.7.0-alpha.20: the work list of the same name without the branches of the mark of new content (the record's own fields only), so that the kernel carries events for them (`GET /v1/filters/{name}/events`); for following, not for locking ([drone contract, Taking work](../drones/contract.md#taking-work)) |
+| `needsMdTextLayerEvents`, `needsMdDoclingEvents`, `needsMdConvertEvents`, `needsMdTextEvents`, `needsMdDoclingAfterEvents`, `needsMdDoclingBacklogEvents`, `needsMdEvents` | `dms:RenderRecord` | since 0.7.0-alpha.20: the work list of the same name without the branches of the mark of new content (the record's own fields only), so that the kernel carries events for them (`GET /v1/filters/{name}/events`); for following, not for locking ([drone contract, Taking work](../drones/contract.md#taking-work)) |
 | `contentPendingEvents` | `dms:Document` | since 0.7.0-alpha.20: documents with the mark of new content (`contentPending`); events for renderers, beside the lists above |
 
 A record is in a family's list while its document has no `md`

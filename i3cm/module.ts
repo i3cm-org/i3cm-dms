@@ -734,6 +734,10 @@ export const filters: Record<string, FilterDef> = {
       or (mdStage = 'ocr' and mdOutcome in ('ok', 'poor')))
     and (doclingOutcome.empty() or (doclingOutcome = 'failed' and doclingTries < 3))
     and doclingBacklog.empty()` },
+  needsMdDoclingBacklogEvents: { type: "dms:RenderRecord", where: `hasMd = true
+    and mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif')
+    and doclingBacklog = true
+    and (doclingOutcome.empty() or (doclingOutcome = 'failed' and doclingTries < 3))` },
   needsMdEvents: { type: "dms:RenderRecord", where: `hasMd = false
     and mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html')
     and (mdStage.empty()

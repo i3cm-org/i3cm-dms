@@ -6,12 +6,13 @@
 //! (`blockers`, as the identity that deletes, the carrier `system`), leaves the objects that are
 //! referenced out of the batch and reports them; everything else of the batch goes as before.
 //!
-//! * **What counts.** Every reference the kernel names, except a link of the module's own records
-//!   (`dms:RenderRecord.document`, `dms:UnpackRecord.document`) to a document that has content in
-//!   its view, or that the carrier cannot read any more (deleted earlier in the same order): the
-//!   hook on deleted documents with content (`onGone`) deletes those records in the same order, or
-//!   ends their link, so they never stand in the way at the end of the order. A record's link to a
-//!   live document without content counts like any other reference.
+//! * **What counts.** Every reference the kernel names. The links of the module's own records and
+//!   loose objects to their document (`dms:RenderRecord.document`, `dms:UnpackRecord.document`,
+//!   `dms:Image.of`, `dms:Document.containerOf`) and `concerns` are weak: the kernel neither counts
+//!   nor names them, and ends them with the delete. The exception kept for a record's link to a
+//!   document that has content in its view, or that the carrier cannot read any more (deleted
+//!   earlier in the same order), is a fallback only: with weak links the kernel never names it. A
+//!   record's link to a live document without content would count like any other reference.
 //! * **Which object.** A reference names the object of the deleted set it points at (`target`): a
 //!   candidate itself, or a part or image deleted with it, which is followed up along `container`
 //!   and `document` to its candidate. When the answer cannot be attributed (references the carrier

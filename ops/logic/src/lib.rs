@@ -237,7 +237,25 @@ pub trait Host {
         Ok(String::new())
     }
     /// Ids at a reference end of an object, from `offset`, at most `limit`.
-    fn ends(&self, _id: &str, _end: &str, _offset: u32, _limit: u32) -> Result<Value, String> {
+    ///
+    /// For an object deleted earlier in the same order kernel 0.13.0-beta.2 lists its links as they
+    /// are now; this answers `object.not_found` instead, as [`Host::get`] does. The question costs a
+    /// read ([`Host::get_view`]) only when the end lists something: an empty page is the same
+    /// answer for a deleted object as for one without links, and the callers take both as nothing
+    /// there. Code that wants the links of a deleted object reads [`Host::ends_view`].
+    fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
+        let page = self.ends_view(id, end, offset, limit)?;
+        if page.as_array().is_some_and(|a| !a.is_empty()) && self.get_view(id).is_ok_and(|v| is_deleted_view(&v)) {
+            return Err(error(
+                "object.not_found",
+                "the object was deleted in this order",
+                json!({ "id": id }),
+            ));
+        }
+        Ok(page)
+    }
+    /// The kernel's answer to `ends` as it is, also for an object deleted earlier in the same order.
+    fn ends_view(&self, _id: &str, _end: &str, _offset: u32, _limit: u32) -> Result<Value, String> {
         Ok(json!([]))
     }
     /// Objects of a type; `filter` as in the kernel's `query`.
@@ -308,8 +326,8 @@ impl Host for Mover<'_> {
     fn me(&self) -> Result<String, String> {
         self.system.me()
     }
-    fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
-        self.system.ends(id, end, offset, limit)
+    fn ends_view(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
+        self.system.ends_view(id, end, offset, limit)
     }
     fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
         self.system.query(type_, filter)
@@ -627,13 +645,14 @@ pub(crate) fn error_id(e: &str) -> Option<String> {
     serde_json::from_str::<Value>(e).ok()?.get("error_id")?.as_str().map(String::from)
 }
 
-/// Whether a kernel error says the object is not there (or not visible to this identity): exactly
-/// `object.not_found`, not any other missing thing (an upload, a text).
 /// Whether a view of [`Host::get_view`] is of an object deleted earlier in the same order.
 pub fn is_deleted_view(view: &Value) -> bool {
     view.get("deleted").and_then(Value::as_bool) == Some(true)
 }
 
+/// Whether a kernel error says the object is not there (or not visible to this identity): exactly
+/// `object.not_found`, not any other missing thing (an upload, a text). An object deleted earlier
+/// in the same order is not found for [`Host::get`] and [`Host::ends`].
 pub(crate) fn is_not_found(e: &str) -> bool {
     error_id(e).as_deref() == Some("object.not_found")
 }

@@ -91,36 +91,6 @@ pub fn find_record_ids(system: &dyn Host, type_: &str, id: &str) -> Result<Vec<S
     Ok(ids)
 }
 
-/// The records of `type_` for document `id` past the first [`RECORDS_PER_DOCUMENT`], up to `max`
-/// more, frozen ones left out (as the query answers them): those the hook on deleted documents
-/// does not delete, only unlinks.
-pub fn record_ids_beyond(system: &dyn Host, type_: &str, id: &str, max: usize) -> Result<Vec<String>, String> {
-    let found = system.query(
-        type_,
-        &json!({ "where": format!("documentId = {}", quote(id)), "limit": RECORDS_PER_DOCUMENT as usize + max }),
-    )?;
-    let mut ids: Vec<(String, bool)> = found
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|v| {
-            v.get("id")
-                .and_then(Value::as_str)
-                .map(|i| (i.to_string(), crate::view::is_frozen(v)))
-        })
-        .collect();
-    ids.sort();
-    ids.dedup();
-    Ok(ids
-        .into_iter()
-        .skip(RECORDS_PER_DOCUMENT as usize)
-        .filter(|(_, frozen)| !frozen)
-        .map(|(i, _)| i)
-        .take(max)
-        .collect())
-}
-
 /// The objects of `type_` whose indexed `objectId` is `id` (the failure marks of `upgradeStock`),
 /// at most [`RECORDS_PER_DOCUMENT`].
 pub fn find_marks(system: &dyn Host, type_: &str, id: &str) -> Result<Vec<String>, String> {

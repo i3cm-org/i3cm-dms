@@ -8,38 +8,36 @@
 //! again for it. Records and loose objects left by ways without hooks, or beyond the 50, are
 //! cleared by `dms:sweepRecords`. A task part on any of them is detached first, in the same order.
 //!
-//! Since 0.7.0-alpha.20 the links of records and loose objects to their document (`document`,
-//! `of`, `containerOf`) are weak: the kernel ends them when the document is deleted, before this
-//! hook runs, so nothing of the module points at the deleted document and none of them can refuse
-//! the delete. The kernel's ending of the link is also where a drone's lock on a record refuses the
-//! delete (`lock.held`, in the deleter's order). The hint this hook adds to a `lock.held` of its
-//! own order, and the unlinks below, stay as a fallback: ending a link that is gone already writes
-//! nothing.
+//! The links of records and loose objects to their document (`document`, `of`, `containerOf`) are
+//! weak: the kernel ends them when the document is deleted, before this hook runs, so nothing of
+//! the module points at the deleted document and none of them can refuse the delete. The kernel's
+//! ending of the link is also where a drone's lock on a record refuses the delete (`lock.held`, in
+//! the deleter's order); the hint this hook adds to a `lock.held` of its own order stays.
 //!
 //! A record or loose object that a live reference points at (a task that concerns it), or that is
 //! not proven free of one, is not deleted ([`crate::blocked`]): deleting it would fail the order.
-//! Its own link to the deleted document is ended instead (a no-op once the kernel ended it), and
-//! `dms:sweepRecords` takes it once the reference is gone. A failure mark that a live reference
-//! points at stays.
+//! It stays until `dms:sweepRecords` takes it once the reference is gone; its link to the deleted
+//! document is ended here only where it still exists (a fallback, never the case with weak links).
+//! A failure mark that a live reference points at stays.
 //!
-//! Records past the first 20 of a kind, and loose objects past the first 50, are not deleted
-//! here: their link to the deleted document is ended in the same order (at most
-//! [`UNLINK_PER_GONE`] records of each kind and as many loose objects; again a no-op once the
-//! kernel ended it), which costs no question about references, and `dms:sweepRecords` deletes
-//! them. The answer gives their number in `unlinked`; `referenced` ([`crate::blocked`]) names no
-//! ids, since a hook's answer may reach whoever deleted the document.
+//! Records past the first 20 of a kind, and loose objects past the first 50, are not deleted here:
+//! `dms:sweepRecords` deletes them (it finds them by `documentId` and `looseOf`). A loose object
+//! past the 50 whose link to the deleted document still exists has it ended (at most
+//! [`UNLINK_PER_GONE`]; a fallback as above); the answer counts those in `unlinked`, absent when
+//! none. `referenced` ([`crate::blocked`]) names no ids, since a hook's answer may reach whoever
+//! deleted the document.
 
 use serde_json::{Value, json};
 
 use crate::blocked::{Reader, guard};
 use crate::loose::{LOOSE_PER_GONE, loose_gone};
-use crate::records::{find_record_ids, record_ids_beyond};
+use crate::records::find_record_ids;
 use crate::task::{deletions, read_delete_ops};
-use crate::view::has_type;
+use crate::view::{has_type, listed};
 use crate::{END_CONTAINER_OF, END_DOCUMENT, END_OF, Host, IMAGE, RENDER_RECORD, UNPACK_RECORD, UPGRADE_FAILURE, error, with_hint};
 
-/// Records of a kind, and loose objects, whose link to the deleted document is ended past the ones
-/// deleted.
+/// Loose objects past the ones deleted whose link to the deleted document is ended where it still
+/// exists.
 pub const UNLINK_PER_GONE: usize = 400;
 
 /// The hint for a delete that meets a drone's lock on a record.
@@ -56,8 +54,7 @@ pub fn on_gone(system: &dyn Host, params: &Value) -> Result<Value, String> {
     if params.get("deleted").and_then(Value::as_bool) != Some(true) {
         return Ok(json!({ "deleted": 0 }));
     }
-    // each read before its delete: a task part goes first, in the same order; the end each holds
-    // at the deleted document, ended instead of the delete when a live reference points at it
+    // each read before its delete: a task part goes first, in the same order
     let mut ops = vec![];
     let mut records: Vec<String> = vec![];
     let mut unlinks: Vec<Value> = vec![];
@@ -65,9 +62,6 @@ pub fn on_gone(system: &dyn Host, params: &Value) -> Result<Value, String> {
         for r in find_record_ids(system, type_, id)? {
             ops.extend(read_delete_ops(system, &r)?);
             records.push(r);
-        }
-        for r in record_ids_beyond(system, type_, id, UNLINK_PER_GONE)? {
-            unlinks.push(json!({ "op": "unlink", "id": r, "end": END_DOCUMENT }));
         }
     }
     let (loose, beyond) = loose_gone(system, id, LOOSE_PER_GONE, UNLINK_PER_GONE)?;
@@ -80,17 +74,23 @@ pub fn on_gone(system: &dyn Host, params: &Value) -> Result<Value, String> {
         ops.extend(read_delete_ops(system, &m)?);
     }
     let (mut ops, referenced) = guard(system, ops);
+    // a referenced object stays; its link to the deleted document is ended only where the kernel
+    // did not end it already
     for o in referenced.ids() {
+        if !records.iter().any(|r| r == o) && !loose_ids.iter().any(|l| l == o) {
+            continue;
+        }
+        let Ok(view) = system.get(o) else { continue };
         let end = if records.iter().any(|r| r == o) {
             END_DOCUMENT
-        } else if !loose_ids.iter().any(|l| l == o) {
-            continue;
-        } else if system.get(o).is_ok_and(|v| has_type(&v, IMAGE)) {
+        } else if has_type(&view, IMAGE) {
             END_OF
         } else {
             END_CONTAINER_OF
         };
-        ops.push(json!({ "op": "unlink", "id": o, "end": end }));
+        if listed(&view, end).iter().any(|d| d == id) {
+            ops.push(json!({ "op": "unlink", "id": o, "end": end }));
+        }
     }
     let unlinked = unlinks.len();
     ops.extend(unlinks);

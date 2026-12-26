@@ -134,7 +134,7 @@ the mark applies to the links that exist, and the module sync adds the new named
 
 - **Event lists for renderers.** The new named filters `needsMdTextLayerEvents`,
   `needsMdDoclingEvents`, `needsMdConvertEvents`, `needsMdTextEvents`, `needsMdDoclingAfterEvents`,
-  `needsMdEvents` (on rendering records) and `contentPendingEvents` (on documents) carry events
+  `needsMdDoclingBacklogEvents`, `needsMdEvents` (on rendering records) and `contentPendingEvents` (on documents) carry events
   (`GET /v1/filters/dms:<name>/events`), which the work lists cannot. Renderers that follow them
   lock by the work lists as before and still ask the work lists in their pauses; renderers that
   only poll keep working unchanged.
@@ -147,17 +147,18 @@ target is deleted, in the same order. This lifts limits of 0.7.0-alpha.16:
 
 - **Readers.** Deleting an account or group named as a reader of a channel (`channelReaders`) or a
   scan source (`readers`) ends those links; its assignments end with it, also for an account or
-  group that reads any number of channels. The hook `onCarrierGone` of 0.7.0-alpha.16 is gone.
-  Also a group deleted by cascade (it lies in a room that is deleted, or in an account's own room):
-  needs kernel 0.13.0-beta.2 (earlier kernel commits left such a link pointing at the gone group).
+  group that reads any number of channels. The hook `onCarrierGone` of 0.7.0-alpha.16 to
+  0.7.0-alpha.19 is gone. Also a group deleted by cascade (it lies in a room that is deleted, or in
+  an account's own room).
 - **`concerns`.** Deleting an object that documents concern ends the filing link of every document
   that is not frozen, for good: only the document's history shows it (a frozen document keeps its
   link, which does not protect). A binder's `items` are not weak and still protect the documents
-  they hold. Objects deleted by cascade end the link as well (kernel 0.13.0-beta.2).
+  they hold. Objects deleted by cascade end the link as well. `deleteChannel` is no longer refused
+  for a document that concerns the channel (a task that concerns it still refuses it).
 - **Deleting a document inside an explicit kernel transaction.** The limit of 0.7.0-alpha.16 is
   lifted with kernel 0.13.0-beta.2: the rendering record's link is weak, and that kernel runs the
-  `leave` hooks at the end of a transaction with what was deleted. To be confirmed at the runtime
-  test.
+  `leave` hooks at the end of a transaction with what was deleted. **To be confirmed at the
+  runtime test.**
 - **Locks.** A drone's lock on a record of a document being deleted now refuses the delete with the
   kernel's `lock.held` in the deleter's own order; for a caller who cannot read the record
   `expires` may be absent. Try again later, with a back-off.

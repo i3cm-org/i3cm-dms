@@ -13,11 +13,13 @@ checks against the tag v0.13.0-beta.2.
 ### Added
 
 - **Event lists for the renderers.** The renderers' work lists (`needsMdTextLayer`,
-  `needsMdDocling`, `needsMdConvert`, `needsMdText`, `needsMdDoclingAfter`, `needsMd`) read the
+  `needsMdDocling`, `needsMdConvert`, `needsMdText`, `needsMdDoclingAfter`, `needsMdDoclingBacklog`,
+  `needsMd`) read the
   document's mark of new content over the reference `document`, so the kernel carries no events
   for them (`GET /v1/filters/{name}/events` answers `filter.not_bindable`). New named filters
   without paths, `needsMdTextLayerEvents`, `needsMdDoclingEvents`, `needsMdConvertEvents`,
-  `needsMdTextEvents`, `needsMdDoclingAfterEvents` and `needsMdEvents` on `dms:RenderRecord` (each
+  `needsMdTextEvents`, `needsMdDoclingAfterEvents`, `needsMdDoclingBacklogEvents` and
+  `needsMdEvents` on `dms:RenderRecord` (each
   its work list without the branches of the mark) and `contentPendingEvents` on `dms:Document`
   (`contentPending.exists()`), carry events: a renderer follows them, locks by the work list, and
   asks the work list in its pauses as a fallback (drone contract, section 4). Not for locking. The
@@ -35,11 +37,11 @@ checks against the tag v0.13.0-beta.2.
 
 - Deleting an account or group that reads channels ends its reader links through the kernel, for
   any number of channels; its assignments end with it. A group deleted by cascade (lying in a
-  deleted room, or in an account's own room) is covered as well: needs kernel 0.13.0-beta.2 (on
-  earlier kernel commits such a link stayed, pointing at the gone group and granting nothing).
+  deleted room, or in an account's own room) is covered as well.
 - Deleting an object that documents concern is no longer refused for them; the link ends for good
-  (only the document's history shows it), also for an object deleted by cascade (kernel
-  0.13.0-beta.2).
+  (only the document's history shows it), also for an object deleted by cascade. `deleteChannel`
+  no longer answers `dms.referenced` for a document that concerns the channel; a task that
+  concerns it still does.
 - A document is never refused for the module's own records, loose images and loose parts, however
   many it has (the limit for large archives of 0.7.0-alpha.16 is gone), and `blockers` on a
   document no longer names its own rendering record (it did for every rendered document, since
@@ -51,19 +53,21 @@ checks against the tag v0.13.0-beta.2.
   may be absent. Clients then wait with a back-off (client contract, section 6).
 - Deleting a document inside an explicit kernel transaction: the limit of 0.7.0-alpha.16 is
   lifted with kernel 0.13.0-beta.2 (the record's link is weak, and the kernel runs the `leave`
-  hooks at the end of a transaction with what was deleted); to be confirmed at the runtime test.
-
+  hooks at the end of a transaction with what was deleted). **To be confirmed at the runtime
+  test.**
+- `onGone` no longer ends the links of records past its cap (the kernel ended them); its answer
+  counts in `unlinked` only links it still found and ended.
 - **Objects deleted earlier in the same order read as gone.** Kernel 0.13.0-beta.2 answers module
   code's `get` of an object that the same order deleted with the object as it was before the
   order, marked `"deleted": true`, where it answered `object.not_found`. The module's reads map
-  such an answer to `object.not_found` in one place, so every operation and hook (`onGone`,
+  such an answer to `object.not_found` (`get`, and `ends` of such an object), so every operation and hook (`onGone`,
   `checkArchives`, deletes of records, parts and images followed by reads in the same call) treats
   a deleted object as gone, as before; the unchanged answer stays available to code that needs
   the state before the delete. No change for clients.
 
 ### Removed
 
-- The hook `onCarrierGone` of 0.7.0-alpha.16 (on `base:Carrier`): the weak reader links replace
+- The hook `onCarrierGone` of 0.7.0-alpha.16 to 0.7.0-alpha.19 (on `base:Carrier`): the weak reader links replace
   it. Its error `dms.readers_not_released` no longer occurs.
 
 ## 0.7.0-alpha.19 (2026-12-26)
