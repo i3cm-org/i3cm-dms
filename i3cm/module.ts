@@ -421,9 +421,12 @@ export const carriers: CarrierDef[] = [
  *   it goes on with the parts and images that keep a placement of their own in the rooms the
  *   document left (since 0.7.0-alpha.21), per room of `from` only for a clerk there or, in the
  *   channel's room and its former rooms, the carrier of the module that owns the document's
- *   channel; since 0.7.0-alpha.22 also, in every room of `from`, for the carrier of the module
- *   whose subtype of `dms:Document` the document is, which moves its documents itself
- *   (`rights.denied` otherwise); a part as `id` is refused (`dms.part_follows_whole`);
+ *   channel; since 0.7.0-alpha.22 also, in every room of `from` that the carrier of `dms` reads as
+ *   a room, for the carrier of the module whose subtype of `dms:Document` the document is, which
+ *   moves its documents and its own-typed followers itself: for that caller the walk passes
+ *   through followers of its own types (named in `followers.skipped`, not moved) and moves the
+ *   followers of `dms` below them (`rights.denied` otherwise); a part as `id` is refused
+ *   (`dms.part_follows_whole`);
  * - `retry {id, what}` starts rendering (`render`), unpacking (`unpack`) or the reading of an
  *   e-invoice (`einvoice`: `dms:EInvoicePending` for the current content) of a document again, for a
  *   clerk in a room of the document or the role responsible for the preparation (unpacking: the parts

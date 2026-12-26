@@ -18,7 +18,7 @@ Needs kernel 0.13.0-beta.2 or later, as 0.7.0-alpha.21 (`minKernel` unchanged). 
   `releaseFromChannel` and `returnToChannel`. Until now `alignRooms` with `from` refused such a
   caller (`rights.denied`: no clerk, no channel) and such a document (`dms.foreign_type`). Now the
   carrier of the module (never `dms`) that owns an explicit, not implied type of the document
-  passes for every room of `from` that the carrier reads as a room (another entry: `rights.denied`
+  passes for every room of `from` that the carrier of `dms` reads as a room (another entry: `rights.denied`
   with `at`), and the document's types are not refused to it. Types that cannot be read make no
   owner (`rights.denied`, not an error about types). The document
   must have been created as a subtype: a module that only attached a type of its own to a plain
@@ -31,8 +31,11 @@ Needs kernel 0.13.0-beta.2 or later, as 0.7.0-alpha.21 (`minKernel` unchanged). 
   `followers.skipped` (with `left` and `recover`) while they keep a placement of their own in a
   room of `from`, and the followers of `dms` below them (rendered pages, the parts of an unpacked
   archive, the images of an attachment) move. So the module moves the document and its own-typed
-  followers itself, then calls `alignRooms`. A follower with a type of a third module is still
-  passed over with everything below it, and `file`, `releaseFromChannel`, `returnToChannel`, the
+  followers itself, then calls `alignRooms`; a follower is named only in the call of the chain
+  that reaches it, so the module collects `skipped` across the calls. A follower `dms` would have
+  to move (a placement of its own in a room of `from`) with a type of a third module is still
+  passed over with everything below it; one that lies in the room left only through its whole is
+  walked into, and only the objects of `dms` below it move. `file`, `releaseFromChannel`, `returnToChannel`, the
   move of a channel and the other callers of `alignRooms` walk as before. The rights are still
   asked before the types: a caller without rights gets `rights.denied` and learns no type. A part
   as `id` is still refused. The existing rules (a clerk in each room of `from`; the module that

@@ -795,12 +795,34 @@ fn the_owning_modules_followers_are_passed_through() {
     assert_eq!(movements(&system), want);
     assert_eq!(system.get("p1").unwrap()["rooms"], json!(["r-a"]));
 
-    // still in r-a: a later call names it again (left, recover) and moves the rest
+    // the state after that call (the test host does not change placements across calls): the
+    // attachment still in r-a, the rest in r-c. A later call names it again and orders nothing
     let mut views2 = views.clone();
-    views2[1]["types"] = json!([{ "type": "mail:MailAttachment" }]);
+    let in_c = [("r-c", "own"), ("r-c", "whole")];
+    views2[3] = follower("i1", "dms:Image", &in_c, json!({ "document": [ID] }), None);
+    views2[4] = follower(
+        "p11",
+        "dms:Document",
+        &in_c,
+        json!({ "container": ["p1"], "looseParts": ["q1"] }),
+        None,
+    );
+    views2[5] = follower(
+        "q1",
+        "dms:Document",
+        &[("r-c", "own")],
+        json!({ "containerOf": ["p11"] }),
+        Some("p11"),
+    );
     let system = with_accounts(carrier(views2));
     let out = align_rooms(&caller, &system, &params).unwrap();
-    assert_eq!(out["followers"]["skipped"], json!(["p1"]), "{out}");
+    assert_eq!(
+        out["followers"],
+        json!({ "placed": 0, "removed": 0, "left": true, "skipped": ["p1"], "skippedCount": 1,
+                "recover": { "id": ID, "from": ["r-a"], "room": "r-c" } }),
+        "{out}"
+    );
+    assert!(system.orders.borrow().is_empty());
     // the module moved its attachment itself: the recovery call names nothing more
     let mut views2 = views.clone();
     let in_c = [("r-c", "own"), ("r-c", "whole")];
@@ -899,4 +921,46 @@ fn owners_beside_a_subtype_and_who_is_none() {
     let e = align_rooms(&mail_carrier(), &system, &params).unwrap_err();
     assert!(e.contains("rights.denied") && !e.contains("types_unknown"), "{e}");
     assert!(system.orders.borrow().is_empty());
+}
+
+/// Only the owning module walks through a follower of its type, and only one with no third
+/// module's type: a follower with the owner's type and another module's type, and a mail's
+/// attachment met by a clerk or by a module with a type of its own beside the mail's, are passed
+/// over with everything below them.
+#[test]
+fn a_follower_of_the_owners_type_is_passed_over_for_others() {
+    let params = json!({ "id": ID, "from": ["r-a"], "room": "r-c" });
+    let below_skipped = |out: &Value| {
+        assert_eq!(out["followers"]["skipped"], json!(["p1"]), "{out}");
+        assert_eq!(out["followers"]["placed"], 1, "{out}");
+    };
+    // the owner's type and a third module's type
+    let mut views = tree("r-a", json!({}));
+    moved_mail(&mut views);
+    views[1]["types"] = json!([{ "type": "mail:MailAttachment" }, { "type": "archive:Hold" }]);
+    let system = with_accounts(carrier(views));
+    let out = align_rooms(&mail_carrier().with("p1", json!({ "id": "p1" })), &system, &params).unwrap();
+    below_skipped(&out);
+    assert_eq!(movements(&system), moved("i1", "r-c", "r-a"));
+
+    // a clerk on a plain document with a mail's attachment as a part
+    let mut views = tree("r-a", json!({}));
+    views[0]["rooms"] = json!(["r-c"]);
+    views[0]["placements"] = json!([{ "room": "r-c", "origin": "own" }]);
+    views[1]["types"] = json!([{ "type": "mail:MailAttachment" }]);
+    let system = with_accounts(carrier(views));
+    let out = align_rooms(&clerk().with("p1", json!({ "id": "p1" })), &system, &params).unwrap();
+    below_skipped(&out);
+    assert_eq!(movements(&system), moved("i1", "r-c", "r-a"));
+
+    // a module with a type of its own beside the mail's: the mail's attachment is not its own
+    let mut views = tree("r-a", json!({}));
+    moved_mail(&mut views);
+    views[0]["types"] = json!([{ "type": "mail:Mail" }, { "type": "tag:Label" }]);
+    views[1]["types"] = json!([{ "type": "mail:MailAttachment" }]);
+    let system = with_accounts(carrier(views));
+    let tag = module_carrier("acct-tag", json!([{ "type": "tag:Label" }])).with("p1", json!({ "id": "p1" }));
+    let out = align_rooms(&tag, &system, &params).unwrap();
+    below_skipped(&out);
+    assert_eq!(movements(&system), moved("i1", "r-c", "r-a"));
 }

@@ -254,7 +254,7 @@ document's own move:
   linked to (`channel`) or was released from (`releasedFrom`), and the room is that channel's
   room or one of its `formerRooms` (this covers the `next` of `releaseFromChannel`), or (since
   0.7.0-alpha.22) the caller is the carrier of the module whose subtype of `dms:Document` the
-  document is, for every room of `from` the carrier reads as a room (see
+  document is, for every room of `from` the carrier of `dms` reads as a room (see
   [A module moves its own documents](#a-module-moves-its-own-documents-since-070-alpha22)). Otherwise
   `rights.denied` (`params.at`: the room), before anything moves and before the document's types
   are looked at; then a part as `id` is refused with `dms.part_follows_whole`, a document with a
@@ -292,7 +292,7 @@ every level, also below the module's own-typed followers) follow as for `file` w
   another module attached beside it, so on a document of a subtype every module with an explicit
   type of its own counts. That is harmless for what the call does: the walk only takes the
   followers of `dms` out of rooms the document no longer lies in, after placing them where it lies.
-- **What it may.** Every room of `from` that the carrier reads as a room (otherwise
+- **What it may.** Every room of `from` that the carrier of `dms` reads as a room (otherwise
   `rights.denied` with `at`); the document's types are not refused to it (`dms.foreign_type` is
   for the others). `room` is still checked against the document's current rooms (another room is
   replaced by its first), and rooms the document still lies in are never left. A part as `id` is
@@ -301,8 +301,12 @@ every level, also below the module's own-typed followers) follow as for `file` w
   types and the task part aside) or of the calling module, with at least one of the module's, gets
   no movement; while it has a placement of its own in a room of `from` it is named in `skipped`
   (with `left` and `recover`) for the module to move, and the walk goes on below it and moves the
-  followers of `dms` there. A `walk` in `next` may stand below such a follower. A follower with a
-  type of a third module is passed over with everything below it, as for everyone.
+  followers of `dms` there. It is named only in the call of the chain that reaches it: the module
+  collects `skipped` across the calls. A `walk` in `next` may stand below such a follower. A
+  follower `dms` would have to move (a placement of its own in a room of `from`) with a type of a
+  third module is passed over with everything below it, as for everyone; a follower that lies in
+  the room left only through its whole is walked into whatever its types (its types are not
+  read), and only the objects of `dms` below it move.
 - **Order of the checks.** The ownership is the right: it is asked before anything else about
   the document, and a caller without it (and without the other rights) gets `rights.denied`
   without a type name.
