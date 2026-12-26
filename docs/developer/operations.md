@@ -2244,6 +2244,38 @@ each) are not deleted but let go of the document in the same order (`unlinked`),
 `sweepRecords` deletes them, so that a direct delete of a big archive is not refused for them.
 The answer `{deleted, unlinked?, referenced?}` counts what stays and names no ids.
 
+### Hook `onDocumentDeleted` (since 0.7.0-alpha.17)
+
+After every delete of a document the order names (`dms:Document` and its subtypes, phase `after`,
+`hookOnly`, as the carrier `system`). A filter hook such as `onGone` runs once at the end of an
+order; inside an explicit kernel transaction that is after the kernel's check of references, so
+the records of a deleted document still pointed at it and the end of the transaction answered
+`object.referenced`. This hook runs inside the order that deletes, right after the delete and long
+before that check, and does the same work:
+
+- **One question.** It asks the kernel what still points at the deleted document (`blockers` with
+  its id). Only the module's own links count: `document` of a `dms:RenderRecord` or
+  `dms:UnpackRecord`, `of` of a loose `dms:Image`, `containerOf` of a loose part. A document that
+  none of them names (every document without content, and one whose records are gone) costs this
+  question and nothing more: no query, no order.
+- **The document itself** (an entry whose `target` is the deleted id): the work of `onGone`, with
+  the same code: records, loose images and parts and failure marks deleted, those a live reference
+  points at letting go of the document instead, those past the limits unlinked. The answer is the
+  one `onGone` gives (`{deleted, unlinked?, referenced?}`, no ids).
+- **Parts deleted along with it** (another `target`; the kernel runs no hook for them): the module's
+  links that point at them end (`unlink` by end with the part as `target`, at most 400 per delete,
+  counted in `unlinked`); `onGone` deletes those records and loose objects at the end of the order.
+- **Long answers.** The kernel names at most 100 references. When it counts more and named some of
+  the module's, the hook asks again after its work, at most four questions per delete, within the
+  call's budget of questions.
+- **Other answers.** A refused question does the work of `onGone` for the document itself; a detach
+  of the type (the document stays) asks nothing. A lock on a record fails the delete with
+  `lock.held` and the hint of `onGone`.
+- **Together with `onGone`.** Outside a transaction the hook now runs first and `onGone` at the end
+  of the order finds what is left: nothing it deleted, and links it ended already, which it ends
+  once more without error. The effect is the one of 0.7.0-alpha.16; a document with records costs
+  the queries of `onGone` twice and one question more.
+
 ### Links without an operation
 
 The module has no operation and no hook for links; the kernel checks them by

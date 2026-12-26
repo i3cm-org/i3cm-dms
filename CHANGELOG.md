@@ -4,6 +4,28 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.17 (unreleased)
+
+Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.16.
+
+### Added
+
+- **Hook `onDocumentDeleted`** (after `delete` of `dms:Document`, subtypes included, for a document
+  the order names): right after the delete, as the carrier `system`, it asks the kernel once what
+  still points at the document (`blockers`) and, when a record or loose object of the module does,
+  does the work of `onGone` with the same code (records, loose images and parts and failure marks
+  deleted; referenced ones let go of the document instead); links to parts deleted along with the
+  document are ended, and `onGone` deletes those at the end of the order. A document without
+  records costs the one question.
+
+### Fixed
+
+- Deleting a document with records inside an explicit kernel transaction no longer fails at the
+  end of the transaction with `object.referenced` (the records still pointed at it): the filter
+  hook `onGone` runs only at the end of the transaction, after the kernel's check of references;
+  the new hook lets go inside the order that deletes. Outside transactions the effect is unchanged:
+  `onGone` finds what is left and writes nothing twice.
+
 ## 0.7.0-alpha.16 (2026-12-26)
 
 Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.

@@ -21,7 +21,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.16", minKernel: "0.13.0-beta.1", kernelFeatures: ["blockers", "clone"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.17", minKernel: "0.13.0-beta.1", kernelFeatures: ["blockers", "clone"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -408,6 +408,9 @@ export const carriers: CarrierDef[] = [
  * - `onContent`, `onText` and `onGone` are hooks: new content (an archive gets `dms:UnpackPending`, a
  *   document in a channel whose switch `einvoiceDetection` is on `dms:EInvoicePending`), a
  *   written or ended `md`, a deleted document (its records and its loose images and parts go);
+ *   `onDocumentDeleted`, right after the delete of a document the order names, does the work of
+ *   `onGone` when the kernel names a link of the module to the document (before the kernel's
+ *   check of references, also inside an explicit transaction);
  *   `onCarrierGone`, after the delete of an account or group the order names (not one deleted
  *   along with its room), ends the readers' links of channels and scan sources to it;
  *   `onCloned`, after a create of a document, acts on a clone only: it refuses the clone of a file
@@ -468,6 +471,7 @@ export const operations: OperationDef[] = [
   { name: "onContent", impersonates: ["system"], hookOnly: true },
   { name: "onText", impersonates: ["system"], hookOnly: true },
   { name: "onGone", impersonates: ["system"], hookOnly: true },
+  { name: "onDocumentDeleted", impersonates: ["system"], hookOnly: true },
   { name: "onCloned", impersonates: ["system"], hookOnly: true },
   { name: "onCarrierGone", impersonates: ["system"], hookOnly: true },
   /** transaction hook: runs as the first carrier, `system`, and only reads */
@@ -490,6 +494,14 @@ export const hooks: HookDef[] = [
   { type: "dms:Document", on: "text", textType: "dms:md", phase: "after", op: "onText" },
   /** A document with content deleted (also parts deleted with their whole): its records and its loose images and parts go. */
   { filter: "@stored", on: "leave", op: "onGone" },
+  /**
+   * A document deleted by name (also of a subtype): right after the delete, inside the order, the
+   * work of `onGone` when the kernel names a link of the module's records or loose objects to it
+   * (one question, `blockers`), and the links to its parts deleted along with it end. The filter
+   * hook runs only at the end of the order, inside an explicit transaction after the kernel's
+   * check of references; `onGone` then finds what is left.
+   */
+  { type: "dms:Document", on: "delete", phase: "after", op: "onDocumentDeleted" },
   /**
    * A clone (the kernel runs the create hooks for each object of a clone, with `clonedFrom`, but no
    * content, text or link hook for what it takes over): a file of an archive only with its archive,

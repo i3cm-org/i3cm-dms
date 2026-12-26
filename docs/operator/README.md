@@ -38,7 +38,8 @@ render and unpack documents.
 | 0.7.0-alpha.13 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.14 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later; needed with `tasks` 0.8 | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.15 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later; needed with `tasks` 0.8 | `i3cm:module@0.11.0` |
-| 0.7.0-alpha.16 (not released yet) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.7.0-alpha.16 (pre-release) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.7.0-alpha.17 (not released yet) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -118,6 +119,22 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
+## Upgrading to 0.7.0-alpha.17
+
+Not released yet.
+
+From 0.7.0-alpha.16: replace the module; the kernel stays (0.13.0-beta.1 or later). No data
+changes and no new `upgradeStock` step.
+
+- **Deleting documents inside an explicit kernel transaction works.** The limit of 0.7.0-alpha.16
+  is lifted: a new hook (`onDocumentDeleted`) lets the records and loose objects of a deleted
+  document go inside the order that deletes it, before the kernel's check of references at the end
+  of the transaction. Outside transactions nothing changes in effect.
+- **Cost.** Every delete of a document the order names asks the kernel one question about
+  references (`blockers`); a document with records is then handled as before, and the filter hook
+  `onGone` at the end of the order finds what is left. Deleting many documents in one order (the
+  parts of a large archive unpacked again) asks one question per document more than before.
+
 ## Upgrading to 0.7.0-alpha.16
 
 From 0.7.0-alpha.15: upgrade the kernel to 0.13.0-beta.1 or later first, then the module. The
@@ -152,7 +169,7 @@ once the reference is gone. `deleteChannel` refuses a channel that live objects 
   a transaction that deletes a document with a rendering record answers `object.referenced` (the
   record still points at the document) and the transaction is aborted; the same delete outside a
   transaction works. Delete documents outside explicit transactions until a later version of the
-  module or the kernel lifts this.
+  module or the kernel lifts this. (Lifted in 0.7.0-alpha.17.)
 - **Monitoring.** Answers of `sweepRecords` and `upgradeStock` may carry `referenced: {count,
   items, moreHidden?, more?}`. `count` counts only what the calling account may read;
   `moreHidden: true` says the module's carrier saw more. A `referenced` that keeps coming back

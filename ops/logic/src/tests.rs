@@ -3,6 +3,7 @@ mod checks;
 mod clone;
 mod content;
 mod declared;
+mod deleted;
 mod departed;
 mod einvoice;
 mod fake;
@@ -60,7 +61,7 @@ fn module_declares_carriers_operations_and_hook() {
         );
     }
     // hook handlers run only as hooks
-    for op in ["onContent", "onText", "onGone", "onCloned", "onCarrierGone"] {
+    for op in ["onContent", "onText", "onGone", "onCloned", "onCarrierGone", "onDocumentDeleted"] {
         assert!(
             flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}"], hookOnly: true }}"#)),
             "hook operation {op}"
@@ -105,6 +106,10 @@ fn module_declares_carriers_operations_and_hook() {
     assert!(
         flat.contains(r#"{ type: "base:Carrier", on: "delete", phase: "after", op: "onCarrierGone" }"#),
         "hook on deleted carriers"
+    );
+    assert!(
+        flat.contains(r#"{ type: "dms:Document", on: "delete", phase: "after", op: "onDocumentDeleted" }"#),
+        "hook on deleted documents"
     );
     // `source` is a datum of the document: the kernel asks for write on it, the module adds no hook
     assert!(
@@ -363,9 +368,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.7.0-alpha.16", minKernel: "0.13.0-beta.1""#));
+    assert!(flat.contains(r#"version: "0.7.0-alpha.17", minKernel: "0.13.0-beta.1""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.7.0-alpha.16""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.7.0-alpha.17""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's

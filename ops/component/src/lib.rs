@@ -235,6 +235,11 @@ impl Guest for Dms {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
                     dms_logic::on_carrier_gone(&Kernel(&system), &params)
                 }
+                // right after a delete of a document: one question, the work of `onGone` if needed
+                "onDocumentDeleted" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::on_document_deleted(&Kernel(&system), &params)
+                }
                 "onGone" => {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
                     dms_logic::on_gone(&Kernel(&system), &params)

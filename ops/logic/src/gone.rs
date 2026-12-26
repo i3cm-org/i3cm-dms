@@ -23,6 +23,11 @@
 //! not refused for the module's own objects. The answer gives their number in `unlinked`;
 //! `referenced` ([`crate::blocked`]) names no ids, since a hook's answer may reach whoever deleted
 //! the document.
+//!
+//! Since 0.7.0-alpha.17 the hook `onDocumentDeleted` ([`crate::deleted`]) does the same work right
+//! after a delete the order names, before the kernel's check of references at the end (a filter hook
+//! runs only at the end, inside an explicit transaction after that check). `onGone` then finds
+//! what is left: nothing it deleted, and the links it ended once more, which costs no error.
 
 use serde_json::{Value, json};
 
@@ -51,6 +56,13 @@ pub fn on_gone(system: &dyn Host, params: &Value) -> Result<Value, String> {
     if params.get("deleted").and_then(Value::as_bool) != Some(true) {
         return Ok(json!({ "deleted": 0 }));
     }
+    release(system, id)
+}
+
+/// What the module lets go of for the deleted document `id`, as the carrier `system`: the work of
+/// `onGone`, shared with the hook `onDocumentDeleted` ([`crate::deleted`]). Repeatable in one
+/// order: what it deleted is not found again, and ending a link that is gone already is no error.
+pub(crate) fn release(system: &dyn Host, id: &str) -> Result<Value, String> {
     // each read before its delete: a task part goes first, in the same order; the end each holds
     // at the deleted document, ended instead of the delete when a live reference points at it
     let mut ops = vec![];
