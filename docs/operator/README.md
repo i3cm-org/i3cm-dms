@@ -42,7 +42,7 @@ render and unpack documents.
 | 0.7.0-alpha.17 (pre-release) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.18 (pre-release) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.19 (pre-release) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
-| 0.7.0-alpha.20 (not released yet) | **0.13.0-beta.2 or later** (`minKernel` 0.13.0-beta.2 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.7.0-alpha.20 (pre-release) | **0.13.0-beta.2 or later** (`minKernel` 0.13.0-beta.2 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -124,7 +124,7 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 
 ## Upgrading to 0.7.0-alpha.20
 
-Not released yet; needs kernel 0.13.0-beta.2 or later.
+Needs kernel 0.13.0-beta.2 or later.
 
 From 0.7.0-alpha.19: upgrade the kernel to 0.13.0-beta.2 or later first, then the module.
 `minKernel` is 0.13.0-beta.2 and the module relies on the kernel feature `weak-references`
@@ -157,8 +157,7 @@ target is deleted, in the same order. This lifts limits of 0.7.0-alpha.16:
   for a document that concerns the channel (a task that concerns it still refuses it).
 - **Deleting a document inside an explicit kernel transaction.** The limit of 0.7.0-alpha.16 is
   lifted with kernel 0.13.0-beta.2: the rendering record's link is weak, and that kernel runs the
-  `leave` hooks at the end of a transaction with what was deleted. **To be confirmed at the
-  runtime test.**
+  `leave` hooks at the end of a transaction with what was deleted.
 - **Locks.** A drone's lock on a record of a document being deleted now refuses the delete with the
   kernel's `lock.held` in the deleter's own order; for a caller who cannot read the record
   `expires` may be absent. Try again later, with a back-off.

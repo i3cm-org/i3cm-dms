@@ -4,7 +4,7 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
-## 0.7.0-alpha.20 (unreleased)
+## 0.7.0-alpha.20 (2026-12-26)
 
 Needs kernel 0.13.0-beta.2 or later (`minKernel` 0.13.0-beta.2, kernel feature
 `weak-references`): an earlier kernel refuses the package with `module.kernel_too_old`. The CI
@@ -53,8 +53,7 @@ checks against the tag v0.13.0-beta.2.
   may be absent. Clients then wait with a back-off (client contract, section 6).
 - Deleting a document inside an explicit kernel transaction: the limit of 0.7.0-alpha.16 is
   lifted with kernel 0.13.0-beta.2 (the record's link is weak, and the kernel runs the `leave`
-  hooks at the end of a transaction with what was deleted). **To be confirmed at the runtime
-  test.**
+  hooks at the end of a transaction with what was deleted).
 - `onGone` no longer ends the links of records past its cap (the kernel ended them); its answer
   counts in `unlinked` only links it still found and ended.
 - **Objects deleted earlier in the same order read as gone.** Kernel 0.13.0-beta.2 answers module
