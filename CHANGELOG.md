@@ -22,17 +22,25 @@ kernel is tagged. Until then the CI checks against a kernel commit ahead of 0.13
 
 ### Changed
 
-- Deleting an account or group that reads channels ends its reader links through the kernel, also
-  for a group deleted along with its room and for any number of channels; its assignments end with
-  it.
-- Deleting an object that documents concern is no longer refused for them.
+- Deleting an account or group that reads channels ends its reader links through the kernel, for
+  any number of channels; its assignments end with it. A group deleted by cascade (lying in a
+  deleted room, or in an account's own room) is covered as well: needs kernel 0.13.0-beta.2 (on
+  earlier kernel commits such a link stayed, pointing at the gone group and granting nothing).
+- Deleting an object that documents concern is no longer refused for them; the link ends for good
+  (only the document's history shows it), also for an object deleted by cascade (kernel
+  0.13.0-beta.2).
 - A document is never refused for the module's own records, loose images and loose parts, however
   many it has (the limit for large archives of 0.7.0-alpha.16 is gone), and `blockers` on a
   document no longer names its own rendering record (it did for every rendered document, since
   the kernel's trial delete runs no hooks). `onGone` and `sweepRecords` find those objects by
   `documentId` and `looseOf` as before.
 - A drone's lock on a record of a document being deleted refuses the delete with the kernel's
-  `lock.held` when the kernel ends the record's link, without the module's hint.
+  `lock.held` when the kernel ends the record's link, in the deleter's order and without the
+  module's hint; for a caller who cannot read the record it comes in a short form, where `expires`
+  may be absent. Clients then wait with a back-off (client contract, section 6).
+- Deleting a document inside an explicit kernel transaction: the limit of 0.7.0-alpha.16 is
+  lifted with kernel 0.13.0-beta.2 (the record's link is weak, and the kernel runs the `leave`
+  hooks at the end of a transaction with what was deleted); to be confirmed at the runtime test.
 
 ### Removed
 

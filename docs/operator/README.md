@@ -133,11 +133,21 @@ Some references of `dms` are now weak: they protect nothing, and the kernel ends
 target is deleted, in the same order. This lifts limits of 0.7.0-alpha.16:
 
 - **Readers.** Deleting an account or group named as a reader of a channel (`channelReaders`) or a
-  scan source (`readers`) ends those links; its assignments end with it. Also a group deleted along
-  with its room, and an account or group that reads any number of channels. The hook
-  `onCarrierGone` of 0.7.0-alpha.16 is gone.
-- **`concerns`.** Deleting an object that documents concern ends those links; it is no longer
-  refused for them (a frozen document keeps its link, which does not protect).
+  scan source (`readers`) ends those links; its assignments end with it, also for an account or
+  group that reads any number of channels. The hook `onCarrierGone` of 0.7.0-alpha.16 is gone.
+  Also a group deleted by cascade (it lies in a room that is deleted, or in an account's own room):
+  needs kernel 0.13.0-beta.2 (earlier kernel commits left such a link pointing at the gone group).
+- **`concerns`.** Deleting an object that documents concern ends the filing link of every document
+  that is not frozen, for good: only the document's history shows it (a frozen document keeps its
+  link, which does not protect). A binder's `items` are not weak and still protect the documents
+  they hold. Objects deleted by cascade end the link as well (kernel 0.13.0-beta.2).
+- **Deleting a document inside an explicit kernel transaction.** The limit of 0.7.0-alpha.16 is
+  lifted with kernel 0.13.0-beta.2: the rendering record's link is weak, and that kernel runs the
+  `leave` hooks at the end of a transaction with what was deleted. To be confirmed at the runtime
+  test.
+- **Locks.** A drone's lock on a record of a document being deleted now refuses the delete with the
+  kernel's `lock.held` in the deleter's own order; for a caller who cannot read the record
+  `expires` may be absent. Try again later, with a back-off.
 - **The module's own objects of a document.** The links of rendering and unpacking records
   (`document`) and of loose images and parts (`of`, `containerOf`) to their document are weak: a
   document, also an archive with many loose parts, is never refused for them, and the kernel's
@@ -175,7 +185,7 @@ once the reference is gone. `deleteChannel` refuses a channel that live objects 
   channel's room (`channelRoom`) and any object a document `concerns` still cannot be deleted while
   the link lives (`object.referenced`, the holder possibly hidden from the caller): a clerk unlinks
   `concerns`, `deleteChannel` removes a channel with its room link. For persons and accounts,
-  deactivating instead of deleting keeps the channel's history readable. (Readers, `concerns` and groups deleted with their room: lifted in 0.7.0-alpha.17, the links are weak.)
+  deactivating instead of deleting keeps the channel's history readable. (Readers, `concerns` and groups deleted with their room: lifted in 0.7.0-alpha.17 with kernel 0.13.0-beta.2, the links are weak.)
 - **Deleting a document inside an explicit kernel transaction.** On kernel 0.13.0-beta.1 the end of
   a transaction that deletes a document with a rendering record answers `object.referenced` (the
   record still points at the document) and the transaction is aborted; the same delete outside a

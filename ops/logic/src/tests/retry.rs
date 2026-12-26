@@ -320,6 +320,39 @@ fn sweep_records_deletes_records_without_a_document_kind_by_kind() {
     );
 }
 
+/// Records whose weak link the kernel ended when their document was deleted (the end
+/// `document` empty, `documentId` kept): the query for an empty end finds them, and they go.
+#[test]
+fn sweep_records_takes_records_whose_link_the_kernel_ended() {
+    let ended = |t: &str, id: &str, doc: &str| {
+        let mut r = record(t, id, doc, json!({}));
+        r["references"] = json!({ "document": [] });
+        r
+    };
+    let mut system = carrier(
+        doc("application/pdf", &[], json!({})),
+        vec![
+            ended(RR, "rr-1", "gone-1"),
+            record(RR, "rr-2", ID, json!({})),
+            ended(UR, "ur-1", "gone-2"),
+        ],
+    );
+    system.rooms = json!({ "dms": "r-dms" });
+    let caller = clerk("r-dms");
+    assert_eq!(
+        sweep_records(&caller, &system, &json!({})).unwrap(),
+        json!({ "deleted": 1, "next": "unpack:" })
+    );
+    assert_eq!(
+        sweep_records(&caller, &system, &json!({ "after": "unpack:" })).unwrap(),
+        json!({ "deleted": 1, "next": "image:" })
+    );
+    assert_eq!(
+        system.ops(),
+        vec![json!({ "op": "delete", "id": "rr-1" }), json!({ "op": "delete", "id": "ur-1" })]
+    );
+}
+
 /// A kernel that does not take the query for an empty end: every record is looked at, and only
 /// those whose document the carrier cannot find are deleted.
 #[test]

@@ -144,7 +144,7 @@ link held by a frozen object stays. Weak in `dms`:
 
 | Reference | Why |
 |---|---|
-| `dms:Channel.channelReaders`, `dms:ScanSource.readers` | a deleted account or group stops being a reader; its assignments end with it |
+| `dms:Channel.channelReaders`, `dms:ScanSource.readers` | a deleted account or group stops being a reader; its assignments end with it (also a group deleted by cascade, with kernel 0.13.0-beta.2) |
 | `dms:Document.concerns` | a filing link to any object: deleting that object ends it |
 | `dms:RenderRecord.document`, `dms:UnpackRecord.document` | the module's records never hold up their document; `onGone` and `sweepRecords` find them by `documentId` |
 | `dms:Image.of`, `dms:Document.containerOf` | loose images and parts never hold up their whole; `onGone` and `sweepRecords` find them by `looseOf` |
@@ -153,6 +153,11 @@ Not weak: `channelRoom` (a live channel keeps its room: deleting the room is ref
 `deleteChannel`), `channel`, `releasedFrom` and `source` of a document, and the wholes of parts and
 images (`container`, `document`: `@partOf`, where the kernel does not allow it). The CI checks the
 list against the kernel's model (`tools/catalog-check`).
+
+The kernel ends weak links to everything an order deletes: the objects it names, their parts, and
+what goes by cascade (a group lying in a deleted room, the objects of an account's own room). The
+cascade case needs kernel 0.13.0-beta.2; on earlier kernel commits such a link stayed, pointing at
+a gone object.
 
 So since 0.7.0-alpha.17 a document is never refused for the module's own records or loose objects,
 however many it has, and `blockers` (and `GET /v1/objects/{id}/blockers`) on a document no longer
@@ -826,11 +831,11 @@ errors in the client contract
   create such objects where it lies is left to the kernel's own answer.
 - **A reader deleted** (since 0.7.0-alpha.17): `channelReaders` and the
   scan source's `readers` are weak references; the kernel ends the links to a
-  deleted account or group in the same order (also to a group deleted along
-  with its room), runs no `unlink` hook for them (`keepReaders` does not run),
-  and ends the reader's assignments with the account or group. (In
-  0.7.0-alpha.16 the hook `onCarrierGone` did this for accounts and groups
-  deleted by name.)
+  deleted account or group in the same order, runs no `unlink` hook for them
+  (`keepReaders` does not run), and ends the reader's assignments with the
+  account or group. (In 0.7.0-alpha.16 the hook `onCarrierGone` did this for
+  accounts and groups deleted by name.) A group deleted by cascade (lying in a
+  deleted room) is covered too: needs kernel 0.13.0-beta.2.
 - **The lifecycle hook `upgradeChannels`** links no readers: linking grants,
   and the upgrade grants in the step `readers` of `upgradeStock`.
 - **Placement rule `documentsAtChannel`** (`module.ts`, `placements`):
@@ -2181,8 +2186,8 @@ order under the kernel's time budget: measured on kernel 0.13.0-beta.1 at about 
 
 In 0.7.0-alpha.16 an after-delete hook on `base:Carrier` ended the readers' links of channels and
 scan sources to a deleted account or group. Since 0.7.0-alpha.17 those references are weak (see
-[Weak references](#weak-references-since-070-alpha17)): the kernel ends them itself, also for a
-group deleted along with its room, and the hook is gone.
+[Weak references](#weak-references-since-070-alpha17)): the kernel ends them itself (with kernel
+0.13.0-beta.2 also for a group deleted along with its room), and the hook is gone.
 
 ### Hook `onUnpackDetached` (since 0.7.0-alpha.1)
 
@@ -2244,7 +2249,9 @@ The answer `{deleted, unlinked?, referenced?}` counts what stays and names no id
 Since 0.7.0-alpha.17 the links `document`, `of` and `containerOf` are weak: the kernel has ended
 them by the time the hook runs, so the hook finds its objects by `documentId` and `looseOf` as
 before, and ending a link that is gone already writes nothing. A drone's lock on a record now
-refuses the delete through the kernel's own ending of the link (`lock.held`, without the hint).
+refuses the delete through the kernel's own ending of the link, in the deleter's order
+(`lock.held` without the module's hint; for a caller who cannot read the record it comes in a
+short form, where `expires` may be absent: wait with a back-off).
 
 ### Links without an operation
 
