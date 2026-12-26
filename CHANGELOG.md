@@ -15,10 +15,13 @@ Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.17.
   caller that may write the module's part but not an attached `tasks:Task` (even a closed one) was
   refused. The checks now ask for the module's own type: `file` (and `releaseFromChannel`,
   `returnToChannel` with loose parts) asks `write@dms:Image` at a loose image and
-  `write@dms:Document` at a loose part instead of `write` (a clerk elsewhere got `rights.denied`),
-  and `render` asks `write@dms:RenderRecord` on the document's rendering record, also for the
-  answer `done: "document_gone"` (a renderer whose record carries a task, such as one given up
-  earlier, got `rights.denied` or `object.not_found`).
+  `write@dms:Document` at a loose part instead of `write`: a caller who may write the loose
+  object's own part but not a part attached to it (such as a task) got `rights.denied`. Any other
+  type attached to a loose object (a task, the module's work types) is left out of the check; loose
+  objects follow their whole without the check for another module's type, as in `alignRooms`.
+  `render` asks `write@dms:RenderRecord` on the document's rendering record, also for the answer
+  `done: "document_gone"` (a renderer whose record carries a task, such as one given up earlier,
+  got `rights.denied` or `object.not_found`).
 
 ## 0.7.0-alpha.17 (2026-12-26)
 

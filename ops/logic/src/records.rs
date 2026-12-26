@@ -759,8 +759,8 @@ pub fn unwanted(system: &dyn Host, type_: &str, record: &Value) -> bool {
 
 /// Step 2: the caller reads the document (unless it is gone), may write the record type's part of
 /// every record found (`write@<record type>`: a task part on a given-up record, which a drone may
-/// not write, does not refuse the work) and has the right `derive` on the document. A gone document without a record leaves nothing to do
-/// for anyone: `object.not_found`.
+/// not write, does not refuse the work) and has the right `derive` on the document. A gone document
+/// without a record leaves nothing to do for anyone: `object.not_found`.
 pub fn guard(caller: &dyn Host, state: &RecordState) -> Result<(), String> {
     if state.gone() && state.records.is_empty() {
         return Err(crate::not_found(&state.id));

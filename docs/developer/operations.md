@@ -994,8 +994,11 @@ in this order, before anything is written:
    already? The loose objects lie in the same rooms, so the caller may write
    them there, and nothing more is asked. **Otherwise** the write right on the
    module's own type is asked per loose object (`write@dms:Image` at an image,
-   `write@dms:Document` at a part; since 0.7.0-alpha.18 not on the whole object,
-   so a task attached to it does not refuse the call), for at most 500 of them (`dms.too_many_loose`, 409, above;
+   `write@dms:Document` at a part; since 0.7.0-alpha.18 not on the whole object:
+   any other type attached to the loose object, such as a task or a work type of
+   the module, is left out of the check, and loose objects follow their whole
+   without the check for another module's type, as in `alignRooms`), for at
+   most 500 of them (`dms.too_many_loose`, 409, above;
    only a caller who is a clerk in none of the document's rooms meets this
    limit); a missing right is `rights.denied`. Only the module's own loose
    objects count: objects that others link to the document by `of` or

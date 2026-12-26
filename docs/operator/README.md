@@ -125,9 +125,9 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 Not released yet; needs kernel 0.13.0-beta.1 or later.
 
 From 0.7.0-alpha.17: replace the module. No data changes, no new `upgradeStock` step and no change
-of profiles. A task attached to a loose image or part, or to a rendering record, no
-longer refuses a caller who may write the module's own part (`file` by a clerk in another
-room, `render` by a renderer).
+of profiles. A part attached to a loose image or part (such as a task), or a task on a
+rendering record, no longer refuses a caller who may write the object's own part but not the
+attached one (`file`, `render` by a renderer).
 
 ## Upgrading to 0.7.0-alpha.17
 
