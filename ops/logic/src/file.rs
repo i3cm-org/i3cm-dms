@@ -232,13 +232,15 @@ pub(crate) fn loose_answer(out: &mut Value, id: &str, loose: usize, alignment: &
     }
 }
 
-/// The first type of the object outside this module, if any.
+/// The first type of the object outside this module, if any; since 0.7.0-alpha.17 the task part
+/// and its marks (`tasks:Task`, `tasks:Open`, `tasks:Escalation`: a task attached to the
+/// document) do not count: the document stays the module's, and the carrier may place every type.
 fn foreign_type(view: &Value) -> Option<String> {
     view.get("types")?
         .as_array()?
         .iter()
         .filter_map(|t| t.get("type").and_then(Value::as_str))
-        .find(|t| !t.starts_with("dms:"))
+        .find(|t| !t.starts_with("dms:") && !crate::task::is_task_type(t))
         .map(String::from)
 }
 

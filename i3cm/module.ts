@@ -21,7 +21,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.16", minKernel: "0.13.0-beta.1", kernelFeatures: ["blockers", "clone"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.17", minKernel: "0.13.0-beta.1", kernelFeatures: ["blockers", "clone"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -238,10 +238,17 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "root" },
     { sign: "+", art: ["delete"], types: ["dms:Document"], room: "root" },
     /**
-     * a move checks every explicit type of the object, so also the attached records and the
-     * failure type the kernel attaches (the work type and the log move with their document)
+     * moves: `file`, the filing rule `documentsAtChannel` (the kernel applies it as this carrier),
+     * the loose objects placed in the rooms of their whole, `alignRooms`, `adoptChannel` and the
+     * steps of `upgradeStock`, and `deleteChannel` ending placements. The kernel checks `place`
+     * and `remove` on every explicit type of the object (only `@movesWithHost` facets are
+     * exempt), also on types of other modules attached to a document (a task and its
+     * states, facets of other modules), so the carrier holds them on every type (`*`) until the
+     * kernel checks moves per type. The module's code still moves only documents and their own
+     * loose objects, after its own checks (`file`: a clerk in the rooms involved; a document of
+     * another module's type is moved by that module)
      */
-    { sign: "+", art: ["place", "remove"], types: ["dms:Document", "dms:Image", "dms:Rendition", "dms:UnpackAttempt", "dms:UnpackPendingFailure", "dms:EInvoicePendingFailure"], room: "root" },
+    { sign: "+", art: ["place", "remove"], types: ["*"], room: "root" },
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" },
     /**
      * the unpacking of archives: the work type attached with new content, by `retry` and the stock

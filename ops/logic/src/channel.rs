@@ -1142,9 +1142,10 @@ pub fn move_page(system: &dyn Host, id: &str, room: &str, former: &[String], at:
 }
 
 /// Whether an object view carries an explicit type of another module (a mail, an attachment of the
-/// mail module): the module's carrier may not place it, so it is never linked to a channel. Types
-/// of `dms` and of the base do not count (the base's types are structural: rooms, accounts,
-/// groups, records of the kernel; no document carries one).
+/// mail module): that module moves it, so it is never linked to a channel. Types of `dms` and of
+/// the base do not count (the base's types are structural: rooms, accounts, groups, records of the
+/// kernel; no document carries one), nor, since 0.7.0-alpha.17, the task part and its marks (a
+/// task attached to a document; the carrier may place every type).
 pub fn has_foreign_type(view: &Value) -> bool {
     foreign_types(view).next().is_some()
 }
@@ -1155,7 +1156,7 @@ fn foreign_types(view: &Value) -> impl Iterator<Item = &str> {
         .into_iter()
         .flatten()
         .filter_map(|t| t.get("type").and_then(Value::as_str))
-        .filter(|t| !t.starts_with("dms:") && !t.starts_with("base:"))
+        .filter(|t| !t.starts_with("dms:") && !t.starts_with("base:") && !crate::task::is_task_type(t))
 }
 
 /// Whether the object lies in the room named to `adoptChannel`, as far as the two identities can

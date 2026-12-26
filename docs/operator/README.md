@@ -38,7 +38,8 @@ render and unpack documents.
 | 0.7.0-alpha.13 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.14 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later; needed with `tasks` 0.8 | `i3cm:module@0.11.0` |
 | 0.7.0-alpha.15 (pre-release) | 0.13.0 or later (CI checks against 0.13.0-alpha.4); requires the module `tasks` 0.7.0-alpha.11 or later; needed with `tasks` 0.8 | `i3cm:module@0.11.0` |
-| 0.7.0-alpha.16 (not released yet) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.7.0-alpha.16 (pre-release) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.7.0-alpha.17 (not released yet) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -117,6 +118,23 @@ room.
 4. Frozen channels and frozen documents are left as they are.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
+
+## Upgrading to 0.7.0-alpha.17
+
+Not released yet; needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.16.
+
+From 0.7.0-alpha.16: replace the module. No data changes and no new `upgradeStock` step; the
+module sync updates the carrier's profile `keeper` in every tenant.
+
+- **Moves of documents with a type of another module work again.** On kernel 0.13.0-beta.1 every
+  move by the module (`file`, the channel's filing rule, the loose parts and images of an archive,
+  `alignRooms`, moving a channel, `upgradeStock`, `deleteChannel`) failed with `placement.denied`
+  once a document carried another module's type, such as an attached task: the kernel asks for
+  `place` and `remove` on every explicit type. The carrier `system` now holds them on every type
+  at the root. Which documents the module moves, and for whom, is unchanged.
+- **A document with an attached task is filed** (`file`, release from and return to a channel,
+  moving a channel); a document with any other type of another module is still refused
+  (`dms.foreign_type`, `dms.channel_foreign_documents`): its module moves it.
 
 ## Upgrading to 0.7.0-alpha.16
 

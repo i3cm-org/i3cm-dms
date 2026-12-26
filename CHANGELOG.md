@@ -4,6 +4,28 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.17 (unreleased)
+
+Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.16.
+
+### Fixed
+
+- **Moves of documents that carry a type of another module.** Kernel 0.13.0-beta.1 checks `place`
+  and `remove` on every explicit type of the object (only `@movesWithHost` facets are exempt). The
+  carrier `system` held them only on the module's own types, so every move by the module failed
+  with `placement.denied` once a document carried another type, such as an attached task
+  (`tasks:Task`, `tasks:Open`, `tasks:Escalation`) or another module's facet: `file`, the filing
+  rule `documentsAtChannel` (applied by the kernel as `system`), the loose images and parts placed
+  in the rooms of their whole, `alignRooms`, `adoptChannel`, the steps of `upgradeStock` that place
+  or move, and the placements `deleteChannel` ends. The profile `keeper` now holds `place` and
+  `remove` on every type (`*`) at the root. The module's code still moves only documents and its
+  own loose objects, after its own checks (`file`: a clerk in the rooms involved).
+- **A document with an attached task is filed.** `file`, `releaseFromChannel` and
+  `returnToChannel` no longer refuse it with `dms.foreign_type`, and `adoptChannel` no longer counts
+  it as a document of another module (`dms.channel_foreign_documents`): the task part and its
+  marks do not make a document another module's object. Any other type of another module still
+  refuses, as before (that module moves the document).
+
 ## 0.7.0-alpha.16 (2026-12-26)
 
 Needs kernel 0.13.0-beta.1 or later: released only after that kernel is tagged.

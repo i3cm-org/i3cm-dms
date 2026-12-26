@@ -179,23 +179,24 @@ fn keeper_moves() -> Vec<String> {
     types.split(',').map(|t| t.trim().trim_matches('"').to_string()).collect()
 }
 
+/// The types the carrier held `place` and `remove` on up to 0.7.0-alpha.16.
+const MOVES_ALPHA16: [&str; 6] = [
+    "dms:Document",
+    "dms:Image",
+    "dms:Rendition",
+    "dms:UnpackAttempt",
+    "dms:UnpackPendingFailure",
+    "dms:EInvoicePendingFailure",
+];
+
 /// After the checks, the carrier places (without `from`) or moves (with `from`) and answers the
-/// rooms it reads afterwards; the kernel checks `place` and `remove` per explicit type, so a
-/// document with an attached rendering record needs the carrier's right on that type too.
+/// rooms it reads afterwards. The kernel checks `place` and `remove` per explicit type of the
+/// object, also types of other modules attached to a document (a task, a facet), so the carrier
+/// holds them on every type since 0.7.0-alpha.17.
 #[test]
 fn file_moves_as_the_carrier() {
     let moves = keeper_moves();
-    assert_eq!(
-        moves,
-        [
-            "dms:Document",
-            "dms:Image",
-            "dms:Rendition",
-            "dms:UnpackAttempt",
-            "dms:UnpackPendingFailure",
-            "dms:EInvoicePendingFailure"
-        ]
-    );
+    assert_eq!(moves, ["*"], "place and remove on every type");
     let rendered = doc(json!({ "types": [{ "type": "dms:Document" }, { "type": "dms:Rendition" }] }));
     let mut s = carrier(rendered.clone());
     s.moves = Some(moves.clone());
@@ -213,22 +214,63 @@ fn file_moves_as_the_carrier() {
     s.moves = Some(moves.clone());
     run_file(&clerk, &s, &json!({ "id": ID, "room": "r-a" })).unwrap();
     assert!(s.ops().is_empty());
-    // the parts move with the document; the test host (stricter than the kernel) wants the
-    // carrier's right on dms:Image too
+    // the parts move with the document; the test host (stricter than the kernel) checks the
+    // carrier's right on their types too
     let mut with_image = doc(json!({ "references": { "images": ["img"] } }));
     with_image["types"] = json!([{ "type": "dms:Document" }]);
     let mut s = carrier(with_image.clone());
     s.moves = Some(moves.clone());
     run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c" })).unwrap();
     let mut s = carrier(with_image);
-    s.moves = Some(moves.iter().filter(|t| *t != "dms:Image").cloned().collect());
+    s.moves = Some(MOVES_ALPHA16.iter().filter(|t| **t != "dms:Image").map(|t| t.to_string()).collect());
     let e = run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c" })).unwrap_err();
     assert!(e.contains("rights.denied") && e.contains("dms:Image"), "{e}");
     // without place and remove on the attached record type, the kernel refuses the move
     let mut s = carrier(rendered);
-    s.moves = Some(moves.into_iter().filter(|t| t != "dms:Rendition").collect());
+    s.moves = Some(
+        MOVES_ALPHA16
+            .iter()
+            .filter(|t| **t != "dms:Rendition")
+            .map(|t| t.to_string())
+            .collect(),
+    );
     let e = run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c" })).unwrap_err();
     assert!(e.contains("rights.denied"), "{e}");
+}
+
+/// A document with an attached task (`tasks:Task` and its mark `tasks:Open`) is filed: the task's
+/// types do not make it another module's object, and the carrier places every type. With the
+/// rights of 0.7.0-alpha.16 the kernel refused the move; another module's type still refuses.
+#[test]
+fn file_moves_a_document_with_a_task() {
+    let tasked = doc(json!({ "types": [{ "type": "dms:Document" }, { "type": "tasks:Task" }, { "type": "tasks:Open" }] }));
+    let clerk = caller(&[("r-c", WRITE_DOCS), ("r-a", WRITE_DOCS), (ID, "write")]);
+    let mut s = carrier(tasked.clone());
+    s.moves = Some(keeper_moves());
+    run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
+    assert_eq!(s.ops(), vec![json!({ "op": "move", "id": ID, "room": "r-c", "from": "r-a" })]);
+    let mut s = carrier(tasked);
+    s.moves = Some(MOVES_ALPHA16.iter().map(|t| t.to_string()).collect());
+    let e = run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap_err();
+    assert!(e.contains("rights.denied") && e.contains("tasks:"), "{e}");
+    // a facet of another module: that module moves the document
+    let mut s = carrier(doc(json!({ "types": [{ "type": "dms:Document" }, { "type": "acc:InvoiceData" }] })));
+    s.moves = Some(keeper_moves());
+    let e = run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    assert!(e.contains("dms.foreign_type") && e.contains("acc:InvoiceData"), "{e}");
+    assert!(s.ops().is_empty());
+    // the same for linking to and moving with a channel
+    let types = |ts: &[&str]| json!({ "types": ts.iter().map(|t| json!({ "type": t })).collect::<Vec<_>>() });
+    assert!(!crate::channel::has_foreign_type(&types(&[
+        "dms:Document",
+        "tasks:Task",
+        "tasks:Escalation"
+    ])));
+    assert!(crate::channel::has_foreign_type(&types(&[
+        "dms:Document",
+        "tasks:Task",
+        "acc:InvoiceData"
+    ])));
 }
 
 /// Only documents are filed; the target is a room the carrier can read; `from` is a room of the

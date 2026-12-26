@@ -925,7 +925,7 @@ impl Host for Fake {
                     .filter_map(|v| v.get("types").and_then(Value::as_array))
                     .flat_map(|a| a.iter().filter_map(|t| t["type"].as_str().map(String::from)))
                     .collect();
-                if let Some(t) = types.iter().find(|t| !allowed.contains(t)) {
+                if let Some(t) = types.iter().find(|t| !allowed.iter().any(|a| a == "*" || a == *t)) {
                     self.poisoned.set(true);
                     return Err(error(
                         "rights.denied",
