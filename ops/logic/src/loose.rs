@@ -485,9 +485,11 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
     }
     // taking followers out of rooms: the rights of `file` in those rooms, or the module that owns
     // the document's channel (the `next` of its `releaseFromChannel` and `returnToChannel`)
-    if !from.is_empty() {
-        check_leaving(caller, system, &ids[0], &views[0], &from)?;
-    }
+    let owner = if from.is_empty() {
+        None
+    } else {
+        check_leaving(caller, system, &ids[0], &views[0], &from)?
+    };
     let me = system.me()?;
     let mut alignment = Alignment::default();
     let mut rest = vec![];
@@ -526,6 +528,7 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
             vacated: &from,
             room: &leaving_room,
             began,
+            owner: owner.as_deref(),
         };
         followers = leaving.walk(system, &ids[0], &views[0], &target, &alignment, walk, alignment.ops.len())?;
     }
@@ -547,6 +550,7 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
             vacated: &from,
             room: &leaving_room,
             began,
+            owner: owner.as_deref(),
         };
         leaving.followers_answer(&mut out, caller, &ids[0], &followers);
     }
@@ -555,10 +559,12 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
 
 /// The checks of `alignRooms` with `from` (since 0.7.0-alpha.21), before anything moves. The carrier
 /// of the module whose type the document is ([`owns_document_type`], since 0.7.0-alpha.22) passes
-/// for every room of `from`, and no type of the document is refused to it: it moved the document
-/// itself, and the walk only takes the module's own followers out of rooms the document no longer
-/// lies in, after placing them where it lies (followers of another module's type are passed over
-/// as for everyone); only a part as `id` is refused. Otherwise first the
+/// for every room of `from` that the carrier reads as a room, and no type of the document is
+/// refused to it: it moved the document itself, and the walk only takes the followers of `dms` out
+/// of rooms the document no longer lies in, after placing them where it lies; followers of the
+/// module's own types are passed through (named, not moved, the walk goes on below them), those of
+/// a third module passed over with everything below them. Only a part as `id` is refused. The
+/// owning module, if any, is what this returns. Otherwise first the
 /// rights, per room of `from`: the caller is a clerk there (asked as in `file`; a room the carrier
 /// cannot read, or an object that is no room, counts as no right), or the caller is the carrier of
 /// another module whose module owns a channel the document is linked to (`channel`) or was
@@ -573,40 +579,51 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
 /// remove of the document as the caller would write history and run the filing rules), and nothing
 /// the module keeps proves that this caller left that room (a `walk` in `next` is the caller's to
 /// forge). So the continuation of `returnToChannel` out of `from` is a clerk's there.
-fn check_leaving(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value, from: &[String]) -> Result<(), String> {
+fn check_leaving(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value, from: &[String]) -> Result<Option<String>, String> {
     let mut channel_rooms: Vec<String> = vec![];
+    let mut owner = None;
     if let Ok(module) = crate::release::calling_module(caller, system) {
-        // the module whose type the document is moves it itself and goes on here: every room
-        if owns_document_type(caller, system, id, view, &module)? {
-            return crate::file::check_part(view, id);
-        }
-        let channels = listed(view, crate::END_CHANNEL)
-            .into_iter()
-            .chain(listed(view, crate::END_RELEASED_FROM));
-        for c in channels {
-            if !crate::release::of_module(caller, system, &c, &module) {
-                continue;
-            }
-            if let Some((cv, ch)) = crate::channel::read_channel(system, &c) {
-                channel_rooms.extend(ch.room);
-                channel_rooms.extend(crate::channel::former_rooms(&cv));
+        if owns_document_type(caller, system, id, view, &module) {
+            // the module whose type the document is moved it itself: every room of `from`
+            owner = Some(module);
+        } else {
+            let channels = listed(view, crate::END_CHANNEL)
+                .into_iter()
+                .chain(listed(view, crate::END_RELEASED_FROM));
+            for c in channels {
+                if !crate::release::of_module(caller, system, &c, &module) {
+                    continue;
+                }
+                if let Some((cv, ch)) = crate::channel::read_channel(system, &c) {
+                    channel_rooms.extend(ch.room);
+                    channel_rooms.extend(crate::channel::former_rooms(&cv));
+                }
             }
         }
     }
     for r in from {
-        if channel_rooms.contains(r) {
+        if owner.is_none() && channel_rooms.contains(r) {
             continue;
         }
         let room = matches!(system.get(r), Ok(v) if has_type(&v, crate::ROOM));
-        if !room || !crate::is_clerk_in(caller, r)? {
+        if !room || (owner.is_none() && !crate::is_clerk_in(caller, r)?) {
             return Err(error(
                 "rights.denied",
-                "taking the parts and images of a document out of a room needs the profile dms:clerk in that room",
-                json!({ "id": id, "at": r, "hint": "use an account with the profile dms:clerk in the rooms of from (the module that owns the document's channel: only its room and former rooms)" }),
+                "taking the parts and images of a document out of a room needs the profile dms:clerk in that room, or the module that owns the document's type or channel",
+                json!({ "id": id, "at": r, "hint": "use an account with the profile dms:clerk in the rooms of from; the module whose subtype of dms:Document the document is may name any room, the module that owns the document's channel only its room and former rooms" }),
             ));
         }
     }
-    crate::file::check_movable(system, view, id)
+    match owner {
+        Some(m) => {
+            crate::file::check_part(view, id)?;
+            Ok(Some(m))
+        }
+        None => {
+            crate::file::check_movable(system, view, id)?;
+            Ok(None)
+        }
+    }
 }
 
 /// Whether `module` (the calling module, never `dms`) owns the document's type (since
@@ -617,13 +634,15 @@ fn check_leaving(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value, f
 /// its own to a plain `dms:Document` owns no document. The kernel's view does not tell a subtype
 /// from a facet another module attached beside it: on a document of a subtype every module with an
 /// explicit type counts.
-fn owns_document_type(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value, module: &str) -> Result<bool, String> {
-    if system.all_types(id)?.iter().any(|t| t == crate::DOCUMENT) {
-        return Ok(false);
+fn owns_document_type(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value, module: &str) -> bool {
+    // types that cannot be read make no owner: the caller gets `rights.denied`, not an error about types
+    match system.all_types(id) {
+        Ok(t) if !t.iter().any(|t| t == crate::DOCUMENT) => {}
+        _ => return false,
     }
     let mut types = caller.get(id).map(|v| crate::channel::module_types(&v, true)).unwrap_or_default();
     types.extend(crate::channel::module_types(view, true));
-    Ok(types.iter().any(|t| t.split_once(':').is_some_and(|(ns, _)| ns == module)))
+    types.iter().any(|t| t.split_once(':').is_some_and(|(ns, _)| ns == module))
 }
 
 /// Rooms named in `from` of `alignRooms` at most.

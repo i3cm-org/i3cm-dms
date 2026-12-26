@@ -254,7 +254,7 @@ document's own move:
   linked to (`channel`) or was released from (`releasedFrom`), and the room is that channel's
   room or one of its `formerRooms` (this covers the `next` of `releaseFromChannel`), or (since
   0.7.0-alpha.22) the caller is the carrier of the module whose subtype of `dms:Document` the
-  document is, for every room of `from` (see
+  document is, for every room of `from` the carrier reads as a room (see
   [A module moves its own documents](#a-module-moves-its-own-documents-since-070-alpha22)). Otherwise
   `rights.denied` (`params.at`: the room), before anything moves and before the document's types
   are looked at; then a part as `id` is refused with `dms.part_follows_whole`, a document with a
@@ -276,32 +276,41 @@ document's own move:
 
 A module whose documents are of its own subtype of `dms:Document` and never linked to a channel
 (mails, for example) moves them itself: `file` refuses them (`dms.foreign_type`), and no channel
-moves them. Its carrier places the document in the new room and removes it from the old one in
-one order (the kernel checks its `place` and `remove`), then calls `alignRooms {id, from: [old
-room], room: <new room>}` and follows `next` while the answer says `more`. The parts, images and
-deeper loose objects follow as for `file` with `from`.
+moves them. Its carrier places the document in the new room and removes it from the old one, and
+does the same for its own-typed followers with a placement of their own in the old room
+(attachments, embedded documents), in the same order or before; the kernel checks its `place` and
+`remove`, and `dms` has no rights on those types. Then it calls `alignRooms {id, from: [old room],
+room: <new room>}` and follows `next` while the answer says `more`. The followers of `dms` (at
+every level, also below the module's own-typed followers) follow as for `file` with `from`.
 
 - **Who counts as owner.** The calling carrier's module (never `dms`) owns an explicit, not
   implied type of the document (the task part and its marks name no owner), read as the caller
   (which reads its own types) or as the carrier `system`, and the document does not carry
   `dms:Document` itself, as the carrier `facets` reads every type: it was created as a subtype.
-  A module that only attached a type of its own to a plain `dms:Document` owns no document. The
-  kernel's view does not tell a subtype from a type another module attached beside it, so on a
-  document of a subtype every module with an explicit type of its own counts. That is harmless
-  for what the call does: the walk only takes the module's own followers out of rooms the
-  document no longer lies in, after placing them where it lies.
-- **What it may.** Every room of `from`; the document's types are not refused to it
-  (`dms.foreign_type` is for the others). `room` is still checked against the document's current
-  rooms (another room is replaced by its first), and rooms the document still lies in are never
-  left. A part as `id` is still refused (`dms.part_follows_whole`). Followers with a type of
-  another module are passed over and named (`followers.left`, `skipped`, `recover`), as for
-  everyone; that includes followers with a type of the calling module itself (its own
-  attachments, for example), which it moves itself.
+  Types that cannot be read make no owner. A module that only attached a type of its own to a
+  plain `dms:Document` owns no document. The kernel's view does not tell a subtype from a type
+  another module attached beside it, so on a document of a subtype every module with an explicit
+  type of its own counts. That is harmless for what the call does: the walk only takes the
+  followers of `dms` out of rooms the document no longer lies in, after placing them where it lies.
+- **What it may.** Every room of `from` that the carrier reads as a room (otherwise
+  `rights.denied` with `at`); the document's types are not refused to it (`dms.foreign_type` is
+  for the others). `room` is still checked against the document's current rooms (another room is
+  replaced by its first), and rooms the document still lies in are never left. A part as `id` is
+  still refused (`dms.part_follows_whole`).
+- **Its own followers are walked through.** A follower whose types are all of `dms` (the base
+  types and the task part aside) or of the calling module, with at least one of the module's, gets
+  no movement; while it has a placement of its own in a room of `from` it is named in `skipped`
+  (with `left` and `recover`) for the module to move, and the walk goes on below it and moves the
+  followers of `dms` there. A `walk` in `next` may stand below such a follower. A follower with a
+  type of a third module is passed over with everything below it, as for everyone.
 - **Order of the checks.** The ownership is the right: it is asked before anything else about
   the document, and a caller without it (and without the other rights) gets `rights.denied`
   without a type name.
 - **Large archives.** One document per walk: move a document with many parts in an order of its
   own and finish its `next` chain before the next document.
+- `file`, `releaseFromChannel`, `returnToChannel`, the move of a channel and the other callers of
+  `alignRooms` walk as before: for them every follower with another module's type is passed over
+  with everything below it.
 
 ### Open tasks and deletes (since 0.7.0-alpha.21)
 

@@ -190,6 +190,7 @@ pub fn file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
         vacated: &vacated,
         room: &f.room,
         began,
+        owner: None,
     };
     let followers = leaving.walk(system, &f.id, &view, &target, &f.alignment, None, ops.len())?;
     ops.extend(followers.ops.iter().cloned());
@@ -211,6 +212,9 @@ pub(crate) struct Leaving<'a> {
     pub room: &'a str,
     /// The start of the call on the module's clock: the walk's 2.5 s count from there.
     pub began: Option<u64>,
+    /// The module whose type the document is, going on with `alignRooms` (since 0.7.0-alpha.22):
+    /// its own followers are passed through ([`crate::follow::Rooms::owner`]).
+    pub owner: Option<&'a str>,
 }
 
 impl Leaving<'_> {
@@ -244,7 +248,18 @@ impl Leaving<'_> {
                 ..Default::default()
             });
         }
-        crate::follow::followers(system, id, view, self.room, target, self.vacated, resume, used, self.began)
+        crate::follow::followers(
+            system,
+            id,
+            view,
+            self.room,
+            target,
+            self.vacated,
+            resume,
+            used,
+            self.began,
+            self.owner,
+        )
     }
 
     /// The fields of the answer: those about loose objects ([`loose_answer`]), `followers:

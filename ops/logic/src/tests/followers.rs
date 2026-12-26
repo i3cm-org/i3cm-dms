@@ -612,9 +612,16 @@ fn moved_mail(views: &mut [Value]) {
 }
 
 fn with_accounts(mut f: Fake) -> Fake {
-    for (id, key) in [(MAIL, "mail:system"), ("acct-arch", "arch:system"), ("acct-other", "other:system")] {
+    for (id, key) in [
+        (MAIL, "mail:system"),
+        ("acct-arch", "arch:system"),
+        ("acct-other", "other:system"),
+        ("acct-tag", "tag:system"),
+        ("acct-dms", "dms:system"),
+    ] {
         f.views.insert(id.into(), account(id, key));
     }
+    f.views.insert("r-x".into(), room("r-x", json!({})));
     f
 }
 
@@ -640,7 +647,7 @@ fn the_owning_module_goes_on_with_align_rooms() {
     let out = align_rooms(
         &mail_carrier(),
         &system,
-        &json!({ "id": ID, "from": ["r-a", "r-elsewhere"], "room": "r-gone" }),
+        &json!({ "id": ID, "from": ["r-a", "r-x"], "room": "r-gone" }),
     )
     .unwrap();
     assert_eq!(
@@ -652,6 +659,15 @@ fn the_owning_module_goes_on_with_align_rooms() {
         want.extend(moved(d, "r-c", "r-a"));
     }
     assert_eq!(movements(&system), want);
+
+    // every room of `from` must still be a room the carrier reads
+    let system = with_accounts(carrier(views.clone()));
+    let e = align_rooms(&mail_carrier(), &system, &json!({ "id": ID, "from": ["r-a", "r-elsewhere"] })).unwrap_err();
+    assert!(
+        e.contains("rights.denied") && e.contains("\"at\":\"r-elsewhere\"") && !e.contains("mail:"),
+        "{e}"
+    );
+    assert!(system.orders.borrow().is_empty());
 
     // a follower of yet another module's type is passed over and named, the rest moves
     views[4]["types"].as_array_mut().unwrap().push(json!({ "type": "archive:Hold" }));
@@ -751,4 +767,136 @@ fn the_owning_module_follows_next() {
     for p in &parts {
         assert_eq!(system.get(p).unwrap()["rooms"], json!(["r-c"]), "{p}");
     }
+}
+
+/// Followers of the owning module's own types (an attachment of a mail) are passed through: they
+/// get no movement (the module moves them itself) and are named in `skipped` (`left`, `recover`)
+/// while they keep a placement of their own in `from`, and the followers of `dms` below them move.
+/// A follower of a third module's type below one of them is passed over with everything below it.
+#[test]
+fn the_owning_modules_followers_are_passed_through() {
+    let mut views = tree("r-a", json!({}));
+    moved_mail(&mut views);
+    views[1]["types"] = json!([{ "type": "mail:MailAttachment" }]);
+    let system = with_accounts(carrier(views.clone()));
+    let caller = mail_carrier().with("p1", json!({ "id": "p1" }));
+    let params = json!({ "id": ID, "from": ["r-a"], "room": "r-c" });
+    let out = align_rooms(&caller, &system, &params).unwrap();
+    assert_eq!(
+        out["followers"],
+        json!({ "placed": 3, "removed": 3, "left": true, "skipped": ["p1"], "skippedCount": 1,
+                "recover": { "id": ID, "from": ["r-a"], "room": "r-c" } }),
+        "{out}"
+    );
+    let mut want = vec![];
+    for d in ["p11", "q1", "i1"] {
+        want.extend(moved(d, "r-c", "r-a"));
+    }
+    assert_eq!(movements(&system), want);
+    assert_eq!(system.get("p1").unwrap()["rooms"], json!(["r-a"]));
+
+    // still in r-a: a later call names it again (left, recover) and moves the rest
+    let mut views2 = views.clone();
+    views2[1]["types"] = json!([{ "type": "mail:MailAttachment" }]);
+    let system = with_accounts(carrier(views2));
+    let out = align_rooms(&caller, &system, &params).unwrap();
+    assert_eq!(out["followers"]["skipped"], json!(["p1"]), "{out}");
+    // the module moved its attachment itself: the recovery call names nothing more
+    let mut views2 = views.clone();
+    let in_c = [("r-c", "own"), ("r-c", "whole")];
+    views2[1] = follower(
+        "p1",
+        "mail:MailAttachment",
+        &in_c,
+        json!({ "container": [ID], "parts": ["p11"] }),
+        None,
+    );
+    let system = with_accounts(carrier(views2));
+    let out = align_rooms(&caller, &system, &params).unwrap();
+    assert_eq!(out["followers"], json!({ "placed": 3, "removed": 3 }), "{out}");
+
+    // a third module's follower below the attachment: passed over with everything below it
+    views[4]["types"].as_array_mut().unwrap().push(json!({ "type": "archive:Hold" }));
+    let system = with_accounts(carrier(views));
+    let caller = caller.with("p11", json!({ "id": "p11" }));
+    let out = align_rooms(&caller, &system, &params).unwrap();
+    assert_eq!(out["followers"]["skipped"], json!(["p1", "p11"]), "{out}");
+    assert_eq!(out["followers"]["placed"], 1, "{out}");
+    assert_eq!(movements(&system), moved("i1", "r-c", "r-a"));
+}
+
+/// A walk over many parts below an attachment of the owning module goes on across the attachment
+/// with `next`, the attachment named and left to the module.
+#[test]
+fn a_continuation_goes_through_the_owning_modules_follower() {
+    let parts: Vec<String> = (0..200).map(|i| format!("p{i:03}")).collect();
+    let mut views = vec![
+        json!({ "id": ID, "rooms": ["r-c"], "placements": [{ "room": "r-c", "origin": "own" }],
+                "types": [{ "type": "mail:Mail" }], "parts": [{ "type": "dms:Document", "attributes": {} }],
+                "references": { "parts": ["att"] } }),
+        follower(
+            "att",
+            "mail:MailAttachment",
+            &[("r-a", "own"), ("r-a", "whole")],
+            json!({ "container": [ID], "parts": parts }),
+            None,
+        ),
+    ];
+    for p in &parts {
+        views.push(follower(
+            p,
+            "dms:Document",
+            &[("r-a", "own"), ("r-a", "whole")],
+            json!({ "container": ["att"] }),
+            None,
+        ));
+    }
+    let system = with_accounts(carrier(views));
+    let caller = mail_carrier().with("att", json!({ "id": "att" }));
+    let out = align_rooms(&caller, &system, &json!({ "id": ID, "from": ["r-a"], "room": "r-c" })).unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(out["followers"]["skipped"], json!(["att"]), "{out}");
+    assert_eq!(out["next"]["walk"][1][0], json!("att"), "{out}");
+    let mut placed = out["followers"]["placed"].as_u64().unwrap();
+    let mut next = Some(out["next"].clone());
+    let mut calls = 1;
+    while let Some(n) = next.take() {
+        let out = align_rooms(&caller, &system, &n).unwrap();
+        calls += 1;
+        placed += out["followers"]["placed"].as_u64().unwrap_or(0);
+        if out["more"] == true {
+            next = Some(out["next"].clone());
+        }
+    }
+    assert!(calls >= 2);
+    assert_eq!(placed, 200);
+    for p in &parts {
+        assert_eq!(system.get(p).unwrap()["rooms"], json!(["r-c"]), "{p}");
+    }
+    assert_eq!(system.get("att").unwrap()["rooms"], json!(["r-a"]));
+}
+
+/// Who else counts: a module with a type of its own beside another module's subtype counts (the
+/// kernel's view does not tell the two apart); the carrier of `dms` itself does not; and types that
+/// cannot be read make no owner (`rights.denied`, no error about types).
+#[test]
+fn owners_beside_a_subtype_and_who_is_none() {
+    let mut views = tree("r-a", json!({}));
+    moved_mail(&mut views);
+    views[0]["types"] = json!([{ "type": "mail:Mail" }, { "type": "tag:Label" }]);
+    let system = with_accounts(carrier(views.clone()));
+    let params = json!({ "id": ID, "from": ["r-a"], "room": "r-c" });
+    let tag = module_carrier("acct-tag", json!([{ "type": "tag:Label" }]));
+    let out = align_rooms(&tag, &system, &params).unwrap();
+    assert_eq!(out["followers"], json!({ "placed": 4, "removed": 4 }), "{out}");
+
+    let system = with_accounts(carrier(views.clone()));
+    let e = align_rooms(&module_carrier("acct-dms", json!([{ "type": "dms:Document" }])), &system, &params).unwrap_err();
+    assert!(e.contains("rights.denied") && !e.contains("mail:"), "{e}");
+
+    let mut system = with_accounts(carrier(views));
+    system.types_fail = true;
+    let e = align_rooms(&mail_carrier(), &system, &params).unwrap_err();
+    assert!(e.contains("rights.denied") && !e.contains("types_unknown"), "{e}");
+    assert!(system.orders.borrow().is_empty());
 }

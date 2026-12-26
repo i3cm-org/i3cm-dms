@@ -192,6 +192,11 @@ pub struct Rooms<'r> {
     /// and the walk goes on with the rest; without it (the move of a channel) the walk gives up
     /// ([`Follow::Stuck`]) and the caller leaves the document.
     pub skip: Option<&'r std::cell::RefCell<Vec<String>>>,
+    /// The namespace of the module whose type the document is, when that module goes on with
+    /// `alignRooms` (since 0.7.0-alpha.22; only with `skip`): a follower whose types are all the
+    /// module's or of `dms` (the base types and the task part aside) is passed through: it gets no
+    /// movement (the module moves it itself), is noted in `skip`, and the walk goes on below it.
+    pub owner: Option<&'r str>,
 }
 
 /// Whether a document view has objects that may follow it: parts, images, loose images or loose
@@ -355,16 +360,31 @@ pub fn follow(
             // cannot be read is not moved blindly
             budget.reads += 1;
             match system.all_types(&o) {
-                Ok(types) if crate::file::foreign_type(&types).is_none() => {}
+                Ok(types) if crate::file::foreign_type(&types).is_none() => {
+                    budget.ops += mine.len();
+                    ops.extend(mine);
+                }
+                // the owning module's own follower: it moves it itself; the walk goes on below it
+                Ok(types) if rooms.skip.is_some() && rooms.owner.is_some_and(|m| owned_only(&types, m)) => {
+                    let s = rooms.skip.expect("checked");
+                    if !s.borrow().contains(&o) {
+                        s.borrow_mut().push(o.clone());
+                    }
+                }
                 Ok(_) => stuck!(o),
                 Err(e) if is_not_found(&e) => stuck!(o),
                 Err(e) => return Err(e),
             }
-            budget.ops += mine.len();
-            ops.extend(mine);
         }
         stack.push(Node::new(Frame { id: o, end: 0, pos: 0 }, v));
     }
+}
+
+/// Whether the types of a follower are all of `dms`, the base, the task part or `module`, with at
+/// least one of `module` (a follower [`Rooms::owner`] passes through).
+fn owned_only(types: &[String], module: &str) -> bool {
+    let own = |t: &String| t.split_once(':').is_some_and(|(ns, _)| ns == module);
+    types.iter().any(own) && crate::file::foreign_type(&types.iter().filter(|t| !own(t)).cloned().collect::<Vec<_>>()).is_none()
 }
 
 /// The movements of one follower `o` (its view `v`; `loose`: reached at a loose end); `None` for a
@@ -511,6 +531,7 @@ pub fn followers(
     resume: Option<Vec<Frame>>,
     used: usize,
     began: Option<u64>,
+    owner: Option<&str>,
 ) -> Result<Followers, String> {
     let mut budget = Budget::new(system, began, FOLLOW_MILLIS, FOLLOW_READS, FOLLOW_MOVES);
     budget.ops = used;
@@ -522,6 +543,7 @@ pub fn followers(
         vacated,
         loose_at_document: false,
         skip: Some(&skipped),
+        owner,
     };
     let (ops, rest) = match follow(system, &mut budget, &mut seen, &rooms, id, view, resume)? {
         Follow::Done { ops } => (ops, None),

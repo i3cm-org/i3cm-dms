@@ -251,6 +251,7 @@ pub fn release_from_channel(caller: &dyn Host, system: &dyn Host, params: &Value
         vacated: &vacated,
         room,
         began,
+        owner: None,
     };
     let followers = leaving.walk(system, id, &view, &target, &alignment, None, ops.len())?;
     ops.extend(followers.ops.iter().cloned());
@@ -339,6 +340,7 @@ pub fn return_to_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -
         vacated: &vacated,
         room: &channel_room_id,
         began,
+        owner: None,
     };
     let followers = leaving.walk(system, id, &view, &target, &alignment, None, ops.len())?;
     system.order(&Value::Array(ops))?;

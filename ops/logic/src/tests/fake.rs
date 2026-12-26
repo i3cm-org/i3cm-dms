@@ -150,6 +150,8 @@ pub struct Fake {
     /// object created in the call counts as readable, and so does one this identity attached a type
     /// it reads to earlier in the same order.
     pub read_first: bool,
+    /// When set, `all_types` fails as a host without the carrier that reads every type.
+    pub types_fail: bool,
     /// When set, the module's `before` hook `guardChannel` runs for each `attach` of `dms:Channel`
     /// in this identity's orders, as the kernel runs it (event `create`, in the writer's identity),
     /// with these accounts as the carriers it lets through; a refusal fails the order.
@@ -832,6 +834,13 @@ impl Host for Fake {
     /// the identity's read rule (`reads`, `rights`), with the types attached in the open call.
     fn all_types(&self, id: &str) -> Result<Vec<String>, String> {
         self.trace.borrow_mut().push(format!("types {id}"));
+        if self.types_fail {
+            return Err(error(
+                "dms.types_unknown",
+                "the module cannot read every type of the object",
+                json!({ "id": id }),
+            ));
+        }
         let live = self.live.then(|| self.state.borrow().get(id).cloned()).flatten();
         if live.as_ref().is_some_and(Value::is_null) {
             return Err(error("object.not_found", "no object under this id", json!({ "id": id })));

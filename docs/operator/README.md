@@ -134,7 +134,8 @@ step and no change of profiles.
 - **A module moves its own documents and their parts and images follow.** `dms:alignRooms` with
   `from` now also admits the carrier of the module whose subtype of `dms:Document` a document is
   (for example the mail module for its mails), in every room of `from`: after moving such a
-  document itself, the module calls it and its parts, images and deeper loose objects follow.
+  document (and its own-typed followers, such as attachments) itself, the module calls it and the
+  parts, images and deeper loose objects of `dms` follow, also those below its own-typed followers.
   Clerks and the module that owns a document's channel keep their rights as before.
 
 ## Upgrading to 0.7.0-alpha.21
