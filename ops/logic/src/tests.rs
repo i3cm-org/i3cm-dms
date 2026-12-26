@@ -7,11 +7,13 @@ mod deleted;
 mod einvoice;
 mod fake;
 mod filters;
+mod followers;
 mod hooks;
 mod import;
 mod loose;
 mod mdplain;
 mod notfound;
+mod open_tasks;
 mod parts;
 mod readers;
 mod records;
@@ -51,7 +53,6 @@ fn module_declares_carriers_operations_and_hook() {
         "finishEInvoice",
         "retry",
         "sweepRecords",
-        "alignRooms",
     ] {
         assert!(
             flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}"] }}"#)),
@@ -59,7 +60,7 @@ fn module_declares_carriers_operations_and_hook() {
         );
     }
     // the operations that move documents read their types as `facets` (every type)
-    for op in ["file", "releaseFromChannel", "returnToChannel", "upgradeStock"] {
+    for op in ["file", "releaseFromChannel", "returnToChannel", "upgradeStock", "alignRooms"] {
         assert!(
             flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}", "facets"] }}"#)),
             "operation {op}"
@@ -370,9 +371,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.7.0-alpha.20", minKernel: "0.13.0-beta.2""#));
+    assert!(flat.contains(r#"version: "0.7.0-alpha.21", minKernel: "0.13.0-beta.2""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.7.0-alpha.20""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.7.0-alpha.21""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's

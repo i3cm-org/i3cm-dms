@@ -4,6 +4,46 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.21 (unreleased)
+
+Needs kernel 0.13.0-beta.2 or later, as 0.7.0-alpha.20 (`minKernel` unchanged).
+
+### Changed
+
+- **Parts and images follow their document out of a room.** `file` with `from`,
+  `releaseFromChannel` and `returnToChannel` take the document's parts and images at every level
+  (also those of its loose objects, and the loose parts below the fourth level) out of the room the
+  document leaves, in the same order as the document: a part or image with a placement of its own
+  there gets one in the document's new room first (`room`, or the channel's room for
+  `returnToChannel`), then loses the old one; a loose object below the document's own is placed in
+  every room the document will lie in. The walk is the one of the channel move (since
+  0.7.0-alpha.19), with its budget of 250 movements, 500 reads and 2.5 s of module time per call.
+  The carrier `system` moves the followers; the caller's rights are asked for the document's own
+  move as before. The answers add `followers: {placed, removed, left?}`; what does not fit in the
+  call goes on with `alignRooms` and the answer's `next`, which may now carry `from`, `room` and
+  `walk` (the new third form of `alignRooms`, which therefore also impersonates the carrier
+  `facets`). A follower the module cannot move (a type of another module) stops the walk
+  (`followers.left: true`); the document moves all the same. This lifts the known limit of
+  0.7.0-alpha.19. Parts that earlier versions left behind are not looked for; `alignRooms {id,
+  from: [old room], room}` takes them out of a room the document no longer lies in. A document
+  placed in a further room without leaving one is not walked.
+- **Open tasks keep their objects.** `tasks` lets whoever sees an open task delete its object, and
+  the carrier `system` sees tasks in the module's rooms: a runtime test showed `retry` with
+  `unpack` deleting a part that carried an open task. A task counts as open with the mark
+  `tasks:Open`, or a part `tasks:Task` not `done` or `cancelled` (a task with a role of `dms` is
+  the module's own). Per path:
+  - `retry` (`render`: images and loose images; `unpack`: parts, loose parts and the images of a
+    part) refuses with the new error `dms.open_tasks` (409, `params.objects` the first 10 objects
+    the caller may read, `params.count`, `params.moreHidden`, a hint to close or detach the task
+    first); nothing of the call is written.
+  - `render` (images of the earlier `md`), new content (hook `onContent`), `addParts` (parts to be
+    replaced), `finishUnpack` and `upgradeStock` (parts of earlier content) keep such an image or
+    part, as a frozen one, and name it in `referenced`: the drone or writer cannot close the task.
+  - Unchanged: deleting a document takes its parts and images along (the deleter's decision; the
+    rule of `tasks` applies), `onGone` and `sweepRecords` delete the loose objects of a deleted
+    document, the module's records and failure marks carry the module's own tasks, and
+    `deleteChannel` refuses a foreign task part already (`dms.foreign_task`).
+
 ## 0.7.0-alpha.20 (2026-12-26)
 
 Needs kernel 0.13.0-beta.2 or later (`minKernel` 0.13.0-beta.2, kernel feature
@@ -138,13 +178,6 @@ Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.18.
   loose objects directly at the document they move, so those of an archive at the fourth level
   follow once `alignRooms` is called with that archive's id (a known limit since 0.7.0-alpha.3,
   stated in the operator guide). The developer documentation now says so and how to align them.
-
-### Known limits
-
-- **Parts keep their own placement when their whole leaves a room by `file` with `from` or
-  `releaseFromChannel`.** Parts and images created in the whole's first room keep the placement of
-  their own there; the kernel ends only the placement through the whole. They stay readable in
-  that room. Only the move of a channel (`adoptChannel`, `upgradeStock`) takes them along so far.
 
 ## 0.7.0-alpha.18 (2026-12-26)
 

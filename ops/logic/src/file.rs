@@ -32,6 +32,19 @@
 //! document), the questions are asked as the caller. The carrier places the document (`place`) or
 //! moves it (`move` with `from`). Errors of the kernel pass through unchanged: `object.last_room`,
 //! and `placement.owned` for a placement the document has through its whole.
+//!
+//! **Parts and images leave `from` too** (since 0.7.0-alpha.21). The kernel ends only the
+//! placements of the parts and images through their whole; one created in the document's first
+//! room keeps its own placement there. `file` with `from` walks them (at every level, also those
+//! of the loose objects, [`crate::follow::followers`]) in the same order: a follower with a
+//! placement of its own in `from` gets one in `room` first, where it has none, then loses the one
+//! in `from`; the loose objects of parts and loose objects are placed in every room the document
+//! will lie in and leave `from`. They are moved by the carrier `system` without a right of the
+//! caller per follower: they are parts of the document the caller files. At most 250 movements
+//! in all, 500 reads and 2.5 s of module time per call; the rest goes on with `dms:alignRooms`
+//! and `next` (`from`, `room`, `walk`), after the loose objects. A follower the module cannot
+//! move (a type of another module, one it cannot read) stops the walk: nothing of it moves in that
+//! call, the answer says `followers.left: true`, the document moves all the same.
 
 use serde_json::{Value, json};
 
@@ -60,6 +73,11 @@ pub struct Filing {
 }
 
 pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Filing, String> {
+    Ok(checked_file(caller, system, params)?.0)
+}
+
+/// [`check_file`], with the carrier's view of the document and the rooms it will lie in.
+fn checked_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<(Filing, Value, Vec<String>), String> {
     let id = required(params, "id", "give the id of the document")?;
     let room = required(params, "room", "give the id of the room to place the document in")?;
     let from = opt_str(params, "from")?;
@@ -128,14 +146,18 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
     }
     let (own, alignment) = plan_loose(caller, system, id, &view, &current, &target)?;
     let unchanged = from.is_none() && current.iter().any(|c| c == room);
-    Ok(Filing {
-        id: id.into(),
-        room: room.into(),
-        from: from.map(String::from),
-        unchanged,
-        loose: own,
-        alignment,
-    })
+    Ok((
+        Filing {
+            id: id.into(),
+            room: room.into(),
+            from: from.map(String::from),
+            unchanged,
+            loose: own,
+            alignment,
+        },
+        view,
+        target,
+    ))
 }
 
 /// `file {id, room, from?} -> {id, rooms: [id], placed?, removed?, more?: true, next?, skipped?}`:
@@ -143,7 +165,7 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
 /// in one order; `rooms` as the carrier reads them afterwards. `placed`, `removed` (and `more`,
 /// `next`, `skipped`) only at a document with loose objects.
 pub fn file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
-    let f = check_file(caller, system, params)?;
+    let (f, view, target) = checked_file(caller, system, params)?;
     let mut ops = vec![];
     if !f.unchanged {
         ops.push(match &f.from {
@@ -152,13 +174,93 @@ pub fn file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Valu
         });
     }
     ops.extend(f.alignment.ops.iter().cloned());
+    // the parts and images (at every level) leave `from` with the document (since 0.7.0-alpha.21)
+    let vacated: Vec<String> = f.from.iter().cloned().collect();
+    let leaving = Leaving {
+        vacated: &vacated,
+        room: &f.room,
+    };
+    let followers = leaving.walk(system, &f.id, &view, &target, &f.alignment, None, ops.len())?;
+    ops.extend(followers.ops.iter().cloned());
     if !ops.is_empty() {
         system.order(&Value::Array(ops))?;
     }
     let rooms = rooms_of(&system.get(&f.id)?);
     let mut out = json!({ "id": f.id, "rooms": rooms });
-    loose_answer(&mut out, &f.id, f.loose, &f.alignment);
+    leaving.answer(&mut out, &f.id, f.loose, &f.alignment, &followers);
     Ok(out)
+}
+
+/// The rooms a document leaves in a call of `file` (with `from`), `releaseFromChannel`,
+/// `returnToChannel` or `alignRooms` (with `from`), and the room its parts and images get a
+/// placement of their own in where they lose one (since 0.7.0-alpha.21; see
+/// [`crate::follow`]).
+pub(crate) struct Leaving<'a> {
+    pub vacated: &'a [String],
+    pub room: &'a str,
+}
+
+impl Leaving<'_> {
+    /// Whether the walk has anything to do for the document `view` that will lie in `target`.
+    fn applies(&self, view: &Value, target: &[String]) -> bool {
+        self.vacated.iter().any(|r| !target.contains(r)) && crate::follow::has_followers(view)
+    }
+
+    /// The movements of the followers of document `id` (the carrier's `view`), which will lie in
+    /// `target`: nothing when the loose objects of the call did not get through (`alignment.more`:
+    /// the next call walks), or when no room is left. `used`: the movements of the call so far.
+    /// Read and moved as the carrier `system`, which reads every type through [`Host::all_types`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn walk(
+        &self,
+        system: &dyn Host,
+        id: &str,
+        view: &Value,
+        target: &[String],
+        alignment: &Alignment,
+        resume: Option<Vec<crate::follow::Frame>>,
+        used: usize,
+    ) -> Result<crate::follow::Followers, String> {
+        if !self.applies(view, target) {
+            return Ok(Default::default());
+        }
+        if alignment.more {
+            // the loose objects first: the next call walks the followers
+            return Ok(crate::follow::Followers {
+                pending: true,
+                ..Default::default()
+            });
+        }
+        crate::follow::followers(system, id, view, self.room, target, self.vacated, resume, used)
+    }
+
+    /// The fields of the answer: those about loose objects ([`loose_answer`]), `followers:
+    /// {placed, removed, left?}` when the walk planned movements or gave up, and `more` with `next`
+    /// when loose objects or followers are left for `dms:alignRooms`: `next` is `{id, at}` for the
+    /// loose objects, with `from` and `room` when the followers still have to move, and `walk` where
+    /// their walk stopped.
+    pub(crate) fn answer(&self, out: &mut Value, id: &str, loose: usize, alignment: &Alignment, followers: &crate::follow::Followers) {
+        loose_answer(out, id, loose, alignment);
+        self.followers_answer(out, id, followers);
+    }
+
+    /// `followers` of the answer, and `more` with `next` (`from`, `room` and `walk` added to the
+    /// `next` of the loose objects, if any) while the followers are not through.
+    pub(crate) fn followers_answer(&self, out: &mut Value, id: &str, followers: &crate::follow::Followers) {
+        followers.answer(out);
+        if followers.pending || followers.rest.is_some() {
+            let mut next = out.get("next").cloned().unwrap_or_else(|| json!({ "id": id }));
+            let fields = json!({ "from": self.vacated, "room": self.room });
+            for (k, v) in fields.as_object().into_iter().flatten() {
+                next[k] = v.clone();
+            }
+            if let Some(rest) = &followers.rest {
+                next["walk"] = crate::follow::frames_json(rest);
+            }
+            out["next"] = next;
+            out["more"] = json!(true);
+        }
+    }
 }
 
 /// The error for an object that is no document.

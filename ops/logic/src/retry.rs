@@ -236,7 +236,8 @@ fn denied(id: &str) -> String {
 ///   ([`reset_render_values`](crate::records::reset_render_values), first, so that the text hook
 ///   finds it reset), `md` and `mdplain` are ended, the images are deleted, at a frozen document
 ///   also its loose images; frozen images are kept and counted in `kept` (checked before, never
-///   tried). A missing record is created when a tool
+///   tried). An image to delete that carries an open task ([`crate::task::open_task`]) refuses
+///   the call with `dms.open_tasks` (409, since 0.7.0-alpha.21), before anything is written. A missing record is created when a tool
 ///   family handles the media type, else `dms.not_renderable`. A document without content loses
 ///   its record and is answered `done: "no_content"`; its texts stay.
 /// * `unpack`: an archive whose unpacking failed for good (the kernel's `dms:UnpackPendingFailure`)
@@ -244,7 +245,9 @@ fn denied(id: &str) -> String {
 ///   (`POST /v1/failures/{id}/dms:UnpackPending/retry`); a frozen archive is `dms.archive_frozen`.
 ///   The parts are deleted within the budget of [`PARTS_PER_CALL`], leaves first, frozen parts
 ///   kept (a new unpacking keeps one with the same path and bytes and meets one with other bytes
-///   as a duplicate). While deletable parts remain, the answer is `more: true`: call again. With
+///   as a duplicate). A part of the batch that carries an open task, or whose image does, refuses
+///   the call with `dms.open_tasks` (409, since 0.7.0-alpha.21): nothing of this call is deleted
+///   (parts that earlier calls of the same `retry` deleted stay deleted). While deletable parts remain, the answer is `more: true`: call again. With
 ///   the last of them, in one order: `dms:UnpackPending` for the current content attached (back in
 ///   the filter `unpack`), `dms:UnpackLog` detached, `md` and `mdplain` ended, and the unpacking
 ///   records and attached state of versions before 0.7.0 deleted. A document that is not an
@@ -316,6 +319,7 @@ fn retry_render(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value) ->
     let loose = all_ends(system, id, view, END_LOOSE_IMAGES)?;
     let me = if loose.is_empty() { String::new() } else { system.me()? };
     let n = parts.len();
+    let mut open = vec![];
     for (k, image) in parts.into_iter().chain(loose).enumerate() {
         let iv = system.get(&image)?;
         // a loose image only if it is one of this document; anything else linked there stays,
@@ -326,9 +330,16 @@ fn retry_render(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value) ->
         check_binding(&iv, &image)?;
         if is_frozen(&iv) {
             kept += 1;
+        } else if crate::task::open_task(&iv) {
+            open.push(image);
         } else {
             ops.extend(crate::task::delete_ops(&image, &iv));
         }
+    }
+    // an image with an open task: the caller asked to render again, not to delete what someone
+    // still works on (since 0.7.0-alpha.21); nothing is written
+    if !open.is_empty() {
+        return Err(crate::task::open_tasks_error(caller, id, &open));
     }
     if has_type(view, RENDITION) && !is_frozen(view) {
         ops.push(json!({ "op": "detach", "id": id, "type": RENDITION }));
@@ -371,6 +382,11 @@ fn retry_unpack(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value) ->
         ));
     }
     let parts = plan_delete_parts(system, id, PARTS_PER_CALL)?;
+    // a part, or an image of one, with an open task: the caller asked to unpack again, not to
+    // delete what someone still works on (since 0.7.0-alpha.21)
+    if !parts.open_tasks.is_empty() {
+        return Err(crate::task::open_tasks_error(caller, id, &parts.open_tasks));
+    }
     let mut referenced = parts.referenced.clone();
     let mut ops = parts.ops.clone();
     if parts.more {

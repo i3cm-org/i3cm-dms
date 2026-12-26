@@ -742,3 +742,25 @@ fn a_referenced_image_is_kept_when_the_content_is_replaced() {
     assert!(ops.contains(&json!({ "op": "delete", "id": "i2" })) && !ops.iter().any(|o| o["id"] == "i1"));
     assert!(!f.poisoned.get());
 }
+
+/// An image of the earlier `md` that carries an open task stays when the content is replaced
+/// (since 0.7.0-alpha.21), named with the referenced ones; the content write goes through.
+#[test]
+fn an_image_with_an_open_task_is_kept_when_the_content_is_replaced() {
+    let mut i1 = image("i1", false);
+    i1["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+    i1["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Open" }));
+    i1["parts"] = json!([{ "type": "tasks:Task", "attributes": { "subject": "check", "status": "open" } }]);
+    let f = with_records(
+        Fake::new(view(None, "application/pdf", &["dms:md"], &["i1", "i2"], false))
+            .with("i1", i1)
+            .with("i2", image("i2", false)),
+        vec![rrec()],
+    );
+    let out = run(&f);
+    assert_eq!(out["imagesDeleted"], json!(1), "{out}");
+    assert_eq!(out["referenced"], json!({ "count": 0, "items": [], "moreHidden": true }));
+    let ops = f.ops();
+    assert!(ops.contains(&json!({ "op": "delete", "id": "i2" })) && !ops.iter().any(|o| o["id"] == "i1"));
+    assert!(!f.poisoned.get());
+}

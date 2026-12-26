@@ -363,7 +363,9 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
         // the replaced parts only, read one by one: never all parts of a large archive
         let mut ids: Vec<String> = replaced.iter().cloned().collect();
         ids.sort();
-        let p = crate::parts::plan_delete_listed(system, id, &ids, crate::parts::PARTS_PER_CALL)?;
+        let mut p = crate::parts::plan_delete_listed(system, id, &ids, crate::parts::PARTS_PER_CALL)?;
+        // a replaced part with an open task stays, named with the referenced ones
+        p.open_as_referenced();
         if p.more {
             // more than one call deletes (parts inside replaced archives count): this call only
             // deletes, as the carrier; the same call again goes on
@@ -900,6 +902,8 @@ pub(crate) fn leftovers(system: &dyn Host, id: &str, keep: Option<&str>, skip: &
         }
         let left = cursors.iter().any(Option::is_some);
         let mut p = crate::parts::plan_delete_listed(system, id, &ids, limit)?;
+        // a part with an open task stays, as a frozen one, named with the referenced ones
+        p.open_as_referenced();
         referenced.extend(std::mem::take(&mut p.referenced));
         if !p.ops.is_empty() || !left {
             // a full page may hide more: another batch, as this one deletes something

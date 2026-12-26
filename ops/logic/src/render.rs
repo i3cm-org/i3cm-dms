@@ -40,7 +40,10 @@
 //! linked to the document, which renderers may not write), and `md`; the text hook cuts `mdplain`
 //! from it. A frozen image of the earlier `md` is kept, not deleted, and counted in `imagesKept`.
 //! An image of the earlier `md` that a live reference points at (a task that concerns it) stays as
-//! well, named in `referenced` ([`crate::blocked`]); the others go.
+//! well, named in `referenced` ([`crate::blocked`]); the others go. Since 0.7.0-alpha.21 an image
+//! of the earlier `md` that carries an open task ([`crate::task::open_task`]) stays as well and is
+//! named in `referenced` too: the renderer cannot close the task, and a refusal would only count
+//! as a failed try.
 //! More than 500 images of an earlier `md` to delete (frozen ones not counted) are refused
 //! (`dms.too_many_images`, no try counted); the module creates at most 500 per call, so only
 //! images from elsewhere reach that limit, and a clerk clears them with `retry`.
@@ -238,6 +241,8 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
     // a frozen image of an earlier md is kept (it cannot be deleted) and counted, as in `retry`
     let mut kept = 0;
     let mut deletable = Vec::with_capacity(stale.len());
+    // an image with an open task stays, named with the referenced ones (since 0.7.0-alpha.21)
+    let mut open = vec![];
     let me = if form.loose { system.me()? } else { String::new() };
     for image in stale {
         let iv = system.get(&image)?;
@@ -249,6 +254,8 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         check_binding(&iv, &image)?;
         if is_frozen(&iv) {
             kept += 1;
+        } else if crate::task::open_task(&iv) {
+            open.push(image);
         } else {
             deletable.push((image, iv));
         }
@@ -363,7 +370,11 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
     }
     // an image of the earlier md that a live reference points at stays, named in `referenced`
-    let (ops, referenced) = crate::blocked::guard(system, ops);
+    let (ops, mut referenced) = crate::blocked::guard(system, ops);
+    referenced.extend(crate::blocked::Blocked {
+        items: open,
+        ..Default::default()
+    });
     if !ops.is_empty() {
         system.order(&Value::Array(ops))?;
     }

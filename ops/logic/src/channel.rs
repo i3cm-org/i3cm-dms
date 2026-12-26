@@ -1273,6 +1273,7 @@ pub fn end_former(
                 room,
                 target: &target,
                 vacated: &vacated,
+                loose_at_document: true,
             };
             f.budget.borrow_mut().ops += ops.len();
             let mut budget = f.budget.borrow_mut();

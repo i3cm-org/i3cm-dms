@@ -43,6 +43,7 @@ render and unpack documents.
 | 0.7.0-alpha.18 (pre-release) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.19 (pre-release) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.20 (pre-release) | **0.13.0-beta.2 or later** (`minKernel` 0.13.0-beta.2 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.7.0-alpha.21 (not released yet) | **0.13.0-beta.2 or later** (`minKernel` 0.13.0-beta.2 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -122,6 +123,32 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
+## Upgrading to 0.7.0-alpha.21
+
+Not released yet; needs kernel 0.13.0-beta.2 or later.
+
+From 0.7.0-alpha.20: no kernel change, no data changes, no new `upgradeStock` step and no change
+of profiles. The operation `alignRooms` now also impersonates the carrier `facets` (declared in
+the module; the module sync takes it over).
+
+- **Parts and images follow their document out of a room.** `file` with `from`,
+  `releaseFromChannel` and `returnToChannel` take the parts and images (at every level, also those
+  of loose objects) out of the room the document leaves, in the same order: each one with a
+  placement of its own there gets one in the document's new room first, then loses the old one.
+  Up to 0.7.0-alpha.20 they kept that placement and stayed readable in the old room. At most 250
+  movements per call; the rest goes on with `dms:alignRooms` and the answer's `next` (`from`,
+  `room`, `walk`). Parts left behind by earlier versions are not looked for; `alignRooms {id, from:
+  [old room], room}` takes them out of a room the document no longer lies in.
+- **Open tasks keep their objects.** `retry` (rendering, unpacking) no longer deletes an image or
+  part that carries an open task (`tasks:Open`, or a task part not `done` or `cancelled`) and
+  answers `dms.open_tasks` (409) instead, naming the objects the caller may read; nothing is
+  deleted. Whoever works on the task closes it, or takes `tasks:Task` off the object, then calls
+  again. `render`, new content, `addParts`, `finishUnpack` and `upgradeStock` keep such an image
+  or part of earlier content and name it in `referenced`, as they do for referenced ones.
+  Deleting a document still takes its parts and images along (the deleter's decision; the rule of
+  `tasks` applies), and so do `onGone` and `sweepRecords` with the loose objects of a deleted
+  document.
+
 ## Upgrading to 0.7.0-alpha.20
 
 Needs kernel 0.13.0-beta.2 or later.
@@ -191,10 +218,12 @@ emptied them, and a document left counted as unmigratable). A later pass or run 
 does `adoptChannel` with the channel's room; a document left for good holds the rooms until it is
 released from the channel or its own placement in the old room is removed. Parts that a
 channel move of an earlier version left in an old room are not found once that move is through
-(`formerRooms` empty). Filing the outermost archive still leaves its loose parts below the fourth
-level behind until `dms:alignRooms` names the archive at the fourth level, and the parts of a
-document keep their own placement when `file` with `from` or `releaseFromChannel` takes the
-document out of a room (see the known limits of 0.7.0-alpha.1 and the changelog).
+(`formerRooms` empty). Filing the outermost archive left its loose parts below the fourth
+level behind until `dms:alignRooms` named the archive at the fourth level, and the parts of a
+document kept their own placement when `file` with `from` or `releaseFromChannel` took the
+document out of a room (see the known limits of 0.7.0-alpha.1 and the changelog). Since
+0.7.0-alpha.21 both follow a document that leaves a room; a document placed in a further room
+still needs `dms:alignRooms` for its deep loose parts.
 
 ## Upgrading to 0.7.0-alpha.18
 
@@ -590,10 +619,11 @@ failure of an archive in the kernel's failure list (`retry` or `discard`), which
 - **Loose parts below the fourth level.** The kernel nests parts at most four levels below the
   outermost archive; `dms` stores the files of an archive at the fourth level as loose parts, in the
   rooms of the outermost archive. Unlike parts:
-  - **Filing the outermost archive leaves them behind.** After `file` moves the outermost archive
-    into other rooms, its deep loose parts stay readable in the old rooms and are not visible in the
-    new ones, until `dms:alignRooms` is called with the id of each archive at the fourth level they
-    came from (`file` aligns only the loose objects directly at the document it moves).
+  - **Filing the outermost archive into a further room leaves them out of it.** After `file`
+    without `from` places the outermost archive in another room, its deep loose parts are not
+    visible there until `dms:alignRooms` is called with the id of each archive at the fourth level
+    they came from. Since 0.7.0-alpha.21 an archive that leaves a room (`file` with `from`,
+    `releaseFromChannel`, `returnToChannel`) takes them along, as its parts and images.
   - **Deleting the outermost archive deletes them a step later.** The kernel does not delete them
     with it; the hook `onGone` deletes them when the archive they came from goes with it, **at most
     50 per archive and call**. Beyond 50 loose parts of one archive the rest stays (readable in its

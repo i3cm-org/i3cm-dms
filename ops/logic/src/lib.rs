@@ -503,6 +503,7 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.source_in_use"
         | "dms.channel_active"
         | "dms.referenced"
+        | "dms.open_tasks"
         | "dms.part_clone" => 409,
         // `dms.bad_source` is raised by no operation since 0.6.0 (`dms.bad_channel`); kept for older callers
         "dms.bad_source"

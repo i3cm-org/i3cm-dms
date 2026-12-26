@@ -1,5 +1,10 @@
-//! The objects that follow a document of a channel out of the rooms the channel lay in before it
-//! moved (`adoptChannel` with another room, step `movedDocuments` of `upgradeStock`).
+//! The objects that follow a document out of rooms it leaves: those the channel lay in before it
+//! moved (`adoptChannel` with another room, step `movedDocuments` of `upgradeStock`), and since
+//! 0.7.0-alpha.21 `from` of `file`, the channel's room (and those of a move under way) of
+//! `releaseFromChannel`, and `from` of `returnToChannel` ([`followers`]). Those three align the
+//! loose objects directly at the document as before ([`crate::loose::Alignment`]); the walk goes
+//! through them to their own followers and moves everything below. What one call leaves goes on
+//! with `dms:alignRooms` and the `next` of the answer (`from`, `room`, `walk`).
 //!
 //! Two kinds of objects lie where a document lies without being moved with it by the kernel:
 //!
@@ -174,6 +179,11 @@ pub struct Rooms<'r> {
     pub room: &'r str,
     pub target: &'r [String],
     pub vacated: &'r [String],
+    /// Whether the loose objects directly at the document get movements of their own here (the
+    /// move of a channel). `file`, `releaseFromChannel`, `returnToChannel` and `alignRooms` align
+    /// them by [`crate::loose::Alignment`] and pass `false`: the walk still goes through them to
+    /// their own parts, images and loose objects.
+    pub loose_at_document: bool,
 }
 
 /// Whether a document view has objects that may follow it: parts, images, loose images or loose
@@ -302,8 +312,14 @@ pub fn follow(
             continue;
         }
         seen.insert(o.clone());
-        let Some(mine) = movements(&v, &o, loose, rooms) else {
-            return Ok(Follow::Stuck);
+        // the loose objects directly at the document are the caller's to align: walked through only
+        let mine = if loose && depth == 1 && !rooms.loose_at_document {
+            vec![]
+        } else {
+            match movements(&v, &o, loose, rooms) {
+                Some(m) => m,
+                None => return Ok(Follow::Stuck),
+            }
         };
         if !mine.is_empty() {
             // a follower with a type of another module is moved by that module; one whose types
@@ -396,4 +412,85 @@ fn resumed(
         return Ok(None);
     }
     Ok(Some(nodes))
+}
+
+/// What the walk over the followers of one document came to in a call of `file`,
+/// `releaseFromChannel`, `returnToChannel` or `alignRooms` (since 0.7.0-alpha.21).
+#[derive(Debug, Default, PartialEq)]
+pub struct Followers {
+    /// The movements, places before removes.
+    pub ops: Vec<Value>,
+    pub placed: usize,
+    pub removed: usize,
+    /// Where the budget stopped the walk: the next call goes on there.
+    pub rest: Option<Vec<Frame>>,
+    /// A follower the module cannot move ([`Follow::Stuck`]): nothing of the walk is planned in
+    /// this call, and the followers keep their placements in the rooms left.
+    pub left: bool,
+    /// The walk did not start in this call (the loose objects did not get through): the next
+    /// call walks.
+    pub pending: bool,
+}
+
+impl Followers {
+    /// `followers: {placed, removed, left?: true}` in the answer `out`, when the walk planned
+    /// movements or gave up.
+    pub fn answer(&self, out: &mut Value) {
+        if self.ops.is_empty() && !self.left {
+            return;
+        }
+        let mut f = json!({ "placed": self.placed, "removed": self.removed });
+        if self.left {
+            f["left"] = json!(true);
+        }
+        out["followers"] = f;
+    }
+}
+
+/// The followers of document `id` (its carrier's `view`) out of the rooms `vacated`: a part or
+/// image (at every level) with a placement of its own in such a room gets one in `room` first,
+/// where it has none, then loses the one in the left room; the loose objects below the document's
+/// own (those of its parts and loose objects) are placed in every room of `target` and leave the
+/// rooms left. The loose objects directly at the document are walked through, not moved: the
+/// caller aligns them ([`crate::loose::Alignment`]). Rooms of `target` are never left. One walk
+/// with a budget of [`FOLLOW_READS`] reads, [`FOLLOW_MOVES`] movements (`used` of them spent by the
+/// call already) and [`FOLLOW_MILLIS`] of module time, resumed at `resume`.
+#[allow(clippy::too_many_arguments)]
+pub fn followers(
+    system: &dyn Host,
+    id: &str,
+    view: &Value,
+    room: &str,
+    target: &[String],
+    vacated: &[String],
+    resume: Option<Vec<Frame>>,
+    used: usize,
+) -> Result<Followers, String> {
+    let mut budget = Budget::new(system, system.millis(), FOLLOW_MILLIS, FOLLOW_READS, FOLLOW_MOVES);
+    budget.ops = used;
+    let mut seen = HashSet::new();
+    let rooms = Rooms {
+        room,
+        target,
+        vacated,
+        loose_at_document: false,
+    };
+    let (ops, rest) = match follow(system, &mut budget, &mut seen, &rooms, id, view, resume)? {
+        Follow::Done { ops } => (ops, None),
+        Follow::Partial { ops, rest } => (ops, Some(rest)),
+        Follow::Stuck => {
+            return Ok(Followers {
+                left: true,
+                ..Default::default()
+            });
+        }
+    };
+    let count = |op: &str| ops.iter().filter(|o| o["op"] == op).count();
+    Ok(Followers {
+        placed: count("place"),
+        removed: count("remove"),
+        ops,
+        rest,
+        ..Default::default()
+    })
 }

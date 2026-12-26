@@ -33,14 +33,21 @@
 //! Frozen documents are neither released nor returned (`dms.frozen_in_channel`): a frozen document
 //! takes no link or unlink of `channel`. Both refuse what `file` refuses for the document (a part,
 //! a type of another module) and as the room (`dms-nobody`, the work room, the room of a channel),
-//! and take the loose images and parts along as `file` does ([`plan_loose`]).
+//! and take the loose images and parts along as `file` does ([`plan_loose`]). Since 0.7.0-alpha.21
+//! the parts and images at every level leave the rooms the document leaves as with `file` with
+//! `from` ([`Leaving`]): the channel's room (and the rooms of a move under way) for
+//! `releaseFromChannel`, `from` for `returnToChannel`, with a placement of their own in `room` or
+//! the channel's room; moved by the carrier `system`. The caller's own operation (the document's
+//! `place` in `room`, its `remove` from `from`) is checked by the kernel in the caller's identity
+//! as before; the followers ask nothing more of the caller. What does not fit in the call goes on
+//! with `dms:alignRooms` and `next`.
 //!
 //! [`adopt_channel`]: crate::channel::adopt_channel
 
 use serde_json::{Value, json};
 
 use crate::channel::{STATE_PAUSED, STATE_RETIRED, at_version, bad_channel, carrier_module, closed, module_types, read_channel};
-use crate::file::{check_movable, loose_answer, not_a_document, plan_loose};
+use crate::file::{Leaving, check_movable, not_a_document, plan_loose};
 use crate::view::{all_ends, attribute, has_type, is_document, is_frozen, listed, rooms_of};
 use crate::{
     CHANNEL, CHANNEL_FAULT, END_CHANNEL, END_CHANNEL_READERS, END_CHANNEL_RELEASED, END_CHANNEL_ROOM, END_RELEASED_FROM, Host,
@@ -232,9 +239,16 @@ pub fn release_from_channel(caller: &dyn Host, system: &dyn Host, params: &Value
     }
     ops.push(json!({ "op": "link", "reference": LINK_CHANNEL_RELEASED, "from": channel, "to": id }));
     ops.extend(alignment.ops.iter().cloned());
+    // the parts and images (at every level) leave the channel's room, and the rooms of a move
+    // under way, with the document (since 0.7.0-alpha.21)
+    let mut vacated = vec![channel_room_id.clone()];
+    vacated.extend(former.iter().cloned());
+    let leaving = Leaving { vacated: &vacated, room };
+    let followers = leaving.walk(system, id, &view, &target, &alignment, None, ops.len())?;
+    ops.extend(followers.ops.iter().cloned());
     system.order(&Value::Array(ops))?;
     let mut out = json!({ "id": id, "channel": channel, "room": room });
-    loose_answer(&mut out, id, loose, &alignment);
+    leaving.answer(&mut out, id, loose, &alignment, &followers);
     Ok(out)
 }
 
@@ -309,12 +323,21 @@ pub fn return_to_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -
     ops.push(json!({ "op": "unlink", "id": channel, "end": END_CHANNEL_RELEASED, "target": id }));
     ops.push(json!({ "op": "link", "reference": LINK_CHANNEL, "from": id, "to": channel }));
     ops.extend(alignment.ops.iter().cloned());
+    // the parts and images (at every level) leave `from` with the document and get a placement
+    // of their own in the channel's room (since 0.7.0-alpha.21)
+    let vacated = vec![from.to_string()];
+    let leaving = Leaving {
+        vacated: &vacated,
+        room: &channel_room_id,
+    };
+    let followers = leaving.walk(system, id, &view, &target, &alignment, None, ops.len())?;
+    ops.extend(followers.ops.iter().cloned());
     system.order(&Value::Array(ops))?;
     // the caller takes it out: the kernel checks `remove` in `from` in the caller's identity; the
     // document lies in the channel's room already, so `from` is not its last room
     caller.order(&json!([{ "op": "remove", "id": id, "room": from }]))?;
     let mut out = json!({ "id": id, "channel": channel });
-    loose_answer(&mut out, id, loose, &alignment);
+    leaving.answer(&mut out, id, loose, &alignment, &followers);
     Ok(out)
 }
 

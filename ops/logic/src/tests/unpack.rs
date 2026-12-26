@@ -380,55 +380,47 @@ fn detached_and_deleted(id: &str) -> Vec<Value> {
     ops
 }
 
-/// A part of earlier content with an open task someone attached: `finishUnpack` and `addParts`
-/// detach the task part right before the part's delete, in the same order (its mark goes with it;
-/// the kernel refuses the delete of an object that still carries it). The detach is no deletion.
-/// A task with the role of another module is not detached (`tasks` refuses that to the carrier):
-/// the delete stays refused.
+/// A part of earlier content with an open task someone attached stays (since 0.7.0-alpha.21), as a
+/// frozen one: `finishUnpack` and `addParts` do not delete it and name it with the referenced
+/// parts; the same for a task with the role of another module. A task of the module's own role is
+/// the module's: detached right before the part's delete, in the same order (its mark goes with
+/// it; the kernel refuses the delete of an object that still carries it).
 #[test]
-fn a_part_with_an_open_task_is_detached_before_its_delete() {
+fn a_part_with_an_open_task_stays() {
     // a link of its own at `concerns`: an unlink by a task end of that name would be ambiguous
-    let old = || {
-        let mut p = with_open_task(stored("p-old", "b.pdf", &hex('b'), Some("old"), false), None);
+    let old = |role: Option<&str>| {
+        let mut p = with_open_task(stored("p-old", "b.pdf", &hex('b'), Some("old"), false), role);
         p["references"]["concerns"] = json!(["b1"]);
         p
     };
-    let (caller, system) = hosts(archive("application/zip", &["p-old"]), vec![old()]);
-    let e = crate::Host::order(&system, &json!([{ "op": "delete", "id": "p-old" }])).unwrap_err();
-    assert!(e.contains("tasks:Open"), "{e}");
-    system.poisoned.set(false);
-    system.orders.borrow_mut().clear();
+    for role in [None, Some("mail:owner")] {
+        let (caller, system) = hosts(archive("application/zip", &["p-old"]), vec![old(role)]);
+        let e = crate::Host::order(&system, &json!([{ "op": "delete", "id": "p-old" }])).unwrap_err();
+        assert!(e.contains("tasks:Open"), "{e}");
+        system.poisoned.set(false);
+        system.orders.borrow_mut().clear();
+        let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+        assert_eq!(out.get("partsDeleted"), None, "{out}");
+        assert_eq!(out["referenced"], json!({ "count": 0, "items": [], "moreHidden": true }), "{out}");
+        assert!(!system.ops().iter().any(|o| o["id"] == "p-old"), "{:?}", system.ops());
+
+        // addParts does not replace it
+        let (caller, system) = hosts(archive("application/zip", &["p-old"]), vec![old(role)]);
+        let out = add_parts(&caller, &system, &params(vec![part("b.pdf", 10)]), NOW).unwrap();
+        assert_eq!(out.get("replaced"), None, "{out}");
+        assert_eq!(out["referenced"]["moreHidden"], true, "{out}");
+        assert!(!system.ops().iter().any(|o| o["id"] == "p-old"), "{:?}", system.ops());
+    }
+
+    // a task of the module's own role on a part is detached and the part goes
+    let (caller, system) = hosts(
+        archive("application/zip", &["p-old"]),
+        vec![old(Some("dms:preparationResponsible"))],
+    );
     let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
     assert_eq!(out["partsDeleted"], 1, "{out}");
     let ops = system.ops();
     assert_eq!(ops[..ops.len() - 2].to_vec(), detached_and_deleted("p-old"), "{ops:?}");
-
-    // addParts replaces the part
-    let (caller, system) = hosts(archive("application/zip", &["p-old"]), vec![old()]);
-    let out = add_parts(&caller, &system, &params(vec![part("b.pdf", 10)]), NOW).unwrap();
-    assert_eq!(out["replaced"], 1, "{out}");
-    let ops = system.ops();
-    let want = detached_and_deleted("p-old");
-    assert_eq!(ops[..want.len()].to_vec(), want, "{ops:?}");
-    assert_eq!(ops[want.len()]["op"], "create");
-
-    // a task of the module's own role on a part goes the same way; another module's stays
-    let own = with_open_task(
-        stored("p-old", "b.pdf", &hex('b'), Some("old"), false),
-        Some("dms:preparationResponsible"),
-    );
-    let (caller, system) = hosts(archive("application/zip", &["p-old"]), vec![own]);
-    finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
-    assert!(
-        system
-            .ops()
-            .contains(&json!({ "op": "detach", "id": "p-old", "type": crate::task::TASK }))
-    );
-    let other = with_open_task(stored("p-old", "b.pdf", &hex('b'), Some("old"), false), Some("mail:owner"));
-    let (caller, system) = hosts(archive("application/zip", &["p-old"]), vec![other]);
-    let e = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap_err();
-    assert!(e.contains("\"rights.denied\"") && e.contains("tasks:Open"), "{e}");
-    assert!(!system.ops().iter().any(|o| o["op"] == "detach" && o["id"] == "p-old"));
 }
 
 /// The deprecated free-text `note` never becomes a code of its own: a known earlier reason at its

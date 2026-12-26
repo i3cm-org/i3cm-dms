@@ -192,6 +192,79 @@ What is moved is still decided by the module's code alone:
 - The other carriers move nothing; `releaseFromChannel` and `returnToChannel` place in `room` and
   remove from `from` in the caller's identity, where the caller's rights decide.
 
+### Parts and images follow their document (since 0.7.0-alpha.21)
+
+The kernel ends only the placements a part or image has through its whole when the whole leaves a
+room. Parts and images that `addParts` and `render` created keep the placement of their own in
+the first room of their whole. Up to 0.7.0-alpha.20 only the move of a channel took them along;
+now every operation that takes a document out of a room does, in the same order as the
+document's own move:
+
+| Operation | Rooms left | Room of the new own placement |
+|---|---|---|
+| `file` with `from` | `from` | `room` |
+| `releaseFromChannel` | the channel's room, and the rooms of a move under way | `room` |
+| `returnToChannel` | `from` | the channel's room |
+| `alignRooms` with `from` | `from`, minus the rooms the document lies in | `room` if the document lies there, else its first room |
+
+- **What moves.** The parts and images at every level, the parts and images of the loose objects,
+  and the loose objects below the document's own (those of parts, such as loose parts below the
+  fourth level), walked depth first in the order of the kernel's ends. A part or image with a
+  placement of its own in a room left gets one in the new room first, where it has none, then
+  loses the one in the room left; a loose object below the document's own is placed in every room
+  the document will lie in and leaves the rooms left. The loose objects directly at the document
+  are aligned as before (`placed`, `removed`). Placements of other origins, and in rooms the
+  document keeps, are never touched.
+- **Who moves.** The carrier `system`, which reads every type of a follower through the carrier
+  `facets` (`alignRooms` now impersonates `facets` as well). The caller's rights are asked as
+  before, for the document's own move only (`file`: clerk in both rooms, write on the document;
+  the release operations: the kernel checks the caller's `place` and `remove`); the followers ask
+  nothing more of the caller: they are parts of the document the caller moves.
+- **A follower the module cannot move** (a type of another module other than the task part and
+  its marks, one the carrier cannot read although it is listed, a view without `placements`, a
+  chain deeper than 32 levels) stops the walk: nothing of the walk moves in that call, the answer
+  says `followers.left: true`, and the document moves all the same.
+- **Budget.** At most 250 movements (the document's own and its loose objects' included), 500
+  reads and 2.5 s of module time per call, after the loose objects (which keep their own budget of
+  50 movements). The answer adds `followers: {placed, removed, left?}` when the walk planned
+  movements or gave up, and `more: true` with `next` while loose objects or followers are left:
+  `next` is `{id, at?, from, room, walk?}`, the parameters of [`alignRooms`](#alignrooms). Pass it
+  unchanged and repeat while the answer says `more`.
+- **Not walked.** A document placed in a further room without leaving one (`file` without
+  `from`), and parts left behind by earlier versions: `alignRooms {id, from: [old room], room}`
+  takes the latter out of a room the document no longer lies in.
+
+### Open tasks and deletes (since 0.7.0-alpha.21)
+
+`tasks` lets an object with an open task be deleted by whoever sees the task, and the carrier
+`system` reads `tasks:Task` in the rooms `dms` and `dms-work`. So the module could delete, on a
+caller's behalf, an image or part that someone still works on. A task counts as open when the
+object carries the mark `tasks:Open`, or a part `tasks:Task` whose `status` is not `done` or
+`cancelled` (also one without a readable status); a task with a role of `dms` is the module's own
+and does not count (the module attaches none to documents, parts or images). A task the carrier
+does not see is not in its view: the delete then goes to the kernel, and the rule of `tasks`
+decides.
+
+| Path | Objects | Since 0.7.0-alpha.21 |
+|---|---|---|
+| `retry` `render` | the images and loose images of the document | refused: `dms.open_tasks` (409), nothing written |
+| `retry` `unpack` | the parts and loose parts (and the images that go with a part) | refused: `dms.open_tasks` (409), nothing of the call deleted; parts deleted by earlier calls of the same `retry` stay deleted |
+| `render` | the images of the earlier `md` | kept, named in `referenced`: the renderer cannot close the task |
+| hook `onContent` | the images of the earlier content | kept, named in `referenced` (`count` 0, `moreHidden`): the content write goes through |
+| `addParts` | parts replaced by an upload | kept as a frozen part, named in `referenced`; the new part is created beside it |
+| `finishUnpack`, `upgradeStock` (step `openRuns`) | parts of earlier content | kept as a frozen part, named in `referenced` |
+| hook `onGone`, `sweepRecords` | loose images and parts of a deleted document | unchanged: they go with the document whoever deleted it decided to delete |
+| `retry`, `sweepRecords`, `upgradeStock`, `onGone`, `render` | the module's records and failure marks | unchanged: their tasks are the module's own |
+| `deleteChannel` | the channel and its room | unchanged: a task part that is not the module's refuses already (`dms.foreign_task`) |
+| deleting a document (anyone) | its parts and images, by the kernel's cascade | unchanged: the deleter's decision; the rule of `tasks` applies |
+
+`dms.open_tasks` names `params.id` (the document of the call), `params.objects` (the first 10
+objects with open tasks the caller may read), `params.count` (how many the caller may read) and
+`params.moreHidden: true` when the carrier found others; its hint: whoever works on a task closes
+it, or takes it off the object (detach `tasks:Task`), then the call is made again. A kept part
+stays with the parts above it, as a frozen one; a part whose image carries an open task is kept
+as well. The images of a part are read for that only when the part goes in the batch.
+
 ### Live references and deletes (since 0.7.0-alpha.16)
 
 Since kernel 0.13.0-beta.1 references protect their target: an order is refused as a whole
@@ -566,9 +639,14 @@ They lie in every room of the outermost archive **when they are created**. When 
 archive moves later, they do not follow by themselves: they hang at the archive at the fourth
 level (`containerOf`), which is a part of a part, not at the archive that moves.
 
-- `file`, `releaseFromChannel` and `returnToChannel` align only the loose objects directly at the
-  document they move. The loose parts below the fourth level stay in the old rooms (readable
-  there) and are missing in the new ones.
+- `file`, `releaseFromChannel` and `returnToChannel` align the loose objects directly at the
+  document they move. Since 0.7.0-alpha.21, when the document leaves a room (`file` with `from`,
+  both release operations), they also walk its parts and images at every level
+  ([Parts and images follow their document](#parts-and-images-follow-their-document)): the loose
+  parts below the fourth level are placed in every room the document will lie in and leave the room
+  left. A document placed in a further room without leaving one (`file` without `from`) is not
+  walked: the loose parts below the fourth level are missing in the new room until they are
+  aligned.
 - Align them with [`alignRooms`](#alignrooms) `{ids}` naming the archives at the fourth level:
   their rooms are those of the outermost archive (through it), so the loose parts follow. Find
   those archives along the end `parts` of the outermost archive, four levels down; the archives
@@ -576,14 +654,11 @@ level (`containerOf`), which is a part of a part, not at the archive that moves.
 - Moving a channel (`adoptChannel` with another room, the step `movedDocuments` of
   `upgradeStock`) takes them along with the rest of the document's followers since
   0.7.0-alpha.19 (see [Moving an adopted channel](#channels-since-060-alpha1)).
-- The module does not walk the parts in `file` and `releaseFromChannel`: an archive has no limit
-  of parts in the module, so finding the archives at the fourth level could mean reading every
-  part of the tree within one call, and the `next` of those calls names one document and a
-  position in its loose objects, not a place in a tree.
-- Known limit: the parts and images of the archive keep the placement of their own in the first
-  room of their whole when `file` with `from` or `releaseFromChannel` takes the archive out of
-  it (the kernel ends only the placement through the whole), and the archive at the fourth level
-  is such a part. `alignRooms` then aligns its loose parts with that room as well.
+- The walk is bounded per call (250 movements, 500 reads, 2.5 s of module time); its `next`
+  names the rooms left and where the walk stood (`walk`), and `alignRooms` goes on from there.
+  Up to 0.7.0-alpha.20 the parts and images of the archive kept the placement of their own in the
+  first room of their whole when `file` with `from` or `releaseFromChannel` took the archive out
+  of it (the kernel ends only the placement through the whole).
 
 ### `finishUnpack`
 
@@ -1121,7 +1196,11 @@ errors in the client contract
 
 ### `file`
 
-`{id, room, from?}` → `{id, rooms, placed?, removed?, more?, next?, skipped?}`
+`{id, room, from?}` → `{id, rooms, placed?, removed?, followers?, more?, next?, skipped?}`
+
+Since 0.7.0-alpha.21 `file` with `from` takes the parts and images of the document out of `from`
+as well (`followers`, and `next` for `alignRooms`; see
+[Parts and images follow their document](#parts-and-images-follow-their-document-since-070-alpha21)).
 
 Places the document `id` in one more room (`room`), or, with `from`, moves it
 from `from` to `room`. `rooms` lists the document's rooms afterwards. A
@@ -1238,9 +1317,13 @@ rights, does these steps.
 
 ### `releaseFromChannel` and `returnToChannel` (since 0.7.0-alpha.4)
 
-`releaseFromChannel` `{id, room}` → `{id, channel, room, placed?, removed?, more?, next?, skipped?}`
+`releaseFromChannel` `{id, room}` → `{id, channel, room, placed?, removed?, followers?, more?, next?, skipped?}`
 
-`returnToChannel` `{id, channel, from}` → `{id, channel, placed?, removed?, more?, next?, skipped?}`
+`returnToChannel` `{id, channel, from}` → `{id, channel, placed?, removed?, followers?, more?, next?, skipped?}`
+
+Since 0.7.0-alpha.21 both take the parts and images of the document out of the rooms it leaves
+(see [Parts and images follow their document](#parts-and-images-follow-their-document-since-070-alpha21));
+what does not fit in the call goes on with `alignRooms` and `next`.
 
 A module that adopted a channel (`adoptChannel`) takes a document that
 arrived through it out of the channel into a room of its choice, for example a
@@ -1526,7 +1609,8 @@ apply as without `dryRun`. A module's delete dialog shows these counts.
 
 ### `alignRooms`
 
-`{id, at?}` or `{ids: [id, …], at?}` → `{placed, removed, more?, next?, skipped?}`
+`{id, at?}` or `{ids: [id, …], at?}` → `{placed, removed, more?, next?, skipped?}`;
+since 0.7.0-alpha.21 also `{id, at?, from, room?, walk?}` → `{placed, removed, followers?, more?, next?, skipped?}`
 
 Puts the loose images and parts of each document named into the rooms of that
 document (`place`, as the module's carrier) and takes them out of rooms the
@@ -1575,6 +1659,15 @@ nothing out of step changes nothing.
   again heals that as well. Loose objects added while a caller goes through
   `next` may be passed over in that run; a call from the start (`{id}` without
   `at`) catches them.
+- **The followers of a document that left rooms** (since 0.7.0-alpha.21): with `from` (at most
+  16 rooms), `room` and `walk`, as the `next` of `file`, `releaseFromChannel` and
+  `returnToChannel` names them, the call goes on with the parts and images that still have a
+  placement of their own in a room of `from` the document no longer lies in (see
+  [Parts and images follow their document](#parts-and-images-follow-their-document-since-070-alpha21)).
+  Without `walk` the loose objects are aligned first and the walk starts at the document; with
+  `walk` it goes on where the walk stood. `from`, `room` and `walk` go with `id` only, `room` and
+  `walk` with `from` (`dms.bad_params` otherwise). Only readers of the document call it, as
+  before: the call only takes followers out of rooms the document no longer lies in.
 - **Duty of other modules.** The kernel moves nothing along a plain reference,
   and rules run no hooks. A module that moves frozen documents of `dms` by its
   own rules or operations calls `alignRooms` afterwards, as its carrier, with
@@ -1619,7 +1712,9 @@ given up (`detach` of `tasks:Task` at the record, role
   `doclingOutcome`, `doclingTries`, `doclingNote` and the backlog mark
   `doclingBacklog`, so the document runs like a new one), `md` and `mdplain`
   are ended, the images are deleted, at a frozen document also its loose
-  images. Frozen images are kept and counted in `kept`. A record that a
+  images. Frozen images are kept and counted in `kept`. Since 0.7.0-alpha.21 an image to delete
+  that carries an open task refuses the call with `dms.open_tasks` (409) before anything is
+  written (see [Open tasks and deletes](#open-tasks-and-deletes-since-070-alpha21)). A record that a
   version before the loose form marked `imagesPending` is reset like any
   other, so the document is rendered again, now with loose images. A missing record is created (also for a document stored before
   records were objects, which has none); a document whose media type no tool
@@ -1631,7 +1726,8 @@ given up (`detach` of `tasks:Task` at the record, role
   kernel's failure list (`POST /v1/failures/{id}/dms:UnpackPending/retry`). A
   frozen archive is `dms.archive_frozen`. The parts are deleted, loose parts
   too, at most 50 documents per call, the innermost first; frozen parts are
-  kept. While deletable parts remain, the answer says `more: true`: call again.
+  kept. Since 0.7.0-alpha.21 a part of the call's batch that carries an open task, or whose image
+  does, refuses the call with `dms.open_tasks` (409): nothing of the call is deleted. While deletable parts remain, the answer says `more: true`: call again.
   With the last of them, in one order, `dms:UnpackPending` is attached for the
   current content (back in the filter `unpack`), `dms:UnpackLog` is detached,
   `md` and `mdplain` are ended, and unpacking records and attached state of
@@ -2553,6 +2649,7 @@ next step) and `status` (the HTTP status).
 | `dms.too_many_duplicates` | 422 | `addParts`: too many documents with the paths of the call to check (`import` answered it up to 0.5.4 for more than 10,000 documents with the same content; since 0.6.0-alpha.1 it stores the document without `duplicateOf`) |
 | `dms.sweep_locked` | 409 | since 0.6.0-alpha.5: `sweepRecords` met a lock on a record of a marked document; `params.next` passes over it |
 | `dms.referenced` | 409 | since 0.7.0-alpha.16: `deleteChannel`: live references point at the channel or its room (`params.count` the referencing objects the caller may read, `params.moreHidden` when there are others, none named); whoever holds such a reference ends it |
+| `dms.open_tasks` | 409 | since 0.7.0-alpha.21, `retry` (`render`, `unpack`): the call would delete images or parts that carry open tasks (`params.id`, `params.objects` the first 10 the caller may read, `params.count`, `params.moreHidden`); nothing is deleted. Whoever works on a task closes it, or detaches `tasks:Task` from the object, then call again |
 | `dms.document_managed` | 409 | since 0.6.0-alpha.5: a create or update of a document that sets or empties `contentPending`, by anyone but the module's carriers (hook `guardDocument`) |
 | `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes`, `ingestRooms` or (since 0.7.0-alpha.6) `formerRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
 | `dms.not_in_channel` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`: the document is linked to no channel (`params.id`), also at a second call |

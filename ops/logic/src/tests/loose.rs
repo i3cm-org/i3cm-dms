@@ -396,7 +396,8 @@ fn file_moves_fifty_and_align_rooms_the_rest() {
     let out = file(&clerk, &system, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
     assert_eq!(
         out,
-        json!({ "id": ID, "rooms": ["r-c"], "placed": 25, "removed": 25, "more": true, "next": { "id": ID, "at": 25 } })
+        json!({ "id": ID, "rooms": ["r-c"], "placed": 25, "removed": 25, "more": true,
+                "next": { "id": ID, "at": 25, "from": ["r-a"], "room": "r-c" } })
     );
     let e = file(&clerk, &system, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap_err();
     assert_eq!(error_of(&e)["params"]["param"], "from");
@@ -404,7 +405,7 @@ fn file_moves_fifty_and_align_rooms_the_rest() {
     let out = align_rooms(&reader, &system, &out["next"]).unwrap();
     assert_eq!(
         out,
-        json!({ "placed": 25, "removed": 25, "more": true, "next": { "id": ID, "at": 50 } })
+        json!({ "placed": 25, "removed": 25, "more": true, "next": { "id": ID, "at": 50, "from": ["r-a"], "room": "r-c" } })
     );
     // from the start again: the first 50 are in step, the last 10 move
     let out = align_rooms(&reader, &system, &json!({ "id": ID })).unwrap();

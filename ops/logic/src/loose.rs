@@ -390,6 +390,19 @@ impl Alignment {
 /// answers `more` and `next`, the parameters of the next call (`{ids, at}` or `{id, at}`: the
 /// documents not done yet, `at` the position in the list of loose objects of the first, in the
 /// order of the kernel's ends). A call without anything out of step changes nothing.
+///
+/// **The followers of a document that left rooms** (since 0.7.0-alpha.21): `{id, at?, from,
+/// room, walk?}`, as `next` of `file`, `releaseFromChannel` and `returnToChannel` (and of an
+/// earlier call of this kind) names it, goes on with the parts and images (at every level) of the
+/// document that still have a placement of their own in a room of `from` the document no longer
+/// lies in ([`crate::follow::followers`]): such a follower gets one in `room` (one of the
+/// document's rooms; another room is replaced by the document's first) first, where it has none,
+/// then loses the one in the room left. `walk` is where the walk stood; without it the loose
+/// objects are aligned first and the walk starts at the document. The budget is that of the walk
+/// (500 reads, 250 movements, 2.5 s of module time). `from` and `room` only with `id`; at most
+/// [`MAX_FROM`] rooms in `from`. The answer adds `followers: {placed, removed, left?}`, and
+/// `more` with `next` while the walk is not through; `left: true` when the walk met a follower
+/// the module cannot move (a type of another module, one it cannot read): the walk gives up there.
 pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let id = opt_str(params, "id")?;
     let has_ids = params.get("ids").is_some_and(|v| !v.is_null());
@@ -398,6 +411,32 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
             "ids",
             "id and ids exclude each other",
             "give id for one document or ids for several",
+        ));
+    }
+    let from = crate::id_list(params, "from", MAX_FROM, "name at most 16 rooms in from")?;
+    let room = opt_str(params, "room")?;
+    let walk = match params.get("walk") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(crate::follow::frames_of(v).ok_or_else(|| {
+            bad_param(
+                "walk",
+                "not a position of a walk",
+                "pass next of the previous answer unchanged, or leave walk out",
+            )
+        })?),
+    };
+    if (!from.is_empty() || room.is_some() || walk.is_some()) && id.is_none() {
+        return Err(bad_param(
+            "id",
+            "from, room and walk go with id only",
+            "pass next of the previous answer unchanged",
+        ));
+    }
+    if (room.is_some() || walk.is_some()) && from.is_empty() {
+        return Err(bad_param(
+            "from",
+            "room and walk need the rooms the document left",
+            "pass next of the previous answer unchanged",
         ));
     }
     let mut ids = match id {
@@ -440,7 +479,9 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
     let me = system.me()?;
     let mut alignment = Alignment::default();
     let mut rest = vec![];
-    for (k, (i, view)) in ids.iter().zip(&views).enumerate() {
+    // a walk under way: the loose objects were aligned by the call that started it
+    let skip_loose = walk.is_some();
+    for (k, (i, view)) in ids.iter().zip(&views).enumerate().filter(|_| !skip_loose) {
         let loose = loose_objects(system, i, view)?;
         if loose.is_empty() {
             continue;
@@ -459,7 +500,27 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
             break;
         }
     }
-    alignment.apply(system)?;
+    // the followers of a document that left the rooms `from`
+    let mut followers = crate::follow::Followers::default();
+    let mut leaving_room = String::new();
+    let target = if from.is_empty() {
+        vec![]
+    } else {
+        following_rooms(system, &views[0])
+    };
+    if let Some(first) = target.first() {
+        leaving_room = room.filter(|r| target.iter().any(|t| t == r)).unwrap_or(first).to_string();
+        let leaving = crate::file::Leaving {
+            vacated: &from,
+            room: &leaving_room,
+        };
+        followers = leaving.walk(system, &ids[0], &views[0], &target, &alignment, walk, alignment.ops.len())?;
+    }
+    let mut ops = alignment.ops.clone();
+    ops.extend(followers.ops.iter().cloned());
+    if !ops.is_empty() {
+        system.order(&Value::Array(ops))?;
+    }
     let mut out = alignment.answer();
     if let Some((_, pos)) = &alignment.stop {
         out["next"] = if id.is_some() {
@@ -468,8 +529,18 @@ pub fn align_rooms(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resu
             json!({ "ids": rest, "at": pos })
         };
     }
+    if !leaving_room.is_empty() {
+        let leaving = crate::file::Leaving {
+            vacated: &from,
+            room: &leaving_room,
+        };
+        leaving.followers_answer(&mut out, &ids[0], &followers);
+    }
     Ok(out)
 }
+
+/// Rooms named in `from` of `alignRooms` at most.
+pub const MAX_FROM: usize = 16;
 
 /// The rooms the loose objects of a document follow ([`align_rooms`]): the rooms it lies in, without
 /// the room of a channel it no longer links to when the filing rule alone holds it there. Within

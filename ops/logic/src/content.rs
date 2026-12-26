@@ -213,6 +213,15 @@ pub(crate) fn work(host: &dyn Host, id: &str, view: &Value, now: Option<&str>, c
         // it never stops the content write
         let ids: Vec<String> = images.iter().map(|(i, _)| i.clone()).collect();
         referenced = crate::blocked::among(host, &ids);
+        // an image with an open task stays as well, named with them (since 0.7.0-alpha.21)
+        referenced.extend(crate::blocked::Blocked {
+            items: images
+                .iter()
+                .filter(|(_, iv)| crate::task::open_task(iv))
+                .map(|(i, _)| i.clone())
+                .collect(),
+            ..Default::default()
+        });
         images.retain(|(i, _)| !referenced.contains(i));
         // a task part someone attached to an image is detached first, in the same order
         for (image, iv) in &images {

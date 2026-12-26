@@ -25,7 +25,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.20", minKernel: "0.13.0-beta.2", kernelFeatures: ["blockers", "clone", "weak-references"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.21", minKernel: "0.13.0-beta.2", kernelFeatures: ["blockers", "clone", "weak-references"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -249,8 +249,10 @@ export const profiles: ProfileDef[] = [
      * exempt), also on types of other modules attached to a document (a task, facets of other
      * modules), and a right per type of another module cannot be declared ahead, so the carrier
      * holds them on every type (`*`). The module's code still decides what moves: documents and
-     * their own loose objects, and (since 0.7.0-alpha.19, when a channel moves) the parts and
-     * images of a channel's documents at every level, after its own checks (`file`: a clerk in
+     * their own loose objects, and (since 0.7.0-alpha.19, when a channel moves; since
+     * 0.7.0-alpha.21 also with `file` with `from`, `releaseFromChannel`, `returnToChannel` and
+     * `alignRooms` with `from`) the parts and images of a document at every level, after its own
+     * checks (`file`: a clerk in
      * the rooms involved; a document with another module's type, read as `facets`, is moved by
      * that module; the filing rule and the loose objects following their whole may move such
      * documents).
@@ -414,11 +416,16 @@ export const carriers: CarrierDef[] = [
  *   `dms:Channel`; the object and its room stay; `dryRun` only counts;
  * - `alignRooms {id, at?} | {ids, at?}` puts the loose images and parts of documents into the rooms
  *   of their whole, for any reader of the documents (50 movements and 500 reads per call, `next`
- *   to go on); a module that moves frozen documents of this module calls it afterwards;
+ *   to go on); a module that moves frozen documents of this module calls it afterwards; with
+ *   `from`, `room` and `walk?` (the `next` of `file`, `releaseFromChannel` and `returnToChannel`)
+ *   it goes on with the parts and images that keep a placement of their own in the rooms the
+ *   document left (since 0.7.0-alpha.21);
  * - `retry {id, what}` starts rendering (`render`), unpacking (`unpack`) or the reading of an
  *   e-invoice (`einvoice`: `dms:EInvoicePending` for the current content) of a document again, for a
  *   clerk in a room of the document or the role responsible for the preparation (unpacking: the parts
- *   go, `dms:UnpackPending` is attached for the current content); `dismiss {id, what, note?}`,
+ *   go, `dms:UnpackPending` is attached for the current content; since 0.7.0-alpha.21 a part or
+ *   image to delete that carries an open task refuses the call with `dms.open_tasks`);
+ *   `dismiss {id, what, note?}`,
  *   for the same callers, accepts a rendering given up without trying again: the record
  *   is closed as `skipped` with the note `dismissed`, and its task comes off (an unpacking given up
  *   is resolved in the kernel's failure list); `sweepRecords {after?}` deletes records whose document is gone,
@@ -480,7 +487,7 @@ export const operations: OperationDef[] = [
   { name: "retry", impersonates: ["system"] },
   { name: "dismiss", impersonates: ["system"] },
   { name: "sweepRecords", impersonates: ["system"] },
-  { name: "alignRooms", impersonates: ["system"] },
+  { name: "alignRooms", impersonates: ["system", "facets"] },
   { name: "onContent", impersonates: ["system"], hookOnly: true },
   { name: "onText", impersonates: ["system"], hookOnly: true },
   { name: "onGone", impersonates: ["system"], hookOnly: true },

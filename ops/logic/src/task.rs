@@ -42,6 +42,14 @@
 //! the rooms `dms` and `dms-work`; elsewhere the delete stays refused as before. Because the
 //! view is read after every task write of the call, no detach is ordered twice. `deleteChannel`
 //! still refuses a channel with a part that is not the module's (`dms.foreign_task`).
+//!
+//! **Open tasks of others** (since 0.7.0-alpha.21). `tasks` lets whoever sees an open task delete
+//! its object, and the carrier sees tasks in the module's rooms. Where a caller did not ask to
+//! delete an image or part, the module does not delete one with an open task ([`open_task`]):
+//! `retry` refuses with `dms.open_tasks` ([`open_tasks_error`]); `render`, new content, `addParts`,
+//! `finishUnpack` and `upgradeStock` keep it and name it with the referenced objects. What goes
+//! with a document its deleter deletes (its parts and images, and the loose objects `onGone` and
+//! `sweepRecords` delete) is left to the deleter and the rule of `tasks`.
 
 use serde_json::{Map, Value, json};
 
@@ -350,6 +358,72 @@ pub fn before_delete(id: &str, view: &Value) -> Vec<Value> {
         return vec![];
     }
     vec![json!({ "op": "detach", "id": id, "type": TASK })]
+}
+
+/// The mark `tasks` attaches beside a task that is still to do ([`TASK_MARKS`]).
+pub const OPEN_MARK: &str = "tasks:Open";
+
+/// Whether the view (as the carrier `system` reads it) shows an open task of someone else on the
+/// object: the mark `tasks:Open`, or a part `tasks:Task` whose `status` is not `done` or
+/// `cancelled` (also one without a readable status). A part with a role of this module is the
+/// module's own and does not count: the module detaches it itself (on documents, parts and images
+/// it attaches none). A task the carrier cannot read is not in its view; the delete then goes to the
+/// kernel, and the rule of `tasks` that only someone who sees an open task deletes its object
+/// decides (since 0.7.0-alpha.21).
+pub fn open_task(view: &Value) -> bool {
+    let carries = |t: &str| {
+        has_type(view, t)
+            || view
+                .get("parts")
+                .and_then(Value::as_array)
+                .is_some_and(|p| p.iter().any(|x| x.get("type").and_then(Value::as_str) == Some(t)))
+    };
+    let task = carries(TASK);
+    if !task && !carries(OPEN_MARK) {
+        return false;
+    }
+    let role = attribute(view, TASK, "role").and_then(Value::as_str).unwrap_or("").trim();
+    if task && role.starts_with("dms:") {
+        return false;
+    }
+    if carries(OPEN_MARK) {
+        return true;
+    }
+    !attribute(view, TASK, "status")
+        .and_then(Value::as_str)
+        .is_some_and(|s| STATUS_CLOSED.contains(&s))
+}
+
+/// Objects named in `dms.open_tasks` (`params.objects`).
+pub const MAX_OPEN_NAMED: usize = 10;
+
+/// The hint of `dms.open_tasks`.
+pub const HINT_OPEN_TASKS: &str =
+    "these objects carry open tasks; whoever works on a task closes it, or takes it off the object (detach tasks:Task), then call again";
+
+/// `dms.open_tasks` (409, since 0.7.0-alpha.21): the call would delete objects that carry open
+/// tasks ([`open_task`]), on behalf of `caller`, who did not ask to delete them; nothing is
+/// deleted. `params`: `id` (the document of the call), `objects` (the first [`MAX_OPEN_NAMED`] of
+/// those objects the caller may read), `count` (how many the caller may read), `moreHidden: true`
+/// when the carrier found others, and the hint.
+pub fn open_tasks_error(caller: &dyn Host, id: &str, objects: &[String]) -> String {
+    let mut seen: Vec<&String> = vec![];
+    for o in objects {
+        if !seen.contains(&o) {
+            seen.push(o);
+        }
+    }
+    let readable: Vec<&String> = seen.iter().copied().filter(|o| caller.get(o).is_ok()).collect();
+    let named: Vec<&String> = readable.iter().copied().take(MAX_OPEN_NAMED).collect();
+    let mut params = json!({ "id": id, "objects": named, "count": readable.len(), "hint": HINT_OPEN_TASKS });
+    if readable.len() < seen.len() {
+        params["moreHidden"] = json!(true);
+    }
+    crate::error(
+        "dms.open_tasks",
+        "the call would delete objects that carry open tasks; nothing was deleted",
+        params,
+    )
 }
 
 /// The delete of object `id`, read as `view` immediately before, with [`before_delete`] in front

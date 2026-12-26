@@ -140,8 +140,14 @@ impl Guest for Dms {
                     dms_logic::retry(&caller, &Kernel(&system), &params)
                 }
                 "alignRooms" => {
+                    // moves as `system`; the types of a follower are read as `facets` (every type)
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
-                    dms_logic::align_rooms(&caller, &Kernel(&system), &params)
+                    let facets = conn.impersonate(CARRIER_FACETS)?;
+                    let mover = dms_logic::Mover {
+                        system: &Kernel(&system),
+                        facets: &Kernel(&facets),
+                    };
+                    dms_logic::align_rooms(&caller, &mover, &params)
                 }
                 "dismiss" => {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;

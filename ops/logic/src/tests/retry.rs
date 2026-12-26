@@ -582,8 +582,9 @@ fn detached_and_deleted(id: &str) -> Vec<Value> {
 
 /// `retry` deletes a record given up whose task is open under `tasks` 0.8: the task part is
 /// detached right before the delete, in the same order, for a rendering record of a document
-/// without content and for an unpacking record of an earlier version; a part with an open task
-/// someone attached goes the same way.
+/// without content and for an unpacking record of an earlier version. A part with a closed task
+/// someone attached goes the same way (one with an open task refuses the call since
+/// 0.7.0-alpha.21: see the tests of `dms.open_tasks`).
 #[test]
 fn retry_detaches_an_open_task_before_deleting_a_record() {
     let given_up = json!({ "mediaType": "application/pdf", "hasMd": false, "mdStage": "docling", "mdOutcome": "failed", "mdTries": 3 });
@@ -616,12 +617,14 @@ fn retry_detaches_an_open_task_before_deleting_a_record() {
         )],
     )
     .with("p1", {
-        // a task of an earlier version of `tasks`, without a role, open
+        // a task of an earlier version of `tasks`, without a role, done
         let mut p = part("p1", ID, false);
         p["parts"] = json!([]);
         // a link of its own at `concerns`, which a task end of that name would make ambiguous
         p["references"]["concerns"] = json!(["b1"]);
-        with_open_task(p, "")
+        let mut p = with_task(p, "");
+        p["parts"][0]["attributes"]["status"] = json!("done");
+        p
     });
     system.live = true;
     run(&clerk("r-a"), &system, "unpack").unwrap();
@@ -1030,7 +1033,7 @@ fn retry_render_leaves_a_referenced_image_and_names_it() {
     let image = |id: &str| json!({ "id": id, "types": [{ "type": "dms:Image" }], "parts": [] });
     let system = carrier(view, vec![record(RR, RREC, ID, json!({ "mediaType": "application/pdf" }))])
         .with("i1", image("i1"))
-        .with("i2", with_open_task(image("i2"), ""))
+        .with("i2", image("i2"))
         .with("i3", image("i3"));
     refer(&system, "task-x", "i2");
     // the clerk reads i2

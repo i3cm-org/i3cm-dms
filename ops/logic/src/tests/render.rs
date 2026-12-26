@@ -1480,3 +1480,26 @@ fn a_referenced_image_of_the_earlier_md_stays() {
     assert!(!ops.iter().any(|o| o["id"] == "i1"));
     assert!(!system.poisoned.get());
 }
+
+/// An image of the earlier `md` that carries an open task stays (since 0.7.0-alpha.21): the
+/// renderer cannot close the task, so the call goes through, the image is named in `referenced`
+/// for a caller who reads it, and the other images are replaced.
+#[test]
+fn an_image_of_the_earlier_md_with_an_open_task_stays() {
+    let _off = super::fake::without_read_model();
+    let (mut caller, mut system) = hosts(doc("application/pdf", &[], Some(("docling", 1)), &["i0", "i1"]));
+    system.images = vec!["i0".into(), "i1".into()];
+    system.views.insert(
+        "i1".into(),
+        json!({ "id": "i1", "types": [{ "type": "dms:Image" }, { "type": "tasks:Task" }, { "type": "tasks:Open" }],
+                "parts": [{ "type": "tasks:Task", "attributes": { "subject": "check", "status": "open" } }],
+                "references": { "document": [ID] } }),
+    );
+    caller.views.insert("i1".into(), json!({ "id": "i1" }));
+    let out = render(&caller, &system, &ok_params(), NOW).unwrap();
+    assert_eq!(out["referenced"], json!({ "count": 1, "items": [{ "id": "i1" }] }), "{out}");
+    let ops = system.ops();
+    assert_eq!(crate::blocked::deleted_ids(&ops), vec!["i0"]);
+    assert!(!ops.iter().any(|o| o["id"] == "i1"), "{ops:?}");
+    assert!(!system.poisoned.get());
+}

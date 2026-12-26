@@ -14,7 +14,11 @@
 //! part that alone exceeds the budget is deleted in a batch of its own. A task part on a part is
 //! detached right before its delete, in the same order; the detach costs nothing of the budget.
 //!
-//! Frozen parts are kept and counted; a part above a frozen one stays as well. `more` is set only
+//! Frozen parts are kept and counted; a part above a frozen one stays as well. Since
+//! 0.7.0-alpha.21 a part that carries an open task ([`crate::task::open_task`]), or whose image
+//! carries one, is kept the same way (not counted in `kept`, named in `open_tasks`): the carrier
+//! sees such a task in the module's rooms, and the kernel would let it delete what someone still
+//! works on. The images of a part are read for that only when the part goes in the batch. `more` is set only
 //! when a deletable part remains: past the budget the walk goes on reading, without deleting,
 //! until it finds one. `kept` is complete only when `more` is false.
 //!
@@ -64,6 +68,30 @@ pub struct Parts {
     pub more: bool,
     /// Parts left out because live references point at them (see the module text).
     pub referenced: Blocked,
+    /// Parts and images that carry an open task ([`crate::task::open_task`], since
+    /// 0.7.0-alpha.21): such a part is kept with the parts above it, as a frozen one, and so is a
+    /// part whose image carries one. `retry` refuses the call for them (`dms.open_tasks`); the
+    /// other callers keep them and name them with the referenced parts ([`Parts::open_as_referenced`]).
+    pub open_tasks: Vec<String>,
+}
+
+impl Parts {
+    /// The parts and images with open tasks named among the parts left out (`referenced`), for
+    /// the callers that keep them and go on (the parts of earlier content in `addParts`,
+    /// `finishUnpack` and `upgradeStock`).
+    pub fn open_as_referenced(&mut self) {
+        let open = std::mem::take(&mut self.open_tasks);
+        self.referenced.extend(Blocked {
+            items: open,
+            ..Default::default()
+        });
+    }
+
+    fn note_open(&mut self, id: &str) {
+        if !self.open_tasks.iter().any(|o| o == id) {
+            self.open_tasks.push(id.to_string());
+        }
+    }
 }
 
 /// Which parts one plan leaves out: those in `exclude`, and with `allow` every part not in it
@@ -104,6 +132,7 @@ fn guarded(system: &dyn Host, plan: &dyn Fn(&Limits) -> Result<Parts, String>) -
     let mut exclude: HashSet<String> = HashSet::new();
     let mut allow: HashSet<String> = HashSet::new();
     let mut kept = 0;
+    let mut open: Vec<String> = vec![];
     for n in 0..PAGES {
         // the next page: candidates not asked about yet, those left out passed over
         let dry = plan(&Limits::new(&exclude, None, true))?;
@@ -123,6 +152,7 @@ fn guarded(system: &dyn Host, plan: &dyn Fn(&Limits) -> Result<Parts, String>) -
         // a page that leaves nothing to delete: the next one, while questions are left
         let limits = Limits::new(&exclude, Some(&allow), false);
         let p = plan(&limits)?;
+        open = p.open_tasks.clone();
         if !p.ops.is_empty() || !limits.unasked.get() || crate::blocked::left().is_some_and(|q| q <= 1) {
             break;
         }
@@ -130,6 +160,7 @@ fn guarded(system: &dyn Host, plan: &dyn Fn(&Limits) -> Result<Parts, String>) -
     for _ in 0..ROUNDS {
         let limits = Limits::new(&exclude, Some(&allow), false);
         let mut p = plan(&limits)?;
+        open = p.open_tasks.clone();
         let asked = deleted_ids(&p.ops);
         let found = among(system, &asked);
         if found.is_empty() {
@@ -153,6 +184,7 @@ fn guarded(system: &dyn Host, plan: &dyn Fn(&Limits) -> Result<Parts, String>) -
     Ok(Parts {
         kept,
         referenced,
+        open_tasks: open,
         ..Default::default()
     })
 }
@@ -325,6 +357,11 @@ impl Walk<'_> {
             self.out.kept += 1;
             return Ok(false);
         }
+        // an open task on the part keeps it, as a frozen one: its parts are not walked
+        if crate::task::open_task(pv) {
+            self.out.note_open(part);
+            return Ok(false);
+        }
         let inner = self.empty(part, pv, depth + 1)?;
         if self.out.more || !inner {
             return Ok(false);
@@ -341,7 +378,27 @@ impl Walk<'_> {
         let images = if self.full {
             0
         } else {
-            all_ends(self.system, part, pv, END_IMAGES)?.len()
+            let images = all_ends(self.system, part, pv, END_IMAGES)?;
+            // an image with an open task would go with the part: the part stays (read only for
+            // the batch itself, not for a page of candidates)
+            if !self.limits.page {
+                let mut open = false;
+                for i in &images {
+                    match self.system.get(i) {
+                        Ok(iv) if crate::task::open_task(&iv) => {
+                            self.out.note_open(i);
+                            open = true;
+                        }
+                        Ok(_) => {}
+                        Err(e) if crate::is_not_found(&e) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                if open {
+                    return Ok(false);
+                }
+            }
+            images.len()
         };
         if self.full || (self.cost > 0 && self.cost + 1 + images > self.limit) {
             self.full = true;
