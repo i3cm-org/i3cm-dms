@@ -53,6 +53,7 @@ pub mod docling;
 pub mod einvoice;
 pub mod fault;
 pub mod file;
+pub mod follow;
 pub mod gone;
 pub mod import;
 pub mod loose;

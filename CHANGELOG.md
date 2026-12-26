@@ -4,6 +4,49 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.19 (unreleased)
+
+Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.18.
+
+### Fixed
+
+- **Moving an adopted channel takes the parts, images and loose objects of its documents along.**
+  `addParts` and `render` create parts and images in the first room of their whole, the channel's
+  room: besides the placement through the whole they keep one of their own there. When
+  `adoptChannel` moved a channel to another room, it ended only the documents' own placements in
+  the old room; their parts and images kept theirs (parts are not at `arrivals`), `formerRooms`
+  was emptied all the same, and readers of the old room still saw them. Loose images and parts
+  stayed there as well until the caller aligned them (`align`). Now each document's parts and
+  images at every level lose their own placement in the rooms of earlier moves, and the module's
+  loose objects at the document or at any of its parts (also the loose parts below the fourth
+  level) are placed in the new room and taken out of the old one, in the same order as the
+  document. This also holds for a document whose own placement left the old room in an earlier
+  call: a repeat with the channel's room takes its followers out. At most 500 reads and 500
+  movements per document; a document whose followers do not fit, or one of whose followers carries
+  a type of another module, is left as it is (`skipped`): the channel keeps the room in
+  `formerRooms` and the last answer says `left: true`. The followers of one call share a budget
+  of 500 reads: once it is spent, the call stops before the next document with followers, and
+  `next` goes on at its position (`at` is no longer a multiple of 100). The answer no longer has
+  `align`. Step `movedDocuments` of `upgradeStock` does the same (its `movedChannels.looseLeft`
+  stays 0). Parts that a move by an earlier version left in an old room whose `formerRooms` is
+  already empty are not found.
+
+### Documentation
+
+- **Loose parts below the fourth level after `file` and `releaseFromChannel`.** The developer
+  documentation said that such a loose part lies in every room of the outermost archive. That
+  holds when it is created; `file`, `releaseFromChannel` and `returnToChannel` align only the
+  loose objects directly at the document they move, so those of an archive at the fourth level
+  follow once `alignRooms` is called with that archive's id (a known limit since 0.7.0-alpha.3,
+  stated in the operator guide). The developer documentation now says so and how to align them.
+
+### Known limits
+
+- **Parts keep their own placement when their whole leaves a room by `file` with `from` or
+  `releaseFromChannel`.** Parts and images created in the whole's first room keep the placement of
+  their own there; the kernel ends only the placement through the whole. They stay readable in
+  that room. Only the move of a channel (`adoptChannel`, `upgradeStock`) takes them along so far.
+
 ## 0.7.0-alpha.18 (2026-12-26)
 
 Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.17.

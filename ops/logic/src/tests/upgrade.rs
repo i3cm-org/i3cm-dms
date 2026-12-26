@@ -3415,6 +3415,68 @@ fn documents_of_a_moved_channel_leave_its_old_room() {
     assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
 }
 
+/// Step 8a takes the followers of a document along (since 0.7.0-alpha.19): a part with a placement
+/// of its own in the old room loses it in the same order as the document, also at a document that
+/// left the old room before (a move of an earlier version, or an earlier call); a part that lies
+/// there only through its whole is not touched.
+#[test]
+fn documents_of_a_moved_channel_take_their_parts_along() {
+    let mut f = moved_stock();
+    let part = |id: &str, whole: &str, placements: Value| {
+        let mut v = doc(id, Some(PDF));
+        v["references"]["container"] = json!([whole]);
+        v["placements"] = placements;
+        v["rooms"] = json!(["r-old", "r-new"]);
+        v
+    };
+    f.views.get_mut("d1").unwrap()["references"]["parts"] = json!(["p1", "p2"]);
+    f.views.insert(
+        "p1".into(),
+        part(
+            "p1",
+            "d1",
+            json!([{ "room": "r-old", "origin": "own" }, { "room": "r-old", "origin": "whole" }]),
+        ),
+    );
+    f.views
+        .insert("p2".into(), part("p2", "d1", json!([{ "room": "r-old", "origin": "whole" }])));
+    let mut d6 = of_channel(doc("d6", Some(PDF)), "c1");
+    d6["rooms"] = json!(["r-new"]);
+    d6["placements"] = json!([{ "room": "r-new", "origin": "rule" }]);
+    d6["references"]["parts"] = json!(["p6"]);
+    f.views.insert("d6".into(), d6);
+    f.views.insert(
+        "p6".into(),
+        part(
+            "p6",
+            "d6",
+            json!([{ "room": "r-old", "origin": "own" }, { "room": "r-new", "origin": "whole" }]),
+        ),
+    );
+    sync(&mut f);
+    let mut run = Run::default();
+    let mut cursor = Some(Cursor::start(Step::MovedDocuments));
+    while let Some(c) = cursor.filter(|c| !matches!(c.step, Step::InputRenderRecords | Step::Report)) {
+        cursor = section(&f, &mut run, c).unwrap();
+    }
+    let ops: Vec<Value> = f.ops();
+    let d1 = ops
+        .iter()
+        .position(|o| *o == json!({ "op": "remove", "id": "d1", "room": "r-old" }))
+        .unwrap();
+    let p1 = ops
+        .iter()
+        .position(|o| *o == json!({ "op": "remove", "id": "p1", "room": "r-old" }))
+        .unwrap();
+    assert!(d1 < p1, "{ops:?}");
+    assert!(ops.contains(&json!({ "op": "remove", "id": "p6", "room": "r-old" })), "{ops:?}");
+    assert!(!ops.iter().any(|o| o["id"] == "p2" || o["id"] == "d6"), "{ops:?}");
+    assert_eq!(
+        run.report.to_json()["movedChannels"],
+        json!({ "documents": 4, "skipped": 1, "looseLeft": 0, "channels": 1 })
+    );
+}
+
 /// `formerRooms` stays while documents of step 8a are open in the pass: the channel is open too.
 #[test]
 fn a_moved_channel_keeps_its_rooms_while_documents_are_open() {

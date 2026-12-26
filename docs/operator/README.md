@@ -41,6 +41,7 @@ render and unpack documents.
 | 0.7.0-alpha.16 (pre-release) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.17 (pre-release) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.18 (pre-release) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.7.0-alpha.19 (pre-release, not released yet) | **0.13.0-beta.1 or later** (`minKernel` 0.13.0-beta.1: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -119,6 +120,21 @@ room.
 4. Frozen channels and frozen documents are left as they are.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
+
+## Upgrading to 0.7.0-alpha.19
+
+Not released yet; needs kernel 0.13.0-beta.1 or later.
+
+From 0.7.0-alpha.18: replace the module. No data changes, no new `upgradeStock` step and no change
+of profiles. Moving an adopted channel (`adoptChannel` with another room, called by the module
+that owns the channel) now also takes the parts, images and loose objects of its documents out
+of the old room; a document whose followers cannot come along stays, and the channel keeps the
+old room in `formerRooms` (the step `movedDocuments` of `upgradeStock` tries again). Parts that a
+channel move of an earlier version left in an old room are not found once that move is through
+(`formerRooms` empty). Filing the outermost archive still leaves its loose parts below the fourth
+level behind until `dms:alignRooms` names the archive at the fourth level, and the parts of a
+document keep their own placement when `file` with `from` or `releaseFromChannel` takes the
+document out of a room (see the known limits of 0.7.0-alpha.1 and the changelog).
 
 ## Upgrading to 0.7.0-alpha.18
 

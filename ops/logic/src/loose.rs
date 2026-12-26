@@ -25,11 +25,15 @@
 //!
 //! **Rooms.** A plain reference passes no rights and no placements: the module places each loose
 //! object in every room of its whole (created in the first, `place` in the others); a loose part
-//! below the fourth level in every room of the outermost archive above it. Loose
-//! objects are not frozen; a clerk in one of their rooms may change and delete them. Moving the
-//! whole leaves them behind until they are aligned: `file` aligns them in the same call,
-//! [`align_rooms`] does it for any reader of the whole, and a module that moves frozen documents
-//! of this module by its own rules calls it afterwards.
+//! below the fourth level, when it is created, in every room of the outermost archive above it.
+//! Loose objects are not frozen; a clerk in one of their rooms may change and delete them. Moving
+//! the whole leaves them behind until they are aligned: `file` aligns those directly at the
+//! document in the same call, [`align_rooms`] does it for any reader of the whole, and a module
+//! that moves frozen documents of this module by its own rules calls it afterwards. The loose
+//! parts below the fourth level hang at an archive at the fourth level, a part of a part: they
+//! follow when `alignRooms` names that archive (its rooms are those of the outermost archive).
+//! Moving a channel takes them along with the rest of a document's followers
+//! ([`crate::follow`]).
 //!
 //! **Image links.** `md` of a frozen document links its loose images as
 //! `loose-images/<name>/<name>` ([`relink_images`]): the view shows them in the folder

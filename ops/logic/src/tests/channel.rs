@@ -2218,8 +2218,9 @@ fn placed_doc(id: &str, placements: &[(&str, &str)]) -> Value {
 /// Moving an adopted channel ends its documents' own placements in the old room (from `import`):
 /// each is placed in the new room first where it has no own placement there, then taken out of the
 /// old one, frozen documents too; placements elsewhere and of the filing rule stay; a part is
-/// skipped, a document with loose images is named in `align`, a released document (no longer at
-/// `arrivals`) is not touched.
+/// skipped, a document with loose images is moved (an object at its loose end that is gone is
+/// passed over; no `align` since 0.7.0-alpha.19), a released document (no longer at `arrivals`) is
+/// not touched.
 #[test]
 fn moving_a_channel_takes_its_documents_out_of_the_old_room() {
     let own_rule = [("room-mb", "own"), ("room-mb", "rule")];
@@ -2247,7 +2248,7 @@ fn moving_a_channel_takes_its_documents_out_of_the_old_room() {
     let out = adopt_channel(&mail_carrier(), &system, &p).unwrap();
     assert_eq!(
         out,
-        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 4, "skipped": ["d3"], "skippedCount": 1, "align": ["d5"], "left": true })
+        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 4, "skipped": ["d3"], "skippedCount": 1, "left": true })
     );
     // the channel is held before `arrivals` is read, as `import` holds it
     let trace = system.trace.borrow().clone();
@@ -2462,7 +2463,8 @@ fn a_shrinking_end_or_a_far_position_never_ends_the_move_early() {
         "{:?}",
         later.ops()
     );
-    for bad in [json!(-1), json!(150), json!(u32::MAX), json!("100")] {
+    // since 0.7.0-alpha.19 a call may stop within a page: any position below the largest end
+    for bad in [json!(-1), json!(u32::MAX), json!("100")] {
         let mut p = new_room_params();
         p["at"] = bad.clone();
         let e = adopt_channel(&mail_carrier(), &moved_channel(vec![]), &p).unwrap_err();
@@ -2474,10 +2476,10 @@ fn a_shrinking_end_or_a_far_position_never_ends_the_move_early() {
     assert!(e.contains("\"param\":\"clean\""), "{e}");
 }
 
-/// Every moved document of a page with loose images or parts is named in `align`; `skipped`
-/// names at most 50 and `skippedCount` counts them all.
+/// No document of a page is named in `align` any more (since 0.7.0-alpha.19 its loose objects
+/// follow in the same order); `skipped` names at most 50 and `skippedCount` counts them all.
 #[test]
-fn a_page_names_every_document_to_align() {
+fn a_page_names_at_most_50_skipped() {
     let mut docs = vec![];
     for i in 0..60 {
         let mut d = placed_doc(&format!("l{i:03}"), &[("room-mb", "own"), ("room-mb", "rule")]);
@@ -2492,7 +2494,7 @@ fn a_page_names_every_document_to_align() {
     let system = moving(docs, vec![]);
     let out = adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap();
     assert_eq!(out["moved"], 60);
-    assert_eq!(out["align"].as_array().unwrap().len(), 60);
+    assert_eq!(out.get("align"), None);
     // the page of 100: 60 moved, 40 parts skipped
     assert_eq!(out["skippedCount"], 40);
     assert_eq!(out["skipped"].as_array().unwrap().len(), 40);
@@ -3122,7 +3124,10 @@ fn end_former_moves_a_document_with_a_task_and_skips_a_foreign_facet() {
     };
     let former = vec!["room-old".to_string()];
     let f = Fake::default().with("d1", with("tasks:Open"));
-    match crate::channel::end_former(&f, "d1", Some(&with("tasks:Open")), "room-new", &former) {
+    match crate::channel::end_former(&f, "d1", Some(&with("tasks:Open")), "room-new", &former, true)
+        .unwrap()
+        .0
+    {
         crate::channel::Former::Moved { ops, .. } => {
             assert_eq!(
                 ops,
@@ -3139,7 +3144,9 @@ fn end_former_moves_a_document_with_a_task_and_skips_a_foreign_facet() {
     let view = crate::Host::get(&f, "d1").unwrap();
     assert!(!crate::view::type_names(&view).iter().any(|t| t == "acc:InvoiceData"));
     assert!(matches!(
-        crate::channel::end_former(&f, "d1", Some(&view), "room-new", &former),
+        crate::channel::end_former(&f, "d1", Some(&view), "room-new", &former, true)
+            .unwrap()
+            .0,
         crate::channel::Former::Skipped
     ));
 }
@@ -3209,4 +3216,227 @@ fn moves_pending_names_the_documents_left() {
     assert_eq!(v["params"].get("countTruncated"), None);
     assert!(v["params"]["hint"].as_str().unwrap().contains("releaseFromChannel"), "{e}");
     assert!(system.orders.borrow().is_empty());
+}
+
+/// A follower of a channel's document in `rooms` with these placements (`(room, origin)`), as the
+/// carrier reads it: a part of an archive (`dms:Document`), an image (`dms:Image`) or, with
+/// `loose_of`, a loose object the carrier created.
+fn follower(id: &str, t: &str, placements: &[(&str, &str)], refs: Value, loose_of: Option<&str>) -> Value {
+    let mut rooms: Vec<&str> = vec![];
+    for (r, _) in placements {
+        if !rooms.contains(r) {
+            rooms.push(r);
+        }
+    }
+    let p: Vec<Value> = placements.iter().map(|(r, o)| json!({ "room": r, "origin": o })).collect();
+    let mut attrs = json!({});
+    if let Some(w) = loose_of {
+        attrs["looseOf"] = json!(w);
+    }
+    json!({ "id": id, "rooms": rooms, "placements": p, "types": [{ "type": t }], "created_by": super::fake::CARRIER_ACCOUNT,
+            "parts": [{ "type": t, "attributes": attrs }], "references": refs })
+}
+
+/// An archive of the mailbox channel in the old room with a tree of followers, as `addParts` and
+/// `render` leave them: parts and an image with a placement of their own in the channel's room
+/// beside the one through their whole, a part without one, a part of a part, a loose image, a loose
+/// part below the fourth level (at a part of the archive), and an object at the loose end that the
+/// module did not create.
+fn archive_tree() -> Vec<Value> {
+    let own_whole = [("room-mb", "own"), ("room-mb", "whole")];
+    let mut a1 = placed_doc("a1", &[("room-mb", "own"), ("room-mb", "rule")]);
+    a1["references"]["parts"] = json!(["p1", "p2"]);
+    a1["references"]["images"] = json!(["i1"]);
+    a1["references"]["looseImages"] = json!(["l1", "x1"]);
+    let mut x1 = follower("x1", "dms:Image", &[("room-mb", "own")], json!({ "of": ["a1"] }), Some("a1"));
+    x1["created_by"] = json!("acct-person");
+    vec![
+        a1,
+        follower(
+            "p1",
+            "dms:Document",
+            &own_whole,
+            json!({ "container": ["a1"], "parts": ["p11"] }),
+            None,
+        ),
+        follower("p2", "dms:Document", &[("room-mb", "whole")], json!({ "container": ["a1"] }), None),
+        follower("i1", "dms:Image", &own_whole, json!({ "document": ["a1"] }), None),
+        follower("l1", "dms:Image", &[("room-mb", "own")], json!({ "of": ["a1"] }), Some("a1")),
+        x1,
+        follower(
+            "p11",
+            "dms:Document",
+            &own_whole,
+            json!({ "container": ["p1"], "looseParts": ["q1"] }),
+            None,
+        ),
+        follower(
+            "q1",
+            "dms:Document",
+            &[("room-mb", "own")],
+            json!({ "containerOf": ["p11"] }),
+            Some("p11"),
+        ),
+    ]
+}
+
+/// Moving a channel takes the followers of its documents out of the old room in the same order
+/// (since 0.7.0-alpha.19): a part or image with a placement of its own there loses it (it lies in
+/// the new room through its whole), at every level; a loose object, at the document or at one of
+/// its parts, is placed in the new room first, then removed from the old one; what does not lie
+/// there by a placement of its own and what the module did not create is not touched. Read as the
+/// kernel's read rule lets the carrier read.
+#[test]
+fn moving_a_channel_takes_parts_images_and_loose_objects_along() {
+    let tree = archive_tree();
+    let mut system = moving(vec![tree[0].clone()], tree[1..].to_vec());
+    system.reads = Some(keeper_reads());
+    let out = adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": MB, "room": "room-new", "adopted": false, "rehomed": true, "moved": 1, "skipped": [], "skippedCount": 0 })
+    );
+    let ops = system.ops();
+    let at = ops.iter().position(|o| o["op"] == "link").unwrap();
+    let place = |d: &str| json!({ "op": "place", "id": d, "room": "room-new" });
+    let remove = |d: &str| json!({ "op": "remove", "id": d, "room": "room-mb" });
+    assert_eq!(
+        ops[at + 1..].to_vec(),
+        vec![
+            place("a1"),
+            remove("a1"),
+            remove("p1"),
+            remove("i1"),
+            place("l1"),
+            remove("l1"),
+            remove("p11"),
+            place("q1"),
+            remove("q1"),
+        ]
+    );
+    // nothing left: no room is kept
+    assert!(
+        !ops.iter().any(|o| o["types"]["dms:Channel"].get("formerRooms").is_some()),
+        "{ops:?}"
+    );
+}
+
+/// A document whose own placement left the old room in an earlier call but whose followers still
+/// lie there (a move under way): a repeat with the channel's room takes them out, counts the
+/// document as moved and, the pass done, empties `formerRooms`.
+#[test]
+fn a_repeat_takes_followers_left_in_the_old_room() {
+    let mut tree = archive_tree();
+    tree[0] = {
+        let mut a1 = placed_doc("a1", &[("room-new", "own"), ("room-new", "rule")]);
+        a1["references"] = tree[0]["references"].clone();
+        a1
+    };
+    let mut later = moved_channel(vec![tree[0].clone()]);
+    for v in &tree[1..] {
+        later.views.insert(v["id"].as_str().unwrap().into(), v.clone());
+    }
+    later.reads = Some(keeper_reads());
+    let out = adopt_channel(&mail_carrier(), &later, &new_room_params()).unwrap();
+    assert_eq!((out["moved"].clone(), out["skippedCount"].clone()), (json!(1), json!(0)), "{out}");
+    let ops: Vec<Value> = later
+        .ops()
+        .into_iter()
+        .filter(|o| o["op"] == "place" || o["op"] == "remove")
+        .collect();
+    assert!(!ops.iter().any(|o| o["id"] == "a1"), "{ops:?}");
+    assert_eq!(ops.len(), 7, "{ops:?}");
+    assert!(empties(&later));
+    // once through, a further repeat finds nothing
+    let mut done = moved_channel(vec![tree[0].clone()]);
+    for v in &tree[1..] {
+        let mut v = v.clone();
+        let id = v["id"].as_str().unwrap().to_string();
+        v["placements"] = json!([{ "room": "room-new", "origin": if id.starts_with('l') || id.starts_with('q') || id == "x1" { "own" } else { "whole" } }]);
+        v["rooms"] = json!(["room-new"]);
+        done.views.insert(id, v);
+    }
+    let out = adopt_channel(&mail_carrier(), &done, &new_room_params()).unwrap();
+    assert_eq!(out["moved"], 0, "{out}");
+    assert!(empties(&done));
+}
+
+/// Followers the carrier cannot take along leave the document as it is: one with a type of another
+/// module (read in full as the carrier `facets`), and a tree beyond the budget of reads. The
+/// document counts as left: `formerRooms` keeps the old room, the answer says `left: true`.
+#[test]
+fn followers_that_cannot_follow_leave_the_document() {
+    // a part with another module's facet, which the carrier `system` does not see
+    let tree = archive_tree();
+    let mut system = moving(vec![tree[0].clone()], tree[1..].to_vec());
+    system.reads = Some(keeper_reads());
+    let mut facets = moving(vec![tree[0].clone()], tree[1..].to_vec());
+    facets.views.get_mut("p11").unwrap()["types"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "type": "archive:Hold" }));
+    let out = crate::adopt_channel(&mail_carrier(), &system, &facets, &new_room_params()).unwrap();
+    assert_eq!(
+        (out["moved"].clone(), out["skipped"].clone(), out["left"].clone()),
+        (json!(0), json!(["a1"]), json!(true)),
+        "{out}"
+    );
+    let ops = system.ops();
+    assert!(!ops.iter().any(|o| o["op"] == "place" || o["op"] == "remove"), "{ops:?}");
+    assert_eq!(ops[1]["types"]["dms:Channel"]["formerRooms"], json!(["room-mb"]), "{ops:?}");
+    // more parts than the reads of one document: the walk gives up before reading them
+    let n = crate::follow::FOLLOW_READS + 1;
+    let mut a1 = placed_doc("a1", &[("room-mb", "own"), ("room-mb", "rule")]);
+    a1["references"]["parts"] = json!((0..n).map(|i| format!("p{i:04}")).collect::<Vec<_>>());
+    let system = moving(vec![a1], vec![]);
+    let out = adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap();
+    assert_eq!((out["skipped"].clone(), out["left"].clone()), (json!(["a1"]), json!(true)), "{out}");
+    assert!(!system.trace.borrow().iter().any(|t| t == "get p0000"));
+}
+
+/// The followers of a page share the budget of reads: once it is spent, the call stops before the
+/// next document with followers and `next` goes on at its position; the pass that moved something
+/// is followed by another from 0.
+#[test]
+fn followers_spend_the_budget_of_a_call() {
+    let mut docs = vec![];
+    let mut extra = vec![];
+    for d in 0..4 {
+        let id = format!("a{d}");
+        let parts: Vec<String> = (0..100).map(|i| format!("{id}-p{i:03}")).collect();
+        let mut v = placed_doc(&id, &[("room-mb", "own"), ("room-mb", "rule")]);
+        v["references"]["parts"] = json!(parts);
+        for p in &parts {
+            extra.push(follower(
+                p,
+                "dms:Document",
+                &[("room-mb", "own"), ("room-mb", "whole")],
+                json!({ "container": [id] }),
+                None,
+            ));
+        }
+        docs.push(v);
+    }
+    // each document reads 100 parts and the types of each: 200 reads; three spend the budget
+    let system = moving(docs.clone(), extra.clone());
+    let out = adopt_channel(&mail_carrier(), &system, &new_room_params()).unwrap();
+    assert_eq!(out["moved"], 3, "{out}");
+    let mut next = new_room_params();
+    next["at"] = json!(3);
+    next["clean"] = json!(false);
+    next["left"] = json!(false);
+    assert_eq!(out["next"], next);
+    assert_eq!(out["more"], true);
+    let removes = system.ops().iter().filter(|o| o["op"] == "remove").count();
+    assert_eq!(removes, 3 + 300);
+    // the next call goes on at the fourth: its page is short, the pass moved something, so another
+    // pass from 0 follows
+    let mut later = moved_channel(docs);
+    for v in extra {
+        later.views.insert(v["id"].as_str().unwrap().into(), v);
+    }
+    let out = adopt_channel(&mail_carrier(), &later, &next).unwrap();
+    assert_eq!(out["moved"], 1, "{out}");
+    assert_eq!((out["next"]["at"].clone(), out["next"]["clean"].clone()), (json!(0), json!(true)));
+    assert!(!empties(&later));
 }

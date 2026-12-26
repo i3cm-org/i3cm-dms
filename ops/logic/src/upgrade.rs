@@ -74,8 +74,9 @@
 //!    written by `adoptChannel` when it moved the channel and did not get through its documents in
 //!    the same call) loses its own placements in those rooms: it is placed in the channel's room
 //!    first where it has no placement of its own there, then taken out (frozen documents too;
-//!    `place` and `remove` stay free at a frozen object), and its loose images and parts are aligned
-//!    in the same order (the rest counted as `looseLeft`). A part, a document with a type of another
+//!    `place` and `remove` stay free at a frozen object), and its parts, images and loose objects
+//!    at every level leave those rooms in the same order (since 0.7.0-alpha.19; `looseLeft` stays
+//!    0). A part, a document with a type of another
 //!    module and a view without placements are left (`skipped`, unmigratable).
 //! 8b. **Moved channels done** ([`Step::MovedChannels`], the step `movedChannels`): `formerRooms`
 //!    is emptied, unless step 8a left documents open in this pass (then the channel stays open).
@@ -1068,7 +1069,8 @@ pub struct Report {
     /// Documents with own placements there left as they are (a part, a type of another module, a
     /// view without placements).
     pub moved_skipped: u64,
-    /// Moved documents whose loose images and parts were not all aligned in the same call.
+    /// Moved documents whose loose images and parts were not all aligned in the same call (0 since
+    /// 0.7.0-alpha.19: they follow in the same order, or the document is left).
     pub moved_loose_left: u64,
     /// Channels whose `formerRooms` was emptied (step `movedChannels`).
     pub moved_channels: u64,
@@ -2237,10 +2239,11 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
 
 /// Step 8a, `movedDocuments` (since 0.7.0-alpha.6): a document of a channel that keeps rooms of
 /// earlier moves (`formerRooms`) loses its own placements there, as `adoptChannel` ends them
-/// ([`crate::channel::end_former`]); its loose images and parts are aligned with its new rooms in
-/// the same order, up to [`crate::loose::ALIGN_PER_CALL`] movements (the rest counted as
-/// `looseLeft`, for `alignRooms`). Frozen documents too. Returns whether the step cannot bring it
-/// over (a part, a type of another module, a view without placements).
+/// ([`crate::channel::end_former`]); since 0.7.0-alpha.19 its parts, images and loose objects at
+/// every level leave those rooms in the same order ([`crate::follow`]; before, only its loose
+/// objects were aligned, up to 50 movements, the rest counted as `looseLeft`, which stays 0 now).
+/// Frozen documents too. Returns whether the step cannot bring it over (a part, a type of another
+/// module, a view without placements, followers it cannot take along).
 fn moved_document_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
     let Some(channel) = listed(view, END_CHANNEL).into_iter().next() else {
         return Ok(false);
@@ -2252,26 +2255,13 @@ fn moved_document_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value)
         return Ok(false);
     };
     let former = crate::channel::former_rooms(&cv);
-    match crate::channel::end_former(system, id, Some(view), &room, &former) {
+    match crate::channel::end_former(system, id, Some(view), &room, &former, true)?.0 {
         crate::channel::Former::Nothing => Ok(false),
         crate::channel::Former::Skipped => {
             run.report.moved_skipped += 1;
             Ok(true)
         }
-        crate::channel::Former::Moved { mut ops, loose, from } => {
-            if loose {
-                let mut target: Vec<String> = rooms_of(view).into_iter().filter(|r| !from.contains(r)).collect();
-                if !target.contains(&room) {
-                    target.push(room.clone());
-                }
-                let objects = crate::loose::loose_objects(system, id, view)?;
-                let mut alignment = crate::loose::Alignment::default();
-                alignment.add(system, &system.me()?, id, &target, &objects, 0, crate::loose::ALIGN_PER_CALL)?;
-                ops.extend(alignment.ops.iter().cloned());
-                if alignment.more {
-                    run.report.moved_loose_left += 1;
-                }
-            }
+        crate::channel::Former::Moved { ops, .. } => {
             order(system, run, ops)?;
             run.report.moved_documents += 1;
             Ok(false)
