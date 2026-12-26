@@ -13,18 +13,28 @@ Needs kernel 0.13.0-beta.1 or later, as 0.7.0-alpha.16.
 - **Moves of documents that carry a type of another module.** Kernel 0.13.0-beta.1 checks `place`
   and `remove` on every explicit type of the object (only `@movesWithHost` facets are exempt). The
   carrier `system` held them only on the module's own types, so every move by the module failed
-  with `placement.denied` once a document carried another type, such as an attached task
+  (`rights.denied` for the module's own orders, `placement.denied` for the filing rule) once a
+  document carried another type, such as an attached task
   (`tasks:Task`, `tasks:Open`, `tasks:Escalation`) or another module's facet: `file`, the filing
   rule `documentsAtChannel` (applied by the kernel as `system`), the loose images and parts placed
   in the rooms of their whole, `alignRooms`, `adoptChannel`, the steps of `upgradeStock` that place
   or move, and the placements `deleteChannel` ends. The profile `keeper` now holds `place` and
-  `remove` on every type (`*`) at the root. The module's code still moves only documents and its
-  own loose objects, after its own checks (`file`: a clerk in the rooms involved).
+  `remove` on every type (`*`) at the root: a right per type of another module cannot be declared
+  ahead. The module's code still decides what moves: `file`, `releaseFromChannel`,
+  `returnToChannel`, the move of a channel's documents and `upgradeStock` read the document's types
+  as the carrier `facets` (which reads every type; `system`'s view shows only its own) and refuse or
+  skip a document with another module's type. The filing rule `documentsAtChannel` (the kernel's)
+  and the loose objects following their whole (`alignRooms`) may move such documents. The
+  operations `file`, `releaseFromChannel`, `returnToChannel` and `upgradeStock` now also act as
+  the carrier `facets`.
 - **A document with an attached task is filed.** `file`, `releaseFromChannel` and
   `returnToChannel` no longer refuse it with `dms.foreign_type`, and `adoptChannel` no longer counts
   it as a document of another module (`dms.channel_foreign_documents`): the task part and its
-  marks do not make a document another module's object. Any other type of another module still
-  refuses, as before (that module moves the document).
+  marks do not make a document another module's object. The task moves with the document, and
+  where it can be seen follows the document's rooms; no right of the caller on tasks is asked. Any
+  other type of another module still refuses, as before (that module moves the document). A
+  calling module's carrier (`releaseFromChannel`, `returnToChannel`) needs `place` and `remove` on
+  `tasks:Task` too (or on `*`).
 
 ## 0.7.0-alpha.16 (2026-12-26)
 

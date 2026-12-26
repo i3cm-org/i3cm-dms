@@ -109,7 +109,7 @@ pub fn check_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Resul
         return Err(denied(id, "filing a document that is not frozen needs the right to write it", id));
     }
     // 4: what is never filed
-    check_movable(&view, id)?;
+    check_movable(system, &view, id)?;
     let reserved = reserved_rooms(system)?;
     for (r, rv) in &rooms_read {
         let param = if *r == room { "room" } else { "from" };
@@ -171,9 +171,11 @@ pub(crate) fn not_a_document(id: &str) -> String {
 }
 
 /// Step 4 of `file` for the document itself, shared with the operations that release a document
-/// from its channel and return it: a part lies where its whole lies, and an object with a type of
-/// another module is moved by that module.
-pub(crate) fn check_movable(view: &Value, id: &str) -> Result<(), String> {
+/// from its channel and return it and with the move of a channel's documents: a part lies where
+/// its whole lies, and an object with a type of another module is moved by that module. The types
+/// are read as an identity that reads every type ([`Host::all_types`], the carrier `facets`):
+/// `system`'s own view never shows another module's facet, and `system` may place every type.
+pub(crate) fn check_movable(system: &dyn Host, view: &Value, id: &str) -> Result<(), String> {
     if !listed(view, END_CONTAINER).is_empty() || !listed(view, END_CONTAINER_OF).is_empty() {
         return Err(error(
             "dms.part_follows_whole",
@@ -181,7 +183,7 @@ pub(crate) fn check_movable(view: &Value, id: &str) -> Result<(), String> {
             json!({ "id": id, "hint": "file the whole; its parts follow it" }),
         ));
     }
-    if let Some(t) = foreign_type(view) {
+    if let Some(t) = foreign_type(&system.all_types(id)?) {
         return Err(error(
             "dms.foreign_type",
             "the object has a type of another module",
@@ -232,16 +234,14 @@ pub(crate) fn loose_answer(out: &mut Value, id: &str, loose: usize, alignment: &
     }
 }
 
-/// The first type of the object outside this module, if any; since 0.7.0-alpha.17 the task part
-/// and its marks (`tasks:Task`, `tasks:Open`, `tasks:Escalation`: a task attached to the
-/// document) do not count: the document stays the module's, and the carrier may place every type.
-fn foreign_type(view: &Value) -> Option<String> {
-    view.get("types")?
-        .as_array()?
+/// The first of `types` outside this module and the base, if any; since 0.7.0-alpha.17 the task
+/// part and its marks (`tasks:Task`, `tasks:Open`, `tasks:Escalation`: a task attached to the
+/// document) do not count: the document stays the module's, and the task moves with it.
+fn foreign_type(types: &[String]) -> Option<String> {
+    types
         .iter()
-        .filter_map(|t| t.get("type").and_then(Value::as_str))
-        .find(|t| !t.starts_with("dms:") && !crate::task::is_task_type(t))
-        .map(String::from)
+        .find(|t| !t.starts_with("dms:") && !t.starts_with("base:") && !crate::task::is_task_type(t))
+        .cloned()
 }
 
 fn denied(id: &str, description: &str, at: &str) -> String {

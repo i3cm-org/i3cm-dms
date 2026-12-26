@@ -2051,8 +2051,9 @@ fn channel_link(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
         return Ok(false);
     };
     // a document with a type of another module cannot be told by its view here (the carrier reads
-    // only the module's own types): the filing rule's carrier may not place it, the kernel refuses
-    // the order, and the object is marked like any real failure (final after three)
+    // only the module's own types); since 0.7.0-alpha.17 the carrier may place every type, so it
+    // is linked and the filing rule places it like any document of the channel (the rule is the
+    // kernel's and may move such documents)
     let Some(channel) = system.get(&source).ok().filter(|v| has_type(v, CHANNEL)) else {
         run.report.channels_source_not_channel += 1;
         return Ok(true);
@@ -2208,8 +2209,9 @@ fn source_assignment_step(system: &dyn Host, run: &mut Run, view: &Value) -> Res
 /// Step 8: a document of a channel outside its channel's room is placed there; returns whether
 /// the step cannot bring it over (frozen after all). A channel without a room leaves it in place.
 fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
-    // frozen; a document with a type of another module the carrier may not place is refused by
-    // the kernel and marked (its type is not in the carrier's view)
+    // frozen documents are left; a document with a type of another module (not in the carrier's
+    // view) is placed too since 0.7.0-alpha.17, as the filing rule would place it: the carrier may
+    // place every type
     if is_frozen(view) {
         return Ok(true);
     }
@@ -2250,7 +2252,7 @@ fn moved_document_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value)
         return Ok(false);
     };
     let former = crate::channel::former_rooms(&cv);
-    match crate::channel::end_former(id, Some(view), &room, &former) {
+    match crate::channel::end_former(system, id, Some(view), &room, &former) {
         crate::channel::Former::Nothing => Ok(false),
         crate::channel::Former::Skipped => {
             run.report.moved_skipped += 1;

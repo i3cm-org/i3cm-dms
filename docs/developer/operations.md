@@ -136,16 +136,27 @@ until the kernel can make `documentId` unique) is deleted on the way.
 ### Moves and the carrier's rights (since 0.7.0-alpha.17)
 
 Since kernel 0.13.0-beta.1 a `place`, `remove` or `move` needs the right on every explicit type of
-the object (only `@movesWithHost` facets are exempt). The carrier `system` moves for the module:
+the object (only `@movesWithHost` facets are exempt); a direct order without it answers
+`rights.denied`, a placement rule `placement.denied`. The carrier `system` moves for the module:
 `file`, the filing rule `documentsAtChannel` (the kernel applies placement rules as the module's
 first carrier), the loose images and parts placed in the rooms of their whole, `alignRooms`,
 `adoptChannel`, `upgradeStock` and `deleteChannel`. A document may carry types of other modules
-(an attached task, a facet), so the profile `keeper` holds `place` and `remove` on every type
-(`*`) at the root, until the kernel checks moves per type. What is moved is still decided by the
-module's code alone: only documents and the module's own loose objects, `file` only for a clerk in
-the rooms involved, never a document of another module's type (`dms.foreign_type`). The other
-carriers move nothing; `releaseFromChannel` and `returnToChannel` place and remove in the caller's
-identity where the caller's rights decide.
+(an attached task, a facet), and a right per type of another module cannot be declared ahead, so
+the profile `keeper` holds `place` and `remove` on every type (`*`) at the root.
+
+What is moved is still decided by the module's code alone:
+
+- `file`, `releaseFromChannel`, `returnToChannel`, the move of a channel's documents
+  (`adoptChannel`) and the step `movedDocuments` of `upgradeStock` move only documents without a
+  type of another module (a task does not count). The types are read as the carrier `facets`,
+  which reads every type: `system`'s own view shows only the types `system` reads, so another
+  module's facet would be invisible to it. `file` moves only for a clerk in the rooms involved.
+- The filing rule `documentsAtChannel` is the kernel's: it places a document linked to a channel
+  in the channel's room, whatever else it carries. `alignRooms` and the loose objects of a document
+  follow their whole into its rooms, also when they carry another type. Both may thus move objects
+  with a type of another module.
+- The other carriers move nothing; `releaseFromChannel` and `returnToChannel` place in `room` and
+  remove from `from` in the caller's identity, where the caller's rights decide.
 
 ### Live references and deletes (since 0.7.0-alpha.16)
 
@@ -944,9 +955,12 @@ in this order, before anything is written:
    delete. For a frozen document the room rights are enough.
 4. Refused: a part of an archive (`dms.part_follows_whole`: parts lie where
    their whole lies), an object with a type of another module
-   (`dms.foreign_type`: its module moves it; since 0.7.0-alpha.17 an attached
-   task, `tasks:Task` with its marks `tasks:Open` and `tasks:Escalation`, does
-   not count), and as `room` or `from` the
+   (`dms.foreign_type`: its module moves it; the types are read as the carrier
+   `facets`, which reads every type, since `system` sees only its own). Since
+   0.7.0-alpha.17 an attached task (`tasks:Task` with its marks `tasks:Open` and
+   `tasks:Escalation`) does not count: the task moves with the document, and
+   where it can be seen follows the document's rooms; no right of the caller on
+   tasks is asked. And as `room` or `from` the
    placeholder room `dms-nobody`, the work room `dms-work` or the room of a
    channel or scan source, also a channel adopted from another module
    (`dms.reserved_room`: a channel's documents come only through `channel` in
@@ -1069,19 +1083,26 @@ system.call(
 `room` and removes it from `from` in its own identity (below), and the kernel
 asks `place` in `room` and `remove` in `from` for **each explicit type of the
 document that is not marked `@movesWithHost`**. Give the carrier's profile
-`place` and `remove` at the rooms it uses on all of:
+`place` and `remove` at the rooms it uses on all of (or simply on every type,
+`*`):
 
 - `dms:Document`;
+- `tasks:Task`, the part of a task attached to the document (since
+  0.7.0-alpha.17 such a document is no longer refused); its marks `tasks:Open`
+  and `tasks:Escalation` are `@movesWithHost` (module `tasks` 0.8.0-alpha.2 and
+  later) and need nothing;
 - `dms:Rendition` and `dms:UnpackAttempt`, the attached records of versions
   before 0.5, which documents keep until `upgradeStock` detaches them;
-- `dms:UnpackPendingFailure`, the failure type the kernel attaches to an
-  archive whose unpacking failed for good.
+- `dms:UnpackPendingFailure` and `dms:EInvoicePendingFailure`, the failure
+  types the kernel attaches to a document whose unpacking or e-invoice reading
+  failed for good.
 
 `dms:UnpackPending` and `dms:UnpackLog` are marked `@movesWithHost` and need no
-right of their own; images and parts follow their whole. These are the types
-the module's own carrier `system` holds `place` and `remove` on (profile
-`keeper`), less `dms:Image`. Documents with a type of another module are
-refused anyway (`dms.foreign_type`). With the loose parts of a document the
+right of their own; images and parts follow their whole. The module's own
+carrier `system` holds `place` and `remove` on every type (profile `keeper`,
+since 0.7.0-alpha.17). A document with a type of another module other than a
+task is refused before anything moves (`dms.foreign_type`); the module reads
+the document's types as its carrier `facets`, which reads every type. With the loose parts of a document the
 caller also needs the right to write each one taken along, unless it is a clerk
 in one of the document's rooms (as in `file`). On newer kernels a target room
 the caller cannot read answers `room.unknown` before `rights.denied`.
@@ -2315,7 +2336,7 @@ next step) and `status` (the HTTP status).
 | `dms.not_final` | 409 | `acceptFailure`: the mark counts fewer than three failures; the upgrade tries the object again |
 | `dms.reserved_room` | 409 | `file` (and `releaseFromChannel`: `room`; `returnToChannel`: `from`): `room` or `from` is `dms-nobody`, the work room `dms-work` or the room of a channel or scan source; `import`: `room` is one of these |
 | `dms.part_follows_whole` | 409 | `file`, `releaseFromChannel`, `returnToChannel`: the document is a part of an archive; file the archive |
-| `dms.foreign_type` | 409 | `file`, `releaseFromChannel`, `returnToChannel`: the object has a type of another module, which moves it (an attached task does not count since 0.7.0-alpha.17) |
+| `dms.foreign_type` | 409 | `file`, `releaseFromChannel`, `returnToChannel`: the object has a type of another module, which moves it (an attached task does not count since 0.7.0-alpha.17; the types are read as the carrier `facets`, which reads every type) |
 | `dms.not_a_document` | 409 | `file`, `alignRooms`, `releaseFromChannel`, `returnToChannel`: the object is not a document |
 | `dms.not_a_part` | 409 | hook `onContent`, `retry` with `what: "unpack"`: a document to delete is not bound to the archive by `container` or `containerOf`; nothing is written and the new content is refused. A clerk unlinks the reference at the named document (`params.id`) or deletes it, then writes the content again |
 | `dms.bad_binding` | 409 | `render`, `retry`, deleting parts (`alignRooms` and `file` pass such an object over, `skipped`): an image is bound by both `document` and `of`, or a document by both `container` and `containerOf` (`params.ends`); a clerk unlinks one |

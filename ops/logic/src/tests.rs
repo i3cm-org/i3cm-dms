@@ -49,13 +49,19 @@ fn module_declares_carriers_operations_and_hook() {
         "addParts",
         "finishUnpack",
         "finishEInvoice",
-        "file",
         "retry",
         "sweepRecords",
         "alignRooms",
     ] {
         assert!(
             flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}"] }}"#)),
+            "operation {op}"
+        );
+    }
+    // the operations that move documents read their types as `facets` (every type)
+    for op in ["file", "releaseFromChannel", "returnToChannel", "upgradeStock"] {
+        assert!(
+            flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}", "facets"] }}"#)),
             "operation {op}"
         );
     }

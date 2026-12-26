@@ -192,7 +192,7 @@ pub fn release_from_channel(caller: &dyn Host, system: &dyn Host, params: &Value
         .and_then(|(v, ch)| ch.room.map(|r| (v, r)))
         .ok_or_else(|| bad_channel(&channel))?;
     check_room(system, room, "room")?;
-    check_movable(&view, id)?;
+    check_movable(system, &view, id)?;
     let current = rooms_of(&view);
     let remove = current.contains(&channel_room_id) && own_placement(&view, id, &channel_room_id)?;
     // a move of the channel under way: the document's own placements in the rooms the channel lay
@@ -296,7 +296,7 @@ pub fn return_to_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -
             "give one of the document's rooms as from",
         ));
     }
-    check_movable(&view, id)?;
+    check_movable(system, &view, id)?;
     let mut target: Vec<String> = current.iter().filter(|r| r.as_str() != from).cloned().collect();
     if !target.contains(&channel_room_id) {
         target.push(channel_room_id.clone());

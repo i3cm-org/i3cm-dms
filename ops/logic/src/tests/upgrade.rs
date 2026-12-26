@@ -891,7 +891,7 @@ fn frozen_binders_and_frozen_documents_are_counted() {
 #[test]
 fn the_operation_is_declared() {
     let flat = super::module_flat();
-    assert!(flat.contains(r#"{ name: "upgradeStock", impersonates: ["system"] }"#));
+    assert!(flat.contains(r#"{ name: "upgradeStock", impersonates: ["system", "facets"] }"#));
     assert_eq!(flat.matches(r#"on: "upgrade""#).count(), 1);
     assert_eq!(flat.matches(r#"on: "activate""#).count(), 1);
     assert!(
@@ -904,7 +904,7 @@ fn the_operation_is_declared() {
         keeper.contains(r#"{ sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" }"#)
     );
     let component = include_str!("../../../component/src/lib.rs");
-    assert!(component.contains("dms_logic::upgrade_stock_at(&caller, &Kernel(&system), &params, Some(&now()))"));
+    assert!(component.contains("dms_logic::upgrade_stock_at(&caller, &mover, &params, Some(&now()))"));
 }
 
 /// Only a clerk in the module room calls it; `next` must be one of its positions.

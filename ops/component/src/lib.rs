@@ -102,16 +102,34 @@ impl Guest for Dms {
                     dms_logic::finish_einvoice(&caller, &Kernel(&system), &params, &now())
                 }
                 "file" => {
+                    // moves as `system`; the types of the document are read as `facets` (every type)
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
-                    dms_logic::file::file(&caller, &Kernel(&system), &params)
+                    let facets = conn.impersonate(CARRIER_FACETS)?;
+                    let mover = dms_logic::Mover {
+                        system: &Kernel(&system),
+                        facets: &Kernel(&facets),
+                    };
+                    dms_logic::file::file(&caller, &mover, &params)
                 }
                 "releaseFromChannel" => {
+                    // moves as `system`; the types of the document are read as `facets` (every type)
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
-                    dms_logic::release_from_channel(&caller, &Kernel(&system), &params)
+                    let facets = conn.impersonate(CARRIER_FACETS)?;
+                    let mover = dms_logic::Mover {
+                        system: &Kernel(&system),
+                        facets: &Kernel(&facets),
+                    };
+                    dms_logic::release_from_channel(&caller, &mover, &params)
                 }
                 "returnToChannel" => {
+                    // moves as `system`; the types of the document are read as `facets` (every type)
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
-                    dms_logic::return_to_channel(&caller, &Kernel(&system), &params)
+                    let facets = conn.impersonate(CARRIER_FACETS)?;
+                    let mover = dms_logic::Mover {
+                        system: &Kernel(&system),
+                        facets: &Kernel(&facets),
+                    };
+                    dms_logic::return_to_channel(&caller, &mover, &params)
                 }
                 "releaseChannel" => {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
@@ -240,8 +258,14 @@ impl Guest for Dms {
                     dms_logic::on_gone(&Kernel(&system), &params)
                 }
                 "upgradeStock" => {
+                    // the step that moves documents reads their types as `facets` (every type)
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
-                    dms_logic::upgrade_stock_at(&caller, &Kernel(&system), &params, Some(&now()))
+                    let facets = conn.impersonate(CARRIER_FACETS)?;
+                    let mover = dms_logic::Mover {
+                        system: &Kernel(&system),
+                        facets: &Kernel(&facets),
+                    };
+                    dms_logic::upgrade_stock_at(&caller, &mover, &params, Some(&now()))
                 }
                 "acceptFailure" => {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;

@@ -782,6 +782,28 @@ impl Host for Fake {
             .collect();
         Ok(json!({ "total": named.len(), "more_hidden": hidden, "blockers": named }))
     }
+    /// Every type of the object, as the carrier `facets` reads them (all types): the view without
+    /// the identity's read rule (`reads`, `rights`), with the types attached in the open call.
+    fn all_types(&self, id: &str) -> Result<Vec<String>, String> {
+        self.trace.borrow_mut().push(format!("types {id}"));
+        let live = self.live.then(|| self.state.borrow().get(id).cloned()).flatten();
+        if live.as_ref().is_some_and(Value::is_null) {
+            return Err(error("object.not_found", "no object under this id", json!({ "id": id })));
+        }
+        let v = live
+            .or_else(|| self.views.get(id).cloned())
+            .or_else(|| self.query_items.iter().find(|v| v["id"] == id).cloned())
+            .ok_or_else(|| error("object.not_found", "no object under this id", json!({ "id": id })))?;
+        let mut types = crate::view::type_names(&v);
+        if OPEN.with(Cell::get) {
+            for t in ATTACHED.with(|a| a.borrow().get(id).cloned()).unwrap_or_default() {
+                if !types.contains(&t) {
+                    types.push(t);
+                }
+            }
+        }
+        Ok(types)
+    }
     fn millis(&self) -> Option<u64> {
         let t = self.clock.get()?;
         self.clock.set(Some(t + self.tick_ms));

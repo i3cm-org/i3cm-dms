@@ -123,3 +123,13 @@ pub fn container_of(view: &Value) -> Option<String> {
         .next()
         .or_else(|| listed(view, crate::END_CONTAINER_OF).into_iter().next())
 }
+
+/// The types a view lists (`types`), as names.
+pub fn type_names(view: &Value) -> Vec<String> {
+    view.get("types")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.get("type").and_then(Value::as_str).map(String::from))
+        .collect()
+}

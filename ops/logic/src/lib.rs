@@ -261,6 +261,62 @@ pub trait Host {
     fn millis(&self) -> Option<u64> {
         None
     }
+    /// Every explicit type of the object, as an identity that reads every type sees them (the
+    /// carrier `facets`): a view shows only the types its reader may read, so the carrier
+    /// `system` never sees another module's facet. Asked before the module moves a document
+    /// ([`file::check_movable`]). Without such a reader the answer is an error, and the module
+    /// moves nothing.
+    fn all_types(&self, id: &str) -> Result<Vec<String>, String> {
+        Err(error(
+            "dms.types_unknown",
+            "the module cannot read every type of the object",
+            json!({ "id": id, "hint": "the operation runs without the carrier that reads every type" }),
+        ))
+    }
+}
+
+/// The carrier `system` for the operations that move documents, with the carrier `facets` beside
+/// it, which reads every type ([`Host::all_types`]); every other call goes to `system`.
+pub struct Mover<'a> {
+    pub system: &'a dyn Host,
+    pub facets: &'a dyn Host,
+}
+
+impl Host for Mover<'_> {
+    fn get(&self, id: &str) -> Result<Value, String> {
+        self.system.get(id)
+    }
+    fn me(&self) -> Result<String, String> {
+        self.system.me()
+    }
+    fn ends(&self, id: &str, end: &str, offset: u32, limit: u32) -> Result<Value, String> {
+        self.system.ends(id, end, offset, limit)
+    }
+    fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
+        self.system.query(type_, filter)
+    }
+    fn order(&self, ops: &Value) -> Result<Value, String> {
+        self.system.order(ops)
+    }
+    fn rooms(&self) -> Result<Value, String> {
+        self.system.rooms()
+    }
+    fn text(&self, id: &str, text_type: &str) -> Result<String, String> {
+        self.system.text(id, text_type)
+    }
+    fn may(&self, id: &str, art: &str) -> Result<bool, String> {
+        self.system.may(id, art)
+    }
+    fn blockers(&self, ids: &[String]) -> Result<Value, String> {
+        self.system.blockers(ids)
+    }
+    fn millis(&self) -> Option<u64> {
+        self.system.millis()
+    }
+    fn all_types(&self, id: &str) -> Result<Vec<String>, String> {
+        let v = self.facets.get(id)?;
+        Ok(crate::view::type_names(&v))
+    }
 }
 
 /// Name of the module room.

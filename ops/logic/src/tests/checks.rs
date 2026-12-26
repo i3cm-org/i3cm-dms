@@ -238,24 +238,51 @@ fn file_moves_as_the_carrier() {
     assert!(e.contains("rights.denied"), "{e}");
 }
 
+/// What `system` reads under the kernel's read rule: the module's types, the task part and its
+/// marks and rooms; never another module's facet.
+fn system_reads() -> Vec<String> {
+    [
+        "dms:Document",
+        "dms:Image",
+        "dms:Rendition",
+        "tasks:Task",
+        "tasks:Open",
+        "tasks:Escalation",
+        "base:Room",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
 /// A document with an attached task (`tasks:Task` and its mark `tasks:Open`) is filed: the task's
 /// types do not make it another module's object, and the carrier places every type. With the
-/// rights of 0.7.0-alpha.16 the kernel refused the move; another module's type still refuses.
+/// rights of 0.7.0-alpha.16 the kernel refused the move. A facet of another module, which the
+/// carrier `system` does not even see in its view, still refuses: the types are read as `facets`.
 #[test]
 fn file_moves_a_document_with_a_task() {
     let tasked = doc(json!({ "types": [{ "type": "dms:Document" }, { "type": "tasks:Task" }, { "type": "tasks:Open" }] }));
     let clerk = caller(&[("r-c", WRITE_DOCS), ("r-a", WRITE_DOCS), (ID, "write")]);
     let mut s = carrier(tasked.clone());
     s.moves = Some(keeper_moves());
+    s.reads = Some(system_reads());
     run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
     assert_eq!(s.ops(), vec![json!({ "op": "move", "id": ID, "room": "r-c", "from": "r-a" })]);
+    assert!(
+        s.trace.borrow().iter().any(|t| t == &format!("types {ID}")),
+        "the types are read in full"
+    );
     let mut s = carrier(tasked);
     s.moves = Some(MOVES_ALPHA16.iter().map(|t| t.to_string()).collect());
     let e = run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap_err();
     assert!(e.contains("rights.denied") && e.contains("tasks:"), "{e}");
-    // a facet of another module: that module moves the document
-    let mut s = carrier(doc(json!({ "types": [{ "type": "dms:Document" }, { "type": "acc:InvoiceData" }] })));
+    // a facet of another module: `system`'s view does not show it, the reader of every type does
+    let faceted = doc(json!({ "types": [{ "type": "dms:Document" }, { "type": "tasks:Task" }, { "type": "acc:InvoiceData" }] }));
+    let mut s = carrier(faceted);
     s.moves = Some(keeper_moves());
+    s.reads = Some(system_reads());
+    let seen = crate::view::type_names(&crate::Host::get(&s, ID).unwrap());
+    assert!(!seen.iter().any(|t| t == "acc:InvoiceData"), "{seen:?}");
+    s.trace.borrow_mut().clear();
     let e = run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c" })).unwrap_err();
     assert!(e.contains("dms.foreign_type") && e.contains("acc:InvoiceData"), "{e}");
     assert!(s.ops().is_empty());
@@ -271,6 +298,42 @@ fn file_moves_a_document_with_a_task() {
         "tasks:Task",
         "acc:InvoiceData"
     ])));
+}
+
+/// Without a reader of every type (`Host::all_types` not given) the module moves nothing.
+#[test]
+fn without_a_reader_of_every_type_nothing_moves() {
+    struct Blind<'a>(&'a super::fake::Fake);
+    impl crate::Host for Blind<'_> {
+        fn get(&self, id: &str) -> Result<Value, String> {
+            self.0.get(id)
+        }
+        fn order(&self, ops: &Value) -> Result<Value, String> {
+            self.0.order(ops)
+        }
+        fn rooms(&self) -> Result<Value, String> {
+            self.0.rooms()
+        }
+        fn me(&self) -> Result<String, String> {
+            self.0.me()
+        }
+    }
+    let s = carrier(doc(json!({})));
+    let e = crate::file::check_movable(&Blind(&s), &crate::Host::get(&s, ID).unwrap(), ID).unwrap_err();
+    assert!(e.contains("dms.types_unknown"), "{e}");
+}
+
+/// The right as `module.ts` states it, exactly: `place` and `remove` on every type at the root.
+#[test]
+fn keeper_places_and_removes_every_type() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i3cm/module.ts")).unwrap();
+    let flat: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
+    let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
+    assert_eq!(keeper.matches(r#""place""#).count(), 1, "one right with place");
+    assert!(keeper.contains(r#"{ sign: "+", art: ["place", "remove"], types: ["*"], room: "root" },"#));
+    // no other profile places or removes
+    let profiles = &flat[flat.find("export const profiles").unwrap()..flat.find("export const carriers").unwrap()];
+    assert_eq!(profiles.matches(r#""place""#).count(), 1, "only keeper");
 }
 
 /// Only documents are filed; the target is a room the carrier can read; `from` is a room of the

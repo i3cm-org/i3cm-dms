@@ -3017,3 +3017,40 @@ fn the_channel_type_stays_while_its_parts_are_attached() {
         assert_eq!(channel_detaches, usize::from(releases), "{}", path.display());
     }
 }
+
+/// Moving a channel's documents (`end_former`, used by `adoptChannel` and `upgradeStock`): a
+/// document with an attached task is moved; one with another module's facet is skipped, though
+/// `system`'s view does not show the facet: the types are read in full.
+#[test]
+fn end_former_moves_a_document_with_a_task_and_skips_a_foreign_facet() {
+    let with = |extra: &str| {
+        let mut v = placed_doc("d1", &[("room-old", "own"), ("room-new", "rule")]);
+        v["types"].as_array_mut().unwrap().push(json!({ "type": "tasks:Task" }));
+        if !extra.is_empty() {
+            v["types"].as_array_mut().unwrap().push(json!({ "type": extra }));
+        }
+        v
+    };
+    let former = vec!["room-old".to_string()];
+    let f = Fake::default().with("d1", with("tasks:Open"));
+    match crate::channel::end_former(&f, "d1", Some(&with("tasks:Open")), "room-new", &former) {
+        crate::channel::Former::Moved { ops, .. } => {
+            assert_eq!(
+                ops,
+                vec![
+                    json!({ "op": "place", "id": "d1", "room": "room-new" }),
+                    json!({ "op": "remove", "id": "d1", "room": "room-old" })
+                ]
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let mut f = Fake::default().with("d1", with("acc:InvoiceData"));
+    f.reads = Some(["dms:Document", "tasks:Task", "base:Room"].map(String::from).to_vec());
+    let view = crate::Host::get(&f, "d1").unwrap();
+    assert!(!crate::view::type_names(&view).iter().any(|t| t == "acc:InvoiceData"));
+    assert!(matches!(
+        crate::channel::end_former(&f, "d1", Some(&view), "room-new", &former),
+        crate::channel::Former::Skipped
+    ));
+}

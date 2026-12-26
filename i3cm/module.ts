@@ -242,11 +242,12 @@ export const profiles: ProfileDef[] = [
      * the loose objects placed in the rooms of their whole, `alignRooms`, `adoptChannel` and the
      * steps of `upgradeStock`, and `deleteChannel` ending placements. The kernel checks `place`
      * and `remove` on every explicit type of the object (only `@movesWithHost` facets are
-     * exempt), also on types of other modules attached to a document (a task and its
-     * states, facets of other modules), so the carrier holds them on every type (`*`) until the
-     * kernel checks moves per type. The module's code still moves only documents and their own
-     * loose objects, after its own checks (`file`: a clerk in the rooms involved; a document of
-     * another module's type is moved by that module)
+     * exempt), also on types of other modules attached to a document (a task, facets of other
+     * modules), and a right per type of another module cannot be declared ahead, so the carrier
+     * holds them on every type (`*`). The module's code still decides what moves: documents and
+     * their own loose objects, after its own checks (`file`: a clerk in the rooms involved; a
+     * document with another module's type, read as `facets`, is moved by that module; the filing
+     * rule and the loose objects following their whole may move such documents).
      */
     { sign: "+", art: ["place", "remove"], types: ["*"], room: "root" },
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" },
@@ -314,10 +315,13 @@ export const profiles: ProfileDef[] = [
    * (`adoptChannel`, after its checks). The kernel lets only a reader of an object change its
    * types, and an object of another module carries no type the carrier `system` reads before the
    * attach; the module cannot know the object's type beforehand, so this profile reads every type.
-   * It writes nothing else: `system` links the channel's room and does the rest.
+   * Since 0.7.0-alpha.17 it also reads the types of a document before the module moves it (`file`,
+   * `releaseFromChannel`, `returnToChannel`, the move of a channel's documents, `upgradeStock`):
+   * `system` sees only the types it reads, and a document with another module's type is moved by
+   * that module. It writes nothing else: `system` links the channel's room and does the rest.
    */
   { name: "facetKeeper", assign: "account",
-    selfService: "held only by the module's carrier, which attaches the module's types to objects of other modules inside the module's operations, after their checks",
+    selfService: "held only by the module's carrier, which attaches the module's types to objects of other modules inside the module's operations, after their checks, and reads the types of documents the module moves",
     rights: [
     { sign: "+", art: ["read"], types: ["*"], room: "root" },
     { sign: "+", art: ["create"], types: ["dms:Channel"], room: "root" } ] },
@@ -464,9 +468,9 @@ export const operations: OperationDef[] = [
   { name: "myChannels", impersonates: ["system"] },
   { name: "mayIngest", impersonates: ["system"] },
   { name: "adoptChannel", impersonates: ["system", "facets"] },
-  { name: "file", impersonates: ["system"] },
-  { name: "releaseFromChannel", impersonates: ["system"] },
-  { name: "returnToChannel", impersonates: ["system"] },
+  { name: "file", impersonates: ["system", "facets"] },
+  { name: "releaseFromChannel", impersonates: ["system", "facets"] },
+  { name: "returnToChannel", impersonates: ["system", "facets"] },
   { name: "releaseChannel", impersonates: ["system"] },
   { name: "retry", impersonates: ["system"] },
   { name: "dismiss", impersonates: ["system"] },
@@ -480,7 +484,7 @@ export const operations: OperationDef[] = [
   /** transaction hook: runs as the first carrier, `system`, and only reads */
   { name: "checkArchives", hookOnly: true },
   { name: "onUnpackDetached", impersonates: ["system"], hookOnly: true },
-  { name: "upgradeStock", impersonates: ["system"] },
+  { name: "upgradeStock", impersonates: ["system", "facets"] },
   { name: "acceptFailure", impersonates: ["system"] },
   /** lifecycle hook: runs as the first carrier, `system`; links no readers (the step `readers` of `upgradeStock` grants) */
   { name: "upgradeChannels", hookOnly: true },

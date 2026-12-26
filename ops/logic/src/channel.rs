@@ -816,7 +816,7 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
             // held before `arrivals` is read, as `import` holds it: no import adds a document
             // while the page is read and moved
             system.order(&json!([{ "op": "hold", "id": id }]))?;
-            Some(move_page(system, &id, &room, &former, at, clean)?)
+            Some(move_page(&crate::Mover { system, facets }, &id, &room, &former, at, clean)?)
         };
         // the last page done: the rooms of the earlier moves are through
         if moves.as_ref().is_some_and(|m| m.done) {
@@ -883,7 +883,7 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
                 json!({ "id": id, "document": d, "hint": "such documents block moving the channel; ask the tenant administrator to end their link channel or delete them" }),
             ));
         }
-        let moves = move_page(system, &id, &room, &former, 0, true)?;
+        let moves = move_page(&crate::Mover { system, facets }, &id, &room, &former, 0, true)?;
         let mut values = lists();
         if moves.done {
             if !former_rooms(view).is_empty() {
@@ -1015,8 +1015,10 @@ pub enum Former {
 /// placement of its own in `room` first, where it has none (an `import` gave it one in the
 /// channel's room, and the filing rule's placement there comes only at the end of the order), then
 /// `remove` from each. Frozen documents too: `place` and `remove` stay free at a frozen object.
-/// Placements of other origins (the filing rule, a whole) are never touched.
-pub fn end_former(id: &str, view: Option<&Value>, room: &str, former: &[String]) -> Former {
+/// Placements of other origins (the filing rule, a whole) are never touched. A document with a type
+/// of another module is skipped: the types are read as an identity that reads every type
+/// ([`Host::all_types`], `system` beside the carrier `facets`); without one every document is.
+pub fn end_former(system: &dyn Host, id: &str, view: Option<&Value>, room: &str, former: &[String]) -> Former {
     let Some(view) = view else {
         return Former::Skipped;
     };
@@ -1028,7 +1030,7 @@ pub fn end_former(id: &str, view: Option<&Value>, room: &str, former: &[String])
     if from.is_empty() {
         return Former::Nothing;
     }
-    if crate::file::check_movable(view, id).is_err() {
+    if crate::file::check_movable(system, view, id).is_err() {
         return Former::Skipped;
     }
     let mut ops = vec![];
@@ -1112,7 +1114,7 @@ pub fn move_page(system: &dyn Host, id: &str, room: &str, former: &[String], at:
             Err(e) if crate::is_not_found(&e) => None,
             Err(e) => return Err(e),
         };
-        match end_former(d, view.as_ref(), room, former) {
+        match end_former(system, d, view.as_ref(), room, former) {
             Former::Nothing => {}
             Former::Skipped => {
                 m.skipped_count += 1;

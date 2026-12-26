@@ -128,13 +128,18 @@ module sync updates the carrier's profile `keeper` in every tenant.
 
 - **Moves of documents with a type of another module work again.** On kernel 0.13.0-beta.1 every
   move by the module (`file`, the channel's filing rule, the loose parts and images of an archive,
-  `alignRooms`, moving a channel, `upgradeStock`, `deleteChannel`) failed with `placement.denied`
-  once a document carried another module's type, such as an attached task: the kernel asks for
-  `place` and `remove` on every explicit type. The carrier `system` now holds them on every type
-  at the root. Which documents the module moves, and for whom, is unchanged.
+  `alignRooms`, moving a channel, `upgradeStock`, `deleteChannel`) failed (`rights.denied`, for
+  the filing rule `placement.denied`) once a document carried another module's type, such as an
+  attached task: the kernel asks for `place` and `remove` on every explicit type. The carrier
+  `system` now holds them on every type at the root. Which documents the module moves, and for
+  whom, is unchanged: the operations read a document's types as the carrier `facets` and leave a
+  document with another module's type to that module; only the channel's filing rule and the
+  loose objects following their whole may move such documents.
 - **A document with an attached task is filed** (`file`, release from and return to a channel,
-  moving a channel); a document with any other type of another module is still refused
-  (`dms.foreign_type`, `dms.channel_foreign_documents`): its module moves it.
+  moving a channel); the task moves with it. A document with any other type of another module is
+  still refused (`dms.foreign_type`, `dms.channel_foreign_documents`): its module moves it.
+- **Modules that call `releaseFromChannel` or `returnToChannel`:** their carrier now also needs
+  `place` and `remove` on `tasks:Task` in the rooms it uses (or on `*`).
 
 ## Upgrading to 0.7.0-alpha.16
 
