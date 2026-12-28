@@ -697,6 +697,37 @@ fn an_archive_without_work_keeps_no_part_of_earlier_content() {
     assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
 }
 
+/// Parts of earlier content that the unpacking keeps on purpose (an open task on them, or a live
+/// reference) do not stop an archive at `checkArchives`: `finishUnpack` and `addParts` keep them
+/// and answer 200, so the order at the end must pass as well. A part beside them that the next
+/// unpacking would delete still refuses the order.
+#[test]
+fn an_archive_passes_with_parts_kept_on_purpose() {
+    let log = |parts: &[&str]| {
+        with_type(
+            without(archive("application/zip", parts), UNPACK_PENDING),
+            UNPACK_LOG,
+            json!({ "sha256": "abc" }),
+        )
+    };
+    // an open task on a part of earlier content
+    let tasked = with_open_task(stored("p-task", "t1.txt", &hex('a'), Some("old"), false), None);
+    let (_, system) = hosts(log(&["p-task"]), vec![tasked.clone()]);
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+    // a live reference on a part of earlier content
+    let (_, system) = hosts(log(&["p-ref"]), vec![stored("p-ref", "a.pdf", &hex('b'), Some("old"), false)]);
+    refer(&system, "task-x", "p-ref");
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+    // a deletable part beside a kept one is still named
+    let (_, system) = hosts(
+        log(&["p-task", "p-old"]),
+        vec![tasked, stored("p-old", "c.pdf", &hex('c'), Some("old"), false)],
+    );
+    let e = check_archives(&system, &changed(&[ID])).unwrap_err();
+    assert_eq!(err_id(&e), "dms.archive_earlier_parts", "{e}");
+    assert!(e.contains("p-old") && !e.contains("p-task"), "{e}");
+}
+
 // --- new content ------------------------------------------------------------------------------
 
 #[test]

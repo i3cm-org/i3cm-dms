@@ -4,6 +4,24 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.24 (2026-12-28)
+
+Needs kernel 0.13.0-beta.3 or later, as 0.7.0-alpha.23 (`minKernel` unchanged). No data changes.
+
+### Fixed
+
+- **Unpacking new content again no longer fails on a kept part.** Since 0.7.0-alpha.21,
+  `addParts` and `finishUnpack` keep a part of earlier content that carries an open task (or whose
+  image carries one), and since 0.7.0-alpha.16 one that a live reference points at; both answer
+  200 and name it in `referenced`. The check at the end of the order (`checkArchives`) still
+  counted such a part as left over from earlier content and refused the order with
+  `dms.archive_earlier_parts`; in a transaction the kernel discarded the whole transaction, and
+  after three attempts the archive stood in the failure list with its new content not unpacked.
+  The check now plans the deletion as the unpacking does: a part the unpacking keeps passes; a
+  part beside it that the next unpacking would delete is still named (`dms.archive_earlier_parts`
+  with `part`). A drone changes nothing; an archive stuck this way goes through with the next
+  `retry` of its failure.
+
 ## 0.7.0-alpha.23 (2026-12-28)
 
 Needs kernel 0.13.0-beta.3 or later (`minKernel` 0.13.0-beta.3; an earlier kernel refuses the

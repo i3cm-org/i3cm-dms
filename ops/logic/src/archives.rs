@@ -183,8 +183,9 @@ pub fn pending_for(id: &str, view: &Value, sha: &str) -> Option<Value> {
 ///    archive above it carries a log of its content from the content hook, see
 ///    [`skip_log`]);
 /// 2. without `dms:UnpackPending` it has no part or loose part that is not frozen with an
-///    `archiveSha256` of other content (parts without one, from versions before 0.7.0, are not
-///    judged).
+///    `archiveSha256` of other content and that the next unpacking would delete (parts without
+///    one, from versions before 0.7.0, are not judged; parts kept for an open task or a live
+///    reference, as `addParts` and `finishUnpack` keep them, pass).
 ///
 /// An archive whose log of the current content says `discarded` (see [`on_unpack_detached`]) is not
 /// judged by rule 2: its parts of earlier content stay until a clerk's `retry`.
@@ -245,22 +246,52 @@ fn earlier_version(system: &dyn Host, id: &str, view: &Value) -> Result<bool, St
     Ok(!crate::records::find_record_ids(system, UNPACK_RECORD, id)?.is_empty())
 }
 
-/// A part or loose part of archive `id` that is not frozen and belongs to content other than `sha`.
+/// Pages of earlier parts [`earlier_part`] reads before it lets an archive pass.
+const EARLIER_PAGES: usize = 5;
+/// Parts per page in [`earlier_part`].
+const EARLIER_PAGE: usize = 10;
+
+/// A part or loose part of archive `id` that is not frozen, belongs to content other than `sha` and
+/// would go with the next unpacking. Parts the unpacking keeps on purpose do not count: those with
+/// an open task (or whose image carries one) and those live references point at, as `addParts`
+/// and `finishUnpack` keep them and name them in `referenced` (since 0.7.0-alpha.21). The check
+/// plans the deletion of each page as the unpacking does and names the first part it would delete.
+/// When [`EARLIER_PAGES`] pages hold only kept parts, the archive passes.
 fn earlier_part(system: &dyn Host, id: &str, sha: &str) -> Result<Option<String>, String> {
     let filter = format!(
         "archiveId = {} and {ARCHIVE_SHA}.exists() and not({ARCHIVE_SHA} = {}) and not(_frozen = true)",
         quote(id),
         quote(sha)
     );
-    let page = system.query(DOCUMENT, &json!({ "where": filter, "limit": 10 }))?;
-    Ok(page
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|v| !is_frozen(v) && part_sha(v).is_some_and(|s| s != sha))
-        .find_map(|v| v.get("id").and_then(Value::as_str))
-        .map(String::from))
+    let mut after: Option<String> = None;
+    for _ in 0..EARLIER_PAGES {
+        let mut q = json!({ "where": filter, "limit": EARLIER_PAGE });
+        if let Some(a) = &after {
+            q["after"] = json!(a);
+        }
+        let page = system.query(DOCUMENT, &q)?;
+        let ids: Vec<String> = page
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|v| !is_frozen(v) && part_sha(v).is_some_and(|s| s != sha))
+            .filter_map(|v| v.get("id").and_then(Value::as_str))
+            .map(String::from)
+            .collect();
+        if !ids.is_empty() {
+            let plan = crate::parts::plan_delete_listed(system, id, &ids, EARLIER_PAGE)?;
+            let deleted = crate::blocked::deleted_ids(&plan.ops);
+            if let Some(part) = ids.iter().find(|p| deleted.contains(p)) {
+                return Ok(Some(part.clone()));
+            }
+        }
+        match page.get("next").and_then(Value::as_str) {
+            Some(n) => after = Some(n.to_string()),
+            None => return Ok(None),
+        }
+    }
+    Ok(None)
 }
 
 /// The code of the note in a log the module writes when `dms:UnpackPending` was detached without
