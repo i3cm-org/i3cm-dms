@@ -130,8 +130,8 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 Needs kernel 0.13.0-beta.3 or later.
 
 From 0.7.0-alpha.22: upgrade the kernel to 0.13.0-beta.3 or later first, then the module. No data
-changes, no new `upgradeStock` step and no change of profiles; the module sync records the four
-facets without `@movesWithHost` (no data is touched).
+changes, no new `upgradeStock` step and no change of profiles. The four facets lose the mark
+`@movesWithHost`; the module sync touches no data for it.
 
 - **Moving needs the right on one original type.** Kernel 0.13.0-beta.3 asks `place` and `remove`
   on `*` or on one type an object has carried since its creation; attached types, facets and
