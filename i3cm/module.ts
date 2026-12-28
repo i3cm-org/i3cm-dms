@@ -472,7 +472,7 @@ export const carriers: CarrierDef[] = [
  *   end with it, for a channel admin, while no documents came from it; `setChannelReaders {room,
  *   seat, holder, change}` seats (`add`) or unseats (`remove`) an account or group at the seat
  *   `readers` of a channel's room, for a channel admin who reads the holder, at a room the module
- *   made (not for an agent a person invited), and answers `{channel, readers}`;
+ *   made (the kernel refuses an agent a person invited), and answers `{channel, readers}`;
  * - `intoBinder {folder, compartment?, ticket, filename?, mediaType}`, called by the kernel only
  *   for an upload into a binder: stores the file as a document in every room of the binder (not
  *   the reserved rooms or the rooms of channels; else the module room), for a caller who may create

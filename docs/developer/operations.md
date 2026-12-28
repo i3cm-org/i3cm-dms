@@ -16,8 +16,9 @@ current state is:
   holds `create@dms:Channel` at the module room (`dms.channel_managed` otherwise), the channel
   belongs to the module (its room lies directly under the module room; `dms.channel_managed` for
   an adopted channel, `dms.bad_params` for a room that is no channel's), the caller reads the
-  holder (asked of the kernel for the caller; `object.not_found` otherwise), and no agent a
-  person invited (`grant.reserved`, 404, reason `delegated`). Seating twice or unseating a holder
+  holder (asked of the kernel for the caller; `object.not_found` otherwise). For an agent a
+  person invited the kernel refuses `seat` and `unseat` (`grant.reserved`, 404, reason
+  `delegated`); the operation passes that refusal on unchanged. Seating twice or unseating a holder
   not seated writes nothing. The seat `einvoice` (accounts, profile `readsEInvoices`) is granted
   directly by an administrator.
 - **`createChannel`** creates the room with `kind: "dms:channel"`; **`upgradeChannels`** (as
@@ -38,7 +39,8 @@ current state is:
 - **`guardPlacement`** (hook before `place` and `remove` of `dms:Document`, `hookOnly`): refuses
   the reserved rooms and the rooms of the module's channels (`dms.reserved_room`), and a document
   that is not frozen for an identity without `write@dms:Document` on it (`rights.denied`); the
-  module's carriers pass.
+  module's carriers pass. It decides by `by`, the acting account the kernel always names in the
+  input `{object, room, by, on}`.
 - **`upgradeStock`** no longer has the steps `binders`, `readers` and `sourceAssignments` nor the
   report `deprecatedProfiles`; a `next` of an earlier version that stands at one of them goes on
   with the step after it.

@@ -182,15 +182,17 @@ pub struct Fake {
     pub blockers_asked: RefCell<Vec<Vec<String>>>,
     /// Objects the orders of this identity deleted.
     pub deleted_by_orders: RefCell<std::collections::HashSet<String>>,
-    /// Pending kernel API: the holders of each seat, by `(room, seat)`, as `seat_holders` answers
-    /// them; `seat` and `unseat` in orders change them (idempotent seat; `seat.not_holder` for an
-    /// unseat of a holder not seated).
+    /// Pending kernel API: the ids of the holders of each seat, by `(room, seat)`; `seat_holders`
+    /// answers them as `{"seats": [{"name", "holders": [{"id", "type"}]}]}` (type `group` for ids
+    /// starting with `g-`, else `account`); `seat` and `unseat` in orders change them (idempotent
+    /// seat; `seat.not_holder` for an unseat of a holder not seated).
     pub seats: RefCell<HashMap<(String, String), Vec<String>>>,
-    /// Pending kernel API: `(id, art)` pairs `may_caller` answers true for (the caller of a call
-    /// the kernel started).
+    /// Pending kernel API: `(id, art)` pairs `may_caller` answers true for (the caller of the
+    /// operation).
     pub may_caller_on: Vec<(String, String)>,
-    /// Pending kernel API: this identity acts for an agent a person invited; the kernel refuses
-    /// `seat` and `unseat` in its orders (`grant.reserved`, reason `delegated`).
+    /// The order runs for an agent a person invited: the kernel refuses `seat` and `unseat` in it
+    /// (`grant.reserved`, reason `delegated`). Not a question the module can ask; set on the
+    /// identity whose orders carry the `seat` and `unseat`.
     pub delegated: bool,
 }
 
@@ -885,16 +887,19 @@ impl Host for Fake {
         let mut out: Vec<Value> = seats
             .iter()
             .filter(|((r, s), _)| r == room && seat.is_none_or(|x| x == s))
-            .map(|((_, s), h)| json!({ "seat": s, "holders": h }))
+            .map(|((_, s), h)| {
+                let holders: Vec<Value> = h
+                    .iter()
+                    .map(|id| json!({ "id": id, "type": if id.starts_with("g-") { "group" } else { "account" } }))
+                    .collect();
+                json!({ "name": s, "holders": holders })
+            })
             .collect();
-        out.sort_by(|a, b| a["seat"].as_str().cmp(&b["seat"].as_str()));
-        Ok(Value::Array(out))
+        out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        Ok(json!({ "seats": out }))
     }
     fn may_caller(&self, id: &str, art: &str) -> Result<bool, String> {
         Ok(self.may_caller_on.iter().any(|(i, a)| i == id && a == art))
-    }
-    fn delegated(&self) -> Result<bool, String> {
-        Ok(self.delegated)
     }
     fn order(&self, real: &Value) -> Result<Value, String> {
         let first = real.get("ops").unwrap_or(real).get(0).cloned().unwrap_or(Value::Null);
