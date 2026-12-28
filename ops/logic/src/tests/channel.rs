@@ -1371,7 +1371,11 @@ fn the_hook_goes_on_in_sections_with_the_carriers_rights() {
         ..system_with(views)
     };
     let first = atomically(&[&system], || {
-        upgrade_channels(&system, &system, &json!({ "on": "activate", "module": "dms", "version": "0.6.0-alpha.1" }))
+        upgrade_channels(
+            &system,
+            &system,
+            &json!({ "on": "activate", "module": "dms", "version": "0.6.0-alpha.1" }),
+        )
     })
     .unwrap();
     assert_eq!(first["more"], true);
@@ -1388,7 +1392,12 @@ fn the_hook_goes_on_in_sections_with_the_carriers_rights() {
     }
     assert_eq!(out["channels"]["attached"], 150);
     // the hook links and seats no readers: the lifecycle hook grants nothing
-    assert!(!system.ops().iter().any(|o| o["reference"] == "dms:Channel.channelReaders" || o["op"] == "seat"));
+    assert!(
+        !system
+            .ops()
+            .iter()
+            .any(|o| o["reference"] == "dms:Channel.channelReaders" || o["op"] == "seat")
+    );
 }
 
 /// The kind phase of the hook: the rooms of the module's channels without a kind get
@@ -1458,7 +1467,10 @@ fn a_frozen_source_room_gets_no_kind_and_a_refusal_names_the_room() {
     );
     failing.fail_at = Some(("room-1".into(), crate::error("rights.denied", "denied", json!({ "id": "room-1" }))));
     let e = upgrade_channels(&failing, &failing, &json!({})).unwrap_err();
-    assert!(e.contains("rights.denied") && e.contains("\"room\":\"room-1\"") && e.contains("kind"), "{e}");
+    assert!(
+        e.contains("rights.denied") && e.contains("\"room\":\"room-1\"") && e.contains("kind"),
+        "{e}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
