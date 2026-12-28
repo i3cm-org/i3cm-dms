@@ -139,21 +139,26 @@ fn the_caller_reads_the_holder() {
     assert!(s.ops().is_empty());
 }
 
-/// An agent a person invited seats no one: the module cannot tell such a caller, the kernel
-/// refuses `seat` and `unseat` in its order (`grant.reserved`, reason `delegated`), and the
-/// operation passes that refusal on unchanged.
+/// An agent a person invited seats no one: the kernel's `may-caller` is false for such a caller,
+/// so the module answers `object.not_found` for the holder and sends no order. Should an order
+/// still reach the kernel's own refusal (`grant.reserved`, reason `delegated`), that refusal is
+/// the answer and nothing changes.
 #[test]
 fn an_invited_agent_seats_no_one() {
+    let mut agent = admin();
+    agent.may_caller_on.clear();
+    let s = system();
+    s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["g-2".into()]);
+    for (holder, change) in [("g-1", "add"), ("g-2", "remove")] {
+        let e = set_channel_readers(&agent, &s, &p(holder, change)).unwrap_err();
+        assert!(e.contains("object.not_found") && e.contains(holder), "{change}: {e}");
+    }
+    assert!(s.ops().is_empty());
     let mut s = system();
     s.delegated = true;
     s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["g-2".into()]);
-    for (holder, change) in [("g-1", "add"), ("g-2", "remove")] {
-        let e = set_channel_readers(&admin(), &s, &p(holder, change)).unwrap_err();
-        assert!(
-            e.contains("grant.reserved") && e.contains("\"reason\":\"delegated\""),
-            "{change}: {e}"
-        );
-    }
+    let e = set_channel_readers(&admin(), &s, &p("g-1", "add")).unwrap_err();
+    assert!(e.contains("grant.reserved") && e.contains("\"reason\":\"delegated\""), "{e}");
     // nothing changed at the seat
     assert_eq!(
         s.seat_holders(ROOM, Some("readers")).unwrap(),

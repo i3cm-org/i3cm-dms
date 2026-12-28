@@ -149,6 +149,8 @@ export const profiles: ProfileDef[] = [
     /** the fault of a channel (resolved through `resolveChannel`) and its refused items, which a person clears */
     { sign: "+", art: ["read"], types: ["dms:ChannelFault"], room: "dms" },
     { sign: "+", art: ["read", "write", "delete"], types: ["dms:RejectedCases"], room: "dms" },
+    /** the rooms of the channels (they lie in the module room), so that the seats of a channel's room can be read */
+    { sign: "+", art: ["read"], types: ["base:Room"], room: "dms" },
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" } ] },
   /**
    * Deprecated (since 0.7.0-alpha.3), do not assign: the former name of `channelAdmin`. Since
@@ -357,7 +359,9 @@ export const profiles: ProfileDef[] = [
    * refused items, in the room of the seat. No fixed room: the seat gives it at its room. Seated
    * only by the module (`setChannelReaders`); an administrator may also assign it directly at a
    * room, which gives the same rights without making the holder a reader of the channel
-   * (`channelReaders` names only the seat's holders).
+   * (`channelReaders` names only the seat's holders). Meant for persons (`assign` left at its
+   * default `person`); a group of persons holds it as well. The kernel's `assign` has no value for
+   * groups: it refuses a group only at a seat whose profiles are for accounts.
    */
   { name: "readsChannel", rights: [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"] } ] },

@@ -30,9 +30,15 @@ module relies on as the kernel offers it, and what the kernel does not offer yet
 Who seats: `grant` on `base:GroupMembership` at the room and the limits of granting over the
 seat's profiles; a seat with `fill: "operation"` only the module's code as its carrier
 (`seat.operation_only` otherwise). An order of an agent a person invited seats and unseats nobody
-(`grant.reserved`, reason `delegated`); such an agent cannot hold a seat either
-(`seat.holder_invalid`, reason `delegated`). A group cannot hold a seat whose profiles are for
-accounts (`seat.holder_invalid`, reason `assign`): the seat `einvoice` takes accounts only.
+(`grant.reserved`, reason `delegated`), and `may-caller` is always false for such a caller, so
+`setChannelReaders` refuses it before any order (`object.not_found` for the holder). A holder the
+seating identity cannot read is `object.not_found` (the kernel checks reading first, so nothing
+leaks); the account of an invited agent lies in a park room nobody reads, so such an agent never
+holds a seat. `seat.holder_invalid` with reason `delegated` is only for a readable account an
+agent acts for. A group cannot hold a seat whose profiles are for
+accounts (`seat.holder_invalid`, reason `assign`): the seat `einvoice` takes accounts only. The
+seat `readers` takes persons and groups: `readsChannel` keeps the default `assign: "person"`
+(`assign` knows `person`, `account` and `data`, no value for groups).
 
 ## Declarations (`i3cm/module.ts`, `i3cm/types/documents.ts`)
 
