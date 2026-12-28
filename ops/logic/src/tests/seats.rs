@@ -25,7 +25,10 @@ fn system() -> Fake {
         .with(CH, channel_view(CH, ROOM))
         .with("room-mail", room_view("room-mail", "room-mailboxes", "ch-m"))
         .with("ch-m", channel_view("ch-m", "room-mail"))
-        .with("room-plain", json!({ "id": "room-plain", "types": [{ "type": "base:Room" }], "references": { "parent": ["room-dms"] } }));
+        .with(
+            "room-plain",
+            json!({ "id": "room-plain", "types": [{ "type": "base:Room" }], "references": { "parent": ["room-dms"] } }),
+        );
     s.rooms = json!({ "dms": "room-dms", "dms-work": "room-work", "dms-nobody": "room-nobody" });
     s
 }
@@ -33,7 +36,9 @@ fn system() -> Fake {
 /// A channel admin (`create@dms:Channel` at the module room) who reads both channels and the
 /// holders `g-1` and `g-2`.
 fn admin() -> Fake {
-    let mut c = Fake::default().with(CH, channel_view(CH, ROOM)).with("ch-m", channel_view("ch-m", "room-mail"));
+    let mut c = Fake::default()
+        .with(CH, channel_view(CH, ROOM))
+        .with("ch-m", channel_view("ch-m", "room-mail"));
     c.may_on = vec![("room-dms".into(), "create@dms:Channel".into())];
     c.may_caller_on = vec![("g-1".into(), "read".into()), ("g-2".into(), "read".into())];
     c
@@ -100,14 +105,26 @@ fn only_a_channel_admin_seats_readers() {
 #[test]
 fn only_at_a_channel_the_module_made() {
     let s = system();
-    let e = set_channel_readers(&admin(), &s, &json!({ "room": "room-mail", "seat": "readers", "holder": "g-1", "change": "add" }))
-        .unwrap_err();
+    let e = set_channel_readers(
+        &admin(),
+        &s,
+        &json!({ "room": "room-mail", "seat": "readers", "holder": "g-1", "change": "add" }),
+    )
+    .unwrap_err();
     assert!(e.contains("dms.channel_managed") && e.contains("adopted"), "{e}");
-    let e = set_channel_readers(&admin(), &s, &json!({ "room": "room-plain", "seat": "readers", "holder": "g-1", "change": "add" }))
-        .unwrap_err();
+    let e = set_channel_readers(
+        &admin(),
+        &s,
+        &json!({ "room": "room-plain", "seat": "readers", "holder": "g-1", "change": "add" }),
+    )
+    .unwrap_err();
     assert!(e.contains("dms.bad_params") && e.contains("\"param\":\"room\""), "{e}");
-    let e = set_channel_readers(&admin(), &s, &json!({ "room": "room-none", "seat": "readers", "holder": "g-1", "change": "add" }))
-        .unwrap_err();
+    let e = set_channel_readers(
+        &admin(),
+        &s,
+        &json!({ "room": "room-none", "seat": "readers", "holder": "g-1", "change": "add" }),
+    )
+    .unwrap_err();
     assert!(e.contains("object.not_found"), "{e}");
     assert!(s.ops().is_empty());
 }
@@ -131,7 +148,10 @@ fn an_invited_agent_seats_no_one() {
     agent.delegated = true;
     for change in ["add", "remove"] {
         let e = set_channel_readers(&agent, &s, &p("g-1", change)).unwrap_err();
-        assert!(e.contains("grant.reserved") && e.contains("delegated") && e.contains("\"status\":404"), "{e}");
+        assert!(
+            e.contains("grant.reserved") && e.contains("delegated") && e.contains("\"status\":404"),
+            "{e}"
+        );
     }
     assert!(s.ops().is_empty());
     // the kernel's own refusal, should the module's code run on for such an order
@@ -146,8 +166,14 @@ fn an_invited_agent_seats_no_one() {
 fn only_the_seat_readers_with_add_or_remove() {
     let s = system();
     for (params, param) in [
-        (json!({ "room": ROOM, "seat": "einvoice", "holder": "g-1", "change": "add" }), "seat"),
-        (json!({ "room": ROOM, "seat": "readers", "holder": "g-1", "change": "replace" }), "change"),
+        (
+            json!({ "room": ROOM, "seat": "einvoice", "holder": "g-1", "change": "add" }),
+            "seat",
+        ),
+        (
+            json!({ "room": ROOM, "seat": "readers", "holder": "g-1", "change": "replace" }),
+            "change",
+        ),
         (json!({ "room": ROOM, "seat": "readers", "change": "add" }), "holder"),
         (json!({ "seat": "readers", "holder": "g-1", "change": "add" }), "room"),
     ] {
