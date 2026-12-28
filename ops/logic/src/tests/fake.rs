@@ -130,6 +130,9 @@ pub struct Fake {
     pub live: bool,
     /// What this identity did, in order: `get <id>`, `ends <id> <end>`, `order <first op>`.
     pub trace: RefCell<Vec<String>>,
+    /// When set, a query answers `next` for every full page, also the last one, as the kernel may:
+    /// the page after it is then empty.
+    pub next_on_full_page: bool,
     /// The objects as changed by orders, when `live` is set; shared by the identities of one call
     /// ([`Fake::share_live`]), whose reads all see the open order.
     pub state: Rc<RefCell<HashMap<String, Value>>>,
@@ -754,7 +757,7 @@ impl Host for Fake {
             None => 0,
         };
         let page: Vec<Value> = items.iter().skip(start).take(limit).cloned().collect();
-        let next = if start + page.len() < items.len() {
+        let next = if start + page.len() < items.len() || (self.next_on_full_page && limit > 0 && page.len() == limit) {
             page.last().map(|v| v["id"].clone())
         } else {
             None

@@ -1230,31 +1230,38 @@ fn finish_through(caller: &Fake, system: &Fake, p: &Value) -> Vec<Value> {
     panic!("finishUnpack does not end: {out:?}");
 }
 
-/// More parts than one call counts (4 pages of 500): the answers carry `more` and `next` and
+/// More parts than one call counts (2 pages of 500): the answers carry `more` and `next` and
 /// write nothing until the count is through; a repeat with the same `next` (a lost answer) gives
-/// the same answer. A large archive (more than 500 parts) gets its log in the call that ends the
-/// count and its work type detached in a call of its own (since 0.7.0-alpha.26).
+/// the same answer. A large archive (more than 500 parts) gets its log in the call after the one
+/// that ends the count (since 0.7.0-alpha.28) and its work type detached in a call of its own
+/// (since 0.7.0-alpha.26).
 #[test]
 fn a_large_archive_is_counted_over_several_calls() {
-    let n = 6 * 2000 + 1;
+    let n = 6 * 1000 + 1;
     let (caller, mut system) = hosts(archive("application/zip", &["p000000"]), many(n));
     system.live = true;
     let first = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
     assert_eq!(first["more"], true, "{first}");
-    assert_eq!(first["counted"], 2000, "{first}");
-    assert_eq!(first["next"]["parts"], 2000, "{first}");
+    assert_eq!(first["counted"], 1000, "{first}");
+    assert_eq!(first["next"]["parts"], 1000, "{first}");
     assert!(system.ops().is_empty(), "nothing written while counting");
     let mut p = finish("ok");
     p["next"] = first["next"].clone();
     let second = finish_unpack(&caller, &system, &p, NOW).unwrap();
-    assert_eq!(second["counted"], 4000, "{second}");
+    assert_eq!(second["counted"], 2000, "{second}");
     // the same call again, as after a lost answer
     assert_eq!(finish_unpack(&caller, &system, &p, NOW).unwrap(), second);
     assert!(system.ops().is_empty());
     p["next"] = second["next"].clone();
     let rest = finish_through(&caller, &system, &p);
-    assert_eq!(rest.len(), 6, "four more counts, the log, the detach: {rest:?}");
-    let logged = &rest[4];
+    assert_eq!(rest.len(), 7, "five more counts, the log, the detach: {rest:?}");
+    assert_eq!(
+        rest[4]["next"],
+        json!({ "sha256": "abc", "counted": true, "parts": n, "bytes": n * 10 }),
+        "the call that ends the count: {}",
+        rest[4]
+    );
+    let logged = &rest[5];
     assert_eq!(logged["more"], true, "{logged}");
     assert_eq!(
         logged["next"],
@@ -1284,6 +1291,14 @@ fn a_bad_next_is_refused() {
         json!({ "sha256": "abc", "parts": 1, "bytes": 1 }),
         json!({ "sha256": "abc", "after": "p1", "parts": 1, "bytes": 1, "recursive": ["../x"] }),
         json!({ "sha256": "abc", "after": "p1", "parts": 1, "bytes": 1, "deleted": -2 }),
+        // exactly one of `after`, `counted`, `close`; `counted` is true or absent
+        json!({ "sha256": "abc", "after": "p1", "counted": true, "parts": 600, "bytes": 1 }),
+        json!({ "sha256": "abc", "counted": true, "close": true, "parts": 600, "bytes": 1, "at": NOW }),
+        json!({ "sha256": "abc", "after": "p1", "close": true, "parts": 600, "bytes": 1, "at": NOW }),
+        json!({ "sha256": "abc", "counted": "yes", "parts": 600, "bytes": 1 }),
+        json!({ "sha256": "abc", "counted": false, "parts": 600, "bytes": 1 }),
+        json!({ "sha256": "abc", "counted": 1, "parts": 600, "bytes": 1 }),
+        json!({ "sha256": "abc", "counted": true, "bytes": 1 }),
     ] {
         let mut p = finish("ok");
         p["next"] = next.clone();
@@ -1494,7 +1509,8 @@ fn a_discarded_failure_leaves_a_log_the_hook_takes() {
     );
 }
 
-/// The hook counts in its one call at most 5,000 parts and notes `count.partial` beyond.
+/// The hook counts in its one call at most 2,000 parts (more than `finishUnpack` counts per call)
+/// and notes `count.partial` beyond.
 #[test]
 fn the_detach_hook_notes_a_partial_count() {
     let after_discard = without(archive("application/zip", &["p000000"]), UNPACK_PENDING);
@@ -1502,6 +1518,7 @@ fn the_detach_hook_notes_a_partial_count() {
     crate::on_unpack_detached(&system, &detached(UNPACK_PENDING), NOW).unwrap();
     let attach = system.ops().into_iter().find(|o| o["type"] == UNPACK_LOG).unwrap();
     assert_eq!(attach["values"]["partCount"], 2000);
+    assert_eq!(crate::unpack::DETACHED_COUNT_PAGES, 2 * crate::unpack::COUNT_PAGES_PER_CALL);
     assert_eq!(
         attach["values"]["notes"],
         json!([{ "code": "discarded" }, { "code": crate::unpack::NOTE_COUNT_PARTIAL }])
@@ -2340,8 +2357,8 @@ fn more_kept_parts_than_one_call_reads_mark_the_record_open() {
 }
 
 /// `finishUnpack` over several calls: a batch of parts of earlier content (`partsMore`), the rest
-/// of them with the first count (`more`, `next`), then the last count. Only the last call writes
-/// the log, and its record names the referenced part of earlier content that every call left in
+/// of them with the first count (`more`, `next`), then the last count, then the log. Only that call
+/// writes the log, and its record names the referenced part of earlier content that every call left in
 /// place; the hook passes the final state.
 #[test]
 fn finishing_over_several_calls_records_the_kept_part_in_the_last() {
@@ -2349,7 +2366,7 @@ fn finishing_over_several_calls_records_the_kept_part_in_the_last() {
         .map(|i| stored(&format!("a-old{i:02}"), &format!("old{i}.pdf"), &hex('c'), Some("old"), false))
         .collect();
     parts.push(stored("b-ref", "ref.pdf", &hex('b'), Some("old"), false));
-    let current = 2000 + 1;
+    let current = 1000 + 1;
     parts.extend(many(current));
     let ids: Vec<String> = parts.iter().map(|p| p["id"].as_str().unwrap().to_string()).collect();
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
@@ -2371,11 +2388,16 @@ fn finishing_over_several_calls_records_the_kept_part_in_the_last() {
     let second = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
     assert_eq!(second["more"], true, "{second}");
     assert_eq!(second["partsDeleted"], 10, "{second}");
-    assert_eq!(second["counted"], 2000, "{second}");
+    assert_eq!(second["counted"], 1000, "{second}");
     no_log(&system);
-    // the last count writes the log, the call after it detaches the work type
+    // the last count writes no log, the call after it writes the log, the one after that detaches
     let mut p = finish("ok");
     p["next"] = second["next"].clone();
+    let through = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(through["next"]["counted"], true, "{through}");
+    assert_eq!(through["partsDeleted"], 10, "the calls with next: {through}");
+    no_log(&system);
+    p["next"] = through["next"].clone();
     let logged = finish_unpack(&caller, &system, &p, NOW).unwrap();
     assert_eq!(logged["next"]["close"], true, "{logged}");
     assert_eq!(logged["partsDeleted"], 10, "the calls with next: {logged}");
@@ -2406,16 +2428,24 @@ fn finishing_over_several_calls_records_the_kept_part_in_the_last() {
 
 // --- cost per call for 10,000 parts (since 0.7.0-alpha.26) -------------------------------------
 
+/// Whether a query filter is a page of the count of the current content's parts (not the check of
+/// `empty`, the search for earlier parts or for frozen ones).
+fn is_count_query(f: &Value) -> bool {
+    let w = f["where"].as_str().unwrap_or("");
+    w.contains(&format!("{} = ", crate::archives::ARCHIVE_SHA)) && !w.contains("not(") && f["limit"] == 500
+}
+
 /// The reads of single objects so far.
 fn gets(system: &Fake) -> usize {
     system.trace.borrow().iter().filter(|t| t.starts_with("get ")).count()
 }
 
 /// `finishUnpack` of an archive of 10,000 parts goes over several calls, each with a bounded
-/// number of host calls whatever the size of the archive: no part read one by one, at most 4
+/// number of host calls whatever the size of the archive: no part read one by one, at most 2
 /// query pages of the count plus the search for earlier parts and the frozen ones. The call that
-/// ends the count writes the log; the last call writes the detach alone and asks nothing. The end
-/// of each order (`checkArchives`) reads the archive and a page of earlier parts, no part.
+/// ends the count writes nothing (no earlier parts here); the call after it writes the log and
+/// counts nothing; the last call writes the detach alone and asks nothing. The end of each order
+/// (`checkArchives`) reads the archive and a page of earlier parts, no part.
 #[test]
 fn ten_thousand_parts_finish_in_bounded_calls() {
     let n = 10_000;
@@ -2440,8 +2470,20 @@ fn ten_thousand_parts_finish_in_bounded_calls() {
         );
         assert!(g <= 2, "{g} reads in call {}", answers.len());
         assert!(o <= 1, "{o} orders in call {}", answers.len());
+        let counts = system.queries.borrow()[q0..].iter().filter(|f| is_count_query(f)).count();
+        assert!(
+            counts <= crate::unpack::COUNT_PAGES_PER_CALL,
+            "{counts} count pages in call {}",
+            answers.len()
+        );
         if p["next"]["close"] == true {
             assert_eq!(q, 0, "the closing call asks nothing");
+        }
+        if p["next"]["counted"] == true {
+            assert_eq!(counts, 0, "the log call counts nothing");
+            assert_eq!(o, 1, "the log call writes the log");
+        } else if out["more"] == true {
+            assert_eq!(o, 0, "a counting call writes nothing here");
         }
         // the end of the order, as the kernel runs it after a call that wrote
         if o == 1 {
@@ -2458,13 +2500,10 @@ fn ten_thousand_parts_finish_in_bounded_calls() {
         }
         p["next"] = out["next"].clone();
     }
-    assert_eq!(
-        answers.len(),
-        6,
-        "five counts (the last writes the log) and the detach: {answers:?}"
-    );
-    assert_eq!(answers[4]["next"]["close"], true, "{}", answers[4]);
-    assert_eq!(answers[5], json!({ "id": ID, "parts": n, "bytes": n * 10 }));
+    assert_eq!(answers.len(), 12, "ten counts, the log and the detach: {answers:?}");
+    assert_eq!(answers[9]["next"]["counted"], true, "{}", answers[9]);
+    assert_eq!(answers[10]["next"]["close"], true, "{}", answers[10]);
+    assert_eq!(answers[11], json!({ "id": ID, "parts": n, "bytes": n * 10 }));
     assert_eq!(system.orders.borrow().len(), 2, "the log, then the detach");
     assert_eq!(
         system.orders.borrow()[1],
@@ -2620,12 +2659,15 @@ fn the_earlier_parts_check_reads_a_bounded_number() {
 /// archive.
 #[test]
 fn the_log_call_repeats_and_the_close_comes_once() {
-    let n = 2001;
+    let n = 1001;
     let (caller, mut system) = hosts(archive("application/zip", &["p000000"]), many(n));
     system.live = true;
     let first = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
     let mut p = finish("ok");
     p["next"] = first["next"].clone();
+    let through = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(through["next"]["counted"], true, "{through}");
+    p["next"] = through["next"].clone();
     let logged = finish_unpack(&caller, &system, &p, NOW).unwrap();
     assert_eq!(logged["next"]["close"], true, "{logged}");
     assert_eq!(finish_unpack(&caller, &system, &p, NOW).unwrap(), logged, "the same answer again");
@@ -2634,6 +2676,111 @@ fn the_log_call_repeats_and_the_close_comes_once() {
     assert_eq!(last, json!({ "id": ID, "parts": n, "bytes": n * 10 }));
     let e = finish_unpack(&caller, &system, &p, NOW).unwrap_err();
     assert_eq!(err_id(&e), "dms.unpack_closed", "{e}");
+}
+
+/// The call that ends the count of a large archive (more than 500 parts) writes no log: only the
+/// deletion of the parts of earlier content it found, and it answers a `next` with `counted`. The
+/// call with that `next` counts nothing and writes the log and the table of contents in one order
+/// (the text hook derives the plain text in it) and answers the close; repeated with the same
+/// `next` (a lost answer) it answers the same (since 0.7.0-alpha.28).
+#[test]
+fn the_call_that_ends_the_count_writes_no_log() {
+    let n = 600;
+    let mut parts = many(n);
+    parts.push(stored("old-1", "x.pdf", &hex('b'), Some("old"), false));
+    parts.push(stored("old-2", "y.pdf", &hex('c'), Some("old"), false));
+    let (caller, mut system) = hosts(archive("application/zip", &["old-1", "old-2"]), parts);
+    system.live = true;
+    let mut p = finish("ok");
+    p["md"] = json!("# Contents\n\n- [0.pdf](0.pdf)\n");
+    let through = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(through["more"], true, "{through}");
+    assert_eq!(through["counted"], n, "{through}");
+    assert_eq!(through["partsDeleted"], 2, "{through}");
+    assert_eq!(
+        through["next"],
+        json!({ "sha256": "abc", "counted": true, "parts": n, "bytes": n * 10, "deleted": 2 })
+    );
+    {
+        let orders = system.orders.borrow();
+        assert_eq!(orders.len(), 1, "the deletions only: {orders:?}");
+        assert!(orders[0].as_array().unwrap().iter().all(|o| o["op"] == "delete"), "{orders:?}");
+    }
+    assert!(!system.ops().iter().any(|o| o["type"] == UNPACK_LOG || o["op"] == "text"));
+
+    p["next"] = through["next"].clone();
+    let q0 = system.queries.borrow().len();
+    let logged = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    let counts = system.queries.borrow()[q0..].iter().filter(|f| is_count_query(f)).count();
+    assert_eq!(counts, 0, "no count query: {:?}", &system.queries.borrow()[q0..]);
+    assert_eq!(
+        logged,
+        json!({ "id": ID, "more": true, "counted": n, "partsDeleted": 2,
+                "next": { "sha256": "abc", "close": true, "parts": n, "bytes": n * 10, "at": NOW, "deleted": 2 },
+                "hint": logged["hint"].clone() })
+    );
+    {
+        let orders = system.orders.borrow();
+        // the Fake records the text hook's write (`mdplain`, inside the same order at the kernel)
+        // as an order of its own
+        assert!(
+            orders[2..]
+                .iter()
+                .flat_map(|o| o.as_array().unwrap())
+                .all(|o| o["op"] == "text" && o["textType"] == "dms:mdplain"),
+            "{orders:?}"
+        );
+        let ops = orders[1].as_array().unwrap();
+        assert!(ops.iter().any(|o| o["type"] == UNPACK_LOG), "{ops:?}");
+        assert!(
+            ops.iter().any(|o| o["op"] == "text"),
+            "the table of contents in the same order: {ops:?}"
+        );
+        assert!(!ops.iter().any(|o| o["op"] == "detach"), "{ops:?}");
+    }
+    assert_eq!(live_log_of(&system)["partCount"], n);
+    // a lost answer: the same call again gives the same answer
+    let q0 = system.queries.borrow().len();
+    assert_eq!(finish_unpack(&caller, &system, &p, NOW).unwrap(), logged);
+    assert_eq!(system.queries.borrow()[q0..].iter().filter(|f| is_count_query(f)).count(), 0);
+    p["next"] = logged["next"].clone();
+    let last = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(last, json!({ "id": ID, "parts": n, "bytes": n * 10, "partsDeleted": 2 }));
+}
+
+/// The values of the log of `ID` as the live state holds them, the work type still attached or not.
+fn live_log_of(system: &Fake) -> Value {
+    let v = crate::Host::get(system, ID).unwrap();
+    v["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["type"] == UNPACK_LOG)
+        .map(|p| p["attributes"].clone())
+        .unwrap_or_else(|| panic!("no log: {v}"))
+}
+
+/// A kernel that answers `next` for a full last page: the call after it finds no new part. That
+/// call writes the log itself, so no two answers in a row carry the same `counted` without a
+/// close, and the unpacking ends (1,000 and 2,000 parts: a multiple of a counting call).
+#[test]
+fn an_empty_last_page_still_ends_with_a_close() {
+    for (n, calls) in [(1000, 3), (2000, 4), (1500, 4)] {
+        let (caller, mut system) = hosts(archive("application/zip", &["p000000"]), many(n));
+        system.live = true;
+        system.next_on_full_page = true;
+        let answers = finish_through(&caller, &system, &finish("ok"));
+        assert_eq!(answers.len(), calls, "{n}: {answers:?}");
+        assert_eq!(answers.last().unwrap(), &json!({ "id": ID, "parts": n, "bytes": n * 10 }), "{n}");
+        assert!(answers.iter().any(|a| a["next"]["close"] == true), "{n}: {answers:?}");
+        for w in answers.windows(2) {
+            if w[1]["more"] == true && w[1]["counted"] == w[0]["counted"] {
+                assert_eq!(w[1]["next"]["close"], true, "{n}: a stall without close: {answers:?}");
+            }
+        }
+        let logs = system.ops().into_iter().filter(|o| o["type"] == UNPACK_LOG).count();
+        assert_eq!(logs, 1, "{n}");
+    }
 }
 
 /// A close is bound to the log of its run: a log of other content, a log whose count or time

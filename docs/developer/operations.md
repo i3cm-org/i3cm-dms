@@ -779,9 +779,9 @@ per call (`partsMore: true`: the same call again). Since 0.7.0-alpha.11 they are
 on `archiveId` and `archiveSha256` (`not(archiveSha256 = <sha>)`, and `archiveSha256.empty()`,
 both `not(_frozen = true)`, a page of 50) and only they are read; the walk of
 `plan_delete_listed` checks each as before (bound by `container`, or a loose part by
-`containerOf` and `looseOf`). Then the parts of the current content are counted, 4 pages of 500
-per call (`COUNT_PAGES_PER_CALL`; 10 pages up to 0.7.0-alpha.25, which took 6 to 10 s per call on
-a slow host): with more left the call answers `more: true` and `next`
+`containerOf` and `looseOf`). Then the parts of the current content are counted, 2 pages of 500
+per call (`COUNT_PAGES_PER_CALL`; 4 pages up to 0.7.0-alpha.27, which took up to 14 s per call
+under load, 10 pages up to 0.7.0-alpha.25, which took 6 to 10 s per call on a slow host): with more left the call answers `more: true` and `next`
 (`{sha256, after, parts, bytes, recursive?, limited?, deleted?}`, the count so far), writes
 nothing but deletions of earlier parts, and the same call with that `next` goes on; a repeat with
 the same `next` counts the same pages again. Every call looks for parts of earlier content first
@@ -803,24 +803,36 @@ current content whose content is that of the archive or of an archive above it (
 with `archive.recursive` (a circle of archives), and `{code: "archive.nesting_limit", path}` for
 each part that carries a log with that note.
 
-**Large archives end in a call of their own** (since 0.7.0-alpha.26). When the count is through
-and the archive has more than 500 parts of the current content (`CLOSE_APART`), the call writes
-the log, `md` and its deletions of earlier parts in one order but leaves `dms:UnpackPending` in
-place, and answers `more: true` with `next` `{sha256, close: true, parts, bytes, deleted?, kept?}`
-(`counted` the parts). The same call with that `next` only detaches the work type: it reads the
+**Large archives end in calls of their own** (since 0.7.0-alpha.26). When the count is through
+and the archive has more than 500 parts of the current content (`CLOSE_APART`), the call that
+ended the count writes only its deletions of earlier parts (since 0.7.0-alpha.28), looks for
+the frozen parts that stay (one query) and answers `more: true` with `next` `{sha256, counted:
+true, parts, bytes, recursive?, limited?, deleted?, kept?}`. The same call with that `next`
+counts nothing: it writes the log, `md` (whose text hook `onText` derives `mdplain` in the same
+order) and deletions of earlier parts it still finds in one order but leaves `dms:UnpackPending`
+in place, and answers `more: true` with `next` `{sha256, close: true, parts, bytes, at, deleted?,
+kept?}` (`counted` the parts). Up to 0.7.0-alpha.27 the call that ended the count wrote the log
+itself; at 10,000 parts (with an `md` of 10,000 lines) it took 12.4 s under load and failed with
+`module.timeout`. Exception: a call that ends the count without finding a new part (the page
+before was full and the kernel still answered `next`, this page is empty) writes the log itself
+and answers the `close`, so that an answer whose `counted` did not grow always shows progress.
+A `next` carries exactly one of `after`, `counted: true` and `close: true` (else `dms.bad_params`).
+The same call with the `next` of `close` only detaches the work type: it reads the
 archive (with the checks above) and writes the detach, nothing else, and answers `{id, parts,
 bytes, partsDeleted?, partsKept?}` from `next`. The kernel's checks after the detach grow with
 the parts of the archive; the last call leaves them its whole 10 s. The close is bound to the log
 of its run: `next` carries the log's time as `at`, and the archive must carry a log of its current
 content whose `partCount`, `byteCount` and `at` equal `parts`, `bytes` and `at` of `next` (the times compared as instants);
 otherwise (another run's log, a log of other content, none) the call is `dms.bad_params`. A
-repeat of the call that wrote the log, with the same `next`, counts and writes the log again and
-gives the same answer; a repeat of the closing call after it went through meets the closed archive
+repeat of the call that wrote the log, with the same `next`, writes the log again and gives the
+same answer; a repeat of the closing call after it went through meets the closed archive
 (`dms.unpack_closed`). Between the two calls the archive carries `dms:UnpackPending` and a log of
 its current content: the close is still due. Host calls per call, for
-any number of parts: counting calls 4 query pages of 500 plus the search for earlier parts (2
-queries of 50 when there are none); the call that writes the log one more query (frozen parts
-kept) and one order; the closing call no query, one order.
+any number of parts: counting calls 2 query pages of 500 plus the search for earlier parts (2
+queries of 50 when there are none), the one that ends the count one more query (frozen parts
+kept) and an order only for deletions; the call that writes the log no count query, the search
+for earlier parts and one order; the closing call no query, one order. An archive of 10,000
+parts takes 12 calls: 10 counting calls, the log, the close.
 
 ### `finishEInvoice` (since 0.7.0-alpha.15, first form)
 
@@ -2676,7 +2688,8 @@ order: the current hash, tool `unknown`, the time, the parts and bytes of the cu
 counted, the note `discarded` (an earlier log is replaced). The parts of the failed attempt and of
 earlier content stay until a clerk's `retry`. `finishUnpack` writes its log before it detaches the
 work type, and content that is no archive or none needs no log: the hook writes nothing there.
-It counts in its one call at most 2,000 parts (4 pages of 500; 5,000 up to 0.7.0-alpha.25); from
+It counts in its one call at most 2,000 parts (4 pages of 500, `DETACHED_COUNT_PAGES`, also since
+0.7.0-alpha.28, when `finishUnpack` counts 1,000 per call; 5,000 up to 0.7.0-alpha.25); from
 2,001 parts on the log carries the note `count.partial`. An archive that carries
 `dms:UnpackPending` and a log of its current content is one whose closing call of `finishUnpack`
 is still due (see above); a detach of the work type there writes no log, the log stands.

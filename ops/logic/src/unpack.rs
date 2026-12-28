@@ -554,9 +554,51 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
         }
     }
     let deleted_before = cursor.deleted;
-    let counted = count_some(system, id, &a.sha, &loops, cursor, COUNT_PAGES_PER_CALL)?;
+    let (through, kept_before, count_before) = (cursor.through, cursor.kept, cursor.count);
+    let counted = if through {
+        // the call before ended the count: this one writes the log of it and counts nothing
+        CountStep {
+            count: cursor.count,
+            bytes: cursor.bytes,
+            recursive: cursor.recursive,
+            limited: cursor.limited,
+            next: None,
+        }
+    } else {
+        count_some(system, id, &a.sha, &loops, cursor, COUNT_PAGES_PER_CALL)?
+    };
     // the parts of earlier content deleted by the calls with `next` so far and by this one
     let deleted = deleted_before.saturating_add(leftovers.deleted as i64);
+    if counted.next.is_none() && !through && counted.count > CLOSE_APART && counted.count > count_before {
+        // a large archive: the call that ends the count writes no log (the deletions of this call
+        // only), the next call writes it with nothing else to do, the one after it detaches. A call
+        // whose count found nothing new (the last page was full, the one after it empty) writes the
+        // log itself: it did no work, and its answer then shows progress by `close`
+        if !leftovers.ops.is_empty() {
+            system.order(&Value::Array(leftovers.ops.clone()))?;
+        }
+        let kept = kept_frozen(system, id, &a.sha)?;
+        let mut next = json!({ "sha256": a.sha, "counted": true, "parts": counted.count, "bytes": counted.bytes });
+        if !counted.recursive.is_empty() {
+            next["recursive"] = json!(counted.recursive);
+        }
+        if !counted.limited.is_empty() {
+            next["limited"] = json!(counted.limited);
+        }
+        if deleted > 0 {
+            next["deleted"] = json!(deleted);
+        }
+        if kept > 0 {
+            next["kept"] = json!(kept);
+        }
+        let mut out = json!({ "id": id, "more": true, "next": next, "counted": counted.count,
+                              "hint": "the parts are counted; call finishUnpack again with the same parameters and this next to write the log" });
+        if deleted > 0 {
+            out["partsDeleted"] = json!(deleted);
+        }
+        leftovers.referenced.answer(&mut out, Reader::Caller(caller));
+        return Ok(out);
+    }
     if let Some(mut next) = counted.next {
         // deletions of this call are written now: the count goes on in the next call
         if !leftovers.ops.is_empty() {
@@ -614,9 +656,14 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     }
     if count > CLOSE_APART {
         // a large archive: this call writes the log, the next one only detaches the work type, so
-        // that the kernel's checks after the detach have the next call's time to themselves
+        // that the kernel's checks after the detach have the next call's time to themselves; the
+        // frozen parts that stay were looked for by the call that ended the count
         system.order(&Value::Array(ops))?;
-        let kept = kept_frozen(system, id, &a.sha)?;
+        let kept = if through {
+            kept_before
+        } else {
+            kept_frozen(system, id, &a.sha)? as i64
+        };
         let mut next = json!({ "sha256": a.sha, "close": true, "parts": count, "bytes": bytes, "at": now });
         if deleted > 0 {
             next["deleted"] = json!(deleted);
@@ -743,14 +790,21 @@ pub(crate) fn note_list(params: &Value) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-/// Pages of [`PAGE`] parts `finishUnpack` counts per call (2,000 parts; 5,000 up to
-/// 0.7.0-alpha.25, which took 6 to 10 s on a slow host): one call stays well within the kernel's
-/// limit for module code (10 s, `module.timeout`), whatever the size of the archive.
-pub const COUNT_PAGES_PER_CALL: usize = 4;
+/// Pages of [`PAGE`] parts `finishUnpack` counts per call (1,000 parts; 2,000 up to
+/// 0.7.0-alpha.27, which took up to 14 s on a busy host, 5,000 up to 0.7.0-alpha.25): one call
+/// stays well within the kernel's limit for module code (10 s, `module.timeout`), whatever the
+/// size of the archive.
+pub const COUNT_PAGES_PER_CALL: usize = 2;
+
+/// Pages of [`PAGE`] parts the hook `onUnpackDetached` counts in its one call (2,000 parts).
+pub const DETACHED_COUNT_PAGES: usize = 4;
 
 /// Parts of the current content above which `finishUnpack` writes the log in one call and detaches
 /// `dms:UnpackPending` in the next (since 0.7.0-alpha.26): the kernel's checks after the detach
-/// grow with the parts of the archive, and the last call then does nothing else.
+/// grow with the parts of the archive, and the last call then does nothing else. Since
+/// 0.7.0-alpha.28 the call that ends the count does not write the log either: it answers a `next`
+/// with `counted`, and the call with that `next` writes the log (with the Markdown, whose text hook
+/// runs in the same order) and counts nothing.
 pub const CLOSE_APART: i64 = PAGE as i64;
 
 /// The parts of an archive of its current content, as counted for the log.
@@ -771,8 +825,11 @@ pub(crate) struct Counted {
     pub deleted: i64,
     /// The log is written: the call only detaches the work type (`close` of `next`).
     pub close: bool,
-    /// Frozen parts of earlier content that stay, as the call that wrote the log found them (`kept`
-    /// of `next`).
+    /// The count is through: the call writes the log of `count` and `bytes` without counting again
+    /// (`counted` of `next`, since 0.7.0-alpha.28).
+    pub through: bool,
+    /// Frozen parts of earlier content that stay, as the call that ended the count found them
+    /// (`kept` of `next`).
     pub kept: i64,
     /// The time of the log the call before wrote (`at` of a `next` with `close`).
     pub at: Option<String>,
@@ -799,9 +856,13 @@ fn bad_next() -> String {
 }
 
 /// Where a count of `finishUnpack` stands between its calls (the [`Counted`] of the answer's `next`):
-/// `{sha256, after, parts, bytes, recursive?, limited?}`. It is the call's own state, handed back
-/// unchanged by the drone: a call with `next` writes nothing until the count is through, so the
-/// same call with the same `next` (a repeat after a lost answer) counts the same pages again.
+/// `{sha256, after, parts, bytes, recursive?, limited?, deleted?}` while counting,
+/// `{sha256, counted: true, parts, bytes, recursive?, limited?, deleted?, kept?}` when the count is
+/// through and the log is still to be written, `{sha256, close: true, parts, bytes, at, deleted?,
+/// kept?}` when the log is written; exactly one of `after`, `counted` and `close`. It is the call's
+/// own state, handed back unchanged by the drone: a call with `next` writes nothing but deletions
+/// of earlier parts until the count is through, so the same call with the same `next` (a repeat
+/// after a lost answer) counts the same pages again.
 /// The `next` of the call (see [`Counted`]), for the archive's content `sha`; the start without one.
 pub(crate) fn cursor_of(params: &Value, sha: &str) -> Result<Counted, String> {
     {
@@ -830,8 +891,14 @@ pub(crate) fn cursor_of(params: &Value, sha: &str) -> Result<Counted, String> {
             Some(Value::Bool(true)) => true,
             Some(_) => return Err(bad()),
         };
+        let through = match n.get("counted") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(true)) => true,
+            Some(_) => return Err(bad()),
+        };
         let after = n.get("after").and_then(Value::as_str).filter(|a| !a.is_empty());
-        if after.is_none() && !close {
+        // exactly one of: a count to go on after `after`, a count through, a close
+        if [after.is_some(), through, close].iter().filter(|x| **x).count() != 1 {
             return Err(bad());
         }
         let optional = |k: &str| match n.get(k) {
@@ -846,6 +913,7 @@ pub(crate) fn cursor_of(params: &Value, sha: &str) -> Result<Counted, String> {
             after: after.map(String::from),
             deleted: optional("deleted")?,
             close,
+            through,
             kept: optional("kept")?,
             at: match n.get("at") {
                 None | Some(Value::Null) => None,
@@ -940,10 +1008,10 @@ pub(crate) fn count_some(
 }
 
 /// The parts of archive `id` of content `sha`, counted in one call over at most
-/// [`COUNT_PAGES_PER_CALL`] pages (2,000 parts; the hook `onUnpackDetached`, which cannot ask for
+/// [`DETACHED_COUNT_PAGES`] pages (2,000 parts; the hook `onUnpackDetached`, which cannot ask for
 /// another call); `complete` is false when parts were left.
 pub(crate) fn count_parts(system: &dyn Host, id: &str, sha: &str, loops: &[String]) -> Result<(CountStep, bool), String> {
-    let step = count_some(system, id, sha, loops, Counted::default(), COUNT_PAGES_PER_CALL)?;
+    let step = count_some(system, id, sha, loops, Counted::default(), DETACHED_COUNT_PAGES)?;
     let complete = step.next.is_none();
     Ok((step, complete))
 }

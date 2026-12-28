@@ -4,6 +4,35 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.28 (2026-12-28)
+
+Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes. A drone that follows
+`more` and `next` of `finishUnpack` unchanged needs no change.
+
+### Fixed
+
+- **The call of `finishUnpack` that ended the count of an archive of 10,000 parts ran out of time
+  under load.** It counted the last parts and wrote the log, the table of contents (10,000 lines,
+  whose plain text the text hook derives in the same order) and the deletions of earlier parts:
+  12.4 s on a busy host, beyond the kernel's 10 s per module call (`module.timeout`). Counting
+  steps of 2,000 parts took up to 14 s under the same load.
+
+### Changed
+
+- `finishUnpack` counts 1,000 parts per call (2 query pages of 500; 2,000 before). The hook
+  `onUnpackDetached` still counts up to 2,000 parts in its one call.
+- For an archive of more than 500 parts the call that ends the count no longer writes the log: it
+  writes only its deletions of earlier parts and answers `more` with a `next` that carries
+  `counted: true`. The call with that `next` counts nothing; it writes the log and the table of
+  contents and answers `more` with a `next` that carries `close: true`, as before; the call after
+  it only detaches the work type. Such an archive takes one call more than in 0.7.0-alpha.27; an
+  archive of 10,000 parts takes 12 calls (10 counting calls, the log, the close). When the call
+  that ends the count finds no new part (the previous page was full and this one is empty), it
+  writes the log itself, so the answer after an unchanged `counted` always carries `close`.
+  Archives of at most 500 parts end in one call, as before.
+- A `next` carries exactly one of `after`, `counted: true` and `close: true`; any other `next`, or
+  `counted` with another value than `true`, is refused with `dms.bad_params` (`param: "next"`).
+
 ## 0.7.0-alpha.27 (2026-12-28)
 
 Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no new call shape.

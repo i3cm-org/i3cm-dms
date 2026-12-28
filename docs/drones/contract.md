@@ -602,6 +602,7 @@ The other cases, in short:
 | 0.7.0-alpha.25 (2026-12-28) | No change of the calls. `finishUnpack` records the parts of earlier content it leaves in place in `dms:UnpackLog` (`unpackKept`, `unpackKeptMore`); the end of the order lets them pass without asking the kernel, so a part held by a reference (such as a binder's) no longer makes `finishUnpack` fail with `dms.archive_earlier_parts`. Known limit with kernel 0.13.0-beta.3: inside a transaction such a part may be deleted and the transaction refused at `end` (`object.referenced`), see section 9. |
 | 0.7.0-alpha.26 (2026-12-28) | No new call shape; archives of more than about 6,000 files need drones 0.7.4 or later (an older drone stops after about one call per 5,000 files). Section 9.4: `finishUnpack` counts 2,000 parts per call (was 5,000), and an archive of more than 500 parts ends in one more call: the call that ends the count writes the log and answers `more` with a `next` that carries `close: true`; the call with that `next` only detaches the work type (bound to the log of its run: `next` carries the log's `at`, and a log whose `partCount`, `byteCount` or `at` differ gives `dms.bad_params`). A drone that follows `more` and `next` as before needs no change. The end of an order or transaction (`checkArchives`) no longer reads the parts the module's carrier created in it: a transaction of 10,000 parts no longer runs out of time at `end` in that hook. |
 | 0.7.0-alpha.27 (2026-12-28) | No change of the calls. Fixes 0.7.0-alpha.26: the close (`next` with `close: true`) was always refused with `dms.bad_params`, because the time in `next` was compared with the log's `at` as text and the kernel spells a stored time its own way; the two are now compared as instants. |
+| 0.7.0-alpha.28 (2026-12-28) | No new call shape a drone must know: a drone that follows `more` and `next` unchanged needs no change. Section 9.4: `finishUnpack` counts 1,000 parts per call (was 2,000), and for an archive of more than 500 parts the call that ends the count no longer writes the log: it answers `more` with a `next` that carries `counted: true`, and the call with that `next` writes the log and answers the `next` with `close: true` as before, so such an archive takes one call more. A `next` carries exactly one of `after`, `counted` and `close`. Fixes `module.timeout` of the call that ended the count of 10,000 parts under load. Section 9.4 also notes the time limit of the end of an explicit transaction for large archives. |
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
 | 0.6.0-alpha.5 | Section 4, `addParts`: an entry without `ticket` is a query (`path`, `sha256`, `size`, `mediaType`, `filename`?), answered `kept: true` (confirmed for the current run) or `needsUpload: true`; nothing created or deleted for it; uploads and queries mix in one call of at most 50 entries; an older `dms` refuses a query with `dms.bad_params`, `param` `ticket`. Section 6: new content no longer waits for a drone's lock (the known limit of 0.6.0-alpha.4 is gone): the record is stale, the drone on the earlier content gets `dms.content_changed`, the work lists offer the record by the document's mark `contentPending`, and the next call with the current content resets it. The mark is set and emptied by the module only (`dms.document_managed`). A record taken by the mark for a tool family that does not handle the current media type is answered `done: "content_changed"` (reset, nothing stored), a stale archive inside an unfinished one `done: "archive_waiting"`. Answers of `addParts` keep the order of `parts`; a query's `size` and `mediaType` are checked but not compared, a confirmed part counts with its stored size; a call of queries only resets a stale record and opens an attempt (a new version of the record), one that changes nothing writes nothing; `finishUnpack` `ok` only after every `needsUpload` entry is uploaded. |
@@ -871,14 +872,20 @@ earlier content were left, with `referenced.more: true`:
 - `{"id", "partsDeleted", "partsMore": true}`: parts of earlier content were deleted (at most 50
   objects per call) and nothing else was written; send the same call again.
 - `{"id", "more": true, "next": {…}, "counted", "partsDeleted"?}` (since 0.7.0-alpha.11): the
-  parts of the current content are being counted, 2,000 per call (4 pages of 500; 5,000 up to
-  0.7.0-alpha.25); `counted` is the number so far, `partsDeleted` the parts of earlier content
-  deleted so far. Send the same call again with `next` set to the answer's `next`, unchanged,
-  until an answer comes without `more`; the last answer's `partsDeleted` is the sum over these
-  calls. Only the call that ends the count writes the log; for an archive of more than 500 parts
-  (since 0.7.0-alpha.26) that call still answers `more` (its `next` carries `close: true`), and the
-  next call only detaches the work type, so that the kernel's checks after the detach have a call
-  of their own. Repeating a call with the same `next` (after a lost answer) gives the same answer;
+  parts of the current content are being counted, 1,000 per call (2 pages of 500; 2,000 up to
+  0.7.0-alpha.27, 5,000 up to 0.7.0-alpha.25); `counted` is the number so far, `partsDeleted` the
+  parts of earlier content deleted so far. Send the same call again with `next` set to the
+  answer's `next`, unchanged, until an answer comes without `more`; the last answer's
+  `partsDeleted` is the sum over these calls. The content of `next` is the module's own state: a
+  drone neither reads nor changes it. For an archive of at most 500 parts the call that ends the
+  count writes the log and ends the work. For an archive of more than 500 parts the work ends in
+  two more answers with `more`: the call that ends the count writes no log (since
+  0.7.0-alpha.28; its `next` carries `counted: true`), the call with that `next` counts nothing
+  and writes the log and the table of contents (its `next` carries `close: true`, since
+  0.7.0-alpha.26), and the call after it only detaches the work type, so that the kernel's checks
+  after the detach have a call of their own. When the call that ends the count finds no new part
+  (the page before was full, this one is empty), it writes the log itself and its `next` carries
+  `close: true`: an answer whose `counted` did not grow always carries `close`. Repeating a call with the same `next` (after a lost answer) gives the same answer;
   a repeated closing call after a lost answer meets the closed archive (`dms.unpack_closed`), as a
   repeated last call always did. Every call looks for parts of earlier content first and deletes them, and
   `empty` is checked against the parts the archive has, whatever `next` says. A `next` of other
@@ -896,11 +903,15 @@ inside a transaction, where every call joins it. Up to 0.7.0-alpha.10 `finishUnp
 part of the archive one by one to find those of earlier content and counted at most 10,000 parts
 in one call (the note `count.partial` beyond): from about 1,500 parts it ran out of time. Since
 0.7.0-alpha.11 the parts of earlier content are found by a query and only they are read, and the
-count goes in steps (2,000 parts since 0.7.0-alpha.26, 5,000 before: on a slow host a step of
-5,000 took 6 to 10 s): an archive of 10,000 parts takes six calls to finish (five counting
-steps, the last of which writes the log, and the detach), each with a bounded cost (at most 4
-queries of 500 parts and the search for earlier parts; the closing call no query), and nothing is
-written but the deletions of earlier parts until the log. Inside a transaction the calls add no objects beyond the deletions, the log,
+count goes in steps (1,000 parts since 0.7.0-alpha.28, 2,000 since 0.7.0-alpha.26, 5,000 before:
+on a slow host a step of 5,000 took 6 to 10 s, and under load a step of 2,000 up to 14 s): an
+archive of 10,000 parts takes twelve calls to finish (ten counting steps, the log, the detach;
+one more counting step when the last page of the count is full and the kernel still answers a
+`next`), each with a bounded cost (at most 2 queries of 500 parts and the search for earlier
+parts; the call that writes the log no count query, the closing call no query), and nothing is
+written but the deletions of earlier parts until the log. Up to 0.7.0-alpha.27 the call that
+ended the count also wrote the log and the table of contents, and at 10,000 parts it took 12.4 s
+under load and failed with `module.timeout`. Inside a transaction the calls add no objects beyond the deletions, the log,
 `md` and the detach.
 
 **Limit: at most 10,000 parts per archive, with or without a transaction** (since 0.7.0-alpha.14;
@@ -932,6 +943,12 @@ end 170 s). So:
   hook its own 10 s: the end of a transaction of 5,000 parts took 68 s on an empty tenant, of
   10,000 parts 170 s on the tenant above. A drone keeps one transaction to at most 10,000 parts,
   the same limit as without one, and waits at least 300 s for its end.
+- **Large archives without a transaction (operational hint).** Inside an explicit transaction the
+  current kernels cap the whole end of the transaction at 300 s, the kernel's own work after the
+  hooks included. With such a kernel, unpack an archive of more than about 3,000 files without an
+  explicit transaction: each call of `addParts` and `finishUnpack` is then bounded on its own. A
+  later kernel release is to lift this cap; until then a drone that unpacks in a transaction keeps
+  large archives out of it.
 
 The limit goes up once the kernel's detach no longer checks every part of the whole.
 
