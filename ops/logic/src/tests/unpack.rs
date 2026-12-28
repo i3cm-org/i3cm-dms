@@ -1213,32 +1213,64 @@ fn many(n: usize) -> Vec<Value> {
         .collect()
 }
 
-/// More parts than one call counts (10 pages of 500): the answers carry `more` and `next` and
-/// write nothing until the last call, which counts every part and writes the log; a repeat with
-/// the same `next` (a lost answer) gives the same answer.
+/// Calls `finishUnpack` with `p`, and again with the `next` of each answer with `more` (the same
+/// call for `partsMore`), until an answer without either: the answers in order.
+fn finish_through(caller: &Fake, system: &Fake, p: &Value) -> Vec<Value> {
+    let mut p = p.clone();
+    let mut out = vec![];
+    for _ in 0..100 {
+        let a = finish_unpack(caller, system, &p, NOW).unwrap();
+        out.push(a.clone());
+        if a["more"] == true {
+            p["next"] = a["next"].clone();
+        } else if a["partsMore"] != true {
+            return out;
+        }
+    }
+    panic!("finishUnpack does not end: {out:?}");
+}
+
+/// More parts than one call counts (4 pages of 500): the answers carry `more` and `next` and
+/// write nothing until the count is through; a repeat with the same `next` (a lost answer) gives
+/// the same answer. A large archive (more than 500 parts) gets its log in the call that ends the
+/// count and its work type detached in a call of its own (since 0.7.0-alpha.26).
 #[test]
 fn a_large_archive_is_counted_over_several_calls() {
-    let n = 2 * 5000 + 2001;
-    let (caller, system) = hosts(archive("application/zip", &["p000000"]), many(n));
+    let n = 6 * 2000 + 1;
+    let (caller, mut system) = hosts(archive("application/zip", &["p000000"]), many(n));
+    system.live = true;
     let first = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
     assert_eq!(first["more"], true, "{first}");
-    assert_eq!(first["counted"], 5000, "{first}");
-    assert_eq!(first["next"]["parts"], 5000, "{first}");
+    assert_eq!(first["counted"], 2000, "{first}");
+    assert_eq!(first["next"]["parts"], 2000, "{first}");
     assert!(system.ops().is_empty(), "nothing written while counting");
     let mut p = finish("ok");
     p["next"] = first["next"].clone();
     let second = finish_unpack(&caller, &system, &p, NOW).unwrap();
-    assert_eq!(second["counted"], 10000, "{second}");
+    assert_eq!(second["counted"], 4000, "{second}");
     // the same call again, as after a lost answer
     assert_eq!(finish_unpack(&caller, &system, &p, NOW).unwrap(), second);
     assert!(system.ops().is_empty());
     p["next"] = second["next"].clone();
-    let last = finish_unpack(&caller, &system, &p, NOW).unwrap();
-    assert_eq!(last, json!({ "id": ID, "parts": n, "bytes": n * 10 }), "{last}");
-    let attach = system.ops().into_iter().find(|o| o["type"] == UNPACK_LOG).unwrap();
+    let rest = finish_through(&caller, &system, &p);
+    assert_eq!(rest.len(), 6, "four more counts, the log, the detach: {rest:?}");
+    let logged = &rest[4];
+    assert_eq!(logged["more"], true, "{logged}");
+    assert_eq!(
+        logged["next"],
+        json!({ "sha256": "abc", "close": true, "parts": n, "bytes": n * 10 })
+    );
+    let last = rest.last().unwrap();
+    assert_eq!(last, &json!({ "id": ID, "parts": n, "bytes": n * 10 }), "{last}");
+    let ops = system.ops();
+    let attach = ops.iter().find(|o| o["type"] == UNPACK_LOG).unwrap();
     assert_eq!(attach["values"]["partCount"], json!(n));
     assert!(attach["values"]["notes"].is_null(), "no count.partial any more: {attach}");
-    assert!(system.ops().iter().any(|o| o["op"] == "detach" && o["type"] == UNPACK_PENDING));
+    // the last order is the detach alone
+    assert_eq!(
+        system.orders.borrow().last().unwrap(),
+        &json!([{ "op": "detach", "id": ID, "type": UNPACK_PENDING }])
+    );
 }
 
 /// A `next` of other content, or not of the module's form, is refused before anything is read.
@@ -1271,13 +1303,23 @@ fn finishing_reads_no_part_one_by_one() {
     let ids: Vec<&str> = parts.iter().map(|p| p["id"].as_str().unwrap()).collect();
     let mut view = archive("application/zip", &ids);
     view["referencesTruncated"] = json!(["parts"]);
-    let (caller, system) = hosts(view, parts);
-    let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
-    assert_eq!(out["parts"], n, "{out}");
+    let (caller, mut system) = hosts(view, parts);
+    system.live = true;
+    let mut queries = 0;
+    let mut p = finish("ok");
+    loop {
+        let out = finish_unpack(&caller, &system, &p, NOW).unwrap();
+        let now = system.queries.borrow().len();
+        assert!(now - queries <= 8, "{} queries in one call", now - queries);
+        queries = now;
+        if out["more"] != true {
+            assert_eq!(out["parts"], n, "{out}");
+            break;
+        }
+        p["next"] = out["next"].clone();
+    }
     let gets = system.trace.borrow().iter().filter(|t| t.starts_with("get p")).count();
     assert_eq!(gets, 0, "parts read one by one");
-    let queries = system.queries.borrow().len();
-    assert!(queries <= 12, "{queries} queries");
 }
 
 /// A `next` handed in at the start (stale, or not from the module) skips neither the deletion of
@@ -1372,10 +1414,12 @@ fn a_large_archive_is_finished_inside_one_order() {
         assert_eq!(first["partsDeleted"], 2, "{first}");
         let mut p = finish("ok");
         p["next"] = first["next"].clone();
-        finish_unpack(&caller, &system, &p, NOW)
+        Ok(finish_through(&caller, &system, &p))
     })
     .unwrap();
-    assert_eq!(out["parts"], n, "{out}");
+    let last = out.last().unwrap();
+    assert_eq!(last["parts"], n, "{last}");
+    assert_eq!(last["partsDeleted"], 2, "{last}");
     let ops = system.ops();
     assert!(ops.contains(&json!({ "op": "delete", "id": "old-1" })) && ops.contains(&json!({ "op": "delete", "id": "old-2" })));
     assert!(ops.iter().any(|o| o["type"] == UNPACK_LOG));
@@ -1454,10 +1498,10 @@ fn a_discarded_failure_leaves_a_log_the_hook_takes() {
 #[test]
 fn the_detach_hook_notes_a_partial_count() {
     let after_discard = without(archive("application/zip", &["p000000"]), UNPACK_PENDING);
-    let (_, system) = hosts(after_discard, many(5001));
+    let (_, system) = hosts(after_discard, many(2001));
     crate::on_unpack_detached(&system, &detached(UNPACK_PENDING), NOW).unwrap();
     let attach = system.ops().into_iter().find(|o| o["type"] == UNPACK_LOG).unwrap();
-    assert_eq!(attach["values"]["partCount"], 5000);
+    assert_eq!(attach["values"]["partCount"], 2000);
     assert_eq!(
         attach["values"]["notes"],
         json!([{ "code": "discarded" }, { "code": crate::unpack::NOTE_COUNT_PARTIAL }])
@@ -2305,7 +2349,7 @@ fn finishing_over_several_calls_records_the_kept_part_in_the_last() {
         .map(|i| stored(&format!("a-old{i:02}"), &format!("old{i}.pdf"), &hex('c'), Some("old"), false))
         .collect();
     parts.push(stored("b-ref", "ref.pdf", &hex('b'), Some("old"), false));
-    let current = 5000 + 1;
+    let current = 2000 + 1;
     parts.extend(many(current));
     let ids: Vec<String> = parts.iter().map(|p| p["id"].as_str().unwrap().to_string()).collect();
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
@@ -2327,13 +2371,18 @@ fn finishing_over_several_calls_records_the_kept_part_in_the_last() {
     let second = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
     assert_eq!(second["more"], true, "{second}");
     assert_eq!(second["partsDeleted"], 10, "{second}");
-    assert_eq!(second["counted"], 5000, "{second}");
+    assert_eq!(second["counted"], 2000, "{second}");
     no_log(&system);
-    // the last count writes the log
+    // the last count writes the log, the call after it detaches the work type
     let mut p = finish("ok");
     p["next"] = second["next"].clone();
+    let logged = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(logged["next"]["close"], true, "{logged}");
+    assert_eq!(logged["partsDeleted"], 10, "the calls with next: {logged}");
+    p["next"] = logged["next"].clone();
     let last = finish_unpack(&caller, &system, &p, NOW).unwrap();
     assert_eq!(last["parts"], current, "{last}");
+    assert_eq!(last["partsDeleted"], 10, "{last}");
     assert_eq!(last.get("more"), None, "{last}");
     let mut deleted = crate::blocked::deleted_ids(&system.ops());
     deleted.sort();
@@ -2353,4 +2402,208 @@ fn finishing_over_several_calls_records_the_kept_part_in_the_last() {
     system.blockers_asked.borrow_mut().clear();
     assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
     assert!(system.blockers_asked.borrow().is_empty(), "{:?}", system.blockers_asked.borrow());
+}
+
+// --- cost per call for 10,000 parts (since 0.7.0-alpha.26) -------------------------------------
+
+/// The reads of single objects so far.
+fn gets(system: &Fake) -> usize {
+    system.trace.borrow().iter().filter(|t| t.starts_with("get ")).count()
+}
+
+/// `finishUnpack` of an archive of 10,000 parts goes over several calls, each with a bounded
+/// number of host calls whatever the size of the archive: no part read one by one, at most 4
+/// query pages of the count plus the search for earlier parts and the frozen ones. The call that
+/// ends the count writes the log; the last call writes the detach alone and asks nothing. The end
+/// of each order (`checkArchives`) reads the archive and a page of earlier parts, no part.
+#[test]
+fn ten_thousand_parts_finish_in_bounded_calls() {
+    let n = 10_000;
+    let mut view = archive("application/zip", &["p000000"]);
+    view["referencesTruncated"] = json!(["parts"]);
+    let (caller, mut system) = hosts(view, many(n));
+    system.live = true;
+    let mut p = finish("ok");
+    let mut answers = vec![];
+    for _ in 0..20 {
+        let (q0, g0, o0) = (system.queries.borrow().len(), gets(&system), system.orders.borrow().len());
+        let out = finish_unpack(&caller, &system, &p, NOW).unwrap();
+        let (q, g, o) = (
+            system.queries.borrow().len() - q0,
+            gets(&system) - g0,
+            system.orders.borrow().len() - o0,
+        );
+        assert!(
+            q <= crate::unpack::COUNT_PAGES_PER_CALL + 3,
+            "{q} queries in call {}",
+            answers.len()
+        );
+        assert!(g <= 2, "{g} reads in call {}", answers.len());
+        assert!(o <= 1, "{o} orders in call {}", answers.len());
+        // the end of the order, as the kernel runs it after a call that wrote
+        if o == 1 {
+            let (q0, g0) = (system.queries.borrow().len(), gets(&system));
+            let hook = json!({ "phase": "transaction", "type": DOC,
+                               "changed": [{ "id": ID, "kinds": ["attach", "detach", "part"], "deleted": false, "by": CARRIER_ACCOUNT }] });
+            assert_eq!(check_archives(&system, &hook).unwrap(), json!({ "checked": 1 }));
+            let (q, g) = (system.queries.borrow().len() - q0, gets(&system) - g0);
+            assert!(q <= crate::archives::EARLIER_PAGES && g <= 1, "hook: {q} queries, {g} reads");
+        }
+        answers.push(out.clone());
+        if out["more"] != true {
+            break;
+        }
+        p["next"] = out["next"].clone();
+    }
+    assert_eq!(
+        answers.len(),
+        6,
+        "five counts (the last writes the log) and the detach: {answers:?}"
+    );
+    assert_eq!(answers[4]["next"]["close"], true, "{}", answers[4]);
+    assert_eq!(answers[5], json!({ "id": ID, "parts": n, "bytes": n * 10 }));
+    assert_eq!(system.orders.borrow().len(), 2, "the log, then the detach");
+    assert_eq!(
+        system.orders.borrow()[1],
+        json!([{ "op": "detach", "id": ID, "type": UNPACK_PENDING }])
+    );
+    let none = system.trace.borrow().iter().filter(|t| t.starts_with("get p")).count();
+    assert_eq!(none, 0, "parts read one by one");
+}
+
+/// A small archive is still finished in one call: the log and the detach in one order.
+#[test]
+fn a_small_archive_finishes_in_one_call() {
+    let (caller, system) = hosts(archive("application/zip", &["p000000"]), many(500));
+    let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert_eq!(out, json!({ "id": ID, "parts": 500, "bytes": 5000 }));
+    let orders = system.orders.borrow();
+    assert_eq!(orders.len(), 1);
+    assert!(
+        orders[0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["op"] == "detach" && o["type"] == UNPACK_PENDING)
+    );
+}
+
+/// A `next` with `close` is taken only when the archive carries the log of its current content.
+#[test]
+fn a_close_without_the_log_is_refused() {
+    let (caller, system) = hosts(archive("application/zip", &[]), vec![]);
+    let mut p = finish("ok");
+    p["next"] = json!({ "sha256": "abc", "close": true, "parts": 600, "bytes": 6000 });
+    let e = finish_unpack(&caller, &system, &p, NOW).unwrap_err();
+    assert!(e.contains("\"dms.bad_params\"") && e.contains("\"next\""), "{e}");
+    for close in [json!(false), json!("yes")] {
+        p["next"] = json!({ "sha256": "abc", "close": close, "parts": 600, "bytes": 6000 });
+        let e = finish_unpack(&caller, &system, &p, NOW).unwrap_err();
+        assert!(e.contains("\"dms.bad_params\""), "{close}: {e}");
+    }
+    assert!(system.ops().is_empty());
+    // with the log, the close only detaches and answers what next carries
+    let logged = with_type(archive("application/zip", &[]), UNPACK_LOG, json!({ "sha256": "abc" }));
+    let (caller, system) = hosts(logged, vec![]);
+    p["next"] = json!({ "sha256": "abc", "close": true, "parts": 600, "bytes": 6000, "deleted": 3, "kept": 2 });
+    let out = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(
+        out,
+        json!({ "id": ID, "parts": 600, "bytes": 6000, "partsDeleted": 3, "partsKept": 2 })
+    );
+    assert_eq!(system.ops(), vec![json!({ "op": "detach", "id": ID, "type": UNPACK_PENDING })]);
+    assert!(system.queries.borrow().is_empty(), "{:?}", system.queries.borrow());
+}
+
+/// The end of a transaction that stored 10,000 parts (the kernel pages `changed` by 100): the parts
+/// the module's carrier created alone are not read, only the archive is; each call stays bounded.
+/// A document written by someone else in the order, a clone (the cloner and the carrier), or an
+/// entry without `by` is still read.
+#[test]
+fn the_hook_reads_no_part_the_module_created() {
+    let n = 10_000;
+    let logged = with_type(
+        without(archive("application/zip", &["p000000"]), UNPACK_PENDING),
+        UNPACK_LOG,
+        json!({ "sha256": "abc" }),
+    );
+    let (_, system) = hosts(logged, many(n));
+    let mut entries = vec![json!({ "id": ID, "kinds": ["attach", "detach", "part"], "deleted": false,
+                                    "by": ["acct-drone", CARRIER_ACCOUNT] })];
+    entries.extend(
+        (0..n)
+            .map(|i| json!({ "id": format!("p{i:06}"), "kinds": ["create", "content", "link"], "deleted": false, "by": CARRIER_ACCOUNT })),
+    );
+    let mut checked = 0;
+    for (page, chunk) in entries.chunks(100).enumerate() {
+        let (q0, g0) = (system.queries.borrow().len(), gets(&system));
+        let hook = json!({ "phase": "transaction", "type": DOC, "changed": chunk, "page": page, "pages": n / 100 + 1 });
+        checked += check_archives(&system, &hook).unwrap()["checked"].as_i64().unwrap();
+        let (q, g) = (system.queries.borrow().len() - q0, gets(&system) - g0);
+        assert!(g <= 1 && q <= crate::archives::EARLIER_PAGES, "page {page}: {g} reads, {q} queries");
+    }
+    assert_eq!(checked, 1);
+    assert_eq!(gets(&system), 1, "the archive only");
+
+    // written by others: read
+    for by in [json!("acct-clerk"), json!(["acct-clerk", CARRIER_ACCOUNT]), Value::Null] {
+        let g0 = gets(&system);
+        let mut e = json!({ "id": "p000001", "kinds": ["create", "content"], "deleted": false });
+        if !by.is_null() {
+            e["by"] = by.clone();
+        }
+        let hook = json!({ "phase": "transaction", "type": DOC, "changed": [e] });
+        assert_eq!(check_archives(&system, &hook).unwrap(), json!({ "checked": 0 }));
+        assert_eq!(gets(&system) - g0, 1, "{by}");
+    }
+    // the archive itself created by the carrier alone is trusted: its content hook armed it
+    let g0 = gets(&system);
+    let hook = json!({ "phase": "transaction", "type": DOC,
+                       "changed": [{ "id": ID, "kinds": ["create", "content"], "deleted": false, "by": [CARRIER_ACCOUNT] }] });
+    assert_eq!(check_archives(&system, &hook).unwrap(), json!({ "checked": 0 }));
+    assert_eq!(gets(&system), g0);
+}
+
+/// Rule 2 reads at most 50 parts of earlier content and images one by one; what lies beyond passes.
+/// Here every part is kept by an open task on its last image (30 images each): the first part
+/// takes 31 reads, the second reaches the limit, and the archive passes.
+#[test]
+fn the_earlier_parts_check_reads_a_bounded_number() {
+    let mut parts = vec![];
+    let mut images = vec![];
+    for i in 0..20 {
+        let pid = format!("old-{i:02}");
+        let imgs: Vec<String> = (0..30).map(|k| format!("img-{i:02}-{k:02}")).collect();
+        let mut v = stored(&pid, &format!("o{i}.pdf"), &hex('a'), Some("old"), false);
+        v["references"]["images"] = json!(imgs);
+        parts.push(v);
+        for (k, img) in imgs.iter().enumerate() {
+            let iv = json!({ "id": img, "types": [{ "type": "dms:Image" }], "parts": [{ "type": "dms:Image", "attributes": {} }] });
+            images.push(if k == 29 { with_open_task(iv, None) } else { iv });
+        }
+    }
+    let ids: Vec<String> = parts.iter().map(|p| p["id"].as_str().unwrap().to_string()).collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let logged = with_type(
+        without(archive("application/zip", &refs), UNPACK_PENDING),
+        UNPACK_LOG,
+        json!({ "sha256": "abc" }),
+    );
+    let (_, mut system) = hosts(logged, parts);
+    for iv in images {
+        system.views.insert(iv["id"].as_str().unwrap().into(), iv);
+    }
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+    assert!(gets(&system) <= 1 + crate::archives::EARLIER_READS, "{} reads", gets(&system));
+    // a part whose images carry no task is named within the limit
+    let mut plain = stored("old-x", "x.pdf", &hex('a'), Some("old"), false);
+    plain["references"]["images"] = json!(["img-x"]);
+    let logged = with_type(
+        without(archive("application/zip", &["old-x"]), UNPACK_PENDING),
+        UNPACK_LOG,
+        json!({ "sha256": "abc" }),
+    );
+    let (_, system) = hosts(logged, vec![plain]);
+    let e = check_archives(&system, &changed(&[ID])).unwrap_err();
+    assert_eq!(err_id(&e), "dms.archive_earlier_parts", "{e}");
 }

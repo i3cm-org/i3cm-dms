@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::loose::is_loose_of;
 use crate::unpack::is_archive;
-use crate::view::{all_ends, attribute, content_sha, has_type, is_frozen, is_mail, listed, media_type};
+use crate::view::{attribute, content_sha, has_type, is_frozen, is_mail, listed, media_type};
 use crate::{
     DOCUMENT, END_CONTAINER, END_CONTAINER_OF, END_IMAGES, Host, UNPACK, UNPACK_FAILURE, UNPACK_LOG, UNPACK_PENDING, UNPACK_RECORD, error,
     quote,
@@ -230,8 +230,20 @@ pub fn pending_for(id: &str, view: &Value, sha: &str) -> Option<Value> {
 ///
 /// Otherwise it refuses the order with `dms.archive_without_work` or `dms.archive_earlier_parts`.
 /// Documents it cannot read are passed over. Answers `{checked}`: the archives judged.
+///
+/// **Cost** (since 0.7.0-alpha.26): a document the order created and that only the module's first
+/// carrier wrote in it (`kinds` with `create`, `by` that carrier alone, see [`own_create`]) is not
+/// read: the module's own operations arm what they create (`addParts` stores parts with the
+/// archive's hash, the content hook gives an archive among them its work). So the end of an order
+/// or a transaction that stores thousands of parts reads none of them; up to 0.7.0-alpha.25 it read
+/// every one (in a transaction of 10,000 parts that took minutes and ran out of time). Each archive
+/// judged costs a bounded number of host calls, whatever its parts: one read, at most one query for
+/// a record of an earlier version, and [`earlier_part`] (at most [`EARLIER_PAGES`] queries and
+/// [`EARLIER_READS`] reads). Every other changed document costs one read: at most 100 per call, as
+/// the kernel pages the list.
 pub fn check_archives(system: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut checked = 0;
+    let mut me: Option<String> = None;
     for entry in params.get("changed").and_then(Value::as_array).into_iter().flatten() {
         if entry.get("deleted").and_then(Value::as_bool) == Some(true) {
             continue;
@@ -239,6 +251,14 @@ pub fn check_archives(system: &dyn Host, params: &Value) -> Result<Value, String
         let Some(id) = entry.get("id").and_then(Value::as_str) else {
             continue;
         };
+        if is_create(entry) {
+            if me.is_none() {
+                me = Some(system.me()?);
+            }
+            if own_create(entry, me.as_deref().unwrap_or("")) {
+                continue;
+            }
+        }
         let view = match system.get(id) {
             Ok(v) => v,
             Err(e) if crate::is_not_found(&e) => continue,
@@ -275,6 +295,28 @@ pub fn check_archives(system: &dyn Host, params: &Value) -> Result<Value, String
     Ok(json!({ "checked": checked }))
 }
 
+/// Whether the entry of `changed` names a create.
+fn is_create(entry: &Value) -> bool {
+    entry
+        .get("kinds")
+        .and_then(Value::as_array)
+        .is_some_and(|k| k.iter().any(|x| x.as_str() == Some("create")))
+}
+
+/// Whether a document of `changed` was created in the order and written there by the account `me`
+/// (the module's first carrier, as the hook reads) alone: `by` that one id, or a list of it only.
+/// Without `by` (a kernel that names no writer) nothing is the module's own.
+pub fn own_create(entry: &Value, me: &str) -> bool {
+    if me.is_empty() || !is_create(entry) {
+        return false;
+    }
+    match entry.get("by") {
+        Some(Value::String(b)) => b == me,
+        Some(Value::Array(list)) => !list.is_empty() && list.iter().all(|b| b.as_str() == Some(me)),
+        _ => false,
+    }
+}
+
 /// Whether an archive is still in the state of a version before 0.7.0: an unpacking record, or the
 /// attached state of an earlier version.
 fn earlier_version(system: &dyn Host, id: &str, view: &Value) -> Result<bool, String> {
@@ -285,9 +327,12 @@ fn earlier_version(system: &dyn Host, id: &str, view: &Value) -> Result<bool, St
 }
 
 /// Pages of earlier parts [`earlier_part`] reads before it lets an archive pass.
-const EARLIER_PAGES: usize = 5;
+pub const EARLIER_PAGES: usize = 5;
 /// Parts per page in [`earlier_part`].
 const EARLIER_PAGE: usize = 10;
+/// Objects (parts of earlier content and their images) [`earlier_part`] reads one by one at most
+/// before it lets an archive pass (since 0.7.0-alpha.26).
+pub const EARLIER_READS: usize = 50;
 
 /// A part or loose part of archive `id` (`view`) that is not frozen, belongs to content other than
 /// `sha` and that the unpacking did not leave in place on purpose. Since 0.7.0-alpha.25 the hook
@@ -301,7 +346,9 @@ const EARLIER_PAGE: usize = 10;
 /// log without `unpackKept` (written before 0.7.0-alpha.25, or by `upgradeStock`) records nothing:
 /// only the task check applies, and a part held only by a reference is named until a new unpacking
 /// (`retry`) writes the record. Limit: the check looks at the first [`EARLIER_PAGES`] pages of
-/// [`EARLIER_PAGE`] parts of earlier content; what lies beyond passes.
+/// [`EARLIER_PAGE`] parts of earlier content and reads at most [`EARLIER_READS`] parts and images
+/// one by one (the images of a part only as its view lists them, not paged); what lies beyond
+/// passes.
 fn earlier_part(system: &dyn Host, id: &str, view: &Value, sha: &str) -> Result<Option<String>, String> {
     let current = log_sha(view) == Some(sha);
     if current && attribute(view, UNPACK_LOG, KEPT_MORE).and_then(Value::as_bool) == Some(true) {
@@ -324,6 +371,7 @@ fn earlier_part(system: &dyn Host, id: &str, view: &Value, sha: &str) -> Result<
     );
     let mut me: Option<String> = None;
     let mut after: Option<String> = None;
+    let mut reads = 0usize;
     for _ in 0..EARLIER_PAGES {
         let mut q = json!({ "where": filter, "limit": EARLIER_PAGE });
         if let Some(a) = &after {
@@ -340,6 +388,10 @@ fn earlier_part(system: &dyn Host, id: &str, view: &Value, sha: &str) -> Result<
             .filter(|p| !kept.contains(p))
             .collect();
         for part in ids {
+            if reads >= EARLIER_READS {
+                return Ok(None);
+            }
+            reads += 1;
             let pv = match system.get(part) {
                 Ok(v) => v,
                 Err(e) if crate::is_not_found(&e) => continue,
@@ -359,8 +411,15 @@ fn earlier_part(system: &dyn Host, id: &str, view: &Value, sha: &str) -> Result<
                     continue;
                 }
             }
-            if crate::task::open_task(&pv) || image_task(system, part, &pv)? {
+            if crate::task::open_task(&pv) {
                 continue;
+            }
+            match image_task(system, &pv, &mut reads) {
+                Some(Ok(true)) => continue,
+                Some(Ok(false)) => {}
+                Some(Err(e)) => return Err(e),
+                // out of reads: what lies beyond passes
+                None => return Ok(None),
             }
             return Ok(Some(part.to_string()));
         }
@@ -372,18 +431,29 @@ fn earlier_part(system: &dyn Host, id: &str, view: &Value, sha: &str) -> Result<
     Ok(None)
 }
 
-/// Whether an image of part `id` (`view`) carries an open task: the part goes with its images, so
-/// the unpacking keeps it.
-fn image_task(system: &dyn Host, id: &str, view: &Value) -> Result<bool, String> {
-    for image in all_ends(system, id, view, END_IMAGES)? {
+/// Whether an image of a part (`view`) carries an open task: the part goes with its images, so the
+/// unpacking keeps it. Reads the images the view lists (not paged further: a part whose view cuts
+/// its images short passes), each counted in `reads`; `None` when [`EARLIER_READS`] is reached
+/// before an answer.
+fn image_task(system: &dyn Host, view: &Value, reads: &mut usize) -> Option<Result<bool, String>> {
+    for image in listed(view, END_IMAGES) {
+        if *reads >= EARLIER_READS {
+            return None;
+        }
+        *reads += 1;
         match system.get(&image) {
-            Ok(iv) if crate::task::open_task(&iv) => return Ok(true),
+            Ok(iv) if crate::task::open_task(&iv) => return Some(Ok(true)),
             Ok(_) => {}
             Err(e) if crate::is_not_found(&e) => {}
-            Err(e) => return Err(e),
+            Err(e) => return Some(Err(e)),
         }
     }
-    Ok(false)
+    // more images than the view lists: not paged, the part passes
+    let truncated = view
+        .get("referencesTruncated")
+        .and_then(Value::as_array)
+        .is_some_and(|t| t.iter().any(|x| x.as_str() == Some(END_IMAGES)));
+    Some(Ok(truncated))
 }
 
 /// The code of the note in a log the module writes when `dms:UnpackPending` was detached without

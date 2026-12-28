@@ -779,8 +779,9 @@ per call (`partsMore: true`: the same call again). Since 0.7.0-alpha.11 they are
 on `archiveId` and `archiveSha256` (`not(archiveSha256 = <sha>)`, and `archiveSha256.empty()`,
 both `not(_frozen = true)`, a page of 50) and only they are read; the walk of
 `plan_delete_listed` checks each as before (bound by `container`, or a loose part by
-`containerOf` and `looseOf`). Then the parts of the current content are counted, 10 pages of 500
-per call (`COUNT_PAGES_PER_CALL`): with more left the call answers `more: true` and `next`
+`containerOf` and `looseOf`). Then the parts of the current content are counted, 4 pages of 500
+per call (`COUNT_PAGES_PER_CALL`; 10 pages up to 0.7.0-alpha.25, which took 6 to 10 s per call on
+a slow host): with more left the call answers `more: true` and `next`
 (`{sha256, after, parts, bytes, recursive?, limited?, deleted?}`, the count so far), writes
 nothing but deletions of earlier parts, and the same call with that `next` goes on; a repeat with
 the same `next` counts the same pages again. Every call looks for parts of earlier content first
@@ -801,6 +802,19 @@ current content whose content is that of the archive or of an archive above it (
 0.7.0-alpha.3; within the 100 notes), and, since 0.7.0-alpha.7, for each part that carries a log
 with `archive.recursive` (a circle of archives), and `{code: "archive.nesting_limit", path}` for
 each part that carries a log with that note.
+
+**Large archives end in a call of their own** (since 0.7.0-alpha.26). When the count is through
+and the archive has more than 500 parts of the current content (`CLOSE_APART`), the call writes
+the log, `md` and its deletions of earlier parts in one order but leaves `dms:UnpackPending` in
+place, and answers `more: true` with `next` `{sha256, close: true, parts, bytes, deleted?, kept?}`
+(`counted` the parts). The same call with that `next` only detaches the work type: it reads the
+archive (with the checks above) and writes the detach, nothing else, and answers `{id, parts,
+bytes, partsDeleted?, partsKept?}` from `next`. The kernel's checks after the detach grow with
+the parts of the archive; the last call leaves them its whole 10 s. A `next` with `close` while
+the archive carries no log of its current content is `dms.bad_params`. Host calls per call, for
+any number of parts: counting calls 4 query pages of 500 plus the search for earlier parts (2
+queries of 50 when there are none); the call that writes the log one more query (frozen parts
+kept) and one order; the closing call no query, one order.
 
 ### `finishEInvoice` (since 0.7.0-alpha.15, first form)
 
@@ -2582,7 +2596,23 @@ document that is an archive with content, not frozen and not deleted:
    that record. Every other part of earlier content is named, whatever it holds. A log written
    before 0.7.0-alpha.25 has no `unpackKept`: there only the task check applies, and a part held
    only by a reference is named until a `retry` unpacks the archive again. The check looks at the
-   first 50 parts of earlier content (5 pages of 10); what lies beyond passes.
+   first 50 parts of earlier content (5 pages of 10) and reads at most 50 parts and images one by
+   one (since 0.7.0-alpha.26; the images of a part only as its view lists them, a part whose view
+   cuts its images short passes); what lies beyond passes.
+
+**Cost** (since 0.7.0-alpha.26). A document the order created and that only the module's first
+carrier wrote in it (the entry's `kinds` has `create`, its `by` names that carrier alone) is not
+read: the module's own operations arm what they create (`addParts` stores parts with the
+archive's hash, the content hook gives an archive among them its work, an import by the module
+likewise). Up to 0.7.0-alpha.25 the hook read every changed document: at the end of a transaction
+that stored 10,000 parts that was 10,000 reads (in pages of 100) and ran out of time; every
+`addParts` order read its 50 new parts. Now such an order reads the archive and no part. An
+archive judged costs a bounded number of host calls, whatever its parts: one read, at most one
+query for the record of an earlier version, at most 5 queries of 10 and 50 reads for rule 2, and
+one `me()` per call. Any other changed document (written by someone else, or only changed) costs
+one read, at most 100 per call as the kernel pages the list. Looser than before: a document the
+module's carrier created alone is trusted to carry its work; a clone (written by the cloner as
+well) and a document someone else changed in the same order are still judged.
 
 ### Hook `onCloned` (since 0.7.0-alpha.16)
 
