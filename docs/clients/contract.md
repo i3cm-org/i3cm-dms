@@ -112,7 +112,7 @@ below it. Profiles are assigned by a tenant administrator
 | `dms:sourceAdmin` | admin | **deprecated since 0.7.0-alpha.3**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelAdmin`); not to be assigned, replace its assignments by `channelAdmin`. Up to 0.7.0-alpha.2 it read, wrote and created scan sources (`createScanSource`) |
 | `dms:reader` | reading | read documents, images and binders, and the deprecated scan sources |
 | `dms:sourceReader` | reading | **deprecated since 0.7.0-alpha.3**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelReader`); `upgradeStock` replaces its assignments at the rooms of channels by `channelReader`. Up to 0.7.0-alpha.2 it was assigned at a scan source's room and read the scan source too |
-| `dms:channelAdmin` (since 0.6.0-alpha.1) | admin | replaces `sourceAdmin`: read, write and create channels in the module room (scanners too); needed for `createChannel` and `setChannelState`. Since 0.6.0-alpha.2 it is the profile that names a channel's readers (which grants them) and deletes channels, through `deleteChannel` only; it is recognised by `create@dms:Channel` at the module room. Up to 0.7.0-alpha.2 it also created and deleted scan sources (`createScanSource`, `deleteScanSource`, both gone). |
+| `dms:channelAdmin` (since 0.6.0-alpha.1) | admin | replaces `sourceAdmin`: read, write and create channels in the module room (scanners too); needed for `createChannel` and `setChannelState`. Since 0.6.0-alpha.2 it is the profile that names a channel's readers (which grants them) and deletes channels, through `deleteChannel` only; it is recognised by `create@dms:Channel` at the module room. Since 0.8.0 it seats a channel's readers through `setChannelReaders` instead and reads the rooms in the module room (the channels' rooms with their seats). Up to 0.7.0-alpha.2 it also created and deleted scan sources (`createScanSource`, `deleteScanSource`, both gone). |
 | `dms:channelReader` (since 0.6.0-alpha.1) | reading | replaces `sourceReader`: read documents, images and the channel, assigned at a channel's room (since 0.7.0-alpha.3 at a scanner's room too). `dms:reader` does not read channels (they carry the ingesters' error texts and refused items). |
 | `dms:intakeResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the inbound channels (section 3.3): reads channels wherever they lie (also adopted channels outside the module room) and the accounts and groups named as readers; writes a channel's name, description, location and `state` (directly, or through `setChannelState`, which also ends the run of errors): it reports, pauses and retires channels. Since 0.6.0-alpha.2 it does not name readers: naming a reader grants it the reader profile, which is for channel admins (`dms.channel_managed`). Room, `kind`, `ingestTypes` and `ingestRooms` are written by the module only: writing them is refused with `dms.channel_managed`. |
 | `dms:preparationResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of rendering and unpacking: reads the records in the work room (with their earlier versions) and the documents and images they belong to. Since 0.6.0-alpha.2 it calls `retry` for any document that has a record of that kind, without being a clerk. |
@@ -137,11 +137,12 @@ room (kind `dms:channel`). `channelReaders` is derived from the seat and read on
 unlink answers the kernel's `attribute.derived`. A channel admin seats and unseats a reader with
 `setChannelReaders {room, seat: "readers", holder, change: "add" | "remove"}` -> `{channel,
 readers}`: only at a channel the module made (`dms.channel_managed` otherwise, and without
-`dms:channelAdmin`), only a holder the caller reads (`object.not_found` otherwise). For an agent
-a person invited the kernel refuses the seating (404 `grant.reserved`, `params.reason:
-"delegated"`), and the operation answers that refusal unchanged; such an agent as holder gets
-`seat.holder_invalid` (`params.reason: "delegated"`). Seating twice or unseating a
-holder not seated writes nothing. The module no longer makes or ends assignments;
+`dms:channelAdmin`), only a holder the caller reads (`object.not_found` naming the holder
+otherwise; the account of an agent a person invited is never readable, so such an agent is never
+a reader). An agent a person invited as the caller gets `object.not_found` for the holder (the
+operation asks the kernel whether the caller reads the holder, and the kernel answers no for such
+a caller), or `dms.channel_managed` without `dms:channelAdmin`; nothing is written. Seating twice
+or unseating a holder not seated writes nothing. The module no longer makes or ends assignments;
 the paragraphs below describe versions up to 0.7.
 
 **Since 0.6.0-alpha.2:** the module makes the assignments of the reader profiles itself: each

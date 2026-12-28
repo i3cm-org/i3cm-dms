@@ -1567,6 +1567,9 @@ fn module_declares_channels() {
     // deprecated scan sources any more, and the former name has no rights
     assert!(profile("channelAdmin").contains(r#"art: ["read", "write", "create"], types: ["dms:Channel"], room: "dms" }"#));
     assert!(!profile("channelAdmin").contains("dms:ScanSource"));
+    // channel admins read the rooms of the channels (the seats of a channel's room), there only
+    assert!(profile("channelAdmin").contains(r#"{ sign: "+", art: ["read"], types: ["base:Room"], room: "dms" }"#));
+    assert!(!profile("channelAdmin").contains(r#"types: ["base:Room"], room: "root""#));
     let rights = |name: &str| {
         let p = profile(name);
         p[p.find("rights: [").unwrap()..].to_string()

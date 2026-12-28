@@ -16,10 +16,11 @@ current state is:
   holds `create@dms:Channel` at the module room (`dms.channel_managed` otherwise), the channel
   belongs to the module (its room lies directly under the module room; `dms.channel_managed` for
   an adopted channel, `dms.bad_params` for a room that is no channel's), the caller reads the
-  holder (asked of the kernel for the caller; `object.not_found` otherwise). For an agent a
-  person invited the kernel refuses `seat` and `unseat` (`grant.reserved`, 404, reason
-  `delegated`); the operation passes that refusal on unchanged. Such an agent as holder is refused
-  by the kernel as well (`seat.holder_invalid`, reason `delegated`). Seating twice or unseating a
+  holder (`may-caller(holder, read)`; `object.not_found` naming the holder otherwise, also for
+  the account of an agent a person invited, which lies where nobody reads it). An agent a person
+  invited as the caller is refused by the operation itself: `may-caller` is always false for such
+  a caller, so it answers `object.not_found` for the holder (`dms.channel_managed` before that
+  when the agent lacks `create@dms:Channel`) and sends no order. Seating twice or unseating a
   holder not seated writes nothing. The seat `einvoice` (accounts, profile `readsEInvoices`) is
   granted directly by an administrator (`POST /v1/rooms/{id}/seats/einvoice/holders`).
 - **`createChannel`** creates the room with `kind: "dms:channel"`; **`upgradeChannels`** (as
