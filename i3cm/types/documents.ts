@@ -1,5 +1,5 @@
-import { ns, defaultView, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, noClone, notClonable, weak, retries, failureContext, indexed, searchable, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, Struct, AnyObject } from "@i3cm/lib";
-import { Carrier, Room } from "@i3cm/base";
+import { ns, defaultView, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, noClone, notClonable, weak, retries, failureContext, indexed, searchable, partOf, inheritsRights, requires, seat, Ref, LocalDate, DateTime, Int, Enum, Struct, AnyObject } from "@i3cm/lib";
+import { Carrier, Room, Folder } from "@i3cm/base";
 
 /**
  * A document: binary content with its media type and file name (`_content.mediaType`,
@@ -448,10 +448,13 @@ export class Image {
  * - `ingestTypes`, `ingestRooms`: what an ingester must be allowed to do to deliver into the
  *   channel: create an object of every type in `ingestTypes` (empty: `dms:Document`) in every room
  *   in `ingestRooms` (room ids; empty: `channelRoom`). No read right is needed. Set by `dms:adoptChannel`.
- * - `channelReaders`: the accounts and groups meant to read the channel's documents; the right itself
- *   comes from an assignment of `dms:channelReader` at the channel's room. Weak: deleting an
- *   account or group ends the link (no link hook runs; its assignments end with it); also a
- *   group deleted by cascade, with its room.
+ * - `channelReaders` (read only since 0.8.0): the accounts and groups on the seat `readers` of the
+ *   channel's room (kind `dms:channel`), derived by the kernel from the seat (`@seat`); the right
+ *   comes from the seat's profile `dms:readsChannel`. Seated and unseated through
+ *   `dms:setChannelReaders`; a link or unlink is refused by the kernel (`attribute.derived`). At a
+ *   channel whose room has no kind of `dms` (an adopted channel, a scan source of an earlier
+ *   version) the kernel does not write it, and at a frozen channel it shows the holders when the
+ *   channel was frozen. Weak, as before.
  * - `state`: `active`, `paused` (an administrator stopped the inbound direction) or `retired` (out
  *   of use; its documents stay). `failing` is deprecated (since 0.7.0-alpha.1): versions up to
  *   0.6.0-alpha.5 set it at three error reports in a row; the module no longer sets it, the step
@@ -485,8 +488,7 @@ export class Image {
  *   documents already stored (`dms:retry` with `what: "einvoice"` does, per document); turning it
  *   off detaches nothing: work attached stays until it is finished or started again.
  * - Never cloned (`@notClonable`): the room takes one channel and each released document one, the
- *   readers' rights come from a link hook a clone does not run, and room, kind and ingest lists are
- *   the module's.
+ *   readers are the seat of the room, and room, kind and ingest lists are the module's.
  * - `formerRooms` (since 0.7.0-alpha.6): the rooms an adopted channel lay in before
  *   `dms:adoptChannel` moved it, while documents of the channel may still lie there by a placement
  *   of their own (from `dms:import`); emptied once they are through (`dms:adoptChannel` with `next`,
@@ -504,7 +506,7 @@ export class Channel {
   ingestRooms?: string[];
   formerRooms?: string[];
   einvoiceDetection?: boolean;
-  @weak channelReaders!: Ref<Carrier, "readableChannels">[];
+  @seat("channel", "readers") @weak channelReaders!: Ref<Carrier, "readableChannels">[];
   channelReleased!: Ref<Document, "releasedFrom", "0..1">[];
   @indexed state!: Enum<"active" | "paused" | "failing" | "retired">;
   failingSince?: DateTime;
@@ -575,17 +577,18 @@ export class ScanSource {
 }
 
 /**
- * A binder (file folder) that collects documents. The binder holds its documents in `items`, a
- * datum of the binder: filing a document into a binder needs the right to write the binder and to
- * read the document, also when the document is frozen, and gives the binder a new version, not
- * the document. Every document shows its binders at the opposite end `binders`. Files copied into
- * a binder's folder become documents in it; the drop links them at `items`, so it needs the right
- * to write the binder as well. A binder is never frozen: a frozen binder would fix `items` and keep
- * every document in it from being deleted.
+ * A binder (file folder) that collects documents: since 0.8.0 a folder type of the kernel
+ * (`extends base:Folder`, `folderTypes` in `module.ts`), with the same ids as before. Its name is
+ * the folder's `name` and its documents are the folder's `items`, a datum of the binder: filing a
+ * document needs the right to write the binder and to read the document, also when the document is
+ * frozen. The filing protects nothing: whoever may delete a document deletes it, and it leaves
+ * every binder. Every object shows its folders at the kernel's end `_folders` (the end `binders` of
+ * a document is gone). The kernel moved the values of `name` and `items` of earlier versions into
+ * the folder part (`nameFrom`, `itemsFrom`), also at binders frozen under 0.4. An upload into a
+ * binder goes to `dms:intoBinder`. Rights on `dms:Binder` cover its folder part. A binder is never
+ * frozen.
  */
 @ns("dms") @noFreeze @defaultView({ icon: "binder.svg", views: ["dms:binders"] })
-export class Binder {
-  @indexed name!: string;
+export class Binder extends Folder {
   description?: string;
-  items!: Ref<Document, "binders">[];
 }
