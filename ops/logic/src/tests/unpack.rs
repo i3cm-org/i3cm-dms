@@ -1258,7 +1258,7 @@ fn a_large_archive_is_counted_over_several_calls() {
     assert_eq!(logged["more"], true, "{logged}");
     assert_eq!(
         logged["next"],
-        json!({ "sha256": "abc", "close": true, "parts": n, "bytes": n * 10 })
+        json!({ "sha256": "abc", "close": true, "parts": n, "bytes": n * 10, "at": NOW })
     );
     let last = rest.last().unwrap();
     assert_eq!(last, &json!({ "id": ID, "parts": n, "bytes": n * 10 }), "{last}");
@@ -2440,6 +2440,9 @@ fn ten_thousand_parts_finish_in_bounded_calls() {
         );
         assert!(g <= 2, "{g} reads in call {}", answers.len());
         assert!(o <= 1, "{o} orders in call {}", answers.len());
+        if p["next"]["close"] == true {
+            assert_eq!(q, 0, "the closing call asks nothing");
+        }
         // the end of the order, as the kernel runs it after a call that wrote
         if o == 1 {
             let (q0, g0) = (system.queries.borrow().len(), gets(&system));
@@ -2502,10 +2505,14 @@ fn a_close_without_the_log_is_refused() {
         assert!(e.contains("\"dms.bad_params\""), "{close}: {e}");
     }
     assert!(system.ops().is_empty());
-    // with the log, the close only detaches and answers what next carries
-    let logged = with_type(archive("application/zip", &[]), UNPACK_LOG, json!({ "sha256": "abc" }));
+    // with the log of this run, the close only detaches and answers what next carries
+    let logged = with_type(
+        archive("application/zip", &[]),
+        UNPACK_LOG,
+        json!({ "sha256": "abc", "partCount": 600, "byteCount": 6000, "at": NOW }),
+    );
     let (caller, system) = hosts(logged, vec![]);
-    p["next"] = json!({ "sha256": "abc", "close": true, "parts": 600, "bytes": 6000, "deleted": 3, "kept": 2 });
+    p["next"] = json!({ "sha256": "abc", "close": true, "parts": 600, "bytes": 6000, "at": NOW, "deleted": 3, "kept": 2 });
     let out = finish_unpack(&caller, &system, &p, NOW).unwrap();
     assert_eq!(
         out,
@@ -2564,9 +2571,9 @@ fn the_hook_reads_no_part_the_module_created() {
     assert_eq!(gets(&system), g0);
 }
 
-/// Rule 2 reads at most 50 parts of earlier content and images one by one; what lies beyond passes.
-/// Here every part is kept by an open task on its last image (30 images each): the first part
-/// takes 31 reads, the second reaches the limit, and the archive passes.
+/// Rule 2 reads at most 50 parts of earlier content and 50 of their images one by one; what lies
+/// beyond passes. Here every part is kept by an open task on its last image (30 images each): the
+/// first part takes 30 image reads, the second reaches the limit of images, and the archive passes.
 #[test]
 fn the_earlier_parts_check_reads_a_bounded_number() {
     let mut parts = vec![];
@@ -2594,7 +2601,7 @@ fn the_earlier_parts_check_reads_a_bounded_number() {
         system.views.insert(iv["id"].as_str().unwrap().into(), iv);
     }
     assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
-    assert!(gets(&system) <= 1 + crate::archives::EARLIER_READS, "{} reads", gets(&system));
+    assert!(gets(&system) <= 1 + 2 + 50, "two parts and 50 images: {} reads", gets(&system));
     // a part whose images carry no task is named within the limit
     let mut plain = stored("old-x", "x.pdf", &hex('a'), Some("old"), false);
     plain["references"]["images"] = json!(["img-x"]);
@@ -2606,4 +2613,87 @@ fn the_earlier_parts_check_reads_a_bounded_number() {
     let (_, system) = hosts(logged, vec![plain]);
     let e = check_archives(&system, &changed(&[ID])).unwrap_err();
     assert_eq!(err_id(&e), "dms.archive_earlier_parts", "{e}");
+}
+
+/// The call that writes the log, repeated with the same `next` (a lost answer), gives the same
+/// answer; the close after it ends the work, and a close repeated after that meets the closed
+/// archive.
+#[test]
+fn the_log_call_repeats_and_the_close_comes_once() {
+    let n = 2001;
+    let (caller, mut system) = hosts(archive("application/zip", &["p000000"]), many(n));
+    system.live = true;
+    let first = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    let mut p = finish("ok");
+    p["next"] = first["next"].clone();
+    let logged = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(logged["next"]["close"], true, "{logged}");
+    assert_eq!(finish_unpack(&caller, &system, &p, NOW).unwrap(), logged, "the same answer again");
+    p["next"] = logged["next"].clone();
+    let last = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(last, json!({ "id": ID, "parts": n, "bytes": n * 10 }));
+    let e = finish_unpack(&caller, &system, &p, NOW).unwrap_err();
+    assert_eq!(err_id(&e), "dms.unpack_closed", "{e}");
+}
+
+/// A close is bound to the log of its run: a log of other content, a log whose count or time
+/// differs from `next`, or a `next` without `at` is refused; new content of the archive is refused
+/// as for every call.
+#[test]
+fn a_close_needs_the_log_of_its_run() {
+    let log = json!({ "sha256": "abc", "partCount": 600, "byteCount": 6000, "at": NOW });
+    let next = json!({ "sha256": "abc", "close": true, "parts": 600, "bytes": 6000, "at": NOW });
+    let close = |view: Value, next: &Value| {
+        let (caller, system) = hosts(view, vec![]);
+        let mut p = finish("ok");
+        p["next"] = next.clone();
+        let out = finish_unpack(&caller, &system, &p, NOW);
+        (out, system.ops())
+    };
+    // the log of this run: through
+    let (out, ops) = close(with_type(archive("application/zip", &[]), UNPACK_LOG, log.clone()), &next);
+    assert_eq!(out.unwrap()["parts"], 600);
+    assert_eq!(ops.len(), 1);
+    // a log of other content
+    let mut other = log.clone();
+    other["sha256"] = json!("old");
+    let (out, ops) = close(with_type(archive("application/zip", &[]), UNPACK_LOG, other), &next);
+    assert_eq!(err_id(&out.unwrap_err()), "dms.bad_params");
+    assert!(ops.is_empty());
+    // parts, bytes or time that differ, or no time
+    for (k, v) in [
+        ("parts", json!(601)),
+        ("bytes", json!(1)),
+        ("at", json!("2026-12-02T22:00:00Z")),
+        ("at", Value::Null),
+    ] {
+        let mut n = next.clone();
+        n[k] = v.clone();
+        let (out, ops) = close(with_type(archive("application/zip", &[]), UNPACK_LOG, log.clone()), &n);
+        assert_eq!(err_id(&out.unwrap_err()), "dms.bad_params", "{k} {v}");
+        assert!(ops.is_empty());
+    }
+    // the archive's content changed since: refused before the close
+    let mut changed_content = with_type(archive("application/zip", &[]), UNPACK_LOG, log.clone());
+    changed_content["content"]["sha256"] = json!("xyz");
+    changed_content = with_type(changed_content, UNPACK_PENDING, json!({ "sha256": "xyz" }));
+    let (out, ops) = close(changed_content, &next);
+    assert_eq!(err_id(&out.unwrap_err()), "dms.content_changed");
+    assert!(ops.is_empty());
+}
+
+/// A part of earlier content whose view cuts its images short (`referencesTruncated: ["images"]`)
+/// is not paged further: it passes.
+#[test]
+fn a_part_with_images_cut_short_passes() {
+    let mut part = stored("old-x", "x.pdf", &hex('a'), Some("old"), false);
+    part["references"]["images"] = json!(["img-x"]);
+    part["referencesTruncated"] = json!(["images"]);
+    let logged = with_type(
+        without(archive("application/zip", &["old-x"]), UNPACK_PENDING),
+        UNPACK_LOG,
+        json!({ "sha256": "abc" }),
+    );
+    let (_, system) = hosts(logged, vec![part]);
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
 }

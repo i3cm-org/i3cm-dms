@@ -617,7 +617,7 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
         // that the kernel's checks after the detach have the next call's time to themselves
         system.order(&Value::Array(ops))?;
         let kept = kept_frozen(system, id, &a.sha)?;
-        let mut next = json!({ "sha256": a.sha, "close": true, "parts": count, "bytes": bytes });
+        let mut next = json!({ "sha256": a.sha, "close": true, "parts": count, "bytes": bytes, "at": now });
         if deleted > 0 {
             next["deleted"] = json!(deleted);
         }
@@ -650,10 +650,17 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
 /// the log of the current content, this one only detaches `dms:UnpackPending` and answers the
 /// count that `next` carries. Nothing is counted or looked for again: the deletion of the parts of
 /// earlier content ran in the calls before, and the end of the order (`checkArchives`) still holds
-/// the parts against the log. A `next` with `close` while the archive carries no log of its current
-/// content is not of this unpacking (`dms.bad_params`).
+/// the parts against the log. The close is bound to the log of this run: the archive must carry a
+/// log of its current content whose `partCount`, `byteCount` and `at` are those of `next`
+/// (`parts`, `bytes`, `at`); otherwise the `next` is not of this unpacking (`dms.bad_params`).
 fn close(system: &dyn Host, id: &str, a: &Archive, cursor: &Counted) -> Result<Value, String> {
-    if crate::archives::log_sha(&a.view) != Some(a.sha.as_str()) {
+    let log = |k: &str| crate::view::attribute(&a.view, UNPACK_LOG, k);
+    let ours = crate::archives::log_sha(&a.view) == Some(a.sha.as_str())
+        && log("partCount").and_then(Value::as_i64) == Some(cursor.count)
+        && log("byteCount").and_then(Value::as_i64) == Some(cursor.bytes)
+        && cursor.at.is_some()
+        && log("at").and_then(Value::as_str) == cursor.at.as_deref();
+    if !ours {
         return Err(bad_next());
     }
     system.order(&json!([detach_pending(id)]))?;
@@ -765,6 +772,8 @@ pub(crate) struct Counted {
     /// Frozen parts of earlier content that stay, as the call that wrote the log found them (`kept`
     /// of `next`).
     pub kept: i64,
+    /// The time of the log the call before wrote (`at` of a `next` with `close`).
+    pub at: Option<String>,
 }
 
 /// The refusal of a `next` that is not of this unpacking.
@@ -825,6 +834,11 @@ pub(crate) fn cursor_of(params: &Value, sha: &str) -> Result<Counted, String> {
             deleted: optional("deleted")?,
             close,
             kept: optional("kept")?,
+            at: match n.get("at") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(t)) if !t.is_empty() => Some(t.clone()),
+                Some(_) => return Err(bad()),
+            },
         })
     }
 }

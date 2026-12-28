@@ -17,25 +17,35 @@ no new call shape.
   count now takes 2,000 parts per call (4 query pages of 500), and an archive of more than 500
   parts ends in one more call: the call that ends the count writes the log and answers `more` with
   a `next` that carries `close: true`; the call with that `next` only detaches the work type and
-  asks the kernel nothing, so the kernel's checks after the detach have the call's time to
-  themselves. A drone that follows `more` and `next` as before needs no change.
+  sends no query, so the kernel's checks after the detach have the call's time to themselves. The
+  close is bound to the log of its run: the archive must carry the log of its current content
+  with the `partCount`, `byteCount` and `at` that `next` names (`parts`, `bytes`, `at`), else
+  `dms.bad_params`. A drone that follows `more` and `next` as before needs no change.
 - **The end of a transaction of 10,000 parts no longer runs out of time in `checkArchives`.** The
   transaction hook read every document the order changed, so the end of a drone transaction that
   stored 10,000 parts read all of them (in pages of 100) and failed after six to ten minutes. A
   document the order created and that only the module's first carrier wrote in it (the parts of
-  `addParts`, an import's documents) is no longer read: the module's own operations arm what they
-  create. Each archive judged costs a bounded number of host calls whatever its parts: one read,
-  at most one query for the record of an earlier version, at most 5 queries of 10 and 50 reads
-  for the parts of earlier content. `addParts` orders no longer read their 50 new parts either.
+  `addParts`) is no longer read: the module's own operations arm what they create. Each archive
+  judged costs a bounded number of host calls whatever its parts: one read, at most one query for
+  the record of an earlier version, at most 5 queries of 10, 50 reads of parts and 50 reads of
+  their images for the parts of earlier content. `addParts` orders no longer read their 50 new parts either.
+
+### Changed
+
+- The hook `onUnpackDetached` (the log written when a failure is discarded) counts at most 2,000
+  parts in its one call (was 5,000); from 2,001 parts on its log carries the note
+  `count.partial`.
+- An archive that carries `dms:UnpackPending` and a log of its current content is one whose
+  closing call of `finishUnpack` is still due.
 
 ### Known limits
 
 - `checkArchives` trusts a document the module's carrier created alone in the order: it is not
-  judged there. A clone (written by the cloner as well) and a document someone else changed in the
-  same order are judged as before.
-- The check of parts of earlier content reads at most 50 parts and images one by one; a part
-  whose view cuts its images short passes. What lies beyond passes, as the first 50 parts did
-  before.
+  judged there. A clone (written by the cloner as well), an import (created as the caller) and a
+  document someone else changed in the same order are judged as before.
+- The check of parts of earlier content reads at most 50 parts and 50 of their images one by one;
+  a part whose view cuts its images short passes. What lies beyond passes, as the first 50 parts
+  did before.
 - The kernel's own checks after the detach of `dms:UnpackPending` still grow with the parts of the
   archive; the limit of 10,000 parts per archive stays until they are measured again.
 

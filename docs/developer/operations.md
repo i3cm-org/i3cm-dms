@@ -810,8 +810,14 @@ place, and answers `more: true` with `next` `{sha256, close: true, parts, bytes,
 (`counted` the parts). The same call with that `next` only detaches the work type: it reads the
 archive (with the checks above) and writes the detach, nothing else, and answers `{id, parts,
 bytes, partsDeleted?, partsKept?}` from `next`. The kernel's checks after the detach grow with
-the parts of the archive; the last call leaves them its whole 10 s. A `next` with `close` while
-the archive carries no log of its current content is `dms.bad_params`. Host calls per call, for
+the parts of the archive; the last call leaves them its whole 10 s. The close is bound to the log
+of its run: `next` carries the log's time as `at`, and the archive must carry a log of its current
+content whose `partCount`, `byteCount` and `at` equal `parts`, `bytes` and `at` of `next`;
+otherwise (another run's log, a log of other content, none) the call is `dms.bad_params`. A
+repeat of the call that wrote the log, with the same `next`, counts and writes the log again and
+gives the same answer; a repeat of the closing call after it went through meets the closed archive
+(`dms.unpack_closed`). Between the two calls the archive carries `dms:UnpackPending` and a log of
+its current content: the close is still due. Host calls per call, for
 any number of parts: counting calls 4 query pages of 500 plus the search for earlier parts (2
 queries of 50 when there are none); the call that writes the log one more query (frozen parts
 kept) and one order; the closing call no query, one order.
@@ -2596,19 +2602,20 @@ document that is an archive with content, not frozen and not deleted:
    that record. Every other part of earlier content is named, whatever it holds. A log written
    before 0.7.0-alpha.25 has no `unpackKept`: there only the task check applies, and a part held
    only by a reference is named until a `retry` unpacks the archive again. The check looks at the
-   first 50 parts of earlier content (5 pages of 10) and reads at most 50 parts and images one by
-   one (since 0.7.0-alpha.26; the images of a part only as its view lists them, a part whose view
+   first 50 parts of earlier content (5 pages of 10) and reads at most 50 parts and 50 of their
+   images one by one (since 0.7.0-alpha.26; the images of a part only as its view lists them, a part whose view
    cuts its images short passes); what lies beyond passes.
 
 **Cost** (since 0.7.0-alpha.26). A document the order created and that only the module's first
 carrier wrote in it (the entry's `kinds` has `create`, its `by` names that carrier alone) is not
 read: the module's own operations arm what they create (`addParts` stores parts with the
-archive's hash, the content hook gives an archive among them its work, an import by the module
-likewise). Up to 0.7.0-alpha.25 the hook read every changed document: at the end of a transaction
+archive's hash, the content hook gives an archive among them its work; an import creates as the
+caller and is still read). Up to 0.7.0-alpha.25 the hook read every changed document: at the end of a transaction
 that stored 10,000 parts that was 10,000 reads (in pages of 100) and ran out of time; every
 `addParts` order read its 50 new parts. Now such an order reads the archive and no part. An
 archive judged costs a bounded number of host calls, whatever its parts: one read, at most one
-query for the record of an earlier version, at most 5 queries of 10 and 50 reads for rule 2, and
+query for the record of an earlier version, at most 5 queries of 10, 50 reads of parts and 50
+reads of their images for rule 2, and
 one `me()` per call. Any other changed document (written by someone else, or only changed) costs
 one read, at most 100 per call as the kernel pages the list. Looser than before: a document the
 module's carrier created alone is trusted to carry its work; a clone (written by the cloner as
@@ -2669,6 +2676,10 @@ order: the current hash, tool `unknown`, the time, the parts and bytes of the cu
 counted, the note `discarded` (an earlier log is replaced). The parts of the failed attempt and of
 earlier content stay until a clerk's `retry`. `finishUnpack` writes its log before it detaches the
 work type, and content that is no archive or none needs no log: the hook writes nothing there.
+It counts in its one call at most 2,000 parts (4 pages of 500; 5,000 up to 0.7.0-alpha.25); from
+2,001 parts on the log carries the note `count.partial`. An archive that carries
+`dms:UnpackPending` and a log of its current content is one whose closing call of `finishUnpack`
+is still due (see above); a detach of the work type there writes no log, the log stands.
 
 ### Hook `onText`
 

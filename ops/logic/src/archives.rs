@@ -238,9 +238,9 @@ pub fn pending_for(id: &str, view: &Value, sha: &str) -> Option<Value> {
 /// or a transaction that stores thousands of parts reads none of them; up to 0.7.0-alpha.25 it read
 /// every one (in a transaction of 10,000 parts that took minutes and ran out of time). Each archive
 /// judged costs a bounded number of host calls, whatever its parts: one read, at most one query for
-/// a record of an earlier version, and [`earlier_part`] (at most [`EARLIER_PAGES`] queries and
-/// [`EARLIER_READS`] reads). Every other changed document costs one read: at most 100 per call, as
-/// the kernel pages the list.
+/// a record of an earlier version, and [`earlier_part`] (at most [`EARLIER_PAGES`] queries,
+/// [`EARLIER_READS`] part reads and [`EARLIER_IMAGE_READS`] image reads). Every other changed
+/// document costs one read: at most 100 per call, as the kernel pages the list.
 pub fn check_archives(system: &dyn Host, params: &Value) -> Result<Value, String> {
     let mut checked = 0;
     let mut me: Option<String> = None;
@@ -330,9 +330,12 @@ fn earlier_version(system: &dyn Host, id: &str, view: &Value) -> Result<bool, St
 pub const EARLIER_PAGES: usize = 5;
 /// Parts per page in [`earlier_part`].
 const EARLIER_PAGE: usize = 10;
-/// Objects (parts of earlier content and their images) [`earlier_part`] reads one by one at most
-/// before it lets an archive pass (since 0.7.0-alpha.26).
+/// Parts of earlier content [`earlier_part`] reads one by one at most before it lets an archive
+/// pass (since 0.7.0-alpha.26).
 pub const EARLIER_READS: usize = 50;
+/// Images of those parts [`earlier_part`] reads one by one at most, a budget of their own (since
+/// 0.7.0-alpha.26).
+pub const EARLIER_IMAGE_READS: usize = 50;
 
 /// A part or loose part of archive `id` (`view`) that is not frozen, belongs to content other than
 /// `sha` and that the unpacking did not leave in place on purpose. Since 0.7.0-alpha.25 the hook
@@ -346,9 +349,9 @@ pub const EARLIER_READS: usize = 50;
 /// log without `unpackKept` (written before 0.7.0-alpha.25, or by `upgradeStock`) records nothing:
 /// only the task check applies, and a part held only by a reference is named until a new unpacking
 /// (`retry`) writes the record. Limit: the check looks at the first [`EARLIER_PAGES`] pages of
-/// [`EARLIER_PAGE`] parts of earlier content and reads at most [`EARLIER_READS`] parts and images
-/// one by one (the images of a part only as its view lists them, not paged); what lies beyond
-/// passes.
+/// [`EARLIER_PAGE`] parts of earlier content and reads at most [`EARLIER_READS`] parts and
+/// [`EARLIER_IMAGE_READS`] images one by one (the images of a part only as its view lists them,
+/// not paged); what lies beyond passes.
 fn earlier_part(system: &dyn Host, id: &str, view: &Value, sha: &str) -> Result<Option<String>, String> {
     let current = log_sha(view) == Some(sha);
     if current && attribute(view, UNPACK_LOG, KEPT_MORE).and_then(Value::as_bool) == Some(true) {
@@ -372,6 +375,7 @@ fn earlier_part(system: &dyn Host, id: &str, view: &Value, sha: &str) -> Result<
     let mut me: Option<String> = None;
     let mut after: Option<String> = None;
     let mut reads = 0usize;
+    let mut image_reads = 0usize;
     for _ in 0..EARLIER_PAGES {
         let mut q = json!({ "where": filter, "limit": EARLIER_PAGE });
         if let Some(a) = &after {
@@ -414,7 +418,7 @@ fn earlier_part(system: &dyn Host, id: &str, view: &Value, sha: &str) -> Result<
             if crate::task::open_task(&pv) {
                 continue;
             }
-            match image_task(system, &pv, &mut reads) {
+            match image_task(system, &pv, &mut image_reads) {
                 Some(Ok(true)) => continue,
                 Some(Ok(false)) => {}
                 Some(Err(e)) => return Err(e),
@@ -433,11 +437,11 @@ fn earlier_part(system: &dyn Host, id: &str, view: &Value, sha: &str) -> Result<
 
 /// Whether an image of a part (`view`) carries an open task: the part goes with its images, so the
 /// unpacking keeps it. Reads the images the view lists (not paged further: a part whose view cuts
-/// its images short passes), each counted in `reads`; `None` when [`EARLIER_READS`] is reached
-/// before an answer.
+/// its images short passes), each counted in `reads`; `None` when [`EARLIER_IMAGE_READS`] is
+/// reached before an answer.
 fn image_task(system: &dyn Host, view: &Value, reads: &mut usize) -> Option<Result<bool, String>> {
     for image in listed(view, END_IMAGES) {
-        if *reads >= EARLIER_READS {
+        if *reads >= EARLIER_IMAGE_READS {
             return None;
         }
         *reads += 1;
