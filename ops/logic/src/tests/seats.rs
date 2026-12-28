@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::fake::Fake;
-use crate::set_channel_readers;
+use crate::{Host, set_channel_readers};
 
 const ROOM: &str = "room-ch";
 const CH: &str = "ch-1";
@@ -139,26 +139,38 @@ fn the_caller_reads_the_holder() {
     assert!(s.ops().is_empty());
 }
 
-/// An agent a person invited seats no one: refused before anything is written, as the kernel
-/// would refuse `seat` and `unseat` in its order.
+/// An agent a person invited seats no one: the module cannot tell such a caller, the kernel
+/// refuses `seat` and `unseat` in its order (`grant.reserved`, reason `delegated`), and the
+/// operation passes that refusal on unchanged.
 #[test]
 fn an_invited_agent_seats_no_one() {
-    let s = system();
-    let mut agent = admin();
-    agent.delegated = true;
-    for change in ["add", "remove"] {
-        let e = set_channel_readers(&agent, &s, &p("g-1", change)).unwrap_err();
+    let mut s = system();
+    s.delegated = true;
+    s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["g-2".into()]);
+    for (holder, change) in [("g-1", "add"), ("g-2", "remove")] {
+        let e = set_channel_readers(&admin(), &s, &p(holder, change)).unwrap_err();
         assert!(
-            e.contains("grant.reserved") && e.contains("delegated") && e.contains("\"status\":404"),
-            "{e}"
+            e.contains("grant.reserved") && e.contains("\"reason\":\"delegated\""),
+            "{change}: {e}"
         );
     }
-    assert!(s.ops().is_empty());
-    // the kernel's own refusal, should the module's code run on for such an order
-    let mut kernel = system();
-    kernel.delegated = true;
-    let e = set_channel_readers(&admin(), &kernel, &p("g-1", "add")).unwrap_err();
-    assert!(e.contains("grant.reserved"), "{e}");
+    // nothing changed at the seat
+    assert_eq!(
+        s.seat_holders(ROOM, Some("readers")).unwrap(),
+        json!({ "seats": [{ "name": "readers", "holders": [{ "id": "g-2", "type": "group" }] }] })
+    );
+}
+
+/// The holders are read as the kernel answers them, accounts beside groups.
+#[test]
+fn accounts_and_groups_are_holders() {
+    let s = system();
+    s.seats
+        .borrow_mut()
+        .insert((ROOM.into(), "readers".into()), vec!["acct-7".into(), "g-1".into()]);
+    s.seats.borrow_mut().insert((ROOM.into(), "einvoice".into()), vec!["acct-9".into()]);
+    let out = set_channel_readers(&admin(), &s, &p("g-2", "add")).unwrap();
+    assert_eq!(out, json!({ "channel": CH, "readers": ["acct-7", "g-1", "g-2"] }));
 }
 
 /// The operation seats only `readers`, with `change` add or remove.

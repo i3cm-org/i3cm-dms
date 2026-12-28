@@ -66,10 +66,6 @@ impl dms_logic::Host for Kernel<'_> {
         self.0.may_caller(id, art)
     }
 
-    fn delegated(&self) -> Result<bool, String> {
-        Ok(self.0.caller_delegated())
-    }
-
     fn millis(&self) -> Option<u64> {
         // WASI monotonic clock, counted from the first reading in this instance
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
