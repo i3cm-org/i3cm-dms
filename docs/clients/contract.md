@@ -137,9 +137,10 @@ room (kind `dms:channel`). `channelReaders` is derived from the seat and read on
 unlink answers the kernel's `attribute.derived`. A channel admin seats and unseats a reader with
 `setChannelReaders {room, seat: "readers", holder, change: "add" | "remove"}` -> `{channel,
 readers}`: only at a channel the module made (`dms.channel_managed` otherwise, and without
-`dms:channelAdmin`), only a holder the caller reads (`object.not_found` otherwise), never for an
-agent a person invited (404 `grant.reserved`, `params.reason: "delegated"`). Seating twice or
-unseating a holder not seated writes nothing. The module no longer makes or ends assignments;
+`dms:channelAdmin`), only a holder the caller reads (`object.not_found` otherwise). For an agent
+a person invited the kernel refuses the seating (404 `grant.reserved`, `params.reason:
+"delegated"`), and the operation answers that refusal unchanged. Seating twice or unseating a
+holder not seated writes nothing. The module no longer makes or ends assignments;
 the paragraphs below describe versions up to 0.7.
 
 **Since 0.6.0-alpha.2:** the module makes the assignments of the reader profiles itself: each

@@ -18,8 +18,8 @@
 //! The module's carriers pass. Placements by placement rules and through a whole do not run the
 //! hook, and a `before` hook cannot move parts and images along: `file` and `alignRooms` do that.
 //!
-//! Input as the kernel gives it: `{object, room, by?, on}` (`on`: `place` or `remove`); `by` is the
-//! acting account, else the identity of the hook.
+//! Input as the kernel gives it: `{object, room, by, on}` (`on`: `place` or `remove`), all ids;
+//! `by`, the acting account, is always set, and the hook decides by it alone.
 
 use serde_json::{Value, json};
 
@@ -29,11 +29,8 @@ use crate::{DOCUMENT, Host, channel_room, error, is_channel_room, required, rese
 
 pub fn guard_placement(caller: &dyn Host, system: &dyn Host, carriers: &[String], params: &Value) -> Result<Value, String> {
     let ok = Ok(json!({}));
-    let by = match params.get("by").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        Some(b) => b.to_string(),
-        None => caller.me()?,
-    };
-    if carriers.contains(&by) {
+    let by = required(params, "by", "the kernel names the acting account")?;
+    if carriers.iter().any(|c| c == by) {
         return ok;
     }
     let object = required(params, "object", "the kernel names the object moved")?;

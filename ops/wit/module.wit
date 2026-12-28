@@ -353,16 +353,15 @@ interface host {
     /// "counted", "failureType", "retryAfter"}`. Not on a read-only handle.
     fail: func(id: string, request: string) -> result<string, string>;
     // ---- PENDING KERNEL API (rooms with kinds, seats, folders; not in any kernel tag yet) ----
-    /// The holders of the seats of `room` (a room with a kind): JSON `[{"seat", "holders": [id]}]`,
-    /// with `seat` only that seat; holders only as far as the handle may read them.
+    /// The holders of the seats of `room` (a room with a kind): JSON `{"seats": [{"name",
+    /// "holders": [{"id", "type"}]}]}`, `type` `account` or `group`; with `seat` only that seat;
+    /// holders only as far as the handle may read them.
     seat-holders: func(room: string, seat: option<string>) -> result<string, string>;
-    /// Whether the caller on whose behalf the kernel started this operation (an upload into a
-    /// folder, a folder or seat operation) may do `art` on `id`; `false` for objects the handle
-    /// cannot read.
+    /// Whether the caller of this operation may do `art` on `id`, in every operation that runs for
+    /// a caller (one the kernel starts, such as an upload into a folder, and one a user interface
+    /// calls directly, such as the operation of a seat); `false` for objects the handle cannot
+    /// read.
     may-caller: func(id: string, art: string) -> result<bool, string>;
-    /// Whether the handle acts for an agent a person invited (a delegated account): the kernel
-    /// refuses `seat` and `unseat` in such an order.
-    caller-delegated: func() -> bool;
     // ---- end of PENDING KERNEL API ----
   }
 }

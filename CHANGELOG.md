@@ -22,7 +22,8 @@ tenant first.
   unlinking it is refused by the kernel (`attribute.derived`). Readers are seated and unseated
   with the new operation `setChannelReaders {room, seat: "readers", holder, change: "add" |
   "remove"}` -> `{channel, readers}`, for a channel admin who reads the holder, at a channel the
-  module made; an agent a person invited is refused (`grant.reserved`, reason `delegated`).
+  module made; for an agent a person invited the kernel refuses the seating (`grant.reserved`,
+  reason `delegated`), and the operation passes that refusal on unchanged.
   Seating twice or unseating a holder not seated writes nothing. At adopted channels the field is
   no longer written.
 - **`dms:Binder` is a folder of the kernel** (`extends base:Folder`, same ids). `name` and `items`

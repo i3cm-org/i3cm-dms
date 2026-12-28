@@ -331,41 +331,39 @@ pub trait Host {
     }
 
     // ---- pending kernel API: rooms with kinds, seats and folders --------------------------------
-    // The three questions below are not in the kernel's host interface yet (WIT
-    // `i3cm:module@0.13.0`); the module is written against them as the kernel's design names them.
-    // docs/developer/pending-kernel-api.md lists every assumption to reconcile when the kernel
-    // offers them. The defaults answer as a kernel without them would leave the module: no
-    // holders, no right, not delegated.
+    // The two questions below are not in the kernel's host interface of a released tag yet (WIT
+    // `i3cm:module@0.13.0`); the module is written against them as the kernel names them.
+    // docs/developer/pending-kernel-api.md lists every assumption and its state. The defaults
+    // answer as a kernel without them would leave the module: no holders, no right.
 
-    /// The holders of the seats of `room` (`seat_holders(room, seat?)`): the carriers (accounts and
-    /// groups) on each seat, as far as this identity may read them, as JSON
-    /// `[{"seat": "<name>", "holders": ["<id>", …]}]`; with `seat` only that seat. A room without a
-    /// kind has no seats (`[]`).
+    /// The holders of the seats of `room` (`seat_holders(room, seat?)`), as far as this identity
+    /// may read them, as JSON `{"seats": [{"name": "<seat>", "holders": [{"id", "type"}]}]}` with
+    /// `type` `account` or `group`; with `seat` only that seat. A room without a kind has no seats.
     fn seat_holders(&self, _room: &str, _seat: Option<&str>) -> Result<Value, String> {
-        Ok(json!([]))
+        Ok(json!({ "seats": [] }))
     }
-    /// Whether the caller on whose behalf the kernel started this operation may do `art` on `id`
-    /// (`may_caller(id, art)`), answered only for objects this identity reads (else `false`).
+    /// Whether the caller of this operation may do `art` on `id` (`may_caller(id, art)`): in every
+    /// operation that runs for a caller, the ones the kernel starts (an upload into a folder) and
+    /// the ones a user interface calls directly (the operation of a seat). Answered only for objects
+    /// this identity reads (else `false`).
     fn may_caller(&self, _id: &str, _art: &str) -> Result<bool, String> {
-        Ok(false)
-    }
-    /// Whether this identity is an agent a person invited (a delegated account), or acts in an
-    /// order such an agent started: the kernel refuses `seat` and `unseat` for it
-    /// (`grant.reserved`, reason `delegated`), so the module refuses first.
-    fn delegated(&self) -> Result<bool, String> {
         Ok(false)
     }
 }
 
-/// The holders of `seat` at `room` as `host` reads them ([`Host::seat_holders`]).
+/// The ids of the holders (accounts and groups) of `seat` at `room` as `host` reads them
+/// ([`Host::seat_holders`]).
 pub(crate) fn holders_of(host: &dyn Host, room: &str, seat: &str) -> Result<Vec<String>, String> {
     let answer = host.seat_holders(room, Some(seat))?;
     Ok(answer
-        .as_array()
+        .get("seats")
+        .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|s| s.get("seat").and_then(Value::as_str) == Some(seat))
-        .flat_map(|s| view::strings(s.get("holders")))
+        .filter(|s| s.get("name").and_then(Value::as_str) == Some(seat))
+        .filter_map(|s| s.get("holders").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|h| h.get("id").and_then(Value::as_str).map(str::to_string))
         .collect())
 }
 
@@ -416,9 +414,6 @@ impl Host for Mover<'_> {
     }
     fn may_caller(&self, id: &str, art: &str) -> Result<bool, String> {
         self.system.may_caller(id, art)
-    }
-    fn delegated(&self) -> Result<bool, String> {
-        self.system.delegated()
     }
 }
 

@@ -35,7 +35,7 @@ fn system() -> Fake {
 /// A person who may write `doc-1`, or not.
 fn person(writes: bool) -> Fake {
     let mut c = Fake {
-        me: "acct-person".into(),
+        me: PERSON.into(),
         ..Fake::default()
     };
     if writes {
@@ -44,13 +44,12 @@ fn person(writes: bool) -> Fake {
     c
 }
 
-fn hook(on: &str, object: &str, room: &str, by: Option<&str>) -> Value {
-    let mut p = json!({ "phase": "before", "on": on, "type": "dms:Document", "object": object, "room": room });
-    if let Some(b) = by {
-        p["by"] = json!(b);
-    }
-    p
+/// The hook's input as the kernel gives it; `by`, the acting account, is always set.
+fn hook(on: &str, object: &str, room: &str, by: &str) -> Value {
+    json!({ "phase": "before", "on": on, "type": "dms:Document", "object": object, "room": room, "by": by })
 }
+
+const PERSON: &str = "acct-person";
 
 fn carriers() -> Vec<String> {
     vec![CARRIER.to_string(), "acct-dms-rooms".to_string(), "acct-dms-facets".to_string()]
@@ -68,7 +67,7 @@ fn a_writer_moves_between_ordinary_rooms() {
         ("remove", "room-mail"),
     ] {
         assert_eq!(
-            guard_placement(&person(true), &s, &carriers(), &hook(on, "doc-1", room, None)).unwrap(),
+            guard_placement(&person(true), &s, &carriers(), &hook(on, "doc-1", room, PERSON)).unwrap(),
             json!({}),
             "{on} {room}"
         );
@@ -81,7 +80,7 @@ fn reserved_rooms_and_channel_rooms_are_refused() {
     let s = system();
     for on in ["place", "remove"] {
         for room in ["room-ch", "room-work", "room-nobody"] {
-            let e = guard_placement(&person(true), &s, &carriers(), &hook(on, "doc-1", room, None)).unwrap_err();
+            let e = guard_placement(&person(true), &s, &carriers(), &hook(on, "doc-1", room, PERSON)).unwrap_err();
             assert!(e.contains("dms.reserved_room") && e.contains(room), "{on} {room}: {e}");
         }
     }
@@ -92,24 +91,41 @@ fn reserved_rooms_and_channel_rooms_are_refused() {
 #[test]
 fn a_document_not_frozen_needs_the_write_right() {
     let s = system();
-    let e = guard_placement(&person(false), &s, &carriers(), &hook("place", "doc-1", "room-p", None)).unwrap_err();
+    let e = guard_placement(&person(false), &s, &carriers(), &hook("place", "doc-1", "room-p", PERSON)).unwrap_err();
     assert!(
         e.contains("rights.denied") && e.contains("write") && e.contains("dms:Document"),
         "{e}"
     );
-    assert!(guard_placement(&person(false), &s, &carriers(), &hook("remove", "doc-f", "room-p", None)).is_ok());
+    assert!(guard_placement(&person(false), &s, &carriers(), &hook("remove", "doc-f", "room-p", PERSON)).is_ok());
 }
 
-/// The module's carriers pass, also into the rooms of channels (by the acting account `by`, or the
-/// hook's identity).
+/// The module's carriers pass, also into the rooms of channels: the acting account `by` decides,
+/// not the hook's identity.
 #[test]
 fn the_module_carriers_pass() {
     let s = system();
-    assert!(guard_placement(&person(false), &s, &carriers(), &hook("place", "doc-1", "room-ch", Some(CARRIER))).is_ok());
+    assert!(guard_placement(&person(false), &s, &carriers(), &hook("place", "doc-1", "room-ch", CARRIER)).is_ok());
+    assert!(guard_placement(&person(false), &s, &carriers(), &hook("remove", "doc-1", "room-work", CARRIER)).is_ok());
+    // the hook's identity being a carrier does not let a person's move pass
     let carrier = Fake {
         me: CARRIER.into(),
         ..Fake::default()
     };
-    assert!(guard_placement(&carrier, &s, &carriers(), &hook("remove", "doc-1", "room-work", None)).is_ok());
+    let e = guard_placement(&carrier, &s, &carriers(), &hook("remove", "doc-1", "room-work", PERSON)).unwrap_err();
+    assert!(e.contains("dms.reserved_room"), "{e}");
     assert!(s.ops().is_empty(), "the hook writes nothing");
+}
+
+/// Without `by` the hook refuses: the kernel always names the acting account.
+#[test]
+fn by_is_required() {
+    let s = system();
+    let e = guard_placement(
+        &person(true),
+        &s,
+        &carriers(),
+        &json!({ "phase": "before", "on": "place", "type": "dms:Document", "object": "doc-1", "room": "room-p" }),
+    )
+    .unwrap_err();
+    assert!(e.contains("\"param\":\"by\""), "{e}");
 }
