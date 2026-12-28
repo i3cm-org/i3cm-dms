@@ -639,7 +639,7 @@ content held only by a protecting reference (such as a binder's `dms:Binder.item
 may then replace such a part and `finishUnpack` delete it, and the kernel refuses the transaction
 at `end` with `object.referenced`. From drones 0.7.2 on the drone repeats the unpacking outside a
 transaction in the same attempt; with an older drone, set `--unpack-transaction off` (then `retry` the failure), or
-remove the reference first. A later kernel answers inside the transaction as well, and the part is
+remove the reference first. Kernel 0.13.0-beta.4 and later answer inside the transaction as well, and the part is
 kept and named in `referenced` there too.
 
 When the kernel's failure list discards a failure (`POST /v1/failures/{id}/dms:UnpackPending/discard`),

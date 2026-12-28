@@ -91,7 +91,7 @@ Needs kernel 0.13.0-beta.3 or later, as 0.7.0-alpha.24 (`minKernel` unchanged). 
   unpacking may replace or delete that part, and the kernel refuses the transaction at `end` with
   `object.referenced`. From drones 0.7.2 on the drone repeats outside a transaction in the same attempt; with an older
   drone, set `--unpack-transaction off` (then `retry` the failure), or remove the reference first.
-  A later kernel answers inside the transaction as well.
+  Kernel 0.13.0-beta.4 and later answer inside the transaction as well.
 - The check looks at the first 50 parts of earlier content of an archive, kept ones included;
   what lies beyond passes.
 - The record of kept parts is not refreshed when a reference or task ends: such a part passes
