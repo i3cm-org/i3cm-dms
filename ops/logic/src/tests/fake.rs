@@ -1283,7 +1283,7 @@ impl Fake {
                             if x.is_null() {
                                 part["attributes"].as_object_mut().unwrap().remove(k);
                             } else {
-                                part["attributes"][k] = x.clone();
+                                part["attributes"][k] = kernel_spelling(t, k, x);
                             }
                         }
                     }
@@ -1304,7 +1304,12 @@ impl Fake {
                         v["parts"] = json!([]);
                     }
                     v["types"].as_array_mut().unwrap().push(json!({ "type": t }));
-                    let values = self.attached_values(id, t, &op["values"]);
+                    let mut values = self.attached_values(id, t, &op["values"]);
+                    if let Some(map) = values.as_object_mut() {
+                        for (k, x) in map.iter_mut() {
+                            *x = kernel_spelling(t, k, x);
+                        }
+                    }
                     v["parts"].as_array_mut().unwrap().push(json!({ "type": t, "attributes": values }));
                 }
                 "detach" => {
@@ -1723,5 +1728,17 @@ fn normalize_refs(v: &Value) -> Value {
         Value::Array(a) => Value::Array(a.iter().map(normalize_refs).collect()),
         Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), normalize_refs(x))).collect()),
         _ => v.clone(),
+    }
+}
+
+/// The kernel gives a stored `DateTime` back in its own spelling (`+00:00` for `Z`). The fake does
+/// the same for the time of the unpacking log, so that a comparison of that time as text fails
+/// here as it does against the kernel.
+fn kernel_spelling(t: &str, k: &str, x: &Value) -> Value {
+    match x.as_str() {
+        Some(s) if t == "dms:UnpackLog" && k == "at" => {
+            s.strip_suffix('Z').map_or_else(|| x.clone(), |base| json!(format!("{base}+00:00")))
+        }
+        _ => x.clone(),
     }
 }

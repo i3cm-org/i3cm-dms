@@ -2663,6 +2663,27 @@ fn a_close_needs_the_log_of_its_run() {
         assert_eq!(out.unwrap()["parts"], 600, "{spelled}");
         assert_eq!(ops.len(), 1);
     }
+    // another instant in the kernel's spelling, and fractions that differ: refused
+    for (logged, at) in [
+        (format!("{z}+00:00"), "2026-12-02T22:00:00Z".to_string()),
+        (format!("{z}.5+00:00"), format!("{z}.25Z")),
+        (format!("{z}+01:00"), NOW.to_string()),
+    ] {
+        let mut kernel_log = log.clone();
+        kernel_log["at"] = json!(logged);
+        let mut n = next.clone();
+        n["at"] = json!(at);
+        let (out, ops) = close(with_type(archive("application/zip", &[]), UNPACK_LOG, kernel_log), &n);
+        assert_eq!(err_id(&out.unwrap_err()), "dms.bad_params", "{logged} {at}");
+        assert!(ops.is_empty());
+    }
+    // equal fractions in other spellings: through
+    let mut kernel_log = log.clone();
+    kernel_log["at"] = json!(format!("{z}.500+00:00"));
+    let mut n = next.clone();
+    n["at"] = json!(format!("{z}.5Z"));
+    let (out, _) = close(with_type(archive("application/zip", &[]), UNPACK_LOG, kernel_log), &n);
+    assert_eq!(out.unwrap()["parts"], 600);
     // a log of other content
     let mut other = log.clone();
     other["sha256"] = json!("old");

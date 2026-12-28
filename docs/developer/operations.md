@@ -812,7 +812,7 @@ archive (with the checks above) and writes the detach, nothing else, and answers
 bytes, partsDeleted?, partsKept?}` from `next`. The kernel's checks after the detach grow with
 the parts of the archive; the last call leaves them its whole 10 s. The close is bound to the log
 of its run: `next` carries the log's time as `at`, and the archive must carry a log of its current
-content whose `partCount`, `byteCount` and `at` equal `parts`, `bytes` and `at` of `next`;
+content whose `partCount`, `byteCount` and `at` equal `parts`, `bytes` and `at` of `next` (the times compared as instants);
 otherwise (another run's log, a log of other content, none) the call is `dms.bad_params`. A
 repeat of the call that wrote the log, with the same `next`, counts and writes the log again and
 gives the same answer; a repeat of the closing call after it went through meets the closed archive
