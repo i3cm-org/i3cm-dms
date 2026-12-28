@@ -126,8 +126,8 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `count` is a non-negative integer, such as the entries a summary note
   stands for), and since 0.7.0-alpha.25 `unpackKept` (the ids of the parts
   of earlier content `finishUnpack` left in place: an open task, a live
-  reference, not proven free; at most 200) and `unpackKeptMore` (`true` when
-  there are more); the hook `checkArchives` lets these parts pass. Moves with
+  reference, not proven free, frozen parts inside; at most 200) and
+  `unpackKeptMore` (`true` when there are more, or not all were read); the hook `checkArchives` lets these parts pass. Moves with
   the archive. Written by `finishUnpack`, by `upgradeStock` from an unpacking
   record of an earlier version (its free-text note becomes the code
   `archive.encrypted` or `archive.limit` when it named one of them, else

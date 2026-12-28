@@ -45,7 +45,10 @@ Needs kernel 0.13.0-beta.3 or later, as 0.7.0-alpha.24 (`minKernel` unchanged). 
   unpacking may replace or delete that part, and the kernel refuses the transaction at `end` with
   `object.referenced`. The drone retries outside a transaction, or the reference is removed first.
   A later kernel answers inside the transaction as well.
-- The check looks at the first 50 parts of earlier content of an archive; what lies beyond passes.
+- The check looks at the first 50 parts of earlier content of an archive, kept ones included;
+  what lies beyond passes.
+- The record of kept parts is not refreshed when a reference or task ends: such a part passes
+  until the next unpacking writes the record anew.
 
 ## 0.7.0-alpha.24 (2026-12-28)
 
