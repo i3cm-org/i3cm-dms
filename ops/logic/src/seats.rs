@@ -15,17 +15,18 @@
 //! (it holds `grant` on `base:GroupMembership` at the module room and the rights of the seat's
 //! profile), after the checks the hook on `channelReaders` made up to 0.7:
 //!
-//! 1. not for an agent a person invited (`grant.reserved`, reason `delegated`; the kernel refuses
-//!    `seat` and `unseat` for it as well);
-//! 2. the caller is a channel admin (`create@dms:Channel` at the module room), else
+//! 1. the caller is a channel admin (`create@dms:Channel` at the module room), else
 //!    `dms.channel_managed`;
-//! 3. the room is the room of a channel the caller reads, and the module made it (directly under
+//! 2. the room is the room of a channel the caller reads, and the module made it (directly under
 //!    the module room); an adopted channel's readers are its module's business
 //!    (`dms.channel_managed`);
-//! 4. the caller may read the holder (asked of the kernel for the caller, `object.not_found`
+//! 3. the caller may read the holder (asked of the kernel for the caller, `object.not_found`
 //!    otherwise, as for an unknown id).
 //!
-//! Seating a holder already seated, or unseating one not seated, writes nothing. The answer is
+//! An agent a person invited is refused by the kernel itself: it refuses `seat` and `unseat` in an
+//! order such an agent started (`grant.reserved`, reason `delegated`), and the operation passes
+//! that refusal on unchanged. Seating a holder already seated, or unseating one not seated, writes
+//! nothing. The answer is
 //! `{channel, readers}`: the channel and the holders of the seat after the change.
 
 use serde_json::{Value, json};
@@ -50,13 +51,6 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
         "remove" => false,
         _ => return Err(bad_param("change", "expected add or remove", "give add or remove")),
     };
-    if caller.delegated()? {
-        return Err(error(
-            "grant.reserved",
-            "an agent a person invited seats no one",
-            json!({ "reason": "delegated", "hint": "the person seats and unseats the readers of a channel" }),
-        ));
-    }
     let module = module_room(system)?;
     if !caller.may(&module, &format!("create@{CHANNEL}"))? {
         return Err(managed("naming the readers of a channel needs dms:channelAdmin"));
