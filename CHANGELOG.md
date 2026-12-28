@@ -4,7 +4,20 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.27 (2026-12-28)
+
+Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no new call shape.
+
+### Fixed
+
+- `finishUnpack` refused the close of every archive of more than 500 parts with `dms.bad_params`
+  (`param: "next"`): it compared the time in `next` with the log's `at` as text, and the kernel
+  gives the stored time back in its own spelling (`+00:00` instead of `Z`). The close now compares
+  the two as instants. Archives that failed for good this way go through after `retry`.
+
 ## 0.7.0-alpha.26 (2026-12-28)
+
+**Superseded by 0.7.0-alpha.27:** the close of archives of more than 500 parts is always refused.
 
 Needs kernel 0.13.0-beta.3 or later, as 0.7.0-alpha.25 (`minKernel` unchanged). No data changes,
 no new call shape. Archives of more than about 6,000 files need drones 0.7.4 or later: an older

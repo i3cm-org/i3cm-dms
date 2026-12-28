@@ -658,8 +658,10 @@ fn close(system: &dyn Host, id: &str, a: &Archive, cursor: &Counted) -> Result<V
     let ours = crate::archives::log_sha(&a.view) == Some(a.sha.as_str())
         && log("partCount").and_then(Value::as_i64) == Some(cursor.count)
         && log("byteCount").and_then(Value::as_i64) == Some(cursor.bytes)
-        && cursor.at.is_some()
-        && log("at").and_then(Value::as_str) == cursor.at.as_deref();
+        && match (log("at").and_then(Value::as_str), cursor.at.as_deref()) {
+            (Some(logged), Some(at)) => same_instant(logged, at),
+            _ => false,
+        };
     if !ours {
         return Err(bad_next());
     }
@@ -777,6 +779,38 @@ pub(crate) struct Counted {
 }
 
 /// The refusal of a `next` that is not of this unpacking.
+/// Whether two RFC 3339 times in UTC name the same instant. The kernel stores a `DateTime` and
+/// gives it back in its own spelling (`+00:00` for `Z`, fractions of a second without trailing
+/// zeros), so the time the module wrote is not compared as text. Times with another offset are
+/// compared as text.
+fn same_instant(a: &str, b: &str) -> bool {
+    fn utc(s: &str) -> Option<&str> {
+        let s = s.trim();
+        s.strip_suffix('Z')
+            .or_else(|| s.strip_suffix('z'))
+            .or_else(|| s.strip_suffix("+00:00"))
+            .or_else(|| s.strip_suffix("-00:00"))
+    }
+    fn plain(s: &str) -> String {
+        let s = s.replacen(['t', ' '], "T", 1);
+        match s.split_once('.') {
+            Some((whole, frac)) => {
+                let frac = frac.trim_end_matches('0');
+                if frac.is_empty() {
+                    whole.to_string()
+                } else {
+                    format!("{whole}.{frac}")
+                }
+            }
+            None => s,
+        }
+    }
+    match (utc(a), utc(b)) {
+        (Some(x), Some(y)) => plain(x) == plain(y),
+        _ => a == b,
+    }
+}
+
 fn bad_next() -> String {
     bad_param(
         "next",

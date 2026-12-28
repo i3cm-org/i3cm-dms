@@ -2654,6 +2654,15 @@ fn a_close_needs_the_log_of_its_run() {
     let (out, ops) = close(with_type(archive("application/zip", &[]), UNPACK_LOG, log.clone()), &next);
     assert_eq!(out.unwrap()["parts"], 600);
     assert_eq!(ops.len(), 1);
+    // the kernel gives the stored time back in its own spelling: still the log of this run
+    let z = NOW.strip_suffix('Z').expect("NOW is a UTC time with Z");
+    for spelled in [format!("{z}+00:00"), format!("{z}.000+00:00"), format!("{z}.000Z")] {
+        let mut kernel_log = log.clone();
+        kernel_log["at"] = json!(spelled);
+        let (out, ops) = close(with_type(archive("application/zip", &[]), UNPACK_LOG, kernel_log), &next);
+        assert_eq!(out.unwrap()["parts"], 600, "{spelled}");
+        assert_eq!(ops.len(), 1);
+    }
     // a log of other content
     let mut other = log.clone();
     other["sha256"] = json!("old");
