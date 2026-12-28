@@ -448,7 +448,8 @@ export const carriers: CarrierDef[] = [
  *   their archive, and gives the clone its records and work as new content gets them;
  *   `checkArchives`, a transaction hook, refuses an order that leaves an archive with content
  *   without its unpacking (`dms:UnpackPending`, its failure, or `dms:UnpackLog` for the current
- *   content), or an archive without `dms:UnpackPending` with parts of earlier content;
+ *   content), or an archive without `dms:UnpackPending` with parts of earlier content the next
+ *   unpacking would delete (parts kept for an open task or a live reference pass);
  *   `onUnpackDetached`, after a detach, writes `dms:UnpackLog` (note `discarded`) when the work type
  *   leaves an archive without `finishUnpack`, as at a discard in the kernel's failure list;
  * - `upgradeStock {next?, retryFailed?, skipMdplain?, only?}` brings the stock of versions before

@@ -726,6 +726,22 @@ fn an_archive_passes_with_parts_kept_on_purpose() {
     let e = check_archives(&system, &changed(&[ID])).unwrap_err();
     assert_eq!(err_id(&e), "dms.archive_earlier_parts", "{e}");
     assert!(e.contains("p-old") && !e.contains("p-task"), "{e}");
+
+    // a part of earlier content with more own parts than one plan reaches is still a leftover
+    let inner: Vec<String> = (0..12).map(|i| format!("p-in-{i}")).collect();
+    let mut nested = stored("p-nest", "inner.zip", &hex('d'), Some("old"), false);
+    nested["content"]["mediaType"] = json!("application/zip");
+    nested["references"]["parts"] = json!(inner);
+    let mut views = vec![nested];
+    for (i, id) in inner.iter().enumerate() {
+        let mut v = stored(id, &format!("inner/{i}.txt"), &hex('e'), None, false);
+        v["parts"][0]["attributes"]["archiveId"] = json!("p-nest");
+        v["references"]["container"] = json!(["p-nest"]);
+        views.push(v);
+    }
+    let (_, system) = hosts(log(&["p-nest"]), views);
+    let e = check_archives(&system, &changed(&[ID])).unwrap_err();
+    assert_eq!(err_id(&e), "dms.archive_earlier_parts", "{e}");
 }
 
 // --- new content ------------------------------------------------------------------------------

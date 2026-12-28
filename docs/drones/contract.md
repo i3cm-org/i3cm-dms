@@ -626,7 +626,9 @@ The state of the unpacking lies at the archive itself, in two types and one attr
 At the end of every order the transaction hook `checkArchives` refuses (`dms.archive_without_work`,
 `dms.archive_earlier_parts`, 409) to leave an archive with content that is not frozen without its
 unpacking (the work type, its failure, or a log of the current content), or without the work type
-but with parts of earlier content. A drone never meets these errors when it follows this section.
+but with parts of earlier content that the next unpacking would delete (parts kept for an open
+task or a live reference, named in `referenced`, pass since 0.7.0-alpha.24). A drone never meets
+these errors when it follows this section.
 
 When the kernel's failure list discards a failure (`POST /v1/failures/{id}/dms:UnpackPending/discard`),
 it detaches the failure type and `dms:UnpackPending` in one order; `dms` then writes

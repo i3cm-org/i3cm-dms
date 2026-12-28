@@ -255,8 +255,15 @@ const EARLIER_PAGE: usize = 10;
 /// would go with the next unpacking. Parts the unpacking keeps on purpose do not count: those with
 /// an open task (or whose image carries one) and those live references point at, as `addParts`
 /// and `finishUnpack` keep them and name them in `referenced` (since 0.7.0-alpha.21). The check
-/// plans the deletion of each page as the unpacking does and names the first part it would delete.
-/// When [`EARLIER_PAGES`] pages hold only kept parts, the archive passes.
+/// plans the deletion of each page as the unpacking does and names the first part it would delete
+/// (or, when the plan only reaches the own parts of such a part, the first of those). Limits:
+/// the check looks at the first [`EARLIER_PAGES`] pages of [`EARLIER_PAGE`] parts of earlier
+/// content, and its questions to the kernel (`blockers`) share the budget of one hook call
+/// ([`crate::blocked::QUESTIONS`] for all archives of the order); what is not proven free within
+/// them is treated as kept and passes, as `finishUnpack` keeps it. When the first question is
+/// refused for another reason (`blockers.unavailable`), nothing is left out and the part is
+/// named. A part bound badly (`dms.bad_binding`, `dms.container_chain`, `dms.nesting_limit`)
+/// refuses the order with that code.
 fn earlier_part(system: &dyn Host, id: &str, sha: &str) -> Result<Option<String>, String> {
     let filter = format!(
         "archiveId = {} and {ARCHIVE_SHA}.exists() and not({ARCHIVE_SHA} = {}) and not(_frozen = true)",
@@ -281,9 +288,11 @@ fn earlier_part(system: &dyn Host, id: &str, sha: &str) -> Result<Option<String>
             .collect();
         if !ids.is_empty() {
             let plan = crate::parts::plan_delete_listed(system, id, &ids, EARLIER_PAGE)?;
+            // every planned deletion is a leftover: the plan deletes a part's own parts first and
+            // within its budget may not reach the part itself
             let deleted = crate::blocked::deleted_ids(&plan.ops);
-            if let Some(part) = ids.iter().find(|p| deleted.contains(p)) {
-                return Ok(Some(part.clone()));
+            if let Some(first) = deleted.first() {
+                return Ok(Some(ids.iter().find(|p| deleted.contains(p)).unwrap_or(first).clone()));
             }
         }
         match page.get("next").and_then(Value::as_str) {

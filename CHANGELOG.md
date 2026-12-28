@@ -19,8 +19,10 @@ Needs kernel 0.13.0-beta.3 or later, as 0.7.0-alpha.23 (`minKernel` unchanged). 
   after three attempts the archive stood in the failure list with its new content not unpacked.
   The check now plans the deletion as the unpacking does: a part the unpacking keeps passes; a
   part beside it that the next unpacking would delete is still named (`dms.archive_earlier_parts`
-  with `part`). A drone changes nothing; an archive stuck this way goes through with the next
-  `retry` of its failure.
+  with `part`). The check looks at the first 50 parts of earlier content and shares
+  the hook's budget of questions to the kernel; what is not proven free within these limits
+  passes, as `finishUnpack` keeps it. A drone changes nothing; an archive stuck this way goes
+  through with the next `retry` of its failure in the kernel's failure list.
 
 ## 0.7.0-alpha.23 (2026-12-28)
 

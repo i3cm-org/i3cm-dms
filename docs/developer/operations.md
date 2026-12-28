@@ -2564,8 +2564,15 @@ document that is an archive with content, not frozen and not deleted:
    earlier version with its unpacking record, `dms:UnpackAttempt` or `unpackState` passes until
    `upgradeStock` brought it over;
 2. without `dms:UnpackPending` it has no part or loose part that is not frozen with an
-   `archiveSha256` of other content, else `dms.archive_earlier_parts` (409); an archive whose log
-   of the current content has the note `discarded` is not judged by this rule.
+   `archiveSha256` of other content and that the next unpacking would delete, else
+   `dms.archive_earlier_parts` (409, `part`); an archive whose log of the current content has the
+   note `discarded` is not judged by this rule. Since 0.7.0-alpha.24 the check plans the deletion
+   as `addParts` and `finishUnpack` do: a part kept for an open task (on it or on its image) or
+   for a live reference passes, as those calls keep it and name it in `referenced`. It looks at
+   the first 50 parts of earlier content (5 pages of 10) and shares the budget of questions to the
+   kernel (`blockers`) of one hook call across all archives of the order; what is not proven free
+   within these limits passes. A part bound badly refuses the order with `dms.bad_binding`,
+   `dms.container_chain` or `dms.nesting_limit` instead.
 
 ### Hook `onCloned` (since 0.7.0-alpha.16)
 
@@ -2715,7 +2722,7 @@ next step) and `status` (the HTTP status).
 | `dms.failure_open` | 409 | `addParts`, `finishUnpack`, `retry` (`unpack`): the archive's unpacking failed for good (`dms:UnpackPendingFailure`); resolve it in the kernel's failure list |
 | `dms.archive_frozen` | 409 | `retry` (`unpack`): a frozen archive is not unpacked again |
 | `dms.archive_without_work` | 409 | hook `checkArchives`: an order would leave an archive with content without its unpacking |
-| `dms.archive_earlier_parts` | 409 | hook `checkArchives`: an order would leave an archive without `dms:UnpackPending` with parts of earlier content |
+| `dms.archive_earlier_parts` | 409 | hook `checkArchives`: an order would leave an archive without `dms:UnpackPending` with parts of earlier content that the next unpacking would delete (`part`); since 0.7.0-alpha.24 parts kept for an open task or a live reference pass |
 | `dms.part_clone` | 409 | hook `onCloned` (since 0.7.0-alpha.16): a file of an archive cloned without its archive (the clone would hang at the same archive as a second part at the same path) |
 | `dms.readers_not_released` | 409 | 0.7.0-alpha.16 to 0.7.0-alpha.19, hook `onCarrierGone` (gone since 0.7.0-alpha.20, the readers are weak references): the links of channels or scan sources to a deleted account or group could not be ended; names no ids. Take the account or group off its channels first |
 | `dms.no_record` | 404 | `retry` (caller no clerk in the document's rooms), `dismiss`: the document has no record of that kind of work (`params.what`) |
