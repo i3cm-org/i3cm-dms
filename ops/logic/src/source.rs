@@ -1,7 +1,7 @@
 //! `createChannel {name, kind, parent?, location?, description?, einvoiceDetection?} -> {id, room}`
 //!
 //! Three steps, all in the one order of the call. As the carrier `rooms`: a room for the channel
-//! under `dms`, linked to its parent. In the caller's identity: the channel, created directly in
+//! under `dms`, of kind `dms:channel` (its seats `readers` and `einvoice`), linked to its parent. In the caller's identity: the channel, created directly in
 //! that room, active. As the carrier `system`: the link from the channel to its room. The link is a
 //! datum of the channel, so it needs the right to create or write channels, and it reads the room;
 //! the caller may not read rooms and `rooms` does not write channels, while `system` does both. The
@@ -10,14 +10,12 @@
 //! would read the documents of one below) and the carrier creates rooms only there.
 //!
 //! A scanner is a channel of kind `scanner` like any other (since 0.7.0-alpha.3; the former
-//! operation `createScanSource` is gone). `createChannel` takes no readers; a channel admin links
-//! them to the channel afterwards, and the module's hook `keepReaders` grants each one
-//! `dms:channelReader` at the channel's room.
+//! operation `createScanSource` is gone). `createChannel` takes no readers; a channel admin seats
+//! them afterwards with `setChannelReaders` (the seat `readers` of the room).
 //!
-//! `deleteChannel {id}` -> `{id, room, readers}` deletes a channel the module made (also a scan
-//! source of an earlier version, which is a channel with the same id) with its room in one order,
-//! after unlinking its readers (the hook ends their assignments); a channel adopted from another
-//! module is its module's.
+//! `deleteChannel {id}` -> `{id, room}` deletes a channel the module made (also a scan source of an
+//! earlier version, which is a channel with the same id) with its room in one order; the seats of
+//! the room end with it. A channel adopted from another module is its module's.
 
 use serde_json::{Map, Value, json};
 
@@ -26,7 +24,10 @@ use crate::channel::{STATE_ACTIVE, valid_kind};
 /// Kinds of channels that carry a facet type of another module (a mail module's mailbox).
 pub const OWNED_KINDS: [&str; 1] = ["mailbox"];
 use crate::view::{all_ends, has_type, is_frozen, listed};
-use crate::{CHANNEL, Host, LINK_CHANNEL_ROOM, LINK_PARENT, ROOM, SCAN_SOURCE, bad_param, created, error, module_room, opt_str, required};
+use crate::{
+    CHANNEL, Host, KIND_CHANNEL, LINK_CHANNEL_ROOM, LINK_PARENT, ROOM, SCAN_SOURCE, bad_param, created, error, module_room, opt_str,
+    required,
+};
 
 /// The end of a scan source at the documents that came from it (`dms:Document.source`).
 pub const END_IMPORTS: &str = "imports";
@@ -38,7 +39,7 @@ pub fn create_channel(caller: &dyn Host, rooms: &dyn Host, system: &dyn Host, pa
         return Err(bad_param(
             "readers",
             "createChannel takes no readers",
-            "create the channel, then write its readers; assign dms:channelReader at its room",
+            "create the channel, then seat its readers with dms:setChannelReaders",
         ));
     }
     let kind = required(params, "kind", "give the kind of the channel, e.g. folder or upload")?;
@@ -97,7 +98,7 @@ pub fn create_channel(caller: &dyn Host, rooms: &dyn Host, system: &dyn Host, pa
     let room_ref = crate::local_ref(rooms, "dms-source-room", &[name]);
     let source_ref = crate::local_ref(caller, "dms-source", &[name]);
     let room_ops = json!([
-        { "op": "create", "ref": room_ref, "room": parent, "types": { ROOM: { "name": name } } },
+        { "op": "create", "ref": room_ref, "room": parent, "types": { ROOM: { "name": name, "kind": KIND_CHANNEL } } },
         { "op": "link", "reference": LINK_PARENT, "from": room_ref, "to": parent },
     ]);
     let room = created(&rooms.order(&room_ops)?, &room_ref)?;
@@ -120,7 +121,7 @@ pub fn create_channel(caller: &dyn Host, rooms: &dyn Host, system: &dyn Host, pa
     let ops = vec![json!({ "op": "create", "ref": source_ref, "room": room, "types": types })];
     let id = created(&caller.order(&Value::Array(ops))?, &source_ref)?;
 
-    // the room as `system`; readers come later, from a channel admin, and grant through the hook
+    // the room as `system`; readers come later, seated by a channel admin through setChannelReaders
     let links = vec![json!({ "op": "link", "reference": LINK_CHANNEL_ROOM, "from": id, "to": room })];
     system.order(&Value::Array(links))?;
     Ok(json!({ "id": id, "room": room }))
@@ -133,7 +134,7 @@ fn has_credentials(location: &str) -> bool {
     authority.contains('@')
 }
 
-/// `deleteChannel {id} -> {id, room, readers}`: deletes a channel the module made (also a scan
+/// `deleteChannel {id} -> {id, room}`: deletes a channel the module made (also a scan
 /// source of an earlier version, one object with its channel; not an adopted channel) with its
 /// room, in one order as the carrier `system`, after the checks:
 ///
@@ -160,11 +161,11 @@ fn has_credentials(location: &str) -> bool {
 /// A task part that is not the module's (another role, or none), or the module's with a `parent`,
 /// subtasks or a `recurrence`, is refused (`dms.foreign_task`): whoever attached it takes it off.
 ///
-/// The order ends the links to the readers first (the module's hook ends their assignments at the
-/// room), detaches the module's own task of a channel with a fault (with it go the marks `tasks`
+/// The order detaches the module's own task of a channel with a fault (with it go the marks `tasks`
 /// 0.8 puts on an open task, which the carrier may not delete), then deletes the channel and its
-/// room. An assignment someone else made at the room makes
-/// the deletion of the room fail with the kernel's refusal: nothing is deleted then. The room of a
+/// room; the seats of the room and their memberships end with the room. An assignment someone made
+/// directly at the room makes the deletion of the room fail with the kernel's refusal: nothing is
+/// deleted then. The room of a
 /// scan source without `channelRoom` is taken from its `room` only when that room names this
 /// source at `scanSource` and no channel links it.
 pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -262,16 +263,7 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> R
             "live objects still point at the channel or its room (a task that concerns it, for example): whoever holds such a reference ends it, then delete the channel again",
         ));
     }
-    // a reader linked twice (an earlier version let a second link through) is unlinked once: the
-    // unlink by target ends every link to it
-    let mut readers = all_ends(system, id, &view, crate::END_CHANNEL_READERS)?;
-    let mut seen = std::collections::HashSet::new();
-    readers.retain(|r| seen.insert(r.clone()));
-    let mut ops: Vec<Value> = readers
-        .iter()
-        .map(|r| json!({ "op": "unlink", "id": id, "end": crate::END_CHANNEL_READERS, "target": r }))
-        .collect();
-    ops.extend(crate::task::before_delete(id, &view));
+    let mut ops: Vec<Value> = crate::task::before_delete(id, &view);
     // a type neither identity reads (the kernel shows a type only to its readers): the kernel's
     // refusal names it, but only a refusal of the channel's own delete (the kernel names the
     // operation that failed, `op_index`) is about the channel's types
@@ -284,7 +276,7 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> R
     system
         .order(&Value::Array(ops))
         .map_err(|e| denied_type(&e, at).map_or(e, |t| foreign_on_channel(id, &t)))?;
-    Ok(json!({ "id": id, "room": room, "readers": readers.len() }))
+    Ok(json!({ "id": id, "room": room }))
 }
 
 /// An explicit type of the view outside `dms` and the base, not the task part or its marks (a task

@@ -20,7 +20,7 @@ fn a_scanner_is_a_channel_made_by_create_channel() {
     assert_eq!(
         rooms.ops(),
         vec![
-            json!({ "op": "create", "ref": "dms-source-room", "room": "room-dms", "types": { "base:Room": { "name": "Scanner Office" } } }),
+            json!({ "op": "create", "ref": "dms-source-room", "room": "room-dms", "types": { "base:Room": { "name": "Scanner Office", "kind": "dms:channel" } } }),
             json!({ "op": "link", "reference": "base:Room.parent", "from": "dms-source-room", "to": "room-dms" }),
         ]
     );
@@ -195,7 +195,7 @@ fn the_room_maker_and_the_caller_cannot_link_the_room() {
     let e = super::fake::atomically(&[&caller, &rooms], || {
         caller.order(&json!([{ "op": "create", "ref": "s", "room": "room-dms", "types": { "dms:Channel": { "name": "S", "kind": "scanner", "state": "active" } } }]))?;
         rooms.order(&json!([
-            { "op": "create", "ref": "r", "room": "room-dms", "types": { "base:Room": { "name": "S" } } },
+            { "op": "create", "ref": "r", "room": "room-dms", "types": { "base:Room": { "name": "S", "kind": "dms:channel" } } },
             { "op": "link", "reference": "base:Room.parent", "from": "r", "to": "room-dms" },
             { "op": "link", "reference": "dms:Channel.channelRoom", "from": "src-1", "to": "r" },
         ]))

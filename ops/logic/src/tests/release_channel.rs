@@ -3,7 +3,6 @@
 use serde_json::{Value, json};
 
 use super::fake::{CARRIER_ACCOUNT, Fake, atomically};
-use crate::readers::{CHANNEL_READER, keep_readers};
 use crate::{release_channel, status_of};
 
 /// The carrier account of the module `demo`, which adopted the channel `c-demo`.
@@ -96,9 +95,8 @@ fn release(c: &Fake, s: &Fake, p: Value) -> Result<Value, String> {
     atomically(&[c, s], || release_channel(c, s, &p))
 }
 
-/// Everything of dms goes in one order of the carrier, bound to the version read: the readers
-/// first (their assignments end in the hook while the room is linked), the links to released
-/// documents, the fault with the module's task, the refused items, the room link, and `dms:Channel`.
+/// Everything of dms goes in one order of the carrier, bound to the version read: the links to
+/// released documents (the readers, derived from a seat, are not the module's to end), the fault with the module's task, the refused items, the room link, and `dms:Channel`.
 /// Nothing is deleted: the object and its room stay. The caller writes nothing.
 #[test]
 fn a_paused_channel_is_released() {
@@ -107,7 +105,7 @@ fn a_paused_channel_is_released() {
     let out = release(&c, &s, json!({ "id": CH })).unwrap();
     assert_eq!(
         out,
-        json!({ "id": CH, "released": true, "rejectedCases": 2, "readers": 1, "releasedDocuments": 1, "task": "detached" })
+        json!({ "id": CH, "released": true, "rejectedCases": 2, "releasedDocuments": 1, "task": "detached" })
     );
     assert!(c.ops().is_empty());
     let orders = s.orders.borrow().clone();
@@ -115,7 +113,6 @@ fn a_paused_channel_is_released() {
     assert_eq!(orders[0], json!([{ "op": "hold", "id": CH }]));
     assert_eq!(orders[1]["expectVersions"], json!({ CH: 7 }));
     let mut want = vec![
-        json!({ "op": "unlink", "id": CH, "end": "channelReaders", "target": "g1" }),
         json!({ "op": "unlink", "id": CH, "end": "channelReleased", "target": "d-released" }),
         json!({ "op": "detach", "id": CH, "type": "dms:ChannelFault" }),
     ];
@@ -150,38 +147,12 @@ fn afterwards_only_the_object_and_its_room_are_left() {
         assert!(!crate::view::has_type(&left, t), "{t} is gone: {left}");
     }
     assert!(crate::view::has_type(&left, "demo:Mailbox"), "{left}");
-    for end in ["channelRoom", "channelReaders", "channelReleased"] {
+    // the readers are derived from the seat of the room, which stays: not the module's to end
+    for end in ["channelRoom", "channelReleased"] {
         assert!(crate::view::listed(&left, end).is_empty(), "{end}: {left}");
     }
     assert_eq!(crate::view::rooms_of(&left), vec![ROOM.to_string()]);
     assert!(s.state.borrow().get(ROOM).is_some_and(|r| !r.is_null()), "the room stays");
-}
-
-/// The readers' assignments end in the hook `keepReaders`, which runs after each unlink and finds
-/// the room still linked: the readers' links come before the room's in the order.
-#[test]
-fn the_readers_assignments_end_while_the_room_is_linked() {
-    let s = carrier(Some(full_channel()));
-    release(&caller(DEMO, true), &s, json!({ "id": CH })).unwrap();
-    let ops = s.ops();
-    let at = |end: &str| ops.iter().position(|o| o["op"] == "unlink" && o["end"] == end).unwrap();
-    assert!(at("channelReaders") < at("channelRoom"));
-    // the hook as it runs after that unlink: the channel still links its room, no longer the reader
-    let mut after_unlink = full_channel();
-    after_unlink["references"]["channelReaders"] = json!([]);
-    let mut grantor = Fake::new(json!({ "id": "unused", "types": [] }))
-        .with(CH, after_unlink)
-        .with("g1", json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": { "assignments": ["a1"] } }))
-        .with(
-            "a1",
-            json!({ "id": "a1", "types": [{ "type": "base:Assignment" }], "rooms": [ROOM],
-                    "parts": [{ "type": "base:Assignment", "attributes": { "profile": CHANNEL_READER, "origin": "module:dms" } }], "references": {} }),
-        );
-    grantor.rooms = json!({ "dms": "r-dms" });
-    let hook = json!({ "phase": "after", "on": "unlink", "type": "dms:Channel", "id": CH, "end": "channelReaders", "other": "g1", "reference": "dms:Channel.channelReaders" });
-    let out = keep_readers(&grantor, &grantor, &hook).unwrap();
-    assert_eq!(out["revoked"], 1, "{out}");
-    assert_eq!(grantor.ops(), vec![json!({ "op": "delete", "id": "a1" })]);
 }
 
 /// `dryRun` writes nothing (no hold either) and counts what a call would do; what would refuse it
@@ -194,7 +165,7 @@ fn a_dry_run_counts_and_writes_nothing() {
     assert_eq!(
         out,
         json!({ "id": CH, "dryRun": true, "released": false, "state": "paused", "fault": true, "rejectedCases": 2,
-                "readers": 1, "releasedDocuments": 1, "documents": 0, "blockedBy": [] })
+                "releasedDocuments": 1, "documents": 0, "blockedBy": [] })
     );
     assert!(s.ops().is_empty() && c.ops().is_empty());
 
@@ -331,7 +302,7 @@ fn a_second_call_answers_released_false() {
     let out = release(&c, &s, json!({ "id": CH })).unwrap();
     assert_eq!(
         out,
-        json!({ "id": CH, "released": false, "rejectedCases": 0, "readers": 0, "releasedDocuments": 0 })
+        json!({ "id": CH, "released": false, "rejectedCases": 0, "releasedDocuments": 0 })
     );
     let out = release(&c, &s, json!({ "id": CH, "dryRun": true })).unwrap();
     assert_eq!(out["released"], false);
@@ -357,22 +328,20 @@ fn release_channel_is_declared() {
     }
 }
 
-/// More links than one call ends: readers first, then the released documents, at most
+/// More links than one call ends: the released documents, at most
 /// `RELEASE_PAGE` per call; the calls before the last write only unlinks and answer `more` with
 /// `next`; the last detaches. A dry run counts all of them.
 #[test]
 fn many_links_go_in_pages() {
-    let readers: Vec<String> = (0..150).map(|i| format!("g{i}")).collect();
-    let docs: Vec<String> = (0..60).map(|i| format!("d{i}")).collect();
+    let docs: Vec<String> = (0..210).map(|i| format!("d{i}")).collect();
     let mut v = full_channel();
-    v["references"]["channelReaders"] = json!(readers);
     v["references"]["channelReleased"] = json!(docs);
     let mut s = carrier(Some(v));
     let c = caller(DEMO, true);
     let out = release(&c, &s, json!({ "id": CH, "dryRun": true })).unwrap();
     assert_eq!(
-        (out["readers"].as_u64(), out["releasedDocuments"].as_u64()),
-        (Some(150), Some(60)),
+        (out.get("readers"), out["releasedDocuments"].as_u64()),
+        (None, Some(210)),
         "{out}"
     );
     assert!(s.ops().is_empty());
@@ -406,9 +375,9 @@ fn many_links_go_in_pages() {
     }
     assert_eq!(pages.len(), 3);
     let count = |i: usize, k: &str| pages[i].0[k].as_u64().unwrap();
-    assert_eq!((count(0, "readers"), count(0, "releasedDocuments")), (100, 0));
-    assert_eq!((count(1, "readers"), count(1, "releasedDocuments")), (50, 50));
-    assert_eq!((count(2, "readers"), count(2, "releasedDocuments")), (0, 10));
+    assert_eq!(count(0, "releasedDocuments"), 100);
+    assert_eq!(count(1, "releasedDocuments"), 100);
+    assert_eq!(count(2, "releasedDocuments"), 10);
     let last = &pages[2].1;
     assert_eq!(last.last().unwrap(), &json!({ "op": "detach", "id": CH, "type": "dms:Channel" }));
     assert!(last.iter().any(|o| o["type"] == "dms:ChannelFault"));
@@ -454,25 +423,4 @@ fn a_scan_source_is_refused() {
     assert_eq!(err(&e)["params"]["param"], "id");
     assert!(err(&e)["hint"].as_str().unwrap().contains("deleteChannel"), "{e}");
     assert!(s.ops().is_empty());
-}
-
-/// A reader linked twice (an earlier version let a second link through) is unlinked once (the
-/// unlink by target ends every link to it) and counted once, also in a dry run.
-#[test]
-fn a_reader_listed_twice_is_released_once() {
-    let mut v = full_channel();
-    v["references"]["channelReaders"] = json!(["g1", "g1"]);
-    let s = carrier(Some(v.clone()));
-    let c = caller(DEMO, true);
-    let out = release(&c, &s, json!({ "id": CH, "dryRun": true })).unwrap();
-    assert_eq!(out["readers"], 1, "{out}");
-    let s = carrier(Some(v));
-    let out = release(&c, &s, json!({ "id": CH })).unwrap();
-    assert_eq!(out["readers"], 1, "{out}");
-    let unlinks = s
-        .ops()
-        .iter()
-        .filter(|o| o["op"] == "unlink" && o["end"] == "channelReaders")
-        .count();
-    assert_eq!(unlinks, 1);
 }
