@@ -7,12 +7,17 @@
 //!   a file already in the same channel is refused.
 //! * `render` stores the result of a renderer: its rendering record (`dms:RenderRecord`) and,
 //!   when the rendering succeeded, images (created by the carrier `system`) and `md`.
-//! * `createChannel` creates an inbound channel with its own room (also a scanner, of kind
-//!   `scanner`). `setChannelState`, `reportChannel`, `resolveChannel`, `myChannels`, `mayIngest`,
-//!   `adoptChannel` and `deleteChannel` work on channels, and the lifecycle hook `upgradeChannels`
-//!   makes every scan source of a version before 0.6.0 a channel (see
-//!   [`channel`]); faults and refused items lie in types of their own on the channel (see
-//!   [`fault`]).
+//! * `createChannel` creates an inbound channel with its own room of kind `dms:channel` (also a
+//!   scanner, of kind `scanner`). `setChannelState`, `reportChannel`, `resolveChannel`,
+//!   `myChannels`, `mayIngest`, `adoptChannel` and `deleteChannel` work on channels, and the
+//!   lifecycle hook `upgradeChannels` makes every scan source of a version before 0.6.0 a channel
+//!   and gives the rooms of the module's channels their kind (see [`channel`]); faults and refused
+//!   items lie in types of their own on the channel (see [`fault`]). `setChannelReaders` seats and
+//!   unseats the readers of a channel (see [`seats`]).
+//! * `intoBinder` stores a file uploaded into a binder (a folder type of the kernel) as a document
+//!   in the rooms of the binder and files it there (see [`binder`]).
+//! * `guardPlacement`, a `before` hook on `place` and `remove` of documents, holds the rules of
+//!   `file` for moves that do not go through it (see [`placement`]).
 //! * `addParts` and `finishUnpack` store what an unpacker takes out of an archive that carries
 //!   `dms:UnpackPending`: its files as parts of it, the log of the unpacking (`dms:UnpackLog`) and
 //!   the table of contents (see [`archives`]); the transaction hook `checkArchives` holds the rules
@@ -43,6 +48,7 @@
 //! mark `looseOf`, placed by the module in the rooms of the whole.
 
 pub mod archives;
+pub mod binder;
 pub mod blocked;
 pub mod channel;
 pub mod clone;
@@ -58,11 +64,12 @@ pub mod import;
 pub mod loose;
 pub mod mdplain;
 pub mod parts;
-pub mod readers;
+pub mod placement;
 pub mod records;
 pub mod release;
 pub mod render;
 pub mod retry;
+pub mod seats;
 pub mod source;
 pub mod task;
 pub mod text;
@@ -74,6 +81,7 @@ pub mod view;
 use serde_json::{Value, json};
 
 pub use archives::{check_archives, on_unpack_detached};
+pub use binder::into_binder;
 pub use channel::{adopt_channel, guard_channel, may_ingest, my_channels, report_channel, set_channel_state, upgrade_channels};
 pub use clone::{on_cloned, on_cloned_at};
 pub use content::{guard_document, on_content, on_content_at};
@@ -82,10 +90,11 @@ pub use fault::resolve_channel;
 pub use gone::on_gone;
 pub use import::import;
 pub use loose::align_rooms;
-pub use readers::keep_readers;
+pub use placement::guard_placement;
 pub use release::{release_channel, release_from_channel, return_to_channel};
 pub use render::render;
 pub use retry::{dismiss, retry, sweep_records};
+pub use seats::set_channel_readers;
 pub use source::{create_channel, delete_channel};
 pub use text::on_text;
 pub use unpack::{add_parts, finish_unpack};
@@ -94,7 +103,9 @@ pub use upgrade::{accept_failure, upgrade_stock, upgrade_stock_at};
 /// The module's carriers as the catalog names them (qualified with the module).
 pub const CARRIER_SYSTEM: &str = "dms:system";
 pub const CARRIER_ROOMS: &str = "dms:rooms";
-/// The carrier that makes and ends the assignments of channel readers (see [`readers`]).
+/// The carrier that made and ended the assignments of channel readers up to 0.7: still declared
+/// (with its profile) until it is retired; no code of the module acts as it any more, since the
+/// readers of a channel are the holders of the seat `readers` of its room (see [`seats`]).
 pub const CARRIER_READERS: &str = "dms:readers";
 /// The carrier that attaches the module's types to objects of other modules (`adoptChannel`): it
 /// reads every object, since the kernel lets only a reader of an object change its types, and the
@@ -149,7 +160,6 @@ pub const LINK_CHANNEL: &str = "dms:Document.channel";
 /// A channel at the documents released from it (see [`release`]); held by the channel.
 pub const LINK_CHANNEL_RELEASED: &str = "dms:Channel.channelReleased";
 pub const LINK_CHANNEL_ROOM: &str = "dms:Channel.channelRoom";
-pub const LINK_CHANNEL_READERS: &str = "dms:Channel.channelReaders";
 pub const LINK_PARENT: &str = "base:Room.parent";
 pub const LINK_RENDER_RECORD: &str = "dms:RenderRecord.document";
 pub const LINK_UNPACK_RECORD: &str = "dms:UnpackRecord.document";
@@ -157,8 +167,17 @@ pub const LINK_UNPACK_RECORD: &str = "dms:UnpackRecord.document";
 pub const LINK_IMAGE_OF: &str = "dms:Image.of";
 /// A loose part at its frozen archive.
 pub const LINK_CONTAINER_OF: &str = "dms:Document.containerOf";
-/// A document in a binder (a datum of the binder).
-pub const LINK_BINDER_ITEMS: &str = "dms:Binder.items";
+/// A document in a binder: the items of the kernel's folder part (`base:Folder.items`), a datum
+/// of the binder that protects nothing.
+pub const LINK_FOLDER_ITEMS: &str = "base:Folder.items";
+/// The kernel's folder type, the supertype of `dms:Binder`.
+pub const FOLDER: &str = "base:Folder";
+/// The kind of the rooms the module makes for its channels (`roomKinds` in `module.ts`).
+pub const KIND_CHANNEL: &str = "dms:channel";
+/// The seat of a channel room whose holders read the channel (`fill: "operation"`).
+pub const SEAT_READERS: &str = "readers";
+/// The seat of a channel room for the drones that read e-invoices (`fill: "grant"`).
+pub const SEAT_EINVOICE: &str = "einvoice";
 
 pub const END_IMAGES: &str = "images";
 pub const END_PARTS: &str = "parts";
@@ -174,10 +193,11 @@ pub const END_CHANNEL: &str = "channel";
 pub const END_RELEASED_FROM: &str = "releasedFrom";
 /// End of a channel at the documents released from it.
 pub const END_CHANNEL_RELEASED: &str = "channelReleased";
-/// End of a channel (and of a scan source) at its readers.
+/// End of a scan source of an earlier version at its readers (only read).
 pub const END_READERS: &str = "readers";
 /// The ends of `dms:Channel` (named apart from the ends of its facet types).
 pub const END_CHANNEL_ROOM: &str = "channelRoom";
+/// The readers of a channel: derived by the kernel from the seat `readers` of its room, read only.
 pub const END_CHANNEL_READERS: &str = "channelReaders";
 /// End of a loose part at its frozen whole.
 pub const END_CONTAINER_OF: &str = "containerOf";
@@ -193,8 +213,6 @@ pub const END_DOCUMENT: &str = "document";
 pub const END_CONCERNS: &str = "concerns";
 /// End of any object at the documents that concern it.
 pub const END_DOCUMENTS: &str = "documents";
-/// End of a binder at its documents.
-pub const END_ITEMS: &str = "items";
 
 pub const TEXT_MD: &str = "dms:md";
 pub const TEXT_MDPLAIN: &str = "dms:mdplain";
@@ -310,6 +328,44 @@ pub trait Host {
             json!({ "id": id, "hint": "the operation runs without the carrier that reads every type" }),
         ))
     }
+
+    // ---- pending kernel API: rooms with kinds, seats and folders --------------------------------
+    // The three questions below are not in the kernel's host interface yet (WIT
+    // `i3cm:module@0.13.0`); the module is written against them as the kernel's design names them.
+    // docs/developer/pending-kernel-api.md lists every assumption to reconcile when the kernel
+    // offers them. The defaults answer as a kernel without them would leave the module: no
+    // holders, no right, not delegated.
+
+    /// The holders of the seats of `room` (`seat_holders(room, seat?)`): the carriers (accounts and
+    /// groups) on each seat, as far as this identity may read them, as JSON
+    /// `[{"seat": "<name>", "holders": ["<id>", …]}]`; with `seat` only that seat. A room without a
+    /// kind has no seats (`[]`).
+    fn seat_holders(&self, _room: &str, _seat: Option<&str>) -> Result<Value, String> {
+        Ok(json!([]))
+    }
+    /// Whether the caller on whose behalf the kernel started this operation may do `art` on `id`
+    /// (`may_caller(id, art)`), answered only for objects this identity reads (else `false`).
+    fn may_caller(&self, _id: &str, _art: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Whether this identity is an agent a person invited (a delegated account), or acts in an
+    /// order such an agent started: the kernel refuses `seat` and `unseat` for it
+    /// (`grant.reserved`, reason `delegated`), so the module refuses first.
+    fn delegated(&self) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
+/// The holders of `seat` at `room` as `host` reads them ([`Host::seat_holders`]).
+pub(crate) fn holders_of(host: &dyn Host, room: &str, seat: &str) -> Result<Vec<String>, String> {
+    let answer = host.seat_holders(room, Some(seat))?;
+    Ok(answer
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s.get("seat").and_then(Value::as_str) == Some(seat))
+        .flat_map(|s| view::strings(s.get("holders")))
+        .collect())
 }
 
 /// The carrier `system` for the operations that move documents, with the carrier `facets` beside
@@ -353,6 +409,15 @@ impl Host for Mover<'_> {
     fn all_types(&self, id: &str) -> Result<Vec<String>, String> {
         let v = self.facets.get(id)?;
         Ok(crate::view::type_names(&v))
+    }
+    fn seat_holders(&self, room: &str, seat: Option<&str>) -> Result<Value, String> {
+        self.system.seat_holders(room, seat)
+    }
+    fn may_caller(&self, id: &str, art: &str) -> Result<bool, String> {
+        self.system.may_caller(id, art)
+    }
+    fn delegated(&self) -> Result<bool, String> {
+        self.system.delegated()
     }
 }
 
@@ -512,7 +577,9 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.no_record"
         | "rights.denied"
         // the module's answer for an id the caller cannot read, as the kernel's
-        | "object.not_found" => 404,
+        | "object.not_found"
+        // the kernel's answer for a step an invited agent may not take (seat, unseat)
+        | "grant.reserved" => 404,
         "dms.render_mail"
         | "dms.bad_stage"
         | "dms.stage_mismatch"
