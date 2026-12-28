@@ -135,15 +135,14 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   deleted. A clerk who detaches `dms:UnpackPending` directly (clerks may delete
   it) discards the unpacking the same way; nothing appears in the failure list.
 
-  **Rights on the facets (for other modules too).** The kernel checks every
-  explicit type of an object: deleting an archive needs `delete` on
-  `dms:Document` and on each of `dms:UnpackPending`, `dms:UnpackLog` and
-  `dms:UnpackPendingFailure` it carries (clerks and the carrier have it);
-  freezing one needs `freeze` on each explicit type it carries, so a module
-  that freezes documents of `dms` needs `freeze` on `dms:UnpackLog` (and on
-  `dms:UnpackPendingFailure`) as well; moving one needs `place`/`remove` only
-  on `dms:Document` (or `*`): since kernel 0.13.0-beta.3 the work type, the log
-  and the failure type, attached later, move with their host.
+  **Rights on the facets (for other modules too).** Deleting, freezing and
+  moving an archive need `delete`, `freeze` or `place`/`remove` on `*` or on a
+  type the document has carried since its creation (`dms:Document` for a plain
+  document). Types attached later, such as the work type, the log and the
+  failure type, count for none of these and go along with their host
+  (deleting and freezing since kernel 0.13.0-beta.1, moving since
+  0.13.0-beta.3). A right only on such an attached type deletes, freezes or
+  moves nothing.
 - `dms:EInvoicePending` (since 0.7.0-alpha.15, first form): attached to a
   document, `einvoiceSha256`: work to do, read the e-invoice in the content with this
   hash. `@noFreeze`, `@retries(3)`, failure context

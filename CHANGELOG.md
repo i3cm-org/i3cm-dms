@@ -4,7 +4,7 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
-## 0.7.0-alpha.23 (2026-12-27)
+## 0.7.0-alpha.23 (2026-12-28)
 
 Needs kernel 0.13.0-beta.3 or later (`minKernel` 0.13.0-beta.3; an earlier kernel refuses the
 package with `module.kernel_too_old`). No data changes, no new `upgradeStock` step and no change
@@ -29,8 +29,10 @@ of profiles or operations; CI checks against the tag v0.13.0-beta.3.
   now by the kernel's rule.
 - **Named filters with their module.** Kernel 0.13.0-beta.3 answers a lock by filter and the
   events of a filter whose name lacks its module (`@unpack` instead of `@dms:unpack`) with 400
-  `filter.unknown`. The module's code, its catalog and the contracts already name every filter
-  with its module (`@dms:<list>`, `@tasks:open`); a test now keeps it so. Drones that lock or
+  `filter.unknown`. Every filter the module's code and contracts name on
+  these routes, and every condition in its catalog, already carries its module (`@dms:<list>`,
+  `@tasks:open`); a test now keeps it so. A module's own short names in its aspects and hook
+  declarations (`@needsMd`, `@stored`) are not affected. Drones that lock or
   follow a work list by its short name must use the full name.
 
 ## 0.7.0-alpha.22 (2026-12-26)
