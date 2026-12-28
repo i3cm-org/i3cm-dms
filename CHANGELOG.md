@@ -6,8 +6,10 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 ## 0.7.0-alpha.28 (2026-12-28)
 
-Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes. A drone that follows
-`more` and `next` of `finishUnpack` unchanged needs no change.
+Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes. Drones 0.7.4 or
+later need no change. An archive now takes about one `finishUnpack` call per 1,000 files plus two;
+drones before 0.7.4 allowed only about one call per 5,000 files and may stop on archives of more
+than about 1,000 files: update the drones first.
 
 ### Fixed
 
@@ -20,7 +22,8 @@ Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes. A 
 ### Changed
 
 - `finishUnpack` counts 1,000 parts per call (2 query pages of 500; 2,000 before). The hook
-  `onUnpackDetached` still counts up to 2,000 parts in its one call.
+  `onUnpackDetached` counts up to 1,000 parts in its one call (2,000 before); from 1,001 parts on
+  its log carries the note `count.partial`.
 - For an archive of more than 500 parts the call that ends the count no longer writes the log: it
   writes only its deletions of earlier parts and answers `more` with a `next` that carries
   `counted: true`. The call with that `next` counts nothing; it writes the log and the table of
@@ -31,7 +34,16 @@ Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes. A 
   writes the log itself, so the answer after an unchanged `counted` always carries `close`.
   Archives of at most 500 parts end in one call, as before.
 - A `next` carries exactly one of `after`, `counted: true` and `close: true`; any other `next`, or
-  `counted` with another value than `true`, is refused with `dms.bad_params` (`param: "next"`).
+  `counted` with another value than `true`, or with `parts` of 500 or fewer, is refused with
+  `dms.bad_params` (`param: "next"`).
+
+### Operational note
+
+- The module's limit stays 10,000 parts per archive, with or without a transaction. Current kernels
+  cap the end of an explicit transaction at 300 s, the kernel's own work after the hooks included:
+  a transaction holding an archive of more than about 3,000 files is expected to fail at its end.
+  Unpack such archives without an explicit transaction, where each call is bounded on its own,
+  until a kernel release lifts the cap.
 
 ## 0.7.0-alpha.27 (2026-12-28)
 

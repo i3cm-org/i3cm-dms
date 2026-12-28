@@ -1299,6 +1299,9 @@ fn a_bad_next_is_refused() {
         json!({ "sha256": "abc", "counted": false, "parts": 600, "bytes": 1 }),
         json!({ "sha256": "abc", "counted": 1, "parts": 600, "bytes": 1 }),
         json!({ "sha256": "abc", "counted": true, "bytes": 1 }),
+        // an honest `counted` always has more than CLOSE_APART parts
+        json!({ "sha256": "abc", "counted": true, "parts": 0, "bytes": 0 }),
+        json!({ "sha256": "abc", "counted": true, "parts": 500, "bytes": 1 }),
     ] {
         let mut p = finish("ok");
         p["next"] = next.clone();
@@ -1509,16 +1512,14 @@ fn a_discarded_failure_leaves_a_log_the_hook_takes() {
     );
 }
 
-/// The hook counts in its one call at most 2,000 parts (more than `finishUnpack` counts per call)
-/// and notes `count.partial` beyond.
+/// The hook counts in its one call at most 1,000 parts and notes `count.partial` beyond.
 #[test]
 fn the_detach_hook_notes_a_partial_count() {
     let after_discard = without(archive("application/zip", &["p000000"]), UNPACK_PENDING);
-    let (_, system) = hosts(after_discard, many(2001));
+    let (_, system) = hosts(after_discard, many(1001));
     crate::on_unpack_detached(&system, &detached(UNPACK_PENDING), NOW).unwrap();
     let attach = system.ops().into_iter().find(|o| o["type"] == UNPACK_LOG).unwrap();
-    assert_eq!(attach["values"]["partCount"], 2000);
-    assert_eq!(crate::unpack::DETACHED_COUNT_PAGES, 2 * crate::unpack::COUNT_PAGES_PER_CALL);
+    assert_eq!(attach["values"]["partCount"], 1000);
     assert_eq!(
         attach["values"]["notes"],
         json!([{ "code": "discarded" }, { "code": crate::unpack::NOTE_COUNT_PARTIAL }])
@@ -2746,6 +2747,73 @@ fn the_call_that_ends_the_count_writes_no_log() {
     p["next"] = logged["next"].clone();
     let last = finish_unpack(&caller, &system, &p, NOW).unwrap();
     assert_eq!(last, json!({ "id": ID, "parts": n, "bytes": n * 10, "partsDeleted": 2 }));
+}
+
+/// A frozen part of earlier content in a large archive stays: the call that ends the count finds
+/// it, `kept` travels in `next` to the close, and the last answer names it.
+#[test]
+fn a_frozen_part_of_a_large_archive_is_kept_to_the_end() {
+    let n = 600;
+    let mut parts = many(n);
+    parts.push(stored("old-f", "f.pdf", &hex('b'), Some("old"), true));
+    let (caller, mut system) = hosts(archive("application/zip", &["old-f"]), parts);
+    system.live = true;
+    let answers = finish_through(&caller, &system, &finish("ok"));
+    assert_eq!(answers.len(), 3, "count, log, close: {answers:?}");
+    assert_eq!(answers[0]["next"]["counted"], true, "{}", answers[0]);
+    assert_eq!(answers[0]["next"]["kept"], 1, "{}", answers[0]);
+    assert_eq!(answers[1]["next"]["close"], true, "{}", answers[1]);
+    assert_eq!(answers[1]["next"]["kept"], 1, "{}", answers[1]);
+    assert_eq!(answers[2], json!({ "id": ID, "parts": n, "bytes": n * 10, "partsKept": 1 }));
+}
+
+/// A part of a large archive whose content is the archive's own: the call that ends the count
+/// carries its path in `next` (`recursive`), and the call with that `next` notes it in the log.
+#[test]
+fn a_recursive_part_of_a_large_archive_lands_in_the_log() {
+    let n = 600;
+    let mut parts = many(n);
+    parts.push(stored("self", "self.zip", "abc", Some("abc"), false));
+    let (caller, mut system) = hosts(archive("application/zip", &["p000000"]), parts);
+    system.live = true;
+    let answers = finish_through(&caller, &system, &finish("ok"));
+    assert_eq!(answers.len(), 3, "count, log, close: {answers:?}");
+    assert_eq!(answers[0]["next"]["counted"], true, "{}", answers[0]);
+    assert_eq!(answers[0]["next"]["recursive"], json!(["self.zip"]), "{}", answers[0]);
+    assert_eq!(
+        live_log_of(&system)["notes"],
+        json!([{ "code": "archive.recursive", "path": "self.zip" }])
+    );
+}
+
+/// The call that ends the count, repeated with the same `next` after it deleted parts of earlier
+/// content (a lost answer): no error, again a `next` with `counted`, still no log; the repeat
+/// deleted nothing and says so. The unpacking then ends as usual.
+#[test]
+fn the_call_that_ends_the_count_repeats_after_its_deletions() {
+    let n = 1100;
+    let (caller, mut system) = hosts(archive("application/zip", &["p000000"]), many(n));
+    system.live = true;
+    let first = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert_eq!(first["next"]["parts"], 1000, "{first}");
+    // a part of earlier content turns up before the call that ends the count
+    let old = stored("old-1", "x.pdf", &hex('b'), Some("old"), false);
+    system.views.insert("old-1".into(), old.clone());
+    system.query_items.push(old);
+    let mut p = finish("ok");
+    p["next"] = first["next"].clone();
+    let through = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(through["next"]["counted"], true, "{through}");
+    assert_eq!(through["partsDeleted"], 1, "{through}");
+    assert!(crate::blocked::deleted_ids(&system.ops()).contains(&"old-1".to_string()));
+    let again = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(again["next"]["counted"], true, "{again}");
+    assert_eq!(again["next"]["parts"], n, "{again}");
+    assert_eq!(again.get("partsDeleted"), None, "only what the repeat deleted: {again}");
+    assert!(!system.ops().iter().any(|o| o["type"] == UNPACK_LOG), "no log yet");
+    p["next"] = again["next"].clone();
+    let rest = finish_through(&caller, &system, &p);
+    assert_eq!(rest.last().unwrap(), &json!({ "id": ID, "parts": n, "bytes": n * 10 }));
 }
 
 /// The values of the log of `ID` as the live state holds them, the work type still attached or not.

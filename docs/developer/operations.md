@@ -816,7 +816,10 @@ itself; at 10,000 parts (with an `md` of 10,000 lines) it took 12.4 s under load
 `module.timeout`. Exception: a call that ends the count without finding a new part (the page
 before was full and the kernel still answered `next`, this page is empty) writes the log itself
 and answers the `close`, so that an answer whose `counted` did not grow always shows progress.
-A `next` carries exactly one of `after`, `counted: true` and `close: true` (else `dms.bad_params`).
+A `next` carries exactly one of `after`, `counted: true` and `close: true` (else `dms.bad_params`);
+a `next` with `counted` and at most 500 `parts` is refused too, since the call that ends the count
+answers it only for more than 500. `counted` in the answer is the number of parts counted so far; inside
+`next` it is a flag. `next` is opaque to the drone and goes back unchanged.
 The same call with the `next` of `close` only detaches the work type: it reads the
 archive (with the checks above) and writes the detach, nothing else, and answers `{id, parts,
 bytes, partsDeleted?, partsKept?}` from `next`. The kernel's checks after the detach grow with
@@ -824,15 +827,19 @@ the parts of the archive; the last call leaves them its whole 10 s. The close is
 of its run: `next` carries the log's time as `at`, and the archive must carry a log of its current
 content whose `partCount`, `byteCount` and `at` equal `parts`, `bytes` and `at` of `next` (the times compared as instants);
 otherwise (another run's log, a log of other content, none) the call is `dms.bad_params`. A
-repeat of the call that wrote the log, with the same `next`, writes the log again and gives the
-same answer; a repeat of the closing call after it went through meets the closed archive
+repeat of a call with the same `next` (after a lost answer) gives an equivalent answer, not
+always the same: its `partsDeleted` may count only what the repeat deleted, and a repeat of the
+call that wrote the log writes the log again with a new `at` (the close is bound to the newest
+log, so its `next` is the one to send); a repeat of the closing call after it went through meets the closed archive
 (`dms.unpack_closed`). Between the two calls the archive carries `dms:UnpackPending` and a log of
 its current content: the close is still due. Host calls per call, for
 any number of parts: counting calls 2 query pages of 500 plus the search for earlier parts (2
 queries of 50 when there are none), the one that ends the count one more query (frozen parts
 kept) and an order only for deletions; the call that writes the log no count query, the search
 for earlier parts and one order; the closing call no query, one order. An archive of 10,000
-parts takes 12 calls: 10 counting calls, the log, the close.
+parts takes 12 calls: 10 counting calls, the log, the close. When the last page of the count is
+full and the kernel still answers a `next`, the call after it finds no new part and writes the
+log itself (see above), so the number of calls stays the same.
 
 ### `finishEInvoice` (since 0.7.0-alpha.15, first form)
 
@@ -2688,9 +2695,9 @@ order: the current hash, tool `unknown`, the time, the parts and bytes of the cu
 counted, the note `discarded` (an earlier log is replaced). The parts of the failed attempt and of
 earlier content stay until a clerk's `retry`. `finishUnpack` writes its log before it detaches the
 work type, and content that is no archive or none needs no log: the hook writes nothing there.
-It counts in its one call at most 2,000 parts (4 pages of 500, `DETACHED_COUNT_PAGES`, also since
-0.7.0-alpha.28, when `finishUnpack` counts 1,000 per call; 5,000 up to 0.7.0-alpha.25); from
-2,001 parts on the log carries the note `count.partial`. An archive that carries
+It counts at most 1,000 parts in its one call (2 pages of 500, `DETACHED_COUNT_PAGES`, the same as
+one counting call of `finishUnpack`). Up to 0.7.0-alpha.27 it counted 2,000, up to
+0.7.0-alpha.25 5,000. From 1,001 parts on, the log carries the note `count.partial`. An archive that carries
 `dms:UnpackPending` and a log of its current content is one whose closing call of `finishUnpack`
 is still due (see above); a detach of the work type there writes no log, the log stands.
 

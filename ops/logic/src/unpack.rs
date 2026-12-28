@@ -137,7 +137,8 @@ pub const UNKNOWN_TOOL: &str = "unknown";
 /// The code of a note when the parts could not all be counted.
 /// Written by `finishUnpack` up to 0.7.0-alpha.10 (it counted at most 10,000 parts; since
 /// 0.7.0-alpha.11 it counts all of them over several calls), and by the hook `onUnpackDetached`,
-/// which counts at most 2,000 (5,000 up to 0.7.0-alpha.25) in its one call.
+/// which counts at most 1,000 (2,000 up to 0.7.0-alpha.27, 5,000 up to 0.7.0-alpha.25) in its one
+/// call.
 pub const NOTE_COUNT_PARTIAL: &str = "count.partial";
 /// The code of a note for a part whose content is that of the archive or of an archive above it:
 /// it is not unpacked again.
@@ -796,8 +797,9 @@ pub(crate) fn note_list(params: &Value) -> Result<Vec<Value>, String> {
 /// size of the archive.
 pub const COUNT_PAGES_PER_CALL: usize = 2;
 
-/// Pages of [`PAGE`] parts the hook `onUnpackDetached` counts in its one call (2,000 parts).
-pub const DETACHED_COUNT_PAGES: usize = 4;
+/// Pages of [`PAGE`] parts the hook `onUnpackDetached` counts in its one call (1,000 parts since
+/// 0.7.0-alpha.28, 2,000 before, for the same reason as [`COUNT_PAGES_PER_CALL`]).
+pub const DETACHED_COUNT_PAGES: usize = 2;
 
 /// Parts of the current content above which `finishUnpack` writes the log in one call and detaches
 /// `dms:UnpackPending` in the next (since 0.7.0-alpha.26): the kernel's checks after the detach
@@ -905,8 +907,13 @@ pub(crate) fn cursor_of(params: &Value, sha: &str) -> Result<Counted, String> {
             None | Some(Value::Null) => Ok(0),
             Some(_) => num(k),
         };
+        let count = num("parts")?;
+        // a count through is only ever answered for an archive of more than CLOSE_APART parts
+        if through && count <= CLOSE_APART {
+            return Err(bad());
+        }
         Ok(Counted {
-            count: num("parts")?,
+            count,
             bytes: num("bytes")?,
             recursive: paths("recursive")?,
             limited: paths("limited")?,
@@ -1008,7 +1015,7 @@ pub(crate) fn count_some(
 }
 
 /// The parts of archive `id` of content `sha`, counted in one call over at most
-/// [`DETACHED_COUNT_PAGES`] pages (2,000 parts; the hook `onUnpackDetached`, which cannot ask for
+/// [`DETACHED_COUNT_PAGES`] pages (1,000 parts; the hook `onUnpackDetached`, which cannot ask for
 /// another call); `complete` is false when parts were left.
 pub(crate) fn count_parts(system: &dyn Host, id: &str, sha: &str, loops: &[String]) -> Result<(CountStep, bool), String> {
     let step = count_some(system, id, sha, loops, Counted::default(), DETACHED_COUNT_PAGES)?;
