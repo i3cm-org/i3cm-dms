@@ -1,6 +1,10 @@
 //! `guardPlacement`, a hook before `place` and `remove` of a document (also of another module's
 //! subtype, such as a mail), in the identity of whoever moves it.
 //!
+//! Not declared yet: the kernel runs no hooks on `place` and `remove` so far (its module check
+//! refuses them). Until it does, moves past `file` follow the kernel's rights alone. The input below
+//! is the shape the module expects; check it against the kernel when the hooks come.
+//!
 //! The kernel lets anyone with `place` and `remove` in the rooms move an object; a profile of
 //! another module may give a person those rights without types. The module's own way to file
 //! documents is `file`, whose checks this hook holds for every other move:

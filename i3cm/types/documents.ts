@@ -591,10 +591,11 @@ export class ScanSource {
  * document needs the right to write the binder and to read the document, also when the document is
  * frozen. The filing protects nothing: whoever may delete a document deletes it, and it leaves
  * every binder. Every object shows its folders at the kernel's end `_folders` (the end `binders` of
- * a document is gone). The kernel moved the values of `name` and `items` of earlier versions into
- * the folder part (`nameFrom`, `itemsFrom`), also at binders frozen under 0.4. An upload into a
- * binder goes to `dms:intoBinder`. Rights on `dms:Binder` cover its folder part. A binder is never
- * frozen.
+ * a document is gone). The kernel does not move binders of earlier versions yet: it refuses to
+ * install this version in a tenant that has binders (`install.supertype_changed`) until it moves
+ * their `name` and `items` into the folder part (`itemsFrom` in `module.ts`). An upload into a
+ * binder will go to `dms:intoBinder` once the kernel offers uploads into folders. Rights on
+ * `dms:Binder` cover its folder part. A binder is never frozen.
  */
 @ns("dms") @noFreeze @defaultView({ icon: "binder.svg", views: ["dms:binders"] })
 export class Binder extends Folder {

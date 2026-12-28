@@ -1,4 +1,4 @@
-import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@i3cm/lib";
+import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef, RoomKindDef, FolderTypeDef } from "@i3cm/lib";
 
 /**
  * Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts as 0.13.0): transaction hooks
@@ -24,10 +24,13 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * Since 0.8.0 the module relies on the kernel's rooms with kinds, seats and folders: the rooms of
  * its channels have the kind `dms:channel` with the seats `readers` and `einvoice` (`roomKinds`),
  * `dms:Binder` is a folder type (`folderTypes`, `extends base:Folder`), `channelReaders` is derived
- * from the seat (`@seat`), the hooks `place` and `remove` guard moves of documents, and
- * `intoBinder` is called by the kernel only (`kernelOnly`). PLACEHOLDER: `minKernel` and the
- * features name the kernel tag that brings room kinds and seats once it exists; until then the
- * version is a placeholder and no kernel tag loads this package.
+ * from the seat (`@seat`, read with the host functions `seat-holders` and `may-caller`), and
+ * `intoBinder` is called by the kernel only (`kernelOnly`). The kernel features `room-kinds`,
+ * `seats` and `folders` gate this: a kernel without them refuses the package. `minKernel` stays at
+ * 0.13.0-beta.3 until a kernel release names these features. Not used yet, because the kernel does
+ * not offer it: hooks on `place` and `remove` (the guard `guardPlacement` is written but not
+ * declared; moves past `file` follow the kernel's rights alone, as up to 0.7) and uploads into
+ * folders (`intoBinder` is declared, the kernel does not call it yet).
  * Requires the module `tasks` 0.7.0-alpha.11 or later (the attribute `role` of `tasks:Task`, set
  * only by the carrier of the module whose type the object carries, and its checks right after
  * each operation; the named filter `tasks:open` without `done` and `cancelled`; the refusal of
@@ -383,7 +386,7 @@ export const profiles: ProfileDef[] = [
  * The upgrade hook `upgradeChannels` gives the rooms of the channels of earlier versions the kind,
  * once; rooms of adopted channels belong to their module and get none.
  */
-export const roomKinds = [{
+export const roomKinds: RoomKindDef[] = [{
   name: "channel",
   title: { de: "Kanalraum", en: "Channel room" },
   serves: { type: "dms:Channel", via: "channelRoom" },
@@ -398,12 +401,13 @@ export const roomKinds = [{
 
 /**
  * `dms:Binder` is a folder type of the kernel since 0.8.0 (`extends base:Folder`), without
- * compartments: only documents are filed in it (`accepts`). `itemsFrom` and `nameFrom` name the
- * stored attributes of earlier versions, which the kernel moves into the folder part once (also
- * at binders frozen under 0.4); an upload into a binder runs `intoBinder`.
+ * compartments: only documents are filed in it (`accepts`). `itemsFrom` names the stored
+ * attribute of earlier versions; the kernel keeps it for a later move of existing data and does
+ * not move it yet. `upload` names `intoBinder`, which the kernel will run for uploads into a
+ * binder once it offers them.
  */
-export const folderTypes = [
-  { type: "dms:Binder", accepts: ["dms:Document"], itemsFrom: "items", nameFrom: "name", upload: "dms:intoBinder" },
+export const folderTypes: FolderTypeDef[] = [
+  { type: "dms:Binder", accepts: ["dms:Document"], itemsFrom: "items", upload: "dms:intoBinder" },
 ];
 
 /** The module's own identities for its operations and hooks. */
@@ -478,9 +482,6 @@ export const carriers: CarrierDef[] = [
  *   the reserved rooms or the rooms of channels; else the module room), for a caller who may create
  *   documents in one of them, and files it into the binder as the carrier; answers `{object,
  *   readable, duplicateOf?}`;
- * - `guardPlacement`, a hook before `place` and `remove` of a document, holds the rules of `file`
- *   for moves past it (no reserved room or room of a channel of the module; `write@dms:Document`
- *   for a document that is not frozen; the module's carriers pass);
  * - `file {id, room, from?}` places a document in a room, or moves it from `from`, for a clerk in
  *   both rooms (a document that is not frozen also needs the write right on it); the carrier moves
  *   and aligns the document's loose images and parts with its rooms;
@@ -594,7 +595,6 @@ export const operations: OperationDef[] = [
   { name: "setChannelReaders", impersonates: ["system"] },
   /** the upload into a binder: called by the kernel only, with the caller in the context */
   { name: "intoBinder", impersonates: ["system"], kernelOnly: true },
-  { name: "guardPlacement", hookOnly: true, impersonates: ["system", "rooms", "facets"] },
   { name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms", "facets"] },
   { name: "guardDocument", hookOnly: true, impersonates: ["system", "rooms", "facets"] },
 ];
@@ -680,15 +680,12 @@ export const hooks: HookDef[] = [
    * one of its own explicit types. Anyone else gets `rights.denied`.
    */
   { type: "dms:Document", on: "delete", phase: "before", op: "guardDocument" },
-  /**
-   * Moving a document past `file` (since 0.8.0): a profile of another module may give `place` and
-   * `remove` without types. The hook holds the rules of `file` for every such move: no placement in
-   * or out of the module's reserved rooms and the rooms of its channels, and a document that is not
-   * frozen only for whoever may write it (`write@dms:Document`). The module's carriers pass;
-   * placements by rules and through a whole do not run it.
+  /*
+   * Moving a document past `file`: the guard `guardPlacement` (no placement in or out of the
+   * module's reserved rooms and the rooms of its channels; `write@dms:Document` for a document
+   * that is not frozen; the module's carriers pass) waits for hooks on `place` and `remove`, which
+   * the kernel does not run yet. Until then such moves follow the kernel's rights alone.
    */
-  { type: "dms:Document", on: "place", phase: "before", op: "guardPlacement" },
-  { type: "dms:Document", on: "remove", phase: "before", op: "guardPlacement" },
 ];
 
 /**

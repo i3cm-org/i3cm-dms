@@ -402,7 +402,7 @@ fn profiles_have_no_conditions() {
 #[test]
 fn rooms_seats_and_folders_are_declared() {
     let flat = module_flat();
-    let kinds = &flat[flat.find("export const roomKinds = [").unwrap()..flat.find("export const folderTypes").unwrap()];
+    let kinds = &flat[flat.find("export const roomKinds: RoomKindDef[] = [").unwrap()..flat.find("export const folderTypes").unwrap()];
     assert!(
         kinds.contains(
             r#"name: "channel", title: { de: "Kanalraum", en: "Channel room" }, serves: { type: "dms:Channel", via: "channelRoom" }"#
@@ -419,17 +419,18 @@ fn rooms_seats_and_folders_are_declared() {
     assert_eq!(crate::KIND_CHANNEL, "dms:channel");
     assert!(
         flat.contains(
-            r#"{ type: "dms:Binder", accepts: ["dms:Document"], itemsFrom: "items", nameFrom: "name", upload: "dms:intoBinder" }"#
+            r#"export const folderTypes: FolderTypeDef[] = [ { type: "dms:Binder", accepts: ["dms:Document"], itemsFrom: "items", upload: "dms:intoBinder" }, ];"#
         )
     );
     assert!(flat.contains(r#"{ name: "intoBinder", impersonates: ["system"], kernelOnly: true }"#));
     assert!(flat.contains(r#"{ name: "setChannelReaders", impersonates: ["system"] }"#));
     assert!(flat.contains(r#"{ name: "upgradeChannels", hookOnly: true, impersonates: ["rooms"] }"#));
-    for on in ["place", "remove"] {
-        assert!(flat.contains(&format!(
-            r#"{{ type: "dms:Document", on: "{on}", phase: "before", op: "guardPlacement" }}"#
-        )));
-    }
+    // the kernel runs no hooks on `place` and `remove` yet (its module check refuses them): the
+    // guard is written, but neither declared nor dispatched
+    assert!(!flat.contains(r#" on: "place""#) && !flat.contains(r#" on: "remove""#));
+    assert!(!flat.contains(r#"name: "guardPlacement""#));
+    // only fields the kernel's folder types and room kinds know
+    assert!(!flat.contains("nameFrom"));
     // the readers are the seat's: no hook on the end any more, and the carrier `system` seats
     assert!(!flat.contains(r#"end: "channelReaders""#));
     assert!(!flat.contains(r#"op: "keepReaders""#) && !flat.contains(r#"name: "keepReaders""#));
@@ -442,9 +443,10 @@ fn rooms_seats_and_folders_are_declared() {
         "binder"
     );
     let component = include_str!("../../component/src/lib.rs");
-    for op in ["setChannelReaders", "intoBinder", "guardPlacement"] {
+    for op in ["setChannelReaders", "intoBinder"] {
         assert!(component.contains(&format!("\"{op}\" =>")), "{op}");
     }
+    assert!(!component.contains("\"guardPlacement\" =>"));
     assert!(!component.contains("keepReaders"));
 }
 
@@ -717,11 +719,6 @@ fn the_kernel_versions_agree() {
         })
         .map(|r| r.split('#').next().unwrap().trim())
         .collect();
-    // until the kernel tag with room kinds exists, `minKernel` is a placeholder and CI checks
-    // against the last kernel tag; this test then compares only what follows
-    if min == "0.8.0-alpha.1" {
-        return;
-    }
     assert_eq!(refs, [tag.as_str(), tag.as_str()], "kernel-ref of ci, ref of kernel-model");
     let check = include_str!("../../../tools/catalog-check/Cargo.toml");
     let rev = check.split(r#"rev = ""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
@@ -734,10 +731,15 @@ fn the_kernel_versions_agree() {
         ci.contains(&format!("the tag {tag} (commit {})", &rev[..7])),
         "ci.yml names the commit of {tag} that tools/catalog-check uses ({rev})"
     );
+    // the WIT copy is the tag's, or, while no kernel release names the features of rooms with
+    // kinds, seats and folders, one of the kernel's development line after the tag
     let wit = include_str!("../../wit/module.wit");
+    let mut head = wit.lines();
+    let (first, second) = (head.next().unwrap(), head.next().unwrap());
     assert!(
-        wit.lines().next().unwrap().contains(&format!("at the tag {tag} (commit {rev})")),
-        "the WIT copy names the tag"
+        first.contains(&format!("at the tag {tag} (commit {rev})"))
+            || (first.contains("at commit ") && second.contains(&format!("development line after {tag}"))),
+        "the WIT copy names the tag or the development line after it"
     );
     // the features the module relies on
     assert!(module.contains(r#"kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders"]"#));
@@ -948,7 +950,7 @@ fn the_guards_let_every_writing_carrier_through() {
             "carrier {w} writes a guarded type, but the guards do not let it through"
         );
     }
-    for op in ["guardChannel", "guardDocument", "guardPlacement"] {
+    for op in ["guardChannel", "guardDocument"] {
         let at = flat.find(&format!(r#"{{ name: "{op}""#)).unwrap();
         let decl = &flat[at..at + flat[at..].find('}').unwrap()];
         for n in &names {
@@ -956,7 +958,7 @@ fn the_guards_let_every_writing_carrier_through() {
         }
     }
     let component = include_str!("../../component/src/lib.rs");
-    assert_eq!(component.matches("let carriers = guard_carriers(conn)?;").count(), 3);
+    assert_eq!(component.matches("let carriers = guard_carriers(conn)?;").count(), 2);
     assert!(component.contains("GUARD_CARRIERS.iter().map(|c| conn.impersonate(c)"));
 }
 

@@ -1,7 +1,6 @@
-// Copy of wit/module.wit from i3cm-org/i3cm-base at the tag v0.13.0-beta.3 (commit be7841d760b1fa8b6bc3101921a06ed3f8d75d4b), unchanged below this comment
-// except the block marked PENDING KERNEL API at the end of `interface host`: three functions the
-// kernel's design for rooms with kinds, seats and folders names, which no kernel tag offers yet
-// (see docs/developer/pending-kernel-api.md). Replace this file by the kernel's copy when it does.
+// Copy of wit/module.wit from i3cm-org/i3cm-base at commit 175b6e3e7e1964c2f9c261fba1e97bf1c241d2ad
+// (development line after v0.13.0-beta.3, with the kernel features room-kinds, seats and folders), unchanged
+// below this comment. Replace it by the copy of the kernel release that names these features.
 
 package i3cm:module@0.13.0;
 
@@ -11,7 +10,7 @@ package i3cm:module@0.13.0;
 /// `end-transaction`, `rollback-transaction`, `transaction-lock` and `transactions`, and `order` takes
 /// `"transaction": "<id>"`; it also adds `fail`, a failed attempt of processing work, and
 /// `may-with`, `may` with options (`exceptOwn`), and `blockers`, what would stand in the way of a
-/// delete. The kernel
+/// delete; with the kernel feature `seats` also `seat-holders`, `seats-of` and `may-caller`. The kernel
 /// still runs components built against 0.12 (`wit/compat/module-0.12.0.wit`), 0.11, 0.10, 0.9,
 /// 0.8, 0.7 and 0.6.
 ///
@@ -288,6 +287,22 @@ interface host {
     /// plain `may`. With another art or `art@ns:Type` it is
     /// refused (`module.bad_art`); malformed options are `module.bad_may_options`.
     may-with: func(id: string, art: string, options: string) -> result<bool, string>;
+    /// `may` for the person whose request started the operation (0.13.0, kernel feature
+    /// `seats`), asked only of objects the handle's identity reads: `false` for any other object,
+    /// and in a frame no person's request started (a hook, a schedule, a call from another
+    /// module). `art` as in `may`; for `create@ns:Type` without a fallback room.
+    may-caller: func(id: string, art: string) -> result<bool, string>;
+    /// The seats of room `room` with their direct holders (0.13.0, kernel feature `seats`):
+    /// `{"seats": [{"name", "holders": [{"id", "type"}]}]}`, `type` `account` or `group`; with
+    /// `seat` only that seat (`seat.unknown` for a seat the room's kind does not declare). A room
+    /// without a kind answers no seats. Only for a room the handle's identity reads
+    /// (`object.not_found` otherwise); the holders are named whether or not it reads them.
+    seat-holders: func(room: string, seat: option<string>) -> result<string, string>;
+    /// The seats carrier `carrier` (an account or a group) holds (0.13.0, kernel feature
+    /// `seats`), itself or through groups it belongs to (`via`, the group of its own it holds the
+    /// seat through): `{"seats": [{"room", "seat", "kind", "via"?}]}`, rooms the handle's identity
+    /// reads only.
+    seats-of: func(carrier: string) -> result<string, string>;
     /// What would stand in the way of deleting `ids` (0.13.0; ids or local names of this frame)
     /// if this order deleted them now: the references from live objects outside what would be
     /// deleted that point into it, as the refusal `object.referenced` at the end of the order
@@ -352,17 +367,6 @@ interface host {
     /// report another attempt, take the lock anew. Answers `{"attempts", "retries", "failed",
     /// "counted", "failureType", "retryAfter"}`. Not on a read-only handle.
     fail: func(id: string, request: string) -> result<string, string>;
-    // ---- PENDING KERNEL API (rooms with kinds, seats, folders; not in any kernel tag yet) ----
-    /// The holders of the seats of `room` (a room with a kind): JSON `{"seats": [{"name",
-    /// "holders": [{"id", "type"}]}]}`, `type` `account` or `group`; with `seat` only that seat;
-    /// holders only as far as the handle may read them.
-    seat-holders: func(room: string, seat: option<string>) -> result<string, string>;
-    /// Whether the caller of this operation may do `art` on `id`, in every operation that runs for
-    /// a caller (one the kernel starts, such as an upload into a folder, and one a user interface
-    /// calls directly, such as the operation of a seat); `false` for objects the handle cannot
-    /// read.
-    may-caller: func(id: string, art: string) -> result<bool, string>;
-    // ---- end of PENDING KERNEL API ----
   }
 }
 
