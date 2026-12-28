@@ -59,7 +59,10 @@ fn the_document_lies_in_every_room_of_the_binder() {
     let create = ops.iter().find(|o| o["op"] == "create").unwrap();
     assert_eq!(create["room"], "room-b", "created where the caller may create: {ops:?}");
     assert!(create["types"]["dms:Document"].is_object());
-    assert!(ops.iter().all(|o| o["op"] != "link" || o["reference"] != "dms:Document.channel"), "no channel");
+    assert!(
+        ops.iter().all(|o| o["op"] != "link" || o["reference"] != "dms:Document.channel"),
+        "no channel"
+    );
     assert!(ops.iter().all(|o| o["reference"] != "dms:Document.concerns"), "no concerns");
     let tail: Vec<Value> = ops.iter().rev().take(2).rev().cloned().collect();
     assert_eq!(

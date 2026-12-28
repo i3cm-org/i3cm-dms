@@ -1,5 +1,5 @@
-mod channel;
 mod binder;
+mod channel;
 mod checks;
 mod clone;
 mod content;
@@ -403,18 +403,32 @@ fn profiles_have_no_conditions() {
 fn rooms_seats_and_folders_are_declared() {
     let flat = module_flat();
     let kinds = &flat[flat.find("export const roomKinds = [").unwrap()..flat.find("export const folderTypes").unwrap()];
-    assert!(kinds.contains(r#"name: "channel", title: { de: "Kanalraum", en: "Channel room" }, serves: { type: "dms:Channel", via: "channelRoom" }"#), "{kinds}");
+    assert!(
+        kinds.contains(
+            r#"name: "channel", title: { de: "Kanalraum", en: "Channel room" }, serves: { type: "dms:Channel", via: "channelRoom" }"#
+        ),
+        "{kinds}"
+    );
     assert!(kinds.contains(r#"{ name: "readers", title: { de: "Leser", en: "Readers" }, profiles: ["readsChannel"], fill: "operation", operation: "dms:setChannelReaders","#), "{kinds}");
-    assert!(kinds.contains(r#"{ name: "einvoice", title: { de: "E-Rechnung", en: "E-invoices" }, profiles: ["readsEInvoices"], fill: "grant" }"#), "{kinds}");
+    assert!(
+        kinds.contains(
+            r#"{ name: "einvoice", title: { de: "E-Rechnung", en: "E-invoices" }, profiles: ["readsEInvoices"], fill: "grant" }"#
+        ),
+        "{kinds}"
+    );
     assert_eq!(crate::KIND_CHANNEL, "dms:channel");
-    assert!(flat.contains(
-        r#"{ type: "dms:Binder", accepts: ["dms:Document"], itemsFrom: "items", nameFrom: "name", upload: "dms:intoBinder" }"#
-    ));
+    assert!(
+        flat.contains(
+            r#"{ type: "dms:Binder", accepts: ["dms:Document"], itemsFrom: "items", nameFrom: "name", upload: "dms:intoBinder" }"#
+        )
+    );
     assert!(flat.contains(r#"{ name: "intoBinder", impersonates: ["system"], kernelOnly: true }"#));
     assert!(flat.contains(r#"{ name: "setChannelReaders", impersonates: ["system"] }"#));
     assert!(flat.contains(r#"{ name: "upgradeChannels", hookOnly: true, impersonates: ["rooms"] }"#));
     for on in ["place", "remove"] {
-        assert!(flat.contains(&format!(r#"{{ type: "dms:Document", on: "{on}", phase: "before", op: "guardPlacement" }}"#)));
+        assert!(flat.contains(&format!(
+            r#"{{ type: "dms:Document", on: "{on}", phase: "before", op: "guardPlacement" }}"#
+        )));
     }
     // the readers are the seat's: no hook on the end any more, and the carrier `system` seats
     assert!(!flat.contains(r#"end: "channelReaders""#));
@@ -423,7 +437,10 @@ fn rooms_seats_and_folders_are_declared() {
     assert!(keeper.contains(r#"{ sign: "+", art: ["grant"], types: ["base:GroupMembership"], room: "dms" }"#));
     let types = flat_of(include_str!("../../../i3cm/types/documents.ts"));
     assert!(types.contains(r#"@seat("channel", "readers") @weak channelReaders!: Ref<Carrier, "readableChannels">[];"#));
-    assert!(types.contains("export class Binder extends Folder { description?: string; }"), "binder");
+    assert!(
+        types.contains("export class Binder extends Folder { description?: string; }"),
+        "binder"
+    );
     let component = include_str!("../../component/src/lib.rs");
     for op in ["setChannelReaders", "intoBinder", "guardPlacement"] {
         assert!(component.contains(&format!("\"{op}\" =>")), "{op}");
@@ -746,9 +763,8 @@ fn profiles_say_who_they_are_meant_for() {
     for name in names {
         let assign = match name {
             "channelReader" | "sourceReader" => Some("data"),
-            "renderer" | "unpacker" | "einvoiceReader" | "readsEInvoices" | "importer" | "keeper" | "roomMaker" | "readerGrantor" | "facetKeeper" => {
-                Some("account")
-            }
+            "renderer" | "unpacker" | "einvoiceReader" | "readsEInvoices" | "importer" | "keeper" | "roomMaker" | "readerGrantor"
+            | "facetKeeper" => Some("account"),
             _ => None,
         };
         let head = format!("{{ name: \"{name}\",");
