@@ -6,12 +6,23 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 ## 0.8.0-alpha.1 (unreleased)
 
-Built on the kernel's rooms with kinds, seats and folders, which no kernel tag offers yet:
-`minKernel` and the version are placeholders until the kernel tag that brings them, and the
-package names the features `room-kinds`, `seats` and `folders`. The interfaces assumed are listed
-in [docs/developer/pending-kernel-api.md](docs/developer/pending-kernel-api.md). There is no way
-back to an earlier version after the update (a room's kind cannot be taken back): back up the
-tenant first.
+Built on the kernel's rooms with kinds, seats and folders, which no kernel release names yet:
+the package needs the kernel features `room-kinds`, `seats` and `folders` (a kernel without them
+refuses it with `module.kernel_feature_missing`); `minKernel` stays 0.13.0-beta.3 until a kernel
+release names them. What the module uses of the kernel, and what the kernel does not offer yet,
+is listed in [docs/developer/pending-kernel-api.md](docs/developer/pending-kernel-api.md). There
+is no way back to an earlier version after the update (a room's kind cannot be taken back): back
+up the tenant first.
+
+Known limits of this pre-release (the kernel does not offer these yet):
+
+- **A tenant with binders cannot take this version:** the kernel refuses to install it
+  (`install.supertype_changed`), since it does not move existing binders into folders yet.
+  Fresh tenants and tenants without binders are not affected.
+- **No uploads into binders:** `intoBinder` is declared, but the kernel does not call it yet.
+- **Moves past `file` are not guarded:** the guard below is written, but not declared, because
+  the kernel runs no hooks on `place` and `remove` yet; such moves follow the kernel's rights
+  alone, as up to 0.7.
 
 ### Breaking
 
@@ -23,13 +34,13 @@ tenant first.
   with the new operation `setChannelReaders {room, seat: "readers", holder, change: "add" |
   "remove"}` -> `{channel, readers}`, for a channel admin who reads the holder, at a channel the
   module made; for an agent a person invited the kernel refuses the seating (`grant.reserved`,
-  reason `delegated`), and the operation passes that refusal on unchanged.
-  Seating twice or unseating a holder not seated writes nothing. At adopted channels the field is
+  reason `delegated`), and the operation passes that refusal on unchanged; such an agent as
+  holder is refused as well (`seat.holder_invalid`, reason `delegated`). Seating twice or unseating a holder not seated writes nothing. At adopted channels the field is
   no longer written.
 - **`dms:Binder` is a folder of the kernel** (`extends base:Folder`, same ids). `name` and `items`
   are no attributes of `dms:Binder` any more: the binder's name is the folder's `name`, its
-  documents are the folder's `items`, which the kernel moves over once (also at binders frozen
-  under 0.4). Filing into a binder protects nothing: whoever may delete a document deletes it, and
+  documents are the folder's `items` (the kernel will move those of earlier versions over once;
+  until then a tenant with binders cannot take this version, see above). Filing into a binder protects nothing: whoever may delete a document deletes it, and
   it leaves every binder. The reverse end `binders` of a document is gone; the kernel's end
   `_folders` (on every type) replaces it. Rights on `dms:Binder` cover the folder part.
 - **Answers without readers:** `deleteChannel` answers `{id, room}` (no `readers`);
@@ -39,12 +50,12 @@ tenant first.
 
 ### Added
 
-- **Upload into a binder:** `intoBinder`, called by the kernel only for `POST
+- **Upload into a binder** (not called by the kernel yet): `intoBinder`, called by the kernel only for `POST
   /v1/folders/{id}/upload` (and `cp` in the file manager): the file becomes a document in every
   room of the binder (the reserved rooms and the rooms of channels passed over; none left: the
   module room), created where the caller may create documents, and the carrier files it into the
   binder. The answer says whether the caller reads it (`readable`).
-- **Moves past `file` are guarded:** a hook before `place` and `remove` of a document refuses the
+- **Moves past `file` are guarded** (not declared yet, see the known limits): a hook before `place` and `remove` of a document refuses the
   module's reserved rooms and the rooms of its channels, and a document that is not frozen for an
   identity that may not write it (`write@dms:Document`). The module's carriers pass. Rooms of
   channels other modules adopted (a mailbox) are not refused.

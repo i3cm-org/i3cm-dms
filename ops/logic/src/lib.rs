@@ -15,9 +15,11 @@
 //!   items lie in types of their own on the channel (see [`fault`]). `setChannelReaders` seats and
 //!   unseats the readers of a channel (see [`seats`]).
 //! * `intoBinder` stores a file uploaded into a binder (a folder type of the kernel) as a document
-//!   in the rooms of the binder and files it there (see [`binder`]).
-//! * `guardPlacement`, a `before` hook on `place` and `remove` of documents, holds the rules of
-//!   `file` for moves that do not go through it (see [`placement`]).
+//!   in the rooms of the binder and files it there (see [`binder`]); the kernel does not run it yet
+//!   (no uploads into folders).
+//! * `guardPlacement` holds the rules of `file` for moves that do not go through it (see
+//!   [`placement`]); written for a `before` hook on `place` and `remove` of documents, which the
+//!   kernel does not run yet, so it is not declared.
 //! * `addParts` and `finishUnpack` store what an unpacker takes out of an archive that carries
 //!   `dms:UnpackPending`: its files as parts of it, the log of the unpacking (`dms:UnpackLog`) and
 //!   the table of contents (see [`archives`]); the transaction hook `checkArchives` holds the rules
@@ -330,22 +332,20 @@ pub trait Host {
         ))
     }
 
-    // ---- pending kernel API: rooms with kinds, seats and folders --------------------------------
-    // The two questions below are not in the kernel's host interface of a released tag yet (WIT
-    // `i3cm:module@0.13.0`); the module is written against them as the kernel names them.
-    // docs/developer/pending-kernel-api.md lists every assumption and its state. The defaults
-    // answer as a kernel without them would leave the module: no holders, no right.
+    // ---- kernel feature `seats`: the seats of rooms with kinds ----------------------------------
+    // Host functions of WIT `i3cm:module@0.13.0` that kernels with the feature `seats` link
+    // (docs/developer/pending-kernel-api.md). The defaults answer as a kernel without them would
+    // leave the module: no holders, no right.
 
-    /// The holders of the seats of `room` (`seat_holders(room, seat?)`), as far as this identity
-    /// may read them, as JSON `{"seats": [{"name": "<seat>", "holders": [{"id", "type"}]}]}` with
+    /// The holders of the seats of `room` (`seat_holders(room, seat?)`), for a room this identity
+    /// reads (`object.not_found` otherwise), named whether or not it reads them, as JSON `{"seats": [{"name": "<seat>", "holders": [{"id", "type"}]}]}` with
     /// `type` `account` or `group`; with `seat` only that seat. A room without a kind has no seats.
     fn seat_holders(&self, _room: &str, _seat: Option<&str>) -> Result<Value, String> {
         Ok(json!({ "seats": [] }))
     }
-    /// Whether the caller of this operation may do `art` on `id` (`may_caller(id, art)`): in every
-    /// operation that runs for a caller, the ones the kernel starts (an upload into a folder) and
-    /// the ones a user interface calls directly (the operation of a seat). Answered only for objects
-    /// this identity reads (else `false`).
+    /// Whether the person whose request started this operation may do `art` on `id`
+    /// (`may_caller(id, art)`). Answered only for objects this identity reads; `false` for others
+    /// and in a frame no person's request started (a hook, a schedule, a call from another module).
     fn may_caller(&self, _id: &str, _art: &str) -> Result<bool, String> {
         Ok(false)
     }

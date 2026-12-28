@@ -57,7 +57,7 @@ impl dms_logic::Host for Kernel<'_> {
         parse(self.0.blockers(ids)?)
     }
 
-    // PENDING KERNEL API (docs/developer/pending-kernel-api.md)
+    // kernel feature `seats` (WIT i3cm:module@0.13.0; docs/developer/pending-kernel-api.md)
     fn seat_holders(&self, room: &str, seat: Option<&str>) -> Result<Value, String> {
         parse(self.0.seat_holders(room, seat)?)
     }
@@ -277,13 +277,6 @@ impl Guest for Dms {
                 "intoBinder" => {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
                     dms_logic::into_binder(&caller, &Kernel(&system), &params, &now())
-                }
-                // a `before` hook in the mover's identity on `place` and `remove` of a document: the
-                // module's own carriers pass
-                "guardPlacement" => {
-                    let system = conn.impersonate(CARRIER_SYSTEM)?;
-                    let carriers = guard_carriers(conn)?;
-                    dms_logic::guard_placement(&caller, &Kernel(&system), &carriers, &params)
                 }
                 "onContent" => {
                     // the hook runs in the writer's identity; the carrier sees and discards everything
