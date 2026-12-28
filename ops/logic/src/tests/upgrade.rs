@@ -117,11 +117,6 @@ fn unpack_state(mut v: Value, state: &str) -> Value {
     v
 }
 
-fn concerns(mut v: Value, binder: &str) -> Value {
-    v["references"]["concerns"] = json!([binder]);
-    v
-}
-
 /// A document of a scan source stored before 0.6.0: `source` without `channel`.
 fn sourced(mut v: Value, source: &str) -> Value {
     v["references"]["source"] = json!([source]);
@@ -153,12 +148,6 @@ fn with_room(mut v: Value, room: &str) -> Value {
 fn of_channel(mut v: Value, channel: &str) -> Value {
     v["references"]["channel"] = json!([channel]);
     v
-}
-
-fn binder(id: &str, documents: &[&str], items: &[&str]) -> Value {
-    json!({ "id": id, "rooms": ["r-dms"], "types": [{ "type": "dms:Binder" }],
-            "parts": [{ "type": "dms:Binder", "attributes": { "name": id } }],
-            "references": { "documents": documents, "items": items } })
 }
 
 /// The carrier in a tenant with these objects and `md` at the documents named in `with_md`.
@@ -242,45 +231,6 @@ fn apply(f: &mut Fake) {
                         let rooms = f.views.get_mut(&from).unwrap()["rooms"].as_array_mut().unwrap();
                         rooms.push(json!(room));
                     }
-                    // the module's hook on the link of a reader: its assignment at the channel's room
-                    if end == "channelReaders"
-                        && let Some(room) = f.views[&from]["references"]["channelRoom"][0].as_str().map(String::from)
-                    {
-                        n += 1;
-                        let a = format!("new-{n:03}");
-                        f.views.insert(
-                            a.clone(),
-                            json!({ "id": a, "rooms": [room], "types": [{ "type": "base:Assignment" }],
-                                    "parts": [{ "type": "base:Assignment", "attributes": { "profile": "dms:channelReader", "origin": "module:dms" } }],
-                                    "references": {} }),
-                        );
-                        let h = &mut f.views.get_mut(&to).unwrap()["references"];
-                        if h.get("assignments").is_none() {
-                            h["assignments"] = json!([]);
-                        }
-                        h["assignments"].as_array_mut().unwrap().push(json!(a));
-                        // and the holder's assignments of the deprecated `dms:sourceReader` there end
-                        let old: Vec<String> = crate::view::listed(&f.views[&to], "assignments")
-                            .into_iter()
-                            .filter(|x| {
-                                f.views.get(x).is_some_and(|v| {
-                                    v["parts"][0]["attributes"]["profile"] == crate::readers::SOURCE_READER
-                                        && crate::view::rooms_of(v).contains(&room)
-                                        && crate::readers::Made::of(v) != crate::readers::Made::Other
-                                })
-                            })
-                            .collect();
-                        for x in old {
-                            f.views.remove(&x);
-                            for v in f.views.values_mut() {
-                                if let Some(refs) = v["references"].as_object_mut() {
-                                    for ids in refs.values_mut().filter_map(Value::as_array_mut) {
-                                        ids.retain(|i| i.as_str() != Some(x.as_str()));
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
                 "place" => {
                     let id = resolve(&locals, &op["id"]);
@@ -316,12 +266,6 @@ fn apply(f: &mut Fake) {
                         .as_array_mut()
                         .unwrap()
                         .retain(|x| x.as_str() != Some(target));
-                    if end == "concerns" {
-                        f.views.get_mut(target).unwrap()["references"]["documents"]
-                            .as_array_mut()
-                            .unwrap()
-                            .retain(|x| x.as_str() != Some(id.as_str()));
-                    }
                 }
                 "attach" => {
                     let id = resolve(&locals, &op["id"]);
@@ -412,16 +356,16 @@ fn plain(md: &str) -> String {
 }
 
 /// The stock of an earlier version: old records at documents, frozen ones among them, documents
-/// without records, archives with old states, binders over `concerns`.
+/// without records, archives with old states, documents of a scan source and of a channel.
 fn stock() -> Fake {
     tenant(
         vec![
-            concerns(rendition(doc("d01", Some(PDF)), "ocr", "ok", 1), "b1"),
+            rendition(doc("d01", Some(PDF)), "ocr", "ok", 1),
             rendition(doc("d02", Some(JPEG)), "ocr", "ok", 1),
             rendition(doc("d03", Some(JPEG)), "ocr", "poor", 1),
-            concerns(rendition(doc("d04", Some(DOCX)), "docling", "ok", 1), "b2"),
+            rendition(doc("d04", Some(DOCX)), "docling", "ok", 1),
             rendition(doc("d05", Some(PDF)), "ocr", "failed", 3),
-            concerns(frozen(rendition(doc("d06", Some(PDF)), "text", "ok", 1)), "b1"),
+            frozen(rendition(doc("d06", Some(PDF)), "text", "ok", 1)),
             unpack_state(doc("d07", Some(ZIP)), "started"),
             unpack_state(
                 attached(
@@ -442,17 +386,13 @@ fn stock() -> Fake {
                 "dms:UnpackAttempt",
                 json!({ "unpackOutcome": "failed", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 1 }),
             )),
-            binder("b1", &["d01", "d06"], &[]),
-            frozen(binder("b2", &["d04"], &[])),
             sourced(doc("d16", None), "s1"),
             frozen(sourced(doc("d17", None), "s1")),
             with_room(scan_source("s1", true), "r-s1"),
             json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
-            // a channel with a room and a reader without its assignment; a document of it outside
-            // its room, and a frozen one
-            channel_with("c1", "r-c1", &["g1"]),
+            // a channel with a room; a document of it outside its room, and a frozen one
+            channel_with("c1", "r-c1", &[]),
             json!({ "id": "r-c1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
-            json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": {} }),
             of_channel(doc("d18", None), "c1"),
             frozen(of_channel(doc("d19", None), "c1")),
             // the deprecated duplicate key: of earlier versions, of another method, at a frozen one
@@ -515,10 +455,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "missingRecords": { "render": 2, "unpack": 0, "stageUnknown": 1 },
             "unpackTypes": { "hashesSet": 0, "hashesUnknown": 0, "records": 0, "pending": 2, "logs": 1, "partsDeleted": 0, "deleted": 0, "frozen": 0 },
             "mdplain": { "checked": 7, "written": 7 },
-            "binders": { "linked": 2, "present": 0, "unlinked": 1, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0 },
-            "readers": { "channels": 2, "granted": 1, "removedAdopted": 0, "roomMoved": 0 },
-            "sourceAssignments": { "assignments": 0, "replaced": 0, "admin": 0, "left": 0 },
             "rooms": { "placed": 1, "withoutRoom": 0 },
             "movedChannels": { "documents": 0, "skipped": 0, "looseLeft": 0, "channels": 0 },
             "contentHash": { "cleared": 1, "otherMethod": 1 },
@@ -526,7 +463,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "contentPending": { "documents": 0, "removed": 0, "staled": 0, "cleared": 0 },
             "channelFaults": { "channels": 0, "faults": 0, "rejectedCases": 0, "activated": 0 },
             "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0 },
-            "frozenSkipped": 4,
+            "frozenSkipped": 2,
             "doclingBacklog": 5,
             "failed": 0,
             "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
@@ -614,20 +551,6 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
         f.ops()
             .contains(&json!({ "op": "text", "id": "d06", "textType": "dms:mdplain", "content": plain(MD) }))
     );
-    // binders: both documents into items; the link concerns ends only at the document not frozen
-    let binder_ops: Vec<Value> = f
-        .ops()
-        .into_iter()
-        .filter(|o| o["reference"] == "dms:Binder.items" || o["end"] == "concerns")
-        .collect();
-    assert_eq!(
-        binder_ops,
-        vec![
-            json!({ "op": "link", "reference": "dms:Binder.items", "from": "b1", "to": "d01" }),
-            json!({ "op": "unlink", "id": "d01", "end": "concerns", "target": "b1" }),
-            json!({ "op": "link", "reference": "dms:Binder.items", "from": "b1", "to": "d06" }),
-        ]
-    );
     // channels: `channel` from `source` at the document that is not frozen; the frozen one keeps
     // only `source`, which points to its channel already
     let channel_ops: Vec<Value> = f.ops().into_iter().filter(|o| o["reference"] == "dms:Document.channel").collect();
@@ -645,7 +568,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
     super::fake::guard_links(&f, &[super::fake::CARRIER_ACCOUNT.to_string()], &seen, &f.ops()).unwrap();
 
     // the second run: nothing to write; the searches no longer find frozen documents with their new
-    // record, frozen binders and the documents of a binder kept at it are counted again
+    // record
     apply(&mut f);
     let mut again = up_to_report(&f);
     assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
@@ -664,10 +587,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "missingRecords": { "render": 0, "unpack": 0, "stageUnknown": 0 },
             "unpackTypes": { "hashesSet": 0, "hashesUnknown": 0, "records": 1, "pending": 0, "logs": 0, "partsDeleted": 0, "deleted": 0, "frozen": 1 },
             "mdplain": { "checked": 7, "written": 0 },
-            "binders": { "linked": 0, "present": 1, "unlinked": 0, "frozenDocuments": 1, "frozenBinders": 1, "frozenBinderLinks": 1 },
             "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0 },
-            "readers": { "channels": 2, "granted": 0, "removedAdopted": 0, "roomMoved": 0 },
-            "sourceAssignments": { "assignments": 0, "replaced": 0, "admin": 0, "left": 0 },
             "rooms": { "placed": 0, "withoutRoom": 0 },
             "movedChannels": { "documents": 0, "skipped": 0, "looseLeft": 0, "channels": 0 },
             "contentHash": { "cleared": 0, "otherMethod": 1 },
@@ -675,7 +595,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "contentPending": { "documents": 0, "removed": 0, "staled": 0, "cleared": 0 },
             "channelFaults": { "channels": 0, "faults": 0, "rejectedCases": 0, "activated": 0 },
             "tasks": { "channels": 0, "renderRecords": 0, "unpackRecords": 0, "marks": 0, "attached": 0, "updated": 0, "detached": 0, "foreign": 0, "blocked": 0, "denied": 0 },
-            "frozenSkipped": 3,
+            "frozenSkipped": 1,
             "doclingBacklog": 0,
             "failed": 0,
             "failures": { "marked": 0, "cleared": 0, "unmarked": 0 },
@@ -698,8 +618,6 @@ fn every_step_is_repeatable_on_its_own() {
             input_stock()
         } else if matches!(step, Step::ArchiveHashes | Step::OpenRuns | Step::UnpackPending | Step::UnpackLogs) {
             types_stock()
-        } else if step == Step::SourceAssignments {
-            source_stock()
         } else if matches!(step, Step::MovedDocuments | Step::MovedChannels) {
             moved_stock()
         } else {
@@ -794,17 +712,6 @@ fn sections_take_at_most_50_objects_and_go_on() {
         json!({ "step": "renderRecords", "after": "d050", "pass": 1, "progress": true })
     );
     assert_eq!(Cursor::from_state(&json!({ "step": "unknown" })), None);
-    let within = Cursor {
-        after: Some("b1".into()),
-        within: Some(("b2".into(), 7)),
-        ..Cursor::start(Step::Binders)
-    };
-    assert_eq!(
-        within.to_state(),
-        json!({ "step": "binders", "after": "b1", "binder": "b2", "at": 7, "pass": 1 })
-    );
-    assert_eq!(Cursor::from_state(&within.to_state()), Some(within));
-    assert_eq!(Cursor::from_state(&json!({ "step": "mdplain", "binder": "b2", "at": 7 })), None);
     // call after call to the end: 120 records, then 120 documents in each of the two steps over
     // documents
     let mut f = tenant(
@@ -857,45 +764,8 @@ fn a_section_reads_at_most_2_mib_of_md() {
     assert_eq!((run.report.mdplain_checked, run.report.mdplain_written), (2, 0));
 }
 
-/// A binder frozen under an earlier version keeps its documents in `concerns`: nothing is linked or
-/// ended, and they are counted. A frozen document is put into `items` and keeps its `concerns`.
-#[test]
-fn frozen_binders_and_frozen_documents_are_counted() {
-    let f = tenant(
-        vec![
-            concerns(frozen(doc("d01", Some(PDF))), "b1"),
-            concerns(doc("d02", Some(PDF)), "b1"),
-            concerns(doc("d03", Some(PDF)), "b2"),
-            concerns(doc("d04", Some(PDF)), "b2"),
-            binder("b1", &["d01", "d02"], &["d02"]),
-            frozen(binder("b2", &["d03", "d04"], &[])),
-        ],
-        &[],
-    );
-    let mut run = Run::default();
-    // the report follows in a call of its own
-    assert_eq!(
-        section(&f, &mut run, Cursor::start(Step::Binders)).unwrap(),
-        Some(Cursor::start(Step::Report))
-    );
-    let r = &run.report;
-    assert_eq!(
-        (r.binders_linked, r.binders_present, r.binders_unlinked, r.binders_frozen_documents),
-        (1, 1, 1, 1)
-    );
-    assert_eq!((r.binders_frozen, r.binders_frozen_links, r.frozen_skipped()), (1, 2, 3));
-    assert_eq!(
-        f.ops(),
-        vec![
-            json!({ "op": "link", "reference": "dms:Binder.items", "from": "b1", "to": "d01" }),
-            json!({ "op": "unlink", "id": "d02", "end": "concerns", "target": "b1" }),
-        ]
-    );
-}
-
 /// The stock is brought over by an operation for a clerk in the module room, not by a lifecycle
-/// hook: the only lifecycle hook makes the scan sources channels, a handful of objects; the
-/// carrier may write binders, to put documents into `items`.
+/// hook: the only lifecycle hook makes the scan sources channels, a handful of objects.
 #[test]
 fn the_operation_is_declared() {
     let flat = super::module_flat();
@@ -907,7 +777,6 @@ fn the_operation_is_declared() {
         "no lifecycle hook for the stock"
     );
     let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
-    assert!(keeper.contains(r#"{ sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" }"#));
     assert!(
         keeper.contains(r#"{ sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" }"#)
     );
@@ -1037,38 +906,6 @@ fn edge_cases_of_the_steps() {
     for id in ["e03", "e04", "e06"] {
         assert!(!f.views[id]["types"].to_string().contains("dms:Rendition"), "{id}");
     }
-}
-
-/// A binder with more documents than a call handles, and more than the object view lists
-/// (`referencesTruncated`): the calls go on within the binder; a frozen document stays at the
-/// end and is passed over by the next call.
-#[test]
-fn a_large_binder_is_handled_over_several_calls() {
-    let ids: Vec<String> = (1..=150).map(|i| format!("d{i:03}")).collect();
-    let mut objects: Vec<Value> = ids
-        .iter()
-        .map(|i| {
-            let d = concerns(doc(i, None), "b1");
-            if i == "d005" { frozen(d) } else { d }
-        })
-        .collect();
-    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let mut b1 = binder("b1", &refs, &refs[..120]);
-    // the view lists only the first of each end; the fake pages the stored lists
-    b1["referencesTruncated"] = json!(["documents", "items"]);
-    objects.push(b1);
-    let mut f = tenant(objects, &[]);
-    let (out, calls, _) = upgrade_all(&mut f);
-    assert_eq!(
-        out["binders"],
-        json!({ "linked": 30, "present": 120, "unlinked": 149, "frozenDocuments": 1, "frozenBinders": 0, "frozenBinderLinks": 0 })
-    );
-    assert!(calls > 3, "{calls}");
-    assert_eq!(f.views["b1"]["references"]["documents"], json!(["d005"]));
-    assert_eq!(f.views["b1"]["references"]["items"].as_array().unwrap().len(), 150);
-    // again: the frozen document is present, nothing written
-    let (again, _, orders) = upgrade_all(&mut f);
-    assert_eq!((again["binders"]["present"].clone(), orders), (json!(1), 0));
 }
 
 const LOCKED: &str = r#"{"error_id":"lock.held","description":"locked","params":{},"status":409}"#;
@@ -1292,62 +1129,6 @@ fn a_failing_mark_goes_on_without_it() {
     assert_eq!((records_of(&f, "d01"), records_of(&f, "d03")), (1, 1));
 }
 
-/// A lock on a binder: the failed link at its `items` names the binder, the holder, not its
-/// documents; the binder is passed over as a whole and stays open, the other binder comes over.
-#[test]
-fn a_lock_on_a_binder_names_the_binder() {
-    let mut f = tenant(
-        vec![
-            concerns(doc("d01", Some(PDF)), "b1"),
-            concerns(doc("d02", Some(PDF)), "b1"),
-            concerns(doc("d03", Some(PDF)), "b2"),
-            binder("b1", &["d01", "d02"], &[]),
-            binder("b2", &["d03"], &[]),
-        ],
-        &[],
-    );
-    f.fail_at = Some(("b1".into(), LOCKED.into()));
-    let d = drive(&mut f, json!({}), |_| {});
-    assert!(!d.errors.is_empty());
-    assert!(named(&d.errors).iter().all(|(_, id)| id == "b1"), "{:?}", d.errors);
-    assert!(d.errors.iter().all(|e| e["params"]["step"] == "binders"));
-    assert_eq!((d.last["open"].clone(), d.last["openIds"].clone()), (json!(1), json!(["b1"])));
-    assert!(marks(&f).is_empty());
-    assert_eq!(f.views["b1"]["references"]["documents"], json!(["d01", "d02"]));
-    assert_eq!(f.views["b1"]["references"]["items"], json!([]));
-    assert_eq!(f.views["b2"]["references"]["items"], json!(["d03"]));
-}
-
-/// A locked document of a binder: the failed end of its `concerns` names the document; the
-/// binder's other documents come over.
-#[test]
-fn a_locked_document_of_a_binder_names_the_document() {
-    let mut f = tenant(
-        vec![
-            concerns(doc("d01", Some(PDF)), "b1"),
-            concerns(doc("d02", Some(PDF)), "b1"),
-            concerns(doc("d03", Some(PDF)), "b1"),
-            binder("b1", &["d01", "d02", "d03"], &[]),
-        ],
-        &[],
-    );
-    f.fail_at = Some(("d02".into(), LOCKED.into()));
-    let d = drive(&mut f, json!({ "next": { "step": "binders", "after": null, "pass": 1 } }), |_| {});
-    assert!(named(&d.errors).iter().all(|(_, id)| id == "d02"), "{:?}", d.errors);
-    assert_eq!(
-        d.errors[0]["params"]["next"]["until"],
-        json!({ "pass": 1, "step": "binders", "id": "d02" })
-    );
-    assert_eq!(d.last["openIds"], json!(["d02"]));
-    assert_eq!(f.views["b1"]["references"]["documents"], json!(["d02"]));
-    assert_eq!(
-        f.views["b1"]["references"]["items"],
-        json!(["d01", "d03"]),
-        "d02 is linked in the failed calls only"
-    );
-    assert!(marks(&f).is_empty());
-}
-
 /// 120 objects locked, 20 in each step, in one run over 180 objects: it ends after the second pass,
 /// which moves nothing over; the 120 are reported open, nothing is marked, every other object came
 /// over. Released, a run brings the 120 over.
@@ -1356,7 +1137,6 @@ fn a_run_with_120_locks_in_every_step_ends_and_reports_them_open() {
     let attempt = json!({ "unpackOutcome": "ok", "unpackParts": 1, "unpackBytes": 1, "unpackTries": 1 });
     let mut objects = vec![];
     let mut with_md: Vec<String> = vec![];
-    let mut binder_docs: Vec<String> = vec![];
     // per step 30 documents, the first 20 of them locked
     let ids = |p: &str| (0..30).map(move |i| format!("{p}{i:02}")).collect::<Vec<_>>();
     for id in ids("a") {
@@ -1376,11 +1156,10 @@ fn a_run_with_120_locks_in_every_step_ends_and_reports_them_open() {
         with_md.push(id);
     }
     for id in ids("f") {
-        objects.push(concerns(doc(&id, None), "x1"));
-        binder_docs.push(id);
+        objects.push(sourced(doc(&id, None), "s1"));
     }
-    let refs: Vec<&str> = binder_docs.iter().map(String::as_str).collect();
-    objects.push(binder("x1", &refs, &[]));
+    objects.push(with_room(scan_source("s1", true), "r-s1"));
+    objects.push(json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }));
     let md: Vec<&str> = with_md.iter().map(String::as_str).collect();
     let mut f = tenant(objects, &md);
     let locked: Vec<String> = ["a", "b", "c", "d", "e", "f"]
@@ -1446,9 +1225,7 @@ fn in_step(f: &Fake, id: &str) -> bool {
         "c" => f.views[id]["parts"][0]["attributes"].get("unpackState").is_none() && has("dms:UnpackPending"),
         "d" => records("dms:RenderRecord") == 1,
         "e" => f.texts.contains_key(&(id.to_string(), "dms:mdplain".to_string())),
-        _ => f.views["x1"]["references"]["items"]
-            .as_array()
-            .is_some_and(|a| a.iter().any(|x| x == id)),
+        _ => crate::view::listed(&f.views[id], "channel") == vec!["s1".to_string()],
     }
 }
 
@@ -1590,7 +1367,7 @@ fn next_is_checked_strictly() {
         json!({ "step": "mdplain", "after": null, "pass": 2 }),
         json!({ "step": "mdplain", "after": null, "pass": 1, "steps": ["mdplain"] }),
         json!({ "step": "mdplain", "after": null, "pass": 2, "steps": [] }),
-        json!({ "step": "mdplain", "after": null, "pass": 2, "steps": ["binders"] }),
+        json!({ "step": "mdplain", "after": null, "pass": 2, "steps": ["channels"] }),
         json!({ "step": "mdplain", "after": null, "pass": 2, "steps": ["mdplain", "mdplain"] }),
         json!({ "step": "mdplain", "after": null, "pass": 2, "steps": ["mdplain", "report"] }),
         json!({ "step": "mdplain", "after": null, "pass": 1, "openSteps": ["nothing"] }),
@@ -1606,14 +1383,84 @@ fn next_is_checked_strictly() {
         json!({ "step": "unpackStates", "after": null, "pass": 1, "openSteps": ["renderRecords"],
                 "unmigratable": { "count": 2, "ids": ["d3", "d4"] } }),
         json!({ "step": "report", "after": null, "pass": 3, "unmigratable": { "count": 1, "ids": ["d3"] } }),
-        json!({ "step": "binders", "after": null, "binder": "b1", "at": 2, "pass": 1,
-                "until": { "pass": 2, "step": "binders", "id": "d7", "unmarked": true } }),
+        json!({ "step": "channels", "after": null, "pass": 1,
+                "until": { "pass": 2, "step": "rooms", "id": "d7", "unmarked": true } }),
         json!({ "step": "mdplain", "after": null, "pass": 1, "until": { "pass": 1, "step": "mdplain", "id": "d1", "final": true },
                 "failure": { "step": "mdplain", "id": "d1", "cause": "type.invalid", "tries": 3 } }),
         json!({ "step": "report", "after": "m1", "pass": 1, "tally": { "count": 1, "ids": ["o1"] } }),
     ] {
         assert_eq!(Cursor::from_state(&good).map(|c| c.to_state()), Some(good.clone()));
     }
+}
+
+/// A `next` of an earlier version at a step that is gone since 0.8.0 (`binders`, `readers`,
+/// `sourceAssignments`) is taken: it goes on at the start of the step that followed it, or of the
+/// next step the pass runs (the report when none is left). An object to stop at or a failure to
+/// mark in such a step is dropped, and so is such a step in `steps` and `openSteps`, the position
+/// within a binder, and the count of the deprecated profiles in the report's position.
+#[test]
+fn a_next_at_a_step_that_is_gone_goes_on_with_the_next_step() {
+    for (old, now) in [
+        (
+            json!({ "step": "binders", "after": "b1", "binder": "b2", "at": 7, "pass": 1 }),
+            json!({ "step": "channels", "after": null, "pass": 1 }),
+        ),
+        (
+            json!({ "step": "readers", "after": "c1", "pass": 1, "progress": true, "openSteps": ["binders", "mdplain"] }),
+            json!({ "step": "rooms", "after": null, "pass": 1, "progress": true, "openSteps": ["mdplain"] }),
+        ),
+        (
+            json!({ "step": "sourceAssignments", "after": "a1", "pass": 1, "unmigratable": { "count": 1, "ids": ["a1"] } }),
+            json!({ "step": "rooms", "after": null, "pass": 1, "unmigratable": { "count": 1, "ids": ["a1"] } }),
+        ),
+        // a later pass: on with the next of its steps, or the report when none is left
+        (
+            json!({ "step": "binders", "after": null, "pass": 2, "steps": ["binders", "contentHash"], "openSteps": ["binders"] }),
+            json!({ "step": "contentHash", "after": null, "pass": 2, "steps": ["contentHash"] }),
+        ),
+        (
+            json!({ "step": "readers", "after": null, "pass": 2, "steps": ["readers"], "open": { "count": 1, "ids": ["c1"] } }),
+            json!({ "step": "report", "after": null, "pass": 2, "open": { "count": 1, "ids": ["c1"] } }),
+        ),
+        // the object to stop at and the failure to mark of a step that is gone
+        (
+            json!({ "step": "mdplain", "after": null, "pass": 1, "until": { "pass": 1, "step": "binders", "id": "d7" },
+                    "failure": { "step": "binders", "id": "d7", "cause": "type.invalid", "tries": 1 } }),
+            json!({ "step": "mdplain", "after": null, "pass": 1 }),
+        ),
+        // the count of the deprecated profiles in the report's position
+        (
+            json!({ "step": "report", "after": "m1", "pass": 1, "tally": { "count": 1, "ids": ["o1"] },
+                    "deprecated": { "after": null, "sourceReader": 1, "sourceAdmin": 0 } }),
+            json!({ "step": "report", "after": "m1", "pass": 1, "tally": { "count": 1, "ids": ["o1"] } }),
+        ),
+    ] {
+        assert_eq!(Cursor::from_state(&old).map(|c| c.to_state()), Some(now), "{old}");
+    }
+    // still refused: a position within a binder at another step or without its place, the count
+    // elsewhere than in the report, a step of no version
+    for bad in [
+        json!({ "step": "rooms", "after": null, "pass": 1, "binder": "b1", "at": 0 }),
+        json!({ "step": "binders", "after": null, "pass": 1, "binder": "b1" }),
+        json!({ "step": "rooms", "after": null, "pass": 1, "deprecated": { "after": null, "sourceReader": 0, "sourceAdmin": 0 } }),
+        json!({ "step": "folders", "after": null, "pass": 1 }),
+    ] {
+        assert_eq!(Cursor::from_state(&bad), None, "{bad}");
+    }
+    // a run paused within a binder goes on with the channels
+    let mut f = tenant(
+        vec![
+            sourced(doc("d01", None), "s1"),
+            with_room(scan_source("s1", true), "r-s1"),
+            json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
+        ],
+        &[],
+    );
+    let paused = json!({ "step": "binders", "after": "b1", "binder": "b1", "at": 3, "pass": 1 });
+    let d = drive(&mut f, json!({ "next": paused }), |_| {});
+    assert!(d.errors.is_empty(), "{:?}", d.errors);
+    assert_eq!(d.total["channels"]["linked"], 1);
+    assert_eq!(f.views["d01"]["references"]["channel"], json!(["s1"]));
 }
 
 /// The named filters of the steps, as the catalog declares them; the test host evaluates the same
@@ -1674,7 +1521,6 @@ fn the_steps_find_their_work_through_named_filters() {
             "dms:UnpackRecord",
             "unpackState.empty() and unpackOutcome in ('ok', 'empty', 'skipped')".to_string(),
         ),
-        ("upgradeBinder", "dms:Binder", "documents.exists()".to_string()),
         (
             "upgradeChannel",
             "dms:Document",
@@ -1685,6 +1531,10 @@ fn the_steps_find_their_work_through_named_filters() {
     ] {
         let def = format!(r#"{name}: {{ type: "{type_}", where: "{filter}" }}"#);
         assert!(flat.contains(&def), "{def}");
+    }
+    // the filters of the steps that are gone since 0.8.0 are gone with them
+    for name in ["upgradeBinder", "upgradeReaders", "upgradeSourceAssignments"] {
+        assert!(!flat.contains(&format!("{name}:")), "{name}");
     }
     for step in Step::ALL {
         let (type_, filter) = step.query();
@@ -1835,8 +1685,8 @@ fn an_mdplain_that_never_settles_does_not_keep_the_run_going() {
 fn a_run_ends_after_ten_passes() {
     let mut f = tenant(vec![], &[]);
     let at = |pass: u32| {
-        json!({ "step": "binders", "after": null, "pass": pass, "progress": true,
-                "open": { "count": 1, "ids": ["x1"] }, "steps": ["binders"], "openSteps": ["binders"] })
+        json!({ "step": "channels", "after": null, "pass": pass, "progress": true,
+                "open": { "count": 1, "ids": ["x1"] }, "steps": ["channels"], "openSteps": ["channels"] })
     };
     assert_eq!(crate::upgrade::MAX_PASSES, 10);
     // at the ninth, a tenth pass runs (and finds nothing open)
@@ -1897,12 +1747,13 @@ fn mdplain_of(f: &Fake, id: &str) -> Option<String> {
 }
 
 /// A tenant with a document with an old rendering record (`r01`), documents with `md` (`e*`) and a
-/// binder holding a document through `concerns`.
+/// document of a scan source without `channel` (`c01`).
 fn mixed(md_docs: usize) -> Fake {
     let mut objects = vec![
         rendition(doc("r01", Some(PDF)), "text", "ok", 1),
-        concerns(doc("c01", None), "x1"),
-        binder("x1", &["c01"], &[]),
+        sourced(doc("c01", None), "s1"),
+        with_room(scan_source("s1", true), "r-s1"),
+        json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
     ];
     let ids: Vec<String> = (0..md_docs).map(|i| format!("e{i:02}")).collect();
     for id in &ids {
@@ -1938,7 +1789,7 @@ fn skip_mdplain_leaves_mdplain_untouched() {
         assert_eq!(mdplain_of(&f, &format!("e{i:02}")), None);
     }
     assert_eq!(records_of(&f, "r01"), 1);
-    assert_eq!(total["binders"]["linked"], 1);
+    assert_eq!(total["channels"]["linked"], 1);
 }
 
 /// `only: "mdplain"`: a run of that step alone; nothing else is touched, and it ends with the
@@ -1953,9 +1804,9 @@ fn only_mdplain_touches_nothing_else() {
     }
     assert_eq!(records_of(&f, "r01"), 0);
     assert!(f.views["r01"]["types"].to_string().contains("dms:Rendition"));
-    assert_eq!(f.views["x1"]["references"]["items"], json!([]));
+    assert!(crate::view::listed(&f.views["c01"], "channel").is_empty());
     assert_eq!(d.total["renderRecords"]["created"], 0);
-    assert_eq!(d.total["binders"]["linked"], 0);
+    assert_eq!(d.total["channels"]["linked"], 0);
     assert_eq!((d.last["open"].clone(), d.last["failed"].clone()), (json!(0), json!(0)));
     // a lock in the step behaves as in the others: open, a second pass of the step alone
     let mut f = mixed(3);
@@ -2021,7 +1872,7 @@ fn a_call_ends_after_its_time_budget() {
 #[test]
 fn the_options_are_carried_in_next_and_checked() {
     for good in [
-        json!({ "step": "binders", "after": null, "pass": 1, "skipMdplain": true }),
+        json!({ "step": "channels", "after": null, "pass": 1, "skipMdplain": true }),
         json!({ "step": "mdplain", "after": "d1", "pass": 1, "only": "mdplain" }),
         json!({ "step": "report", "after": null, "pass": 1, "only": "mdplain" }),
         json!({ "step": "clearFailures", "after": null, "pass": 1, "only": "mdplain" }),
@@ -2030,9 +1881,9 @@ fn the_options_are_carried_in_next_and_checked() {
     }
     for bad in [
         json!({ "step": "mdplain", "after": null, "pass": 1, "skipMdplain": true }),
-        json!({ "step": "binders", "after": null, "pass": 1, "only": "mdplain" }),
-        json!({ "step": "mdplain", "after": null, "pass": 1, "only": "binders" }),
-        json!({ "step": "binders", "after": null, "pass": 1, "skipMdplain": "yes" }),
+        json!({ "step": "channels", "after": null, "pass": 1, "only": "mdplain" }),
+        json!({ "step": "mdplain", "after": null, "pass": 1, "only": "channels" }),
+        json!({ "step": "channels", "after": null, "pass": 1, "skipMdplain": "yes" }),
         json!({ "step": "mdplain", "after": null, "pass": 1, "only": "mdplain", "skipMdplain": true }),
     ] {
         assert_eq!(Cursor::from_state(&bad), None, "{bad}");
@@ -2041,7 +1892,7 @@ fn the_options_are_carried_in_next_and_checked() {
     for bad in [
         json!({ "skipMdplain": "yes" }),
         json!({ "skipMdplain": 1 }),
-        json!({ "only": "binders" }),
+        json!({ "only": "channels" }),
         json!({ "only": 1 }),
         json!({ "only": ["mdplain"] }),
         json!({ "only": "mdplain", "skipMdplain": true }),
@@ -2052,7 +1903,7 @@ fn the_options_are_carried_in_next_and_checked() {
 }
 
 /// The last `next` of a paused run of the earlier version is taken: alone, with `skipMdplain` (it
-/// goes on at the binders) and with `only: "mdplain"` (it goes on in the step from there).
+/// goes on at the channels) and with `only: "mdplain"` (it goes on in the step from there).
 #[test]
 fn a_paused_next_of_the_earlier_version_is_taken() {
     let paused = json!({"after":"2847dba3-f419-4f84-bfc5-eb13f2859390","pass":1,"progress":true,"step":"mdplain"});
@@ -2064,29 +1915,30 @@ fn a_paused_next_of_the_earlier_version_is_taken() {
             vec![
                 doc(before, Some(DOCX)),
                 doc(after, Some(DOCX)),
-                concerns(doc("c01", None), "x1"),
-                binder("x1", &["c01"], &[]),
+                sourced(doc("c01", None), "s1"),
+                with_room(scan_source("s1", true), "r-s1"),
+                json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
             ],
             &[before, after],
         )
     };
-    // with skipMdplain: straight on to the binders, no mdplain read
+    // with skipMdplain: straight on to the channels, no mdplain read
     let mut f = tenant_();
     let d = drive(&mut f, json!({ "next": paused, "skipMdplain": true }), |_| {});
     assert_eq!(d.total["mdplain"]["checked"], 0);
-    assert_eq!(d.total["binders"]["linked"], 1);
+    assert_eq!(d.total["channels"]["linked"], 1);
     assert_eq!((mdplain_of(&f, before), mdplain_of(&f, after)), (None, None));
     // with only: on from the paused position in the step, nothing else
     let mut f = tenant_();
     let d = drive(&mut f, json!({ "next": paused, "only": "mdplain" }), |_| {});
     assert_eq!(d.total["mdplain"]["checked"], 1);
     assert_eq!((mdplain_of(&f, before), mdplain_of(&f, after)), (None, Some(plain(MD))));
-    assert_eq!(d.total["binders"]["linked"], 0);
-    // alone: as before, the step and then the binders
+    assert_eq!(d.total["channels"]["linked"], 0);
+    // alone: as before, the step and then the channels
     let mut f = tenant_();
     let d = drive(&mut f, json!({ "next": paused }), |_| {});
     assert_eq!(
-        (d.total["mdplain"]["checked"].clone(), d.total["binders"]["linked"].clone()),
+        (d.total["mdplain"]["checked"].clone(), d.total["channels"]["linked"].clone()),
         (json!(1), json!(1))
     );
 }
@@ -2124,12 +1976,12 @@ fn an_mdplain_that_differs_only_in_white_space_is_not_written_again() {
 #[test]
 fn a_switched_next_drops_the_steps_the_run_leaves_out() {
     let mut f = mixed(1);
-    let next = json!({ "step": "binders", "after": null, "pass": 1, "progress": true,
+    let next = json!({ "step": "channels", "after": null, "pass": 1, "progress": true,
                        "open": { "count": 1, "ids": ["e09"] }, "openSteps": ["mdplain"] });
     let d = drive(&mut f, json!({ "next": next, "skipMdplain": true }), |_| {});
     assert_eq!(d.total["mdplain"]["checked"], 0);
     assert_eq!(mdplain_of(&f, "e00"), None);
-    assert_eq!(d.total["binders"]["linked"], 1);
+    assert_eq!(d.total["channels"]["linked"], 1);
     assert_eq!(
         (d.last["open"].clone(), d.last["openIds"].clone(), d.last["passes"].clone()),
         (json!(1), json!(["e09"]), json!(1))
@@ -2141,7 +1993,7 @@ fn a_switched_next_drops_the_steps_the_run_leaves_out() {
     let d = drive(&mut f, json!({ "next": next, "only": "mdplain" }), |_| {});
     assert_eq!(d.total["mdplain"]["written"], 1);
     assert_eq!(records_of(&f, "r01"), 0);
-    assert_eq!(d.total["binders"]["linked"], 0);
+    assert_eq!(d.total["channels"]["linked"], 0);
     assert_eq!((d.last["open"].clone(), d.last["passes"].clone()), (json!(1), json!(1)));
 
     // a pass after the first left with none of its steps goes to the report
@@ -2150,7 +2002,7 @@ fn a_switched_next_drops_the_steps_the_run_leaves_out() {
                        "open": { "count": 1, "ids": ["e09"] }, "openSteps": ["mdplain"] });
     let d = drive(&mut f, json!({ "next": next, "skipMdplain": true }), |_| {});
     assert_eq!(d.total["mdplain"]["checked"], 0);
-    assert_eq!(d.total["binders"]["linked"], 0);
+    assert_eq!(d.total["channels"]["linked"], 0);
     assert_eq!(d.last["passes"], 2);
 }
 
@@ -2164,7 +2016,7 @@ fn a_switched_next_keeps_the_mark_to_write() {
     let d = drive(&mut f, json!({ "next": next, "skipMdplain": true }), |_| {});
     assert_eq!(marks(&f), vec![("e00".to_string(), "mdplain".to_string(), 1)]);
     assert_eq!(d.total["mdplain"]["checked"], 0);
-    assert_eq!(d.total["binders"]["linked"], 1);
+    assert_eq!(d.total["channels"]["linked"], 1);
 }
 
 /// A document whose source is no channel (a scan source frozen before 0.6.0, which took no new
@@ -2191,126 +2043,6 @@ fn a_source_that_is_no_channel_leaves_its_documents_unmigratable() {
     assert!(f.views["d03"]["references"].get("channel").is_none());
     assert_eq!(f.views["d01"]["references"]["channel"], json!(["s1"]));
     assert!(f.views["d02"]["references"].get("channel").is_none());
-}
-
-/// The scan source's former list of readers moves to its channel once: linked at `channelReaders`
-/// (with the assignment) and unlinked from `readers` in the same order. A reader removed afterwards
-/// is not named again by a later run: no link and no assignment.
-#[test]
-fn the_former_readers_move_once_and_a_removed_reader_stays_removed() {
-    let mut s1 = with_room(scan_source("s1", true), "r-s1");
-    s1["references"]["readers"] = json!(["g1"]);
-    let mut f = tenant(
-        vec![
-            s1,
-            json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
-            json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": {} }),
-        ],
-        &[],
-    );
-    let (out, _, _) = upgrade_all(&mut f);
-    assert_eq!(out["readers"]["granted"], 1);
-    assert_eq!(f.views["s1"]["references"]["channelReaders"], json!(["g1"]));
-    assert_eq!(f.views["s1"]["references"]["readers"], json!([]));
-    // a channel admin removes the reader; the module's hook ends its assignment
-    f.views.get_mut("s1").unwrap()["references"]["channelReaders"] = json!([]);
-    let assignments: Vec<String> = crate::view::listed(&f.views["g1"], "assignments");
-    for a in &assignments {
-        f.views.remove(a);
-    }
-    f.views.get_mut("g1").unwrap()["references"]["assignments"] = json!([]);
-    sync(&mut f);
-    let (out, _, _) = upgrade_all(&mut f);
-    assert_eq!(out["readers"]["granted"], 0);
-    assert_eq!(f.views["s1"]["references"]["channelReaders"], json!([]));
-    assert_eq!(f.views["g1"]["references"]["assignments"], json!([]));
-}
-
-/// An adopted channel keeps no readers: the step unlinks those left from before (the module's
-/// hook ends the assignments it made) and counts them.
-#[test]
-fn readers_left_on_an_adopted_channel_are_unlinked() {
-    let mut f = tenant(
-        vec![
-            channel_with("m1", "r-mb", &["g1", "g2"]),
-            json!({ "id": "r-mb", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-mail"] } }),
-            json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": {} }),
-            json!({ "id": "g2", "types": [{ "type": "base:Group" }], "references": {} }),
-        ],
-        &[],
-    );
-    let (out, _, _) = upgrade_all(&mut f);
-    assert_eq!(
-        out["readers"],
-        json!({ "channels": 0, "granted": 0, "removedAdopted": 2, "roomMoved": 0 })
-    );
-    assert_eq!(f.views["m1"]["references"]["channelReaders"], json!([]));
-    let (out, _, _) = upgrade_all(&mut f);
-    assert_eq!(out["readers"]["removedAdopted"], 0);
-}
-
-/// The step decides "adopted" only on what it read: a room it cannot read fails the step for the
-/// channel (a mark), and nothing is unlinked.
-#[test]
-fn a_room_that_cannot_be_read_marks_the_channel_and_unlinks_nothing() {
-    let mut f = tenant(
-        vec![
-            channel_with("c1", "r-c1", &["g1"]),
-            json!({ "id": "r-c1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
-            json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": {} }),
-        ],
-        &[],
-    );
-    f.fail_get = vec!["r-c1".into()];
-    let d = drive(&mut f, json!({}), |_| {});
-    assert!(
-        !d.errors.is_empty() && named(&d.errors).iter().all(|(_, id)| id == "c1"),
-        "{:?}",
-        d.errors
-    );
-    let m: Vec<(String, String)> = marks(&f).into_iter().map(|m| (m.0, m.1)).collect();
-    assert_eq!(m, vec![("c1".to_string(), "readers".to_string())]);
-    assert_eq!(f.views["c1"]["references"]["channelReaders"], json!(["g1"]));
-    assert!(d.total["readers"]["removedAdopted"].as_u64().unwrap_or(0) == 0);
-}
-
-/// A scan source whose room an administrator moved away from under the module room is no adopted
-/// channel: passed over and counted, its readers kept, nothing granted.
-#[test]
-fn a_scan_source_in_a_moved_room_keeps_its_readers() {
-    let mut s1 = with_room(scan_source("s1", true), "r-s1");
-    s1["references"]["channelReaders"] = json!(["g1"]);
-    let mut f = tenant(
-        vec![
-            s1,
-            json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-elsewhere"] } }),
-            json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": {} }),
-        ],
-        &[],
-    );
-    let (out, _, _) = upgrade_all(&mut f);
-    assert!(out["readers"]["roomMoved"].as_u64().unwrap() >= 1);
-    assert_eq!(out["readers"]["removedAdopted"], 0);
-    assert_eq!(out["readers"]["granted"], 0);
-    assert_eq!(f.views["s1"]["references"]["channelReaders"], json!(["g1"]));
-}
-
-/// The room decides whether a channel is adopted: the carrier never sees another module's type on
-/// a channel (it reads only the module's own types), so a channel whose room the module made keeps
-/// its readers even if such a type were visible here.
-#[test]
-fn the_room_decides_whether_a_channel_is_adopted() {
-    let mut f = tenant(
-        vec![
-            attached(channel_with("m1", "r-mb", &["g1"]), "mail:Mailbox", json!({})),
-            json!({ "id": "r-mb", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
-            json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": {} }),
-        ],
-        &[],
-    );
-    let (out, _, _) = upgrade_all(&mut f);
-    assert_eq!(out["readers"]["removedAdopted"], 0);
-    assert_eq!(f.views["m1"]["references"]["channelReaders"], json!(["g1"]));
 }
 
 /// A task part on a view.
@@ -2442,12 +2174,12 @@ fn task_stock() -> Fake {
             record(
                 "uf1",
                 "dms:UpgradeFailure",
-                json!({ "objectId": "d1", "step": "binders", "tries": 3, "cause": "rights.denied" }),
+                json!({ "objectId": "d1", "step": "channels", "tries": 3, "cause": "rights.denied" }),
             ),
             record(
                 "uf2",
                 "dms:UpgradeFailure",
-                json!({ "objectId": "d2", "step": "binders", "tries": 2 }),
+                json!({ "objectId": "d2", "step": "channels", "tries": 2 }),
             ),
         ],
         &[],
@@ -2658,7 +2390,7 @@ fn the_step_tasks_gives_open_objects_their_task_once() {
     assert_eq!(
         task("uf1"),
         Some(
-            json!({ "subject": "Stock upgrade passes over d1 in step binders after 3 failures: rights.denied",
+            json!({ "subject": "Stock upgrade passes over d1 in step channels after 3 failures: rights.denied",
                      "status": "open", "role": "dms:stockResponsible" })
         )
     );
@@ -2860,19 +2592,19 @@ fn a_final_mark_carries_its_task_and_goes_with_it() {
             record(
                 "uf1",
                 "dms:UpgradeFailure",
-                json!({ "objectId": "d1", "step": "binders", "tries": 2, "cause": "x" }),
+                json!({ "objectId": "d1", "step": "channels", "tries": 2, "cause": "x" }),
             ),
         ],
         &[],
     );
     f.live = true;
     let failure = crate::upgrade::Failure {
-        step: Step::Binders,
+        step: Step::Channels,
         id: "d1".into(),
         cause: "rights.denied".into(),
         tries: 3,
     };
-    let mut cursor = Cursor::start(Step::Binders);
+    let mut cursor = Cursor::start(Step::Channels);
     cursor.failure = Some(failure);
     let mut run = Run::default();
     section(&f, &mut run, cursor).unwrap();
@@ -2884,7 +2616,7 @@ fn a_final_mark_carries_its_task_and_goes_with_it() {
         ops[1..].to_vec(),
         crate::task::attach_ops(
             "uf1",
-            "Stock upgrade passes over d1 in step binders after 3 failures: rights.denied",
+            "Stock upgrade passes over d1 in step channels after 3 failures: rights.denied",
             "dms:stockResponsible"
         )
     );
@@ -2928,16 +2660,16 @@ fn a_final_mark_is_written_when_its_task_cannot_be() {
             record(
                 "uf1",
                 "dms:UpgradeFailure",
-                json!({ "objectId": "d1", "step": "binders", "tries": 2 }),
+                json!({ "objectId": "d1", "step": "channels", "tries": 2 }),
             ),
         ],
         &[],
     );
     f.live = true;
     f.tasks_denied = true;
-    let mut cursor = Cursor::start(Step::Binders);
+    let mut cursor = Cursor::start(Step::Channels);
     cursor.failure = Some(crate::upgrade::Failure {
-        step: Step::Binders,
+        step: Step::Channels,
         id: "d1".into(),
         cause: "rights.denied".into(),
         tries: 3,
@@ -3314,24 +3046,6 @@ fn a_dismissed_note_keeps_the_known_earlier_reason() {
     assert!(!log.to_string().contains("secret/plan.pdf"));
 }
 
-// ---------------------------------------------------------------------------------------------
-// the step `sourceAssignments`: the deprecated profiles of scan sources
-
-/// An assignment of `profile` at `room` for `holder`, made by the module or by hand.
-fn assignment_of(id: &str, profile: &str, room: &str, holder: &str, by_module: bool) -> Value {
-    let mut attrs = json!({ "profile": profile });
-    if by_module {
-        attrs["origin"] = json!(crate::readers::ORIGIN);
-    }
-    json!({ "id": id, "rooms": [room], "types": [{ "type": "base:Assignment" }],
-            "parts": [{ "type": "base:Assignment", "attributes": attrs }], "references": { "holder": [holder] } })
-}
-
-/// A tenant of 0.7.0-alpha.2: a scan source `s1` (a channel since 0.6.0) whose reader `g1` holds
-/// `dms:sourceReader` at its room (made by the module) without being named at the channel; a
-/// channel `c1` that names `g1`, which holds `dms:channelReader` there and a `dms:sourceReader` an
-/// administrator made; a `dms:sourceReader` at the module room (no channel's room) and a
-/// `dms:sourceAdmin` for the group `g2`.
 /// An adopted channel `c1` moved from `r-old` to `r-new` before its documents were through
 /// (`formerRooms`): `d1` and the frozen `d2` lie in `r-old` by a placement of their own and in
 /// `r-new` by the filing rule, `d3` is a part (left), `d4` has an own placement in `r-new` too,
@@ -3378,7 +3092,7 @@ fn moved_stock() -> Fake {
     f
 }
 
-/// Steps 8a and 8b of one run, section by section, each order applied as the kernel would before
+/// Steps 6a and 6b of one run, section by section, each order applied as the kernel would before
 /// the next section: the run and every operation in order.
 fn moved_run(f: &mut Fake) -> (Run, Vec<Value>) {
     let mut run = Run::default();
@@ -3399,7 +3113,7 @@ fn former_rooms_of(f: &Fake, id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// Steps 8a and 8b: the own placements in the rooms of an earlier move end (placed in the channel's
+/// Steps 6a and 6b: the own placements in the rooms of an earlier move end (placed in the channel's
 /// room first where the document has no own placement there; frozen documents too), other
 /// documents are not touched. A part is left (since 0.7.0-alpha.19 it stays open): the channel
 /// keeps `formerRooms`, counted once over the passes. A second run writes nothing.
@@ -3449,7 +3163,7 @@ fn documents_of_a_moved_channel_leave_its_old_room() {
     assert_eq!(former_rooms_of(&f, "c1"), Value::Null);
 }
 
-/// Step 8a takes the followers of a document along (since 0.7.0-alpha.19): a part with a placement
+/// Step 6a takes the followers of a document along (since 0.7.0-alpha.19): a part with a placement
 /// of its own in the old room loses it in the same order as the document, also at a document that
 /// left the old room before (a move of an earlier version, or an earlier call); a part that lies
 /// there only through its whole is not touched.
@@ -3506,7 +3220,7 @@ fn documents_of_a_moved_channel_take_their_parts_along() {
     );
 }
 
-/// Step 8a looks at the section's time within a document's followers too: once it is up, what is
+/// Step 6a looks at the section's time within a document's followers too: once it is up, what is
 /// planned goes, and the document stays open for the next pass: the channel keeps `formerRooms`
 /// in this pass, and a later pass takes the rest along and empties it.
 #[test]
@@ -3541,7 +3255,7 @@ fn moved_documents_stop_within_the_followers_when_time_is_up() {
     let next = next.unwrap();
     assert!(next.open.ids.contains(&"d1".to_string()), "{next:?}");
     assert!(next.open_steps.contains(&Step::MovedDocuments), "{next:?}");
-    // the rest of the run: step 8b of this pass passes the channel over and keeps its rooms; the
+    // the rest of the run: step 6b of this pass passes the channel over and keeps its rooms; the
     // second pass takes the rest along, and only then is `formerRooms` emptied
     apply(&mut f);
     f.clock.set(None);
@@ -3581,7 +3295,7 @@ fn moved_documents_stop_within_the_followers_when_time_is_up() {
     assert_eq!(run.report.moved_documents, 3);
 }
 
-/// `formerRooms` stays while documents of step 8a are open in the pass: the channel is open too.
+/// `formerRooms` stays while documents of step 6a are open in the pass: the channel is open too.
 #[test]
 fn a_moved_channel_keeps_its_rooms_while_documents_are_open() {
     let f = moved_stock();
@@ -3592,248 +3306,6 @@ fn a_moved_channel_keeps_its_rooms_while_documents_are_open() {
     assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
     // counted open (here without progress, so the run goes on to its report with it)
     assert!(next.open.ids.contains(&"c1".to_string()), "{next:?}");
-}
-
-fn source_stock() -> Fake {
-    source_stock_with(vec![])
-}
-
-/// [`source_stock`] with further assignments of `g1`.
-fn source_stock_with(extra: Vec<Value>) -> Fake {
-    use crate::readers::{CHANNEL_READER, SOURCE_ADMIN, SOURCE_READER};
-    let mut g1 = vec![json!("a1"), json!("a2"), json!("a5")];
-    g1.extend(extra.iter().map(|a| a["id"].clone()));
-    let mut objects = vec![
-        json!({ "id": "r-dms", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-root"] } }),
-        with_room(scan_source("s1", true), "r-s1"),
-        json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"], "channel": ["s1"], "scanSource": ["s1"] } }),
-        channel_with("c1", "r-c1", &["g1"]),
-        json!({ "id": "r-c1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"], "channel": ["c1"] } }),
-        json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": { "assignments": g1 } }),
-        json!({ "id": "g2", "types": [{ "type": "base:Group" }], "references": { "assignments": ["a3", "a4"] } }),
-        assignment_of("a1", SOURCE_READER, "r-s1", "g1", true),
-        assignment_of("a2", SOURCE_READER, "r-c1", "g1", false),
-        assignment_of("a3", SOURCE_READER, "r-dms", "g2", true),
-        assignment_of("a4", SOURCE_ADMIN, "r-dms", "g2", false),
-        assignment_of("a5", CHANNEL_READER, "r-c1", "g1", true),
-    ];
-    objects.extend(extra);
-    tenant(objects, &[])
-}
-
-/// A clerk who reads the assignments among `ids` (as `f` holds them).
-fn reading_assignments(f: &Fake, ids: &[&str]) -> Fake {
-    let mut c = strict_clerk();
-    for id in ids {
-        c.views.insert(id.to_string(), f.views[*id].clone());
-    }
-    c
-}
-
-/// The assignments of `holder` at `room` with `profile`, as the views stand.
-fn held(f: &Fake, holder: &str, room: &str, profile: &str) -> usize {
-    crate::view::listed(&f.views[holder], "assignments")
-        .iter()
-        .filter_map(|a| f.views.get(a))
-        .filter(|v| v["parts"][0]["attributes"]["profile"] == profile && crate::view::rooms_of(v).iter().any(|r| r == room))
-        .count()
-}
-
-/// Every assignment of `dms:sourceReader` at the room of a channel the module made becomes one of
-/// `dms:channelReader`: the holder is linked as a reader of the channel (unlinked and linked again
-/// when it is named already) and the module's hook makes the new assignment and ends the old one,
-/// also one an administrator made. `system` grants and ends nothing itself. The one at the module
-/// room and the `dms:sourceAdmin` are left, counted and listed as unmigratable for an
-/// administrator. A second run writes nothing.
-#[test]
-fn source_reader_assignments_become_channel_reader() {
-    use crate::readers::{CHANNEL_READER, SOURCE_READER};
-    let mut f = source_stock();
-    let reads = reading_assignments(&f, &["a3", "a4"]);
-    let (total, _, _) = upgrade_all_as(&reads, &mut f);
-    assert_eq!(
-        total["sourceAssignments"],
-        json!({ "assignments": 4, "replaced": 2, "admin": 1, "left": 1 }),
-        "{total}"
-    );
-    // the readers of the channels, and what they hold now
-    assert_eq!(crate::view::listed(&f.views["s1"], "channelReaders"), vec!["g1".to_string()]);
-    assert_eq!(crate::view::listed(&f.views["c1"], "channelReaders"), vec!["g1".to_string()]);
-    assert_eq!(held(&f, "g1", "r-s1", SOURCE_READER) + held(&f, "g1", "r-c1", SOURCE_READER), 0);
-    assert_eq!(held(&f, "g1", "r-s1", CHANNEL_READER), 1);
-    assert!(held(&f, "g1", "r-c1", CHANNEL_READER) >= 1);
-    assert!(!f.views.contains_key("a1") && !f.views.contains_key("a2"));
-    // left for an administrator: listed as unmigratable at the end of the run
-    assert!(f.views.contains_key("a3") && f.views.contains_key("a4"));
-    let ids = total["unmigratableIds"].as_array().cloned().unwrap_or_default();
-    assert!(ids.contains(&json!("a3")) && ids.contains(&json!("a4")), "{total}");
-
-    // again: nothing to write, the two left are counted again
-    let (again, _, orders) = upgrade_all(&mut f);
-    assert_eq!(orders, 0, "{again}");
-    assert_eq!(
-        again["sourceAssignments"],
-        json!({ "assignments": 2, "replaced": 0, "admin": 1, "left": 1 })
-    );
-}
-
-/// An assignment of `dms:sourceReader` of another origin (the copy of an invited agent, a rule)
-/// is left and listed, also at a channel's room: the kernel lets only its person, a tenant
-/// administrator or the kernel end it, and the module's order would be refused. The hand-made one
-/// of the same holder at that room is still replaced, and the other stays.
-#[test]
-fn source_readers_of_another_origin_are_left() {
-    use crate::readers::SOURCE_READER;
-    let mut a6 = assignment_of("a6", SOURCE_READER, "r-c1", "g1", false);
-    a6["parts"][0]["attributes"]["origin"] = json!("agentCopy:acc-1");
-    let mut f = source_stock_with(vec![a6]);
-    let reads = reading_assignments(&f, &["a3", "a4", "a6"]);
-    let (total, _, _) = upgrade_all_as(&reads, &mut f);
-    assert_eq!(
-        total["sourceAssignments"],
-        json!({ "assignments": 5, "replaced": 2, "admin": 1, "left": 2 }),
-        "{total}"
-    );
-    assert!(f.views.contains_key("a6") && !f.views.contains_key("a2"));
-    assert_eq!(held(&f, "g1", "r-c1", SOURCE_READER), 1);
-    let ids = total["unmigratableIds"].as_array().cloned().unwrap_or_default();
-    assert!(ids.contains(&json!("a6")), "{total}");
-}
-
-/// The last answer counts the assignments left of the deprecated profiles
-/// (`deprecatedProfiles`): after the step `sourceAssignments` the one of `dms:sourceReader` at the
-/// module room and the `dms:sourceAdmin`. A caller who reads no assignment gets the counts without
-/// ids; one who reads `a4` gets only that id listed. Counting writes nothing.
-#[test]
-fn the_report_counts_what_is_left_of_the_deprecated_profiles() {
-    use crate::readers::SOURCE_ADMIN;
-    let mut f = source_stock();
-    let (total, _, _) = upgrade_all(&mut f);
-    assert_eq!(
-        total["deprecatedProfiles"],
-        json!({ "sourceReader": 1, "sourceAdmin": 1 }),
-        "{total}"
-    );
-    // the caller reads `a4` only: listed, `a3` counted but not listed (here and among the
-    // unmigratable objects of the step `sourceAssignments`)
-    let mut caller = reading_assignments(&f, &["a4"]);
-    caller.typed_queries = true;
-    caller.query_items = vec![assignment_of("a4", SOURCE_ADMIN, "r-dms", "g2", false)];
-    let mut params = json!({});
-    let last = loop {
-        let out = upgrade_stock(&caller, &f, &params).unwrap();
-        assert!(f.orders.borrow().is_empty(), "{:?}", f.orders.borrow());
-        match out.get("next") {
-            Some(n) => params = json!({ "next": n }),
-            None => break out,
-        }
-    };
-    assert_eq!(
-        last["deprecatedProfiles"],
-        json!({ "sourceReader": 1, "sourceAdmin": 1, "ids": ["a4"] }),
-        "{last}"
-    );
-    assert_eq!(last["unmigratable"], 2, "{last}");
-    assert_eq!(last["unmigratableIds"], json!(["a4"]), "{last}");
-    // a caller who reads neither: both counted, none listed
-    let (none, _, _) = upgrade_all_as(&strict_clerk(), &mut f);
-    assert_eq!(none["unmigratable"], 2, "{none}");
-    assert!(none.get("unmigratableIds").is_none(), "{none}");
-    // nothing left: zero counts, no ids, and the caller is not asked
-    let mut empty = tenant(vec![], &[]);
-    let (total, _, _) = upgrade_all(&mut empty);
-    assert_eq!(
-        total["deprecatedProfiles"],
-        json!({ "sourceReader": 0, "sourceAdmin": 0 }),
-        "{total}"
-    );
-}
-
-/// The count of the deprecated assignments is paged like the marks: at most
-/// [`crate::upgrade::MARKS_PER_REPORT_CALL`] objects read per call, the position and the counts
-/// so far carried in `next` (`deprecated`), which a position elsewhere than in the report refuses.
-#[test]
-fn the_count_of_deprecated_assignments_goes_over_calls() {
-    use crate::readers::SOURCE_ADMIN;
-    let objects: Vec<Value> = (0..1200)
-        .map(|i| assignment_of(&format!("a{i:04}"), SOURCE_ADMIN, "r-dms", "g2", false))
-        .collect();
-    let f = tenant(objects, &[]);
-    let mut run = Run::default();
-    let first = section(&f, &mut run, Cursor::start(Step::Report)).unwrap().unwrap();
-    assert_eq!(first.step, Step::Report);
-    let state = first.to_state();
-    assert_eq!(state["deprecated"]["sourceAdmin"], 1000, "{state}");
-    assert_eq!(state["deprecated"]["sourceReader"], 0, "{state}");
-    assert_eq!(Cursor::from_state(&state), Some(first.clone()));
-    let mut elsewhere = state.clone();
-    elsewhere["step"] = json!("rooms");
-    elsewhere.as_object_mut().unwrap().remove("tally");
-    assert_eq!(Cursor::from_state(&elsewhere), None);
-    let out = upgrade_stock(&clerk(), &f, &json!({ "next": state })).unwrap();
-    assert!(out.get("next").is_none(), "{out}");
-    assert_eq!(
-        out["deprecatedProfiles"],
-        json!({ "sourceReader": 0, "sourceAdmin": 1200 }),
-        "{out}"
-    );
-    assert!(f.orders.borrow().is_empty());
-}
-
-/// Marks that end exactly at the budget of a call: the call stops there with the marks counted,
-/// and the next one counts the assignments and ends; nothing is lost or counted twice.
-#[test]
-fn marks_ending_at_the_budget_leave_the_assignments_to_the_next_call() {
-    use crate::readers::SOURCE_ADMIN;
-    let mut objects: Vec<Value> = (0..crate::upgrade::MARKS_PER_REPORT_CALL)
-        .map(|i| {
-            json!({ "id": format!("m{i:04}"), "types": [{ "type": "dms:UpgradeFailure" }],
-                "parts": [{ "type": "dms:UpgradeFailure", "attributes": { "objectId": format!("o{i:04}"), "step": "mdplain", "tries": 3 } }],
-                "references": {} })
-        })
-        .collect();
-    objects.push(assignment_of("a1", SOURCE_ADMIN, "r-dms", "g2", false));
-    let f = tenant(objects, &[]);
-    let mut run = Run::default();
-    let first = section(&f, &mut run, Cursor::start(Step::Report)).unwrap().unwrap();
-    assert_eq!(first.step, Step::Report);
-    assert_eq!(
-        first.tally.as_ref().map(|t| t.count),
-        Some(crate::upgrade::MARKS_PER_REPORT_CALL as u64)
-    );
-    assert!(first.deprecated.as_ref().is_none_or(|d| d.admin == 0), "{first:?}");
-    let mut next = first.to_state();
-    let last = loop {
-        let out = upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap();
-        match out.get("next") {
-            Some(n) => next = n.clone(),
-            None => break out,
-        }
-    };
-    assert_eq!(last["failed"], crate::upgrade::MARKS_PER_REPORT_CALL as u64, "{last}");
-    assert_eq!(last["deprecatedProfiles"], json!({ "sourceReader": 0, "sourceAdmin": 1 }), "{last}");
-    assert!(f.orders.borrow().is_empty());
-}
-
-/// The step writes only links of readers at the channel, as `system` (the hook on the link grants
-/// and ends as the carrier `readers`): no create or delete of an assignment of its own.
-#[test]
-fn the_source_step_only_links_readers() {
-    let f = source_stock();
-    let mut run = Run::default();
-    let mut cursor = Some(Cursor::start(Step::SourceAssignments));
-    while let Some(c) = cursor.filter(|c| c.step == Step::SourceAssignments) {
-        cursor = section(&f, &mut run, c).unwrap();
-    }
-    assert_eq!(
-        f.ops(),
-        vec![
-            json!({ "op": "link", "reference": "dms:Channel.channelReaders", "from": "s1", "to": "g1" }),
-            json!({ "op": "unlink", "id": "c1", "end": "channelReaders", "target": "g1" }),
-            json!({ "op": "link", "reference": "dms:Channel.channelReaders", "from": "c1", "to": "g1" }),
-        ]
-    );
-    assert_eq!(run.report.source_replaced, 2);
 }
 
 /// The types a profile of module.ts reads (its first right).
@@ -4003,7 +3475,7 @@ fn a_referenced_mark_stays_when_the_marks_are_cleared() {
             record(
                 "uf1",
                 "dms:UpgradeFailure",
-                json!({ "objectId": "d1", "step": "binders", "tries": 3, "cause": "x" }),
+                json!({ "objectId": "d1", "step": "channels", "tries": 3, "cause": "x" }),
             ),
         ],
         &[],

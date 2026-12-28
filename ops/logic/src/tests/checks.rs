@@ -214,8 +214,7 @@ fn file_moves_as_the_carrier() {
     s.moves = Some(moves.clone());
     run_file(&clerk, &s, &json!({ "id": ID, "room": "r-a" })).unwrap();
     assert!(s.ops().is_empty());
-    // the parts move with the document; the test host (stricter than the kernel) checks the
-    // carrier's right on their types too
+    // the parts move with the document without a right of their own (kernel 0.13.0-beta.3)
     let mut with_image = doc(json!({ "references": { "images": ["img"] } }));
     with_image["types"] = json!([{ "type": "dms:Document" }]);
     let mut s = carrier(with_image.clone());
@@ -223,19 +222,19 @@ fn file_moves_as_the_carrier() {
     run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c" })).unwrap();
     let mut s = carrier(with_image);
     s.moves = Some(MOVES_ALPHA16.iter().filter(|t| **t != "dms:Image").map(|t| t.to_string()).collect());
-    let e = run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c" })).unwrap_err();
-    assert!(e.contains("rights.denied") && e.contains("dms:Image"), "{e}");
-    // without place and remove on the attached record type, the kernel refuses the move
-    let mut s = carrier(rendered);
-    s.moves = Some(
-        MOVES_ALPHA16
-            .iter()
-            .filter(|t| **t != "dms:Rendition")
-            .map(|t| t.to_string())
-            .collect(),
-    );
+    run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c" })).unwrap();
+    // the attached record type of an earlier version needs no right of its own either: one
+    // original type of the object suffices
+    let rendered_later = doc(json!({ "types": [{ "type": "dms:Document" }, { "type": "dms:Rendition", "later": true }] }));
+    let mut s = carrier(rendered_later.clone());
+    s.moves = Some(vec!["dms:Document".to_string()]);
+    run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c" })).unwrap();
+    // a right only on the attached type moves nothing
+    let mut s = carrier(rendered_later);
+    s.moves = Some(vec!["dms:Rendition".to_string()]);
     let e = run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c" })).unwrap_err();
     assert!(e.contains("rights.denied"), "{e}");
+    let _ = rendered;
 }
 
 /// What `system` reads under the kernel's read rule: the module's types, the task part and its
@@ -271,10 +270,10 @@ fn file_moves_a_document_with_a_task() {
         s.trace.borrow().iter().any(|t| t == &format!("types {ID}")),
         "the types are read in full"
     );
+    // since kernel 0.13.0-beta.3 one original type suffices: the rights of 0.7.0-alpha.16 move it
     let mut s = carrier(tasked);
     s.moves = Some(MOVES_ALPHA16.iter().map(|t| t.to_string()).collect());
-    let e = run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap_err();
-    assert!(e.contains("rights.denied") && e.contains("tasks:"), "{e}");
+    run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
     // a facet of another module: `system`'s view does not show it, the reader of every type does
     let faceted = doc(json!({ "types": [{ "type": "dms:Document" }, { "type": "tasks:Task" }, { "type": "acc:InvoiceData" }] }));
     let mut s = carrier(faceted);
@@ -556,4 +555,30 @@ fn file_refuses_the_rooms_of_channels() {
     }
     assert!(file(&c, &s, json!({ "id": ID, "room": "r-c", "from": "r-a" })).is_ok());
     assert!(s.ops().is_empty() && c.ops().is_empty());
+}
+
+/// The kernel's rule for moving since 0.13.0-beta.3, as the test host holds it: `place` and
+/// `remove` on `*` or on one type the object has carried since its creation; a type attached later
+/// (a task) never counts. A document with an attached task is moved by a carrier whose right names
+/// only `dms:Document`; a right only on the attached task type moves nothing.
+#[test]
+fn a_document_with_an_attached_task_moves_by_its_own_type_only() {
+    let tasked = doc(json!({ "types": [
+        { "type": "dms:Document" },
+        { "type": "tasks:Task", "later": true },
+        { "type": "tasks:Open", "later": true },
+    ] }));
+    let clerk = caller(&[("r-c", WRITE_DOCS), ("r-a", WRITE_DOCS), (ID, "write")]);
+    let mut s = carrier(tasked.clone());
+    s.moves = Some(vec!["dms:Document".to_string()]);
+    run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap();
+    assert_eq!(s.ops(), vec![json!({ "op": "move", "id": ID, "room": "r-c", "from": "r-a" })]);
+    for only in ["tasks:Task", "tasks:Open"] {
+        let mut s = carrier(tasked.clone());
+        s.moves = Some(vec![only.to_string()]);
+        let e = run_file(&clerk, &s, &json!({ "id": ID, "room": "r-c", "from": "r-a" })).unwrap_err();
+        assert!(e.contains("rights.denied"), "{e}");
+        // the refused order is the kernel's whole refusal: nothing of it stands
+        assert!(s.poisoned.get(), "{:?}", s.ops());
+    }
 }

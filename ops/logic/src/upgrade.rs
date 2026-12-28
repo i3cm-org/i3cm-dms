@@ -34,42 +34,18 @@
 //!    unknown"` and `doclingBacklog = true`. Other documents with `md` get none.
 //! 4. **`mdplain`** ([`Step::Mdplain`]): each document with `md` gets `mdplain` cut again and
 //!    written where it differs or is missing (also at frozen documents: a derived text).
-//! 5. **Binders** ([`Step::Binders`]): each link `concerns` from a document to a `dms:Binder`
-//!    becomes a link `Binder.items`; the link `concerns` is then ended, except at a frozen
-//!    document, where it cannot be ended and stays.
-//! 6. **Channels** ([`Step::Channels`], since 0.6.0): each document with `source` and without
+//! 5. **Channels** ([`Step::Channels`], since 0.6.0): each document with `source` and without
 //!    `channel` that is not frozen gets `channel` set to its source, which is the same object since
 //!    the module's lifecycle hook made every scan source a channel. A source that is no channel (a
 //!    scan source frozen before 0.6.0, which took no new type) leaves the document as it is; it
 //!    counts as unmigratable. Frozen documents are not in the step's search: they keep only
 //!    `source`, which already points to their channel.
-//! 7. **Readers** ([`Step::Readers`], since 0.6.0): each channel with a room the module made that is
-//!    not frozen gets the readers of its scan source (earlier versions kept them there) linked at
-//!    `channelReaders`, and the assignment of each reader at its room where it is missing
-//!    (`dms:channelReader`, for a scan source too since 0.7.0-alpha.3). The carrier `system` grants
-//!    nothing itself: it links (or ends and links again) the reader, and the module's hook on that
-//!    link makes the assignment as the carrier `readers` (and ends the reader's assignment to the
-//!    deprecated `dms:sourceReader` there). Channels whose readers all have theirs write nothing;
-//!    adopted channels name no readers here.
-//!
-//! 7a. **Assignments of the deprecated profiles** ([`Step::SourceAssignments`], the step
-//!    `sourceAssignments`, since 0.7.0-alpha.3): each assignment of `dms:sourceReader` at the room
-//!    of a channel the module made that is not frozen is replaced by one of `dms:channelReader`:
-//!    the holder is linked as a reader of the channel (ended and linked again when it is named
-//!    already), and the module's hook on that link makes the new assignment and ends the old one,
-//!    also one an administrator made. Assignments of `dms:sourceAdmin`, and of `dms:sourceReader`
-//!    elsewhere, are left and counted (`admin`, `left`) and listed as unmigratable: the module's
-//!    carriers may not hand on the rights of `dms:channelAdmin`, and a reader at another room was
-//!    no reader of a channel. An administrator replaces them by hand. Both profiles stay declared
-//!    until a later version, without rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 with the
-//!    rights of `dms:channelReader` and `dms:channelAdmin`): the kernel keeps a profile the module
-//!    no longer declares, with its last rights and its assignments, so the module empties them
-//!    before it drops them. The report counts what is left of them (`deprecatedProfiles`, below).
-//! 8. **Rooms** ([`Step::Rooms`], since 0.6.0): each document with `channel` that lies in no
+//! 6. **Rooms** ([`Step::Rooms`], since 0.6.0): each document with `channel` that lies in no
 //!    channel's room and is not frozen is placed into its channel's room; the module's filing rule
 //!    then holds it there and takes it out of the module room. A channel without a room leaves the
 //!    document where it is (counted as `withoutRoom`, not as a failure).
-//! 8a. **Moved channels** ([`Step::MovedDocuments`], the step `movedDocuments`, since
+//!
+//! 6a. **Moved channels** ([`Step::MovedDocuments`], the step `movedDocuments`, since
 //!    0.7.0-alpha.6): each document of a channel that keeps rooms of earlier moves (`formerRooms`,
 //!    written by `adoptChannel` when it moved the channel and did not get through its documents in
 //!    the same call) loses its own placements in those rooms: it is placed in the channel's room
@@ -80,14 +56,15 @@
 //!    open and a later pass walks them again. A part, a document with a type of another module, a
 //!    view without placements and a document with a follower the module cannot move are left
 //!    (`skipped`, counted in the first pass) and stay open as well (since 0.7.0-alpha.19; before,
-//!    they counted as unmigratable and the old rooms were dropped in step 8b).
-//! 8b. **Moved channels done** ([`Step::MovedChannels`], the step `movedChannels`): `formerRooms`
-//!    is emptied, unless step 8a left documents open in this pass (then every moved channel keeps
+//!    they counted as unmigratable and the old rooms were dropped in step 6b).
+//!
+//! 6b. **Moved channels done** ([`Step::MovedChannels`], the step `movedChannels`): `formerRooms`
+//!    is emptied, unless step 6a left documents open in this pass (then every moved channel keeps
 //!    its old rooms and stays open: the rooms of a document left stay known, for a later pass, a
 //!    later run or `adoptChannel` with the channel's room). Counted together as `movedChannels`
 //!    (`documents`, `skipped`, `looseLeft`, `channels`).
 //!
-//! 9. **Input hash** (the step `inputSha256`, since 0.6.0-alpha.3, in two parts:
+//! 7. **Input hash** (the step `inputSha256`, since 0.6.0-alpha.3, in two parts:
 //!    [`Step::InputRenderRecords`], [`Step::InputUnpackRecords`]), before the step `contentHash`
 //!    removes what it reads: each rendering and unpacking record without `inputSha256` gets the
 //!    hash of the content its work is on. That is the document's deprecated `contentHash`
@@ -100,24 +77,24 @@
 //!    (counted as `replaced`). A frozen document's records are filled. The fill is bound to the
 //!    record's version. Records whose document is gone or has no hash are
 //!    left and counted (`withoutContent`), not as unmigratable.
-//! 10. **Content hash** ([`Step::ContentHash`], since 0.6.0-alpha.3): `contentHash` (`sha256:…`)
-//!     is removed from documents that are not frozen; duplicates are found by the kernel's
-//!     `_content.sha256`. Only the current version changes. A hash of another method is left and
-//!     counted (`otherMethod`), not as unmigratable.
-//! 11. **New content settled** ([`Step::ContentPending`], since 0.6.0-alpha.5): each document with
-//!     the mark `contentPending` is settled as `dms:sweepRecords` does it: records of a kind the
-//!     current media type no longer has are deleted (an unpacking record whose archive has parts
-//!     is set `stale`), and the mark is emptied once no record is left on earlier content. A
-//!     document whose records still wait for a drone writes nothing. Counted as `contentPending`
-//!     (`documents`, `removed`, `staled`, `cleared`). Before the step `tasks`, so that a record
-//!     removed takes its task along.
-//! 12. **Channel faults** ([`Step::ChannelFaults`], since 0.7.0-alpha.1): each channel with the
+//! 8. **Content hash** ([`Step::ContentHash`], since 0.6.0-alpha.3): `contentHash` (`sha256:…`)
+//!    is removed from documents that are not frozen; duplicates are found by the kernel's
+//!    `_content.sha256`. Only the current version changes. A hash of another method is left and
+//!    counted (`otherMethod`), not as unmigratable.
+//! 9. **New content settled** ([`Step::ContentPending`], since 0.6.0-alpha.5): each document with
+//!    the mark `contentPending` is settled as `dms:sweepRecords` does it: records of a kind the
+//!    current media type no longer has are deleted (an unpacking record whose archive has parts
+//!    is set `stale`), and the mark is emptied once no record is left on earlier content. A
+//!    document whose records still wait for a drone writes nothing. Counted as `contentPending`
+//!    (`documents`, `removed`, `staled`, `cleared`). Before the step `tasks`, so that a record
+//!    removed takes its task along.
+//! 10. **Channel faults** ([`Step::ChannelFaults`], since 0.7.0-alpha.1): each channel with the
 //!     state `failing` or a fault field of an earlier version (`lastError`, `errorRun`,
 //!     `rejectedCases`, ...) gets its fault as `dms:ChannelFault` and its refused items as
 //!     `dms:RejectedCases`; the fields are emptied and `failing` becomes `active` (a channel that was
 //!     `failing` keeps at least three errors, so its task stays). Counted as `channelFaults`
 //!     (`channels`, `faults`, `rejectedCases`, `activated`). Before the step `tasks`.
-//! 13. **Tasks** (the step `tasks`, since 0.6.0-alpha.3, in four parts: [`Step::TaskChannels`],
+//! 11. **Tasks** (the step `tasks`, since 0.6.0-alpha.3, in four parts: [`Step::TaskChannels`],
 //!     [`Step::TaskRenderRecords`], [`Step::TaskUnpackRecords`], [`Step::TaskMarks`]): each channel
 //!     with a fault of three errors or more whose room the module made, each rendering or unpacking record whose work is given
 //!     up and each final failure mark gets the task (`tasks:Task`) of its responsible role, or its
@@ -126,23 +103,30 @@
 //!     (`denied`) are left and counted. A task of the module closed under an earlier version of
 //!     `tasks` is opened again (`updated`). Objects stay in the step's search while they are open; those whose task is in step write nothing.
 //!
-//! 13a.–13d. run between [`Step::TaskUnpackRecords`] and [`Step::TaskMarks`], after every step
+//! 11a.–11d. run between [`Step::TaskUnpackRecords`] and [`Step::TaskMarks`], after every step
 //!     that reads unpacking records.
-//! 13a. **Archive hashes** ([`Step::ArchiveHashes`], since 0.7.0): each part that is not frozen gets
+//! 11a. **Archive hashes** ([`Step::ArchiveHashes`], since 0.7.0): each part that is not frozen gets
 //!     `archiveSha256`, the hash of the archive's content it belongs to, where the archive's
 //!     record tells it (see [`archive_hash`]); `archiveRun` is ended.
-//! 13b. **Open runs** ([`Step::OpenRuns`], since 0.7.0): unpacking records of a run that was open,
+//! 11b. **Open runs** ([`Step::OpenRuns`], since 0.7.0): unpacking records of a run that was open,
 //!     of an archive that waited, or of leftover parts become `dms:UnpackPending` at the archive
 //!     (leftover parts of earlier content deleted first, budgeted); the record goes.
-//! 13c. **Unpacking to do** ([`Step::UnpackPending`], since 0.7.0): records not tried yet or failed
+//! 11c. **Unpacking to do** ([`Step::UnpackPending`], since 0.7.0): records not tried yet or failed
 //!     become `dms:UnpackPending`; the record goes.
-//! 13d. **Unpacking logs** ([`Step::UnpackLogs`], since 0.7.0): records closed with `ok`, `empty` or
+//! 11d. **Unpacking logs** ([`Step::UnpackLogs`], since 0.7.0): records closed with `ok`, `empty` or
 //!     `skipped` become `dms:UnpackLog`; the record goes. The free text of a record's note is not
 //!     carried over: a known earlier reason (`archive.encrypted`, `archive.limit`) becomes a note's
 //!     code, any other note the code `legacy.note`. Records of frozen documents stay in steps
-//!     13b to 13d, only read (counted as `frozen` and as unmigratable). Operators pause the unpacking
+//!     11b to 11d, only read (counted as `frozen` and as unmigratable). Operators pause the unpacking
 //!     drones (`paused` at their drone configuration) before the run: the steps delete records a
 //!     drone of an earlier version may hold a lock on.
+//!
+//! Since 0.8.0 the steps for binders (`binders`), for the readers of channels (`readers`) and for
+//! the assignments of the deprecated profiles `dms:sourceReader` and `dms:sourceAdmin`
+//! (`sourceAssignments`) are gone, and so is the report's count of those assignments: the kernel's
+//! folders and rooms with seats took over what they brought over, and a stock of an earlier
+//! version runs them under that version before the update. A `next` of an earlier version that
+//! names one of them goes on with the next step that remains (see [`Cursor::from_state`]).
 //!
 //! **Work is found by a search.** Each step queries a named filter of the catalog
 //! ([`Step::query`]) that finds what is not brought over yet; an object brought over drops out of
@@ -150,23 +134,22 @@
 //! `md` and compares. A frozen document drops out of steps 1 and 2 once it has its new record.
 //!
 //! **Repeatable.** Every step checks the target state before it writes as well: a document with a record
-//! of its own is passed over, a link in `items` is not made twice, `mdplain` in step is not
+//! of its own is passed over, a link in `channel` is not made twice, `mdplain` in step is not
 //! written. Running it again from the start writes nothing.
 //!
 //! **Frozen objects are skipped and counted.** At a frozen document `detach`, `update` and
 //! `unlink` at its own ends fail with `object.frozen`, and a failing write takes back the whole
 //! order. The steps therefore ask for `frozen` first: the new record is created all the same (it
-//! is an object of its own), the old record, `unpackState` and the link `concerns` stay at the
-//! frozen document for good, and no work list reads them. A binder frozen under an earlier version
-//! stays frozen: its links in `concerns` are left as they are and counted.
+//! is an object of its own), the old record and `unpackState` stay at the frozen document for
+//! good, and no work list reads them.
 //!
-//! **Budget.** A call handles at most [`DOCUMENTS_PER_SECTION`] objects (documents, binders, and
-//! documents of a binder), in the step for `mdplain` at most [`MDPLAIN_DOCUMENTS_PER_SECTION`]
+//! **Budget.** A call handles at most [`DOCUMENTS_PER_SECTION`] objects (documents, records,
+//! channels, marks), in the step for `mdplain` at most [`MDPLAIN_DOCUMENTS_PER_SECTION`]
 //! documents and [`MDPLAIN_BYTES_PER_SECTION`] of `md` and `mdplain` (it stops before reading the
 //! next document); and where the host has a clock, a call that has handled an object ends after
-//! [`SECTION_MILLIS`]. A [`Cursor`] says where the next call goes on, also within the documents of
-//! one binder. The object view names the texts of a document but gives neither their size nor a
-//! hash, so the step for `mdplain` reads `md` and the stored `mdplain` (each once) to compare.
+//! [`SECTION_MILLIS`]. A [`Cursor`] says where the next call goes on. The object view names the
+//! texts of a document but gives neither their size nor a hash, so the step for `mdplain` reads
+//! `md` and the stored `mdplain` (each once) to compare.
 //!
 //! **Options.** `skipMdplain` leaves the step for `mdplain` out of the run, in every pass; `only:
 //! "mdplain"` runs that step alone (after `clearFailures` with `retryFailed`), ending with the
@@ -183,23 +166,19 @@
 //!
 //! **What cannot be brought over.** Some objects stay in a step's search although the step has
 //! nothing to write: a frozen document with an old record or state whose media type gets no new
-//! record, a document whose new record exists but is not linked to it (found by
-//! `documentId`), a document whose source is no channel, and an assignment of a deprecated
-//! profile the module leaves to an administrator (step 7a). They are neither open nor marked; the
-//! first pass counts them in steps 1 to 3, 6 and 7a (and the others that say so),
-//! and the last answer reports them as `unmigratable` (a count and the first [`MAX_FAILED_IDS`]).
+//! record, a document whose new record exists but is not linked to it (found by `documentId`) and
+//! a document whose source is no channel. They are neither open nor marked; the first pass counts
+//! them in steps 1 to 3 and 5 (and the others that say so), and the last answer reports them as
+//! `unmigratable` (a count and the first [`MAX_FAILED_IDS`]).
 //!
 //! **A failing write.** The kernel has no savepoints: a write that fails aborts the whole order at
 //! its end, also when the module catches the error, and the module cannot ask for locks
-//! beforehand. What can be asked first is asked first (frozen objects and binders, above). When a
+//! beforehand. What can be asked first is asked first (frozen objects, above). When a
 //! write fails anyway, the call answers `dms.upgrade_object_failed` with the object (`id`, `step`,
 //! the kernel's error in `cause`) and a `next` that starts from where the call began and names the
 //! object to stop at (`until`). The next call handles again what lies before it (the abort took
 //! those writes back), passes the object over, counts it as open in this pass and ends; the call
-//! after it goes on after the object. An error names the holder of the failed write: in the step
-//! for binders the link at the binder's `items` and the end of the document's `concerns` go in
-//! orders of their own, so a failed link names the binder (the kernel locks the holder; a lock on
-//! the document does not stop linking to it) and a failed unlink the document.
+//! after it goes on after the object.
 //!
 //! **Locks are no failures.** A lock, a version changed meanwhile or a repeat the kernel asks for
 //! ([`PASSING`]) may succeed when tried again: the object stays open, the next pass tries it again,
@@ -220,10 +199,10 @@
 //!
 //! **It ends.** Within a pass every successful call moves the position on, and a failed call is
 //! followed by one that stops before the failing object or an earlier one, so a pass ends. A new
-//! pass needs progress in the pass before: an order of steps 1, 2, 3 or the binders that wrote
-//! (each such write happens once for an object: it brings it over), or a mark below the final
-//! count (which raises the count of an object). Writing `mdplain` is no progress: a text that does
-//! not read back as written would be written in every pass. An object a failed call was bound to
+//! pass needs progress in the pass before: an order of a step that wrote (each such write happens
+//! once for an object: it brings it over), or a mark below the final count (which raises the count
+//! of an object). Writing `mdplain` is no progress: a text that does not read back as written would
+//! be written in every pass. An object a failed call was bound to
 //! stop at but that the redo never reached (deleted meanwhile, or no longer found) is forgotten at
 //! the end of the pass. And whatever happens, the run ends after [`MAX_PASSES`] passes.
 //!
@@ -232,15 +211,6 @@
 //! of its own after the call that handled the last objects (a slow report never takes that call's
 //! work back with it), at most [`MARKS_PER_REPORT_CALL`] marks per call, with the count carried in
 //! `next`. The kernel offers no count query.
-//!
-//! **Assignments left of the deprecated profiles** (`deprecatedProfiles`, since 0.7.0-alpha.12):
-//! after the marks the report counts the assignments of `dms:sourceReader` and `dms:sourceAdmin`
-//! that are still there (named filter `dms:upgradeSourceAssignments`, read as the carrier
-//! `system`), paged like the marks and within the same budget per call, and the last answer lists
-//! the first [`MAX_FAILED_IDS`] of them the caller can read (an assignment the caller cannot read
-//! is counted, not listed). It only reads: both profiles give no rights any more, and the
-//! administration of the tenant ends what is left (an administrator assigns `dms:channelAdmin`
-//! instead of `dms:sourceAdmin`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -251,11 +221,11 @@ use crate::docling::{DOCLING_AFTER_TYPES, Queue, docling_after};
 use crate::mdplain::{Current, MAX_MD_BYTES, Plain, cut, mdplain_ops};
 use crate::records::{find_record_ids, find_records, new_render_record, record_media_type, render_ref, renderable, unpack_ref, unpackable};
 use crate::task;
-use crate::view::{all_ends, attribute, has_text, has_type, is_frozen, is_mail, listed, rooms_of, strings};
+use crate::view::{attribute, has_text, has_type, is_frozen, is_mail, listed};
 use crate::{
-    BINDER, CHANNEL, DOCUMENT, END_CHANNEL, END_CONCERNS, END_DOCUMENTS, END_ITEMS, END_SOURCE, Host, LINK_BINDER_ITEMS, LINK_CHANNEL,
-    LINK_RENDER_RECORD, LINK_UNPACK_RECORD, RENDER_RECORD, RENDITION, TEXT_MD, TEXT_MDPLAIN, UNPACK, UNPACK_LOG, UNPACK_RECORD,
-    UPGRADE_FAILURE, WORK_ROOM, bad_param, error, is_clerk_in, is_not_found, module_room,
+    CHANNEL, DOCUMENT, END_CHANNEL, END_SOURCE, Host, LINK_CHANNEL, LINK_RENDER_RECORD, LINK_UNPACK_RECORD, RENDER_RECORD, RENDITION,
+    TEXT_MD, TEXT_MDPLAIN, UNPACK, UNPACK_LOG, UNPACK_RECORD, UPGRADE_FAILURE, WORK_ROOM, bad_param, error, is_clerk_in, is_not_found,
+    module_room,
 };
 
 /// Objects handled per section.
@@ -320,6 +290,14 @@ const ATTEMPT_FIELDS: [&str; 11] = [
     "unpackNote",
 ];
 
+/// The steps of earlier versions that are gone since 0.8.0, each with the step that followed it:
+/// binders, the readers of channels and the assignments of the deprecated profiles.
+pub const REMOVED_STEPS: [(&str, Step); 3] = [
+    ("binders", Step::Channels),
+    ("readers", Step::Rooms),
+    ("sourceAssignments", Step::Rooms),
+];
+
 /// The steps, in the order they run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -329,10 +307,7 @@ pub enum Step {
     UnpackStates,
     MissingRecords,
     Mdplain,
-    Binders,
     Channels,
-    Readers,
-    SourceAssignments,
     Rooms,
     MovedDocuments,
     MovedChannels,
@@ -353,17 +328,14 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 27] = [
+    pub const ALL: [Step; 24] = [
         Step::ClearFailures,
         Step::RenderRecords,
         Step::UnpackAttempts,
         Step::UnpackStates,
         Step::MissingRecords,
         Step::Mdplain,
-        Step::Binders,
         Step::Channels,
-        Step::Readers,
-        Step::SourceAssignments,
         Step::Rooms,
         Step::MovedDocuments,
         Step::MovedChannels,
@@ -395,10 +367,7 @@ impl Step {
             Step::UnpackPending => "unpackPending",
             Step::UnpackLogs => "unpackLogs",
             Step::Mdplain => "mdplain",
-            Step::Binders => "binders",
             Step::Channels => "channels",
-            Step::Readers => "readers",
-            Step::SourceAssignments => "sourceAssignments",
             Step::Rooms => "rooms",
             Step::MovedDocuments => "movedDocuments",
             Step::MovedChannels => "movedChannels",
@@ -417,6 +386,12 @@ impl Step {
 
     pub fn from_name(name: &str) -> Option<Step> {
         Step::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    /// For the name of a step of an earlier version that is gone ([`REMOVED_STEPS`]): the step
+    /// that followed it, where a position at it goes on.
+    pub fn after_removed(name: &str) -> Option<Step> {
+        REMOVED_STEPS.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
     }
 
     /// The step after this one.
@@ -441,10 +416,7 @@ impl Step {
             Step::UnpackPending => (UNPACK_RECORD, Some("@dms:upgradeUnpackPending")),
             Step::UnpackLogs => (UNPACK_RECORD, Some("@dms:upgradeUnpackLogs")),
             Step::Mdplain => (DOCUMENT, Some("@dms:upgradeMdplain")),
-            Step::Binders => (BINDER, Some("@dms:upgradeBinder")),
             Step::Channels => (DOCUMENT, Some("@dms:upgradeChannel")),
-            Step::Readers => (CHANNEL, Some("@dms:upgradeReaders")),
-            Step::SourceAssignments => (crate::readers::ASSIGNMENT, Some("@dms:upgradeSourceAssignments")),
             Step::Rooms => (DOCUMENT, Some("@dms:upgradeRoom")),
             Step::MovedDocuments => (DOCUMENT, Some("@dms:upgradeMovedDocuments")),
             Step::MovedChannels => (CHANNEL, Some("@dms:upgradeMovedChannels")),
@@ -461,9 +433,8 @@ impl Step {
     }
 }
 
-/// Where a call goes on: the step and the last object handled in it (objects come ordered by id),
-/// in the step for binders the binder begun and the position in its end `documents`; the pass
-/// (`pass`, from 1), whether it moved anything over so far (`progress`) and the objects it left
+/// Where a call goes on: the step and the last object handled in it (objects come ordered by id);
+/// the pass (`pass`, from 1), whether it moved anything over so far (`progress`) and the objects it left
 /// open (`open`); after a failed call the object to stop at (`until`) and, for a real failure, the
 /// mark to write first (`failure`); in the step that reports the marks, what the calls before
 /// counted (`tally`). A pass after the first runs only the steps that left objects open in the pass
@@ -474,7 +445,6 @@ impl Step {
 pub struct Cursor {
     pub step: Step,
     pub after: Option<String>,
-    pub within: Option<(String, usize)>,
     pub pass: u32,
     pub progress: bool,
     pub open: Tally,
@@ -488,40 +458,6 @@ pub struct Cursor {
     pub skip_mdplain: bool,
     /// The run is of this step alone (`only`; only [`Step::Mdplain`] so far).
     pub only: Option<Step>,
-    /// In the step that reports, once the marks are counted: the assignments of the deprecated
-    /// profiles counted so far (`deprecated`).
-    pub deprecated: Option<Deprecated>,
-}
-
-/// The assignments left of the deprecated profiles `dms:sourceReader` and `dms:sourceAdmin`,
-/// counted by the step that reports: the last one read (`after`) and the counts so far.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Deprecated {
-    pub after: Option<String>,
-    pub reader: u64,
-    pub admin: u64,
-}
-
-impl Deprecated {
-    fn to_json(&self) -> Value {
-        json!({ "after": self.after, "sourceReader": self.reader, "sourceAdmin": self.admin })
-    }
-
-    fn from_json(v: &Value) -> Option<Deprecated> {
-        let o = v.as_object()?;
-        if o.keys().any(|k| !["after", "sourceReader", "sourceAdmin"].contains(&k.as_str())) {
-            return None;
-        }
-        let after = match o.get("after") {
-            None | Some(Value::Null) => None,
-            Some(a) => Some(a.as_str()?.to_string()),
-        };
-        Some(Deprecated {
-            after,
-            reader: o.get("sourceReader")?.as_u64()?,
-            admin: o.get("sourceAdmin")?.as_u64()?,
-        })
-    }
 }
 
 /// The object a failed call failed on: the next call handles again what lies before it (the
@@ -590,6 +526,8 @@ impl Tally {
 }
 
 /// The keys a position may have; anything else (such as `skip` of 0.5.1) is refused.
+/// `binder` and `at` (the position within a binder) and `deprecated` (the count of the
+/// assignments of the deprecated profiles) are accepted from earlier versions and passed over.
 const CURSOR_KEYS: [&str; 16] = [
     "step",
     "after",
@@ -614,11 +552,16 @@ fn step_names(steps: &[Step]) -> Value {
     json!(steps.iter().map(|s| s.name()).collect::<Vec<_>>())
 }
 
-/// Steps from their names, each once, without [`Step::Report`]; `None` for anything else.
+/// Steps from their names, each once, without [`Step::Report`]; `None` for anything else. A step
+/// of an earlier version that is gone ([`REMOVED_STEPS`]) leaves the list.
 fn steps_of(v: &Value) -> Option<Vec<Step>> {
     let mut out: Vec<Step> = vec![];
     for n in v.as_array()? {
-        let s = Step::from_name(n.as_str()?)?;
+        let n = n.as_str()?;
+        if Step::after_removed(n).is_some() {
+            continue;
+        }
+        let s = Step::from_name(n)?;
         if s == Step::Report || out.contains(&s) {
             return None;
         }
@@ -638,7 +581,6 @@ impl Cursor {
         Cursor {
             step,
             after: None,
-            within: None,
             pass: 1,
             progress: false,
             open: Tally::default(),
@@ -650,7 +592,6 @@ impl Cursor {
             unmigratable: Tally::default(),
             skip_mdplain: false,
             only: None,
-            deprecated: None,
         }
     }
 
@@ -717,15 +658,11 @@ impl Cursor {
         }
     }
 
-    /// As a JSON object `{"step", "after", "binder"?, "at"?, "pass", "progress"?, "open"?,
+    /// As a JSON object `{"step", "after", "pass", "progress"?, "open"?,
     /// "until"?: {"step", "id", "unmarked"?}, "failure"?: {"step", "id", "cause"?, "tries"},
     /// "tally"?}`: `next` of the answer.
     pub fn to_state(&self) -> Value {
         let mut v = json!({ "step": self.step.name(), "after": self.after, "pass": self.pass });
-        if let Some((b, at)) = &self.within {
-            v["binder"] = json!(b);
-            v["at"] = json!(at);
-        }
         if self.progress {
             v["progress"] = json!(true);
         }
@@ -768,9 +705,6 @@ impl Cursor {
         if let Some(o) = self.only {
             v["only"] = json!(o.name());
         }
-        if let Some(d) = &self.deprecated {
-            v["deprecated"] = d.to_json();
-        }
         v
     }
 
@@ -792,22 +726,37 @@ impl Cursor {
         }
     }
 
-    /// From [`Cursor::to_state`]; `None` for anything else.
+    /// From [`Cursor::to_state`]; `None` for anything else. A position of an earlier version at a
+    /// step that is gone since 0.8.0 ([`REMOVED_STEPS`]) goes on at the start of the step that
+    /// followed it, or of the next step after it that the pass runs (the report when none is left);
+    /// an object to stop at or a failure to mark in such a step is dropped, and so is such a step
+    /// in the lists `steps` and `openSteps`.
     pub fn from_state(state: &Value) -> Option<Cursor> {
         let o = state.as_object()?;
         if o.keys().any(|k| !CURSOR_KEYS.contains(&k.as_str())) {
             return None;
         }
-        let step = Step::from_name(o.get("step")?.as_str()?)?;
+        let name = o.get("step")?.as_str()?;
+        let removed = Step::after_removed(name);
+        let step = match removed {
+            Some(s) => s,
+            None => Step::from_name(name)?,
+        };
         let after = match o.get("after") {
             None | Some(Value::Null) => None,
             Some(a) => Some(a.as_str()?.to_string()),
         };
-        let within = match (o.get("binder"), o.get("at")) {
-            (None | Some(Value::Null), None | Some(Value::Null)) => None,
-            (Some(b), Some(at)) if step == Step::Binders => Some((b.as_str()?.to_string(), usize::try_from(at.as_u64()?).ok()?)),
+        // the last object of a step that is gone says nothing about the step that followed it
+        let after = after.filter(|_| removed.is_none());
+        // the position within a binder (step `binders`, gone): checked and passed over
+        match (o.get("binder"), o.get("at")) {
+            (None | Some(Value::Null), None | Some(Value::Null)) => {}
+            (Some(b), Some(at)) if name == "binders" => {
+                b.as_str()?;
+                at.as_u64()?;
+            }
             _ => return None,
-        };
+        }
         let pass = u32::try_from(o.get("pass")?.as_u64()?).ok().filter(|p| *p >= 1)?;
         let progress = match o.get("progress") {
             None => false,
@@ -830,14 +779,21 @@ impl Cursor {
                     None => Some(false),
                     Some(x) => x.as_bool(),
                 };
-                Some(Until {
+                let until = Until {
                     pass: u32::try_from(u.get("pass")?.as_u64()?).ok().filter(|p| *p >= pass)?,
-                    step: Step::from_name(u.get("step")?.as_str()?)?,
+                    step: Step::ClearFailures,
                     id: u.get("id")?.as_str()?.to_string(),
                     marked: flag("marked")?,
                     unmarked: flag("unmarked")?,
                     is_final: flag("final")?,
-                })
+                };
+                let name = u.get("step")?.as_str()?;
+                match Step::from_name(name) {
+                    Some(step) => Some(Until { step, ..until }),
+                    // an object of a step that is gone is not stopped at
+                    None if Step::after_removed(name).is_some() => None,
+                    None => return None,
+                }
             }
         };
         let failure = match o.get("failure") {
@@ -847,15 +803,22 @@ impl Cursor {
                 if f.keys().any(|k| !["step", "id", "cause", "tries"].contains(&k.as_str())) {
                     return None;
                 }
-                Some(Failure {
-                    step: Step::from_name(f.get("step")?.as_str()?)?,
+                let failure = Failure {
+                    step: Step::ClearFailures,
                     id: f.get("id")?.as_str()?.to_string(),
                     cause: match f.get("cause") {
                         None => String::new(),
                         Some(c) => c.as_str()?.to_string(),
                     },
                     tries: f.get("tries")?.as_u64().filter(|t| (1..=MAX_TRIES).contains(t))?,
-                })
+                };
+                let name = f.get("step")?.as_str()?;
+                match Step::from_name(name) {
+                    Some(step) => Some(Failure { step, ..failure }),
+                    // the failure of an object in a step that is gone is not marked
+                    None if Step::after_removed(name).is_some() => None,
+                    None => return None,
+                }
             }
         };
         // a failure always comes with the object to stop at
@@ -867,10 +830,13 @@ impl Cursor {
             Some(t) if step == Step::Report => Some(Tally::from_json(t)?),
             Some(_) => return None,
         };
-        // only a pass after the first names its steps, and its step is one of them
+        // only a pass after the first names its steps, and its step is one of them (a step that
+        // is gone left the list: the pass goes on with what is left, below)
         let steps = match o.get("steps") {
             None => None,
-            Some(v) if pass >= 2 && step != Step::Report => Some(steps_of(v)?).filter(|s| !s.is_empty() && s.contains(&step)),
+            Some(v) if pass >= 2 && step != Step::Report => {
+                Some(steps_of(v)?).filter(|s| removed.is_some() || (!s.is_empty() && s.contains(&step)))
+            }
             Some(_) => return None,
         };
         if pass >= 2 && step != Step::Report && steps.is_none() {
@@ -896,15 +862,15 @@ impl Cursor {
         if skip_mdplain && only.is_some() {
             return None;
         }
-        let deprecated = match o.get("deprecated") {
-            None => None,
-            Some(d) if step == Step::Report => Some(Deprecated::from_json(d)?),
+        // the count of the assignments of the deprecated profiles (gone): passed over
+        match o.get("deprecated") {
+            None => {}
+            Some(d) if step == Step::Report && d.is_object() => {}
             Some(_) => return None,
-        };
-        let c = Cursor {
+        }
+        let mut c = Cursor {
             step,
             after,
-            within,
             pass,
             progress,
             open,
@@ -916,8 +882,23 @@ impl Cursor {
             unmigratable,
             skip_mdplain,
             only,
-            deprecated,
         };
+        if removed.is_some() {
+            // a pass left without steps goes to the report; a step the pass does not run to the
+            // next one it runs, with the mark of a real failure still to write while the object
+            // to stop at goes along
+            if c.steps.as_ref().is_some_and(Vec::is_empty) {
+                c.steps = None;
+                return Some(c.advance(Step::Report));
+            }
+            if !c.runs(c.step) {
+                let failure = c.failure.take();
+                let next = c.next_step().unwrap_or(Step::Report);
+                c = c.advance(next);
+                c.failure = failure.filter(|f| c.until.as_ref().is_some_and(|u| u.id == f.id));
+            }
+            return Some(c);
+        }
         c.runs(c.step).then_some(c)
     }
 }
@@ -1025,46 +1006,12 @@ pub struct Report {
     pub mdplain_checked: u64,
     /// Of these, the documents whose `mdplain` was written or ended.
     pub mdplain_written: u64,
-    /// Links `Binder.items` made.
-    pub binders_linked: u64,
-    /// Documents in `items` already.
-    pub binders_present: u64,
-    /// Links `concerns` to a binder ended.
-    pub binders_unlinked: u64,
-    /// Links `concerns` that stay because the document is frozen (the document is in `items`).
-    pub binders_frozen_documents: u64,
-    /// Frozen binders with documents linked by `concerns`: nothing transferred.
-    pub binders_frozen: u64,
-    /// The links `concerns` to frozen binders, left as they are.
-    pub binders_frozen_links: u64,
     /// Documents that got `channel` from `source`.
     pub channels_linked: u64,
     /// Documents whose source is no channel (a scan source frozen before 0.6.0): left as they are.
     pub channels_source_not_channel: u64,
     /// Documents whose channel has no room: left with `source` only (the filing rule needs a room).
     pub channels_without_room: u64,
-    /// Scan sources whose room no longer lies directly under the module room: passed over.
-    pub readers_room_moved: u64,
-    /// Readers unlinked from adopted channels.
-    pub readers_removed_adopted: u64,
-    /// Channels looked at in the step for readers.
-    pub readers_channels: u64,
-    /// Readers whose missing assignment was made (through the hook on the link).
-    pub readers_granted: u64,
-    /// Assignments of the deprecated profiles `dms:sourceReader` and `dms:sourceAdmin` looked at
-    /// in the step `sourceAssignments`.
-    pub source_assignments: u64,
-    /// Of these, the assignments of `dms:sourceReader` at the room of a channel the module made
-    /// whose holder was linked (again) as a reader of the channel: the module's hook gives it
-    /// `dms:channelReader` there and ends the assignment.
-    pub source_replaced: u64,
-    /// The assignments of `dms:sourceAdmin`: left for an administrator, who assigns
-    /// `dms:channelAdmin` instead (the module's carriers may not hand on its rights).
-    pub source_admin: u64,
-    /// The assignments of `dms:sourceReader` the step cannot replace (at a room that is no room of
-    /// a channel the module made, with the profile's own rooms, at a frozen channel, or of a holder
-    /// that is gone): left for an administrator.
-    pub source_left: u64,
     /// Documents placed into their channel's room.
     pub rooms_placed: u64,
     /// Documents whose channel has no room: left where they are.
@@ -1146,10 +1093,9 @@ pub struct Report {
 }
 
 impl Report {
-    /// Everything left at frozen objects: old records and states at frozen documents, links
-    /// `concerns` at frozen documents and to frozen binders.
+    /// Everything left at frozen objects: old records and states at frozen documents.
     pub fn frozen_skipped(&self) -> u64 {
-        self.render_frozen + self.unpack_frozen + self.types_frozen + self.binders_frozen_documents + self.binders_frozen_links
+        self.render_frozen + self.unpack_frozen + self.types_frozen
     }
 
     /// Counts an object passed over (in each step that passes it; listed once).
@@ -1185,14 +1131,7 @@ impl Report {
                 "deleted": self.types_deleted, "frozen": self.types_frozen,
             },
             "mdplain": { "checked": self.mdplain_checked, "written": self.mdplain_written },
-            "binders": {
-                "linked": self.binders_linked, "present": self.binders_present, "unlinked": self.binders_unlinked,
-                "frozenDocuments": self.binders_frozen_documents, "frozenBinders": self.binders_frozen,
-                "frozenBinderLinks": self.binders_frozen_links,
-            },
             "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel, "withoutRoom": self.channels_without_room },
-            "readers": { "channels": self.readers_channels, "granted": self.readers_granted, "removedAdopted": self.readers_removed_adopted, "roomMoved": self.readers_room_moved },
-            "sourceAssignments": { "assignments": self.source_assignments, "replaced": self.source_replaced, "admin": self.source_admin, "left": self.source_left },
             "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room },
             "movedChannels": { "documents": self.moved_documents, "skipped": self.moved_skipped, "looseLeft": self.moved_loose_left, "channels": self.moved_channels },
             "contentHash": { "cleared": self.content_hash_cleared, "otherMethod": self.content_hash_other_method },
@@ -1259,13 +1198,10 @@ struct End {
     open: Tally,
     unmigratable: Tally,
     passes: u32,
-    /// The assignments left of the deprecated profiles, and the first of them the caller reads.
-    deprecated: Deprecated,
-    deprecated_ids: Vec<String>,
 }
 
 /// `upgradeStock {next?, retryFailed?, skipMdplain?, only?} -> {renderRecords, unpackRecords,
-/// missingRecords, mdplain, binders, frozenSkipped, doclingBacklog, failed, failedIds?, failures,
+/// missingRecords, mdplain, channels, rooms, ..., frozenSkipped, doclingBacklog, failed, failedIds?, failures,
 /// unmarkedIds?, open?, openIds?, unmigratable?, unmigratableIds?, passes?, more?: true, next?}`:
 /// one budgeted section of the steps (`retryFailed`, `skipMdplain` and `only` count only without
 /// `next`, which carries them), from the start or from `next` of the previous answer, as the carrier `system`.
@@ -1418,7 +1354,7 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
         now: now.map(String::from),
         ..Run::default()
     };
-    let next = section_as(caller, system, &mut run, cursor)?;
+    let next = section(system, &mut run, cursor)?;
     let mut out = run.report.to_json();
     match next {
         Some(c) => {
@@ -1433,8 +1369,6 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
                 open,
                 unmigratable,
                 passes,
-                deprecated,
-                deprecated_ids,
             } = run.end.take().unwrap_or_default();
             out["failed"] = json!(t.count);
             if let Some(o) = out.as_object_mut() {
@@ -1452,10 +1386,6 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
                 out["unmigratableIds"] = json!(unmigratable.ids);
             }
             out["passes"] = json!(passes);
-            out["deprecatedProfiles"] = json!({ "sourceReader": deprecated.reader, "sourceAdmin": deprecated.admin });
-            if !deprecated_ids.is_empty() {
-                out["deprecatedProfiles"]["ids"] = json!(deprecated_ids);
-            }
         }
     }
     list_readable(caller, &mut out);
@@ -1471,8 +1401,7 @@ pub const MAX_CALLER_READS: usize = 200;
 /// objects as the carrier `system`, tenant-wide, and the counts stay theirs: an object the caller
 /// cannot read is counted, not listed. Each list holds the first [`MAX_FAILED_IDS`] found, so it
 /// names the first ones the caller reads among those. At most [`MAX_CALLER_READS`] reads per call
-/// (an id in two lists is read once); an id beyond them is not listed. `deprecatedProfiles.ids`
-/// comes from a query as the caller and is readable already.
+/// (an id in two lists is read once); an id beyond them is not listed.
 pub(crate) fn list_readable(caller: &dyn Host, out: &mut Value) {
     let mut seen: HashMap<String, bool> = HashMap::new();
     for key in ["failedIds", "unmarkedIds", "openIds", "unmigratableIds"] {
@@ -1513,18 +1442,14 @@ pub const MAX_TRIES: u64 = 3;
 /// object: it stays open in the pass and the next pass tries it again.
 pub const PASSING: [&str; 5] = ["lock.held", "lock.expired", "version.changed", "order.retry", "tenant.busy"];
 
-/// Assignments read per query in the step that reports ([`Step::Report`]).
-const ASSIGNMENTS_PER_PAGE: usize = 500;
-
 /// The step that reports the marks: reads at most [`MARKS_PER_REPORT_CALL`] of them in this call,
 /// counts the final ones (`tries` of at least [`MAX_TRIES`]) to what the calls before counted, and
-/// goes on in the next call while there are more. Then, within the same budget of objects read per
-/// call, it counts the assignments left of the deprecated profiles ([`deprecated_profiles`]). It
-/// only reads: the last section's work is written in a call of its own before it.
-fn report(caller: &dyn Host, system: &dyn Host, run: &mut Run, mut cursor: Cursor) -> Result<Option<Cursor>, String> {
+/// goes on in the next call while there are more. It only reads: the last section's work is
+/// written in a call of its own before it.
+fn report(system: &dyn Host, run: &mut Run, mut cursor: Cursor) -> Result<Option<Cursor>, String> {
     let mut tally = cursor.tally.take().unwrap_or_default();
     let mut read = 0usize;
-    while cursor.deprecated.is_none() {
+    loop {
         let mut q = json!({ "limit": FAILURES_PER_PAGE });
         if let Some(a) = &cursor.after {
             q["after"] = json!(a);
@@ -1543,8 +1468,8 @@ fn report(caller: &dyn Host, system: &dyn Host, run: &mut Run, mut cursor: Curso
         }
         read += items.len();
         match page.get("next").and_then(Value::as_str) {
-            // the marks are through: the assignments next
-            None => cursor.deprecated = Some(Deprecated::default()),
+            // the marks are through
+            None => break,
             Some(n) => cursor.after = Some(n.to_string()),
         }
         if read >= MARKS_PER_REPORT_CALL {
@@ -1552,79 +1477,13 @@ fn report(caller: &dyn Host, system: &dyn Host, run: &mut Run, mut cursor: Curso
             return Ok(Some(cursor));
         }
     }
-    let mut left = cursor.deprecated.take().unwrap_or_default();
-    if !deprecated_profiles(system, &mut left, &mut read)? {
-        cursor.tally = Some(tally);
-        cursor.deprecated = Some(left);
-        return Ok(Some(cursor));
-    }
-    let deprecated_ids = if left.reader + left.admin > 0 {
-        readable_assignments(caller)
-    } else {
-        vec![]
-    };
     run.end = Some(End {
         failed: tally,
         open: cursor.open.clone(),
         unmigratable: cursor.unmigratable.clone(),
         passes: cursor.pass,
-        deprecated: left,
-        deprecated_ids,
     });
     Ok(None)
-}
-
-/// The report's count of the assignments left of the deprecated profiles `dms:sourceReader` and
-/// `dms:sourceAdmin` (named filter of the step `sourceAssignments`), read as the carrier `system`
-/// from `left.after` on, while fewer than [`MARKS_PER_REPORT_CALL`] objects were read in this
-/// call; returns whether all are counted. It writes nothing: both profiles give no rights, and
-/// what is left is for the administration of the tenant to end.
-fn deprecated_profiles(system: &dyn Host, left: &mut Deprecated, read: &mut usize) -> Result<bool, String> {
-    use crate::readers::{ASSIGNMENT, SOURCE_ADMIN, SOURCE_READER};
-    let (_, filter) = Step::SourceAssignments.query();
-    loop {
-        if *read >= MARKS_PER_REPORT_CALL {
-            return Ok(false);
-        }
-        let mut q = json!({ "where": filter, "limit": ASSIGNMENTS_PER_PAGE });
-        if let Some(a) = &left.after {
-            q["after"] = json!(a);
-        }
-        let page = system.query(ASSIGNMENT, &q)?;
-        let items = page.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-        for v in &items {
-            match attribute(v, ASSIGNMENT, "profile").and_then(Value::as_str) {
-                Some(SOURCE_READER) => left.reader += 1,
-                Some(SOURCE_ADMIN) => left.admin += 1,
-                _ => {}
-            }
-            if let Some(id) = v.get("id").and_then(Value::as_str) {
-                left.after = Some(id.to_string());
-            }
-        }
-        *read += items.len();
-        match page.get("next").and_then(Value::as_str) {
-            None => return Ok(true),
-            Some(n) => left.after = Some(n.to_string()),
-        }
-    }
-}
-
-/// The first [`MAX_FAILED_IDS`] assignments of the deprecated profiles the caller reads (an
-/// assignment it cannot read is not listed); none when the caller's query fails, since the list
-/// is a help for the administration and the count stands without it.
-fn readable_assignments(caller: &dyn Host) -> Vec<String> {
-    let (_, filter) = Step::SourceAssignments.query();
-    let q = json!({ "where": filter, "limit": MAX_FAILED_IDS });
-    caller
-        .query(crate::readers::ASSIGNMENT, &q)
-        .ok()
-        .and_then(|p| p.get("items").and_then(Value::as_array).cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|v| v.get("id").and_then(Value::as_str).map(String::from))
-        .take(MAX_FAILED_IDS)
-        .collect()
 }
 
 /// The real failures a mark counts (`tries`; a mark of 0.5.1, without it, counts none).
@@ -1740,24 +1599,10 @@ fn mark_failed(cursor: &Cursor, f: &Failure, cause: String) -> String {
     )
 }
 
-/// What went wrong in a binder: a write at an object (the binder, or one of its documents), with
-/// the real failures its mark counts so far.
-struct BinderFail {
-    id: String,
-    tries: u64,
-    cause: String,
-}
-
 /// One section from `cursor`: at most [`DOCUMENTS_PER_SECTION`] objects, step after step and pass
 /// after pass, stopping before the next document once [`MD_BYTES_PER_SECTION`] of texts are read.
 /// Returns where the next section goes on, `None` when the run is done.
 pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Option<Cursor>, String> {
-    section_as(system, system, run, cursor)
-}
-
-/// [`section`] for `caller`, whom the last answer lists the assignments of the deprecated
-/// profiles it reads.
-pub fn section_as(caller: &dyn Host, system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Option<Cursor>, String> {
     let mut cursor = cursor;
     if let Some(f) = cursor.failure.take() {
         write_mark(system, run, &mut cursor, &f)?;
@@ -1783,53 +1628,14 @@ pub fn section_as(caller: &dyn Host, system: &dyn Host, run: &mut Run, cursor: C
     };
     loop {
         if cursor.step == Step::Report {
-            return report(caller, system, run, cursor);
+            return report(system, run, cursor);
         }
         let (docs, bytes) = budget(cursor.step);
         if used >= docs || md_bytes >= bytes || (used > 0 && late(cursor.step)) {
             return Ok(Some(cursor));
         }
-        // a binder begun: its documents from the position reached
-        if let Some((b, at)) = cursor.within.take() {
-            let marks = marks_among(system, std::slice::from_ref(&b))?;
-            let mark = marks.get(&b).filter(|_| !run.cleared.contains(&b));
-            if stop_at(&mut cursor, run, Step::Binders, &b) {
-                cursor.after = Some(b);
-                return Ok(Some(cursor));
-            }
-            if mark.is_some_and(|m| m.tries >= MAX_TRIES) {
-                run.report.fail(&b);
-                used += 1;
-                cursor.after = Some(b);
-                continue;
-            }
-            let tries = mark.map_or(0, |m| m.tries);
-            let moved = run.moved;
-            let (n, rest, stopped) = binder(system, run, &mut cursor, &b, tries, at, docs - used, &|| late(Step::Binders))
-                .map_err(|f| failed(cursor.pass, Step::Binders, &f.id, f.tries, f.cause))?;
-            used += n;
-            if run.moved > moved {
-                cursor.progress = true;
-            }
-            match rest {
-                Some(at) => cursor.within = Some((b, at)),
-                None => {
-                    if let Some(m) = mark.filter(|m| m.step == Step::Binders.name()) {
-                        clear_mark(system, run, &m.id)?;
-                    }
-                    cursor.after = Some(b);
-                }
-            }
-            if stopped {
-                return Ok(Some(cursor));
-            }
-            continue;
-        }
-        let binders = cursor.step == Step::Binders;
         let (type_, filter) = cursor.step.query();
-        // binders one at a time: each is handled through `within`
-        let limit = if binders { 1 } else { docs - used };
-        let mut q = json!({ "limit": limit });
+        let mut q = json!({ "limit": docs - used });
         if let Some(w) = filter {
             q["where"] = json!(w);
         }
@@ -1845,10 +1651,6 @@ pub fn section_as(caller: &dyn Host, system: &dyn Host, run: &mut Run, cursor: C
             .filter_map(|v| v.get("id").and_then(Value::as_str).map(String::from))
             .collect();
         let next = page.get("next").and_then(Value::as_str).map(String::from);
-        if binders && let Some(b) = ids.first() {
-            cursor.within = Some((b.clone(), 0));
-            continue;
-        }
         // the marks: a final one passes its object over in every step, a lower one counts the
         // real failures so far; a mark deleted in this call counts no more
         let marks: HashMap<String, Mark> = if cursor.step == Step::ClearFailures {
@@ -2060,8 +1862,6 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usi
         Step::OpenRuns | Step::UnpackPending | Step::UnpackLogs => unpack_types(system, run, step, id, &view).map(|s| (0, s)),
         Step::Mdplain => mdplain(system, run, id, &view).map(|b| (b, false)),
         Step::Channels => channel_link(system, run, id, &view).map(|s| (0, s)),
-        Step::Readers => readers_step(system, run, id, &view).map(|s| (0, s)),
-        Step::SourceAssignments => source_assignment_step(system, run, &view).map(|s| (0, s)),
         Step::Rooms => room_step(system, run, id, &view).map(|s| (0, s)),
         Step::MovedDocuments => moved_document_step(system, run, id, &view).map(|s| (0, s)),
         Step::MovedChannels => moved_channel_step(system, run, id).map(|s| (0, s)),
@@ -2073,11 +1873,11 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usi
         Step::TaskChannels | Step::TaskRenderRecords | Step::TaskUnpackRecords | Step::TaskMarks => {
             task_step(system, run, step, id, &view).map(|s| (0, s))
         }
-        Step::Binders | Step::ClearFailures | Step::Report => Ok((0, false)),
+        Step::ClearFailures | Step::Report => Ok((0, false)),
     }
 }
 
-/// Step 6: `channel` from `source` at a document that is not frozen and was not released from a
+/// Step 5: `channel` from `source` at a document that is not frozen and was not released from a
 /// channel (`releasedFrom`); returns whether the step cannot bring it over (its source is no
 /// channel, it lists more than one source, or it is frozen after all).
 fn channel_link(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
@@ -2119,140 +1919,7 @@ fn channel_link(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
     Ok(false)
 }
 
-/// Step 7: the readers of a channel whose room the module made. Readers named at the scan
-/// source (`readers`, which earlier versions kept) and not yet at `channelReaders` are linked
-/// there; readers at `channelReaders` without their assignment at the room are unlinked and linked
-/// again; both in one order, and the module's hook on the link makes each assignment as the carrier
-/// `readers` (`system` grants nothing itself). An adopted channel names no readers here and is
-/// passed over. Returns whether the step cannot bring it over (a frozen channel).
-fn readers_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
-    if is_frozen(view) {
-        return Ok(true);
-    }
-    let Some(room) = crate::channel::Channel::of(view).and_then(|c| c.room) else {
-        return Ok(false);
-    };
-    let named = all_ends(system, id, view, crate::END_CHANNEL_READERS)?;
-    // decided only on what was read: a read that fails fails the step for this channel (and marks
-    // it), never makes it "adopted"
-    let in_dms = crate::channel::dms_room_checked(system, &room)?;
-    // adopted channels lie in rooms of other modules; the carrier cannot see another module's type
-    // on the channel, so the room decides
-    let adopted = !has_type(view, crate::SCAN_SOURCE) && !in_dms;
-    // an adopted channel has no readers here (its module answers who reads it): readers left from
-    // before are unlinked, and the module's hook ends the assignments it made for them
-    if adopted {
-        if named.is_empty() {
-            return Ok(false);
-        }
-        let ops: Vec<Value> = named
-            .iter()
-            .map(|r| json!({ "op": "unlink", "id": id, "end": crate::END_CHANNEL_READERS, "target": r }))
-            .collect();
-        order(system, run, ops)?;
-        run.report.readers_removed_adopted += named.len() as u64;
-        return Ok(false);
-    }
-    // a scan source whose room an administrator moved from under the module room: neither granted
-    // nor stripped, only counted
-    if !in_dms {
-        run.report.readers_room_moved += 1;
-        return Ok(false);
-    }
-    run.report.readers_channels += 1;
-    let mut ops = vec![];
-    let mut moved = 0;
-    if has_type(view, crate::SCAN_SOURCE) {
-        // the scan source's former list moves to the channel: linked there (unless named already),
-        // then unlinked from the former end, so that a reader removed later stays removed
-        for r in all_ends(system, id, view, crate::END_READERS)? {
-            if !named.contains(&r) && system.get(&r).is_ok() {
-                ops.push(json!({ "op": "link", "reference": crate::LINK_CHANNEL_READERS, "from": id, "to": r }));
-            }
-            ops.push(json!({ "op": "unlink", "id": id, "end": crate::END_READERS, "target": r }));
-            moved += 1;
-        }
-    }
-    for r in crate::readers::missing(system, id, view)? {
-        ops.push(json!({ "op": "unlink", "id": id, "end": crate::END_CHANNEL_READERS, "target": r }));
-        ops.push(json!({ "op": "link", "reference": crate::LINK_CHANNEL_READERS, "from": id, "to": r }));
-    }
-    let n = ops.iter().filter(|o| o["op"] == "link").count();
-    if n == 0 && moved == 0 {
-        return Ok(false);
-    }
-    order(system, run, ops)?;
-    // counted once the order went through
-    run.report.readers_granted += n as u64;
-    Ok(false)
-}
-
-/// Step 7a (`sourceAssignments`, since 0.7.0-alpha.3): an assignment of a deprecated profile.
-/// One of `dms:sourceReader` at the room of a channel the module made (not frozen) is replaced:
-/// its holder is linked as a reader of the channel (unlinked and linked again when it is named
-/// already), and the module's hook on that link gives the holder `dms:channelReader` at the room
-/// (unless it has one) and ends its assignments to `dms:sourceReader` there made by the module or
-/// by hand, as the carrier `readers`; `system` grants and ends nothing itself. One of another
-/// `origin` (the copy of an invited agent, a rule) is left: the kernel lets only its person, a
-/// tenant administrator or the kernel end it. Once replaced, the assignment is gone and
-/// drops out of the step's search, so the step is safe to run again. An assignment of
-/// `dms:sourceAdmin`, and one of `dms:sourceReader` the step cannot replace, is left and counted;
-/// returns that the step cannot bring it over (the first pass lists it as unmigratable), for an
-/// administrator to replace by hand.
-fn source_assignment_step(system: &dyn Host, run: &mut Run, view: &Value) -> Result<bool, String> {
-    use crate::readers::{ASSIGNMENT, SOURCE_ADMIN, SOURCE_READER};
-    let profile = attribute(view, ASSIGNMENT, "profile").and_then(Value::as_str).unwrap_or("");
-    if profile != SOURCE_READER && profile != SOURCE_ADMIN {
-        return Ok(false);
-    }
-    run.report.source_assignments += 1;
-    if profile == SOURCE_ADMIN {
-        run.report.source_admin += 1;
-        return Ok(true);
-    }
-    let mut left = || -> Result<bool, String> {
-        run.report.source_left += 1;
-        Ok(true)
-    };
-    // one of another origin (the copy of an invited agent, a rule) only its person, a tenant
-    // administrator or the kernel may end: the order would be refused
-    if crate::readers::Made::of(view) == crate::readers::Made::Other
-        || attribute(view, ASSIGNMENT, "profileRooms")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-    {
-        return left();
-    }
-    let (Some(room), Some(holder)) = (rooms_of(view).into_iter().next(), listed(view, "holder").into_iter().next()) else {
-        return left();
-    };
-    // the room of a channel the module made, read as the carrier; anything else is left
-    let Ok(room_view) = system.get(&room) else {
-        return left();
-    };
-    if !crate::channel::dms_room_checked(system, &room)? {
-        return left();
-    }
-    let Some(channel) = crate::channel::channels_at(system, &room, &room_view).into_iter().next() else {
-        return left();
-    };
-    let channel_view = system.get(&channel)?;
-    if is_frozen(&channel_view) || system.get(&holder).is_err() {
-        return left();
-    }
-    let named = all_ends(system, &channel, &channel_view, crate::END_CHANNEL_READERS)?;
-    let mut ops = vec![];
-    if named.contains(&holder) {
-        ops.push(json!({ "op": "unlink", "id": channel, "end": crate::END_CHANNEL_READERS, "target": holder }));
-    }
-    ops.push(json!({ "op": "link", "reference": crate::LINK_CHANNEL_READERS, "from": channel, "to": holder }));
-    order(system, run, ops)?;
-    // counted once the order went through
-    run.report.source_replaced += 1;
-    Ok(false)
-}
-
-/// Step 8: a document of a channel outside its channel's room is placed there; returns whether
+/// Step 6: a document of a channel outside its channel's room is placed there; returns whether
 /// the step cannot bring it over (frozen after all). A channel without a room leaves it in place.
 fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
     // frozen documents are left; a document with a type of another module (not in the carrier's
@@ -2281,7 +1948,7 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
     Ok(false)
 }
 
-/// Step 8a, `movedDocuments` (since 0.7.0-alpha.6): a document of a channel that keeps rooms of
+/// Step 6a, `movedDocuments` (since 0.7.0-alpha.6): a document of a channel that keeps rooms of
 /// earlier moves (`formerRooms`) loses its own placements there, as `adoptChannel` ends them
 /// ([`crate::channel::end_former`]); since 0.7.0-alpha.19 its parts, images and loose objects at
 /// every level leave those rooms in the same order ([`crate::follow`]; before, only its loose
@@ -2291,7 +1958,7 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
 /// planned goes, and the document stays open for the next pass (each pass starts its walk from the
 /// document again). A document left (a part, a type of another module, a view without placements,
 /// a follower the module cannot move, also after earlier passes moved some of its followers)
-/// stays open as well. While a document of the pass is open, step 8b keeps `formerRooms` of every
+/// stays open as well. While a document of the pass is open, step 6b keeps `formerRooms` of every
 /// moved channel, so the old rooms stay known for a later pass, a later run or `adoptChannel` with
 /// the channel's room. Frozen documents too. `documents` counts a document once its move is
 /// through, `skipped` the documents left in the first pass. Returns `false`: what is left is open,
@@ -2350,8 +2017,8 @@ fn moved_document_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value)
     Ok(false)
 }
 
-/// Step 8b, `movedChannels` (since 0.7.0-alpha.6): `formerRooms` of a channel is emptied, once
-/// step 8a left no document open in this pass (the section passes the channel over otherwise and
+/// Step 6b, `movedChannels` (since 0.7.0-alpha.6): `formerRooms` of a channel is emptied, once
+/// step 6a left no document open in this pass (the section passes the channel over otherwise and
 /// leaves it open).
 fn moved_channel_step(system: &dyn Host, run: &mut Run, id: &str) -> Result<bool, String> {
     order(
@@ -2564,7 +2231,7 @@ fn create_record(type_: &str, link: &str, id: &str, values: Map<String, Value>) 
 
 /// Writes the operations of a step, if any, and counts the order as moved over. Returns whether
 /// it wrote nothing. Only steps whose writes take an object out of their search, for good, write
-/// through it: steps 1, 2, 3 and the binders (each a change that happens once); `mdplain` writes
+/// through it: steps 1, 2, 3, 5 and the others that bring an object over once; `mdplain` writes
 /// on its own, and is no progress of a pass.
 fn order(system: &dyn Host, run: &mut Run, ops: Vec<Value>) -> Result<bool, String> {
     if ops.is_empty() {
@@ -3130,121 +2797,4 @@ fn mdplain(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<u
         system.order(&Value::Array(ops))?;
     }
     Ok(md.len() + plain.as_ref().map_or(0, String::len))
-}
-
-/// Step 5 for one binder, from position `at` of its end `documents` (the documents that link it by
-/// `concerns`), at most `budget` documents. Returns the objects handled (at least 1, the binder),
-/// the position to go on from (`None` when the binder is done), and whether the call ends here
-/// because it reached the document a failed call failed on. A document whose link `concerns` is
-/// ended leaves the end; the others (frozen ones, objects gone or of another type, documents passed
-/// over) stay before the position, so the next call starts after them. An error names the object it
-/// stems from by the holder of the failed write: the binder for a link at its `items` (a lock on a
-/// document does not stop linking to it), the document for its link `concerns`; `tries` is the
-/// count of real failures of that object's mark (`binder_tries` for the binder).
-#[allow(clippy::too_many_arguments)]
-fn binder(
-    system: &dyn Host,
-    run: &mut Run,
-    cursor: &mut Cursor,
-    id: &str,
-    binder_tries: u64,
-    at: usize,
-    budget: usize,
-    late: &dyn Fn() -> bool,
-) -> Result<(usize, Option<usize>, bool), BinderFail> {
-    let at_binder = |e: String| BinderFail {
-        id: id.to_string(),
-        tries: binder_tries,
-        cause: e,
-    };
-    let view = match system.get(id) {
-        Ok(v) => v,
-        Err(e) if is_not_found(&e) => return Ok((1, None, false)),
-        Err(e) => return Err(at_binder(e)),
-    };
-    if is_frozen(&view) {
-        let documents = all_ends(system, id, &view, END_DOCUMENTS).map_err(at_binder)?;
-        if !documents.is_empty() {
-            run.report.binders_frozen += 1;
-            run.report.binders_frozen_links += documents.len() as u64;
-        }
-        return Ok((1, None, false));
-    }
-    let page = strings(Some(&system.ends(id, END_DOCUMENTS, at as u32, budget as u32).map_err(at_binder)?));
-    if page.is_empty() {
-        return Ok((1, None, false));
-    }
-    let items: HashSet<String> = all_ends(system, id, &view, END_ITEMS).map_err(at_binder)?.into_iter().collect();
-    let marks: HashMap<String, Mark> = marks_among(system, &page)
-        .map_err(at_binder)?
-        .into_iter()
-        .filter(|(i, _)| !run.cleared.contains(i))
-        .collect();
-    let mut kept = 0;
-    for (done, d) in page.iter().enumerate() {
-        // out of time: the next call goes on from here (the documents handled and gone have left
-        // the end, those kept lie before the position)
-        if done > 0 && late() {
-            return Ok((done, Some(at + kept), false));
-        }
-        let mark = marks.get(d);
-        let tries = mark.map_or(0, |m| m.tries);
-        let at_document = |e: String| BinderFail {
-            id: d.clone(),
-            tries,
-            cause: e,
-        };
-        if stop_at(cursor, run, Step::Binders, d) {
-            // the call ends after the document a failed call failed on (see `section`); the next
-            // call goes on from the position after it
-            kept += 1;
-            return Ok((done + 1, Some(at + kept), true));
-        }
-        if mark.is_some_and(|m| m.tries >= MAX_TRIES) {
-            run.report.fail(d);
-            kept += 1;
-            continue;
-        }
-        let dv = match system.get(d) {
-            Ok(v) => v,
-            Err(e) if is_not_found(&e) => {
-                kept += 1;
-                continue;
-            }
-            Err(e) => return Err(at_document(e)),
-        };
-        if !crate::view::is_document(&dv) {
-            kept += 1;
-            continue;
-        }
-        // each write in an order of its own, so that a failure names the holder of the link
-        if items.contains(d) {
-            run.report.binders_present += 1;
-        } else {
-            run.report.binders_linked += 1;
-            order(
-                system,
-                run,
-                vec![json!({ "op": "link", "reference": LINK_BINDER_ITEMS, "from": id, "to": d })],
-            )
-            .map_err(at_binder)?;
-        }
-        if is_frozen(&dv) {
-            run.report.binders_frozen_documents += 1;
-            kept += 1;
-        } else {
-            run.report.binders_unlinked += 1;
-            order(
-                system,
-                run,
-                vec![json!({ "op": "unlink", "id": d, "end": END_CONCERNS, "target": id })],
-            )
-            .map_err(at_document)?;
-        }
-        if let Some(m) = mark.filter(|m| m.step == Step::Binders.name()) {
-            clear_mark(system, run, &m.id).map_err(at_document)?;
-        }
-    }
-    let rest = (page.len() >= budget).then_some(at + kept);
-    Ok((page.len(), rest, false))
 }

@@ -238,8 +238,8 @@ fn only_the_carriers_link_the_source() {
 }
 
 /// A view that lists two targets at an end that takes one (a second link standing inside an
-/// order) decides nothing for either: a channel with two rooms has none for the readers, the
-/// filing and deliveries.
+/// order) decides nothing for either: a channel with two rooms has none for the filing and
+/// deliveries.
 #[test]
 fn two_targets_decide_nothing() {
     let mut v = channel(C1, Some(R1));
@@ -248,19 +248,6 @@ fn two_targets_decide_nothing() {
     assert_eq!(crate::view::sole(&v, "channelRoom"), None);
     assert_eq!(crate::view::sole(&channel(C1, Some(R1)), "channelRoom"), Some(R1.to_string()));
     assert_eq!(crate::view::sole(&channel(C3, None), "channelRoom"), None);
-}
-
-/// The reader hook grants nothing at a channel whose view lists two rooms.
-#[test]
-fn readers_get_no_grant_at_a_channel_with_two_rooms() {
-    let mut v = channel(C1, Some(R1));
-    v["references"]["channelRoom"] = json!([R1, R2]);
-    let grantor = Fake::default().with(C1, v);
-    let p = json!({ "phase": "after", "on": "link", "type": "dms:Channel", "id": C1, "end": "channelReaders", "other": "g-readers",
-                    "reference": "dms:Channel.channelReaders", "op": {} });
-    let out = crate::readers::keep_readers(&grantor, &grantor, &p).unwrap();
-    assert_eq!(out, json!({ "granted": 0, "revoked": 0 }));
-    assert!(grantor.orders.borrow().is_empty());
 }
 
 /// An end the kernel leaves out of the view as ambiguous counts as taken, at the object and at

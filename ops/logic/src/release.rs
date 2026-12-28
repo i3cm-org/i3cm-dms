@@ -7,7 +7,7 @@
 //! * `returnToChannel {id, channel, from} -> {id, channel}`: a released document is linked to the
 //!   channel it was released from again (the channel's `channelReleased` link to it ends) and
 //!   leaves `from`; the filing rule holds it in the channel's room.
-//! * `releaseChannel {id, dryRun?} -> {id, released, rejectedCases, readers, releasedDocuments}`:
+//! * `releaseChannel {id, dryRun?} -> {id, released, rejectedCases, releasedDocuments}`:
 //!   the module gives the channel up; everything of `dms` on the object goes, the object and its
 //!   room stay ([`release_channel`]).
 //!
@@ -54,9 +54,9 @@ use crate::channel::{STATE_PAUSED, STATE_RETIRED, at_version, bad_channel, carri
 use crate::file::{Leaving, check_movable, not_a_document, plan_loose};
 use crate::view::{all_ends, attribute, has_type, is_document, is_frozen, listed, rooms_of};
 use crate::{
-    CHANNEL, CHANNEL_FAULT, END_CHANNEL, END_CHANNEL_READERS, END_CHANNEL_RELEASED, END_CHANNEL_ROOM, END_RELEASED_FROM, Host,
-    LINK_CHANNEL, LINK_CHANNEL_RELEASED, REJECTED_CASES, ROOM, SCAN_SOURCE, bad_param, channel_room, error, is_channel_room, required,
-    reserved_room, reserved_rooms,
+    CHANNEL, CHANNEL_FAULT, END_CHANNEL, END_CHANNEL_RELEASED, END_CHANNEL_ROOM, END_RELEASED_FROM, Host, LINK_CHANNEL,
+    LINK_CHANNEL_RELEASED, REJECTED_CASES, ROOM, SCAN_SOURCE, bad_param, channel_room, error, is_channel_room, required, reserved_room,
+    reserved_rooms,
 };
 
 /// The module of the caller: a carrier of a module other than `dms`, else `rights.denied`.
@@ -378,7 +378,6 @@ struct Release {
     arrivals: Vec<String>,
     /// The documents released from it (`channelReleased`).
     released: Vec<String>,
-    readers: Vec<String>,
     rejected: usize,
     fault: bool,
 }
@@ -395,13 +394,13 @@ fn ends_of_both(caller: &dyn Host, system: &dyn Host, id: &str, seen: &Value, vi
     Ok(out)
 }
 
-/// The links `releaseChannel` ends in one call, readers and released documents together: a channel
+/// The links `releaseChannel` ends in one call, to the released documents: a channel
 /// with more goes in several calls (`more`, `next`).
 pub const RELEASE_PAGE: usize = 100;
 
 /// The answer for an object that carries no `dms:Channel` (any more).
 fn released_already(id: &str, dry: bool) -> Value {
-    let mut out = json!({ "id": id, "released": false, "rejectedCases": 0, "readers": 0, "releasedDocuments": 0 });
+    let mut out = json!({ "id": id, "released": false, "rejectedCases": 0, "releasedDocuments": 0 });
     if dry {
         out["dryRun"] = json!(true);
         out["state"] = Value::Null;
@@ -412,11 +411,10 @@ fn released_already(id: &str, dry: bool) -> Value {
     out
 }
 
-/// `releaseChannel {id, dryRun?} -> {id, released, rejectedCases, readers, releasedDocuments,
-/// more?, next?, task?}`: the module that adopted a channel gives it up. The object, its own types
-/// and its room stay; everything of `dms` on it goes, as the carrier `system`: the readers' links
-/// (the hook `keepReaders` ends their assignments while the room is still linked) and the links to
-/// the documents released from the channel (`channelReleased`: they lie in rooms of their own and
+/// `releaseChannel {id, dryRun?} -> {id, released, rejectedCases, releasedDocuments, more?, next?,
+/// task?}`: the module that adopted a channel gives it up. The object, its own types and its room
+/// stay; everything of `dms` on it goes, as the carrier `system`: the links to the documents
+/// released from the channel (`channelReleased`: they lie in rooms of their own and
 /// only lose the way back, as when a channel is deleted), at most [`RELEASE_PAGE`] per call; in
 /// the last call the fault (`dms:ChannelFault`) with the module's task, the refused items
 /// (`dms:RejectedCases`), the room link `channelRoom` and `dms:Channel` itself. A call that leaves
@@ -436,7 +434,7 @@ fn released_already(id: &str, dry: bool) -> Value {
 /// with a parent, subtasks or a recurrence, as `deleteChannel` refuses it).
 ///
 /// With `dryRun: true` nothing is written, the gates refuse nothing, and the answer counts what the
-/// calls would do (`state`, `fault`, `rejectedCases`, `readers`, `releasedDocuments`,
+/// calls would do (`state`, `fault`, `rejectedCases`, `releasedDocuments`,
 /// `documents`, all of them, not one page) and names the errors a call would answer in
 /// `blockedBy`.
 pub fn release_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -497,7 +495,6 @@ pub fn release_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> 
     let found = Release {
         arrivals: ends_of_both(caller, system, id, &seen, &view, crate::source::END_ARRIVALS)?,
         released: all_ends(system, id, &view, END_CHANNEL_RELEASED)?,
-        readers: all_ends(system, id, &view, END_CHANNEL_READERS)?,
         rejected: crate::fault::rejected_of(&view).map_or_else(
             || {
                 attribute(&view, CHANNEL, "rejectedCases")
@@ -540,7 +537,6 @@ pub fn release_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> 
             "state": ch.state,
             "fault": found.fault,
             "rejectedCases": found.rejected,
-            "readers": found.readers.len(),
             "releasedDocuments": found.released.len(),
             "documents": found.arrivals.len(),
             "blockedBy": ids,
@@ -549,15 +545,10 @@ pub fn release_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> 
     if let Some(e) = blocked.into_iter().next() {
         return Err(e);
     }
-    // the readers first: the hook ends their assignments at the room, which is still linked; then
     // the released documents, one page per call
-    let readers: Vec<&String> = found.readers.iter().take(RELEASE_PAGE).collect();
-    let released: Vec<&String> = found.released.iter().take(RELEASE_PAGE - readers.len()).collect();
-    let last = readers.len() == found.readers.len() && released.len() == found.released.len();
-    let mut ops: Vec<Value> = readers
-        .iter()
-        .map(|r| json!({ "op": "unlink", "id": id, "end": END_CHANNEL_READERS, "target": r }))
-        .collect();
+    let released: Vec<&String> = found.released.iter().take(RELEASE_PAGE).collect();
+    let last = released.len() == found.released.len();
+    let mut ops: Vec<Value> = vec![];
     for d in &released {
         ops.push(json!({ "op": "unlink", "id": id, "end": END_CHANNEL_RELEASED, "target": d }));
     }
@@ -568,7 +559,6 @@ pub fn release_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> 
             "id": id,
             "released": false,
             "rejectedCases": 0,
-            "readers": readers.len(),
             "releasedDocuments": released.len(),
             "more": true,
             "next": { "id": id },
@@ -599,7 +589,6 @@ pub fn release_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> 
         "id": id,
         "released": true,
         "rejectedCases": found.rejected,
-        "readers": readers.len(),
         "releasedDocuments": released.len(),
     });
     crate::task::answer(&mut out, task);
