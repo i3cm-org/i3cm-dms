@@ -43,7 +43,8 @@ Needs kernel 0.13.0-beta.3 or later, as 0.7.0-alpha.24 (`minKernel` unchanged). 
 - With kernel 0.13.0-beta.3, inside a drone transaction (`on` … `end`) the kernel's answer about
   references does not see a part held only by a protecting reference (such as a binder's): the
   unpacking may replace or delete that part, and the kernel refuses the transaction at `end` with
-  `object.referenced`. The drone retries outside a transaction, or the reference is removed first.
+  `object.referenced`. From drones 0.7.2 on the drone retries outside a transaction; with an older
+  drone, set `--unpack-transaction off` (then `retry` the failure), or remove the reference first.
   A later kernel answers inside the transaction as well.
 - The check looks at the first 50 parts of earlier content of an archive, kept ones included;
   what lies beyond passes.
