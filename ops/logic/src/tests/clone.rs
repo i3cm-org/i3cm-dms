@@ -304,7 +304,10 @@ fn types() -> String {
 
 /// The class decorators of `class` (between the end of its comment and `export class`).
 fn deco_of(types: &str, class: &str) -> String {
-    let from = types.find(&format!("export class {class} {{")).unwrap_or_else(|| panic!("{class}"));
+    let from = types
+        .find(&format!("export class {class} {{"))
+        .or_else(|| types.find(&format!("export class {class} extends ")))
+        .unwrap_or_else(|| panic!("{class}"));
     let start = types[..from].rfind("*/").unwrap() + 2;
     types[start..from].trim().to_string()
 }
@@ -312,7 +315,10 @@ fn deco_of(types: &str, class: &str) -> String {
 /// The declarations in the body of `class`, one per entry.
 fn body_of(class: &str) -> Vec<String> {
     let src = include_str!("../../../../i3cm/types/documents.ts");
-    let from = src.find(&format!("export class {class} {{")).unwrap();
+    let from = src
+        .find(&format!("export class {class} {{"))
+        .or_else(|| src.find(&format!("export class {class} extends ")))
+        .unwrap();
     let body = &src[from..from + src[from..].find("\n}").unwrap()];
     body.lines()
         .skip(1)

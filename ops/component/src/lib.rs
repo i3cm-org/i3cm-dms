@@ -3,7 +3,7 @@
 
 wit_bindgen::generate!({ path: "../wit", world: "module" });
 
-use dms_logic::{CARRIER_FACETS, CARRIER_READERS, CARRIER_ROOMS, CARRIER_SYSTEM, GUARD_CARRIERS};
+use dms_logic::{CARRIER_FACETS, CARRIER_ROOMS, CARRIER_SYSTEM, GUARD_CARRIERS};
 use serde_json::{Value, json};
 
 struct Dms;
@@ -55,6 +55,19 @@ impl dms_logic::Host for Kernel<'_> {
 
     fn blockers(&self, ids: &[String]) -> Result<Value, String> {
         parse(self.0.blockers(ids)?)
+    }
+
+    // PENDING KERNEL API (docs/developer/pending-kernel-api.md)
+    fn seat_holders(&self, room: &str, seat: Option<&str>) -> Result<Value, String> {
+        parse(self.0.seat_holders(room, seat)?)
+    }
+
+    fn may_caller(&self, id: &str, art: &str) -> Result<bool, String> {
+        self.0.may_caller(id, art)
+    }
+
+    fn delegated(&self) -> Result<bool, String> {
+        Ok(self.0.caller_delegated())
     }
 
     fn millis(&self) -> Option<u64> {
@@ -214,8 +227,12 @@ impl Guest for Dms {
                     let carriers = guard_carriers(conn)?;
                     dms_logic::guard_document(&caller, &Kernel(&system), &carriers, &params)
                 }
-                // the lifecycle hook runs as the module's first carrier, `system`, already
-                "upgradeChannels" => dms_logic::upgrade_channels(&caller, &params),
+                // the lifecycle hook runs as the module's first carrier, `system`, already; the kinds
+                // of the channels' rooms are set as `rooms`, which may create rooms under `dms`
+                "upgradeChannels" => {
+                    let rooms = conn.impersonate(CARRIER_ROOMS)?;
+                    dms_logic::upgrade_channels(&caller, &Kernel(&rooms), &params)
+                }
                 // the transaction hook runs as the module's first carrier, `system`, already, and only
                 // reads
                 "checkArchives" => dms_logic::check_archives(&caller, &params),
@@ -230,13 +247,24 @@ impl Guest for Dms {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
                     dms_logic::delete_channel(&caller, &Kernel(&system), &params)
                 }
-                // a hook after links of a channel's readers: the carrier `readers` keeps their
-                // assignments
-                "keepReaders" => {
-                    // grants as `readers`; ends a removed reader's former scan-source link as `system`
-                    let readers = conn.impersonate(CARRIER_READERS)?;
+                // the operation of the seat `readers` of a channel's room: seats and unseats as `system`
+                "setChannelReaders" => {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
-                    dms_logic::keep_readers(&Kernel(&readers), &Kernel(&system), &params)
+                    dms_logic::set_channel_readers(&caller, &Kernel(&system), &params)
+                }
+                // the upload into a binder, called by the kernel only (`kernelOnly`): the caller's
+                // rights through `may-caller` on the call's handle; creates, places and files as
+                // `system`
+                "intoBinder" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    dms_logic::into_binder(&caller, &Kernel(&system), &params, &now())
+                }
+                // a `before` hook in the mover's identity on `place` and `remove` of a document: the
+                // module's own carriers pass
+                "guardPlacement" => {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    let carriers = guard_carriers(conn)?;
+                    dms_logic::guard_placement(&caller, &Kernel(&system), &carriers, &params)
                 }
                 "onContent" => {
                     // the hook runs in the writer's identity; the carrier sees and discards everything

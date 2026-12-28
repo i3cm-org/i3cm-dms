@@ -27,8 +27,8 @@ use serde_json::{Map, Value, json};
 use crate::time::{parse_rfc3339, rfc3339};
 use crate::view::{attribute, has_type, is_frozen, listed};
 use crate::{
-    CHANNEL, CHANNEL_FAULT, DOCUMENT, END_CHANNEL, END_CHANNEL_ROOM, END_ROOM, Host, LINK_CHANNEL_ROOM, REJECTED_CASES, ROOM, SCAN_SOURCE,
-    bad_param, error, opt_str, required,
+    CHANNEL, CHANNEL_FAULT, DOCUMENT, END_CHANNEL, END_CHANNEL_ROOM, END_ROOM, Host, KIND_CHANNEL, LINK_CHANNEL_ROOM, REJECTED_CASES, ROOM,
+    SCAN_SOURCE, bad_param, error, opt_str, required,
 };
 
 /// The most characters of a kind.
@@ -900,15 +900,6 @@ pub fn adopt_channel(caller: &dyn Host, system: &dyn Host, facets: &dyn Host, pa
     // module could not be placed by the module's carrier, so the move is refused before
     if let Some((view, ch)) = existing.as_ref().filter(|(_, ch)| ch.room.is_some()) {
         let current = ch.room.clone().unwrap_or_default();
-        // readers left from an earlier version would be granted nowhere and revoked nowhere at the
-        // new room: the upgrade removes them first
-        if !listed(view, crate::END_CHANNEL_READERS).is_empty() {
-            return Err(bad_param(
-                "id",
-                "the channel still has readers from an earlier version",
-                "run dms:upgradeStock first (its step readers removes them), then move the channel",
-            ));
-        }
         // the documents' own placements in the old room (from `import`) end: each is placed in the
         // new room first, then taken out of the old one, in the calls with `next` (a repeat with
         // the new room) after this one, and the old room is kept in `formerRooms` meanwhile,
@@ -1672,14 +1663,6 @@ fn switch_managed() -> String {
     )
 }
 
-fn readers_managed(why: &str) -> String {
-    error(
-        "dms.channel_managed",
-        "this part of a channel is set by the module only",
-        json!({ "what": "channelReaders", "hint": why }),
-    )
-}
-
 /// Whether `room` is a room the module made for a channel: directly under the module room `dms`
 /// (`createChannel`, and `createScanSource` of earlier versions), read as `host` (a carrier that
 /// reads rooms).
@@ -1709,9 +1692,11 @@ pub fn dms_room_checked(host: &dyn Host, room: &str) -> Result<bool, String> {
 ///   creates.
 ///
 /// It also guards, at the same rule for callers who cannot see the object, the links
-/// `channelReaders` (only a channel admin, `create@dms:Channel` at the module room; a link only at
-/// a channel whose room the module made, [`is_dms_room`]) and `dms:Document.channel` and
-/// `dms:Channel.channelReleased` (at both its ends; only the module's carriers).
+/// `dms:Document.channel` and `dms:Channel.channelReleased` (at both its ends; only the module's
+/// carriers), and the delete of a channel the module made (only through `deleteChannel`). The
+/// readers (`channelReaders`) are derived by the kernel from the seat `readers` of the channel's
+/// room since 0.8.0: writing them is the kernel's refusal (`attribute.derived`), and
+/// `setChannelReaders` holds the checks.
 ///
 /// One exception for creates: the carrier of another module (`base:Registered` key
 /// `<module>:<carrier>`, the module not `dms`) may create a new object of a type of its own
@@ -1778,43 +1763,25 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
         let end = reference.rsplit_once('.').map_or(reference, |(_, e)| e);
         return if for_the_kernel() { ok } else { Err(managed(end)) };
     }
-    // naming readers grants them an assignment: only channel admins (`create@dms:Channel` at
-    // the module room), and links only at a channel whose room the module made
-    if reference == crate::LINK_CHANNEL_READERS {
-        if for_the_kernel() {
-            return ok;
-        }
-        let admin = crate::module_room(system).is_ok_and(|m| caller.may(&m, &format!("create@{CHANNEL}")).unwrap_or(false));
-        if !admin {
-            return Err(readers_managed("naming the readers of a channel needs dms:channelAdmin"));
-        }
-        if on == "link"
-            && !system
-                .get(id)
-                .ok()
-                .and_then(|v| Channel::of(&v))
-                .and_then(|c| c.room)
-                .is_some_and(|r| is_dms_room(system, &r))
-        {
-            return Err(readers_managed(
-                "readers are named only at a channel with a room made by dms; who reads an adopted channel is answered by the module that owns it",
-            ));
-        }
-        return ok;
-    }
     match on {
-        // a hook cannot write when an object is deleted: a channel with readers goes through
-        // deleteChannel, which ends the readers' links (and assignments) first
+        // a channel the module made (its room lies directly under the module room) goes with
+        // deleteChannel, which deletes its room in the same order: deleted on its own, the room
+        // would stay behind with its seats held
         "delete" => {
             if for_the_kernel() {
                 return ok;
             }
-            let has_readers = system.get(id).is_ok_and(|v| !listed(&v, crate::END_CHANNEL_READERS).is_empty());
-            if has_readers {
+            let made_by_dms = system
+                .get(id)
+                .ok()
+                .and_then(|v| Channel::of(&v))
+                .and_then(|c| c.room)
+                .is_some_and(|r| is_dms_room(system, &r));
+            if made_by_dms {
                 Err(error(
                     "dms.channel_managed",
-                    "a channel with readers is deleted by the module",
-                    json!({ "what": "delete", "hint": "a channel made by dms goes with dms:deleteChannel, which ends the readers' assignments first; an adopted channel is deleted by its own module once dms:upgradeStock has removed its readers" }),
+                    "a channel made by dms is deleted by the module",
+                    json!({ "what": "delete", "hint": "a channel made by dms goes with dms:deleteChannel, which deletes its room with it" }),
                 ))
             } else {
                 ok
@@ -1971,56 +1938,139 @@ impl Adopted {
     }
 }
 
-/// The lifecycle hook `upgradeChannels` (`activate` and `upgrade`), as the carrier `system`: every
-/// scan source becomes a channel of kind `scanner` with the same id, its name, location,
-/// description and room copied; frozen scan sources are left and reported.
-/// The readers are not linked here: linking a reader grants it an assignment, and the lifecycle
-/// hook grants nothing; the step `readers` of `upgradeStock` links them from the scan source's
-/// `readers`. Idempotent: a scan source that is a channel already is passed over. Works in
-/// sections of [`PAGE`] scan sources: `{more, state}` hands on to the next order, `state` carries
-/// the position and the counts.
-pub fn upgrade_channels(system: &dyn Host, params: &Value) -> Result<Value, String> {
+/// What the upgrade hook did with the kinds of the channels' rooms.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Kinds {
+    /// Rooms that got the kind `dms:channel`.
+    pub set: u64,
+    /// Rooms that had it already.
+    pub present: u64,
+    /// Rooms of channels left without it: a room of another module (an adopted channel) or one
+    /// with another kind.
+    pub skipped: u64,
+}
+
+impl Kinds {
+    fn to_json(&self) -> Value {
+        json!({ "set": self.set, "present": self.present, "skipped": self.skipped })
+    }
+    fn from_json(v: &Value) -> Kinds {
+        let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+        Kinds {
+            set: n("set"),
+            present: n("present"),
+            skipped: n("skipped"),
+        }
+    }
+}
+
+/// The lifecycle hook `upgradeChannels` (`activate` and `upgrade`), in two phases.
+///
+/// 1. As the carrier `system`: every scan source becomes a channel of kind `scanner` with the same
+///    id, its name, location, description and room copied; frozen scan sources are left and
+///    reported. Idempotent: a scan source that is a channel already is passed over.
+/// 2. As the carrier `rooms` (since 0.8.0): the room of every channel the module made (directly
+///    under the module room, linked at `channelRoom`) gets the kind `dms:channel`, once; the kernel
+///    lets only the module's carrier set it, and only in this hook. Rooms with a kind are passed
+///    over, and so are the rooms of adopted channels (another module's) and those of frozen scan
+///    sources, which never became channels. The hook seats no one and ends no assignment: the
+///    readers of a channel keep their earlier assignments until an administrator seats them.
+///
+/// Works in sections of [`PAGE`] objects: `{more, state}` hands on to the next order, `state`
+/// carries the phase, the position and the counts.
+pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, params: &Value) -> Result<Value, String> {
     let state = params.get("state").filter(|v| v.is_object());
     let mut done = state.and_then(|s| s.get("channels")).map(Adopted::from_json).unwrap_or_default();
+    let mut kinds = state.and_then(|s| s.get("kinds")).map(Kinds::from_json).unwrap_or_default();
     let after = state.and_then(|s| s.get("after")).and_then(Value::as_str);
+    let phase_kinds = state.and_then(|s| s.get("phase")).and_then(Value::as_str) == Some("kinds");
     let mut q = json!({ "limit": PAGE });
     if let Some(a) = after {
         q["after"] = json!(a);
     }
-    let page = system.query(SCAN_SOURCE, &q)?;
-    let ids: Vec<String> = page
-        .get("items")
+    if !phase_kinds {
+        let page = system.query(SCAN_SOURCE, &q)?;
+        for id in &page_ids(&page) {
+            let Ok(view) = system.get(id) else { continue };
+            if has_type(&view, CHANNEL) {
+                done.present += 1;
+                continue;
+            }
+            if is_frozen(&view) {
+                done.frozen += 1;
+                if done.frozen_ids.len() < MAX_FROZEN_IDS {
+                    done.frozen_ids.push(id.clone());
+                }
+                continue;
+            }
+            let (ops, linked_room) = scan_source_ops(system, id, &view)?;
+            system.order(&json!(ops)).map_err(|e| naming(e, id))?;
+            done.attached += 1;
+            if !linked_room {
+                done.without_room += 1;
+            }
+        }
+        if let Some(n) = page.get("next").and_then(Value::as_str) {
+            return Ok(json!({
+                "channels": done.to_json(), "kinds": kinds.to_json(), "more": true,
+                "state": { "after": n, "channels": done.to_json() },
+            }));
+        }
+        q = json!({ "limit": PAGE });
+    }
+    let page = system.query(CHANNEL, &q)?;
+    for id in &page_ids(&page) {
+        let Some(room) = system.get(id).ok().and_then(|v| Channel::of(&v)).and_then(|c| c.room) else {
+            continue;
+        };
+        if !is_dms_room(rooms, &room) {
+            kinds.skipped += 1;
+            continue;
+        }
+        let rv = rooms.get(&room)?;
+        match attribute(&rv, ROOM, "kind").and_then(Value::as_str).filter(|k| !k.is_empty()) {
+            Some(KIND_CHANNEL) => kinds.present += 1,
+            Some(_) => kinds.skipped += 1,
+            None => {
+                rooms
+                    .order(&json!([{ "op": "update", "id": room, "types": { ROOM: { "kind": KIND_CHANNEL } } }]))
+                    .map_err(|e| naming_room(e, &room))?;
+                kinds.set += 1;
+            }
+        }
+    }
+    let mut out = json!({ "channels": done.to_json(), "kinds": kinds.to_json() });
+    if let Some(n) = page.get("next").and_then(Value::as_str) {
+        out["more"] = json!(true);
+        out["state"] = json!({ "phase": "kinds", "after": n, "channels": done.to_json(), "kinds": kinds.to_json() });
+    }
+    Ok(out)
+}
+
+/// The ids of a page of a query.
+fn page_ids(page: &Value) -> Vec<String> {
+    page.get("items")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|v| v.get("id").and_then(Value::as_str).map(String::from))
-        .collect();
-    for id in &ids {
-        let Ok(view) = system.get(id) else { continue };
-        if has_type(&view, CHANNEL) {
-            done.present += 1;
-            continue;
-        }
-        if is_frozen(&view) {
-            done.frozen += 1;
-            if done.frozen_ids.len() < MAX_FROZEN_IDS {
-                done.frozen_ids.push(id.clone());
-            }
-            continue;
-        }
-        let (ops, linked_room) = scan_source_ops(system, id, &view)?;
-        system.order(&json!(ops)).map_err(|e| naming(e, id))?;
-        done.attached += 1;
-        if !linked_room {
-            done.without_room += 1;
-        }
+        .collect()
+}
+
+/// A refusal of the kernel while giving the room of a channel its kind, with the room named.
+fn naming_room(e: String, room: &str) -> String {
+    let mut v: Value = serde_json::from_str(&e).unwrap_or_else(|_| json!({ "error_id": "dms.upgrade_object_failed", "description": e }));
+    let hint = "the room of the channel could not get the kind dms:channel; an administrator looks at the room (does it lie directly under the module room dms?), then the module is updated again";
+    if !v["params"].is_object() {
+        v["params"] = json!({});
     }
-    let mut out = json!({ "channels": done.to_json() });
-    if let Some(n) = page.get("next").and_then(Value::as_str) {
-        out["more"] = json!(true);
-        out["state"] = json!({ "after": n, "channels": done.to_json() });
+    // the room as a parameter of the refusal (named so, not read as the room of an object)
+    if let Some(p) = v["params"].as_object_mut() {
+        p.insert("room".into(), json!(room));
+        p.insert("hint".into(), json!(hint));
     }
-    Ok(out)
+    v["hint"] = json!(hint);
+    v.to_string()
 }
 
 /// A refusal of the kernel while making the scan source `id` a channel, with the id named, so that

@@ -61,10 +61,11 @@ pub struct Fake {
     /// type right such as `write@ns:Type` asked there is `false`, whatever `may` lists.
     pub room_ids: Vec<String>,
     /// When set, the types this identity has `place` and `remove` for: an order places, moves or
-    /// removes an object only if every explicit type of its view and of its parts (`images`,
-    /// `parts`) is listed (`rights.denied` otherwise). Stricter than the kernel, which checks only
-    /// the object's own explicit types and lets the parts follow without a rights check; the
-    /// carrier holds the rights on the part types anyway, and the check keeps that so.
+    /// removes an object only if `*` or one of the object's original types is listed, as the
+    /// kernel checks since 0.13.0-beta.3: an original type is an explicit type of its view that was
+    /// not attached later (a type entry with `"later": true`, or one attached in the open call);
+    /// types attached later, facets and failure types never count, and the parts (`images`,
+    /// `parts`) follow without a check of their own (`rights.denied` otherwise).
     pub moves: Option<Vec<String>>,
     /// Texts by `(id, text type)` for `text`.
     pub texts: HashMap<(String, String), String>,
@@ -181,6 +182,16 @@ pub struct Fake {
     pub blockers_asked: RefCell<Vec<Vec<String>>>,
     /// Objects the orders of this identity deleted.
     pub deleted_by_orders: RefCell<std::collections::HashSet<String>>,
+    /// Pending kernel API: the holders of each seat, by `(room, seat)`, as `seat_holders` answers
+    /// them; `seat` and `unseat` in orders change them (idempotent seat; `seat.not_holder` for an
+    /// unseat of a holder not seated).
+    pub seats: RefCell<HashMap<(String, String), Vec<String>>>,
+    /// Pending kernel API: `(id, art)` pairs `may_caller` answers true for (the caller of a call
+    /// the kernel started).
+    pub may_caller_on: Vec<(String, String)>,
+    /// Pending kernel API: this identity acts for an agent a person invited; the kernel refuses
+    /// `seat` and `unseat` in its orders (`grant.reserved`, reason `delegated`).
+    pub delegated: bool,
 }
 
 /// Ends of the types of the fake's objects that carry the names of ends of `tasks:Task`:
@@ -302,7 +313,7 @@ pub const VIEW_ENDS: usize = 100;
 impl Fake {
     /// The named filters `@dms:upgrade…` of the catalog for the object `v`, as their text states:
     /// attached types, frozen, content and its media type, `md`, and the reverse ends
-    /// `renderRecord`, `unpackRecord` (a record linking the document by `document`) and `documents`.
+    /// `renderRecord` and `unpackRecord` (a record linking the document by `document`).
     pub fn upgrade_filter(&self, name: &str, v: &Value) -> bool {
         use crate::records::{record_media_type, renderable, unpackable};
         let id = v["id"].as_str().unwrap_or("");
@@ -350,24 +361,10 @@ impl Fake {
                 }
             }
             "Mdplain" => crate::view::has_text(v, crate::TEXT_MD),
-            "Binder" => v["references"]["documents"].as_array().is_some_and(|a| !a.is_empty()),
             "Channel" => {
                 !frozen
                     && v["references"]["source"].as_array().is_some_and(|a| !a.is_empty())
                     && v["references"]["channel"].as_array().is_none_or(|a| a.is_empty())
-            }
-            "Readers" => {
-                !frozen
-                    && crate::view::has_type(v, crate::CHANNEL)
-                    && v["references"]["channelRoom"].as_array().is_some_and(|a| !a.is_empty())
-            }
-            // `profile in ('dms:sourceReader', 'dms:sourceAdmin')`
-            "SourceAssignments" => {
-                crate::view::has_type(v, crate::readers::ASSIGNMENT)
-                    && matches!(
-                        crate::view::attribute(v, crate::readers::ASSIGNMENT, "profile").and_then(Value::as_str),
-                        Some(crate::readers::SOURCE_READER | crate::readers::SOURCE_ADMIN)
-                    )
             }
             // `channel.exists() and not(_room.channel.exists()) and not(_frozen = true)`: in no room
             // a channel of the test host links at `channelRoom`
@@ -882,6 +879,23 @@ impl Host for Fake {
     fn rooms(&self) -> Result<Value, String> {
         Ok(if self.rooms.is_null() { json!({}) } else { self.rooms.clone() })
     }
+    fn seat_holders(&self, room: &str, seat: Option<&str>) -> Result<Value, String> {
+        self.trace.borrow_mut().push(format!("seats {room}"));
+        let seats = self.seats.borrow();
+        let mut out: Vec<Value> = seats
+            .iter()
+            .filter(|((r, s), _)| r == room && seat.is_none_or(|x| x == s))
+            .map(|((_, s), h)| json!({ "seat": s, "holders": h }))
+            .collect();
+        out.sort_by(|a, b| a["seat"].as_str().cmp(&b["seat"].as_str()));
+        Ok(Value::Array(out))
+    }
+    fn may_caller(&self, id: &str, art: &str) -> Result<bool, String> {
+        Ok(self.may_caller_on.iter().any(|(i, a)| i == id && a == art))
+    }
+    fn delegated(&self) -> Result<bool, String> {
+        Ok(self.delegated)
+    }
     fn order(&self, real: &Value) -> Result<Value, String> {
         let first = real.get("ops").unwrap_or(real).get(0).cloned().unwrap_or(Value::Null);
         self.trace.borrow_mut().push(format!(
@@ -993,27 +1007,49 @@ impl Host for Fake {
                 .filter(|o| matches!(o["op"].as_str(), Some("place" | "move" | "remove")))
             {
                 let id = op["id"].as_str().unwrap_or("");
-                // the object and its parts (images, parts of an archive): all checked here, stricter
-                // than the kernel, which checks only the object itself
-                let mut ids = vec![id.to_string()];
-                if let Some(v) = self.views.get(id) {
-                    ids.extend(crate::view::listed(v, "images"));
-                    ids.extend(crate::view::listed(v, "parts"));
-                }
-                let types: Vec<String> = ids
-                    .iter()
-                    .filter_map(|i| self.views.get(i))
-                    .filter_map(|v| v.get("types").and_then(Value::as_array))
-                    .flat_map(|a| a.iter().filter_map(|t| t["type"].as_str().map(String::from)))
-                    .collect();
-                if let Some(t) = types.iter().find(|t| !allowed.iter().any(|a| a == "*" || a == *t)) {
+                // as the kernel: `*`, or one original type of the object itself; parts follow
+                let Some(v) = self.views.get(id) else { continue };
+                let original = original_types(id, v);
+                if !allowed.iter().any(|a| a == "*" || original.contains(a)) {
                     self.poisoned.set(true);
                     return Err(error(
                         "rights.denied",
-                        "no place or remove for an explicit type of the object",
-                        json!({ "id": id, "type": t }),
+                        "no place or remove on * or on an original type of the object",
+                        json!({ "id": id, "type": original.first().cloned().unwrap_or_else(|| "*".into()) }),
                     ));
                 }
+            }
+        }
+        // pending kernel API: `seat` and `unseat`
+        for op in ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default() {
+            let kind = op["op"].as_str().unwrap_or("");
+            if kind != "seat" && kind != "unseat" {
+                continue;
+            }
+            if self.delegated {
+                self.poisoned.set(true);
+                return Err(error(
+                    "grant.reserved",
+                    "an invited agent seats no one",
+                    json!({ "reason": "delegated" }),
+                ));
+            }
+            let key = (
+                op["room"].as_str().unwrap_or("").to_string(),
+                op["seat"].as_str().unwrap_or("").to_string(),
+            );
+            let holder = op["holder"].as_str().unwrap_or("").to_string();
+            let mut seats = self.seats.borrow_mut();
+            let holders = seats.entry(key).or_default();
+            let seated = holders.contains(&holder);
+            if kind == "seat" && !seated {
+                holders.push(holder);
+            } else if kind == "unseat" {
+                if !seated {
+                    self.poisoned.set(true);
+                    return Err(error("seat.not_holder", "not a holder of the seat", json!({ "holder": holder })));
+                }
+                holders.retain(|h| *h != holder);
             }
         }
         if self.read_first && self.reads.is_some() {
@@ -1591,22 +1627,39 @@ impl Fake {
                         return denied("create", t, i);
                     }
                 }
+                // as the kernel since 0.13.0-beta.3: `place` (and `remove` for a move) on `*` or on
+                // one original type of the object; an object created in the call counts with
+                // `create` on one of its types
                 kind @ ("place" | "move") => {
-                    let (new, types) = self.types_of(&resolve(op["id"].as_str().unwrap_or("")));
-                    for t in &types {
-                        if !has("place", t) && !(new && has("create", t)) {
-                            return denied(if new { "create" } else { "place" }, t, i);
-                        }
-                        if kind == "move" && !new && !has("remove", t) {
-                            return denied("remove", t, i);
-                        }
+                    let id = resolve(op["id"].as_str().unwrap_or(""));
+                    let (new, types) = self.types_of(&id);
+                    let types = if new {
+                        types
+                    } else {
+                        self.views.get(&id).map(|v| original_types(&id, v)).unwrap_or(types)
+                    };
+                    if types.is_empty() {
+                        continue;
+                    }
+                    let one = |art: &str| has(art, "*") || types.iter().any(|t| has(art, t));
+                    if !one("place") && !(new && types.iter().any(|t| has("create", t))) {
+                        return denied(if new { "create" } else { "place" }, &types[0], i);
+                    }
+                    if kind == "move" && !new && !one("remove") {
+                        return denied("remove", &types[0], i);
                     }
                 }
-                // removing needs `remove` on each explicit type of the object
+                // removing needs `remove` on `*` or on one original type of the object
                 "remove" => {
-                    let (new, types) = self.types_of(&resolve(op["id"].as_str().unwrap_or("")));
-                    if let Some(t) = types.iter().find(|t| !new && !has("remove", t)) {
-                        return denied("remove", t, i);
+                    let id = resolve(op["id"].as_str().unwrap_or(""));
+                    let (new, types) = self.types_of(&id);
+                    let types = if new {
+                        types
+                    } else {
+                        self.views.get(&id).map(|v| original_types(&id, v)).unwrap_or(types)
+                    };
+                    if !new && !types.is_empty() && !has("remove", "*") && !types.iter().any(|t| has("remove", t)) {
+                        return denied("remove", &types[0], i);
                     }
                 }
                 // holding an object needs `write` on at least one of its types; an object created
@@ -1744,4 +1797,23 @@ fn kernel_spelling(t: &str, k: &str, x: &Value) -> Value {
         }
         _ => x.clone(),
     }
+}
+
+/// The original types of the object `id` with view `v`, as the kernel counts them for `place` and
+/// `remove` since 0.13.0-beta.3: the explicit types of the view without those attached later (an
+/// entry with `"later": true`) and without those attached in the open call.
+pub fn original_types(id: &str, v: &Value) -> Vec<String> {
+    let attached = if OPEN.with(Cell::get) {
+        ATTACHED.with(|a| a.borrow().get(id).cloned()).unwrap_or_default()
+    } else {
+        vec![]
+    };
+    v.get("types")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|t| t.get("later").and_then(Value::as_bool) != Some(true))
+        .filter_map(|t| t["type"].as_str().map(String::from))
+        .filter(|t| !attached.contains(t))
+        .collect()
 }

@@ -1,4 +1,7 @@
-// Copy of wit/module.wit from i3cm-org/i3cm-base at the tag v0.13.0-beta.3 (commit be7841d760b1fa8b6bc3101921a06ed3f8d75d4b), unchanged below this comment.
+// Copy of wit/module.wit from i3cm-org/i3cm-base at the tag v0.13.0-beta.3 (commit be7841d760b1fa8b6bc3101921a06ed3f8d75d4b), unchanged below this comment
+// except the block marked PENDING KERNEL API at the end of `interface host`: three functions the
+// kernel's design for rooms with kinds, seats and folders names, which no kernel tag offers yet
+// (see docs/developer/pending-kernel-api.md). Replace this file by the kernel's copy when it does.
 
 package i3cm:module@0.13.0;
 
@@ -349,6 +352,18 @@ interface host {
     /// report another attempt, take the lock anew. Answers `{"attempts", "retries", "failed",
     /// "counted", "failureType", "retryAfter"}`. Not on a read-only handle.
     fail: func(id: string, request: string) -> result<string, string>;
+    // ---- PENDING KERNEL API (rooms with kinds, seats, folders; not in any kernel tag yet) ----
+    /// The holders of the seats of `room` (a room with a kind): JSON `[{"seat", "holders": [id]}]`,
+    /// with `seat` only that seat; holders only as far as the handle may read them.
+    seat-holders: func(room: string, seat: option<string>) -> result<string, string>;
+    /// Whether the caller on whose behalf the kernel started this operation (an upload into a
+    /// folder, a folder or seat operation) may do `art` on `id`; `false` for objects the handle
+    /// cannot read.
+    may-caller: func(id: string, art: string) -> result<bool, string>;
+    /// Whether the handle acts for an agent a person invited (a delegated account): the kernel
+    /// refuses `seat` and `unseat` in such an order.
+    caller-delegated: func() -> bool;
+    // ---- end of PENDING KERNEL API ----
   }
 }
 
