@@ -636,8 +636,8 @@ these errors when it follows this section.
 transaction (`on` … `end`) that kernel's answer about references does not see a part of earlier
 content held only by a protecting reference (such as a binder's `dms:Binder.items`). `addParts`
 may then replace such a part and `finishUnpack` delete it, and the kernel refuses the transaction
-at `end` with `object.referenced`. From drones 0.7.2 on the drone retries the unpacking outside a
-transaction; with an older drone, set `--unpack-transaction off` (then `retry` the failure), or
+at `end` with `object.referenced`. From drones 0.7.2 on the drone repeats the unpacking outside a
+transaction in the same attempt; with an older drone, set `--unpack-transaction off` (then `retry` the failure), or
 remove the reference first. A later kernel answers inside the transaction as well, and the part is
 kept and named in `referenced` there too.
 
