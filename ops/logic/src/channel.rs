@@ -1612,7 +1612,7 @@ fn room_rules(system: &dyn Host, id: &str, room: &str) -> Result<(), String> {
         .and_then(|r| r.as_object().cloned())
         .map(|m| m.values().filter_map(Value::as_str).map(String::from).collect())
         .unwrap_or_default();
-    if listed(&room_view, "parent").is_empty() || module_rooms.iter().any(|r| r == room) || is_dms_room(system, room) {
+    if crate::view::room_parent(&room_view).is_empty() || module_rooms.iter().any(|r| r == room) || is_dms_room(system, room) {
         return Err(bad_param(
             "room",
             "the root room, the rooms of dms and the rooms dms made are no adopted channel's room",
@@ -1694,7 +1694,7 @@ pub fn dms_room_checked(host: &dyn Host, room: &str) -> Result<bool, String> {
     if room == module {
         return Ok(false);
     }
-    Ok(listed(&host.get(room)?, "parent").contains(&module))
+    Ok(crate::view::room_parent(&host.get(room)?).contains(&module))
 }
 
 /// The hook `guardChannel` (phase `before`, on `create` and `update` of `dms:Channel` and on

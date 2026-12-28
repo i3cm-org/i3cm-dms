@@ -1100,6 +1100,35 @@ fn adopt_channel_refusals() {
     assert!(system.ops().is_empty());
 }
 
+/// A room that is a folder as well (a room with a kind): the kernel leaves the end `parent` out of
+/// its view as ambiguous (`base:Room.parent` and `base:Folder.parent`), and the room's `rooms`
+/// names the parent. Such a room is no root room: the mailbox is adopted. The root room (no
+/// parent, lying in no room) is still refused, and a room with a kind under the module room is
+/// one dms made.
+#[test]
+fn a_room_with_a_kind_is_no_root_room() {
+    let coincident = |id: &str, parent: Option<&str>| {
+        json!({ "id": id, "rooms": parent.map_or(json!([]), |p| json!([p])),
+                "types": [{ "type": "base:Room" }, { "type": "base:Folder" }],
+                "references": {}, "referencesAmbiguous": ["parent"] })
+    };
+    let mut system = mail_tenant();
+    system.views.insert("room-mb".into(), coincident("room-mb", Some("room-mail")));
+    let out = adopt_channel(&mail_carrier(), &system, &adopt_params()).unwrap();
+    assert_eq!(out, json!({ "id": MB, "room": "room-mb", "adopted": true }));
+
+    let mut root = mail_tenant();
+    root.views.insert("room-mb".into(), coincident("room-mb", None));
+    let e = adopt_channel(&mail_carrier(), &root, &adopt_params()).unwrap_err();
+    assert!(e.contains("root room"), "{e}");
+
+    let mut made = mail_tenant();
+    made.views.insert("room-mb".into(), coincident("room-mb", Some("r-dms")));
+    assert!(crate::channel::is_dms_room(&made, "room-mb"));
+    assert!(!crate::channel::is_dms_room(&system, "room-mb"));
+    assert_eq!(crate::view::room_parent(&coincident("x", Some("p"))), vec!["p".to_string()]);
+}
+
 /// Who calls is checked before anything else: an account that is no module carrier, and a carrier
 /// that may not write the object (or names none, or one that does not exist), get the one answer
 /// `rights.denied`, whatever the parameters; nothing is read of the object or written.

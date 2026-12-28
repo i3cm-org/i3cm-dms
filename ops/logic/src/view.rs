@@ -110,6 +110,15 @@ pub fn rooms_of(view: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The parent of a room, from its object view: the end `parent`, else the room it lies in (a room
+/// lies in its parent only). A room that is a folder as well carries two ends named `parent`
+/// (`base:Room.parent` and `base:Folder.parent`), which the view leaves out as ambiguous
+/// (`referencesAmbiguous`); its `rooms` still names the parent. Empty for the root room.
+pub fn room_parent(view: &Value) -> Vec<String> {
+    let listed = listed(view, "parent");
+    if listed.is_empty() { rooms_of(view) } else { listed }
+}
+
 /// Whether the object is frozen (`frozen` in the object view); absent counts as not frozen.
 pub fn is_frozen(view: &Value) -> bool {
     view.get("frozen").and_then(Value::as_bool).unwrap_or(false)
