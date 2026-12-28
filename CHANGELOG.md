@@ -7,7 +7,8 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 ## 0.7.0-alpha.26 (2026-12-28)
 
 Needs kernel 0.13.0-beta.3 or later, as 0.7.0-alpha.25 (`minKernel` unchanged). No data changes,
-no new call shape.
+no new call shape. Archives of more than about 6,000 files need drones 0.7.4 or later: an older
+drone allows only about one `finishUnpack` call per 5,000 files and gives up before the close.
 
 ### Fixed
 
