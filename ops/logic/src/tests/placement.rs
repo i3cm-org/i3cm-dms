@@ -24,7 +24,10 @@ fn system() -> Fake {
         .with("ch-m", channel("ch-m", "room-mail"))
         .with("room-p", room("room-p", "room-projects", None))
         .with("doc-1", json!({ "id": "doc-1", "types": [{ "type": "dms:Document" }] }))
-        .with("doc-f", json!({ "id": "doc-f", "types": [{ "type": "dms:Document" }], "frozen": true }));
+        .with(
+            "doc-f",
+            json!({ "id": "doc-f", "types": [{ "type": "dms:Document" }], "frozen": true }),
+        );
     s.rooms = json!({ "dms": "room-dms", "dms-work": "room-work", "dms-nobody": "room-nobody" });
     s
 }
@@ -58,8 +61,17 @@ fn carriers() -> Vec<String> {
 #[test]
 fn a_writer_moves_between_ordinary_rooms() {
     let s = system();
-    for (on, room) in [("place", "room-p"), ("remove", "room-p"), ("place", "room-mail"), ("remove", "room-mail")] {
-        assert_eq!(guard_placement(&person(true), &s, &carriers(), &hook(on, "doc-1", room, None)).unwrap(), json!({}), "{on} {room}");
+    for (on, room) in [
+        ("place", "room-p"),
+        ("remove", "room-p"),
+        ("place", "room-mail"),
+        ("remove", "room-mail"),
+    ] {
+        assert_eq!(
+            guard_placement(&person(true), &s, &carriers(), &hook(on, "doc-1", room, None)).unwrap(),
+            json!({}),
+            "{on} {room}"
+        );
     }
 }
 
@@ -81,7 +93,10 @@ fn reserved_rooms_and_channel_rooms_are_refused() {
 fn a_document_not_frozen_needs_the_write_right() {
     let s = system();
     let e = guard_placement(&person(false), &s, &carriers(), &hook("place", "doc-1", "room-p", None)).unwrap_err();
-    assert!(e.contains("rights.denied") && e.contains("write") && e.contains("dms:Document"), "{e}");
+    assert!(
+        e.contains("rights.denied") && e.contains("write") && e.contains("dms:Document"),
+        "{e}"
+    );
     assert!(guard_placement(&person(false), &s, &carriers(), &hook("remove", "doc-f", "room-p", None)).is_ok());
 }
 

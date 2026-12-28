@@ -339,11 +339,7 @@ fn many_links_go_in_pages() {
     let mut s = carrier(Some(v));
     let c = caller(DEMO, true);
     let out = release(&c, &s, json!({ "id": CH, "dryRun": true })).unwrap();
-    assert_eq!(
-        (out.get("readers"), out["releasedDocuments"].as_u64()),
-        (None, Some(210)),
-        "{out}"
-    );
+    assert_eq!((out.get("readers"), out["releasedDocuments"].as_u64()), (None, Some(210)), "{out}");
     assert!(s.ops().is_empty());
 
     let mut pages = vec![];
