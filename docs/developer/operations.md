@@ -3,6 +3,48 @@
 > Describes module 0.5.4 (requires kernel 0.12.4 or later). What
 > is still to come for kernel 0.12 is in [../planned.md](../planned.md).
 
+## Since 0.8.0: rooms with kinds, seats and folders
+
+Version 0.8.0 (unreleased, `0.8.0-alpha.1`) moves the module onto the kernel's rooms with kinds,
+seats and folders. Where the sections below still describe readers as links, the step `binders`,
+`readers` or `sourceAssignments` of `upgradeStock`, or `Binder.items`, they describe 0.7; the
+current state is:
+
+- **Readers of a channel** are the holders of the seat `readers` of the channel's room (kind
+  `dms:channel`); `channelReaders` is derived and read only. `setChannelReaders` `{room, seat:
+  "readers", holder, change: "add" | "remove"}` → `{channel, readers}` (as `system`): the caller
+  holds `create@dms:Channel` at the module room (`dms.channel_managed` otherwise), the channel
+  belongs to the module (its room lies directly under the module room; `dms.channel_managed` for
+  an adopted channel, `dms.bad_params` for a room that is no channel's), the caller reads the
+  holder (asked of the kernel for the caller; `object.not_found` otherwise), and no agent a
+  person invited (`grant.reserved`, 404, reason `delegated`). Seating twice or unseating a holder
+  not seated writes nothing. The seat `einvoice` (accounts, profile `readsEInvoices`) is granted
+  directly by an administrator.
+- **`createChannel`** creates the room with `kind: "dms:channel"`; **`upgradeChannels`** (as
+  `rooms`) gives the rooms of the module's channels without a kind that kind, once (answer
+  `kinds: {set, present, skipped}`; rooms of adopted channels and rooms with another kind are
+  skipped); it seats no one.
+- **`deleteChannel`** answers `{id, room}`, **`releaseChannel`** without `readers`; neither ends
+  readers' links. The hook `keepReaders` and its carrier work are gone. A channel the module
+  made is deleted only through `deleteChannel`.
+- **Binders** are folders of the kernel (`dms:Binder extends base:Folder`): their name and
+  documents are the folder's `name` and `items`; a document's folders are the kernel's end
+  `_folders`. **`intoBinder`** `{folder, ticket, filename?, mediaType?, compartment?}` →
+  `{object, readable, duplicateOf?}` (`kernelOnly`, called by the kernel for an upload into a
+  binder, as `system`): the document is created in the first room of the binder where the caller
+  may create documents (the reserved rooms and the rooms of channels passed over; none left: the
+  module room), placed in the binder's other rooms, and filed into the binder by the carrier.
+  Without the right in any such room the upload is refused before anything is written.
+- **`guardPlacement`** (hook before `place` and `remove` of `dms:Document`, `hookOnly`): refuses
+  the reserved rooms and the rooms of the module's channels (`dms.reserved_room`), and a document
+  that is not frozen for an identity without `write@dms:Document` on it (`rights.denied`); the
+  module's carriers pass.
+- **`upgradeStock`** no longer has the steps `binders`, `readers` and `sourceAssignments` nor the
+  report `deprecatedProfiles`; a `next` of an earlier version that stands at one of them goes on
+  with the step after it.
+
+The kernel interfaces this relies on are listed in [pending-kernel-api.md](pending-kernel-api.md).
+
 ## Operations
 
 `ops/` holds the module's code as a WebAssembly component (`wasm32-wasip2`): the
