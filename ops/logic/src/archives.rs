@@ -4,7 +4,9 @@
 //!   module when an archive gets content ([`crate::content::on_content`]), by `dms:retry` and by
 //!   `dms:upgradeStock`; detached by `dms:finishUnpack`. A processing type of the kernel: the
 //!   kernel counts the failed attempts and attaches `dms:UnpackPendingFailure` after the last one.
-//! * `dms:UnpackLog`: the last unpacking that came through, written by `dms:finishUnpack`.
+//! * `dms:UnpackLog`: the last unpacking that came through, written by `dms:finishUnpack`; since
+//!   0.7.0-alpha.25 with `unpackKept`/`unpackKeptMore`, the parts of earlier content that unpacking
+//!   left in place ([`kept_values`]).
 //! * `archiveSha256` at each part (and loose part): the archive's content the part was stored or
 //!   confirmed for. A part with another value (or none) belongs to earlier content.
 //!
@@ -13,14 +15,47 @@
 //! the log of an unpacking that ends without `finishUnpack`: when the kernel's failure list discards
 //! a failure, it detaches the failure type and `dms:UnpackPending` in one order.
 
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
 
+use crate::loose::is_loose_of;
 use crate::unpack::is_archive;
-use crate::view::{attribute, content_sha, has_type, is_frozen, is_mail, media_type};
-use crate::{DOCUMENT, Host, UNPACK, UNPACK_FAILURE, UNPACK_LOG, UNPACK_PENDING, UNPACK_RECORD, error, quote};
+use crate::view::{all_ends, attribute, content_sha, has_type, is_frozen, is_mail, listed, media_type};
+use crate::{
+    DOCUMENT, END_CONTAINER, END_CONTAINER_OF, END_IMAGES, Host, UNPACK, UNPACK_FAILURE, UNPACK_LOG, UNPACK_PENDING, UNPACK_RECORD, error,
+    quote,
+};
 
 /// The attribute of a part that names the archive's content it belongs to.
 pub const ARCHIVE_SHA: &str = "archiveSha256";
+
+/// The attribute of `dms:UnpackLog` that names the parts of earlier content the unpacking left in
+/// place (since 0.7.0-alpha.25).
+pub const KEPT: &str = "unpackKept";
+/// The attribute of `dms:UnpackLog` that says more parts were left in place than `unpackKept`
+/// names.
+pub const KEPT_MORE: &str = "unpackKeptMore";
+/// Ids in `unpackKept` at most.
+pub const MAX_KEPT: usize = 200;
+
+/// The values of `unpackKept` and `unpackKeptMore` for the parts of earlier content an unpacking
+/// leaves in place (`remaining`, in the order found; `unread` when not all of them were read): the
+/// first [`MAX_KEPT`] ids, and `unpackKeptMore: true` when there are more or some were not read;
+/// `null` for what is not set, so that a log written again clears the values of the one before.
+pub fn kept_values(remaining: &[String], unread: bool) -> (Value, Value) {
+    let ids = if remaining.is_empty() {
+        Value::Null
+    } else {
+        json!(remaining.iter().take(MAX_KEPT).collect::<Vec<_>>())
+    };
+    let more = if unread || remaining.len() > MAX_KEPT {
+        json!(true)
+    } else {
+        Value::Null
+    };
+    (ids, more)
+}
 
 /// The hash of the content an archive is to be unpacked for: `sha256` of its `dms:UnpackPending`.
 pub fn pending_sha(view: &Value) -> Option<&str> {
@@ -93,6 +128,8 @@ pub fn skip_log(id: &str, view: &Value, sha: &str, now: Option<&str>, note: &str
     Some(if has_type(view, UNPACK_LOG) {
         values.insert("toolVersion".into(), Value::Null);
         values.insert("total".into(), Value::Null);
+        values.insert(KEPT.into(), Value::Null);
+        values.insert(KEPT_MORE.into(), Value::Null);
         json!({ "op": "update", "id": id, "types": { UNPACK_LOG: values } })
     } else {
         crate::declared::attach(id, UNPACK_LOG, Value::Object(values))
@@ -183,9 +220,10 @@ pub fn pending_for(id: &str, view: &Value, sha: &str) -> Option<Value> {
 ///    archive above it carries a log of its content from the content hook, see
 ///    [`skip_log`]);
 /// 2. without `dms:UnpackPending` it has no part or loose part that is not frozen with an
-///    `archiveSha256` of other content and that the next unpacking would delete (parts without
-///    one, from versions before 0.7.0, are not judged; parts kept for an open task or a live
-///    reference, as `addParts` and `finishUnpack` keep them, pass).
+///    `archiveSha256` of other content, unless the unpacking left it in place on purpose: it is
+///    named in `unpackKept` of the log of the current content (or that log says `unpackKeptMore`),
+///    or it or one of its images carries an open task. Parts without `archiveSha256`, from versions
+///    before 0.7.0, and parts no longer bound to the archive are not judged. See [`earlier_part`].
 ///
 /// An archive whose log of the current content says `discarded` (see [`on_unpack_detached`]) is not
 /// judged by rule 2: its parts of earlier content stay until a clerk's `retry`.
@@ -226,7 +264,7 @@ pub fn check_archives(system: &dyn Host, params: &Value) -> Result<Value, String
         if is_discarded(&view, sha) {
             continue;
         }
-        if let Some(part) = earlier_part(system, id, sha)? {
+        if let Some(part) = earlier_part(system, id, &view, sha)? {
             return Err(error(
                 "dms.archive_earlier_parts",
                 "an archive without unpacking work keeps parts of earlier content",
@@ -251,25 +289,40 @@ const EARLIER_PAGES: usize = 5;
 /// Parts per page in [`earlier_part`].
 const EARLIER_PAGE: usize = 10;
 
-/// A part or loose part of archive `id` that is not frozen, belongs to content other than `sha` and
-/// would go with the next unpacking. Parts the unpacking keeps on purpose do not count: those with
-/// an open task (or whose image carries one) and those live references point at, as `addParts`
-/// and `finishUnpack` keep them and name them in `referenced` (since 0.7.0-alpha.21). The check
-/// plans the deletion of each page as the unpacking does and names the first part it would delete
-/// (or, when the plan only reaches the own parts of such a part, the first of those). Limits:
-/// the check looks at the first [`EARLIER_PAGES`] pages of [`EARLIER_PAGE`] parts of earlier
-/// content, and its questions to the kernel (`blockers`) share the budget of one hook call
-/// ([`crate::blocked::QUESTIONS`] for all archives of the order); what is not proven free within
-/// them is treated as kept and passes, as `finishUnpack` keeps it. When the first question is
-/// refused for another reason (`blockers.unavailable`), nothing is left out and the part is
-/// named. A part bound badly (`dms.bad_binding`, `dms.container_chain`, `dms.nesting_limit`)
-/// refuses the order with that code.
-fn earlier_part(system: &dyn Host, id: &str, sha: &str) -> Result<Option<String>, String> {
+/// A part or loose part of archive `id` (`view`) that is not frozen, belongs to content other than
+/// `sha` and that the unpacking did not leave in place on purpose. Since 0.7.0-alpha.25 the hook
+/// asks the kernel nothing about references: `finishUnpack` records in the log the parts of earlier
+/// content it leaves in place (an open task, a live reference, not proven free, frozen parts
+/// inside; `unpackKept`, `unpackKeptMore`), and the hook reads that record. A part passes when it
+/// is named in `unpackKept` of the log of the current content, when that log says `unpackKeptMore`,
+/// or when it or one of its images carries an open task ([`crate::task::open_task`]); a part no
+/// longer bound to the archive (`container`, or a loose part by `containerOf` and `looseOf`) is
+/// passed over, as the unpacking passes it over. Every other part is named, whatever it holds. A
+/// log without `unpackKept` (written before 0.7.0-alpha.25, or by `upgradeStock`) records nothing:
+/// only the task check applies, and a part held only by a reference is named until a new unpacking
+/// (`retry`) writes the record. Limit: the check looks at the first [`EARLIER_PAGES`] pages of
+/// [`EARLIER_PAGE`] parts of earlier content; what lies beyond passes.
+fn earlier_part(system: &dyn Host, id: &str, view: &Value, sha: &str) -> Result<Option<String>, String> {
+    let current = log_sha(view) == Some(sha);
+    if current && attribute(view, UNPACK_LOG, KEPT_MORE).and_then(Value::as_bool) == Some(true) {
+        return Ok(None);
+    }
+    let kept: HashSet<&str> = if current {
+        attribute(view, UNPACK_LOG, KEPT)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect()
+    } else {
+        HashSet::new()
+    };
     let filter = format!(
         "archiveId = {} and {ARCHIVE_SHA}.exists() and not({ARCHIVE_SHA} = {}) and not(_frozen = true)",
         quote(id),
         quote(sha)
     );
+    let mut me: Option<String> = None;
     let mut after: Option<String> = None;
     for _ in 0..EARLIER_PAGES {
         let mut q = json!({ "where": filter, "limit": EARLIER_PAGE });
@@ -277,23 +330,39 @@ fn earlier_part(system: &dyn Host, id: &str, sha: &str) -> Result<Option<String>
             q["after"] = json!(a);
         }
         let page = system.query(DOCUMENT, &q)?;
-        let ids: Vec<String> = page
+        let ids: Vec<&str> = page
             .get("items")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter(|v| !is_frozen(v) && part_sha(v).is_some_and(|s| s != sha))
             .filter_map(|v| v.get("id").and_then(Value::as_str))
-            .map(String::from)
+            .filter(|p| !kept.contains(p))
             .collect();
-        if !ids.is_empty() {
-            let plan = crate::parts::plan_delete_listed(system, id, &ids, EARLIER_PAGE)?;
-            // every planned deletion is a leftover: the plan deletes a part's own parts first and
-            // within its budget may not reach the part itself
-            let deleted = crate::blocked::deleted_ids(&plan.ops);
-            if let Some(first) = deleted.first() {
-                return Ok(Some(ids.iter().find(|p| deleted.contains(p)).unwrap_or(first).clone()));
+        for part in ids {
+            let pv = match system.get(part) {
+                Ok(v) => v,
+                Err(e) if crate::is_not_found(&e) => continue,
+                Err(e) => return Err(e),
+            };
+            if is_frozen(&pv) || !part_sha(&pv).is_some_and(|s| s != sha) {
+                continue;
             }
+            if !listed(&pv, END_CONTAINER).iter().any(|c| c == id) {
+                if !listed(&pv, END_CONTAINER_OF).iter().any(|c| c == id) {
+                    continue;
+                }
+                if me.is_none() {
+                    me = Some(system.me()?);
+                }
+                if !is_loose_of(&pv, id, me.as_deref().unwrap_or("")) {
+                    continue;
+                }
+            }
+            if crate::task::open_task(&pv) || image_task(system, part, &pv)? {
+                continue;
+            }
+            return Ok(Some(part.to_string()));
         }
         match page.get("next").and_then(Value::as_str) {
             Some(n) => after = Some(n.to_string()),
@@ -301,6 +370,20 @@ fn earlier_part(system: &dyn Host, id: &str, sha: &str) -> Result<Option<String>
         }
     }
     Ok(None)
+}
+
+/// Whether an image of part `id` (`view`) carries an open task: the part goes with its images, so
+/// the unpacking keeps it.
+fn image_task(system: &dyn Host, id: &str, view: &Value) -> Result<bool, String> {
+    for image in all_ends(system, id, view, END_IMAGES)? {
+        match system.get(&image) {
+            Ok(iv) if crate::task::open_task(&iv) => return Ok(true),
+            Ok(_) => {}
+            Err(e) if crate::is_not_found(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
 }
 
 /// The code of the note in a log the module writes when `dms:UnpackPending` was detached without
@@ -368,6 +451,8 @@ pub fn on_unpack_detached(system: &dyn Host, params: &Value, now: &str) -> Resul
     let op = if has_type(&view, UNPACK_LOG) {
         values.insert("toolVersion".into(), Value::Null);
         values.insert("total".into(), Value::Null);
+        values.insert(KEPT.into(), Value::Null);
+        values.insert(KEPT_MORE.into(), Value::Null);
         json!({ "op": "update", "id": id, "types": { UNPACK_LOG: values } })
     } else {
         crate::declared::attach(id, UNPACK_LOG, Value::Object(values))

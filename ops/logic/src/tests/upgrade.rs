@@ -591,7 +591,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
     assert!(
         ops.contains(&json!({ "op": "attach", "id": "d08", "type": "dms:UnpackLog", "values": {
         "sha256": "sha-d08", "tool": "unknown", "at": TRIED, "partCount": 2, "byteCount": 20,
-        "toolVersion": null, "total": null, "notes": null } })),
+        "toolVersion": null, "total": null, "notes": null, "unpackKept": null, "unpackKeptMore": null } })),
         "{ops:?}"
     );
     // missing records: a frozen PDF without md, a PNG; a PDF with md as stage unknown; no DOCX with

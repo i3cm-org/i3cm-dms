@@ -4,6 +4,49 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.25 (2026-12-28)
+
+Needs kernel 0.13.0-beta.3 or later, as 0.7.0-alpha.24 (`minKernel` unchanged). No migration:
+`dms:UnpackLog` gains two optional attributes.
+
+### Fixed
+
+- **A part of earlier content held by a reference no longer stops `finishUnpack`.** In
+  0.7.0-alpha.24 the check at the end of the order (`checkArchives`) asked the kernel which parts
+  of earlier content are referenced. Inside the transaction hook that question did not find the
+  reference of a binder (`dms:Binder.items`) to such a part: `addParts` and `finishUnpack` kept the
+  part and named it in `referenced`, and the check then refused the order with
+  `dms.archive_earlier_parts` naming exactly that part. The check now asks the kernel nothing:
+  `finishUnpack` records in `dms:UnpackLog` the parts of earlier content it leaves in place (an
+  open task, a live reference, not proven free, frozen parts inside), and the check lets a part
+  pass that is recorded there, or that (or whose image) carries an open task. Every other part of
+  earlier content is named, as before. A part kept by `addParts` is still there at `finishUnpack`,
+  which looks at it again and records it.
+- An archive whose unpacking failed this way still carries `dms:UnpackPending` (the refused order
+  was not written): the drone's next attempt goes through. When the kernel attached the failure
+  type after the last attempt, a `retry` of the failure in the kernel's failure list (or
+  `dms:retry` with `what: "unpack"`) arms the work again, and the next `finishUnpack` writes the
+  record.
+
+### Added
+
+- `dms:UnpackLog.unpackKept` (ids, at most 200) and `dms:UnpackLog.unpackKeptMore` (`true` when more
+  parts were left in place than `unpackKept` names, or not all of them were read; the check then
+  lets every part of earlier content pass). The names carry the prefix `unpack`, as attribute names
+  of types that attach to documents are unique across the system. A log written before this version
+  has neither and records nothing: there only the open-task check lets a part of earlier content
+  pass, so an archive finished before with a part held only by a reference is refused at its next
+  change until a `retry` unpacks it again.
+
+### Known limits
+
+- With kernel 0.13.0-beta.3, inside a drone transaction (`on` … `end`) the kernel's answer about
+  references does not see a part held only by a protecting reference (such as a binder's): the
+  unpacking may replace or delete that part, and the kernel refuses the transaction at `end` with
+  `object.referenced`. The drone retries outside a transaction, or the reference is removed first.
+  A later kernel answers inside the transaction as well.
+- The check looks at the first 50 parts of earlier content of an archive; what lies beyond passes.
+
 ## 0.7.0-alpha.24 (2026-12-28)
 
 Needs kernel 0.13.0-beta.3 or later, as 0.7.0-alpha.23 (`minKernel` unchanged). No data changes.

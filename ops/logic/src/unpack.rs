@@ -85,8 +85,10 @@
 //! * then, as the carrier, in one order: `dms:UnpackLog` written (attached or replaced) with the
 //!   hash, the tool, the time, the parts and bytes of the current content counted by the module,
 //!   `total` and the notes, to which the module adds `{code: "archive.recursive", path}` for each
-//!   part whose content is that of the archive or of an archive above it; `md`;
-//!   `dms:UnpackPending` detached.
+//!   part whose content is that of the archive or of an archive above it, and `unpackKept` (since
+//!   0.7.0-alpha.25): the ids of the parts of earlier content left in place (an open task, a live
+//!   reference, not proven free, frozen parts inside), at most 200, with `unpackKeptMore: true`
+//!   when there are more or not all were read; `md`; `dms:UnpackPending` detached.
 //!
 //! The chain of archives and the check of paths follow both bindings of a part, `container` and
 //! `containerOf`. dms sets no limit of its own on the parts of an archive or a tree of archives:
@@ -592,6 +594,10 @@ pub fn finish_unpack(caller: &dyn Host, system: &dyn Host, params: &Value, now: 
     values.insert("byteCount".into(), json!(bytes));
     values.insert("total".into(), total.map_or(Value::Null, |v| json!(v)));
     values.insert("notes".into(), if notes.is_empty() { Value::Null } else { Value::Array(notes) });
+    // the parts of earlier content this unpacking leaves in place, for `checkArchives`
+    let (kept_ids, kept_more) = crate::archives::kept_values(&leftovers.remaining, leftovers.unread);
+    values.insert(crate::archives::KEPT.into(), kept_ids);
+    values.insert(crate::archives::KEPT_MORE.into(), kept_more);
     let mut ops = leftovers.ops.clone();
     if has_type(&a.view, UNPACK_LOG) {
         ops.push(json!({ "op": "update", "id": id, "types": { UNPACK_LOG: values } }));
@@ -871,6 +877,8 @@ pub(crate) fn leftovers(system: &dyn Host, id: &str, keep: Option<&str>, skip: &
     let mut cursors: Vec<Option<Option<String>>> = filters.iter().map(|_| Some(None)).collect();
     // parts left out for live references, over the pages
     let mut referenced = crate::blocked::Blocked::default();
+    // every candidate found over the pages, in order: what is not deleted stays
+    let mut found: Vec<String> = vec![];
     for _ in 0..PAGES {
         let mut ids: Vec<String> = vec![];
         for (filter, cursor) in filters.iter().zip(cursors.iter_mut()) {
@@ -898,6 +906,9 @@ pub(crate) fn leftovers(system: &dyn Host, id: &str, keep: Option<&str>, skip: &
                 if !ids.iter().any(|i| i == pid) {
                     ids.push(pid.to_string());
                 }
+                if !found.iter().any(|i| i == pid) {
+                    found.push(pid.to_string());
+                }
             }
         }
         let left = cursors.iter().any(Option::is_some);
@@ -911,6 +922,9 @@ pub(crate) fn leftovers(system: &dyn Host, id: &str, keep: Option<&str>, skip: &
                 p.more = true;
             }
             p.referenced = referenced;
+            let deleted = crate::blocked::deleted_ids(&p.ops);
+            p.remaining = found.into_iter().filter(|i| !deleted.contains(i)).collect();
+            p.unread = left;
             return Ok(p);
         }
         // nothing deletable among these hits: page on past them
@@ -918,6 +932,8 @@ pub(crate) fn leftovers(system: &dyn Host, id: &str, keep: Option<&str>, skip: &
     // more hits than one call pages through, none of them deletable: they stay
     Ok(crate::parts::Parts {
         referenced,
+        remaining: found,
+        unread: cursors.iter().any(Option::is_some),
         ..Default::default()
     })
 }

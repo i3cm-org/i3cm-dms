@@ -351,6 +351,12 @@ export class UnpackPending {
  *   over by `upgradeStock` from an unpacking record of an earlier version carries the record's
  *   free-text note as `archive.encrypted` or `archive.limit` when it named one of them, else as
  *   `legacy.note`; the text itself is not kept.
+ * - `unpackKept` (since 0.7.0-alpha.25): the ids of the parts of earlier content (another
+ *   `archiveSha256`) that the unpacking left in place on purpose: an open task on them or their
+ *   images, a live reference, not proven free of references, frozen parts inside them. At most 200;
+ *   `unpackKeptMore: true` when there are more or not all were read. The transaction check of
+ *   archives lets these parts pass. A log written before 0.7.0-alpha.25 has neither: nothing
+ *   recorded.
  */
 @ns("dms") @requires(Document) @noClone
 export class UnpackLog {
@@ -362,6 +368,8 @@ export class UnpackLog {
   byteCount!: Int;
   total?: Int;
   notes?: Struct<{ code: string; path?: string; id?: string; count?: Int }>[];
+  unpackKept?: string[];
+  unpackKeptMore?: boolean;
 }
 
 /**

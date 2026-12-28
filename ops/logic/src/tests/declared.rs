@@ -97,7 +97,8 @@ fn every_attach_names_the_optional_attributes() {
     assert_eq!(
         op,
         json!({ "op": "attach", "id": "x", "type": UNPACK_LOG,
-                "values": { "sha256": "abc", "notes": [ { "code": "a" } ], "toolVersion": null, "total": null } })
+                "values": { "sha256": "abc", "notes": [ { "code": "a" } ], "toolVersion": null, "total": null,
+                            "unpackKept": null, "unpackKeptMore": null } })
     );
     assert!(optional(UNPACK_PENDING).is_empty() && optional("dms:Unknown").is_empty());
 }

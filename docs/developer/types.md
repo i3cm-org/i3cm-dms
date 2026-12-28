@@ -124,7 +124,10 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   that came through: `sha256`, `tool`, `toolVersion`, `at`, `partCount`,
   `byteCount`, `total`, `notes` (a list of `{code, path?, id?, count?}`;
   `count` is a non-negative integer, such as the entries a summary note
-  stands for). Moves with
+  stands for), and since 0.7.0-alpha.25 `unpackKept` (the ids of the parts
+  of earlier content `finishUnpack` left in place: an open task, a live
+  reference, not proven free; at most 200) and `unpackKeptMore` (`true` when
+  there are more); the hook `checkArchives` lets these parts pass. Moves with
   the archive. Written by `finishUnpack`, by `upgradeStock` from an unpacking
   record of an earlier version (its free-text note becomes the code
   `archive.encrypted` or `archive.limit` when it named one of them, else
@@ -312,7 +315,9 @@ A name another module uses there (such as `outcome`, `lane`, `importedAt`,
 `failedAt` of the module mail) would break that module's check. The older
 attachable types `dms:UnpackPending` (`sha256`) and `dms:UnpackLog` (`sha256`,
 `tool`, `toolVersion`, `at`, `partCount`, `byteCount`, `total`, `notes`) keep
-their names; no other module's condition names them at a document today.
+their names; no other module's condition names them at a document today. The
+attributes `dms:UnpackLog` gained in 0.7.0-alpha.25 carry the prefix:
+`unpackKept`, `unpackKeptMore`.
 
 ## Cloning (since 0.7.0-alpha.16)
 

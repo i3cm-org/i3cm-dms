@@ -73,6 +73,14 @@ pub struct Parts {
     /// part whose image carries one. `retry` refuses the call for them (`dms.open_tasks`); the
     /// other callers keep them and name them with the referenced parts ([`Parts::open_as_referenced`]).
     pub open_tasks: Vec<String>,
+    /// Set by [`crate::unpack::leftovers`] only: the direct parts of earlier content it found that
+    /// this batch leaves in place (frozen parts inside, an open task, a live reference, not proven
+    /// free, not bound to the archive), in the order found. `finishUnpack` records them in the log
+    /// (since 0.7.0-alpha.25).
+    pub remaining: Vec<String>,
+    /// Set by [`crate::unpack::leftovers`] only: parts of earlier content were not read in this
+    /// call, so `remaining` may be short.
+    pub unread: bool,
 }
 
 impl Parts {

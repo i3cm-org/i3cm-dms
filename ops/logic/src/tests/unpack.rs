@@ -355,7 +355,8 @@ fn finishing_writes_the_log_and_the_table_of_contents_and_ends_the_work() {
             json!({ "op": "delete", "id": "p-none" }),
             json!({ "op": "attach", "id": ID, "type": UNPACK_LOG, "values": {
                 "sha256": "abc", "tool": "unzip", "toolVersion": "1", "at": NOW, "partCount": 1, "byteCount": 10, "total": 4,
-                "notes": [ { "code": "link.skipped", "path": "x/l" }, { "code": "legacy.note" } ] } }),
+                "notes": [ { "code": "link.skipped", "path": "x/l" }, { "code": "legacy.note" } ],
+                "unpackKept": null, "unpackKeptMore": null } }),
             json!({ "op": "text", "id": ID, "textType": crate::TEXT_MD, "content": "# a.zip\n\n- a.pdf\n" }),
             json!({ "op": "detach", "id": ID, "type": UNPACK_PENDING }),
         ]
@@ -517,7 +518,8 @@ fn a_second_unpacking_replaces_the_log() {
     assert_eq!(
         system.ops()[0],
         json!({ "op": "update", "id": ID, "types": { UNPACK_LOG: {
-            "sha256": "abc", "tool": "unknown", "toolVersion": "1", "at": NOW, "partCount": 0, "byteCount": 0, "total": null, "notes": null } } })
+            "sha256": "abc", "tool": "unknown", "toolVersion": "1", "at": NOW, "partCount": 0, "byteCount": 0, "total": null, "notes": null,
+            "unpackKept": null, "unpackKeptMore": null } } })
     );
 }
 
@@ -697,37 +699,62 @@ fn an_archive_without_work_keeps_no_part_of_earlier_content() {
     assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
 }
 
-/// Parts of earlier content that the unpacking keeps on purpose (an open task on them, or a live
-/// reference) do not stop an archive at `checkArchives`: `finishUnpack` and `addParts` keep them
-/// and answer 200, so the order at the end must pass as well. A part beside them that the next
-/// unpacking would delete still refuses the order.
+/// Parts of earlier content that the unpacking keeps on purpose do not stop an archive at
+/// `checkArchives`: one with an open task (on it or its image) always passes; one held by a live
+/// reference passes when the log of the current content records it (`unpackKept`, since
+/// 0.7.0-alpha.25), or when the log says `unpackKeptMore`. A part beside them that the unpacking
+/// did not keep is still named, whatever it holds.
 #[test]
 fn an_archive_passes_with_parts_kept_on_purpose() {
-    let log = |parts: &[&str]| {
-        with_type(
-            without(archive("application/zip", parts), UNPACK_PENDING),
-            UNPACK_LOG,
-            json!({ "sha256": "abc" }),
-        )
+    let log = |parts: &[&str], kept: Value| {
+        let mut values = json!({ "sha256": "abc" });
+        if !kept.is_null() {
+            values["unpackKept"] = kept;
+        }
+        with_type(without(archive("application/zip", parts), UNPACK_PENDING), UNPACK_LOG, values)
     };
-    // an open task on a part of earlier content
+    // an open task on a part of earlier content, or on its image: no record needed
     let tasked = with_open_task(stored("p-task", "t1.txt", &hex('a'), Some("old"), false), None);
-    let (_, system) = hosts(log(&["p-task"]), vec![tasked.clone()]);
+    let (_, system) = hosts(log(&["p-task"], Value::Null), vec![tasked.clone()]);
     assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
-    // a live reference on a part of earlier content
-    let (_, system) = hosts(log(&["p-ref"]), vec![stored("p-ref", "a.pdf", &hex('b'), Some("old"), false)]);
-    refer(&system, "task-x", "p-ref");
-    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
-    // a deletable part beside a kept one is still named
-    let (_, system) = hosts(
-        log(&["p-task", "p-old"]),
-        vec![tasked, stored("p-old", "c.pdf", &hex('c'), Some("old"), false)],
+    let mut imaged = stored("p-img", "i.pdf", &hex('a'), Some("old"), false);
+    imaged["references"]["images"] = json!(["img-1"]);
+    let image = with_open_task(
+        json!({ "id": "img-1", "types": [ { "type": "dms:Image" } ], "parts": [ { "type": "dms:Image", "attributes": {} } ] }),
+        None,
     );
+    let (_, mut system) = hosts(log(&["p-img"], Value::Null), vec![imaged]);
+    system.views.insert("img-1".into(), image);
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+
+    // a live reference on a part of earlier content: recorded in the log, it passes
+    let (_, system) = hosts(
+        log(&["p-ref"], json!(["p-ref"])),
+        vec![stored("p-ref", "a.pdf", &hex('b'), Some("old"), false)],
+    );
+    refer(&system, "binder-x", "p-ref");
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+    // `unpackKeptMore`: every part of earlier content passes
+    let mut more = log(&["p-x"], Value::Null);
+    more["parts"].as_array_mut().unwrap().last_mut().unwrap()["attributes"]["unpackKeptMore"] = json!(true);
+    let (_, system) = hosts(more, vec![stored("p-x", "x.pdf", &hex('b'), Some("old"), false)]);
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+
+    // a deletable part beside kept ones is still named
+    let (_, system) = hosts(
+        log(&["p-task", "p-ref", "p-old"], json!(["p-ref"])),
+        vec![
+            tasked,
+            stored("p-ref", "a.pdf", &hex('b'), Some("old"), false),
+            stored("p-old", "c.pdf", &hex('c'), Some("old"), false),
+        ],
+    );
+    refer(&system, "binder-x", "p-ref");
     let e = check_archives(&system, &changed(&[ID])).unwrap_err();
     assert_eq!(err_id(&e), "dms.archive_earlier_parts", "{e}");
-    assert!(e.contains("p-old") && !e.contains("p-task"), "{e}");
+    assert!(e.contains("p-old") && !e.contains("p-task") && !e.contains("p-ref"), "{e}");
 
-    // a part of earlier content with more own parts than one plan reaches is still a leftover
+    // a part of earlier content with many own parts is named itself
     let inner: Vec<String> = (0..12).map(|i| format!("p-in-{i}")).collect();
     let mut nested = stored("p-nest", "inner.zip", &hex('d'), Some("old"), false);
     nested["content"]["mediaType"] = json!("application/zip");
@@ -739,9 +766,99 @@ fn an_archive_passes_with_parts_kept_on_purpose() {
         v["references"]["container"] = json!(["p-nest"]);
         views.push(v);
     }
-    let (_, system) = hosts(log(&["p-nest"]), views);
+    let (_, system) = hosts(log(&["p-nest"], Value::Null), views);
     let e = check_archives(&system, &changed(&[ID])).unwrap_err();
     assert_eq!(err_id(&e), "dms.archive_earlier_parts", "{e}");
+    assert!(e.contains("p-nest"), "{e}");
+
+    // a part no longer bound to the archive is not judged, as the unpacking passes it over
+    let mut unbound = stored("p-gone", "g.pdf", &hex('f'), Some("old"), false);
+    unbound["references"]["container"] = json!(["elsewhere"]);
+    let (_, system) = hosts(log(&[], Value::Null), vec![unbound]);
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+}
+
+/// A log written before 0.7.0-alpha.25 records nothing: a part held only by a reference is named
+/// (until a `retry` unpacks the archive again and the log records it); a part with an open task
+/// passes.
+#[test]
+fn a_log_without_a_record_lets_only_open_tasks_pass() {
+    let old_log = with_type(
+        without(archive("application/zip", &["p-ref"]), UNPACK_PENDING),
+        UNPACK_LOG,
+        json!({ "sha256": "abc", "tool": "unzip", "at": NOW, "partCount": 0, "byteCount": 0 }),
+    );
+    let (_, system) = hosts(old_log.clone(), vec![stored("p-ref", "a.pdf", &hex('b'), Some("old"), false)]);
+    refer(&system, "binder-x", "p-ref");
+    let e = check_archives(&system, &changed(&[ID])).unwrap_err();
+    assert_eq!(err_id(&e), "dms.archive_earlier_parts", "{e}");
+    assert!(e.contains("p-ref"), "{e}");
+    let tasked = with_open_task(stored("p-ref", "a.pdf", &hex('b'), Some("old"), false), None);
+    let (_, system) = hosts(old_log, vec![tasked]);
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+}
+
+/// `finishUnpack` records the parts of earlier content it leaves in place in its log
+/// (`unpackKept`), and `checkArchives` at the end of the same order, reading the state after it,
+/// lets them pass without asking the kernel: a refused `blockers` in the hook changes nothing.
+/// A part `addParts` kept beside its replacement is recorded the same way at `finishUnpack`.
+#[test]
+fn finishing_records_the_kept_parts_and_the_hook_reads_them() {
+    for refuse in [false, true] {
+        let parts = vec![
+            stored("p-now", "a.pdf", &hex('a'), Some("abc"), false),
+            stored("p-ref", "b.pdf", &hex('b'), Some("old"), false),
+            stored("p-task", "t.pdf", &hex('t'), Some("old"), false),
+            stored("p-old", "c.pdf", &hex('c'), Some("old"), false),
+        ];
+        let mut parts = parts;
+        parts[2] = with_open_task(parts[2].clone(), None);
+        let (caller, mut system) = hosts(archive("application/zip", &["p-now", "p-ref", "p-task", "p-old"]), parts);
+        system.live = true;
+        refer(&system, "binder-x", "p-ref");
+        let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+        assert_eq!(out["partsDeleted"], 1, "{out}");
+        let log = system.ops().into_iter().find(|o| o["type"] == UNPACK_LOG).unwrap();
+        assert_eq!(log["values"]["unpackKept"], json!(["p-ref", "p-task"]), "{log}");
+        assert_eq!(log["values"]["unpackKeptMore"], Value::Null, "{log}");
+        let v = crate::Host::get(&system, ID).unwrap();
+        assert!(!crate::view::has_type(&v, UNPACK_PENDING), "{v}");
+
+        // the hook on the state after the order: the kept parts pass, no question to the kernel
+        if refuse {
+            system.refuse_blockers = Some(crate::error("blockers.unavailable", "no", json!({})));
+        }
+        system.blockers_asked.borrow_mut().clear();
+        assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+        assert!(system.blockers_asked.borrow().is_empty(), "{:?}", system.blockers_asked.borrow());
+    }
+
+    // `addParts` keeps a referenced part beside its replacement; `finishUnpack` records it
+    let parts = vec![stored("p-old", "a.pdf", &hex('a'), Some("old"), false)];
+    let (caller, mut system) = hosts(archive("application/zip", &["p-old"]), parts);
+    system.live = true;
+    refer(&system, "binder-x", "p-old");
+    let out = add_parts(&caller, &system, &params(vec![part("a.pdf", 10)]), NOW).unwrap();
+    assert_eq!(out["referenced"]["moreHidden"], true, "{out}");
+    finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    let v = crate::Host::get(&system, ID).unwrap();
+    assert_eq!(crate::view::attribute(&v, UNPACK_LOG, "unpackKept"), Some(&json!(["p-old"])), "{v}");
+    system.refuse_blockers = Some(crate::error("blockers.unavailable", "no", json!({})));
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+}
+
+/// The record is capped: at most 200 ids, `unpackKeptMore` beyond them or when not all parts of
+/// earlier content were read; a log written again clears the values of the one before.
+#[test]
+fn the_record_of_kept_parts_is_capped() {
+    use crate::archives::{MAX_KEPT, kept_values};
+    let ids: Vec<String> = (0..MAX_KEPT + 1).map(|i| format!("p-{i}")).collect();
+    let (kept, more) = kept_values(&ids, false);
+    assert_eq!(kept.as_array().unwrap().len(), MAX_KEPT);
+    assert_eq!(more, json!(true));
+    assert_eq!(kept_values(&ids[..2], false), (json!(["p-0", "p-1"]), Value::Null));
+    assert_eq!(kept_values(&ids[..2], true), (json!(["p-0", "p-1"]), json!(true)));
+    assert_eq!(kept_values(&[], false), (Value::Null, Value::Null));
 }
 
 // --- new content ------------------------------------------------------------------------------
@@ -1383,7 +1500,7 @@ fn the_detach_hook_writes_only_for_a_discarded_unpacking() {
         system.ops(),
         vec![json!({ "op": "update", "id": ID, "types": { UNPACK_LOG: {
             "sha256": "abc", "tool": "unknown", "at": NOW, "partCount": 0, "byteCount": 0, "notes": [ { "code": "discarded" } ],
-            "toolVersion": null, "total": null } } })]
+            "toolVersion": null, "total": null, "unpackKept": null, "unpackKeptMore": null } } })]
     );
 }
 
@@ -1529,7 +1646,8 @@ fn an_archive_containing_itself_gets_no_pending() {
         log,
         json!({ "op": "attach", "id": "self", "type": UNPACK_LOG, "values": {
             "sha256": "ABC", "tool": "unknown", "at": NOW, "partCount": 0, "byteCount": 0,
-            "notes": [ { "code": "archive.recursive" } ], "toolVersion": null, "total": null } })
+            "notes": [ { "code": "archive.recursive" } ], "toolVersion": null, "total": null,
+            "unpackKept": null, "unpackKeptMore": null } })
     );
     assert_eq!(recursive_log_of(&system, "up")["values"]["at"], json!("2026-12-01T10:00:00Z"));
     // with the log, both pass the transaction hook; the same bytes again write nothing
@@ -1682,7 +1800,8 @@ fn a_rejudged_log_with_another_note_ends_the_work() {
         vec![
             json!({ "op": "update", "id": "self", "types": { UNPACK_LOG: {
                 "sha256": "x1", "tool": "unknown", "at": NOW, "partCount": 0, "byteCount": 0,
-                "notes": [ { "code": "archive.nesting_limit" } ], "toolVersion": null, "total": null } } }),
+                "notes": [ { "code": "archive.nesting_limit" } ], "toolVersion": null, "total": null,
+                "unpackKept": null, "unpackKeptMore": null } } }),
             json!({ "op": "detach", "id": "self", "type": UNPACK_PENDING }),
         ]
     );
@@ -1777,7 +1896,8 @@ fn an_archive_at_the_nesting_limit_gets_a_log_not_the_work() {
         log,
         json!({ "op": "attach", "id": ID, "type": UNPACK_LOG, "values": {
             "sha256": "abc", "tool": "unknown", "at": NOW, "partCount": 0, "byteCount": 0,
-            "notes": [ { "code": "archive.nesting_limit" } ], "toolVersion": null, "total": null } })
+            "notes": [ { "code": "archive.nesting_limit" } ], "toolVersion": null, "total": null,
+            "unpackKept": null, "unpackKeptMore": null } })
     );
     let (_, logged) = hosts(
         with_type(without(inside("c00"), UNPACK_PENDING), UNPACK_LOG, log["values"].clone()),

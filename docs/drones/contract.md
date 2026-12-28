@@ -599,6 +599,7 @@ The other cases, in short:
 | 0.7.0-alpha.21 (2026-12-26) | No change of the calls. `render` (an image of the earlier `md`), `addParts` (a part to be replaced) and `finishUnpack` (a part of earlier content) keep an image or part that carries an open task, or a part whose image does, and count it in `referenced` (9.3, 9.4), as they do for live references. |
 | 0.7.0-alpha.23 (2026-12-28) | Needs kernel 0.13.0-beta.3. No change of the calls. Name a work list with its module, as this contract does: a lock by filter (`POST /v1/locks {"filter": "@dms:<list>"}`, also `dms:<list>`) and the events of a filter (`GET /v1/filters/dms:<list>/events`) with a name without its module answer 400 `filter.unknown` on that kernel (before: 404 for a lock). |
 | 0.7.0-alpha.24 (2026-12-28) | No change of the calls. Unpacking new content again goes through when a part of earlier content is kept for an open task or a live reference (`addParts` and `finishUnpack` name it in `referenced`): the end of the order no longer refuses it with `dms.archive_earlier_parts`. |
+| 0.7.0-alpha.25 (2026-12-28) | No change of the calls. `finishUnpack` records the parts of earlier content it leaves in place in `dms:UnpackLog` (`unpackKept`, `unpackKeptMore`); the end of the order lets them pass without asking the kernel, so a part held by a reference (such as a binder's) no longer makes `finishUnpack` fail with `dms.archive_earlier_parts`. Known limit with kernel 0.13.0-beta.3: inside a transaction such a part may be deleted and the transaction refused at `end` (`object.referenced`), see section 9. |
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
 | 0.6.0-alpha.5 | Section 4, `addParts`: an entry without `ticket` is a query (`path`, `sha256`, `size`, `mediaType`, `filename`?), answered `kept: true` (confirmed for the current run) or `needsUpload: true`; nothing created or deleted for it; uploads and queries mix in one call of at most 50 entries; an older `dms` refuses a query with `dms.bad_params`, `param` `ticket`. Section 6: new content no longer waits for a drone's lock (the known limit of 0.6.0-alpha.4 is gone): the record is stale, the drone on the earlier content gets `dms.content_changed`, the work lists offer the record by the document's mark `contentPending`, and the next call with the current content resets it. The mark is set and emptied by the module only (`dms.document_managed`). A record taken by the mark for a tool family that does not handle the current media type is answered `done: "content_changed"` (reset, nothing stored), a stale archive inside an unfinished one `done: "archive_waiting"`. Answers of `addParts` keep the order of `parts`; a query's `size` and `mediaType` are checked but not compared, a confirmed part counts with its stored size; a call of queries only resets a stale record and opens an attempt (a new version of the record), one that changes nothing writes nothing; `finishUnpack` `ok` only after every `needsUpload` entry is uploaded. |
@@ -620,15 +621,24 @@ The state of the unpacking lies at the archive itself, in two types and one attr
 |---|---|---|
 | `dms:UnpackPending {sha256}` | attached to the archive | work to do: unpack the content with this hash. Attached by `dms` when an archive that is not frozen gets content, by `retry` and by `upgradeStock`; detached by `finishUnpack`. It holds the archive open for freezing (`@noFreeze`). |
 | `dms:UnpackPendingFailure` | attached by the kernel | the work failed for good (after the last attempt, or at once with `final`). Resolved in the kernel's failure list. |
-| `dms:UnpackLog {sha256, tool, toolVersion?, at, partCount, byteCount, total?, notes?}` | attached to the archive | the last unpacking that came through: written by `finishUnpack`. |
+| `dms:UnpackLog {sha256, tool, toolVersion?, at, partCount, byteCount, total?, notes?, unpackKept?, unpackKeptMore?}` | attached to the archive | the last unpacking that came through: written by `finishUnpack`. `unpackKept` (since 0.7.0-alpha.25): the ids of the parts of earlier content `finishUnpack` left in place (an open task, a live reference, not proven free; at most 200), `unpackKeptMore: true` when there are more. |
 | `archiveSha256` | each part (and loose part) | the hash of the archive's content the part was stored or confirmed for. A part with another value, or none (stored before 0.7.0), belongs to earlier content. |
 
 At the end of every order the transaction hook `checkArchives` refuses (`dms.archive_without_work`,
 `dms.archive_earlier_parts`, 409) to leave an archive with content that is not frozen without its
 unpacking (the work type, its failure, or a log of the current content), or without the work type
-but with parts of earlier content that the next unpacking would delete (parts kept for an open
-task or a live reference, named in `referenced`, pass since 0.7.0-alpha.24). A drone never meets
+but with parts of earlier content that the unpacking did not leave in place on purpose (parts with
+an open task pass since 0.7.0-alpha.24; parts `finishUnpack` kept for a live reference, named in
+`referenced` and recorded in `unpackKept` of the log, since 0.7.0-alpha.25). A drone never meets
 these errors when it follows this section.
+
+**Known limit with kernel 0.13.0-beta.3: unpacking inside a transaction.** Inside a drone
+transaction (`on` … `end`) that kernel's answer about references does not see a part of earlier
+content held only by a protecting reference (such as a binder's `dms:Binder.items`). `addParts`
+may then replace such a part and `finishUnpack` delete it, and the kernel refuses the transaction
+at `end` with `object.referenced`. The drone retries the unpacking outside a transaction, or the
+reference is removed first. A later kernel answers inside the transaction as well, and the part is
+kept and named in `referenced` there too.
 
 When the kernel's failure list discards a failure (`POST /v1/failures/{id}/dms:UnpackPending/discard`),
 it detaches the failure type and `dms:UnpackPending` in one order; `dms` then writes

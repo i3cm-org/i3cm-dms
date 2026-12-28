@@ -28,7 +28,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.24", minKernel: "0.13.0-beta.3", kernelFeatures: ["blockers", "clone", "weak-references"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.25", minKernel: "0.13.0-beta.3", kernelFeatures: ["blockers", "clone", "weak-references"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -448,8 +448,9 @@ export const carriers: CarrierDef[] = [
  *   their archive, and gives the clone its records and work as new content gets them;
  *   `checkArchives`, a transaction hook, refuses an order that leaves an archive with content
  *   without its unpacking (`dms:UnpackPending`, its failure, or `dms:UnpackLog` for the current
- *   content), or an archive without `dms:UnpackPending` with parts of earlier content the next
- *   unpacking would delete (parts kept for an open task or a live reference pass);
+ *   content), or an archive without `dms:UnpackPending` with parts of earlier content the
+ *   unpacking did not leave in place (parts with an open task, and those `finishUnpack` recorded
+ *   in `unpackKept` of the log, pass);
  *   `onUnpackDetached`, after a detach, writes `dms:UnpackLog` (note `discarded`) when the work type
  *   leaves an archive without `finishUnpack`, as at a discard in the kernel's failure list;
  * - `upgradeStock {next?, retryFailed?, skipMdplain?, only?}` brings the stock of versions before

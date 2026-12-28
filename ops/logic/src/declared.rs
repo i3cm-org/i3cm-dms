@@ -21,7 +21,7 @@ use crate::{
 /// Per attachable type of the module, its optional attributes (references left out).
 pub const OPTIONAL: &[(&str, &[&str])] = &[
     (UNPACK_PENDING, &[]),
-    (UNPACK_LOG, &["toolVersion", "total", "notes"]),
+    (UNPACK_LOG, &["toolVersion", "total", "notes", "unpackKept", "unpackKeptMore"]),
     (EINVOICE_PENDING, &[]),
     (EINVOICE_LOG, &["einvoiceToolVersion", "einvoiceNotes"]),
     (
