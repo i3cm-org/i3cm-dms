@@ -1117,16 +1117,29 @@ fn a_room_with_a_kind_is_no_root_room() {
     let out = adopt_channel(&mail_carrier(), &system, &adopt_params()).unwrap();
     assert_eq!(out, json!({ "id": MB, "room": "room-mb", "adopted": true }));
 
-    let mut root = mail_tenant();
-    root.views.insert("room-mb".into(), coincident("room-mb", None));
-    let e = adopt_channel(&mail_carrier(), &root, &adopt_params()).unwrap_err();
-    assert!(e.contains("root room"), "{e}");
+    // the root room as the kernel makes it: a plain room, no parent, lying in no room (also without
+    // the key `rooms`)
+    for root_view in [
+        json!({ "id": "room-mb", "rooms": [], "types": [{ "type": "base:Room" }], "references": {} }),
+        json!({ "id": "room-mb", "types": [{ "type": "base:Room" }], "references": {} }),
+    ] {
+        let mut root = mail_tenant();
+        root.views.insert("room-mb".into(), root_view);
+        let e = adopt_channel(&mail_carrier(), &root, &adopt_params()).unwrap_err();
+        assert!(e.contains("root room"), "{e}");
+    }
 
     let mut made = mail_tenant();
     made.views.insert("room-mb".into(), coincident("room-mb", Some("r-dms")));
     assert!(crate::channel::is_dms_room(&made, "room-mb"));
     assert!(!crate::channel::is_dms_room(&system, "room-mb"));
-    assert_eq!(crate::view::room_parent(&coincident("x", Some("p"))), vec!["p".to_string()]);
+    // a listed parent wins over `rooms` (the form of kernels that resolve `parent` on such a room),
+    // and `rooms` counts only when `parent` is ambiguous
+    let listed = json!({ "id": "x", "rooms": ["r-dms"], "types": [{ "type": "base:Room" }, { "type": "base:Folder" }],
+                         "references": { "parent": ["room-mail"] } });
+    assert_eq!(crate::view::room_parent(&listed), vec!["room-mail".to_string()]);
+    let unambiguous = json!({ "id": "x", "rooms": ["r-dms"], "types": [{ "type": "base:Room" }], "references": {} });
+    assert!(crate::view::room_parent(&unambiguous).is_empty());
 }
 
 /// Who calls is checked before anything else: an account that is no module carrier, and a carrier

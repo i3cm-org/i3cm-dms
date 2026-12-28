@@ -11,12 +11,13 @@ Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no
 ### Fixed
 
 - `adoptChannel` refused the room of an object as "the root room" when the room is a folder as
-  well (a room with a kind, as kernels with room kinds create them). Such a room carries two
-  ends named `parent` (`base:Room.parent` and `base:Folder.parent`); the kernel leaves an
-  ambiguous end out of the object view, and the module took the missing `parent` for the root
-  room. The module now reads a room's parent from the end `parent` and, when that is missing,
-  from the room the room lies in (a room lies in its parent only). The same holds for the check
-  whether a room is one the module made under its module room.
+  well (a room with a kind; no released kernel creates such rooms yet). Such a room carries two
+  ends named `parent` (`base:Room.parent` and `base:Folder.parent`); a kernel build with room
+  kinds may leave the ambiguous end out of the object view (`referencesAmbiguous`), and the
+  module took the missing `parent` for the root room. When `parent` is ambiguous, the module now
+  takes the room the room lies in as its parent (a room lies in its parent only). The same holds
+  for the check whether a room is one the module made under its module room. Kernels
+  0.13.0-beta.3 and beta.4 are not affected.
 
 ## 0.7.0-alpha.28 (2026-12-28)
 
