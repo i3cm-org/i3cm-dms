@@ -389,6 +389,8 @@ fn profiles_have_no_conditions() {
     // at a seat); the e-invoice seat takes accounts only
     let seat = &code[code.find(r#"name: "readsChannel""#).unwrap()..];
     let (reads_channel, reads_einvoices) = seat.split_at(seat.find(r#"name: "readsEInvoices""#).unwrap());
+    // persons and groups of persons: `assign` stays at its default `person` (the kernel refuses a
+    // group only at a seat whose profiles are for accounts)
     assert!(reads_channel.starts_with(r#"name: "readsChannel", rights: ["#), "{reads_channel}");
     assert!(reads_channel.contains(
         r#"{ sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"] }"#

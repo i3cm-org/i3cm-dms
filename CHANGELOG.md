@@ -33,10 +33,12 @@ Known limits of this pre-release (the kernel does not offer these yet):
   unlinking it is refused by the kernel (`attribute.derived`). Readers are seated and unseated
   with the new operation `setChannelReaders {room, seat: "readers", holder, change: "add" |
   "remove"}` -> `{channel, readers}`, for a channel admin who reads the holder, at a channel the
-  module made; for an agent a person invited the kernel refuses the seating (`grant.reserved`,
-  reason `delegated`), and the operation passes that refusal on unchanged; such an agent as
-  holder is refused as well (`seat.holder_invalid`, reason `delegated`). Seating twice or unseating a holder not seated writes nothing. At adopted channels the field is
-  no longer written.
+  module made; a holder the caller cannot read gets `object.not_found` (the account of an agent a
+  person invited included: it lies where nobody reads it). An agent a person invited as the
+  caller is refused by the module: the kernel's `may-caller` is false for such a caller, so the
+  operation answers `object.not_found` for the holder (`dms.channel_managed` when the agent is no
+  channel admin) and sends no order. Seating twice or unseating a holder not seated writes
+  nothing. At adopted channels the field is no longer written.
 - **`dms:Binder` is a folder of the kernel** (`extends base:Folder`, same ids). `name` and `items`
   are no attributes of `dms:Binder` any more: the binder's name is the folder's `name`, its
   documents are the folder's `items` (the kernel will move those of earlier versions over once;
@@ -71,6 +73,9 @@ Known limits of this pre-release (the kernel does not offer these yet):
 - A channel the module made is deleted only through `deleteChannel` (its room goes with it); the
   hook no longer looks at readers. `deleteChannel` and `releaseChannel` no longer end readers'
   links.
+- `dms:channelAdmin` reads the rooms in the module room (`read` on `base:Room` at `dms`), so that
+  a channel admin without an administrator's role reads the seats of a channel's room
+  (`GET /v1/rooms/{room}/seats`); before, that answered `object.not_found`.
 
 ### Deprecated
 

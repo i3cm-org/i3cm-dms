@@ -20,14 +20,17 @@
 //! 2. the room is the room of a channel the caller reads, and the module made it (directly under
 //!    the module room); an adopted channel's readers are its module's business
 //!    (`dms.channel_managed`);
-//! 3. the caller may read the holder (asked of the kernel for the caller, `object.not_found`
-//!    otherwise, as for an unknown id).
+//! 3. the caller may read the holder (`may-caller(holder, read)`, asked of the kernel for the
+//!    caller), else `object.not_found` naming the holder, as for an unknown id. The kernel checks
+//!    reading first on purpose, so that nothing leaks; the account of an agent a person invited
+//!    lies in a park room nobody reads, so such an agent is never seated.
 //!
-//! An agent a person invited is refused by the kernel itself: it refuses `seat` and `unseat` in an
-//! order such an agent started (`grant.reserved`, reason `delegated`), and the operation passes
-//! that refusal on unchanged. Seating a holder already seated, or unseating one not seated, writes
-//! nothing. The answer is
-//! `{channel, readers}`: the channel and the holders of the seat after the change.
+//! An agent a person invited, as the caller, is refused by the module itself: `may-caller` is
+//! always false for such a caller, so the third check answers `object.not_found` naming the holder
+//! (or the first `dms.channel_managed`, when the agent lacks `create@dms:Channel` at the module
+//! room); no order is sent. Seating a holder already seated, or unseating one not seated, writes
+//! nothing. The answer is `{channel, readers}`: the channel and the holders of the seat after the
+//! change.
 
 use serde_json::{Value, json};
 
@@ -71,6 +74,7 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
             "readers are named only at a channel with a room made by dms; who reads an adopted channel is answered by the module that owns it",
         ));
     }
+    // false for every holder when the caller is an agent a person invited
     if !caller.may_caller(holder, "read")? {
         return Err(not_found(holder));
     }
