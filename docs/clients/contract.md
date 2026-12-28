@@ -117,6 +117,8 @@ below it. Profiles are assigned by a tenant administrator
 | `dms:intakeResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the inbound channels (section 3.3): reads channels wherever they lie (also adopted channels outside the module room) and the accounts and groups named as readers; writes a channel's name, description, location and `state` (directly, or through `setChannelState`, which also ends the run of errors): it reports, pauses and retires channels. Since 0.6.0-alpha.2 it does not name readers: naming a reader grants it the reader profile, which is for channel admins (`dms.channel_managed`). Room, `kind`, `ingestTypes` and `ingestRooms` are written by the module only: writing them is refused with `dms.channel_managed`. |
 | `dms:preparationResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of rendering and unpacking: reads the records in the work room (with their earlier versions) and the documents and images they belong to. Since 0.6.0-alpha.2 it calls `retry` for any document that has a record of that kind, without being a clerk. |
 | `dms:stockResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the stock upgrade: reads the failure marks of the upgrade. Since 0.6.0-alpha.2 it calls `upgradeStock` (also with `retryFailed`) without being a clerk. The module recognises it by `create` on the failure marks in the work room, a right no other profile shipped carries: granting that right grants `upgradeStock`. Its holders may also create failure marks themselves, and the upgrade passes over every object that has a mark (until `retryFailed`). |
+| `dms:readsChannel` (since 0.8.0) | reading | the profile of the seat `readers` of a channel's room: read the channel's documents, images, the channel, its fault and refused items. Seated by a channel admin through `setChannelReaders`; may also be assigned directly at a room (same rights, but the holder is no reader of the channel). Replaces `dms:channelReader`, which keeps its rights until it is retired. |
+| `dms:readsEInvoices` (since 0.8.0) | e-invoice drones | the profile of the seat `einvoice` of a channel's room (accounts only), or assigned directly (at the root room for every channel): read documents, their work type `dms:EInvoicePending` (and write it, to lock and fail) and the log. Replaces `dms:einvoiceReader`. |
 | `dms:keeper` | none | held only by the module's own carrier, which writes inside the module's operations and hooks. **No client account holds it.** |
 
 **Since 0.6.0-alpha.1:** `dms:importer` is unchanged. `reportChannel` needs the right to deliver into the channel (`mayIngest`) or to create documents in the channel's room, which `dms:importer` gives there, and so does an importer profile of another module whose documents are documents of `dms` (the mail module's importer at a mailbox's room).
@@ -129,6 +131,16 @@ Since 0.6.0-alpha.2 `retry` also takes `dms:preparationResponsible` (the right `
 document's record of that kind, which no other profile shipped carries) and `upgradeStock` also
 takes `dms:stockResponsible` (the right `create` on `dms:UpgradeFailure` in the work room). A
 profile that carries these rights is granted these operations.
+
+**Since 0.8.0:** the readers of a channel are the holders of the seat `readers` of the channel's
+room (kind `dms:channel`). `channelReaders` is derived from the seat and read only: a link or
+unlink answers the kernel's `attribute.derived`. A channel admin seats and unseats a reader with
+`setChannelReaders {room, seat: "readers", holder, change: "add" | "remove"}` -> `{channel,
+readers}`: only at a channel the module made (`dms.channel_managed` otherwise, and without
+`dms:channelAdmin`), only a holder the caller reads (`object.not_found` otherwise), never for an
+agent a person invited (404 `grant.reserved`, `params.reason: "delegated"`). Seating twice or
+unseating a holder not seated writes nothing. The module no longer makes or ends assignments;
+the paragraphs below describe versions up to 0.7.
 
 **Since 0.6.0-alpha.2:** the module makes the assignments of the reader profiles itself: each
 account or group named in a channel's `channelReaders` gets `dms:channelReader` at the channel's

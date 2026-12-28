@@ -4,6 +4,69 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.8.0-alpha.1 (unreleased)
+
+Built on the kernel's rooms with kinds, seats and folders, which no kernel tag offers yet:
+`minKernel` and the version are placeholders until the kernel tag that brings them, and the
+package names the features `room-kinds`, `seats` and `folders`. The interfaces assumed are listed
+in [docs/developer/pending-kernel-api.md](docs/developer/pending-kernel-api.md). There is no way
+back to an earlier version after the update (a room's kind cannot be taken back): back up the
+tenant first.
+
+### Breaking
+
+- **`channelReaders` is read only.** The rooms the module makes for its channels have the kind
+  `dms:channel` with the seats `readers` (profile `dms:readsChannel`, filled only by the module)
+  and `einvoice` (profile `dms:readsEInvoices`, accounts, granted directly by an administrator).
+  `dms:Channel.channelReaders` is derived by the kernel from the seat `readers`; linking or
+  unlinking it is refused by the kernel (`attribute.derived`). Readers are seated and unseated
+  with the new operation `setChannelReaders {room, seat: "readers", holder, change: "add" |
+  "remove"}` -> `{channel, readers}`, for a channel admin who reads the holder, at a channel the
+  module made; an agent a person invited is refused (`grant.reserved`, reason `delegated`).
+  Seating twice or unseating a holder not seated writes nothing. At adopted channels the field is
+  no longer written.
+- **`dms:Binder` is a folder of the kernel** (`extends base:Folder`, same ids). `name` and `items`
+  are no attributes of `dms:Binder` any more: the binder's name is the folder's `name`, its
+  documents are the folder's `items`, which the kernel moves over once (also at binders frozen
+  under 0.4). Filing into a binder protects nothing: whoever may delete a document deletes it, and
+  it leaves every binder. The reverse end `binders` of a document is gone; the kernel's end
+  `_folders` (on every type) replaces it. Rights on `dms:Binder` cover the folder part.
+- **Answers without readers:** `deleteChannel` answers `{id, room}` (no `readers`);
+  `releaseChannel` answers without `readers`, also in its dry run.
+- **`upgradeStock` without the steps `binders`, `readers` and `sourceAssignments`** and without
+  the report `deprecatedProfiles`: they must have run through under 0.7 before the update.
+
+### Added
+
+- **Upload into a binder:** `intoBinder`, called by the kernel only for `POST
+  /v1/folders/{id}/upload` (and `cp` in the file manager): the file becomes a document in every
+  room of the binder (the reserved rooms and the rooms of channels passed over; none left: the
+  module room), created where the caller may create documents, and the carrier files it into the
+  binder. The answer says whether the caller reads it (`readable`).
+- **Moves past `file` are guarded:** a hook before `place` and `remove` of a document refuses the
+  module's reserved rooms and the rooms of its channels, and a document that is not frozen for an
+  identity that may not write it (`write@dms:Document`). The module's carriers pass. Rooms of
+  channels other modules adopted (a mailbox) are not refused.
+- New profiles `readsChannel` and `readsEInvoices` (the profiles of the two seats, without a fixed
+  room); the carrier `system` gets `grant` on `base:GroupMembership` at the module room to seat.
+
+### Changed
+
+- `createChannel` creates the channel's room with the kind `dms:channel`. The upgrade hook
+  `upgradeChannels` gives the rooms of the module's channels of earlier versions the kind, as the
+  carrier `rooms`; it seats no one and ends no assignment. Rooms of adopted channels and of frozen
+  scan sources get no kind.
+- A channel the module made is deleted only through `deleteChannel` (its room goes with it); the
+  hook no longer looks at readers. `deleteChannel` and `releaseChannel` no longer end readers'
+  links.
+
+### Deprecated
+
+- `channelReader`, `einvoiceReader`, the carrier `readers` with `readerGrantor`, and the room
+  `dms-nobody`: kept with their rights until an administrator has seated the readers (the hook
+  `keepReaders` is gone); they are retired in a later version, together with `sourceReader` and
+  `sourceAdmin`.
+
 ## 0.7.0-alpha.31 (2026-12-29)
 
 Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no change for drones.

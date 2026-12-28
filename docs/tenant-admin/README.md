@@ -191,13 +191,15 @@ readers and documents stay as they are.
    below the module room and answers its id as `room`. `location` is shown only; credentials never
    belong there, they stay in the importer's configuration. The former operation
    `createScanSource` is gone.
-2. **Name the readers at the channel:** a channel admin links each account or group at the
-   channel's end `channelReaders`, and the module's carrier `readers` makes the assignment of
-   `dms:channelReader` at the channel's room; removing a reader ends the assignment the module
-   made. An assignment made by hand stays and is not made twice; end it by hand if it is no
-   longer wanted. `GET /v1/assignments?carrier=<id>` shows the module's ones with the origin
-   `module:dms`. `GET /v1/objects/<channel id>/ends/channelRoom` answers the room and
-   `…/ends/channelReaders` the readers.
+2. **Seat the readers at the channel's room** (since 0.8.0): the channel's room has the kind
+   `dms:channel` with the seats `readers` and `einvoice`. A channel admin seats each account or
+   group with `setChannelReaders {room, seat: "readers", holder, change: "add"}` (and unseats it
+   with `change: "remove"`); the holder gets the profile `dms:readsChannel` at the room. The seat
+   `einvoice` (profile `dms:readsEInvoices`, accounts only) is granted directly. An agent a person
+   invited seats no one. `channelReaders` shows the seat's holders and cannot be linked any more.
+   Up to 0.7 readers were linked at `channelReaders` and the module's carrier `readers` made
+   assignments of `dms:channelReader`; those assignments stay until an administrator has seated
+   the readers and ends them (see the update notes in the CHANGELOG).
 3. The importer agent gets `dms:importer` and calls `import` with `channel` set to the id of the
    channel (for a scan source of an earlier version: its id, the same object). The document is
    created in the channel's room. Imports into one channel run one after the other. A file
