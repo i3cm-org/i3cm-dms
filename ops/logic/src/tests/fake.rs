@@ -1025,7 +1025,7 @@ impl Host for Fake {
                 }
             }
         }
-        // pending kernel API: `seat` and `unseat`
+        // the order operations `seat` and `unseat` (kernel feature `seats`)
         for op in ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default() {
             let kind = op["op"].as_str().unwrap_or("");
             if kind != "seat" && kind != "unseat" {

@@ -139,7 +139,8 @@ unlink answers the kernel's `attribute.derived`. A channel admin seats and unsea
 readers}`: only at a channel the module made (`dms.channel_managed` otherwise, and without
 `dms:channelAdmin`), only a holder the caller reads (`object.not_found` otherwise). For an agent
 a person invited the kernel refuses the seating (404 `grant.reserved`, `params.reason:
-"delegated"`), and the operation answers that refusal unchanged. Seating twice or unseating a
+"delegated"`), and the operation answers that refusal unchanged; such an agent as holder gets
+`seat.holder_invalid` (`params.reason: "delegated"`). Seating twice or unseating a
 holder not seated writes nothing. The module no longer makes or ends assignments;
 the paragraphs below describe versions up to 0.7.
 
