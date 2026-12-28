@@ -2198,3 +2198,159 @@ fn finishing_leaves_a_referenced_leftover() {
     assert!(ops.iter().any(|o| o["op"] == "attach" && o["type"] == "dms:UnpackLog"), "{ops:?}");
     assert!(!system.poisoned.get());
 }
+
+/// The values of the log of `ID` as the live state holds them.
+fn live_log(system: &Fake) -> Value {
+    let v = crate::Host::get(system, ID).unwrap();
+    assert!(!crate::view::has_type(&v, UNPACK_PENDING), "{v}");
+    v["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["type"] == UNPACK_LOG)
+        .map(|p| p["attributes"].clone())
+        .unwrap_or_else(|| panic!("no log: {v}"))
+}
+
+/// Clears the record of kept parts in the live log of `ID`.
+fn clear_record(system: &Fake) {
+    let mut v = crate::Host::get(system, ID).unwrap();
+    for p in v["parts"].as_array_mut().unwrap() {
+        if p["type"] == UNPACK_LOG {
+            p["attributes"][crate::archives::KEPT] = Value::Null;
+            p["attributes"][crate::archives::KEPT_MORE] = Value::Null;
+        }
+    }
+    system.state.borrow_mut().insert(ID.into(), v);
+}
+
+/// More parts of earlier content that stay (live references) than one call of `leftovers` reads
+/// (20 pages of 50): the call pages through them, deletes nothing and says `unread`; the log
+/// records the first 200 and `unpackKeptMore: true`, and the hook lets the archive pass on that
+/// record alone. A batch that deletes something while hits are left says `unread` as well, but
+/// always with `more`: `finishUnpack` answers `partsMore` and writes no log, and the call that
+/// writes it has read every hit.
+#[test]
+fn more_kept_parts_than_one_call_reads_mark_the_record_open() {
+    use std::collections::HashSet;
+    // the fallback after the last page
+    let read = 20 * crate::parts::PARTS_PER_CALL;
+    let ids: Vec<String> = (0..read + 10).map(|i| format!("p-ref{i:05}")).collect();
+    let parts: Vec<Value> = ids
+        .iter()
+        .map(|i| stored(i, &format!("{i}.pdf"), &hex('b'), Some("old"), false))
+        .collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (caller, mut system) = hosts(archive("application/zip", &refs), parts);
+    for i in &ids {
+        refer(&system, "binder-x", i);
+    }
+    let p = crate::unpack::leftovers(&system, ID, Some("abc"), &HashSet::new()).unwrap();
+    assert!(p.ops.is_empty() && !p.more && p.unread, "more {} unread {}", p.more, p.unread);
+    assert_eq!(p.remaining.len(), read);
+    assert_eq!(p.remaining[0], ids[0]);
+
+    system.live = true;
+    let out = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert_eq!(out.get("partsMore"), None, "{out}");
+    assert_eq!(out.get("partsDeleted"), None, "{out}");
+    assert!(!system.ops().iter().any(|o| o["op"] == "delete"), "nothing deleted");
+    let log = live_log(&system);
+    assert_eq!(log["unpackKeptMore"], json!(true), "{log}");
+    let kept = log["unpackKept"].as_array().unwrap();
+    assert_eq!(kept.len(), crate::archives::MAX_KEPT, "{log}");
+    assert_eq!(kept[0], json!(ids[0]), "{log}");
+    system.refuse_blockers = Some(crate::error("blockers.unavailable", "no", json!({})));
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+    // the record carries the pass: without it the hook names a part
+    clear_record(&system);
+    let e = check_archives(&system, &changed(&[ID])).unwrap_err();
+    assert_eq!(err_id(&e), "dms.archive_earlier_parts", "{e}");
+
+    // the batch inside the pages: something deleted with hits left, `unread` with `more`
+    let mut ids: Vec<String> = vec!["a-old".into()];
+    ids.extend((0..60).map(|i| format!("p-ref{i:05}")));
+    let parts: Vec<Value> = ids
+        .iter()
+        .map(|i| stored(i, &format!("{i}.pdf"), &hex('b'), Some("old"), false))
+        .collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (caller, mut system) = hosts(archive("application/zip", &refs), parts);
+    for i in &ids[1..] {
+        refer(&system, "binder-x", i);
+    }
+    let p = crate::unpack::leftovers(&system, ID, Some("abc"), &HashSet::new()).unwrap();
+    assert_eq!(crate::blocked::deleted_ids(&p.ops), vec!["a-old"]);
+    assert!(p.more && p.unread, "more {} unread {}", p.more, p.unread);
+    system.live = true;
+    let first = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert_eq!(first["partsMore"], true, "{first}");
+    assert!(!system.ops().iter().any(|o| o["type"] == UNPACK_LOG), "no log with partsMore");
+    let last = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert_eq!(last.get("partsMore"), None, "{last}");
+    let log = live_log(&system);
+    assert_eq!(log["unpackKept"].as_array().unwrap().len(), 60, "{log}");
+    assert_eq!(log["unpackKeptMore"], Value::Null, "every hit read: {log}");
+    system.refuse_blockers = Some(crate::error("blockers.unavailable", "no", json!({})));
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+}
+
+/// `finishUnpack` over several calls: a batch of parts of earlier content (`partsMore`), the rest
+/// of them with the first count (`more`, `next`), then the last count. Only the last call writes
+/// the log, and its record names the referenced part of earlier content that every call left in
+/// place; the hook passes the final state.
+#[test]
+fn finishing_over_several_calls_records_the_kept_part_in_the_last() {
+    let mut parts: Vec<Value> = (0..60)
+        .map(|i| stored(&format!("a-old{i:02}"), &format!("old{i}.pdf"), &hex('c'), Some("old"), false))
+        .collect();
+    parts.push(stored("b-ref", "ref.pdf", &hex('b'), Some("old"), false));
+    let current = 5000 + 1;
+    parts.extend(many(current));
+    let ids: Vec<String> = parts.iter().map(|p| p["id"].as_str().unwrap().to_string()).collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (caller, mut system) = hosts(archive("application/zip", &refs), parts);
+    system.live = true;
+    refer(&system, "binder-x", "b-ref");
+    let no_log = |system: &Fake| {
+        let ops = system.ops();
+        assert!(!ops.iter().any(|o| o["type"] == UNPACK_LOG), "{ops:?}");
+        assert!(!ops.iter().any(|o| o["type"] == UNPACK_PENDING), "{ops:?}");
+    };
+
+    // a batch of the parts of earlier content
+    let first = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert_eq!(first["partsMore"], true, "{first}");
+    assert_eq!(first["partsDeleted"], 50, "{first}");
+    no_log(&system);
+    // the rest of them and the first count
+    let second = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap();
+    assert_eq!(second["more"], true, "{second}");
+    assert_eq!(second["partsDeleted"], 10, "{second}");
+    assert_eq!(second["counted"], 5000, "{second}");
+    no_log(&system);
+    // the last count writes the log
+    let mut p = finish("ok");
+    p["next"] = second["next"].clone();
+    let last = finish_unpack(&caller, &system, &p, NOW).unwrap();
+    assert_eq!(last["parts"], current, "{last}");
+    assert_eq!(last.get("more"), None, "{last}");
+    let mut deleted = crate::blocked::deleted_ids(&system.ops());
+    deleted.sort();
+    assert_eq!(
+        deleted,
+        ids[..60].to_vec(),
+        "every deletable part of earlier content, the referenced one not"
+    );
+    let logs: Vec<Value> = system.ops().into_iter().filter(|o| o["type"] == UNPACK_LOG).collect();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    let log = live_log(&system);
+    assert_eq!(log["unpackKept"], json!(["b-ref"]), "{log}");
+    assert_eq!(log["unpackKeptMore"], Value::Null, "{log}");
+    assert_eq!(log["partCount"], current, "{log}");
+
+    system.refuse_blockers = Some(crate::error("blockers.unavailable", "no", json!({})));
+    system.blockers_asked.borrow_mut().clear();
+    assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
+    assert!(system.blockers_asked.borrow().is_empty(), "{:?}", system.blockers_asked.borrow());
+}
