@@ -867,3 +867,91 @@ fn event_lists_follow_the_work_lists_without_the_mark() {
     }
     assert!(checked > 10000 && by_mark > 0, "{checked} {by_mark}");
 }
+
+/// The named filters in a text that do not carry their module: `@name` after a quote, a backtick,
+/// a blank or a parenthesis, with a name that starts with a lower-case letter and has no `:`.
+fn unqualified_filters(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut found = vec![];
+    for (i, _) in text.match_indices('@') {
+        let before = if i == 0 { b' ' } else { bytes[i - 1] };
+        if !matches!(before, b'"' | b'`' | b' ' | b'(' | b'\'') {
+            continue;
+        }
+        let name: String = text[i + 1..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == ':' || *c == '_')
+            .collect();
+        if name.starts_with(|c: char| c.is_ascii_lowercase()) && !name.contains(':') {
+            found.push(format!("@{name}"));
+        }
+    }
+    found
+}
+
+/// Kernel 0.13.0-beta.3 answers a lock by filter and the events of a filter whose name lacks its
+/// module (`@open` instead of `@ns:open`) with 400 `filter.unknown`. The module's code and the
+/// conditions of its catalog name every named filter with its module (`@dms:…`, `@tasks:open`), as
+/// the drone and client contracts do, so none of them depends on the short form. The hooks of a
+/// filter (`{ filter: "@stored", … }`) name the module's own filter by its declaration and are not
+/// conditions.
+#[test]
+fn named_filters_carry_their_module() {
+    assert_eq!(
+        unqualified_filters(r#"Some("@dms:upgradeRoom") "@open" (@tasks:open and @done)"#),
+        vec!["@open", "@done"]
+    );
+    assert!(unqualified_filters(r#"format!("write@{CHANNEL}") contains('@')"#).is_empty());
+    let sources = [
+        ("archives.rs", include_str!("../archives.rs")),
+        ("blocked.rs", include_str!("../blocked.rs")),
+        ("channel.rs", include_str!("../channel.rs")),
+        ("clone.rs", include_str!("../clone.rs")),
+        ("content.rs", include_str!("../content.rs")),
+        ("declared.rs", include_str!("../declared.rs")),
+        ("docling.rs", include_str!("../docling.rs")),
+        ("einvoice.rs", include_str!("../einvoice.rs")),
+        ("fault.rs", include_str!("../fault.rs")),
+        ("file.rs", include_str!("../file.rs")),
+        ("follow.rs", include_str!("../follow.rs")),
+        ("gone.rs", include_str!("../gone.rs")),
+        ("import.rs", include_str!("../import.rs")),
+        ("lib.rs", include_str!("../lib.rs")),
+        ("loose.rs", include_str!("../loose.rs")),
+        ("mdplain.rs", include_str!("../mdplain.rs")),
+        ("parts.rs", include_str!("../parts.rs")),
+        ("readers.rs", include_str!("../readers.rs")),
+        ("records.rs", include_str!("../records.rs")),
+        ("release.rs", include_str!("../release.rs")),
+        ("render.rs", include_str!("../render.rs")),
+        ("retry.rs", include_str!("../retry.rs")),
+        ("source.rs", include_str!("../source.rs")),
+        ("task.rs", include_str!("../task.rs")),
+        ("text.rs", include_str!("../text.rs")),
+        ("time.rs", include_str!("../time.rs")),
+        ("unpack.rs", include_str!("../unpack.rs")),
+        ("upgrade.rs", include_str!("../upgrade.rs")),
+        ("view.rs", include_str!("../view.rs")),
+        ("component", include_str!("../../../component/src/lib.rs")),
+    ];
+    for (name, src) in sources {
+        let code: Vec<&str> = src.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
+        let found = unqualified_filters(&code.join("\n"));
+        assert!(found.is_empty(), "{name} names a filter without its module: {found:?}");
+    }
+    let module = crate::tests::module_src();
+    let mut conditions = 0;
+    for (at, _) in module.match_indices("where: ") {
+        let rest = &module[at + "where: ".len()..];
+        let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '`')) else {
+            continue;
+        };
+        let body = &rest[1..];
+        let end = body.find(quote).expect("a closed condition");
+        let found = unqualified_filters(&format!(" {}", &body[..end]));
+        assert!(found.is_empty(), "module.ts names a filter without its module: {found:?}");
+        conditions += 1;
+    }
+    assert!(conditions > 40, "{conditions} conditions read");
+    assert!(module.contains("@tasks:open"), "the tasks' filter is named with its module");
+}

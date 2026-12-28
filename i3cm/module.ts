@@ -3,15 +3,18 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
 /**
  * Requires kernel 0.13.0 (a pre-release 0.13.0-alpha.1 counts as 0.13.0): transaction hooks
  * (`checkArchives`), work types that hold an object open for freezing (`@noFreeze` on
- * `dms:UnpackPending`), processing types with failures counted by the kernel (`@retries`,
- * `dms:UnpackPendingFailure`) and facets that move with their host (`@movesWithHost`).
+ * `dms:UnpackPending`) and processing types with failures counted by the kernel (`@retries`,
+ * `dms:UnpackPendingFailure`).
  * Since kernel 0.12.7: a facet added to a type with objects (`dms:ScanSource` requires
  * `dms:Channel`) is checked only where an order changes the object's types.
  * Since 0.7.0-alpha.16 the code asks the kernel what stands in the way of a delete (`blockers`,
  * WIT `i3cm:module@0.13.0`), which kernels from 0.13.0-beta.1 offer; since 0.7.0-alpha.20 it marks
- * references `@weak`, which kernels from 0.13.0-beta.2 honour: `minKernel` names that pre-release
- * (the kernel compares in SemVer order and refuses the package on an earlier one with
- * `module.kernel_too_old`). `kernelFeatures` names what the module relies on by the kernel's
+ * references `@weak`, which kernels from 0.13.0-beta.2 honour; since 0.7.0-alpha.23 it relies on
+ * the rule of kernel 0.13.0-beta.3 for moving an object (`place` and `remove` on `*` or on one type
+ * the object has carried since its creation; types attached later, facets and failure types go
+ * along without a right of their own, so `@movesWithHost` is gone from the module's facets):
+ * `minKernel` names that pre-release (the kernel compares in SemVer order and refuses the package
+ * on an earlier one with `module.kernel_too_old`). `kernelFeatures` names what the module relies on by the kernel's
  * feature names (`GET /v1/version`): `blockers` (the host function and references that protect
  * their target), `clone` (the hook `onCloned` and the clone marks of its types) and, since
  * 0.7.0-alpha.20, `weak-references` (`@weak` on the readers of channels and scan sources, on
@@ -25,7 +28,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.22", minKernel: "0.13.0-beta.2", kernelFeatures: ["blockers", "clone", "weak-references"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.23", minKernel: "0.13.0-beta.3", kernelFeatures: ["blockers", "clone", "weak-references"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -244,11 +247,11 @@ export const profiles: ProfileDef[] = [
     /**
      * moves: `file`, the filing rule `documentsAtChannel` (the kernel applies it as this carrier),
      * the loose objects placed in the rooms of their whole, `alignRooms`, `adoptChannel` and the
-     * steps of `upgradeStock`, and `deleteChannel` ending placements. The kernel checks `place`
-     * and `remove` on every explicit type of the object (only `@movesWithHost` facets are
-     * exempt), also on types of other modules attached to a document (a task, facets of other
-     * modules), and a right per type of another module cannot be declared ahead, so the carrier
-     * holds them on every type (`*`). The module's code still decides what moves: documents and
+     * steps of `upgradeStock`, and `deleteChannel` ending placements. Since kernel 0.13.0-beta.3
+     * the kernel checks `place` and `remove` on `*` or on one type the object has carried since its
+     * creation (types attached later, facets and failure types go along); the documents the
+     * carrier moves include other modules' subtypes of `dms:Document`, whose types cannot be
+     * declared ahead, so the carrier holds them on every type (`*`). The module's code still decides what moves: documents and
      * their own loose objects, and (since 0.7.0-alpha.19, when a channel moves; since
      * 0.7.0-alpha.21 also with `file` with `from`, `releaseFromChannel`, `returnToChannel` and
      * `alignRooms` with `from`) the parts and images of a document at every level, after its own

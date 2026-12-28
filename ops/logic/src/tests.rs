@@ -371,9 +371,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.7.0-alpha.22", minKernel: "0.13.0-beta.2""#));
+    assert!(flat.contains(r#"version: "0.7.0-alpha.23", minKernel: "0.13.0-beta.3""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.7.0-alpha.22""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.7.0-alpha.23""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's
@@ -589,20 +589,20 @@ fn work_lists_leave_out_no_frozen_document() {
     assert!(!flat.contains("needsUnpack"));
     let from = types.find("export class UnpackPending {").expect("UnpackPending");
     let deco = &types[types[..from].rfind("@ns(").unwrap()..from];
-    for d in ["@noFreeze", "@movesWithHost", "@retries(3)", "@failureContext(\"unpack\")"] {
+    for d in ["@noFreeze", "@retries(3)", "@failureContext(\"unpack\")"] {
         assert!(deco.contains(d), "UnpackPending {d}");
     }
+    // since kernel 0.13.0-beta.3 every type but an original one moves with the object, and typecat
+    // warns about the mark (`movesWithHost.no_effect`): the module's facets no longer carry it
+    assert!(
+        !types.contains("@movesWithHost") && !types.contains("movesWithHost,"),
+        "no @movesWithHost"
+    );
     // the e-invoice drones' work list, on their work type, as the unpackers'
     assert!(flat.contains(r#"einvoice: { type: "dms:EInvoicePending", where: "einvoiceSha256.exists()" }"#));
     let from = types.find("export class EInvoicePending {").expect("EInvoicePending");
     let deco = &types[types[..from].rfind("@ns(").unwrap()..from];
-    for d in [
-        "@requires(Document)",
-        "@noFreeze",
-        "@movesWithHost",
-        "@retries(3)",
-        "@failureContext(\"einvoice\")",
-    ] {
+    for d in ["@requires(Document)", "@noFreeze", "@retries(3)", "@failureContext(\"einvoice\")"] {
         assert!(deco.contains(d), "EInvoicePending {d}");
     }
     let from = types.find("export class EInvoiceLog {").expect("EInvoiceLog");

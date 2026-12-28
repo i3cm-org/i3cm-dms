@@ -23,8 +23,9 @@
 //!
 //! **Rights in the rooms.** The kernel checks them in the caller's identity, by the caller's own
 //! operation in the call's one order: in `releaseFromChannel` the caller places the document in
-//! `room` (`place` there for each explicit type of the document); in `returnToChannel` the caller
-//! takes it out of `from` (`remove` there). The kernel's `may` answers no question about `place`
+//! `room` (`place` there on `*` or on one type the document has carried since its creation, kernel
+//! 0.13.0-beta.3); in `returnToChannel` the caller takes it out of `from` (`remove` there, likewise).
+//! The kernel's `may` answers no question about `place`
 //! and only `create@ns:Type` at a room, so the rights cannot be asked beforehand; a refusal is the
 //! kernel's `rights.denied`, and the whole call is taken back. Everything else (the links `channel`
 //! and `channelReleased`, the channel's room, the loose images and parts) is written by the carrier

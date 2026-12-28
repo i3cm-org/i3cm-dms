@@ -169,14 +169,17 @@ no hooks).
 
 ### Moves and the carrier's rights (since 0.7.0-alpha.17)
 
-Since kernel 0.13.0-beta.1 a `place`, `remove` or `move` needs the right on every explicit type of
-the object (only `@movesWithHost` facets are exempt); a direct order without it answers
-`rights.denied`, a placement rule `placement.denied`. The carrier `system` moves for the module:
+Since kernel 0.13.0-beta.3 (the module's `minKernel` since 0.7.0-alpha.23) a `place`, `remove` or
+`move` needs the right on `*` or on one type the object has carried since its creation and that the
+caller reads; types attached later, facets and failure types go along without a right of their own.
+(Kernel 0.13.0-beta.1 and beta.2 asked it on every explicit type, except facets marked
+`@movesWithHost`.) A direct order without it answers `rights.denied`, a placement rule
+`placement.denied`. The carrier `system` moves for the module:
 `file`, the filing rule `documentsAtChannel` (the kernel applies placement rules as the module's
 first carrier), the loose images and parts placed in the rooms of their whole, `alignRooms`,
-`adoptChannel`, `upgradeStock` and `deleteChannel`. A document may carry types of other modules
-(an attached task, a facet), and a right per type of another module cannot be declared ahead, so
-the profile `keeper` holds `place` and `remove` on every type (`*`) at the root.
+`adoptChannel`, `upgradeStock` and `deleteChannel`. A document may be of another module's subtype
+of `dms:Document`, whose type cannot be declared ahead, so the profile `keeper` holds `place` and
+`remove` on every type (`*`) at the root.
 
 What is moved is still decided by the module's code alone:
 
@@ -1461,24 +1464,17 @@ system.call(
 
 **Rights the caller's carrier needs.** The caller places the document in
 `room` and removes it from `from` in its own identity (below), and the kernel
-asks `place` in `room` and `remove` in `from` for **each explicit type of the
-document that is not marked `@movesWithHost`**. Give the carrier's profile
-`place` and `remove` at the rooms it uses on all of (or simply on every type,
-`*`):
-
-- `dms:Document`;
-- `tasks:Task`, the part of a task attached to the document (since
-  0.7.0-alpha.17 such a document is no longer refused); its marks `tasks:Open`
-  and `tasks:Escalation` are `@movesWithHost` (module `tasks` 0.8.0-alpha.2 and
-  later) and need nothing;
-- `dms:Rendition` and `dms:UnpackAttempt`, the attached records of versions
-  before 0.5, which documents keep until `upgradeStock` detaches them;
-- `dms:UnpackPendingFailure` and `dms:EInvoicePendingFailure`, the failure
-  types the kernel attaches to a document whose unpacking or e-invoice reading
-  failed for good.
-
-`dms:UnpackPending` and `dms:UnpackLog` are marked `@movesWithHost` and need no
-right of their own; images and parts follow their whole. The module's own
+(0.13.0-beta.3 and later) asks `place` in `room` and `remove` in `from` on
+`*` or on **one type the document has carried since its creation**: give the
+carrier's profile `place` and `remove` at the rooms it uses on `dms:Document`
+(or on every type, `*`). Types attached later go along without a right of
+their own: an attached task (`tasks:Task` and its marks; since 0.7.0-alpha.17
+such a document is no longer refused), the attached records of versions
+before 0.5 (`dms:Rendition`, `dms:UnpackAttempt`), the module's facets
+(`dms:UnpackPending`, `dms:UnpackLog`, `dms:EInvoicePending`,
+`dms:EInvoiceLog`) and the failure types the kernel attaches
+(`dms:UnpackPendingFailure`, `dms:EInvoicePendingFailure`). A right only on
+such a type moves no document. Images and parts follow their whole. The module's own
 carrier `system` holds `place` and `remove` on every type (profile `keeper`,
 since 0.7.0-alpha.17). A document with a type of another module other than a
 task is refused before anything moves (`dms.foreign_type`); the module reads

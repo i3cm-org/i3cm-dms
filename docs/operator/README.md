@@ -45,6 +45,7 @@ render and unpack documents.
 | 0.7.0-alpha.20 (pre-release) | **0.13.0-beta.2 or later** (`minKernel` 0.13.0-beta.2 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.21 (pre-release) | **0.13.0-beta.2 or later** (`minKernel` 0.13.0-beta.2 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.22 (pre-release) | **0.13.0-beta.2 or later** (`minKernel` 0.13.0-beta.2 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.7.0-alpha.23 (pre-release) | **0.13.0-beta.3 or later** (`minKernel` 0.13.0-beta.3 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -123,6 +124,25 @@ room.
 4. Frozen channels and frozen documents are left as they are.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
+
+## Upgrading to 0.7.0-alpha.23
+
+Needs kernel 0.13.0-beta.3 or later.
+
+From 0.7.0-alpha.22: upgrade the kernel to 0.13.0-beta.3 or later first, then the module. No data
+changes, no new `upgradeStock` step and no change of profiles; the module sync records the four
+facets without `@movesWithHost` (no data is touched).
+
+- **Moving needs the right on one original type.** Kernel 0.13.0-beta.3 asks `place` and `remove`
+  on `*` or on one type an object has carried since its creation; attached types, facets and
+  failure types go along. The module's carrier holds both on `*`, so its moves are unchanged. An
+  account or another module's carrier that moves documents of `dms` itself (the kernel's `move`,
+  `releaseFromChannel`, `returnToChannel`, a module moving its own documents before
+  `alignRooms`) needs the right on `dms:Document`, on the module's own subtype or on `*`; a right
+  only on a type attached later no longer moves a document.
+- **Drones name work lists with the module.** A lock by filter or the events of a filter with a
+  name without its module (`@unpack`) answer 400 `filter.unknown` on that kernel; use
+  `@dms:unpack` (or `dms:unpack`), as the drone contract does.
 
 ## Upgrading to 0.7.0-alpha.22
 

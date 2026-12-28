@@ -104,8 +104,9 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   go by its own fields. Emptying the mark empties it too.
 - `dms:UnpackPending` (since 0.7.0): attached to an archive that is to be
   unpacked; `sha256` (indexed) names the content to unpack. A work type that
-  holds the archive open for freezing (`@noFreeze`), moves with it
-  (`@movesWithHost`) and is a processing type of the kernel (`@retries(3)`,
+  holds the archive open for freezing (`@noFreeze`), moves with it (an
+  attached type; until 0.7.0-alpha.22 marked `@movesWithHost`, which kernel
+  0.13.0-beta.3 no longer needs) and is a processing type of the kernel (`@retries(3)`,
   `@failureContext("unpack")`): the kernel generates
   `dms:UnpackPendingFailure`, attaches it after the last failed attempt and
   alone writes it. Attached with new content, by `retry` and by
@@ -140,11 +141,12 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   `dms:UnpackPendingFailure` it carries (clerks and the carrier have it);
   freezing one needs `freeze` on each explicit type it carries, so a module
   that freezes documents of `dms` needs `freeze` on `dms:UnpackLog` (and on
-  `dms:UnpackPendingFailure`) as well; moving one needs `place`/`remove` on the
-  failure type (the work type and the log move with their host).
+  `dms:UnpackPendingFailure`) as well; moving one needs `place`/`remove` only
+  on `dms:Document` (or `*`): since kernel 0.13.0-beta.3 the work type, the log
+  and the failure type, attached later, move with their host.
 - `dms:EInvoicePending` (since 0.7.0-alpha.15, first form): attached to a
   document, `einvoiceSha256`: work to do, read the e-invoice in the content with this
-  hash. `@noFreeze`, `@movesWithHost`, `@retries(3)`, failure context
+  hash. `@noFreeze`, `@retries(3)`, failure context
   `dms:einvoice` (failure type `dms:EInvoicePendingFailure`). Attached by the
   content hook in a channel whose `einvoiceDetection` is `true`, to documents
   of `application/xml`, `text/xml` and `application/pdf`, and by `retry` with

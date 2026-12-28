@@ -245,8 +245,8 @@ not removed.
   Whatever lies in `dms-nobody` is read by every account with an assignment of `channelReader`
   (or the deprecated `sourceReader`) without a room. If something ends up there, `file` cannot
   take it out (it refuses `dms-nobody` as `from`): a clerk deletes it, or an account that holds
-  `place` and `remove` for each explicit type of the object (`dms:Document`, and `dms:Rendition`
-  or `dms:UnpackAttempt` when a record of an earlier version is attached) moves it; in practice the
+  `place` and `remove` on `*` or on one type the object was created with (`dms:Document`; since
+  kernel 0.13.0-beta.3 attached types such as an old record go along) moves it; in practice the
   tenant administrator holds them. The call is `POST /v1/objects/{id}/move` with
   `Content-Type: application/json` and `{"room": "<room id>", "from": "<dms-nobody id>"}`.
 - **Never put anything but the records into `dms-work`.** The module keeps only its records and

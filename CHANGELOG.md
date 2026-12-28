@@ -4,6 +4,35 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.23 (2026-12-27)
+
+Needs kernel 0.13.0-beta.3 or later (`minKernel` 0.13.0-beta.3; an earlier kernel refuses the
+package with `module.kernel_too_old`). No data changes, no new `upgradeStock` step and no change
+of profiles or operations; CI checks against the tag v0.13.0-beta.3.
+
+### Changed
+
+- **Runs on the move rule of kernel 0.13.0-beta.3.** Since that kernel `place`, `remove` and
+  `move` ask the right on `*` or on one type the object has carried since its creation; types
+  attached later, facets and failure types go along without a right of their own. The module's
+  carrier holds `place` and `remove` on `*` as before, so every move of the module (`file`, the
+  channel's filing rule, the loose objects following their whole, `alignRooms`, moving a channel,
+  `upgradeStock`, `deleteChannel`) works as before; which documents it moves is still decided by
+  its own checks. For a module that calls `releaseFromChannel`, `returnToChannel` or moves its own
+  documents before `alignRooms`, the kernel now asks its carrier for the right on one original
+  type of the document (`dms:Document` for a plain document, its own type for its subtype), no
+  longer on every explicit type: a right only on a type attached later no longer moves a
+  document.
+- **`@movesWithHost` is gone from the module's facets** (`dms:UnpackPending`, `dms:UnpackLog`,
+  `dms:EInvoicePending`, `dms:EInvoiceLog`): kernel 0.13.0-beta.3 gives the mark no effect, and
+  typecat warns about it (`movesWithHost.no_effect`). The facets still move with their document,
+  now by the kernel's rule.
+- **Named filters with their module.** Kernel 0.13.0-beta.3 answers a lock by filter and the
+  events of a filter whose name lacks its module (`@unpack` instead of `@dms:unpack`) with 400
+  `filter.unknown`. The module's code, its catalog and the contracts already name every filter
+  with its module (`@dms:<list>`, `@tasks:open`); a test now keeps it so. Drones that lock or
+  follow a work list by its short name must use the full name.
+
 ## 0.7.0-alpha.22 (2026-12-26)
 
 Needs kernel 0.13.0-beta.2 or later, as 0.7.0-alpha.21 (`minKernel` unchanged). No schema change.

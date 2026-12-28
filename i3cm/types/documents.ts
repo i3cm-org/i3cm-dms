@@ -1,4 +1,4 @@
-import { ns, defaultView, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, noClone, notClonable, weak, movesWithHost, retries, failureContext, indexed, searchable, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, Struct, AnyObject } from "@i3cm/lib";
+import { ns, defaultView, hasContent, texts, derivedTexts, noGrep, noSearch, noFreeze, noClone, notClonable, weak, retries, failureContext, indexed, searchable, partOf, inheritsRights, requires, Ref, LocalDate, DateTime, Int, Enum, Struct, AnyObject } from "@i3cm/lib";
 import { Carrier, Room } from "@i3cm/base";
 
 /**
@@ -327,7 +327,7 @@ export class UnpackAttempt {
  * `dms:UnpackPendingFailure` (failure context `dms:unpack`), and the archive leaves the filter until
  * the failure is resolved through the kernel's failure list.
  */
-@ns("dms") @requires(Document) @noFreeze @movesWithHost @retries(3) @failureContext("unpack")
+@ns("dms") @requires(Document) @noFreeze @retries(3) @failureContext("unpack")
 export class UnpackPending {
   @indexed sha256!: string;
 }
@@ -352,7 +352,7 @@ export class UnpackPending {
  *   free-text note as `archive.encrypted` or `archive.limit` when it named one of them, else as
  *   `legacy.note`; the text itself is not kept.
  */
-@ns("dms") @requires(Document) @movesWithHost @noClone
+@ns("dms") @requires(Document) @noClone
 export class UnpackLog {
   sha256!: string;
   tool!: string;
@@ -382,7 +382,7 @@ export class UnpackLog {
  * attribute without its type resolves it through all attachable types, so the names are unique
  * across the system.
  */
-@ns("dms") @requires(Document) @noFreeze @movesWithHost @retries(3) @failureContext("einvoice")
+@ns("dms") @requires(Document) @noFreeze @retries(3) @failureContext("einvoice")
 export class EInvoicePending {
   @indexed einvoiceSha256!: string;
 }
@@ -398,7 +398,7 @@ export class EInvoicePending {
  * - `einvoiceNotes`: what the drone noted, each with a `code` (such as `einvoice.none`,
  *   `einvoice.invalid`) and optionally a `path`, an `id` and a `count`.
  */
-@ns("dms") @requires(Document) @movesWithHost @noClone
+@ns("dms") @requires(Document) @noClone
 export class EInvoiceLog {
   einvoiceSha256!: string;
   @indexed einvoiceOutcome!: Enum<"found" | "none" | "failed">;

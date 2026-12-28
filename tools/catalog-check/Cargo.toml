@@ -9,9 +9,9 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-# the kernel the module is checked against (tag v0.13.0-beta.2, its commit); keep it equal to
+# the kernel the module is checked against (tag v0.13.0-beta.3, its commit); keep it equal to
 # kernel-ref in ci.yml
-i3cm-core = { git = "https://github.com/i3cm-org/i3cm-base", rev = "dd0639037c6014cce94345495e660ac6baec34cb" }
+i3cm-core = { git = "https://github.com/i3cm-org/i3cm-base", rev = "be7841d760b1fa8b6bc3101921a06ed3f8d75d4b" }
 serde_json = "1"
 
 [workspace]

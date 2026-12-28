@@ -32,8 +32,8 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.7.0-alpha.22`, a
-pre-release that **requires kernel 0.13.0-beta.2 or later** (`minKernel` 0.13.0-beta.2 and the
+**Version and kernel.** This branch holds module version `0.7.0-alpha.23`, a
+pre-release that **requires kernel 0.13.0-beta.3 or later** (`minKernel` 0.13.0-beta.3 and the
 kernel feature `weak-references`; an earlier kernel refuses the package with
 `module.kernel_too_old`) and the module interface
 `i3cm:module@0.13.0` (see [docs/operator/README.md](docs/operator/README.md)); the released
@@ -163,8 +163,8 @@ removed. Up to 0.7.0-alpha.2 the readers of a scan source held
   document there through the kernel's API. Whatever lies there would be read by
   every account with an assignment of `channelReader` without a room. `file`
   cannot take it out again: delete it, or move it with an account that holds
-  `place` and `remove` for each explicit type of the object (`dms:Document`, and
-  and `dms:Rendition` or `dms:UnpackAttempt` when an old record is attached); in practice
+  `place` and `remove` on `*` or on one type the object was created with (`dms:Document`;
+  since kernel 0.13.0-beta.3 attached types go along); in practice
   the tenant administrator holds them. The call is
   `POST /v1/objects/<id>/move` with `Content-Type: application/json` and
   `{"room": "<room id>", "from": "<dms-nobody id>"}`.
