@@ -295,3 +295,36 @@ fn the_part_hooks_are_declared() {
         .unwrap();
     assert!(delete < parts && parts < pending, "{delete} {parts} {pending}");
 }
+
+/// A document deleted with a whole of another reference (a kernel folder, say: the kernel runs
+/// its delete hooks with `deletedWith`) is held to the module's own rule for deleting a document,
+/// as when it is deleted by name: the right on the whole does not delete it, nobody is left to
+/// the kernel.
+#[test]
+fn a_document_deleted_with_a_whole_needs_the_right_on_the_document() {
+    let facets = facets();
+    let params = json!({ "phase": "before", "on": "delete", "type": "dms:Document", "id": DOC_ID,
+                         "deletedWith": WHOLE_ID, "op": { "op": "delete", "id": WHOLE_ID } });
+    let delete = |caller: &Fake| {
+        crate::content::guard_delete(
+            caller,
+            &|id: &str| crate::Host::get(&facets, id),
+            &|| Ok(vec![CARRIER_ACCOUNT.to_string()]),
+            &params,
+        )
+    };
+    let folder_admin = Fake {
+        me: "acct-folders".into(),
+        may: vec!["delete@base:Folder".into()],
+        ..Fake::default()
+    };
+    let e = delete(&folder_admin).unwrap_err();
+    assert_eq!(error_id(&e), "rights.denied", "{e}");
+    let stranger = Fake {
+        me: "acct-stranger".into(),
+        ..Fake::default()
+    };
+    assert_eq!(error_id(&delete(&stranger).unwrap_err()), "rights.denied");
+    assert!(delete(&clerk()).is_ok());
+    assert!(delete(&carrier()).is_ok());
+}

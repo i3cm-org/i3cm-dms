@@ -4,6 +4,39 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.32 (2026-12-29)
+
+Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no change for drones.
+
+### Security
+
+- A channel with readers could be deleted together with a whole it had been linked to as a part
+  through a reference that is not the module's own (a kernel folder, say), by someone who cannot
+  see the channel at all. The channel went, its room stayed, and its readers kept their
+  `dms:channelReader` assignment at that room. The module's delete check left a caller who cannot
+  see the channel to the kernel, expecting it to refuse; when a channel goes along with a whole,
+  the kernel only checks the rights on the whole. A channel deleted along with a whole is now
+  never left to the kernel: a channel with readers is refused for everyone but the module
+  (`dms.channel_managed`, 409; the kernel answers its generic refusal of a part's delete to a
+  caller who cannot read the channel), as a direct delete is. A document deleted along with a
+  whole was already held to the module's own rule (`delete@dms:Document`).
+- This needs a kernel that runs the delete checks of the parts deleted with a whole, announced
+  for the kernel's next pre-release. On earlier kernels such a delete runs no check of the module
+  for the parts at all (see 0.7.0-alpha.31, "Known limit").
+- Attaching a kernel type (a folder) to a channel and linking the channel as its part cannot be
+  refused by the module: the kernel runs no module check for it. The delete check above covers
+  what such a link could be used for. Attaches of other modules' types that make a channel a part
+  (a task with a parent, for example) are left as they are, since they are used.
+
+### Fixed
+
+- A channel admin could name the same account or group twice in `channelReaders` (two links, also
+  in one order). Ending one of the two links took the reader's `dms:channelReader` assignment
+  away while the other link still named it. A second link of a reader already named is now
+  refused (`dms.channel_managed`, 409, "a reader of the channel already"), and the assignment ends
+  only with the last link that names the reader. `deleteChannel` and `upgradeStock` handle a
+  reader named twice by an earlier version once.
+
 ## 0.7.0-alpha.31 (2026-12-29)
 
 Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no change for drones.

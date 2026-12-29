@@ -1094,6 +1094,11 @@ errors in the client contract
   `dms:channelReader` only, which the carrier holds. An existing assignment
   of the profile, holder and room (without
   `profileRooms`) is not made twice. A channel without a room grants nothing.
+  Since 0.7.0-alpha.32 an unlink ends the assignments only once no link of
+  `channelReaders` names the reader any more (a reader linked twice by an
+  earlier version keeps them while one link stays); `deleteChannel` and the
+  step `readers` of `upgradeStock` unlink such a reader once (the unlink by
+  target ends every link to it).
   Finding the module's assignments reads every assignment of the holder: the
   kernel's filters cannot name a holder or a room by id.
 - **Guards** (`guardChannel`, phase `before`): links of `channelReaders` only
@@ -1103,7 +1108,15 @@ errors in the client contract
   `dms:Document.source` only by the module's carriers; a delete of a channel with readers only by the module's
   carriers (`deleteChannel`), since a hook cannot write when
   an object is deleted. A caller who can neither read nor write the object nor
-  create such objects where it lies is left to the kernel's own answer.
+  create such objects where it lies is left to the kernel's own answer, except
+  (since 0.7.0-alpha.32) on the delete of a channel deleted with a whole
+  (`deletedWith` set, on kernels that run the delete hooks of parts): the kernel
+  checks the rights on the whole only, so a channel with readers is refused for
+  every caller but the module's carriers. Since 0.7.0-alpha.32 a link of
+  `channelReaders` to an account or group the channel lists already is refused
+  (`dms.channel_managed`, "a reader of the channel already"; read as `system`
+  with the order so far, through the end when the view truncates it); the
+  module's carriers are not asked (their steps read the readers first).
   Since 0.7.0-alpha.30 the carriers' links at ends that take one target are checked too: a link
   at `channel`, `source` or `releasedFrom` of a document, at `channelRoom` of a channel, or to a
   room that is another channel's room is refused (`dms.channel_managed`, "holds one already")
@@ -2855,7 +2868,7 @@ next step) and `status` (the HTTP status).
 | `dms.referenced` | 409 | since 0.7.0-alpha.16: `deleteChannel`: live references point at the channel or its room (`params.count` the referencing objects the caller may read, `params.moreHidden` when there are others, none named); whoever holds such a reference ends it |
 | `dms.open_tasks` | 409 | since 0.7.0-alpha.21, `retry` (`render`, `unpack`): the call would delete images or parts that carry open tasks (`params.id`, `params.objects` the first 10 the caller may read, `params.count`, `params.moreHidden`); nothing is deleted. Whoever works on a task closes it, or detaches `tasks:Task` from the object, then call again |
 | `dms.document_managed` | 409 | since 0.6.0-alpha.5: a create or update of a document that sets or empties `contentPending`, by anyone but the module's carriers (hook `guardDocument`); since 0.7.0-alpha.31 also a link of an existing object at `container` of a document or `document` of an image (`params.what` the end), and an attach of a document or image type to an existing object of another type (`params.what` the type), by anyone but the module's carriers (see "Parts") |
-| `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes`, `ingestRooms` or (since 0.7.0-alpha.6) `formerRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
+| `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes`, `ingestRooms` or (since 0.7.0-alpha.6) `formerRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers; since 0.7.0-alpha.32 also a link of a reader the channel's `channelReaders` lists already, and the delete of a channel with readers deleted along with a whole |
 | `dms.not_in_channel` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`: the document is linked to no channel (`params.id`), also at a second call |
 | `dms.in_channel` | 409 | since 0.7.0-alpha.4, `returnToChannel`: the document is linked to a channel already (`params.id`, `params.channel`); release it first |
 | `dms.not_released` | 409 | since 0.7.0-alpha.4, `returnToChannel`: the document was not released from `channel` (`params.id`; `params.channel`, the channel it was released from, when the caller may read it) |

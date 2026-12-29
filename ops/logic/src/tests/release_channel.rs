@@ -166,9 +166,11 @@ fn the_readers_assignments_end_while_the_room_is_linked() {
     let ops = s.ops();
     let at = |end: &str| ops.iter().position(|o| o["op"] == "unlink" && o["end"] == end).unwrap();
     assert!(at("channelReaders") < at("channelRoom"));
-    // the hook as it runs after that unlink: the channel still links its room
+    // the hook as it runs after that unlink: the channel still links its room, no longer the reader
+    let mut after_unlink = full_channel();
+    after_unlink["references"]["channelReaders"] = json!([]);
     let mut grantor = Fake::new(json!({ "id": "unused", "types": [] }))
-        .with(CH, full_channel())
+        .with(CH, after_unlink)
         .with("g1", json!({ "id": "g1", "types": [{ "type": "base:Group" }], "references": { "assignments": ["a1"] } }))
         .with(
             "a1",

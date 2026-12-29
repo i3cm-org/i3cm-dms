@@ -262,7 +262,11 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> R
             "live objects still point at the channel or its room (a task that concerns it, for example): whoever holds such a reference ends it, then delete the channel again",
         ));
     }
-    let readers = all_ends(system, id, &view, crate::END_CHANNEL_READERS)?;
+    // a reader linked twice (an earlier version let a second link through) is unlinked once: the
+    // unlink by target ends every link to it
+    let mut readers = all_ends(system, id, &view, crate::END_CHANNEL_READERS)?;
+    let mut seen = std::collections::HashSet::new();
+    readers.retain(|r| seen.insert(r.clone()));
     let mut ops: Vec<Value> = readers
         .iter()
         .map(|r| json!({ "op": "unlink", "id": id, "end": crate::END_CHANNEL_READERS, "target": r }))

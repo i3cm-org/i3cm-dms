@@ -137,6 +137,10 @@ pub fn missing(reader: &dyn Host, id: &str, view: &Value) -> Result<Vec<String>,
     };
     let mut out = vec![];
     for r in all_ends(reader, id, view, END_CHANNEL_READERS)? {
+        // a reader linked twice (an earlier version let a second link through) is named once
+        if out.contains(&r) {
+            continue;
+        }
         if reader.get(&r).is_ok() && assignments_at(reader, &r, &room, CHANNEL_READER)?.is_empty() {
             out.push(r);
         }
@@ -151,7 +155,8 @@ pub fn missing(reader: &dyn Host, id: &str, view: &Value) -> Result<Vec<String>,
 ///   Then every assignment of it to the deprecated `dms:sourceReader` there ends (also one an
 ///   administrator made): the reader reads on under `dms:channelReader`;
 /// - a reader unlinked: the module's assignments of it there end (`dms:channelReader`, and
-///   `dms:sourceReader` of an earlier version).
+///   `dms:sourceReader` of an earlier version), once no link names it any more (an earlier version
+///   let a second link of the same reader through; `guardChannel` refuses it since 0.7.0-alpha.32).
 ///
 /// The room is linked only by the module's code, before any reader (`createChannel`); the
 /// lifecycle hook links no readers, so it grants nothing. The view is read as `grantor`, which
@@ -186,7 +191,10 @@ pub fn keep_readers(grantor: &dyn Host, system: &dyn Host, params: &Value) -> Re
                 revoked += end(grantor, &room, other, SOURCE_READER, false)?;
             }
         }
-        // a reader removed loses the module's assignments at every room the channel lists
+        // a reader removed loses the module's assignments at every room the channel lists, once
+        // no link names it any more (a reader linked twice by an earlier version keeps them while
+        // one link stays)
+        "unlink" if all_ends(grantor, id, &view, END_CHANNEL_READERS)?.iter().any(|r| r == other) => {}
         "unlink" => {
             for room in listed(&view, crate::END_CHANNEL_ROOM) {
                 revoked += revoke(grantor, &room, other, CHANNEL_READER)?;
@@ -198,6 +206,7 @@ pub fn keep_readers(grantor: &dyn Host, system: &dyn Host, params: &Value) -> Re
     // a reader removed from the channel is removed from the scan source's former list as well, so
     // that the upgrade does not name it again
     if on == "unlink"
+        && !all_ends(grantor, id, &view, END_CHANNEL_READERS)?.iter().any(|r| r == other)
         && let Ok(full) = system.get(id)
         && has_type(&full, crate::SCAN_SOURCE)
         && crate::view::all_ends(system, id, &full, crate::END_READERS)?

@@ -2132,7 +2132,11 @@ fn readers_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
     let Some(room) = crate::channel::Channel::of(view).and_then(|c| c.room) else {
         return Ok(false);
     };
-    let named = all_ends(system, id, view, crate::END_CHANNEL_READERS)?;
+    // a reader linked twice (an earlier version let a second link through) counts once: the
+    // unlink by target ends every link to it
+    let mut named = all_ends(system, id, view, crate::END_CHANNEL_READERS)?;
+    let mut seen = std::collections::HashSet::new();
+    named.retain(|r| seen.insert(r.clone()));
     // decided only on what was read: a read that fails fails the step for this channel (and marks
     // it), never makes it "adopted"
     let in_dms = crate::channel::dms_room_checked(system, &room)?;

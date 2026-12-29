@@ -1779,7 +1779,8 @@ pub fn dms_room_checked(host: &dyn Host, room: &str) -> Result<bool, String> {
 ///
 /// It also guards, at the same rule for callers who cannot see the object, the links
 /// `channelReaders` (only a channel admin, `create@dms:Channel` at the module room; a link only at
-/// a channel whose room the module made, [`is_dms_room`]) and `dms:Document.channel`, the
+/// a channel whose room the module made, [`is_dms_room`], and only of an account or group not
+/// listed there yet) and `dms:Document.channel`, the
 /// deprecated `dms:Document.source` and `dms:Channel.channelReleased` (at both its ends; only the
 /// module's carriers).
 ///
@@ -1788,6 +1789,10 @@ pub fn dms_room_checked(host: &dyn Host, room: &str) -> Result<bool, String> {
 /// answer whether the end is taken or not (so the answer tells nothing about the object), or, left
 /// to the kernel, gets the kernel's refusal (its rights check asks `write` on the holder's type,
 /// which such a caller lacks).
+///
+/// On `delete` a channel with readers is refused for anyone but the module's carriers (it goes
+/// through `deleteChannel`); a channel deleted as a part of a whole (`deletedWith`) is never left
+/// to the kernel, which checks the rights on the whole only.
 ///
 /// One exception for creates: the carrier of another module (`base:Registered` key
 /// `<module>:<carrier>`, the module not `dms`) may create a new object of a type of its own
@@ -1867,25 +1872,47 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
         if !admin {
             return Err(readers_managed("naming the readers of a channel needs dms:channelAdmin"));
         }
-        if on == "link"
-            && !system
-                .get(id)
-                .ok()
-                .and_then(|v| Channel::of(&v))
+        if on == "link" {
+            let view = system.get(id).ok();
+            if !view
+                .as_ref()
+                .and_then(Channel::of)
                 .and_then(|c| c.room)
                 .is_some_and(|r| is_dms_room(system, &r))
-        {
-            return Err(readers_managed(
-                "readers are named only at a channel with a room made by dms; who reads an adopted channel is answered by the module that owns it",
-            ));
+            {
+                return Err(readers_managed(
+                    "readers are named only at a channel with a room made by dms; who reads an adopted channel is answered by the module that owns it",
+                ));
+            }
+            // a reader is named once: a second link would leave it listed after the first one ends,
+            // without its assignment (the hook sees the links the order made so far)
+            let other = params.get("other").and_then(Value::as_str).unwrap_or("");
+            if let Some(v) = &view
+                && crate::view::all_ends(system, id, v, crate::END_CHANNEL_READERS)?
+                    .iter()
+                    .any(|r| r == other)
+            {
+                return Err(error(
+                    "dms.channel_managed",
+                    "this account or group is a reader of the channel already",
+                    json!({ "what": "channelReaders", "hint": "a reader is named once; the link that names it is in the channel's channelReaders" }),
+                ));
+            }
         }
         return ok;
     }
     match on {
         // a hook cannot write when an object is deleted: a channel with readers goes through
         // deleteChannel, which ends the readers' links (and assignments) first
+        //
+        // A part deleted with its whole (`deletedWith` set: the kernel runs the delete hooks of
+        // the parts it takes along) is never left to the kernel: it checks the rights on the whole
+        // only, so a caller who cannot see the channel would delete it, and leave its readers'
+        // assignments at its room. Such a caller is refused as anyone else (the kernel answers
+        // `delete.part_refused` without naming the part when the caller cannot read it).
         "delete" => {
-            if for_the_kernel() {
+            let with_a_whole = params.get("deletedWith").and_then(Value::as_str).is_some_and(|w| !w.is_empty());
+            if !with_a_whole && for_the_kernel() {
                 return ok;
             }
             let has_readers = system.get(id).is_ok_and(|v| !listed(&v, crate::END_CHANNEL_READERS).is_empty());

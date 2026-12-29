@@ -156,6 +156,8 @@ fn two_rooms_grant_nothing_and_revoke_at_both() {
         json!({ "granted": 0, "revoked": 0 })
     );
     assert!(f.orders.borrow().is_empty());
+    // after the unlink the channel no longer lists the reader
+    two["references"]["channelReaders"] = json!([]);
     let f = host(vec![
         two,
         holder("g1", &["a1", "a2", "a3"]),
@@ -578,6 +580,114 @@ fn a_channel_with_readers_is_deleted_only_by_the_module() {
     assert!(guard_channel(&admin, &empty, &carriers(), &p).is_ok());
     assert!(guard_channel(&writer("acct-dms-system", &[], &[]), &system, &carriers(), &p).is_ok());
     assert!(guard_channel(&writer("acct-stranger", &[], &[]), &system, &carriers(), &p).is_ok());
+}
+
+/// A channel deleted with a whole (the kernel runs its delete hooks with `deletedWith`, the part
+/// hanging at the whole over a reference that is not the module's): the kernel checks the rights on
+/// the whole only, so nobody is left to it. A channel with readers is refused for a caller who
+/// cannot see it as for one who can; the module's carrier passes; a channel without readers goes.
+/// Deleted by name, a stranger is still left to the kernel.
+#[test]
+fn a_channel_with_readers_deleted_with_a_whole_is_refused() {
+    let whole = "w-folder";
+    let p = json!({ "phase": "before", "on": "delete", "type": "dms:Channel", "id": CH, "deletedWith": whole,
+                    "op": { "op": "delete", "id": whole } });
+    let system = host(vec![channel(&["g1"], Some(ROOM), false)]);
+    let clerk = writer("acct-clerk", &["delete@dms:Document"], &[]);
+    let admin = writer("acct-root-admin", &["write@dms:Channel"], &[(CH, "read@dms:Channel")]);
+    for caller in [&clerk, &admin, &writer("acct-stranger", &[], &[])] {
+        let e = guard_channel(caller, &system, &carriers(), &p).unwrap_err();
+        assert!(
+            e.contains("\"dms.channel_managed\"") && e.contains("deleteChannel"),
+            "{}: {e}",
+            caller.me
+        );
+    }
+    assert!(guard_channel(&writer("acct-dms-system", &[], &[]), &system, &carriers(), &p).is_ok());
+    let empty = host(vec![channel(&[], Some(ROOM), false)]);
+    assert!(guard_channel(&clerk, &empty, &carriers(), &p).is_ok());
+    // an empty `deletedWith` is no cascade
+    let mut named = p.clone();
+    named["deletedWith"] = json!(null);
+    named["op"]["id"] = json!(CH);
+    assert!(guard_channel(&clerk, &system, &carriers(), &named).is_ok());
+    named["deletedWith"] = json!("");
+    assert!(guard_channel(&clerk, &system, &carriers(), &named).is_ok());
+}
+
+/// A reader is named once: a second link of the same account or group is refused, also the second
+/// of two links in one order (the hook sees the first); another reader passes. The module's
+/// carrier is not asked (its own steps read the readers first).
+#[test]
+fn a_reader_is_not_linked_twice() {
+    let admin = writer("acct-admin", &["write@dms:Channel"], &[(MODULE, "create@dms:Channel")]);
+    let listed = host(vec![channel(&["g1"], Some(ROOM), false)]);
+    let e = guard_channel(&admin, &listed, &carriers(), &link_readers("link")).unwrap_err();
+    assert!(
+        e.contains("\"dms.channel_managed\"") && e.contains("a reader of the channel already") && e.contains("channelReaders"),
+        "{e}"
+    );
+    // one order with two links of g1: the first passes on the state before, the second sees it
+    let before = host(vec![channel(&[], Some(ROOM), false)]);
+    assert!(guard_channel(&admin, &before, &carriers(), &link_readers("link")).is_ok());
+    assert!(guard_channel(&admin, &listed, &carriers(), &link_readers("link")).is_err());
+    // another reader, an unlink, the module's carrier
+    let other = host(vec![channel(&["g2"], Some(ROOM), false)]);
+    assert!(guard_channel(&admin, &other, &carriers(), &link_readers("link")).is_ok());
+    assert!(guard_channel(&admin, &listed, &carriers(), &link_readers("unlink")).is_ok());
+    assert!(guard_channel(&writer("acct-dms-system", &[], &[]), &listed, &carriers(), &link_readers("link")).is_ok());
+    // readers beyond the page the view lists are read through the end
+    let mut many = channel(&["g2"], Some(ROOM), false);
+    many["referencesTruncated"] = json!(["channelReaders"]);
+    let mut truncated = host(vec![many]);
+    truncated
+        .ends_of
+        .insert((CH.into(), "channelReaders".into()), vec!["g2".into(), "g1".into()]);
+    assert!(guard_channel(&admin, &truncated, &carriers(), &link_readers("link")).is_err());
+}
+
+/// A reader linked twice (an earlier version let the second link through) keeps the module's
+/// assignment while one link stays; it goes with the last one, and the scan source's former list
+/// keeps it until then.
+#[test]
+fn a_reader_listed_twice_keeps_its_assignment_until_the_last_link_ends() {
+    let mut still = channel(&["g1"], Some(ROOM), true);
+    still["references"]["readers"] = json!(["g1"]);
+    let f = host(vec![
+        still,
+        holder("g1", &["a1"]),
+        assignment("a1", CHANNEL_READER, ROOM, Some("module:dms")),
+    ]);
+    assert_eq!(
+        keep_readers(&f, &f, &hook("unlink", "g1")).unwrap(),
+        json!({ "granted": 0, "revoked": 0 })
+    );
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+    let f = host(vec![
+        channel(&[], Some(ROOM), false),
+        holder("g1", &["a1"]),
+        assignment("a1", CHANNEL_READER, ROOM, Some("module:dms")),
+    ]);
+    assert_eq!(keep_readers(&f, &f, &hook("unlink", "g1")).unwrap()["revoked"], 1);
+}
+
+/// `deleteChannel` unlinks a reader linked twice once (the unlink by target ends every link to
+/// it), and `missing` names it once.
+#[test]
+fn a_reader_listed_twice_is_unlinked_and_named_once() {
+    let system = host(vec![channel(&["g1", "g1"], Some(ROOM), false)]);
+    let out = delete_channel(&admin(), &system, &json!({ "id": CH })).unwrap();
+    assert_eq!(out["readers"], 1);
+    let unlinks = system.orders.borrow()[0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["op"] == "unlink")
+        .count();
+    assert_eq!(unlinks, 1);
+    let v = channel(&["g1", "g1"], Some(ROOM), false);
+    let f = host(vec![v.clone(), holder("g1", &[])]);
+    assert_eq!(missing(&f, CH, &v).unwrap(), vec!["g1".to_string()]);
 }
 
 fn with_parent(mut refs: Value) -> Value {
