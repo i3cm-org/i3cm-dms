@@ -6,10 +6,11 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 ## 0.8.0-alpha.1 (unreleased)
 
-Built on the kernel's rooms with kinds, seats and folders, which no kernel release names yet:
-the package needs the kernel features `room-kinds`, `seats`, `folders` and `folder-supertype` (a kernel without them
-refuses it with `module.kernel_feature_missing`); `minKernel` stays 0.13.0-beta.3 until a kernel
-release names them. What the module uses of the kernel, and what the kernel does not offer yet,
+Built on the kernel's rooms with kinds, seats and folders: **needs kernel 0.13.0-beta.5 or
+later** (`minKernel` 0.13.0-beta.5; an earlier kernel refuses the package with
+`module.kernel_too_old`) and the kernel features `room-kinds`, `seats`, `folders` and
+`folder-supertype` (a kernel without them refuses it with `module.kernel_feature_missing`). CI
+checks against the tag v0.13.0-beta.5. What the module uses of the kernel, and what the kernel does not offer yet,
 is listed in [docs/developer/pending-kernel-api.md](docs/developer/pending-kernel-api.md). There
 is no way back to an earlier version after the update (a room's kind cannot be taken back): back
 up the tenant first.
@@ -103,10 +104,8 @@ Known limits of this pre-release (the kernel does not offer these yet):
   `dms:sourceReader` that the update kept at the channel's room, as the carrier `readers`, in the
   same order as the delete of the room (it now impersonates `system` and `readers`).
 - The deprecated `readerGrantor` reads `base:Account` (for `deactivated`, in the upgrade hook).
-- A clerk is asked as `create@dms:Binder` at the room, as before. Kernel builds without the fix
-  of `may` for folder types (commit `c6bf6522`, in the 0.13.0-beta.5 builds that include it)
-  answer that `false` for every clerk, since binders are folders; on them `file`, `retry`,
-  `sweepRecords` and `upgradeStock` refuse clerks.
+- A clerk is asked as `create@dms:Binder` at the room, as before (kernel 0.13.0-beta.5 answers
+  `may` for folder types right).
 - `dms:channelAdmin` reads the rooms in the module room (`read` on `base:Room` at `dms`), so that
   a channel admin without an administrator's role reads the seats of a channel's room
   (`GET /v1/rooms/{room}/seats`); before, that answered `object.not_found`.

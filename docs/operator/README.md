@@ -55,6 +55,7 @@ render and unpack documents.
 | 0.7.0-alpha.30 (pre-release) | **0.13.0-beta.3 or later** (`minKernel` 0.13.0-beta.3 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.31 (pre-release) | **0.13.0-beta.3 or later** (`minKernel` 0.13.0-beta.3 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.32 (pre-release) | **0.13.0-beta.3 or later** (`minKernel` 0.13.0-beta.3 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.8.0-alpha.1 (unreleased) | **0.13.0-beta.5 or later** (`minKernel` 0.13.0-beta.5 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders` and `folder-supertype`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -136,8 +137,8 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 
 ## Upgrading to 0.8.0-alpha.1 (unreleased)
 
-Needs a kernel with the features `room-kinds`, `seats`, `folders` and `folder-supertype` (the
-package is refused otherwise); there is no way back after the update, so back up the tenant
+Needs kernel 0.13.0-beta.5 or later, with the features `room-kinds`, `seats`, `folders` and
+`folder-supertype` (the package is refused otherwise): upgrade the kernel first; there is no way back after the update, so back up the tenant
 first. The step `binders` of `upgradeStock` must have run through under 0.7.
 
 Binders become folders of the kernel by themselves: the kernel's module sync moves each binder's

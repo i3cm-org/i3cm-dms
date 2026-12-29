@@ -382,7 +382,7 @@ fn profiles_have_no_conditions() {
         crate::PLACEHOLDER_ROOM
     )));
     // placeholder until the kernel tag with room kinds exists (see the comment in module.ts)
-    assert!(flat.contains(r#"version: "0.8.0-alpha.1", minKernel: "0.13.0-beta.3""#));
+    assert!(flat.contains(r#"version: "0.8.0-alpha.1", minKernel: "0.13.0-beta.5""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
     assert!(cargo.contains(r#"version = "0.8.0-alpha.1""#), "workspace version");
     // the profiles of seats name no fixed room and are no data profiles (the kernel refuses both
@@ -747,15 +747,12 @@ fn the_kernel_versions_agree() {
         ci.contains(&format!("the tag {tag} (commit {})", &rev[..7])),
         "ci.yml names the commit of {tag} that tools/catalog-check uses ({rev})"
     );
-    // the WIT copy is the tag's, or, while no kernel release names the features of rooms with
-    // kinds, seats and folders, one of the kernel's development line after the tag
+    // the WIT copy is the tag's
     let wit = include_str!("../../wit/module.wit");
-    let mut head = wit.lines();
-    let (first, second) = (head.next().unwrap(), head.next().unwrap());
+    let first = wit.lines().next().unwrap();
     assert!(
-        first.contains(&format!("at the tag {tag} (commit {rev})"))
-            || (first.contains("at commit ") && second.contains(&format!("development line after {tag}"))),
-        "the WIT copy names the tag or the development line after it"
+        first.contains(&format!("at the tag {tag} (commit {rev})")),
+        "the WIT copy names the tag"
     );
     // the features the module relies on
     assert!(

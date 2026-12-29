@@ -1531,11 +1531,7 @@ in this order, before anything is written:
    `create@dms:Binder` at the room: at a room the kernel answers only
    `create@<type>`, and of the module's profiles only `clerk` may create
    binders (`create@dms:Document` would let importers through). A profile that
-   may create documents but not binders therefore cannot use `file`. Kernel
-   builds without commit `c6bf6522` (the 0.13.0-beta.5 builds that include the
-   fix answer it right) answer `create@dms:Binder` false for every clerk since
-   binders are folders (the kernel asked a right on the name part
-   `base:Structure`); on them `file` refuses clerks. Both must
+   may create documents but not binders therefore cannot use `file`. Both must
    be rooms (`dms.bad_params` otherwise); `from` must be a room of the
    document and differ from `room` (`dms.bad_params`). Otherwise
    `rights.denied`. A document that lies in `room` already is no error, with
