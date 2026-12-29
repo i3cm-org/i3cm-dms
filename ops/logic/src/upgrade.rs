@@ -2083,8 +2083,13 @@ fn channel_link(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
     if is_frozen(view) || !listed(view, END_CHANNEL).is_empty() {
         return Ok(is_frozen(view));
     }
-    let Some(source) = listed(view, END_SOURCE).into_iter().next() else {
-        return Ok(false);
+    let sources = listed(view, END_SOURCE);
+    let Some(source) = crate::view::sole(view, END_SOURCE) else {
+        // more than one source (a second link standing inside an order) is brought over by no one
+        if sources.len() > 1 {
+            run.report.channels_source_not_channel += 1;
+        }
+        return Ok(sources.len() > 1);
     };
     // a document with a type of another module cannot be told by its view here (the carrier reads
     // only the module's own types); since 0.7.0-alpha.17 the carrier may place every type, so it
@@ -2251,7 +2256,7 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
     if is_frozen(view) {
         return Ok(true);
     }
-    let Some(channel) = listed(view, END_CHANNEL).into_iter().next() else {
+    let Some(channel) = crate::view::sole(view, END_CHANNEL) else {
         return Ok(false);
     };
     let room = system
@@ -2287,7 +2292,7 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
 /// through, `skipped` the documents left in the first pass. Returns `false`: what is left is open,
 /// not unmigratable.
 fn moved_document_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
-    let Some(channel) = listed(view, END_CHANNEL).into_iter().next() else {
+    let Some(channel) = crate::view::sole(view, END_CHANNEL) else {
         return Ok(false);
     };
     let Some((cv, ch)) = crate::channel::read_channel(system, &channel) else {

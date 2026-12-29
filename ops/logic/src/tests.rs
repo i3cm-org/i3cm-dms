@@ -13,6 +13,7 @@ mod import;
 mod loose;
 mod mdplain;
 mod notfound;
+mod one_target;
 mod open_tasks;
 mod parts;
 mod readers;
@@ -114,10 +115,11 @@ fn module_declares_carriers_operations_and_hook() {
         !flat.contains("onCarrierGone") && !flat.contains(r#"type: "base:Carrier""#),
         "no hook on carriers"
     );
-    // `source` is a datum of the document: the kernel asks for write on it, the module adds no hook
+    // `source` is linked by the module's carriers only (guardChannel), no hook of its own
     assert!(
-        !flat.contains("checkSourceLink") && !flat.contains(r#"type: "dms:Document", on: "link", end: "source""#),
-        "no hook on linking a source"
+        !flat.contains("checkSourceLink")
+            && flat.contains(r#"{ type: "dms:Document", on: "link", end: "source", phase: "before", op: "guardChannel" }"#),
+        "the guard on linking a source"
     );
     let component = include_str!("../../component/src/lib.rs");
     assert!(!component.contains("checkSourceLink") && !component.contains("check_source_link"));
@@ -371,9 +373,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.7.0-alpha.29", minKernel: "0.13.0-beta.3""#));
+    assert!(flat.contains(r#"version: "0.7.0-alpha.30", minKernel: "0.13.0-beta.3""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.7.0-alpha.29""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.7.0-alpha.30""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's

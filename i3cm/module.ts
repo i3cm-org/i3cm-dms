@@ -28,7 +28,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.29", minKernel: "0.13.0-beta.3", kernelFeatures: ["blockers", "clone", "weak-references"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.30", minKernel: "0.13.0-beta.3", kernelFeatures: ["blockers", "clone", "weak-references"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -555,6 +555,12 @@ export const hooks: HookDef[] = [
   { on: "activate", op: "upgradeChannels" },
   { on: "upgrade", op: "upgradeChannels" },
   /**
+   * The ends that take one target (`channel` and `source` of a document, `channelRoom` of a channel
+   * and the room's end `channel`, `releasedFrom` of a document): the kernel counts their targets
+   * only at the end of an order, so `guardChannel` refuses a link at such an end that holds a
+   * target already, for every caller, the module's carriers included (which end the earlier link
+   * first).
+   *
    * Room, kind and ingest lists of a channel decide who may deliver into it: only the module's
    * carriers set them (in createChannel, adoptChannel and the upgrade), not every writer of channels.
    * The room's end is called `channelRoom`, not `room`: the kernel names a link hook's end by its
@@ -601,6 +607,13 @@ export const hooks: HookDef[] = [
   { type: "dms:Channel", on: "unlink", end: "channelReleased", phase: "before", op: "guardChannel" },
   { type: "dms:Document", on: "link", end: "releasedFrom", phase: "before", op: "guardChannel" },
   { type: "dms:Document", on: "unlink", end: "releasedFrom", phase: "before", op: "guardChannel" },
+  /**
+   * The deprecated link `source` of a document: `upgradeStock` links `channel` from it, which
+   * places the document in the channel's room. No operation links it any more; only the module's
+   * carriers may link or unlink it.
+   */
+  { type: "dms:Document", on: "link", end: "source", phase: "before", op: "guardChannel" },
+  { type: "dms:Document", on: "unlink", end: "source", phase: "before", op: "guardChannel" },
   /**
    * The mark of new content (`contentPending`) is set and emptied by the module's carriers only: a
    * forged mark would put the records back in the work lists, an emptied one would leave them on

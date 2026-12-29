@@ -33,6 +33,7 @@ fn a_scanner_is_a_channel_made_by_create_channel() {
         system.ops(),
         vec![json!({ "op": "link", "reference": "dms:Channel.channelRoom", "from": "src-1", "to": "room-1" })]
     );
+    super::fake::guard_links(&system, &[super::fake::CARRIER_ACCOUNT.to_string()], &system.views, &system.ops()).unwrap();
 }
 
 /// The former parameters of `createScanSource` are not taken: readers come later, from a channel

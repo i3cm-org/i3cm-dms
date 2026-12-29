@@ -635,6 +635,14 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
         channel_ops,
         vec![json!({ "op": "link", "reference": "dms:Document.channel", "from": "d16", "to": "s1" })]
     );
+    // the documents as the searches found them: `channel` is linked only where it holds none
+    let mut seen = f.views.clone();
+    for q in &f.query_items {
+        if let Some(id) = q["id"].as_str() {
+            seen.entry(id.to_string()).or_insert_with(|| q.clone());
+        }
+    }
+    super::fake::guard_links(&f, &[super::fake::CARRIER_ACCOUNT.to_string()], &seen, &f.ops()).unwrap();
 
     // the second run: nothing to write; the searches no longer find frozen documents with their new
     // record, frozen binders and the documents of a binder kept at it are counted again

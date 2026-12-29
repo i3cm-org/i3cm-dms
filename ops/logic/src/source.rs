@@ -198,7 +198,7 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> R
     // its own `room`, when that room names it and no channel links it
     let is_source = has_type(&view, SCAN_SOURCE);
     let own_room = || {
-        listed(&view, crate::END_ROOM).into_iter().next().filter(|r| {
+        crate::view::sole(&view, crate::END_ROOM).filter(|r| {
             crate::channel::is_dms_room(system, r)
                 && system.get(r).is_ok_and(|rv| {
                     listed(&rv, crate::END_SCAN_SOURCE).iter().any(|s| s == id) && crate::channel::channels_at(system, r, &rv).is_empty()

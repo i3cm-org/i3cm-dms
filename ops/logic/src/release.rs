@@ -189,6 +189,11 @@ pub fn release_from_channel(caller: &dyn Host, system: &dyn Host, params: &Value
     let id = required(params, "id", "give the id of the document")?;
     let room = required(params, "room", "give the id of the room the document goes to")?;
     let view = document(caller, system, id)?;
+    // a document holds one channel: a second link (standing inside an order until its end) is
+    // refused, not released from whichever comes first
+    if listed(&view, END_CHANNEL).len() > 1 {
+        return Err(crate::channel::second_target(END_CHANNEL));
+    }
     let Some(channel) = listed(&view, END_CHANNEL).into_iter().next() else {
         return Err(error(
             "dms.not_in_channel",
@@ -294,7 +299,7 @@ pub fn return_to_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -
         return Err(denied_channel(channel));
     }
     not_frozen(&view, id)?;
-    let released = listed(&view, END_RELEASED_FROM).into_iter().next();
+    let released = crate::view::sole(&view, END_RELEASED_FROM);
     if released.as_deref() != Some(channel) {
         let mut p = json!({ "id": id, "hint": "a document returns only to the channel it was released from, once released by dms:releaseFromChannel" });
         // the channel it was released from, named only to a caller who may read it

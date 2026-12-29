@@ -96,7 +96,7 @@ impl Channel {
             name: s("name"),
             kind: s("kind"),
             state: Some(s("state")).filter(|x| !x.is_empty()).unwrap_or_else(|| STATE_ACTIVE.into()),
-            room: listed(view, END_CHANNEL_ROOM).into_iter().next(),
+            room: crate::view::sole(view, END_CHANNEL_ROOM),
             ingest_types: list("ingestTypes"),
             ingest_rooms: list("ingestRooms"),
         })
@@ -1633,6 +1633,58 @@ fn room_rules(system: &dyn Host, id: &str, room: &str) -> Result<(), String> {
 /// into the channel (`mayIngest`) and what the channel is.
 pub const MANAGED: [&str; 4] = ["kind", "ingestTypes", "ingestRooms", FORMER_ROOMS];
 
+/// The refusal of a link that would give an end that takes one target a second one.
+pub(crate) fn second_target(end: &str) -> String {
+    error(
+        "dms.channel_managed",
+        "this end takes one target and holds one already",
+        json!({ "what": end, "hint": "a link at this end is made only where it holds none: the module's operations end the earlier link first" }),
+    )
+}
+
+/// The ends that take one target and are linked by the module's carriers, checked by
+/// `guardChannel` before a `link`: the kernel counts the targets of an end only at the end of an
+/// order, and a link at an end that holds one already adds a second one, which a hook in the same
+/// order would see next to the first. So a link is refused where the end holds a target already
+/// (read as `system`, which sees the order so far), whoever links: the module's own operations end
+/// the earlier link first. Checked:
+/// - `dms:Document.channel` and `dms:Document.source` at the document;
+/// - `dms:Channel.channelRoom` at the channel, and at the room its end `channel` (a room is the
+///   room of one channel only, [`channels_at`]);
+/// - `dms:Channel.channelReleased` at the document's end `releasedFrom` (at both hooks of the
+///   link, the channel's and the document's).
+///
+/// An object the carrier does not see counts as holding nothing (the module's own operations read
+/// what they link first, and anyone else is refused by the rules below or by the kernel); any other
+/// read that fails refuses the link.
+fn one_target(system: &dyn Host, params: &Value) -> Result<(), String> {
+    let s = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
+    if s("on") != "link" {
+        return Ok(());
+    }
+    let (id, other) = (s("id"), s("other"));
+    let (object, end) = match s("reference") {
+        crate::LINK_CHANNEL => (id, END_CHANNEL),
+        crate::LINK_SOURCE => (id, crate::END_SOURCE),
+        LINK_CHANNEL_ROOM => (id, END_CHANNEL_ROOM),
+        crate::LINK_CHANNEL_RELEASED if s("type") == DOCUMENT => (id, crate::END_RELEASED_FROM),
+        crate::LINK_CHANNEL_RELEASED => (other, crate::END_RELEASED_FROM),
+        _ => return Ok(()),
+    };
+    let read = |id: &str| match system.get(id) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if crate::is_not_found(&e) => Ok(None),
+        Err(e) => Err(e),
+    };
+    if read(object)?.is_some_and(|v| !listed(&v, end).is_empty()) {
+        return Err(second_target(end));
+    }
+    if s("reference") == LINK_CHANNEL_ROOM && read(other)?.is_some_and(|v| !channels_at(system, other, &v).is_empty()) {
+        return Err(second_target(END_CHANNEL));
+    }
+    Ok(())
+}
+
 fn managed(what: &str) -> String {
     error(
         "dms.channel_managed",
@@ -1710,8 +1762,15 @@ pub fn dms_room_checked(host: &dyn Host, room: &str) -> Result<bool, String> {
 ///
 /// It also guards, at the same rule for callers who cannot see the object, the links
 /// `channelReaders` (only a channel admin, `create@dms:Channel` at the module room; a link only at
-/// a channel whose room the module made, [`is_dms_room`]) and `dms:Document.channel` and
-/// `dms:Channel.channelReleased` (at both its ends; only the module's carriers).
+/// a channel whose room the module made, [`is_dms_room`]) and `dms:Document.channel`, the
+/// deprecated `dms:Document.source` and `dms:Channel.channelReleased` (at both its ends; only the
+/// module's carriers).
+///
+/// A link that would give an end that takes one target a second one is refused ([`one_target`]) for
+/// every caller: for the module's carriers first, for anyone else who sees the object instead of
+/// the general refusal; a caller left to the kernel gets the kernel's refusal (its rights check
+/// asks `write` on the holder's type, which such a caller lacks), so nothing tells it that the end
+/// is taken.
 ///
 /// One exception for creates: the carrier of another module (`base:Registered` key
 /// `<module>:<carrier>`, the module not `dms`) may create a new object of a type of its own
@@ -1723,6 +1782,8 @@ pub fn dms_room_checked(host: &dyn Host, room: &str) -> Result<bool, String> {
 pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], params: &Value) -> Result<Value, String> {
     let me = caller.me()?;
     if carriers.contains(&me) {
+        // a second target at an end that takes one: refused for the module's carriers as well
+        one_target(system, params)?;
         return Ok(json!({}));
     }
     let op = &params["op"];
@@ -1750,13 +1811,13 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
     // the type the hook guards: a channel, or a document for its link `channel`; at the released
     // documents of a channel, the type of the end the hook runs at (`id` is the object there)
     let released_link = reference == crate::LINK_CHANNEL_RELEASED;
-    let document_link = reference == crate::LINK_CHANNEL || released_link;
-    let guarded =
-        if reference == crate::LINK_CHANNEL || (released_link && params.get("type").and_then(Value::as_str) == Some(crate::DOCUMENT)) {
-            crate::DOCUMENT
-        } else {
-            CHANNEL
-        };
+    let held_by_document = reference == crate::LINK_CHANNEL || reference == crate::LINK_SOURCE;
+    let document_link = held_by_document || released_link;
+    let guarded = if held_by_document || (released_link && params.get("type").and_then(Value::as_str) == Some(crate::DOCUMENT)) {
+        crate::DOCUMENT
+    } else {
+        CHANNEL
+    };
     let blind =
         || !caller.may(id, &format!("read@{guarded}")).unwrap_or(false) && !caller.may(id, &format!("write@{guarded}")).unwrap_or(false);
     // blind, and no creator: the kernel's own answer is the one to give
@@ -1773,10 +1834,16 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
     };
     // the link of a document to its channel decides the document's room (the filing rule): only
     // the module's carriers make or end it (`import`, `upgradeStock`, `releaseFromChannel`, `returnToChannel`)
-    // the released documents likewise: they decide to which channel a document may return
+    // the released documents likewise: they decide to which channel a document may return; and
+    // the deprecated `source`, from which `upgradeStock` links `channel`, is linked by no one
     if document_link {
         let end = reference.rsplit_once('.').map_or(reference, |(_, e)| e);
-        return if for_the_kernel() { ok } else { Err(managed(end)) };
+        if for_the_kernel() {
+            return ok;
+        }
+        // a second target is named as such to a caller who sees the object
+        one_target(system, params)?;
+        return Err(managed(end));
     }
     // naming readers grants them an assignment: only channel admins (`create@dms:Channel` at
     // the module room), and links only at a channel whose room the module made
@@ -1926,6 +1993,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
             if for_the_kernel() {
                 ok
             } else {
+                one_target(system, params)?;
                 Err(managed(END_CHANNEL_ROOM))
             }
         }
@@ -2058,7 +2126,7 @@ pub fn scan_source_ops(system: &dyn Host, id: &str, view: &Value) -> Result<(Vec
     }
     let mut ops = vec![crate::declared::attach(id, CHANNEL, Value::Object(values))];
     let mut linked = false;
-    if let Some(room) = listed(view, END_ROOM).into_iter().next() {
+    if let Some(room) = crate::view::sole(view, END_ROOM) {
         let taken = system
             .get(&room)
             .is_ok_and(|r| channels_at(system, &room, &r).iter().any(|c| c != id));

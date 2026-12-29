@@ -1745,3 +1745,99 @@ fn kernel_spelling(t: &str, k: &str, x: &Value) -> Value {
         _ => x.clone(),
     }
 }
+
+/// The ends of the references `guardChannel` keeps to one target: holder end, target end.
+const ONE_TARGET_REFS: [(&str, &str, &str); 4] = [
+    (crate::LINK_CHANNEL, "channel", "arrivals"),
+    (crate::LINK_SOURCE, "source", "imports"),
+    (crate::LINK_CHANNEL_ROOM, "channelRoom", "channel"),
+    (crate::LINK_CHANNEL_RELEASED, "channelReleased", "releasedFrom"),
+];
+
+/// Plays the operations `ops` of one order on the reference ends of `views`, as the kernel keeps
+/// them (a link adds a target, also a second one; an unlink at an end with a target ends that
+/// link at both ends), and before each link of a reference [`ONE_TARGET_REFS`] names runs
+/// `guardChannel` as `caller` at each end the module hooks, with a carrier `system` that reads the
+/// state so far (objects it has no view of, created in the order, read as objects without links).
+/// Answers the first refusal, with the index of the operation.
+pub fn guard_links(caller: &Fake, carriers: &[String], views: &HashMap<String, Value>, ops: &[Value]) -> Result<(), (usize, String)> {
+    let mut state = views.clone();
+    let blank = |state: &mut HashMap<String, Value>, id: &str| {
+        state
+            .entry(id.to_string())
+            .or_insert_with(|| json!({ "id": id, "types": [], "references": {} }));
+    };
+    let ends = |v: &mut Value, end: &str| -> Vec<Value> {
+        if !v["references"].is_object() {
+            v["references"] = json!({});
+        }
+        v["references"][end].as_array().cloned().unwrap_or_default()
+    };
+    for (i, op) in ops.iter().enumerate() {
+        match op["op"].as_str() {
+            Some("link") => {
+                let reference = op["reference"].as_str().unwrap_or("");
+                let Some((_, holder_end, target_end)) = ONE_TARGET_REFS.iter().find(|(r, _, _)| *r == reference) else {
+                    continue;
+                };
+                let (from, to) = (op["from"].as_str().unwrap_or(""), op["to"].as_str().unwrap_or(""));
+                blank(&mut state, from);
+                blank(&mut state, to);
+                // the hooks of the module at this reference: at the holder, and for the released
+                // documents at the document's end too
+                let mut at = vec![(
+                    if reference == crate::LINK_CHANNEL_ROOM || reference == crate::LINK_CHANNEL_RELEASED {
+                        crate::CHANNEL
+                    } else {
+                        crate::DOCUMENT
+                    },
+                    from,
+                    *holder_end,
+                    to,
+                )];
+                if reference == crate::LINK_CHANNEL_RELEASED {
+                    at.push((crate::DOCUMENT, to, *target_end, from));
+                }
+                let system = Fake {
+                    views: state.clone(),
+                    ..Fake::default()
+                };
+                for (t, id, end, other) in at {
+                    let p = json!({ "phase": "before", "on": "link", "type": t, "id": id, "end": end, "other": other,
+                                    "reference": reference, "op": op });
+                    crate::guard_channel(caller, &system, carriers, &p).map_err(|e| (i, e))?;
+                }
+                for (id, end, other) in [(from, *holder_end, to), (to, *target_end, from)] {
+                    let v = state.get_mut(id).unwrap();
+                    let mut list = ends(v, end);
+                    list.push(json!(other));
+                    v["references"][end] = Value::Array(list);
+                }
+            }
+            Some("unlink") if op["end"].is_string() => {
+                let (id, end) = (op["id"].as_str().unwrap_or(""), op["end"].as_str().unwrap_or(""));
+                let Some(target) = op["target"].as_str() else { continue };
+                // the opposite end: `channel` is a document's (to `arrivals`) or a room's (to
+                // `channelRoom`)
+                let room = state.get(id).is_some_and(|v| crate::view::has_type(v, crate::ROOM));
+                let reverse = ONE_TARGET_REFS.iter().find_map(|(_, h, t)| {
+                    if *h == end && !(end == "channel" && room) {
+                        Some(*t)
+                    } else if *t == end && (end != "channel" || room) {
+                        Some(*h)
+                    } else {
+                        None
+                    }
+                });
+                for (x, e, y) in [(id, Some(end), target), (target, reverse, id)] {
+                    if let (Some(v), Some(e)) = (state.get_mut(x), e) {
+                        let list: Vec<Value> = ends(v, e).into_iter().filter(|o| o.as_str() != Some(y)).collect();
+                        v["references"][e] = Value::Array(list);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}

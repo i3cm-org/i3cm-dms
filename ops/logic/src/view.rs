@@ -70,6 +70,15 @@ pub fn listed(view: &Value, end: &str) -> Vec<String> {
     strings(view.get("references").and_then(|r| r.get(end)))
 }
 
+/// The one id at an end that takes at most one target; `None` when the view lists none, and also
+/// when it lists more than one: inside an order a second link can stand until the order ends (the
+/// kernel counts the targets of an end only then), and a decision on the first of two would be
+/// taken for the wrong target.
+pub fn sole(view: &Value, end: &str) -> Option<String> {
+    let mut ids = listed(view, end);
+    if ids.len() == 1 { ids.pop() } else { None }
+}
+
 /// All ids at a reference end: from the view, or page by page when the view lists only the first.
 pub fn all_ends(host: &dyn Host, id: &str, view: &Value, end: &str) -> Result<Vec<String>, String> {
     let truncated = view

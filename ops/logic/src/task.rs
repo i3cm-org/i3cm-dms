@@ -194,7 +194,7 @@ pub fn wanted(system: &dyn Host, kind: Kind, view: &Value) -> Option<String> {
             // state `failing` of an earlier version until its fields are brought over
             let faulty = crate::fault::Fault::of(view).is_some_and(|f| f.run >= crate::fault::TASK_AFTER);
             let open = (faulty && state == crate::channel::STATE_ACTIVE) || state == crate::channel::STATE_FAILING;
-            let room = listed(view, crate::END_CHANNEL_ROOM).into_iter().next();
+            let room = crate::view::sole(view, crate::END_CHANNEL_ROOM);
             (open && room.is_some_and(|r| crate::channel::is_dms_room(system, &r))).then(|| channel_subject_of(view))
         }
         // a record of a kind the document's new media type no longer has waits for no one: it goes

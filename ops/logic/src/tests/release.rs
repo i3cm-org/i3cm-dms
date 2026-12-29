@@ -159,6 +159,9 @@ fn a_document_leaves_its_channel_and_comes_back() {
             json!({ "op": "link", "reference": "dms:Channel.channelReleased", "from": "c-demo", "to": ID }),
         ]
     );
+    // each end that takes one target is free when it is linked (the earlier link ends first)
+    let carriers = [CARRIER_ACCOUNT.to_string()];
+    super::fake::guard_links(&s, &carriers, &s.views, &s.ops()).unwrap();
 
     let s = carrier(released(&["r-conf"], "c-demo"));
     let c = demo();
@@ -172,6 +175,7 @@ fn a_document_leaves_its_channel_and_comes_back() {
             json!({ "op": "link", "reference": "dms:Document.channel", "from": ID, "to": "c-demo" }),
         ]
     );
+    super::fake::guard_links(&s, &carriers, &s.views, &s.ops()).unwrap();
     assert_eq!(c.ops(), vec![json!({ "op": "remove", "id": ID, "room": "r-conf" })]);
 }
 
@@ -500,20 +504,20 @@ fn the_document_is_checked_as_file_does() {
 /// operations write as the carrier `system`; anyone else who can see the object is refused.
 #[test]
 fn the_guard_keeps_both_links_to_the_carriers() {
-    let s = carrier(doc(&["r-demo"], Some("c-demo")));
+    let s = carrier(doc(&["r-demo"], None));
     let carriers = [CARRIER_ACCOUNT.to_string()];
     let mut other = demo();
     other.may_on = vec![
         (ID.into(), "read@dms:Document".into()),
         ("c-demo".into(), "read@dms:Channel".into()),
     ];
-    for (reference, type_, id) in [
-        ("dms:Document.channel", "dms:Document", ID),
-        ("dms:Channel.channelReleased", "dms:Document", ID),
-        ("dms:Channel.channelReleased", "dms:Channel", "c-demo"),
+    for (reference, type_, id, at) in [
+        ("dms:Document.channel", "dms:Document", ID, "c-demo"),
+        ("dms:Channel.channelReleased", "dms:Document", ID, "c-demo"),
+        ("dms:Channel.channelReleased", "dms:Channel", "c-demo", ID),
     ] {
         for on in ["link", "unlink"] {
-            let p = json!({ "on": on, "type": type_, "id": id, "reference": reference, "op": {} });
+            let p = json!({ "on": on, "type": type_, "id": id, "other": at, "reference": reference, "op": {} });
             assert_eq!(crate::guard_channel(&s, &s, &carriers, &p).unwrap(), json!({}));
             let e = crate::guard_channel(&other, &s, &carriers, &p).unwrap_err();
             assert_eq!(err(&e)["error_id"], "dms.channel_managed", "{reference}: {e}");

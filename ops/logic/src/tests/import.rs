@@ -94,6 +94,8 @@ fn the_callers_order_comes_before_any_write_of_the_carrier() {
         orders[1],
         json!([{ "op": "link", "reference": "dms:Document.channel", "from": DOC, "to": SRC }])
     );
+    // the new document holds no channel yet when it is linked
+    super::fake::guard_links(&system, &[super::fake::CARRIER_ACCOUNT.to_string()], &system.views, &system.ops()).unwrap();
     // no `contentHash` and no time at the channel any more
     assert_eq!(orders.len(), 2);
     assert_eq!(

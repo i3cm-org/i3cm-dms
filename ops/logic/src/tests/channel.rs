@@ -121,6 +121,7 @@ fn create_channel_makes_room_then_channel_then_link() {
         system.ops(),
         vec![json!({ "op": "link", "reference": "dms:Channel.channelRoom", "from": CH, "to": ROOM }),]
     );
+    super::fake::guard_links(&system, &[super::fake::CARRIER_ACCOUNT.to_string()], &system.views, &system.ops()).unwrap();
 }
 
 #[test]
@@ -1009,6 +1010,7 @@ fn adopt_channel_attaches_the_channel() {
             json!({ "op": "link", "reference": "dms:Channel.channelRoom", "from": MB, "to": "room-mb" }),
         ]
     );
+    super::fake::guard_links(&system, &[super::fake::CARRIER_ACCOUNT.to_string()], &system.views, &system.ops()).unwrap();
     // the carrier's rights suffice, inside the other module's order
     let system = Fake {
         rights: Some(keeper()),
@@ -1258,7 +1260,12 @@ fn only_the_carriers_set_room_kind_and_ingest_lists() {
         let p = json!({ "phase": "before", "on": on, "type": "dms:Channel", "id": CH, "end": "channelRoom", "other": "room-x", "reference": "dms:Channel.channelRoom", "op": {} });
         let e = guard("acct-intake", p.clone()).unwrap_err();
         assert!(e.contains("\"what\":\"channelRoom\""), "{e}");
-        assert!(guard("acct-dms-rooms", p).is_ok());
+        // the carriers end the channel's room; a second room it does not take, not from them either
+        if on == "unlink" {
+            assert!(guard("acct-dms-rooms", p).is_ok());
+        } else {
+            assert!(guard("acct-dms-rooms", p).unwrap_err().contains("holds one already"));
+        }
         // naming readers grants them: not for the intake role
         let readers = json!({ "phase": "before", "on": on, "type": "dms:Channel", "id": CH, "end": "channelReaders", "other": "g1", "reference": "dms:Channel.channelReaders", "op": {} });
         assert!(guard("acct-intake", readers).unwrap_err().contains("\"what\":\"channelReaders\""));
@@ -1344,6 +1351,7 @@ fn every_scan_source_becomes_a_channel_frozen_ones_are_reported() {
             { "op": "link", "reference": "dms:Channel.channelRoom", "from": "s1", "to": "room-1" },
         ])
     );
+    super::fake::guard_links(&system, &[super::fake::CARRIER_ACCOUNT.to_string()], &system.views, &system.ops()).unwrap();
     assert_eq!(system.orders.borrow()[1].as_array().unwrap().len(), 1, "s4: attach only");
     assert!(
         !system.ops().iter().any(|o| o["id"] == "s3" || o["from"] == "s3"),
@@ -1440,7 +1448,7 @@ fn module_declares_channels() {
             r#"{{ type: "dms:Channel", on: "{on}", end: "channelReleased", phase: "before", op: "guardChannel" }}"#
         )));
     }
-    assert_eq!(flat.matches(r#"on: "link""#).count() + flat.matches(r#"on: "unlink""#).count(), 12);
+    assert_eq!(flat.matches(r#"on: "link""#).count() + flat.matches(r#"on: "unlink""#).count(), 14);
     assert!(include_str!("../../../../i3cm/types/documents.ts").contains(r#"channelReleased!: Ref<Document, "releasedFrom", "0..1">[];"#));
     assert!(include_str!("../../../../i3cm/types/documents.ts").contains(r#"channelRoom?: Ref<Room, "channel", "0..1">;"#));
     assert!(flat.contains(r#"{ sign: "+", art: ["read"], types: ["base:Registered"], room: "root" }"#));
@@ -2175,6 +2183,12 @@ fn an_adopted_channel_moves_to_its_objects_new_room() {
             json!({ "op": "link", "reference": "dms:Channel.channelRoom", "from": MB, "to": "room-new" }),
         ]
     );
+    // the old room is let go before the new one is linked
+    super::fake::guard_links(&system, &[super::fake::CARRIER_ACCOUNT.to_string()], &system.views, &ops).unwrap();
+    let mut swapped = ops.clone();
+    let n = swapped.len();
+    swapped.swap(n - 2, n - 1);
+    assert!(super::fake::guard_links(&system, &[super::fake::CARRIER_ACCOUNT.to_string()], &system.views, &swapped).is_err());
     // a room the object does not lie in, a room of another channel it lies in; a room of another
     // channel it does not lie in gets the generic answer, which tells nothing about that room
     for (room, lies_in, why) in [

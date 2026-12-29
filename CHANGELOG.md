@@ -4,7 +4,28 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
-## Unreleased
+## 0.7.0-alpha.30 (2026-12-29)
+
+Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no change for drones.
+
+### Security
+
+- The kernel counts the targets of a reference end only at the end of an order: a link at an end
+  that takes one target and holds one already adds a second one, and the hooks in the same order
+  see both. Someone could link a second target, pass a check made against the first, take the
+  effect on the second and end the first link before the order ends. The module now refuses a
+  link at such an end while it holds a target, for every caller including its own code
+  (`dms.channel_managed`, 409): `channel` and `source` of a document, `channelRoom` of a channel
+  and a room that is already another channel's room, and `releasedFrom` of a document. The
+  module's own operations end the earlier link first, as they did before.
+- The deprecated link `source` of a document had no guard: a user who may write documents could
+  link a document without a channel to a scan source of an earlier version, and `upgradeStock`
+  would then link the document to that channel and file it into the channel's room, past the
+  refusal of `file` for channel rooms. Only the module's own code links or unlinks `source` now.
+- Decisions that read an end that takes one target (the reader assignments at a channel's room,
+  releasing and returning documents, the steps of `upgradeStock`, the tasks of channel faults)
+  take none of two targets: the reader hook grants nothing at a channel whose view lists two
+  rooms, and a document linked to two channels is not released.
 
 ### Operational note
 
