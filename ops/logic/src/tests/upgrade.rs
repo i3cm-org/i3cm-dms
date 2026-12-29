@@ -31,7 +31,7 @@ fn strict_clerk() -> Fake {
     Fake {
         rooms: json!({ "dms": "r-dms" }),
         room_ids: vec!["r-dms".into()],
-        may_on: super::fake::clerk_at("r-dms"),
+        may_on: vec![("r-dms".into(), "create@dms:Binder".into())],
         ..Fake::default()
     }
 }
@@ -789,7 +789,7 @@ fn the_operation_is_declared() {
 fn only_a_clerk_in_the_module_room_brings_the_stock_over() {
     let f = stock();
     let mut elsewhere = clerk();
-    elsewhere.may_on = super::fake::clerk_at("r-x");
+    elsewhere.may_on = vec![("r-x".into(), "create@dms:Binder".into())];
     let e = upgrade_stock(&elsewhere, &f, &json!({})).unwrap_err();
     assert!(e.contains("rights.denied"), "{e}");
     assert!(f.orders.borrow().is_empty());

@@ -88,13 +88,6 @@ Known limits of this pre-release (the kernel does not offer these yet):
 - A channel the module made is deleted only through `deleteChannel` (its room goes with it); the
   hook no longer looks at readers. `deleteChannel` and `releaseChannel` no longer end readers'
   links.
-- **A clerk in a room is recognized by `create@dms:Document` together with `read@base:Room`** at
-  the room (`file`, `retry`, `sweepRecords`, `upgradeStock`, the loose objects of `file` and
-  `alignRooms`), no longer by `create@dms:Binder`: since binders are folders, the kernel answers
-  `create@dms:Binder` at a room together with the name part `base:Structure`, which no module
-  right names, so it was false for every clerk and `file` refused clerks. Of the module's profiles
-  only `clerk` holds both rights; an importer creates documents but reads no rooms, a channel
-  admin reads rooms but creates no documents.
 - The deprecated `readerGrantor` reads `base:Account` (for `deactivated`, in the upgrade hook).
 - `dms:channelAdmin` reads the rooms in the module room (`read` on `base:Room` at `dms`), so that
   a channel admin without an administrator's role reads the seats of a channel's room
@@ -163,7 +156,8 @@ invited, seatGroup}, keptHolders, keptAssignments}`, but the kernel keeps only `
 of a lifecycle hook's answer: the report shows neither in the sync report nor in a log. What was
 kept or left shows in the tenant itself: every assignment of `dms:channelReader` or
 `dms:sourceReader` still there after the update is one the hook kept or left (see the operator
-guide, "Upgrading to 0.8.0-alpha.1", for the query). Running it again writes nothing for stock already converted and refuses
+guide, "Upgrading to 0.8.0-alpha.1", for the query). A field `report` in a hook's answer, shown in
+the sync report (`tenants[].report`), is announced for kernel 0.13.0-beta.6. Running it again writes nothing for stock already converted and refuses
 nothing. Should the kernel still refuse a seat, the update stops (the module stays
 `module.upgrade_pending` and is retried) and the error names the room or the holder; an
 administrator ends that holder's former assignment, then the module is updated again. The kernel's `adopt` (feature

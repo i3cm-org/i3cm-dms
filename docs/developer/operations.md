@@ -57,7 +57,8 @@ current state is:
   ids are the first 50 holders, each once, and the first 50 assignments kept for them), carried
   from section to section in `state`. The kernel keeps only `more` and `state` of a lifecycle
   hook's answer to hand on to the next section and drops the last answer, so the counts show
-  nowhere (no sync report, no log). An administrator finds what was kept or left as the assignments of
+  nowhere (no sync report, no log). A field `report` in a hook's answer, shown in the sync report
+  (`tenants[].report`), is announced for kernel 0.13.0-beta.6. An administrator finds what was kept or left as the assignments of
   `dms:channelReader` or `dms:sourceReader` still there after the update (a query on
   `base:Assignment` with `where=profile in ('dms:channelReader', 'dms:sourceReader')`). No reader loses access in between: the former assignments keep their rights until the
   holder holds the seat, and all orders of one section commit together. Safe to run again:
@@ -1492,14 +1493,13 @@ in this order, before anything is written:
    (`dms.not_a_document` otherwise; the kernel lists a subtype in `types` and the
    part of `dms:Document` in `parts`).
 2. The caller is a clerk in `room` and, with `from`, in `from`. The module asks
-   `create@dms:Document` and `read@base:Room` at the room, both together: of
-   the module's profiles only `clerk` holds both (an importer creates documents
-   but reads no rooms, a channel administrator reads rooms but creates no
-   documents). Until 0.8.0-alpha.1 it asked `create@dms:Binder`; since binders
-   are folders the kernel answers that at a room together with the name part
-   `base:Structure`, which no module right names, so it is false for every
-   clerk. A profile that may create documents but not read the room therefore
-   cannot use `file`. Both must
+   `create@dms:Binder` at the room: at a room the kernel answers only
+   `create@<type>`, and of the module's profiles only `clerk` may create
+   binders (`create@dms:Document` would let importers through). A profile that
+   may create documents but not binders therefore cannot use `file`. Kernels
+   before 0.13.0-beta.5 answer `create@dms:Binder` false for every clerk since
+   binders are folders (the kernel asked a right on the name part
+   `base:Structure`); on them `file` refuses clerks. Both must
    be rooms (`dms.bad_params` otherwise); `from` must be a room of the
    document and differ from `room` (`dms.bad_params`). Otherwise
    `rights.denied`. A document that lies in `room` already is no error, with
@@ -1976,7 +1976,7 @@ Starts rendering (`what: "render"`), unpacking (`what: "unpack"`) or, since
 document `id` again: it puts the document's record back to "not tried yet", so
 that the document is back in its work list, and clears what the earlier
 attempt stored. The caller reads the document and is a clerk in at least one of
-its rooms (asked as `create@dms:Document` and `read@base:Room`, as for `file`), or, since
+its rooms (asked as `create@dms:Binder`, as for `file`), or, since
 0.6.0-alpha.2, holds `dms:preparationResponsible` (asked as
 `history@dms:RenderRecord` or `history@dms:UnpackRecord` on the document's record
 of that kind); renderers, unpackers and importers cannot call it (`rights.denied`).

@@ -260,9 +260,8 @@ attached once; if a call fails, its tickets stay valid. Details and an example:
   `room` (and in `from`); for a document that is not frozen, the caller must
   also be able to write it, because placing it gives it every right that holds
   in the target room. `file` asks "is the caller a clerk here" as
-  `create@dms:Document` together with `read@base:Room` at the room: of the
-  module's profiles only `clerk` holds both (an importer creates documents but
-  reads no rooms). A profile that may create documents but not read the room
+  `create@dms:Binder` at the room: of the module's profiles only `clerk` may
+  create binders. A profile that may create documents but not binders
   therefore cannot use `file`. Parts of archives, objects of other modules,
   `dms-nobody` and the rooms of scan sources are refused (as `room` and as
   `from`). **Loose images and parts come along:** `file` moves the document

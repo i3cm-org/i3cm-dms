@@ -157,7 +157,7 @@ end after the seat is held. Readers keep reading throughout; groups stay groups.
 not fit the seat (unreadable for the module, deactivated accounts, accounts of invited agents,
 seat groups) are not seated and keep their former assignment. The hook counts what it did, but
 the kernel does not keep a lifecycle hook's answer: the counts show neither in the sync report nor
-in a log. **After the update, look at the assignments that are left:** every assignment of
+in a log (a field `report` shown in the sync report is announced for kernel 0.13.0-beta.6). **After the update, look at the assignments that are left:** every assignment of
 `dms:channelReader` or `dms:sourceReader` still there is one the hook kept for its holder or left
 (another origin, `profileRooms`, frozen, at a room that is no channel room of the module). List
 them as a tenant administrator with `GET /v1/types/base:Assignment/objects?where=profile in

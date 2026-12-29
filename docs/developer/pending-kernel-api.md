@@ -94,8 +94,8 @@ leaves no step without the right, so the module needs no such form.
 | Hooks on `place` and `remove` (refused by the module check, `hook.invalid`) | `guardPlacement` is written and tested but not declared; moves past `file` follow the kernel's rights alone, as up to 0.7 |
 | Uploads into folders | `intoBinder` is declared (`upload` of the folder type) but not called |
 | Compartments in folders moved from an earlier version (announced for 0.13.0-beta.6) | none: `dms:Binder` declares no compartments |
-| `may(room, "create@<folder type>")` as an order decides it: the host function checks the folder type's supertype `base:Structure` (required `name`) as a type of its own, which only a right on `*` covers, while an order maps that part to the folder type | the clerk is not asked as `create@dms:Binder` (false for every clerk) but as `create@dms:Document` and `read@base:Room` at the room |
-| A place for the answer of a lifecycle hook | the counts of `upgradeChannels` (`readers.kept`, `keptHolders`) show nowhere; administrators find kept holders as the remaining assignments of `dms:channelReader` and `dms:sourceReader` |
+| `may(room, "create@<folder type>")` as an order decides it, before 0.13.0-beta.5: earlier kernels check the folder type's supertype `base:Structure` (required `name`) as a type of its own, which only a right on `*` covers | the clerk is asked as `create@dms:Binder`; on such kernels that is false for every clerk, and `file`, `retry`, `sweepRecords` and `upgradeStock` refuse clerks |
+| A place for the answer of a lifecycle hook (a field `report`, shown in the sync report, announced for 0.13.0-beta.6) | the counts of `upgradeChannels` (`readers.kept`, `keptHolders`) show nowhere; administrators find kept holders as the remaining assignments of `dms:channelReader` and `dms:sourceReader` |
 | Rights of rooms without a type | not used |
 | FUSE for folders | not used |
 

@@ -923,7 +923,7 @@ fn a_frozen_archive_gets_no_work() {
 
 fn clerk() -> Fake {
     let mut caller = Fake::new(json!({ "id": ID }));
-    caller.may_on = super::fake::clerk_at("room-a");
+    caller.may_on = vec![("room-a".into(), format!("create@{}", crate::BINDER))];
     caller.room_ids = vec!["room-a".into()];
     caller
 }
@@ -2046,7 +2046,7 @@ fn upgrade_stock_leaves_an_archive_containing_itself_alone() {
     let clerk = Fake {
         rooms: json!({ "dms": "r-dms" }),
         room_ids: vec!["r-dms".into()],
-        may_on: super::fake::clerk_at("r-dms"),
+        may_on: vec![("r-dms".into(), "create@dms:Binder".into())],
         ..Fake::default()
     };
     let mut params = json!({});

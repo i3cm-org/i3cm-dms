@@ -765,9 +765,8 @@ impl Host for Fake {
     }
     fn may(&self, id: &str, art: &str) -> Result<bool, String> {
         let is_room = self.room_ids.iter().any(|r| r == id) || self.views.get(id).is_some_and(|v| crate::view::has_type(v, crate::ROOM));
-        // at a room the kernel answers `create@ns:Type` and the rights on the room's own type;
-        // anything else is about a type the room does not carry
-        if is_room && !art.starts_with("create@") && art != crate::CLERK_READS {
+        // at a room the kernel answers only `create@ns:Type`
+        if is_room && !art.starts_with("create@") {
             return Ok(false);
         }
         let listed = |art: &str| self.may.iter().any(|a| a == art) || self.may_on.iter().any(|(i, a)| i == id && a == art);
@@ -1919,28 +1918,3 @@ pub fn original_types(id: &str, v: &Value) -> Vec<String> {
         .filter(|t| !attached.contains(t))
         .collect()
 }
-
-/// The rights a clerk holds at `room`, as [`crate::is_clerk_in`] asks them.
-pub fn clerk_at(room: &str) -> Vec<(String, String)> {
-    [crate::CLERK_CREATES, crate::CLERK_READS]
-        .iter()
-        .map(|a| (room.to_string(), a.to_string()))
-        .collect()
-}
-
-/// `pairs` with each `(room, CLERK)` turned into the rights of [`clerk_at`].
-pub fn with_clerks(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-    pairs
-        .iter()
-        .flat_map(|(i, a)| {
-            if *a == CLERK {
-                clerk_at(i)
-            } else {
-                vec![(i.to_string(), a.to_string())]
-            }
-        })
-        .collect()
-}
-
-/// Stands for "a clerk in this room" in the rights a test gives (see [`with_clerks`]).
-pub const CLERK: &str = "clerk-in-room";

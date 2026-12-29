@@ -8,6 +8,7 @@ const RR: &str = "dms:RenderRecord";
 const UR: &str = "dms:UnpackRecord";
 const RREC: &str = "rrec-1";
 const UREC: &str = "urec-1";
+const CLERK: &str = "create@dms:Binder";
 
 /// A document in room `r-a` as the carrier sees it.
 fn doc(media: &str, texts: &[&str], refs: Value) -> Value {
@@ -36,7 +37,7 @@ fn carrier(view: Value, records: Vec<Value>) -> Fake {
 /// A clerk in `room` who reads the document.
 fn clerk(room: &str) -> Fake {
     let mut f = Fake::new(json!({ "id": ID }));
-    f.may_on = super::fake::clerk_at(room);
+    f.may_on = vec![(room.into(), CLERK.into())];
     f.room_ids = ["r-a", "r-dms"].map(String::from).to_vec();
     f.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody", "dms-work": "r-work" });
     f

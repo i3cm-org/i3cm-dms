@@ -163,10 +163,9 @@ marks them `stale`. A clerk runs `retry` with `"what": "unpack"` on the document
 has nothing for filing yet. A clerk files documents with the operation
 `file` (`POST /v1/modules/dms/ops/file` with `{"id", "room", "from"?}`): the caller must be a clerk
 in the target room (and in `from`), and for a document that is not frozen also able to write it.
-The module asks "is the caller a clerk in this room" as the right to create documents together
-with the right to read the room (`create@dms:Document` and `read@base:Room`) there; until
-0.8.0-alpha.1 it asked for the right to create binders. A profile of another module that may
-create documents but not read the room therefore cannot use `file`. A clerk who may not read every room of a document can still file it;
+The module asks "is the caller a clerk in this room" as the right to create binders
+(`create@dms:Binder`) there. A profile of another module that may create documents but not binders
+therefore cannot use `file`. A clerk who may not read every room of a document can still file it;
 taking a document out of a room (`from`) takes it away from the readers of that room. The rooms
 of channels and scan sources and `dms-nobody` are refused, also as `from`. A frozen document takes its loose
 images and parts along: the caller must be able to write them, which a clerk in a room the
