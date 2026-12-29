@@ -2197,7 +2197,7 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
                     kinds.present += 1;
                     // a former list of a scan source left from an earlier run: seated and unlinked
                     let list = crate::seats::former_list(system, id, &view)?;
-                    seat_named(system, id, &room, &list, &list, &mut former)?;
+                    seat_named(system, readers, id, &room, &list, &list, &mut former)?;
                 }
                 Some(_) => kinds.skipped += 1,
                 // a frozen room keeps its data: no kind, so no seat either
@@ -2211,7 +2211,7 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
                         .order(&json!([{ "op": "update", "id": room, "types": { ROOM: { "kind": KIND_CHANNEL } } }]))
                         .map_err(|e| naming_room(e, &room))?;
                     kinds.set += 1;
-                    seat_named(system, id, &room, &named, &list, &mut former)?;
+                    seat_named(system, readers, id, &room, &named, &list, &mut former)?;
                 }
             }
         }
@@ -2236,9 +2236,11 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
 
 /// Seats `named` at the seat `readers` of `room` (the room of channel `id`) and unlinks the former
 /// list `list` of a scan source of an earlier version, in one order of the carrier `system`; a
-/// refusal names the room.
+/// refusal names the room. `accounts` (the carrier `readers`) reads whether a holder is
+/// deactivated.
 fn seat_named(
     system: &dyn Host,
+    accounts: &dyn Host,
     id: &str,
     room: &str,
     named: &[String],
@@ -2249,7 +2251,7 @@ fn seat_named(
         return Ok(());
     }
     let mut seated = crate::holders_of(system, room, crate::SEAT_READERS)?;
-    let mut ops = crate::seats::seat_ops(system, room, named, &mut seated, former)?;
+    let mut ops = crate::seats::seat_ops(system, accounts, room, named, &mut seated, former)?;
     ops.extend(
         list.iter()
             .map(|r| json!({ "op": "unlink", "id": id, "end": crate::END_READERS, "target": r })),

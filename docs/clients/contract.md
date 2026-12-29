@@ -126,7 +126,9 @@ below it. Profiles are assigned by a tenant administrator
 Since 0.6.0-alpha.3 the three roles get tasks of the module `tasks` (`tasks:Task`), attached to the objects of their process (section 3.3, Tasks); each role profile reads and writes those tasks where the objects lie (`intakeResponsible` in `dms`, the others in `dms-work`). Until 0.6.0-alpha.2 the roles were profiles only.
 
 `file`, `retry`, `sweepRecords` and `upgradeStock` ask whether the caller is a clerk in a room by
-the right `create@dms:Binder`; a profile that creates documents but not binders does not count.
+the rights `create@dms:Document` and `read@base:Room` there, both together (until 0.8.0-alpha.1:
+`create@dms:Binder`, which the kernel answers false at a room since binders are folders); a
+profile that creates documents but does not read the room does not count.
 Since 0.6.0-alpha.2 `retry` also takes `dms:preparationResponsible` (the right `history` on the
 document's record of that kind, which no other profile shipped carries) and `upgradeStock` also
 takes `dms:stockResponsible` (the right `create` on `dms:UpgradeFailure` in the work room). A

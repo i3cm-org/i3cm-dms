@@ -4,8 +4,8 @@
 //! In this order, so that a caller learns nothing about rooms they have no rights in:
 //!
 //! 1. the caller reads the object, and it is a `dms:Document`;
-//! 2. the caller is a clerk in `room` and in `from` (`create@dms:Binder` asked at the room, see
-//!    [`is_clerk_in`]); both are rooms (read as the carrier, a room the carrier cannot read counts
+//! 2. the caller is a clerk in `room` and in `from` (`create@dms:Document` and `read@base:Room`
+//!    asked at the room, see [`is_clerk_in`]); both are rooms (read as the carrier, a room the carrier cannot read counts
 //!    as no right); `from` is a room of the document;
 //! 3. a document that is not frozen also needs the write right on it: placing gives the object
 //!    every right of the target room;

@@ -443,8 +443,10 @@ fn the_readers_phase_goes_on_in_sections() {
 /// The kernel refuses a seat for a holder that does not fit (`seat.holder_invalid`), and with it
 /// the whole section of the upgrade, so the hook checks first. Kept with their former assignment
 /// and reported: the account of an agent a person invited (a `sponsor` and no `origin`, or its
-/// invitation at `delegation`), a deactivated account, a seat group (named as a reader by a link
-/// or holding an assignment). An agent account a module made (`origin` `module:…`) is seated.
+/// invitation at `delegation`) and a seat group (named as a reader by a link or holding an
+/// assignment), which the kernel refuses; a deactivated account (`deactivated` in its part
+/// `base:Account`), which the kernel would seat but the module does not. An agent account a module
+/// made (`origin` `module:…`) is seated.
 #[test]
 fn holders_that_do_not_fit_the_seat_keep_their_assignment_and_are_reported() {
     let agent = |id: &str, refs: Value, origin: Option<&str>| {
@@ -459,7 +461,8 @@ fn holders_that_do_not_fit_the_seat_keep_their_assignment_and_are_reported() {
         agent("a-delegated", json!({ "delegation": ["d-1"] }), None),
         agent("a-module", json!({ "sponsor": ["p-1"] }), Some("module:mail")),
         json!({ "id": "a-off", "types": [{ "type": "base:PersonAccount" }],
-                "parts": [{ "type": "base:PersonAccount", "attributes": { "login": "off", "deactivated": true } }], "references": {} }),
+                "parts": [{ "type": "base:Account", "attributes": { "login": "off", "deactivated": true } },
+                          { "type": "base:PersonAccount", "attributes": {} }], "references": {} }),
         json!({ "id": "g-seat", "types": [{ "type": "base:Group" }],
                 "parts": [{ "type": "base:Group", "attributes": { "name": "seat:room-9:readers", "seat": "dms:channel/readers" } }], "references": {} }),
         carrier("a-ok", "base:PersonAccount"),
@@ -518,4 +521,36 @@ fn the_former_assignments_are_found_with_a_plain_query() {
         "{:?}",
         f.queries.borrow()
     );
+}
+
+/// `deactivated` lies in the part `base:Account`, which the carrier `system` does not read (its
+/// rights on `base:AgentAccount` and `base:Carrier` do not cover it): the check reads it as the
+/// carrier `readers`, which reads `base:Account`. A deactivated account is kept (the kernel would
+/// seat it); an account whose part says nothing, or one the carrier does not read, counts as
+/// active.
+#[test]
+fn a_deactivated_account_is_read_where_its_part_lies() {
+    let person = |parts: Value| json!({ "id": "a-off", "types": [{ "type": "base:PersonAccount" }], "parts": parts, "references": {} });
+    let account_part = json!({ "type": "base:Account", "attributes": { "login": "off", "deactivated": true } });
+    let own_part = json!({ "type": "base:PersonAccount", "attributes": {} });
+    // as the carriers see the account: `system` without the part `base:Account`, `readers` with it
+    let system = tenant(vec![person(json!([own_part.clone()]))]);
+    let readers = tenant(vec![person(json!([account_part.clone(), own_part.clone()]))]);
+    assert_eq!(
+        crate::seats::fit(&system, &readers, "a-off").unwrap(),
+        Err(crate::seats::Unfit::Inactive)
+    );
+    // read as `system` alone, the account looked active: the defect of the first runs
+    assert_eq!(crate::seats::fit(&system, &system, "a-off").unwrap(), Ok(()));
+    // active, as `readers` reads it
+    let active = tenant(vec![person(
+        json!([{ "type": "base:Account", "attributes": { "login": "off", "deactivated": false } }, own_part.clone()]),
+    )]);
+    assert_eq!(crate::seats::fit(&system, &active, "a-off").unwrap(), Ok(()));
+    // an account `readers` does not find counts as active; one it fails to read is an error
+    let none = tenant(vec![]);
+    assert_eq!(crate::seats::fit(&system, &none, "a-off").unwrap(), Ok(()));
+    let mut failing = tenant(vec![]);
+    failing.fail_get = vec!["a-off".into()];
+    assert!(crate::seats::fit(&system, &failing, "a-off").is_err());
 }

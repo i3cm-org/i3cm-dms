@@ -163,9 +163,10 @@ marks them `stale`. A clerk runs `retry` with `"what": "unpack"` on the document
 has nothing for filing yet. A clerk files documents with the operation
 `file` (`POST /v1/modules/dms/ops/file` with `{"id", "room", "from"?}`): the caller must be a clerk
 in the target room (and in `from`), and for a document that is not frozen also able to write it.
-The module asks "is the caller a clerk in this room" as the right to create binders
-(`create@dms:Binder`) there. A profile of another module that may create documents but not binders
-therefore cannot use `file`. A clerk who may not read every room of a document can still file it;
+The module asks "is the caller a clerk in this room" as the right to create documents together
+with the right to read the room (`create@dms:Document` and `read@base:Room`) there; until
+0.8.0-alpha.1 it asked for the right to create binders. A profile of another module that may
+create documents but not read the room therefore cannot use `file`. A clerk who may not read every room of a document can still file it;
 taking a document out of a room (`from`) takes it away from the readers of that room. The rooms
 of channels and scan sources and `dms-nobody` are refused, also as `from`. A frozen document takes its loose
 images and parts along: the caller must be able to write them, which a clerk in a room the
@@ -208,8 +209,11 @@ readers and documents stay as they are.
    assignments of another origin (the copy of an invited agent, a rule), with the profile's own
    rooms, at a frozen room, at a room that is no channel room the module made, or of a holder that
    does not fit the seat (one the module cannot read, a deactivated account, an invited agent's
-   account, a seat group; the update's answer names them in `keptHolders` and `keptAssignments`);
-   seat their holders by hand where they belong, then end the assignment.
+   account, a seat group). The update's own counts show nowhere (the kernel does not keep a
+   lifecycle hook's answer): find these as the assignments of `dms:channelReader` or
+   `dms:sourceReader` still there after the update (`GET /v1/types/base:Assignment/objects?where=profile
+   in ('dms:channelReader', 'dms:sourceReader')`); seat their holders by hand where they belong,
+   then end the assignment.
 3. The importer agent gets `dms:importer` and calls `import` with `channel` set to the id of the
    channel (for a scan source of an earlier version: its id, the same object). The document is
    created in the channel's room. Imports into one channel run one after the other. A file

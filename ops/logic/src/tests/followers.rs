@@ -8,7 +8,7 @@ use super::fake::{CARRIER_ACCOUNT, Fake, ID, atomically};
 use crate::file::file;
 use crate::{Host, align_rooms, release_from_channel, return_to_channel};
 
-const CLERK: &str = "create@dms:Binder";
+use super::fake::CLERK;
 const DEMO: &str = "acct-demo";
 
 fn room(id: &str, refs: Value) -> Value {
@@ -83,11 +83,7 @@ fn carrier(views: Vec<Value>) -> Fake {
 /// A clerk in both rooms who may write the document.
 fn clerk() -> Fake {
     let mut f = Fake::new(json!({ "id": ID }));
-    f.may_on = vec![
-        ("r-a".into(), CLERK.into()),
-        ("r-c".into(), CLERK.into()),
-        (ID.into(), "write@dms:Document".into()),
-    ];
+    f.may_on = super::fake::with_clerks(&[("r-a", CLERK), ("r-c", CLERK), (ID, "write@dms:Document")]);
     f.room_ids = ["r-a", "r-c", "r-dms"].map(String::from).to_vec();
     f.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody", "dms-work": "r-work" });
     f
@@ -493,7 +489,7 @@ fn the_channel_module_goes_on_with_align_rooms() {
     assert!(e.contains("rights.denied"), "{e}");
     assert!(s.orders.borrow().is_empty());
     let mut clerk_conf = clerk();
-    clerk_conf.may_on.push(("r-conf".into(), CLERK.into()));
+    clerk_conf.may_on.extend(super::fake::clerk_at("r-conf"));
     clerk_conf.room_ids.push("r-conf".into());
     let out = align_rooms(&clerk_conf, &s, &next).unwrap();
     assert_eq!(out["followers"], json!({ "placed": 4, "removed": 4 }), "{out}");

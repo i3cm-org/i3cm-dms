@@ -111,6 +111,8 @@ fn managed(why: &str) -> String {
 
 /// The kernel's assignment type.
 pub const ASSIGNMENT: &str = "base:Assignment";
+/// The kernel's part of every account: `login`, `email`, `deactivated`.
+pub const ACCOUNT: &str = "base:Account";
 /// The `origin` the kernel gives assignments made by the module's code.
 pub const ORIGIN: &str = "module:dms";
 /// The profile of a channel's readers up to 0.7 (deprecated since 0.8.0): one assignment per
@@ -126,14 +128,15 @@ pub const WHERE_READER_ASSIGNMENTS: &str = "profile in ('dms:channelReader', 'dm
 pub const MAX_KEPT_IDS: usize = 50;
 
 /// Why a former reader does not take the seat: the kernel would refuse the seat (and with it the
-/// whole section of the upgrade), so the module leaves it, with its former assignment.
+/// whole section of the upgrade), or, for a deactivated account, the module does not seat it; the
+/// module leaves it, with its former assignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unfit {
     /// The carrier `system` does not read it (gone, or hidden from the module).
     Unreadable,
     /// Neither an account nor a group.
     NoCarrier,
-    /// A deactivated account (`deactivated`).
+    /// A deactivated account (`base:Account.deactivated`); the kernel would seat it.
     Inactive,
     /// The account of an agent a person invited (a delegated account): the kernel refuses it at a
     /// seat (`seat.holder_invalid`, reason `delegated`).
@@ -222,8 +225,7 @@ impl Former {
     }
 }
 
-/// An attribute of any part of `view` (the attributes of an abstract supertype such as
-/// `base:Account` stand in the part of the object's own type).
+/// An attribute of any part of `view`.
 fn any_attribute<'a>(view: &'a Value, name: &str) -> Option<&'a Value> {
     view.get("parts")
         .and_then(Value::as_array)
@@ -234,13 +236,18 @@ fn any_attribute<'a>(view: &'a Value, name: &str) -> Option<&'a Value> {
 
 /// Whether `holder`, read as `system`, can hold the seat `readers`, as the kernel checks a holder
 /// at a seat (`check_holder`), before the order: a carrier the module reads, an account or a group;
-/// a group no seat group; an account not deactivated and no delegated account (the account of an
+/// a group no seat group; an account no delegated account (the account of an
 /// agent a person invited: an agent account that names its invitation at `delegation`, or one with
 /// a `sponsor` and no `origin`, which is how the kernel marks an invited agent; an account a module
 /// made has `origin` `module:…`). The seat `readers` is not `single` and its profile is no profile
-/// for accounts, so groups pass. A read that fails otherwise than with `object.not_found` is an
-/// error.
-pub fn fit(system: &dyn Host, holder: &str) -> Result<Result<(), Unfit>, String> {
+/// for accounts, so groups pass. Beyond the kernel's check, an account not deactivated. A read
+/// that fails otherwise than with `object.not_found` is an error.
+///
+/// `deactivated` lies in the part `base:Account`, which a right on another account type does not
+/// cover, and `system` reads no such part; it is read as `accounts` (the carrier `readers`, which
+/// reads `base:Account`). The kernel seats a deactivated account; the module does not, it keeps
+/// the holder's assignment and notes it (`inactive`) for an administrator.
+pub fn fit(system: &dyn Host, accounts: &dyn Host, holder: &str) -> Result<Result<(), Unfit>, String> {
     let v = match system.get(holder) {
         Ok(v) => v,
         Err(e) if crate::is_not_found(&e) => return Ok(Err(Unfit::Unreadable)),
@@ -256,7 +263,7 @@ pub fn fit(system: &dyn Host, holder: &str) -> Result<Result<(), Unfit>, String>
         let seat = any_attribute(&v, "seat").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
         return Ok(if seat { Err(Unfit::SeatGroup) } else { Ok(()) });
     }
-    if any_attribute(&v, "deactivated").and_then(Value::as_bool) == Some(true) {
+    if deactivated(accounts, holder)? {
         return Ok(Err(Unfit::Inactive));
     }
     let agent = types.iter().any(|t| t == "base:AgentAccount" || t == "base:DroneAccount");
@@ -265,11 +272,23 @@ pub fn fit(system: &dyn Host, holder: &str) -> Result<Result<(), Unfit>, String>
     Ok(if invited { Err(Unfit::Invited) } else { Ok(()) })
 }
 
+/// Whether account `holder` is deactivated, as `accounts` reads its part `base:Account` (an
+/// account it cannot read, or whose part it does not see, counts as active).
+fn deactivated(accounts: &dyn Host, holder: &str) -> Result<bool, String> {
+    let v = match accounts.get(holder) {
+        Ok(v) => v,
+        Err(e) if crate::is_not_found(&e) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    Ok(attribute(&v, ACCOUNT, "deactivated").and_then(Value::as_bool) == Some(true))
+}
+
 /// The seat operations that seat `holders` at the seat `readers` of `room`, as the carrier
 /// `system` (seated: the holders the seat had before, extended with those planned): holders that
 /// do not fit ([`fit`]) are kept and noted, holders seated already are counted.
 pub fn seat_ops(
     system: &dyn Host,
+    accounts: &dyn Host,
     room: &str,
     holders: &[String],
     seated: &mut Vec<String>,
@@ -281,7 +300,7 @@ pub fn seat_ops(
             former.present += 1;
             continue;
         }
-        if let Err(why) = fit(system, h)? {
+        if let Err(why) = fit(system, accounts, h)? {
             former.keep(h, why, None);
             continue;
         }
@@ -408,12 +427,12 @@ pub fn former_assignments(
             continue;
         };
         if !seated.contains(&holder)
-            && let Err(why) = fit(system, &holder)?
+            && let Err(why) = fit(system, readers, &holder)?
         {
             former.keep(&holder, why, Some(id));
             continue;
         }
-        seats.extend(seat_ops(system, &room, std::slice::from_ref(&holder), seated, former)?);
+        seats.extend(seat_ops(system, readers, &room, std::slice::from_ref(&holder), seated, former)?);
         ends.push(json!({ "op": "delete", "id": id }));
         former.ended += 1;
     }

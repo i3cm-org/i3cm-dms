@@ -74,7 +74,8 @@ Known limits of this pre-release (the kernel does not offer these yet):
   lies directly under the module room, or the kernel derives readers for it) deleted along with a
   whole is refused for everyone but the module (`dms.channel_managed`, 409), as a direct delete
   is; any other channel deleted along with a whole needs the right to delete it as a whole object
-  (`rights.denied` otherwise), a hidden one and a hook without the part's id are refused. The
+  (`rights.denied` otherwise), a hidden channel and a hook without the part's id are refused (a
+  hidden document goes along for a caller who sees it and may delete it, see 0.7.0-alpha.32). The
   reader parts of 0.7.0-alpha.32 (a reader named once, its assignment ending with the last link)
   do not apply: `channelReaders` cannot be linked, and a holder holds the seat once. The reader
   decision of 0.7.0-alpha.30 (no grant at a channel that lists two rooms) holds for the seat:
@@ -87,6 +88,14 @@ Known limits of this pre-release (the kernel does not offer these yet):
 - A channel the module made is deleted only through `deleteChannel` (its room goes with it); the
   hook no longer looks at readers. `deleteChannel` and `releaseChannel` no longer end readers'
   links.
+- **A clerk in a room is recognized by `create@dms:Document` together with `read@base:Room`** at
+  the room (`file`, `retry`, `sweepRecords`, `upgradeStock`, the loose objects of `file` and
+  `alignRooms`), no longer by `create@dms:Binder`: since binders are folders, the kernel answers
+  `create@dms:Binder` at a room together with the name part `base:Structure`, which no module
+  right names, so it was false for every clerk and `file` refused clerks. Of the module's profiles
+  only `clerk` holds both rights; an importer creates documents but reads no rooms, a channel
+  admin reads rooms but creates no documents.
+- The deprecated `readerGrantor` reads `base:Account` (for `deactivated`, in the upgrade hook).
 - `dms:channelAdmin` reads the rooms in the module room (`read` on `base:Room` at `dms`), so that
   a channel admin without an administrator's role reads the seats of a channel's room
   (`GET /v1/rooms/{room}/seats`); before, that answered `object.not_found`.
@@ -137,19 +146,24 @@ and the orders of a section commit together.
    the carrier `readers`) made by the module or by hand (no `origin`), not frozen and without
    `profileRooms`, at the room of a channel the module made that has the kind and is not frozen:
    its holder is seated (unless it holds the seat), then the assignment ends.
-3. Only holders that fit the seat are seated, since the kernel would refuse the order and with
-   it the whole section: readable by the module's carrier, a group that is no seat group, or an
-   account that is not deactivated and is no delegated account (the account of an agent a person
-   invited). A holder that does not fit keeps its former assignment and is reported:
-   `kept: {unreadable, noCarrier, inactive, invited, seatGroup}` (counts, only those that occur),
-   `keptHolders` and `keptAssignments` (the first 50 ids each).
+3. Only holders that fit the seat are seated: readable by the module's carrier, a group that is
+   no seat group, or an account that is no delegated account (the account of an agent a person
+   invited); the kernel would refuse any other holder, and with it the order and the whole
+   section. A deactivated account (`deactivated` in its part `base:Account`, read as the carrier
+   `readers`, which now reads that part) is not seated either: the kernel would seat it, the
+   module leaves the decision to an administrator. A holder that does not fit keeps its former
+   assignment.
 4. Left as they are, and counted (`left`): such assignments of another origin (the copy of an
    invited agent, a rule), with `profileRooms`, frozen, at a frozen room or a room that is no
    channel room the module made. They keep the rights of the deprecated profile; an administrator
    seats the holder where it belongs (`setChannelReaders`) and ends the assignment.
 
-The hook's answer adds `readers: {seated, present, ended, left, kept, keptHolders,
-keptAssignments}`. Running it again writes nothing for stock already converted and refuses
+The hook answers `readers: {seated, present, ended, left, kept: {unreadable, noCarrier, inactive,
+invited, seatGroup}, keptHolders, keptAssignments}`, but the kernel keeps only `more` and `state`
+of a lifecycle hook's answer: the report shows neither in the sync report nor in a log. What was
+kept or left shows in the tenant itself: every assignment of `dms:channelReader` or
+`dms:sourceReader` still there after the update is one the hook kept or left (see the operator
+guide, "Upgrading to 0.8.0-alpha.1", for the query). Running it again writes nothing for stock already converted and refuses
 nothing. Should the kernel still refuse a seat, the update stops (the module stays
 `module.upgrade_pending` and is retried) and the error names the room or the holder; an
 administrator ends that holder's former assignment, then the module is updated again. The kernel's `adopt` (feature
@@ -178,8 +192,12 @@ Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no
   delete instead.
 - A document deleted along with a whole likewise needs the right to delete it as a whole object;
   the right on the whole, or on a type attached to the document later, does not delete it.
-- A channel or document that no one but its owner may see (a hidden object) and that goes along
-  with a whole is refused, where before the module left it to the kernel.
+- A hidden channel (one the module's carriers do not see) that goes along with a whole is refused
+  for everyone, where before the module left it to the kernel. A hidden document goes along only
+  for a caller who sees it (one who may hide it, such as a tenant administrator with `*`) and
+  holds the right to delete it as a whole object, as a delete by name; for anyone else it is
+  refused. (Corrected in 0.8.0-alpha.1: this entry first said a hidden document was refused for
+  everyone.)
 - Deleting a document of another module's subtype by name still needs `delete` on one of its own
   types outside `dms` and the task part, as before; a kernel type attached to it (a folder) no
   longer counts as such a type.

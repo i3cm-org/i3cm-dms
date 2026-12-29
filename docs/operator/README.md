@@ -153,16 +153,18 @@ themselves, in the lifecycle hook `upgradeChannels` (no call of `upgradeStock` n
 the room of every channel the module made gets the kind `dms:channel`, every account or group
 `channelReaders` linked and every holder of an assignment of `dms:channelReader` or
 `dms:sourceReader` at the room (made by the module or by hand) is seated, and those assignments
-end after the seat is held. Readers keep reading throughout; groups stay groups. The hook's
-counts are `kinds: {set, present, skipped}` and `readers: {seated, present, ended, left, kept,
-keptHolders, keptAssignments}`. Holders that do not fit the seat (unreadable for the module,
-deactivated accounts, accounts of invited agents, seat groups) are not seated and keep their
-former assignment; `kept` counts them by reason and `keptHolders` and `keptAssignments` name the
-first 50. Assignments it leaves (another origin, `profileRooms`, frozen, at a room that is no
-channel room of the module, or kept for their holder) keep the rights of the deprecated profile; list
-them with `GET /v1/types/base:Assignment/objects?where=profile in ('dms:channelReader',
-'dms:sourceReader')`, seat each holder where it belongs (`dms:setChannelReaders`) and end the
-assignment. If the kernel refuses to seat a holder, the update stops; the error names the room
+end after the seat is held. Readers keep reading throughout; groups stay groups. Holders that do
+not fit the seat (unreadable for the module, deactivated accounts, accounts of invited agents,
+seat groups) are not seated and keep their former assignment. The hook counts what it did, but
+the kernel does not keep a lifecycle hook's answer: the counts show neither in the sync report nor
+in a log. **After the update, look at the assignments that are left:** every assignment of
+`dms:channelReader` or `dms:sourceReader` still there is one the hook kept for its holder or left
+(another origin, `profileRooms`, frozen, at a room that is no channel room of the module). List
+them as a tenant administrator with `GET /v1/types/base:Assignment/objects?where=profile in
+('dms:channelReader', 'dms:sourceReader')` (each names its `holder` and its room); an empty list
+means every reader was brought over. They keep the rights of the deprecated profile; for each,
+decide: seat the holder where it belongs (`dms:setChannelReaders`; a deactivated account only if
+it is to read again once switched on) and end the assignment, or end the assignment alone. If the kernel refuses to seat a holder, the update stops; the error names the room
 or the holder. End that holder's former assignment there, then sync the module again.
 
 ## Upgrading to 0.7.0-alpha.32

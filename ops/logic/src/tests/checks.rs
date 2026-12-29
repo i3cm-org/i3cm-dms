@@ -4,8 +4,8 @@ use super::fake::{Fake, ID};
 use crate::file::{Filing, check_file, file as run_file};
 use crate::retry::{Retry, What, check_retry, check_sweep, start_retry};
 
-/// The question that says "clerk in this room": only `dms:clerk` may create binders.
-const WRITE_DOCS: &str = "create@dms:Binder";
+/// The question that says "clerk in this room": create documents and read the room (see [`crate::is_clerk_in`]).
+const WRITE_DOCS: &str = super::fake::CLERK;
 
 fn doc(extra: Value) -> Value {
     let mut d = json!({ "id": ID, "rooms": ["r-a", "r-b"], "types": [{ "type": "dms:Document" }], "references": {} });
@@ -43,7 +43,7 @@ fn carrier(view: Value) -> Fake {
 /// A caller who reads the document and may do `(id, art)`.
 fn caller(may: &[(&str, &str)]) -> Fake {
     let mut f = Fake::new(json!({ "id": ID })).with("img", json!({ "id": "img" }));
-    f.may_on = may.iter().map(|(i, a)| (i.to_string(), a.to_string())).collect();
+    f.may_on = super::fake::with_clerks(may);
     f.room_ids = ["r-a", "r-b", "r-c", "r-src", "r-ch", "r-work", "r-nobody", "r-dms", "r-x"]
         .map(String::from)
         .to_vec();
@@ -146,8 +146,10 @@ fn file_refuses_parts_foreign_types_and_reserved_rooms() {
     assert!(e.contains("dms.reserved_room") && e.contains("\"status\":409"), "{e}");
 }
 
-/// The question at a room is `create@dms:Binder`: a type right asked at a room is always false,
-/// and `create@dms:Document` is held by importers as well.
+/// The question at a room is `create@dms:Document` together with `read@base:Room`: a type right
+/// on the document asked at a room is false, an importer creates documents but reads no rooms, a
+/// channel administrator reads rooms but creates no documents, and `create@dms:Binder` is no
+/// longer asked (the kernel answers it false at a room for every clerk: a binder is a folder).
 #[test]
 fn file_asks_for_the_clerk_in_the_room() {
     let s = carrier(doc(json!({})));
@@ -163,7 +165,18 @@ fn file_asks_for_the_clerk_in_the_room() {
     // even with the write right on the document
     let importer = caller(&[("r-c", "create@dms:Document"), (ID, "read"), (ID, "write")]);
     assert!(file(&importer, &s, json!({ "id": ID, "room": "r-c" })).is_err());
+    // a channel administrator reads the room but creates no documents in it
+    let admin = caller(&[("r-c", "read@base:Room"), ("r-c", "create@dms:Channel"), (ID, "write")]);
+    let e = file(&admin, &s, json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+    // the right on binders alone (as the earlier question asked) makes no clerk
+    let binders = caller(&[("r-c", "create@dms:Binder"), (ID, "write")]);
+    let e = file(&binders, &s, json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
     assert!(s.ops().is_empty());
+    // both rights in the room: a clerk
+    let clerk = caller(&[("r-c", "create@dms:Document"), ("r-c", "read@base:Room"), (ID, "write")]);
+    assert!(file(&clerk, &s, json!({ "id": ID, "room": "r-c" })).is_ok());
 }
 
 /// The types `keeper` may place and remove, as `module.ts` declares them.
@@ -376,7 +389,7 @@ fn file_checks_its_parameters_and_the_callers_read_right() {
             .contains("dms.bad_params")
     );
     let blind = Fake {
-        may: vec![WRITE_DOCS.into(), "write".into()],
+        may: vec![crate::CLERK_CREATES.into(), crate::CLERK_READS.into(), "write".into()],
         ..Fake::default()
     };
     assert!(

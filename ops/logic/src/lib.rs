@@ -721,13 +721,22 @@ pub(crate) fn is_not_found(e: &str) -> bool {
     error_id(e).as_deref() == Some("object.not_found")
 }
 
-/// Whether the caller is a clerk in `room`. At a room the kernel answers only `create@ns:Type`, and
-/// of the module's profiles only `dms:clerk` may create binders, so the question is
-/// `create@dms:Binder` (not `create@dms:Document`, which importers have as well). The one place for
-/// this question in `file`, `retry` and `sweepRecords`.
+/// Whether the caller is a clerk in `room`: it may create documents there and reads the room. Of the
+/// module's profiles only `dms:clerk` holds both; an importer creates documents but does not read
+/// rooms, a channel administrator reads rooms but does not create documents. `create@dms:Binder`,
+/// held by the clerk alone, cannot be the question: a binder is a folder type, and the kernel
+/// answers a create at a room together with its supertype `base:Structure`, whose required name
+/// no module right names, so the answer is false for every clerk although its create order
+/// succeeds. The one place for this question in `file`, `retry`, `sweepRecords`, the loose
+/// operations and `upgradeStock`.
 pub fn is_clerk_in(caller: &dyn Host, room: &str) -> Result<bool, String> {
-    caller.may(room, &format!("create@{BINDER}"))
+    Ok(caller.may(room, CLERK_CREATES)? && caller.may(room, CLERK_READS)?)
 }
+
+/// The two rights [`is_clerk_in`] asks at a room.
+pub const CLERK_CREATES: &str = "create@dms:Document";
+/// See [`CLERK_CREATES`].
+pub const CLERK_READS: &str = "read@base:Room";
 
 /// A local name for an object an order creates that no other call in the same order uses. The
 /// kernel keeps one namespace of local names for the whole order, across every module, operation

@@ -110,7 +110,23 @@ struct Row {
 /// The rights of every profile but the ones that deliver into a channel (`create@dms:Document`):
 /// that right lets an importer use a channel it does not read, by design.
 const ALL: &[&str] = &[
-    "create@dms:Binder",
+    "create@dms:Channel",
+    "write",
+    "derive",
+    "write@dms:UnpackPending",
+    "write@dms:Channel",
+    "write@dms:RenderRecord",
+    "history@dms:RenderRecord",
+    "history@dms:UnpackRecord",
+    "history@dms:UnpackPending",
+    "write@demo:Item",
+    "write@demo:DemoChannel",
+];
+
+/// The rights of a clerk: those above with the two a clerk is recognized by in a room.
+const CLERK: &[&str] = &[
+    "create@dms:Document",
+    "read@base:Room",
     "create@dms:Channel",
     "write",
     "derive",
@@ -152,34 +168,34 @@ fn rows() -> Vec<Row> {
             "retry render",
             json!({ "id": ID, "what": "render" }),
             "acct-clerk",
-            ALL,
+            CLERK,
             |c, s, p| crate::retry(c, s, p),
         ),
         row(
             "retry unpack",
             json!({ "id": ID, "what": "unpack" }),
             "acct-clerk",
-            ALL,
+            CLERK,
             |c, s, p| crate::retry(c, s, p),
         ),
         row(
             "dismiss render",
             json!({ "id": ID, "what": "render" }),
             "acct-clerk",
-            ALL,
+            CLERK,
             |c, s, p| crate::dismiss(c, s, p),
         ),
         row(
             "dismiss unpack",
             json!({ "id": ID, "what": "unpack" }),
             "acct-clerk",
-            ALL,
+            CLERK,
             |c, s, p| crate::dismiss(c, s, p),
         ),
-        row("file", json!({ "id": ID, "room": "r-a" }), "acct-clerk", ALL, |c, s, p| {
+        row("file", json!({ "id": ID, "room": "r-a" }), "acct-clerk", CLERK, |c, s, p| {
             crate::file::file(c, s, p)
         }),
-        row("alignRooms", json!({ "id": ID }), "acct-clerk", ALL, |c, s, p| {
+        row("alignRooms", json!({ "id": ID }), "acct-clerk", CLERK, |c, s, p| {
             crate::align_rooms(c, s, p)
         }),
         row("releaseFromChannel", json!({ "id": ID, "room": "r-a" }), DEMO, ALL, |c, s, p| {
@@ -232,7 +248,7 @@ fn rows() -> Vec<Row> {
             ALL,
             |c, s, p| crate::import(c, s, p, NOW),
         ),
-        row("acceptFailure", json!({ "id": MARK }), "acct-clerk", ALL, |c, s, p| {
+        row("acceptFailure", json!({ "id": MARK }), "acct-clerk", CLERK, |c, s, p| {
             crate::accept_failure(c, s, p, NOW)
         }),
     ]

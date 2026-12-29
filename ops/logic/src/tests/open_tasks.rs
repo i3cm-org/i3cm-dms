@@ -8,8 +8,6 @@ use serde_json::{Value, json};
 use super::fake::{Fake, ID};
 use crate::{retry, status_of};
 
-const CLERK: &str = "create@dms:Binder";
-
 fn doc(media: &str, refs: Value) -> Value {
     json!({ "id": ID, "rooms": ["r-a"], "types": [{ "type": "dms:Document" }],
             "parts": [{ "type": "dms:Document", "attributes": { "title": "x" } }], "texts": ["dms:md"],
@@ -24,7 +22,7 @@ fn carrier(view: Value) -> Fake {
 
 fn clerk() -> Fake {
     let mut f = Fake::new(json!({ "id": ID }));
-    f.may_on = vec![("r-a".into(), CLERK.into())];
+    f.may_on = super::fake::clerk_at("r-a");
     f.room_ids = ["r-a", "r-dms"].map(String::from).to_vec();
     f.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody", "dms-work": "r-work" });
     f

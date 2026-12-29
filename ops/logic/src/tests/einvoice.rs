@@ -354,7 +354,7 @@ fn finish_einvoice_checks_the_caller_and_the_parameters() {
 /// A clerk in a room of the document.
 fn clerk() -> Fake {
     let mut f = Fake::new(json!({ "id": ID }));
-    f.may_on = vec![(ROOM.into(), "create@dms:Binder".into())];
+    f.may_on = super::fake::clerk_at(ROOM);
     f.room_ids = vec![ROOM.into()];
     f
 }

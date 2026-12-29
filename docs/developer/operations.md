@@ -42,15 +42,24 @@ current state is:
     `system` per page), then the assignment ends (one order of `readers` per page, after the
     seats). Any other assignment is left and counted.
   A holder fits the seat when the carrier `system` reads it and it is a group that is no seat
-  group (`base:Group.seat` empty) or an account that is not deactivated (`deactivated`) and no
-  delegated account (an agent account that names its invitation at `delegation`, or one with a
-  `sponsor` and no `origin`). The kernel refuses a seat order for any other holder and with it the
-  whole section, so the hook checks first: a holder that does not fit is not seated, its former
-  assignment stays, and the answer names it.
-  The answer adds `kinds: {set, present, skipped}` and `readers: {seated, present, ended, left,
+  group (`base:Group.seat` empty) or an account that is no delegated account (an agent account
+  that names its invitation at `delegation`, or one with a `sponsor` and no `origin`): the kernel
+  refuses a seat order for any other holder and with it the whole section, so the hook checks
+  first. Beyond that, an account must not be deactivated: `deactivated` lies in the part
+  `base:Account`, which `system` does not read (its rights on `base:AgentAccount` and
+  `base:Carrier` do not cover it), so the hook reads it as the carrier `readers`, whose profile
+  `readerGrantor` reads `base:Account` since 0.8.0-alpha.1. The kernel would seat a deactivated
+  account; the module leaves it to an administrator. A holder that does not fit is not seated and
+  its former assignment stays.
+  The answer is `kinds: {set, present, skipped}` and `readers: {seated, present, ended, left,
   kept: {unreadable?, noCarrier?, inactive?, invited?, seatGroup?}, keptHolders, keptAssignments}`
   (`kept` counts each link, entry of a former list or assignment whose holder does not fit; the
-  ids are the first 50 holders, each once, and the first 50 assignments kept for them). No reader loses access in between: the former assignments keep their rights until the
+  ids are the first 50 holders, each once, and the first 50 assignments kept for them), carried
+  from section to section in `state`. The kernel keeps only `more` and `state` of a lifecycle
+  hook's answer to hand on to the next section and drops the last answer, so the counts show
+  nowhere (no sync report, no log). An administrator finds what was kept or left as the assignments of
+  `dms:channelReader` or `dms:sourceReader` still there after the update (a query on
+  `base:Assignment` with `where=profile in ('dms:channelReader', 'dms:sourceReader')`). No reader loses access in between: the former assignments keep their rights until the
   holder holds the seat, and all orders of one section commit together. Safe to run again:
   rooms with the kind and seated holders are passed over, converted assignments are gone. The
   kernel's order operation `adopt` (feature `seat-adopt`) is not used: it turns one group whose
@@ -1207,7 +1216,11 @@ errors in the client contract
   subtype (a folder) does not count as one of its own types; deleted with a
   whole (`deletedWith`), the module's carriers pass and anyone else needs
   `may(id, "delete")` (the kernel's right on the whole object; a hidden part
-  gives `false`), a hook without the part's `id` refuses. Known limit:
+  gives `false` for a caller who does not see it, while one who sees hidden
+  objects, such as a tenant administrator with `*`, deletes it along with the
+  normal right, as by name), a hook without the part's `id` refuses. Only a
+  hidden channel is refused for everyone (the module's carriers do not find
+  it). Known limit:
   `dms:Image`, the records, binders, channel faults, refused items and the
   deprecated scan source have no delete hook; hung under a foreign whole they
   go with the rights on the whole.
@@ -1479,10 +1492,14 @@ in this order, before anything is written:
    (`dms.not_a_document` otherwise; the kernel lists a subtype in `types` and the
    part of `dms:Document` in `parts`).
 2. The caller is a clerk in `room` and, with `from`, in `from`. The module asks
-   `create@dms:Binder` at the room: at a room the kernel answers only
-   `create@<type>`, and of the module's profiles only `clerk` may create
-   binders (`create@dms:Document` would let importers through). A profile that
-   may create documents but not binders therefore cannot use `file`. Both must
+   `create@dms:Document` and `read@base:Room` at the room, both together: of
+   the module's profiles only `clerk` holds both (an importer creates documents
+   but reads no rooms, a channel administrator reads rooms but creates no
+   documents). Until 0.8.0-alpha.1 it asked `create@dms:Binder`; since binders
+   are folders the kernel answers that at a room together with the name part
+   `base:Structure`, which no module right names, so it is false for every
+   clerk. A profile that may create documents but not read the room therefore
+   cannot use `file`. Both must
    be rooms (`dms.bad_params` otherwise); `from` must be a room of the
    document and differ from `room` (`dms.bad_params`). Otherwise
    `rights.denied`. A document that lies in `room` already is no error, with
@@ -1959,7 +1976,7 @@ Starts rendering (`what: "render"`), unpacking (`what: "unpack"`) or, since
 document `id` again: it puts the document's record back to "not tried yet", so
 that the document is back in its work list, and clears what the earlier
 attempt stored. The caller reads the document and is a clerk in at least one of
-its rooms (asked as `create@dms:Binder`, as for `file`), or, since
+its rooms (asked as `create@dms:Document` and `read@base:Room`, as for `file`), or, since
 0.6.0-alpha.2, holds `dms:preparationResponsible` (asked as
 `history@dms:RenderRecord` or `history@dms:UnpackRecord` on the document's record
 of that kind); renderers, unpackers and importers cannot call it (`rights.denied`).

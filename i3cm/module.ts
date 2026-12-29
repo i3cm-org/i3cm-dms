@@ -336,15 +336,16 @@ export const profiles: ProfileDef[] = [
    * assignments of `channelReader` up to 0.7 (hook `keepReaders`, gone). Since 0.8.0 only the
    * upgrade hook `upgradeChannels` acts as that carrier: it reads the assignments of
    * `channelReader` and `sourceReader` (a query on `profile`) and ends each one
-   * once its holder holds the seat `readers` of the channel's room. Both stay declared until they
-   * are retired with `channelReader`.
+   * once its holder holds the seat `readers` of the channel's room. It also reads the part
+   * `base:Account` of the holders (`deactivated`): a deactivated account is not seated, its
+   * assignment stays. Both stay declared until they are retired with `channelReader`.
    */
   { name: "readerGrantor", assign: "account",
     selfService: "held only by the module's carrier, which ends the reader assignments of earlier versions in the upgrade hook once their holders hold the seat readers",
     rights: [
     { sign: "+", art: ["grant", "read"], types: ["base:Assignment"], room: "root" },
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"], room: "root" },
-    { sign: "+", art: ["read"], types: ["base:Carrier", "base:Room"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["base:Carrier", "base:Account", "base:Room"], room: "root" } ] },
   /**
    * Only for the module's carrier `facets`: attaches `dms:Channel` to an object of another module
    * (`adoptChannel`, after its checks). The kernel lets only a reader of an object change its

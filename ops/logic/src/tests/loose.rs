@@ -5,7 +5,7 @@ use crate::file::file;
 use crate::loose::{image_form, part_form, relink_images};
 use crate::{Host, align_rooms, error, on_gone, retry, status_of, sweep_records};
 
-const CLERK: &str = "create@dms:Binder";
+use super::fake::CLERK;
 const RR: &str = "dms:RenderRecord";
 
 fn room(id: &str) -> Value {
@@ -45,7 +45,7 @@ fn carrier(whole_rooms: &[&str], n: usize, rooms: &[&str]) -> Fake {
 /// A caller who reads the document and may do `(id, art)`.
 fn caller(may: &[(&str, &str)]) -> Fake {
     let mut f = Fake::new(json!({ "id": ID }));
-    f.may_on = may.iter().map(|(i, a)| (i.to_string(), a.to_string())).collect();
+    f.may_on = super::fake::with_clerks(may);
     f.room_ids = ["r-a", "r-b", "r-c", "r-dms"].map(String::from).to_vec();
     f.rooms = json!({ "dms": "r-dms", "dms-nobody": "r-nobody", "dms-work": "r-work" });
     f
@@ -428,7 +428,7 @@ fn file_checks_at_most_500_loose_objects_one_by_one() {
     assert_eq!(out["more"], true);
     let system = carrier(&["r-a"], 501, &["r-a"]);
     let mut may: Vec<(String, String)> = (0..501).map(|i| (format!("l{i:03}"), "write".to_string())).collect();
-    may.push(("r-c".into(), CLERK.into()));
+    may.extend(super::fake::clerk_at("r-c"));
     let mut elsewhere = caller(&[]);
     elsewhere.may_on = may;
     let e = file(&elsewhere, &system, &json!({ "id": ID, "room": "r-c" })).unwrap_err();
