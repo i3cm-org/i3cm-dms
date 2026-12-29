@@ -142,6 +142,19 @@ an existing object only where it carries that type already (client contract, sec
 by hand get `dms.document_managed` (409) now: create the part in the same order as its link, or
 clone it.
 
+What counts as new: the part is named in the link by the local name (`ref`) of a `create` or
+`clone` of the same order. A part created in an earlier order of the same transaction and linked
+by its id is refused, and a local name that has the form of an id counts as an existing object.
+A user can still unlink a part, but not link it again: moving parts between archives is the
+module's. Another module's carrier is refused as well when it links an existing document at
+`container` or attaches plain `dms:Document` to an object of its own (its own subtype passes).
+
+Part links made before the upgrade stay. To look for parts that are no plain documents, list the
+documents that are parts (for example `GET /v1/types/dms:Document/objects?where=container.exists()`)
+and check the types of each: a part that also carries `dms:Channel`, a record type of the module
+or a type it was not created with was most likely made a part by hand. End its link at
+`container` before the whole is deleted, or detach the document type it was given.
+
 ## Upgrading to 0.7.0-alpha.30
 
 No data changes. Links that take one target are kept to one by the module (client contract,

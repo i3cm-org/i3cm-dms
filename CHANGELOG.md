@@ -16,19 +16,33 @@ Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no
   channel with readers, say). An existing object can no longer be attached as a part of a
   document or an image except by the module: a link at `container` of a document or `document`
   of an image is refused with `dms.document_managed` (409) unless the part is new in the same
-  order (created or cloned in it, also a `create` with `sameWholeAs`). So deleting a whole no
-  longer takes along objects the module would refuse to delete.
+  order (created or cloned in it, also a `create` with `sameWholeAs`). So a part link made from
+  now on through the module's own part references can no longer bring an object into a whole
+  whose delete would take it along past the module's checks. Part links made before the upgrade
+  stay (see the note for operators).
 - A document type (`dms:Document` or a subtype) or the image type can no longer be attached to
   channels, records, rooms or other existing objects of another type (`dms.document_managed`,
   409), except by the module, and by another module's carrier for a type of its own namespace.
   Attaching a subtype to an existing document and attaching other types (a task) to documents
-  are unchanged.
+  and images are unchanged. Subtypes of `dms:Image` are guarded on attach as well. A type that
+  only brings `dms:Document` along (not a subtype) is not checked at the attach; the link guard
+  above still keeps such an object from becoming a part.
 
 ### Known limit
 
-- Parts linked through another module's part reference (a mail attachment at its mail, say) are
-  guarded by that module; the kernel protects the whole's own delete check for those from its next
-  pre-release.
+- Parts linked through another module's part reference (for example subtasks of a task attached
+  to a document) are guarded by that module, not by `dms`. Announced for the kernel's next
+  pre-release: a part deleted with its whole runs the delete checks of the modules whose types it
+  carries.
+
+### Note for operators
+
+- Part links made before the upgrade stay as they are. To look for parts that are no plain
+  documents, list the documents that are parts (for example
+  `GET /v1/types/dms:Document/objects?where=container.exists()`) and check the types of each:
+  a part that also carries `dms:Channel`, a record type of the module or another module's type it
+  was not created with was most likely attached and linked by hand. End such a link (unlink at
+  `container`) before the whole is deleted, or detach the document type the object was given.
 
 ## 0.7.0-alpha.30 (2026-12-29)
 

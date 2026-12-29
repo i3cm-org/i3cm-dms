@@ -12,6 +12,9 @@ const DOC_ID: &str = "6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a09";
 const WHOLE_ID: &str = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const ROOM_ID: &str = "11111111-2222-4333-8444-555555555555";
 const PLAIN_CHANNEL: &str = "33333333-4444-4555-8666-777777777777";
+const MAIL_ID: &str = "44444444-5555-4666-8777-888888888888";
+const IMAGE_ID: &str = "55555555-6666-4777-8888-999999999999";
+const PHOTO_ID: &str = "66666666-7777-4888-8999-aaaaaaaaaaaa";
 
 fn error_id(e: &str) -> String {
     serde_json::from_str::<Value>(e).unwrap()["error_id"].as_str().unwrap().to_string()
@@ -27,6 +30,16 @@ fn facets() -> Fake {
         .with(DOC_ID, json!({ "id": DOC_ID, "types": [{ "type": "dms:Document" }] }))
         .with(ROOM_ID, json!({ "id": ROOM_ID, "types": [{ "type": "base:Room" }] }))
         .with(PLAIN_CHANNEL, json!({ "id": PLAIN_CHANNEL, "types": [{ "type": "dms:Channel" }] }))
+        // created as a subtype: the subtype in `types`, the supertype's part in `parts`
+        .with(
+            MAIL_ID,
+            json!({ "id": MAIL_ID, "types": [{ "type": "mail:Mail" }], "parts": [{ "type": "mail:Mail" }, { "type": "dms:Document" }] }),
+        )
+        .with(IMAGE_ID, json!({ "id": IMAGE_ID, "types": [{ "type": "dms:Image" }] }))
+        .with(
+            PHOTO_ID,
+            json!({ "id": PHOTO_ID, "types": [{ "type": "photo:Photo" }], "parts": [{ "type": "photo:Photo" }, { "type": "dms:Image" }] }),
+        )
 }
 
 fn clerk() -> Fake {
@@ -141,7 +154,8 @@ fn a_new_part_of_the_order_is_linked() {
 
 /// The links the kernel makes for a new object (a `create` with `sameWholeAs`, an object of a
 /// clone): the operation is the `create`, the new object does not exist yet. They pass; so does a
-/// link the kernel marks as one of a new part (`new`), but not one whose whole is new.
+/// link with the parameter `new` announced for a later kernel when it names the part's side
+/// (`"id"`), but not one naming the whole's side or giving anything else.
 #[test]
 fn same_whole_and_clones_pass() {
     let create = json!({ "op": "create", "ref": "n", "sameRoomsAs": DOC_ID, "sameWholeAs": DOC_ID,
@@ -158,11 +172,10 @@ fn same_whole_and_clones_pass() {
         )
         .is_ok()
     );
-    // `new` naming the part
+    // `new` naming the part's side
     let mut p = container_link(CHANNEL_ID);
-    p["new"] = json!(CHANNEL_ID);
+    p["new"] = json!("id");
     assert!(run(&clerk(), &p).is_ok());
-    // `new` naming the whole, or only `true`: not the part
     // an operation the guard does not know, or none: not new
     for op in [json!({ "op": "update", "id": CHANNEL_ID }), Value::Null] {
         assert!(
@@ -173,7 +186,8 @@ fn same_whole_and_clones_pass() {
             .is_err()
         );
     }
-    for n in [json!(WHOLE_ID), json!(true), json!("other")] {
+    // `new` naming the whole's side, an id, `true` or a guessed side name: not the part
+    for n in [json!("other"), json!(CHANNEL_ID), json!(WHOLE_ID), json!(true), json!("holder")] {
         let mut p = container_link(CHANNEL_ID);
         p["new"] = n;
         assert!(run(&clerk(), &p).is_err());
@@ -220,6 +234,14 @@ fn a_document_type_is_not_attached_to_a_channel() {
     assert!(guards(&p));
     assert_eq!(error_id(&run(&clerk(), &p).unwrap_err()), "dms.document_managed");
     assert!(run(&carrier(), &p).is_ok());
+    // a subtype of an image (the attach hook of dms:Image runs for it at an object that is no image)
+    let p = attach_hook(PLAIN_CHANNEL, "photo:Photo");
+    assert_eq!(error_id(&run(&clerk(), &p).unwrap_err()), "dms.document_managed");
+    // a document subtype to a channel
+    assert_eq!(
+        error_id(&run(&clerk(), &attach(PLAIN_CHANNEL, "mail:Mail")).unwrap_err()),
+        "dms.document_managed"
+    );
 }
 
 /// What still attaches: a subtype of a document to a document, an object of the same order,
@@ -236,10 +258,14 @@ fn attaches_that_pass() {
         run(&mail_carrier(), &attach(ROOM_ID, "dms:Document")).is_err(),
         "not dms:Document itself"
     );
-    // another type attached to an image (a task, say) is not this guard's
-    let p = attach_hook(ROOM_ID, "tasks:Task");
-    assert!(!guards(&p));
-    assert!(run(&clerk(), &p).is_ok());
+    // another type attached to an image (a task, say), also to one created as a subtype of it
+    for id in [IMAGE_ID, PHOTO_ID] {
+        assert!(run(&clerk(), &attach_hook(id, "tasks:Task")).is_ok(), "{id}");
+        assert!(run(&clerk(), &attach_hook(id, "photo:Retouched")).is_ok(), "{id}");
+    }
+    // a document created as a subtype (`types` the subtype, `dms:Document` in `parts`) takes
+    // another subtype from a clerk
+    assert!(run(&clerk(), &attach(MAIL_ID, "mail:Attachment")).is_ok(), "a subtype to a mail");
     // an object the carrier does not find counts as no document
     assert!(run(&clerk(), &attach("22222222-3333-4444-8555-666666666666", "dms:Document")).is_err());
 }
@@ -260,4 +286,12 @@ fn the_part_hooks_are_declared() {
     assert_eq!(types.matches("@partOf").count(), 2, "the two part references");
     let component = include_str!("../../../component/src/lib.rs");
     assert!(component.contains("\"guardDocument\" if dms_logic::wholes::guards(&params) =>"));
+    // the arms in order: a delete first, then the part guards, then the mark of new content (a
+    // match takes the first arm that fits)
+    let delete = component.find("\"guardDocument\" if params.get(\"on\")").unwrap();
+    let parts = component.find("\"guardDocument\" if dms_logic::wholes::guards").unwrap();
+    let pending = component
+        .find("\"guardDocument\" if !dms_logic::content::gives_content_pending")
+        .unwrap();
+    assert!(delete < parts && parts < pending, "{delete} {parts} {pending}");
 }

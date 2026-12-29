@@ -635,9 +635,12 @@ export const hooks: HookDef[] = [
    * and `document` (an image) a part new in the order (created or cloned in it, also the links the
    * kernel makes for `sameWholeAs` and clones) is linked by anyone the kernel lets link; an existing
    * object only by the module's carriers. Unlinking a part is left to the kernel. The create hook
-   * above (for an attach of `dms:Document` or a subtype) and the attach hook of `dms:Image` let a
+   * above (for an attach of `dms:Document` or a subtype) and the attach hook of `dms:Image` (for an
+   * attach to an image, or of the type or a subtype; the object is read to tell which) let a
    * document or image type be attached to an existing object only where it carries that type
-   * already, by the module's carriers, or by another module's carrier for a type of its own.
+   * already, by the module's carriers, or by another module's carrier for a type of its own. A type
+   * that only brings `dms:Document` along (`@brings`, no subtype) runs neither hook at the attach;
+   * the link guard keeps such an object from becoming a part all the same.
    */
   { type: "dms:Document", on: "link", end: "container", phase: "before", op: "guardDocument" },
   { type: "dms:Image", on: "link", end: "document", phase: "before", op: "guardDocument" },

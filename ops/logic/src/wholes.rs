@@ -8,10 +8,14 @@
 //!   (`dms:Document.container`, `dms:Image.document`): a part that is new in the order (created or
 //!   cloned in it) may be linked by anyone the kernel lets link; an existing object is made a part
 //!   only by the module's carriers ([`guard_part_link`]);
-//! - before an `attach` of `dms:Document` (or a subtype) or `dms:Image` to an existing object: only
-//!   to an object of that type already (a subtype of a document attached to a document, say), else
-//!   only by the module's carriers, or by another module's carrier for a type of its own namespace
-//!   ([`guard_attach`]).
+//! - before an `attach` of `dms:Document` or `dms:Image` (or a subtype of either) to an existing
+//!   object: only to an object of that type already (a subtype of a document attached to a
+//!   document, say), else only by the module's carriers, or by another module's carrier for a type
+//!   of its own namespace ([`guard_attach`]). The kernel runs the create hook of `dms:Document` for
+//!   an attach of the type or a subtype; the attach hook of `dms:Image` runs for an attach to an
+//!   image and for an attach of the type or a subtype, so the object is read to tell which. A type
+//!   that only brings `dms:Document` along (`@brings`, not a subtype) runs neither hook at the
+//!   attach; the link guard still keeps such an object from becoming a part.
 //!
 //! **New in the order.** An explicit `link` names its holder by a local name (`ref`) of a `create`
 //! or `clone` of the same order, or by an id. A local name that is no id names an object of the
@@ -19,9 +23,10 @@
 //! The links the kernel makes itself for a new object (a `create` with `sameWholeAs`, an object of
 //! a clone) fire link hooks on kernels after 0.13.0-beta.4.1 (none before), with the `create` as `op` (a clone's
 //! objects as hooks of a clone see them): those links are made for an object of the order, so any
-//! operation other than `link` passes. A parameter `new` the kernel may give the hook (the side
-//! that does not exist yet) is honoured when it names the part (its id, or `id` or `holder` for the
-//! side); one that names the whole, or only says that something is new, does not count. Unlinking a part is left to the
+//! operation other than `link` passes. A later kernel is announced to name the side whose object
+//! does not exist yet in a parameter `new` (`"id"` or `"other"`, only for those links): `"id"`
+//! counts as a new part as well; the operation stays the main signal. Kernel 0.13.0-beta.4.1 gives
+//! no such parameter. Unlinking a part is left to the
 //! kernel: an object let go of a whole is not deleted with it.
 
 use serde_json::{Value, json};
@@ -43,8 +48,9 @@ fn is_part_link(params: &Value) -> bool {
         )
 }
 
-/// The type an `attach` gives an existing object, when the hook guards it: the `create` hook of
-/// the attached type (`op` is the `attach`), or an `attach` hook of `dms:Image` for `dms:Image`.
+/// The type an `attach` gives an object, when the hook guards it: the `create` hook of the
+/// attached type (`op` is the `attach`), or the `attach` hook of `dms:Image` (any type attached;
+/// the guard reads the object to tell an attach to an image from one of an image type).
 fn attached_type(params: &Value) -> Option<&str> {
     let op = &params["op"];
     match params.get("on").and_then(Value::as_str)? {
@@ -53,9 +59,23 @@ fn attached_type(params: &Value) -> Option<&str> {
             .and_then(Value::as_object)
             .and_then(|m| m.keys().next())
             .map(String::as_str),
-        "attach" => params.get("typeName").and_then(Value::as_str).filter(|t| *t == IMAGE),
+        "attach" => params.get("typeName").and_then(Value::as_str),
         _ => None,
     }
+}
+
+/// Whether an object view carries `base` (`dms:Document` or `dms:Image`): attached, or as the part
+/// of an object created as a subtype (the kernel lists the subtype in `types` and the supertype's
+/// part in `parts`).
+fn carries(view: &Value, base: &str) -> bool {
+    if base == DOCUMENT {
+        return crate::view::is_document(view);
+    }
+    crate::view::has_type(view, base)
+        || view
+            .get("parts")
+            .and_then(Value::as_array)
+            .is_some_and(|p| p.iter().any(|x| x.get("type").and_then(Value::as_str) == Some(base)))
 }
 
 /// Whether `s` has the form of an object id (a UUID, also in upper case, without hyphens, braced
@@ -73,7 +93,7 @@ fn is_id(s: &str) -> bool {
 fn part_is_new(params: &Value) -> bool {
     let id = params.get("id").and_then(Value::as_str).unwrap_or("");
     match params.get("new") {
-        Some(Value::String(n)) if !id.is_empty() && (n == id || n == "id" || n == "holder") => return true,
+        Some(Value::String(n)) if !id.is_empty() && n == "id" => return true,
         _ => {}
     }
     let op = &params["op"];
@@ -136,16 +156,14 @@ pub fn guard_attach(
         return Ok(json!({}));
     }
     let id = params.get("id").and_then(Value::as_str).filter(|i| !i.is_empty()).unwrap_or(named);
-    // the module type the hook guards: an image, or a document (also for a subtype)
-    let base = if t == IMAGE { IMAGE } else { DOCUMENT };
+    // the module type the hook guards: its own type (an image, or a document, also for a subtype)
+    let base = match params.get("type").and_then(Value::as_str) {
+        Some(IMAGE) => IMAGE,
+        _ if t == IMAGE => IMAGE,
+        _ => DOCUMENT,
+    };
     let carries = match read(id) {
-        Ok(v) => v
-            .get("types")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e.get("type").and_then(Value::as_str))
-            .any(|x| x == base),
+        Ok(v) => carries(&v, base),
         Err(e) if crate::is_not_found(&e) => false,
         Err(e) => return Err(e),
     };

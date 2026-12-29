@@ -292,7 +292,7 @@ In the tables "attempt" says whether the outcome consumes an attempt; `—` wher
 | `dms.bad_params` (400), `dms.unknown_operation` (400) | `stop` | a client fault; `params.param` names the parameter |
 | `dms.order_result` (400) | `retry` | the kernel did not report what the module expected |
 | `dms.no_module_room` (404) | `stop` | the tenant lacks the module room |
-| `dms.document_managed` (409) | `stop` | since 0.6.0-alpha.5: a create or update of a document that sets or empties `contentPending`, the mark of new content the module keeps; leave the attribute out |
+| `dms.document_managed` (409) | `stop` | since 0.6.0-alpha.5: a create or update of a document that sets or empties `contentPending`, the mark of new content the module keeps; leave the attribute out. Since 0.7.0-alpha.31 also a link of an existing object at `container` of a document or `document` of an image (`params.what` the end), and an attach of a document or image type to an existing object of another type (`params.what` the type); see section 3.3, "Parts of documents and images" |
 
 ### 3.3 Channels
 
@@ -385,6 +385,13 @@ already (a subtype attached to a document), the object is new in the order, or t
 module or another module's carrier attaching a type of its own namespace. Other types attached to
 documents (a task, for example) are not affected. Parts linked through another module's own part
 reference are that module's to guard.
+
+Consequences: a part created in an earlier order of the same transaction and linked by its id is
+refused (link it in the order that creates it); a local name that has the form of an id counts as
+an existing object. A part can be unlinked, but not linked again, so moving parts between archives
+is the module's. Another module's carrier is refused too when it links an existing document at
+`container` or attaches plain `dms:Document` to an object of its own (a subtype of its own
+namespace passes).
 
 A document that still has `source` but no `channel` (stored from a scan source before 0.6.0)
 blocks `deleteChannel` of that scanner channel, and no operation ends its `source`: delete such

@@ -1116,14 +1116,18 @@ errors in the client contract
   `container` of a document or `document` of an image passes for a part new in the order (an
   explicit `link` whose holder `from` is a local name, not an id; any link the kernel makes for a
   new object, whose `op` is the `create` of `sameWholeAs` or of a clone, on kernels that fire link
-  hooks for those; a parameter `new` naming the part) and for the module's carriers; anyone else
+  hooks for those; if a later kernel names the new side in a parameter `new`, as announced, the
+  value `"id"`) and for the module's carriers; anyone else
   gets `dms.document_managed` (409). The kernel checked before the hook that the caller reads the
   objects the operation names. Unlinks are left to the kernel. An `attach` of `dms:Document` (or a
-  subtype; the create hook of `dms:Document`, whose `op` is the `attach`) or of `dms:Image` (an
-  `attach` hook of `dms:Image`) passes for an object that carries that type already (read as
-  `facets`), an object of the order, the module's carriers and another module's carrier for a type
+  subtype; the create hook of `dms:Document`, whose `op` is the `attach`) or of `dms:Image` or a
+  subtype (the `attach` hook of `dms:Image`, which also runs for any attach to an image: the
+  object is read to tell) passes for an object that carries that type already (read as `facets`;
+  in `types`, or in `parts` for an object created as a subtype), an object of the order, the module's carriers and another module's carrier for a type
   of its own namespace; anyone else gets `dms.document_managed` (409). The module's own links of
-  parts (`addParts`, `render`) create the part in the same order and run as carriers.
+  parts (`addParts`, `render`) create the part in the same order and run as carriers. A type that
+  only brings `dms:Document` along (no subtype) runs neither hook at the attach; the link guard
+  covers it.
 - **A reader deleted** (since 0.7.0-alpha.20): `channelReaders` and the
   scan source's `readers` are weak references; the kernel ends the links to a
   deleted account or group in the same order, runs no `unlink` hook for them
@@ -2850,7 +2854,7 @@ next step) and `status` (the HTTP status).
 | `dms.sweep_locked` | 409 | since 0.6.0-alpha.5: `sweepRecords` met a lock on a record of a marked document; `params.next` passes over it |
 | `dms.referenced` | 409 | since 0.7.0-alpha.16: `deleteChannel`: live references point at the channel or its room (`params.count` the referencing objects the caller may read, `params.moreHidden` when there are others, none named); whoever holds such a reference ends it |
 | `dms.open_tasks` | 409 | since 0.7.0-alpha.21, `retry` (`render`, `unpack`): the call would delete images or parts that carry open tasks (`params.id`, `params.objects` the first 10 the caller may read, `params.count`, `params.moreHidden`); nothing is deleted. Whoever works on a task closes it, or detaches `tasks:Task` from the object, then call again |
-| `dms.document_managed` | 409 | since 0.6.0-alpha.5: a create or update of a document that sets or empties `contentPending`, by anyone but the module's carriers (hook `guardDocument`) |
+| `dms.document_managed` | 409 | since 0.6.0-alpha.5: a create or update of a document that sets or empties `contentPending`, by anyone but the module's carriers (hook `guardDocument`); since 0.7.0-alpha.31 also a link of an existing object at `container` of a document or `document` of an image (`params.what` the end), and an attach of a document or image type to an existing object of another type (`params.what` the type), by anyone but the module's carriers (see "Parts") |
 | `dms.channel_managed` | 409 | a link or unlink of a channel's `channelRoom`, a write of its `kind`, `ingestTypes`, `ingestRooms` or (since 0.7.0-alpha.6) `formerRooms`, or an attach of `dms:Channel`, by anyone but the module's carriers |
 | `dms.not_in_channel` | 409 | since 0.7.0-alpha.4, `releaseFromChannel`: the document is linked to no channel (`params.id`), also at a second call |
 | `dms.in_channel` | 409 | since 0.7.0-alpha.4, `returnToChannel`: the document is linked to a channel already (`params.id`, `params.channel`); release it first |
