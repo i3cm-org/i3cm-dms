@@ -152,8 +152,10 @@ The readers of channels move from assignments to the seat `readers` of each chan
 themselves, in the lifecycle hook `upgradeChannels` (no call of `upgradeStock` needed for them).
 **The rule: the update keeps exactly who reads; nobody loses reading, nobody gains it.** The room
 of every channel the module made gets the kind `dms:channel`; every holder of an assignment of
-`dms:channelReader` (made by the module or by hand) or of `dms:sourceReader` (made by the module)
-at the room is seated, and those assignments end after the seat is held. Readers keep reading
+`dms:channelReader` (made by the module or by hand) at the room is seated, and those assignments
+end after the seat is held. A `dms:sourceReader` made by the module is converted the same way
+only on an update from a version before 0.7.0-alpha.12; since that version the profile has no
+rights, so its holders do not read through it and are left as they are. Readers keep reading
 throughout; groups stay groups. Under 0.7 a link at `channelReaders`, or an entry of a scan
 source's former list, granted nothing by itself: a reader named only so is not seated. **Before
 the update, review the channels' readers:** a reader linked at a channel without an assignment at

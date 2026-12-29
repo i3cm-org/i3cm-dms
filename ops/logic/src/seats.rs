@@ -376,19 +376,20 @@ pub fn named_readers(system: &dyn Host, id: &str, view: &Value, list: &[String])
 }
 
 /// Whether an assignment (its view `v`) made its holder read at its room under 0.7: a
-/// `dms:channelReader` made by the module or by a person (no `origin`), or a `dms:sourceReader`
-/// made by the module. A `dms:sourceReader` made by hand granted nothing the module counted on
-/// (the profile has no rights of its own) and is not converted.
-pub fn converts_profile(v: &Value) -> bool {
+/// `dms:channelReader` made by the module or by a person (no `origin`), or, when `sources` (an
+/// update from a version before 0.7.0-alpha.12, see [`crate::channel`]), a `dms:sourceReader` made
+/// by the module. Since 0.7.0-alpha.12 the profile `dms:sourceReader` has no rights of its own, so
+/// its holders did not read through it and are not converted; one made by hand never counted.
+pub fn converts_profile(v: &Value, sources: bool) -> bool {
     let profile = attribute(v, ASSIGNMENT, "profile").and_then(Value::as_str).unwrap_or("");
     let origin = attribute(v, ASSIGNMENT, "origin").and_then(Value::as_str).unwrap_or("");
-    (profile == CHANNEL_READER && (origin.is_empty() || origin == ORIGIN)) || (profile == SOURCE_READER && origin == ORIGIN)
+    (profile == CHANNEL_READER && (origin.is_empty() || origin == ORIGIN)) || (sources && profile == SOURCE_READER && origin == ORIGIN)
 }
 
 /// Whether `holder` read the channel's `room` under 0.7: it holds an assignment there of the kind
 /// [`converts_profile`] accepts, read as the carrier `readers` at the holder's end `assignments`.
 /// A link at `channelReaders` or an entry of a former list alone granted nothing.
-pub fn reads_in_0_7(readers: &dyn Host, holder: &str, room: &str) -> Result<bool, String> {
+pub fn reads_in_0_7(readers: &dyn Host, holder: &str, room: &str, sources: bool) -> Result<bool, String> {
     let v = match readers.get(holder) {
         Ok(v) => v,
         Err(e) if crate::is_not_found(&e) => return Ok(false),
@@ -396,7 +397,7 @@ pub fn reads_in_0_7(readers: &dyn Host, holder: &str, room: &str) -> Result<bool
     };
     for a in crate::view::all_ends(readers, holder, &v, END_ASSIGNMENTS)? {
         let Ok(av) = readers.get(&a) else { continue };
-        if converts_profile(&av) && crate::view::rooms_of(&av).iter().any(|r| r == room) {
+        if converts_profile(&av, sources) && crate::view::rooms_of(&av).iter().any(|r| r == room) {
             return Ok(true);
         }
     }
@@ -408,9 +409,9 @@ pub const END_ASSIGNMENTS: &str = "assignments";
 
 /// Notes the readers `named` at the channel's `room` that did not read there under 0.7
 /// ([`reads_in_0_7`]): they are not seated; the answer names them for an administrator.
-pub fn note_named(readers: &dyn Host, room: &str, named: &[String], former: &mut Former) -> Result<(), String> {
+pub fn note_named(readers: &dyn Host, room: &str, named: &[String], sources: bool, former: &mut Former) -> Result<(), String> {
     for h in named {
-        if !reads_in_0_7(readers, h, room)? {
+        if !reads_in_0_7(readers, h, room, sources)? {
             former.name(h);
         }
     }
@@ -422,9 +423,10 @@ pub fn note_named(readers: &dyn Host, room: &str, named: &[String], former: &mut
 /// which reads and ends assignments) after `after`, one page. An assignment is converted when
 ///
 /// - it is a `dms:channelReader` the module made (`origin` `module:dms`) or a person did (no
-///   `origin`), or a `dms:sourceReader` the module made ([`converts_profile`]): one of another
-///   origin (the copy of an invited agent, a rule) only its person, a tenant administrator or the
-///   kernel may end; a `dms:sourceReader` made by hand granted no reading;
+///   `origin`), or, when `sources`, a `dms:sourceReader` the module made ([`converts_profile`]):
+///   one of another origin (the copy of an invited agent, a rule) only its person, a tenant
+///   administrator or the kernel may end; a `dms:sourceReader` made by hand granted no reading,
+///   nor did one made by the module since 0.7.0-alpha.12;
 /// - it is not frozen and has no `profileRooms`;
 /// - its room is the room of a channel the module made (directly under the module room), with the
 ///   kind `dms:channel` and not frozen;
@@ -446,6 +448,7 @@ pub fn former_assignments(
     after: Option<&str>,
     limit: u32,
     late: &dyn Fn() -> bool,
+    sources: bool,
     former: &mut Former,
 ) -> Result<Option<String>, String> {
     let mut q = json!({ "where": WHERE_READER_ASSIGNMENTS, "limit": limit });
@@ -486,7 +489,7 @@ pub fn former_assignments(
             former.left += 1;
             continue;
         };
-        if !converts_profile(&v) || profile_rooms || crate::view::is_frozen(&v) {
+        if !converts_profile(&v, sources) || profile_rooms || crate::view::is_frozen(&v) {
             former.left += 1;
             continue;
         }

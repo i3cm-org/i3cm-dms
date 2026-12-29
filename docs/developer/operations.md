@@ -47,13 +47,14 @@ current state is:
     `namedHolders`); as `system`, the former list is unlinked. Rooms of adopted channels, rooms
     with another kind and frozen rooms are skipped;
   - phase `readers` (pages of 20 assignments): every assignment of `dms:channelReader` made by the
-    module (`origin` `module:dms`) or by hand (no `origin`), and of `dms:sourceReader` made by the
-    module (the query `profile in ('dms:channelReader', 'dms:sourceReader')` on `base:Assignment`,
+    module (`origin` `module:dms`) or by hand (no `origin`), and, only on an update from a version
+    before 0.7.0-alpha.12 (`from`), of `dms:sourceReader` made by the module (the query `profile in ('dms:channelReader', 'dms:sourceReader')` on `base:Assignment`,
     read as the carrier `readers`), not frozen, without `profileRooms`, at the room of a channel
     the module made that has the kind and is not frozen, of a holder that fits the seat: its
     holder is seated (one order of `system` per page), then the assignment ends (one order of
     `readers` per page, after the seats). Any other assignment is left and counted, a
-    `dms:sourceReader` made by hand included (it granted nothing).
+    `dms:sourceReader` made by hand included (it granted nothing), and one made by the module on
+    an activation or an update from 0.7.0-alpha.12 on (the profile has had no rights since).
   Where the host has a clock, a section of either phase also ends once 4 s
   (`SECTION_MILLIS`) have passed, after the channel or assignment it handled last, which it
   hands on as `after`.

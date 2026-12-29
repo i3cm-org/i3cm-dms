@@ -163,9 +163,9 @@ assignment someone makes under 0.8 is never converted.
    0.7: they are not seated, and the answer names them (`named`, `namedHolders`). **Review the
    links and lists before the update:** a reader that should read under 0.8 and holds no such
    assignment is seated by an administrator afterwards (`setChannelReaders`).
-2. Every assignment of `dms:channelReader` made by the module or by hand (no `origin`), and of
-   `dms:sourceReader` made by the module (a query on `profile`, read as the carrier `readers`),
-   not frozen and without `profileRooms`, at the room of a channel the module made that has the
+2. Every assignment of `dms:channelReader` made by the module or by hand (no `origin`), and, on
+   an update from a version before 0.7.0-alpha.12, of `dms:sourceReader` made by the module (a
+   query on `profile`, read as the carrier `readers`), not frozen and without `profileRooms`, at the room of a channel the module made that has the
    kind and is not frozen: its holder is seated (unless it holds the seat), then the assignment
    ends. Groups stay groups: a group holds the seat, its members read through it.
 3. Only holders that fit the seat are seated: readable by the module's carrier, a group that is
@@ -177,7 +177,10 @@ assignment someone makes under 0.8 is never converted.
    assignment and keeps reading through it until an administrator ends it; unseating at the seat
    does not end it.
 4. Left as they are, and counted (`left`): such assignments of another origin (the copy of an
-   invited agent, a rule), a `dms:sourceReader` made by hand (it granted nothing), with
+   invited agent, a rule), a `dms:sourceReader` made by hand (it granted nothing), a
+   `dms:sourceReader` made by the module on an activation or an update from 0.7.0-alpha.12 on
+   (the profile has had no rights since then, so seating its holder would grant reading it did
+   not have), with
    `profileRooms`, frozen, at a frozen room or a room that is no channel room the module made.
    They keep the rights of the deprecated profile; an administrator seats the holder where it
    belongs (`setChannelReaders`) and ends the assignment.

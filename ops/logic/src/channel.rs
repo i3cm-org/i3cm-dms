@@ -2141,7 +2141,8 @@ impl Kinds {
 ///    room are named in the answer (`named`, `namedHolders`) for an administrator; the former list
 ///    is unlinked as the carrier `system`.
 /// 3. `readers` (since 0.8.0): every assignment of `dms:channelReader` (made by the module or by a
-///    person) or of `dms:sourceReader` (made by the module) at the room of a channel the module
+///    person) or, on an update from a version before 0.7.0-alpha.12, of `dms:sourceReader` (made
+///    by the module; the profile has had no rights since) at the room of a channel the module
 ///    made: its holder is seated, then the assignment ends
 ///    ([`crate::seats::former_assignments`]); the holder holds the seat before its former
 ///    assignment ends, so no reader loses access in between.
@@ -2168,6 +2169,7 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
     let after = state.and_then(|s| s.get("after")).and_then(Value::as_str);
     let phase = state.and_then(|s| s.get("phase")).and_then(Value::as_str).unwrap_or("");
     let converts = converts_readers(params);
+    let sources = converts_source_readers(params);
     // the section's time, where the host has a clock: a section that handled a channel or an
     // assignment ends with `more` once it is up, handing on the last one handled as `after`
     let began = system.millis();
@@ -2240,7 +2242,7 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
                     // a former list of a scan source left from an earlier run: noted and unlinked
                     let list = crate::seats::former_list(system, id, &view)?;
                     if converts {
-                        crate::seats::note_named(readers, &room, &list, &mut former)?;
+                        crate::seats::note_named(readers, &room, &list, sources, &mut former)?;
                     }
                     unlink_former_list(system, id, &room, &list)?;
                 }
@@ -2255,7 +2257,7 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
                     // a link or a list entry alone granted nothing under 0.7: only holders of an
                     // assignment read, and the readers phase seats them; the others are named
                     if converts {
-                        crate::seats::note_named(readers, &room, &named, &mut former)?;
+                        crate::seats::note_named(readers, &room, &named, sources, &mut former)?;
                     }
                     rooms
                         .order(&json!([{ "op": "update", "id": room, "types": { ROOM: { "kind": KIND_CHANNEL } } }]))
@@ -2279,7 +2281,7 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
         return Ok(counts(&done, &kinds, &former));
     }
     let after = if phase == "readers" { after } else { None };
-    let next = crate::seats::former_assignments(system, readers, after, UPGRADE_PAGE, &late, &mut former)?;
+    let next = crate::seats::former_assignments(system, readers, after, UPGRADE_PAGE, &late, sources, &mut former)?;
     let mut out = counts(&done, &kinds, &former);
     if let Some(n) = next {
         out["more"] = json!(true);
@@ -2314,6 +2316,40 @@ fn converts_readers(params: &Value) -> bool {
             None => true,
         },
         _ => true,
+    }
+}
+
+/// Whether this run of `upgradeChannels` converts the module's own assignments of
+/// `dms:sourceReader`: only an update from a version before 0.7.0-alpha.12 (`from`), the last in
+/// which the profile granted reading. An activation, an update without a recorded version or with
+/// one that does not parse, and a run without `on` leave them (counted as `left`): converting them
+/// would let their holders gain reading they did not have.
+fn converts_source_readers(params: &Value) -> bool {
+    params.get("on").and_then(Value::as_str) == Some("upgrade")
+        && params.get("from").and_then(Value::as_str).is_some_and(version_below_0_7_alpha_12)
+}
+
+/// Whether `version` (`major.minor.patch[-pre]`) lies before 0.7.0-alpha.12; a version that does
+/// not parse does not.
+fn version_below_0_7_alpha_12(version: &str) -> bool {
+    let (core, pre) = match version.split('+').next().unwrap_or("").split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (version.split('+').next().unwrap_or(""), None),
+    };
+    let n: Vec<Option<u64>> = core.split('.').map(|x| x.parse::<u64>().ok()).collect();
+    let [Some(major), Some(minor), Some(patch)] = n[..] else {
+        return false;
+    };
+    match (major, minor, patch).cmp(&(0, 7, 0)) {
+        std::cmp::Ordering::Less => true,
+        std::cmp::Ordering::Greater => false,
+        // 0.7.0: only its alpha releases before 12 (a beta, a release candidate or 0.7.0 itself
+        // come later)
+        std::cmp::Ordering::Equal => pre
+            .and_then(|p| p.strip_prefix("alpha."))
+            .and_then(|n| n.split('.').next())
+            .and_then(|n| n.parse::<u64>().ok())
+            .is_some_and(|n| n < 12),
     }
 }
 

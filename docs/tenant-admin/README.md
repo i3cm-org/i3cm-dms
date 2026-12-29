@@ -204,14 +204,15 @@ readers and documents stay as they are.
    Up to 0.7 readers were linked at `channelReaders` and the module's carrier `readers` made
    assignments of `dms:channelReader`. The update to 0.8 seats them by itself (lifecycle hook
    `upgradeChannels`) and keeps exactly who reads: nobody loses reading, nobody gains it. Every
-   holder of an assignment of `dms:channelReader` (made by the module or by hand) or of
-   `dms:sourceReader` (made by the module) at the channel's room holds the seat afterwards, and
+   holder of an assignment of `dms:channelReader` (made by the module or by hand) at the
+   channel's room holds the seat afterwards (on an update from a version before 0.7.0-alpha.12
+   also of `dms:sourceReader` made by the module, which granted reading until then), and
    those assignments end once the seat is held, so no reader loses access in between. Groups stay
    groups. A reader only linked at `channelReaders` or listed at a scan source, without such an
    assignment, did not read and is not seated: **review the links before the update** and seat
    such a reader by hand afterwards if it should read. Left for an administrator: such
    assignments of another origin (the copy of an invited agent, a rule), a `dms:sourceReader`
-   made by hand, with the profile's own rooms, at a frozen room, at a room that is no channel room
+   made by hand or, from 0.7.0-alpha.12 on, by the module (it grants nothing), with the profile's own rooms, at a frozen room, at a room that is no channel room
    the module made, or of a holder that does not fit the seat (one the module cannot read, a
    deactivated account, an invited agent's account, a seat group). Such a holder keeps reading
    through its assignment until an administrator ends it (unseating does not end it;
