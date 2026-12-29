@@ -5,8 +5,9 @@
 //!
 //! * `readers` (`fill: "operation"`, profile `dms:readsChannel`): accounts and groups that read the
 //!   channel's documents. Only the module seats and unseats them, through
-//!   `setChannelReaders {room, seat, holder, change}`, the form in which the kernel's user
-//!   interface calls the operation of a seat. The kernel derives `dms:Channel.channelReaders` from
+//!   `setChannelReaders {room, seat, holder, change}` with `change` `seat` or `unseat`, the form in
+//!   which the kernel's user interface calls the operation of a seat (`add` and `remove` are
+//!   accepted as the same). The kernel derives `dms:Channel.channelReaders` from
 //!   the holders (read only).
 //! * `einvoice` (`fill: "grant"`, profile `dms:readsEInvoices`): accounts of drones that read
 //!   e-invoices, seated by whoever may grant there (a tenant administrator); no code of the module.
@@ -41,7 +42,7 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
     let room = required(params, "room", "give the id of the channel's room")?;
     let seat = required(params, "seat", "give the seat: readers")?;
     let holder = required(params, "holder", "give the id of the account or group")?;
-    let change = required(params, "change", "give add or remove")?;
+    let change = required(params, "change", "give seat or unseat")?;
     if seat != SEAT_READERS {
         return Err(bad_param(
             "seat",
@@ -50,9 +51,9 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
         ));
     }
     let add = match change {
-        "add" => true,
-        "remove" => false,
-        _ => return Err(bad_param("change", "expected add or remove", "give add or remove")),
+        "seat" | "add" => true,
+        "unseat" | "remove" => false,
+        _ => return Err(bad_param("change", "expected seat or unseat", "give seat or unseat")),
     };
     let module = module_room(system)?;
     if !caller.may(&module, &format!("create@{CHANNEL}"))? {

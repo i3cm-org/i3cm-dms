@@ -478,7 +478,7 @@ export const carriers: CarrierDef[] = [
  *   values only, and adopt it afterwards); `deleteChannel {id}` deletes
  *   a channel the module made (also a scan source of an earlier version) with its room, whose seats
  *   end with it, for a channel admin, while no documents came from it; `setChannelReaders {room,
- *   seat, holder, change}` seats (`add`) or unseats (`remove`) an account or group at the seat
+ *   seat, holder, change}` seats (`seat`) or unseats (`unseat`) an account or group at the seat
  *   `readers` of a channel's room, for a channel admin who reads the holder, at a room the module
  *   made (the kernel refuses an agent a person invited), and answers `{channel, readers}`;
  * - `intoBinder {folder, compartment?, ticket, filename?, mediaType}`, called by the kernel only

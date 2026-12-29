@@ -51,13 +51,13 @@ fn p(holder: &str, change: &str) -> Value {
 #[test]
 fn a_channel_admin_seats_a_reader_as_the_carrier() {
     let s = system();
-    let out = set_channel_readers(&admin(), &s, &p("g-1", "add")).unwrap();
+    let out = set_channel_readers(&admin(), &s, &p("g-1", "seat")).unwrap();
     assert_eq!(out, json!({ "channel": CH, "readers": ["g-1"] }));
     assert_eq!(
         s.ops(),
         vec![json!({ "op": "seat", "room": ROOM, "seat": "readers", "holder": "g-1" })]
     );
-    // a second reader comes beside the first
+    // a second reader comes beside the first (`add` is the same as `seat`)
     let out = set_channel_readers(&admin(), &s, &p("g-2", "add")).unwrap();
     assert_eq!(out, json!({ "channel": CH, "readers": ["g-1", "g-2"] }));
 }
@@ -67,7 +67,7 @@ fn a_channel_admin_seats_a_reader_as_the_carrier() {
 fn seating_twice_writes_nothing() {
     let s = system();
     s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["g-1".into()]);
-    let out = set_channel_readers(&admin(), &s, &p("g-1", "add")).unwrap();
+    let out = set_channel_readers(&admin(), &s, &p("g-1", "seat")).unwrap();
     assert_eq!(out, json!({ "channel": CH, "readers": ["g-1"] }));
     assert!(s.ops().is_empty());
     let out = set_channel_readers(&admin(), &s, &p("g-2", "remove")).unwrap();
@@ -81,7 +81,7 @@ fn a_channel_admin_unseats_a_reader() {
     s.seats
         .borrow_mut()
         .insert((ROOM.into(), "readers".into()), vec!["g-1".into(), "g-2".into()]);
-    let out = set_channel_readers(&admin(), &s, &p("g-1", "remove")).unwrap();
+    let out = set_channel_readers(&admin(), &s, &p("g-1", "unseat")).unwrap();
     assert_eq!(out, json!({ "channel": CH, "readers": ["g-2"] }));
     assert_eq!(
         s.ops(),
@@ -178,7 +178,7 @@ fn accounts_and_groups_are_holders() {
     assert_eq!(out, json!({ "channel": CH, "readers": ["acct-7", "g-1", "g-2"] }));
 }
 
-/// The operation seats only `readers`, with `change` add or remove.
+/// The operation seats only `readers`, with `change` seat or unseat (add or remove the same).
 #[test]
 fn only_the_seat_readers_with_add_or_remove() {
     let s = system();

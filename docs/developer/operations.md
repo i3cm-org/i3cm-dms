@@ -12,7 +12,7 @@ current state is:
 
 - **Readers of a channel** are the holders of the seat `readers` of the channel's room (kind
   `dms:channel`); `channelReaders` is derived and read only. `setChannelReaders` `{room, seat:
-  "readers", holder, change: "add" | "remove"}` → `{channel, readers}` (as `system`): the caller
+  "readers", holder, change: "seat" | "unseat"}` → `{channel, readers}` (as `system`): the caller
   holds `create@dms:Channel` at the module room (`dms.channel_managed` otherwise), the channel
   belongs to the module (its room lies directly under the module room; `dms.channel_managed` for
   an adopted channel, `dms.bad_params` for a room that is no channel's), the caller reads the
