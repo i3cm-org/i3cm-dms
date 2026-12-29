@@ -1448,7 +1448,7 @@ fn module_declares_channels() {
             r#"{{ type: "dms:Channel", on: "{on}", end: "channelReleased", phase: "before", op: "guardChannel" }}"#
         )));
     }
-    assert_eq!(flat.matches(r#"on: "link""#).count() + flat.matches(r#"on: "unlink""#).count(), 14);
+    assert_eq!(flat.matches(r#"on: "link""#).count() + flat.matches(r#"on: "unlink""#).count(), 16);
     assert!(include_str!("../../../../i3cm/types/documents.ts").contains(r#"channelReleased!: Ref<Document, "releasedFrom", "0..1">[];"#));
     assert!(include_str!("../../../../i3cm/types/documents.ts").contains(r#"channelRoom?: Ref<Room, "channel", "0..1">;"#));
     assert!(flat.contains(r#"{ sign: "+", art: ["read"], types: ["base:Registered"], room: "root" }"#));

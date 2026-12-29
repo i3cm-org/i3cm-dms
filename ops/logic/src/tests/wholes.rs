@@ -1,0 +1,263 @@
+//! Parts of the module's wholes: an existing object becomes a part of a document or an image only
+//! through the module's carriers, and a document or image type is not attached to an object of
+//! another type (`guardDocument` on `link` at `container` and `document`, on an attach).
+
+use serde_json::{Value, json};
+
+use super::fake::{CARRIER_ACCOUNT, Fake};
+use crate::wholes::{guard, guards};
+
+const CHANNEL_ID: &str = "0b9f3c1e-5a4d-4e2b-9c11-7d2f6a8e4b10";
+const DOC_ID: &str = "6f1e2d3c-4b5a-4978-8a6b-5c4d3e2f1a09";
+const WHOLE_ID: &str = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+const ROOM_ID: &str = "11111111-2222-4333-8444-555555555555";
+const PLAIN_CHANNEL: &str = "33333333-4444-4555-8666-777777777777";
+
+fn error_id(e: &str) -> String {
+    serde_json::from_str::<Value>(e).unwrap()["error_id"].as_str().unwrap().to_string()
+}
+
+/// What the carrier `facets` reads: a channel made a document, a document, a room.
+fn facets() -> Fake {
+    Fake::default()
+        .with(
+            CHANNEL_ID,
+            json!({ "id": CHANNEL_ID, "types": [{ "type": "dms:Channel" }, { "type": "dms:Document" }] }),
+        )
+        .with(DOC_ID, json!({ "id": DOC_ID, "types": [{ "type": "dms:Document" }] }))
+        .with(ROOM_ID, json!({ "id": ROOM_ID, "types": [{ "type": "base:Room" }] }))
+        .with(PLAIN_CHANNEL, json!({ "id": PLAIN_CHANNEL, "types": [{ "type": "dms:Channel" }] }))
+}
+
+fn clerk() -> Fake {
+    Fake {
+        me: "acct-clerk".into(),
+        may: vec![
+            "create@dms:Document".into(),
+            "write@dms:Document".into(),
+            "delete@dms:Document".into(),
+        ],
+        ..Fake::default()
+    }
+}
+
+fn carrier() -> Fake {
+    Fake {
+        me: CARRIER_ACCOUNT.into(),
+        ..Fake::default()
+    }
+}
+
+/// Another module's carrier (`mail`).
+fn mail_carrier() -> Fake {
+    Fake {
+        me: "acct-mail".into(),
+        ..Fake::default()
+    }
+}
+
+fn run(caller: &Fake, params: &Value) -> Result<Value, String> {
+    let facets = facets();
+    guard(
+        caller,
+        &|id: &str| crate::Host::get(&facets, id),
+        &|| Ok(vec![CARRIER_ACCOUNT.to_string()]),
+        &|account: &str| (account == "acct-mail").then(|| "mail".to_string()),
+        params,
+    )
+}
+
+/// The hook at the part's end of a link: `op` as the operation that made it.
+fn part_link(reference: &str, end: &str, type_: &str, part: &str, op: Value) -> Value {
+    json!({ "phase": "before", "on": "link", "type": type_, "id": part, "end": end, "other": WHOLE_ID,
+            "reference": reference, "op": op })
+}
+
+fn container_link(from: &str) -> Value {
+    let op = json!({ "op": "link", "reference": "dms:Document.container", "from": from, "to": WHOLE_ID });
+    part_link("dms:Document.container", "container", "dms:Document", CHANNEL_ID, op)
+}
+
+fn image_link(from: &str) -> Value {
+    let op = json!({ "op": "link", "reference": "dms:Image.document", "from": from, "to": WHOLE_ID });
+    part_link("dms:Image.document", "document", "dms:Image", CHANNEL_ID, op)
+}
+
+/// The create hook of an attached type, as the kernel gives it for an `attach`.
+fn attach(id: &str, type_: &str) -> Value {
+    json!({ "phase": "before", "on": "create", "type": "dms:Document", "id": id,
+            "op": { "op": "attach", "id": id, "types": { type_: {} } } })
+}
+
+/// The attach hook of `dms:Image`.
+fn attach_hook(id: &str, type_: &str) -> Value {
+    json!({ "phase": "before", "on": "attach", "type": "dms:Image", "id": id, "typeName": type_,
+            "op": { "op": "attach", "id": id, "types": { type_: {} } } })
+}
+
+/// The attack: a clerk links an existing object (a channel made a document) as a part of a
+/// throwaway document, to delete it with the whole. Refused at both part references, also when
+/// the id is spelled in another form.
+#[test]
+fn a_clerk_does_not_make_an_existing_object_a_part() {
+    for params in [
+        container_link(CHANNEL_ID),
+        image_link(CHANNEL_ID),
+        container_link(&CHANNEL_ID.to_uppercase()),
+        container_link(&CHANNEL_ID.replace('-', "")),
+        container_link(&format!("{{{CHANNEL_ID}}}")),
+        container_link(&format!("urn:uuid:{CHANNEL_ID}")),
+    ] {
+        assert!(guards(&params));
+        let e = run(&clerk(), &params).unwrap_err();
+        assert_eq!(error_id(&e), "dms.document_managed", "{params}");
+        assert_eq!(crate::status_of("dms.document_managed"), 409);
+    }
+    // an existing document as well, not only one of another type
+    let mut p = container_link(DOC_ID);
+    p["id"] = json!(DOC_ID);
+    assert_eq!(error_id(&run(&clerk(), &p).unwrap_err()), "dms.document_managed");
+    let e: Value = serde_json::from_str(&run(&clerk(), &image_link(CHANNEL_ID)).unwrap_err()).unwrap();
+    assert_eq!(e["params"]["what"], "document");
+}
+
+/// The module's carriers link existing objects as parts (its unpacking and rendering link new ones
+/// anyway).
+#[test]
+fn the_carrier_links_an_existing_part() {
+    assert!(run(&carrier(), &container_link(CHANNEL_ID)).is_ok());
+    assert!(run(&carrier(), &image_link(CHANNEL_ID)).is_ok());
+}
+
+/// A part created in the same order (named by its local name) is linked by anyone the kernel lets
+/// link, as the unpacking and rendering do.
+#[test]
+fn a_new_part_of_the_order_is_linked() {
+    assert!(run(&clerk(), &container_link("part-1")).is_ok());
+    assert!(run(&clerk(), &image_link("img")).is_ok());
+    // a local name that is no id, though hex
+    assert!(run(&clerk(), &container_link("deadbeef")).is_ok());
+}
+
+/// The links the kernel makes for a new object (a `create` with `sameWholeAs`, an object of a
+/// clone): the operation is the `create`, the new object does not exist yet. They pass; so does a
+/// link the kernel marks as one of a new part (`new`), but not one whose whole is new.
+#[test]
+fn same_whole_and_clones_pass() {
+    let create = json!({ "op": "create", "ref": "n", "sameRoomsAs": DOC_ID, "sameWholeAs": DOC_ID,
+                         "types": { "dms:Document": { "title": "T" } } });
+    let new_id = "99999999-8888-4777-8666-555555555555";
+    let p = part_link("dms:Document.container", "container", "dms:Document", new_id, create);
+    assert!(run(&clerk(), &p).is_ok());
+    // a clone as its hooks see it: a create of the types taken over, in its first room
+    let clone = json!({ "op": "create", "room": null, "types": { "dms:Document": { "title": "T" } } });
+    assert!(
+        run(
+            &clerk(),
+            &part_link("dms:Document.container", "container", "dms:Document", new_id, clone)
+        )
+        .is_ok()
+    );
+    // `new` naming the part
+    let mut p = container_link(CHANNEL_ID);
+    p["new"] = json!(CHANNEL_ID);
+    assert!(run(&clerk(), &p).is_ok());
+    // `new` naming the whole, or only `true`: not the part
+    // an operation the guard does not know, or none: not new
+    for op in [json!({ "op": "update", "id": CHANNEL_ID }), Value::Null] {
+        assert!(
+            run(
+                &clerk(),
+                &part_link("dms:Document.container", "container", "dms:Document", CHANNEL_ID, op)
+            )
+            .is_err()
+        );
+    }
+    for n in [json!(WHOLE_ID), json!(true), json!("other")] {
+        let mut p = container_link(CHANNEL_ID);
+        p["new"] = n;
+        assert!(run(&clerk(), &p).is_err());
+    }
+}
+
+/// Other ends and events pass: the whole's end, other references, unlinking a part.
+#[test]
+fn other_links_and_unlinks_pass() {
+    let mut whole_end = container_link(CHANNEL_ID);
+    whole_end["end"] = json!("parts");
+    assert!(!guards(&whole_end));
+    assert!(run(&clerk(), &whole_end).is_ok());
+    let mut other = container_link(CHANNEL_ID);
+    other["reference"] = json!("dms:Document.duplicateOf");
+    assert!(run(&clerk(), &other).is_ok());
+    let mut unlink = container_link(CHANNEL_ID);
+    unlink["on"] = json!("unlink");
+    assert!(!guards(&unlink));
+    assert!(run(&clerk(), &unlink).is_ok());
+    // a plain create or update is not this guard's
+    let create =
+        json!({ "phase": "before", "on": "create", "type": "dms:Document", "op": { "op": "create", "types": { "dms:Document": {} } } });
+    assert!(!guards(&create));
+}
+
+/// A document type is not attached to an object of another type (a channel, a room) by a clerk;
+/// the module's carriers may.
+#[test]
+fn a_document_type_is_not_attached_to_a_channel() {
+    for (id, t) in [
+        (PLAIN_CHANNEL, "dms:Document"),
+        (ROOM_ID, "dms:Document"),
+        (ROOM_ID, "mail:Attachment"),
+    ] {
+        let p = attach(id, t);
+        assert!(guards(&p));
+        let e = run(&clerk(), &p).unwrap_err();
+        assert_eq!(error_id(&e), "dms.document_managed", "{p}");
+        assert!(run(&carrier(), &p).is_ok());
+    }
+    // an image type likewise, through the attach hook of dms:Image
+    let p = attach_hook(ROOM_ID, "dms:Image");
+    assert!(guards(&p));
+    assert_eq!(error_id(&run(&clerk(), &p).unwrap_err()), "dms.document_managed");
+    assert!(run(&carrier(), &p).is_ok());
+}
+
+/// What still attaches: a subtype of a document to a document, an object of the same order,
+/// another module's carrier with a type of its own, other types on an image.
+#[test]
+fn attaches_that_pass() {
+    assert!(run(&clerk(), &attach(DOC_ID, "mail:Attachment")).is_ok(), "a subtype to a document");
+    assert!(run(&clerk(), &attach("x", "dms:Document")).is_ok(), "an object of the order");
+    assert!(
+        run(&mail_carrier(), &attach(ROOM_ID, "mail:Attachment")).is_ok(),
+        "the mail carrier, its own type"
+    );
+    assert!(
+        run(&mail_carrier(), &attach(ROOM_ID, "dms:Document")).is_err(),
+        "not dms:Document itself"
+    );
+    // another type attached to an image (a task, say) is not this guard's
+    let p = attach_hook(ROOM_ID, "tasks:Task");
+    assert!(!guards(&p));
+    assert!(run(&clerk(), &p).is_ok());
+    // an object the carrier does not find counts as no document
+    assert!(run(&clerk(), &attach("22222222-3333-4444-8555-666666666666", "dms:Document")).is_err());
+}
+
+/// The hooks are declared, routed to `guardDocument`, and the component dispatches to this guard.
+#[test]
+fn the_part_hooks_are_declared() {
+    let module = include_str!("../../../../i3cm/module.ts");
+    for h in [
+        r#"{ type: "dms:Document", on: "link", end: "container", phase: "before", op: "guardDocument" }"#,
+        r#"{ type: "dms:Image", on: "link", end: "document", phase: "before", op: "guardDocument" }"#,
+        r#"{ type: "dms:Image", on: "attach", phase: "before", op: "guardDocument" }"#,
+        r#"{ type: "dms:Document", on: "create", phase: "before", op: "guardDocument" }"#,
+    ] {
+        assert!(module.contains(h), "{h}");
+    }
+    let types = include_str!("../../../../i3cm/types/documents.ts");
+    assert_eq!(types.matches("@partOf").count(), 2, "the two part references");
+    let component = include_str!("../../../component/src/lib.rs");
+    assert!(component.contains("\"guardDocument\" if dms_logic::wholes::guards(&params) =>"));
+}

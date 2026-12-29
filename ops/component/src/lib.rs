@@ -205,6 +205,29 @@ impl Guest for Dms {
                     };
                     dms_logic::content::guard_delete(&caller, &read, &|| guard_carriers(conn), &params)
                 }
+                // a link at the part's end of the module's part references, or an attach of a
+                // document or image type to an existing object: only a part new in the order, an
+                // object of that type already, or the module's carriers (looked up only then);
+                // `facets` reads the object's true types. An attach that gives `contentPending` is
+                // checked for that as well
+                "guardDocument" if dms_logic::wholes::guards(&params) => {
+                    let read = |id: &str| -> Result<Value, String> {
+                        let facets = conn.impersonate(CARRIER_FACETS)?;
+                        parse(facets.get(id)?)
+                    };
+                    let module_of = |account: &str| -> Option<String> {
+                        let system = conn.impersonate(CARRIER_SYSTEM).ok()?;
+                        dms_logic::channel::carrier_module(&Kernel(&system), account)
+                    };
+                    let out = dms_logic::wholes::guard(&caller, &read, &|| guard_carriers(conn), &module_of, &params)?;
+                    if dms_logic::content::gives_content_pending(&params) {
+                        let system = conn.impersonate(CARRIER_SYSTEM)?;
+                        let carriers = guard_carriers(conn)?;
+                        dms_logic::guard_document(&caller, &Kernel(&system), &carriers, &params)
+                    } else {
+                        Ok(out)
+                    }
+                }
                 // a `before` hook in the writer's identity on every document write: the carriers are
                 // looked up only for a write that gives `contentPending`
                 "guardDocument" if !dms_logic::content::gives_content_pending(&params) => Ok(json!({})),

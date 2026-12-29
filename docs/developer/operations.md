@@ -1111,6 +1111,19 @@ errors in the client contract
   targets of an end only at the end of an order). An end the view names as ambiguous counts as
   taken. Everyone else is refused these links anyway, with the same answer whether the end is
   taken or not.
+- **Parts** (`guardDocument`, phase `before`, since 0.7.0-alpha.31): the kernel deletes a whole
+  with its parts without their delete hooks, so a part is guarded when it is linked. A link at
+  `container` of a document or `document` of an image passes for a part new in the order (an
+  explicit `link` whose holder `from` is a local name, not an id; any link the kernel makes for a
+  new object, whose `op` is the `create` of `sameWholeAs` or of a clone, on kernels that fire link
+  hooks for those; a parameter `new` naming the part) and for the module's carriers; anyone else
+  gets `dms.document_managed` (409). The kernel checked before the hook that the caller reads the
+  objects the operation names. Unlinks are left to the kernel. An `attach` of `dms:Document` (or a
+  subtype; the create hook of `dms:Document`, whose `op` is the `attach`) or of `dms:Image` (an
+  `attach` hook of `dms:Image`) passes for an object that carries that type already (read as
+  `facets`), an object of the order, the module's carriers and another module's carrier for a type
+  of its own namespace; anyone else gets `dms.document_managed` (409). The module's own links of
+  parts (`addParts`, `render`) create the part in the same order and run as carriers.
 - **A reader deleted** (since 0.7.0-alpha.20): `channelReaders` and the
   scan source's `readers` are weak references; the kernel ends the links to a
   deleted account or group in the same order, runs no `unlink` hook for them
@@ -2679,7 +2692,10 @@ The answer is `{cloned: false}` for a create that is no clone, else `{cloned: tr
 and leaves out, type by type, and who may clone, is in
 [types.md](types.md#cloning-since-070-alpha16). No other hook counts a clone twice: `onContent`,
 `onText` and the link hooks (`guardChannel`, `keepReaders`) do not run for what a clone takes over
-(`onText` runs once for the `md` the hook ends); `guardDocument` passes a clone unless its `types`
+on kernel 0.13.0-beta.4.1 (`onText` runs once for the `md` the hook ends); later kernels fire link
+hooks for a clone's links, and `guardDocument` passes the links of a clone's parts (their `op` is
+the clone's `create`), while `channel` and `source` are not cloned (`@noClone`) and `releasedFrom` is held by the
+channel; `guardDocument` passes a clone unless its `types`
 give `contentPending`; `checkArchives` judges the clone of an archive at the end of the order, after
 this hook attached its work. A clone of a very large archive runs this hook once per part in one
 order under the kernel's time budget: measured on kernel 0.13.0-beta.1 at about 45 to 50 ms per part, an archive of up to about 200 parts clones (200 parts in 9.5 s), and from about 300 parts the order fails with `module.timeout` and writes nothing.

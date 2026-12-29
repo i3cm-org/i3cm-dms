@@ -26,6 +26,7 @@ mod source;
 mod tasks;
 mod unpack;
 mod upgrade;
+mod wholes;
 
 /// `i3cm/module.ts` as text.
 pub fn module_src() -> String {
@@ -373,9 +374,9 @@ fn profiles_have_no_conditions() {
         crate::WORK_ROOM,
         crate::PLACEHOLDER_ROOM
     )));
-    assert!(flat.contains(r#"version: "0.7.0-alpha.30", minKernel: "0.13.0-beta.3""#));
+    assert!(flat.contains(r#"version: "0.7.0-alpha.31", minKernel: "0.13.0-beta.3""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.7.0-alpha.30""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.7.0-alpha.31""#), "workspace version");
 }
 
 /// The ladder of a PDF in the work lists: text layer first, then docling whatever the text layer's
@@ -880,7 +881,7 @@ fn the_guards_let_every_writing_carrier_through() {
         }
     }
     let component = include_str!("../../component/src/lib.rs");
-    assert_eq!(component.matches("let carriers = guard_carriers(conn)?;").count(), 2);
+    assert_eq!(component.matches("let carriers = guard_carriers(conn)?;").count(), 3);
     assert!(component.contains("GUARD_CARRIERS.iter().map(|c| conn.impersonate(c)"));
 }
 

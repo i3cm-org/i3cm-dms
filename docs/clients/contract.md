@@ -371,6 +371,21 @@ target, also when the earlier link would end later in the same order; the module
 earlier link first. Anyone else gets the general `dms.channel_managed` for these links, the same
 whether the end is taken or not.
 
+**Parts of documents and images (since 0.7.0-alpha.31).** The kernel deletes a whole with its
+parts, without the checks the module makes before deleting each of them. So what becomes a part
+is checked when it is linked: a link at `container` of a document (the part of an archive) or at
+`document` of an image is accepted only for a part that is new in the order (created or cloned in
+it, named by its local name `ref`; also the links a `create` with `sameWholeAs` or a clone makes)
+or when the module links it. Linking an existing object as a part, also an existing document, is
+refused with `dms.document_managed` (409, `params.what` names the end); create the part in the
+same order as its link, or clone it. Unlinking a part is not restricted by the module. Likewise an
+`attach` of `dms:Document` (or a subtype) or `dms:Image` to an existing object is refused with
+`dms.document_managed` (409, `params.what` names the type) unless the object carries that type
+already (a subtype attached to a document), the object is new in the order, or the caller is the
+module or another module's carrier attaching a type of its own namespace. Other types attached to
+documents (a task, for example) are not affected. Parts linked through another module's own part
+reference are that module's to guard.
+
 A document that still has `source` but no `channel` (stored from a scan source before 0.6.0)
 blocks `deleteChannel` of that scanner channel, and no operation ends its `source`: delete such
 documents first.
@@ -1627,4 +1642,5 @@ each case's name:
 | 0.7.0-alpha.22 (2026-12-26) | `alignRooms` with `from` (third form, section 4.3) also for the carrier of the module whose subtype of `dms:Document` the document is: every room of `from` that the carrier of `dms` reads as a room, and no `dms.foreign_type` for that module; followers of that module's own types are walked through (named in `followers.skipped`, not moved) and the followers of `dms` below them move; a module that moves its own documents then calls it with `from` and `room` and follows `next` (recipe "Moving your own documents"). Rights are still asked before types; a part as `id` is still refused; the answer is unchanged. No schema change. |
 | 0.7.0-alpha.23 (2026-12-28) | Needs kernel 0.13.0-beta.3. No change of the calls. A caller that moves a document itself (the kernel's `move`; the module that calls `releaseFromChannel` or `returnToChannel`, whose own `place` and `remove` the kernel checks; a module that moves its own documents before `alignRooms`) needs `place` and `remove` on `*` or on one type the document has carried since its creation (`dms:Document`, or the module's subtype); types attached later (a task, the module's facets, failure types) go along. A right only on such a type moves no document. |
 | 0.7.0-alpha.30 (2026-12-29) | **Security:** links that take one target (section 3.3, "Links that take one target"): a link at `channel`, `source` or `releasedFrom` of a document, at `channelRoom` of a channel, or to a room that is another channel's room, is refused with `dms.channel_managed` (409) while the end holds a target, for every caller; the end is freed first. The deprecated link `source` of a document is linked and unlinked only by the module (`dms.channel_managed` for anyone else). |
+| 0.7.0-alpha.31 (2026-12-29) | **Security:** parts of documents and images (section 3.3, "Parts of documents and images"): a link at `container` of a document or `document` of an image is refused with `dms.document_managed` (409) unless the part is new in the order (created or cloned in it, also by `sameWholeAs`) or the module links it; an `attach` of `dms:Document` (or a subtype) or `dms:Image` to an existing object of another type is refused with `dms.document_managed` (409), except for the module and for another module's carrier attaching a type of its own. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

@@ -4,6 +4,32 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.7.0-alpha.31 (2026-12-29)
+
+Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no change for drones.
+
+### Security
+
+- The kernel deletes a whole together with its parts and does not ask the parts' own delete
+  checks. An existing object could be linked as a part of a document (or an image's document)
+  and then be deleted along with a throwaway whole, past the module's refusal to delete it (a
+  channel with readers, say). An existing object can no longer be attached as a part of a
+  document or an image except by the module: a link at `container` of a document or `document`
+  of an image is refused with `dms.document_managed` (409) unless the part is new in the same
+  order (created or cloned in it, also a `create` with `sameWholeAs`). So deleting a whole no
+  longer takes along objects the module would refuse to delete.
+- A document type (`dms:Document` or a subtype) or the image type can no longer be attached to
+  channels, records, rooms or other existing objects of another type (`dms.document_managed`,
+  409), except by the module, and by another module's carrier for a type of its own namespace.
+  Attaching a subtype to an existing document and attaching other types (a task) to documents
+  are unchanged.
+
+### Known limit
+
+- Parts linked through another module's part reference (a mail attachment at its mail, say) are
+  guarded by that module; the kernel protects the whole's own delete check for those from its next
+  pre-release.
+
 ## 0.7.0-alpha.30 (2026-12-29)
 
 Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no change for drones.

@@ -28,7 +28,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef } from "@
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.30", minKernel: "0.13.0-beta.3", kernelFeatures: ["blockers", "clone", "weak-references"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.7.0-alpha.31", minKernel: "0.13.0-beta.3", kernelFeatures: ["blockers", "clone", "weak-references"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -629,6 +629,19 @@ export const hooks: HookDef[] = [
    * one of its own explicit types. Anyone else gets `rights.denied`.
    */
   { type: "dms:Document", on: "delete", phase: "before", op: "guardDocument" },
+  /**
+   * The kernel deletes a whole with its parts without their delete hooks, so what becomes a part of
+   * the module's wholes is guarded when it is linked: at the part's end of `container` (a document)
+   * and `document` (an image) a part new in the order (created or cloned in it, also the links the
+   * kernel makes for `sameWholeAs` and clones) is linked by anyone the kernel lets link; an existing
+   * object only by the module's carriers. Unlinking a part is left to the kernel. The create hook
+   * above (for an attach of `dms:Document` or a subtype) and the attach hook of `dms:Image` let a
+   * document or image type be attached to an existing object only where it carries that type
+   * already, by the module's carriers, or by another module's carrier for a type of its own.
+   */
+  { type: "dms:Document", on: "link", end: "container", phase: "before", op: "guardDocument" },
+  { type: "dms:Image", on: "link", end: "document", phase: "before", op: "guardDocument" },
+  { type: "dms:Image", on: "attach", phase: "before", op: "guardDocument" },
 ];
 
 /**

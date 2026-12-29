@@ -70,6 +70,7 @@ pub mod time;
 pub mod unpack;
 pub mod upgrade;
 pub mod view;
+pub mod wholes;
 
 use serde_json::{Value, json};
 
