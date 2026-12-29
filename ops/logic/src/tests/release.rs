@@ -599,3 +599,41 @@ fn a_type_attached_to_a_channel_of_dms_names_no_owner() {
     assert_eq!(err(&e)["error_id"], "rights.denied", "{e}");
     assert!(s.ops().is_empty() && c.ops().is_empty());
 }
+
+/// A document linked again to a channel by other means while a release link of an earlier release
+/// is left: the release ends that link before it links the new one, so the document's end
+/// `releasedFrom` is free when it is linked.
+#[test]
+fn a_release_ends_an_earlier_release_link_first() {
+    let mut v = doc(&["r-demo"], Some("c-demo"));
+    v["references"]["releasedFrom"] = json!(["c-other"]);
+    let s = carrier(v);
+    release(&demo(), &s, json!({ "id": ID, "room": "r-conf" })).unwrap();
+    let ops = s.ops();
+    let unlink = ops
+        .iter()
+        .position(|o| *o == json!({ "op": "unlink", "id": "c-other", "end": "channelReleased", "target": ID }))
+        .expect("the earlier link ends");
+    let link = ops.iter().position(|o| o["reference"] == "dms:Channel.channelReleased").unwrap();
+    assert!(unlink < link, "{ops:?}");
+    let carriers = [CARRIER_ACCOUNT.to_string()];
+    super::fake::guard_links(&s, &carriers, &s.views, &ops).unwrap();
+}
+
+/// A document that lists two channels, or two channels it was released from (a second link
+/// standing inside an order), is neither released nor returned: nothing is written.
+#[test]
+fn two_targets_are_neither_released_nor_returned() {
+    let mut v = doc(&["r-demo"], Some("c-demo"));
+    v["references"]["channel"] = json!(["c-demo", "c-other"]);
+    let s = carrier(v);
+    let e = release(&demo(), &s, json!({ "id": ID, "room": "r-conf" })).unwrap_err();
+    assert_eq!(err(&e)["error_id"], "dms.channel_managed", "{e}");
+    assert!(s.orders.borrow().is_empty());
+    let mut v = released(&["r-conf"], "c-demo");
+    v["references"]["releasedFrom"] = json!(["c-demo", "c-other"]);
+    let s = carrier(v);
+    let e = ret(&demo(), &s, back("c-demo", "r-conf")).unwrap_err();
+    assert_eq!(err(&e)["error_id"], "dms.not_released", "{e}");
+    assert!(s.orders.borrow().is_empty());
+}

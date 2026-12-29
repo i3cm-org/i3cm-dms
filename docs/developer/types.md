@@ -29,10 +29,13 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   weak since 0.7.0-alpha.20: it protects nothing, and deleting the target ends the link),
   `source` (deprecated since 0.7.0-alpha.3, only read: the scan source a
   document stored before 0.6.0 was imported from, the same object as its
-  channel; frozen documents keep only this, no operation sets it any more),
+  channel; frozen documents keep only this, no operation sets it any more;
+  since 0.7.0-alpha.30 only the module's carriers link or unlink it, hook
+  `guardChannel`),
   `duplicateOf` (the original
   with the same content). These three are data of the document: linking and
-  unlinking need the right to write it, and on a frozen document they are fixed.
+  unlinking need the right to write it (and `source` the module's own code), and on a frozen
+  document they are fixed.
   The binders holding a document show at its end `binders`. A file taken out of
   an archive is a part of it: `container` points to the archive (`@partOf` with
   `@inheritsRights`: it lies in the rooms of the archive, is read and written

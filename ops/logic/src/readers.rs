@@ -33,7 +33,7 @@
 
 use serde_json::{Value, json};
 
-use crate::view::{all_ends, attribute, has_type, rooms_of};
+use crate::view::{all_ends, attribute, has_type, listed, rooms_of};
 use crate::{CHANNEL, END_CHANNEL_READERS, Host};
 
 pub const ASSIGNMENT: &str = "base:Assignment";
@@ -167,21 +167,31 @@ pub fn keep_readers(grantor: &dyn Host, system: &dyn Host, params: &Value) -> Re
     if !has_type(&view, CHANNEL) {
         return Ok(json!({}));
     }
-    let Some(room) = crate::channel::Channel::of(&view).and_then(|c| c.room) else {
+    if listed(&view, crate::END_CHANNEL_ROOM).is_empty() {
         return Ok(json!({ "granted": 0, "revoked": 0 }));
-    };
+    }
     let (mut granted, mut revoked) = (0, 0);
     match on {
-        "link" if crate::channel::is_dms_room(grantor, &room) => {
-            if grant(grantor, &room, other, CHANNEL_READER)? {
-                granted += 1;
+        // a grant only at the channel's one room: none at a channel whose view lists two (a second
+        // link standing inside an order), which `Channel::of` reads as no room
+        "link" => {
+            if let Some(room) = crate::channel::Channel::of(&view)
+                .and_then(|c| c.room)
+                .filter(|r| crate::channel::is_dms_room(grantor, r))
+            {
+                if grant(grantor, &room, other, CHANNEL_READER)? {
+                    granted += 1;
+                }
+                // the deprecated profile goes once the one that stays is there
+                revoked += end(grantor, &room, other, SOURCE_READER, false)?;
             }
-            // the deprecated profile goes once the one that stays is there
-            revoked += end(grantor, &room, other, SOURCE_READER, false)?;
         }
+        // a reader removed loses the module's assignments at every room the channel lists
         "unlink" => {
-            revoked += revoke(grantor, &room, other, CHANNEL_READER)?;
-            revoked += revoke(grantor, &room, other, SOURCE_READER)?;
+            for room in listed(&view, crate::END_CHANNEL_ROOM) {
+                revoked += revoke(grantor, &room, other, CHANNEL_READER)?;
+                revoked += revoke(grantor, &room, other, SOURCE_READER)?;
+            }
         }
         _ => {}
     }

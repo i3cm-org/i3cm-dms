@@ -144,6 +144,33 @@ fn a_reader_unlinked_loses_only_what_the_module_gave() {
     assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": "a1" })]);
 }
 
+/// A channel whose view lists two rooms (a second link standing inside an order): a reader linked
+/// gets nothing at either, a reader unlinked loses what the module gave at both.
+#[test]
+fn two_rooms_grant_nothing_and_revoke_at_both() {
+    let mut two = channel(&["g1"], Some(ROOM), false);
+    two["references"]["channelRoom"] = json!([ROOM, "room-two"]);
+    let f = host(vec![two.clone(), holder("g1", &[])]);
+    assert_eq!(
+        keep_readers(&f, &f, &hook("link", "g1")).unwrap(),
+        json!({ "granted": 0, "revoked": 0 })
+    );
+    assert!(f.orders.borrow().is_empty());
+    let f = host(vec![
+        two,
+        holder("g1", &["a1", "a2", "a3"]),
+        assignment("a1", CHANNEL_READER, ROOM, Some("module:dms")),
+        assignment("a2", CHANNEL_READER, "room-two", Some("module:dms")),
+        assignment("a3", CHANNEL_READER, "room-two", None),
+    ]);
+    let out = keep_readers(&f, &f, &hook("unlink", "g1")).unwrap();
+    assert_eq!(out, json!({ "granted": 0, "revoked": 2 }));
+    assert_eq!(
+        f.ops(),
+        vec![json!({ "op": "delete", "id": "a1" }), json!({ "op": "delete", "id": "a2" })]
+    );
+}
+
 /// A channel deleted in the order, an object that is no channel: nothing to keep.
 #[test]
 fn nothing_for_a_gone_channel_or_another_type() {

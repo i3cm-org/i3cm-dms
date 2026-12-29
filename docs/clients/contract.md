@@ -357,18 +357,23 @@ it (others get the kernel's `placement.end_reserved`, 409, also for a channel th
 creates). When this version is installed, the kernel applies the rule to the whole stock. The
 link `channel` of a document is the module's as well: only its own code makes or ends it
 (`import`, `upgradeStock`, `releaseFromChannel`, `returnToChannel`); anyone else gets `dms.channel_managed` (409), and a caller who cannot
-see the document gets the kernel's answer for an unknown object. Documents of other modules' types
+see the document gets the kernel's own refusal. Documents of other modules' types
 are never linked (see `adoptChannel`).
 
 **Links that take one target (since 0.7.0-alpha.30).** The deprecated link `source` of a document
 (from which `upgradeStock` links `channel`) is the module's as well: a link or unlink of it by
-anyone but the module's own code answers `dms.channel_managed` (409). And a link at an end that
-takes one target and holds one already is refused with `dms.channel_managed` (409, `params.what`
-names the end), whoever links, the module's own code included: `channel` and `source` of a
+anyone but the module's own code answers `dms.channel_managed` (409). The module's own code
+does not link a second target at an end that takes one either: `channel` and `source` of a
 document, `channelRoom` of a channel and the room's end `channel` (a room is the room of one
-channel only), and `releasedFrom` of a document (the link `channelReleased`). The end must be
-free when the link is made: end the earlier link first, also inside one order; linking a second
-target and ending the first later in the same order is refused at the link.
+channel only), and `releasedFrom` of a document (the link `channelReleased`). Such a link is
+refused with `dms.channel_managed` (409, `params.what` names the end) while the end holds a
+target, also when the earlier link would end later in the same order; the module ends the
+earlier link first. Anyone else gets the general `dms.channel_managed` for these links, the same
+whether the end is taken or not.
+
+A document that still has `source` but no `channel` (stored from a scan source before 0.6.0)
+blocks `deleteChannel` of that scanner channel, and no operation ends its `source`: delete such
+documents first.
 
 **Deleting an adopted channel's room.** Because `channelRoom` is a room end of the kernel, a
 module that adopted one of its objects as a channel deletes in this order: the object (or its

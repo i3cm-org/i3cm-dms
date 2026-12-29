@@ -1654,9 +1654,11 @@ pub(crate) fn second_target(end: &str) -> String {
 /// - `dms:Channel.channelReleased` at the document's end `releasedFrom` (at both hooks of the
 ///   link, the channel's and the document's).
 ///
-/// An object the carrier does not see counts as holding nothing (the module's own operations read
-/// what they link first, and anyone else is refused by the rules below or by the kernel); any other
-/// read that fails refuses the link.
+/// An end the view names in `referencesAmbiguous` (left out because ends of several references of
+/// the object share its name) counts as taken: what it holds cannot be told. An object the carrier
+/// does not see (`not found`) counts as holding nothing: the module's own operations read what they
+/// link first. Any other read that fails refuses the link, also the read of a channel listed at
+/// the room's end `channel`.
 fn one_target(system: &dyn Host, params: &Value) -> Result<(), String> {
     let s = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
     if s("on") != "link" {
@@ -1676,11 +1678,26 @@ fn one_target(system: &dyn Host, params: &Value) -> Result<(), String> {
         Err(e) if crate::is_not_found(&e) => Ok(None),
         Err(e) => Err(e),
     };
-    if read(object)?.is_some_and(|v| !listed(&v, end).is_empty()) {
+    let ambiguous = |v: &Value, end: &str| {
+        v.get("referencesAmbiguous")
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|e| e.as_str() == Some(end)))
+    };
+    if read(object)?.is_some_and(|v| !listed(&v, end).is_empty() || ambiguous(&v, end)) {
         return Err(second_target(end));
     }
-    if s("reference") == LINK_CHANNEL_ROOM && read(other)?.is_some_and(|v| !channels_at(system, other, &v).is_empty()) {
-        return Err(second_target(END_CHANNEL));
+    if s("reference") == LINK_CHANNEL_ROOM
+        && let Some(room) = read(other)?
+    {
+        if ambiguous(&room, END_CHANNEL) {
+            return Err(second_target(END_CHANNEL));
+        }
+        // as [`channels_at`], but a channel that cannot be read refuses instead of passing
+        for c in listed(&room, END_CHANNEL) {
+            if read(&c)?.is_some_and(|v| has_type(&v, CHANNEL) && listed(&v, END_CHANNEL_ROOM).iter().any(|r| r == other)) {
+                return Err(second_target(END_CHANNEL));
+            }
+        }
     }
     Ok(())
 }
@@ -1767,10 +1784,10 @@ pub fn dms_room_checked(host: &dyn Host, room: &str) -> Result<bool, String> {
 /// module's carriers).
 ///
 /// A link that would give an end that takes one target a second one is refused ([`one_target`]) for
-/// every caller: for the module's carriers first, for anyone else who sees the object instead of
-/// the general refusal; a caller left to the kernel gets the kernel's refusal (its rights check
-/// asks `write` on the holder's type, which such a caller lacks), so nothing tells it that the end
-/// is taken.
+/// the module's carriers. Anyone else is refused every link at these ends anyway, with the same
+/// answer whether the end is taken or not (so the answer tells nothing about the object), or, left
+/// to the kernel, gets the kernel's refusal (its rights check asks `write` on the holder's type,
+/// which such a caller lacks).
 ///
 /// One exception for creates: the carrier of another module (`base:Registered` key
 /// `<module>:<carrier>`, the module not `dms`) may create a new object of a type of its own
@@ -1838,12 +1855,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
     // the deprecated `source`, from which `upgradeStock` links `channel`, is linked by no one
     if document_link {
         let end = reference.rsplit_once('.').map_or(reference, |(_, e)| e);
-        if for_the_kernel() {
-            return ok;
-        }
-        // a second target is named as such to a caller who sees the object
-        one_target(system, params)?;
-        return Err(managed(end));
+        return if for_the_kernel() { ok } else { Err(managed(end)) };
     }
     // naming readers grants them an assignment: only channel admins (`create@dms:Channel` at
     // the module room), and links only at a channel whose room the module made
@@ -1993,7 +2005,6 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
             if for_the_kernel() {
                 ok
             } else {
-                one_target(system, params)?;
                 Err(managed(END_CHANNEL_ROOM))
             }
         }

@@ -1099,10 +1099,18 @@ errors in the client contract
 - **Guards** (`guardChannel`, phase `before`): links of `channelReaders` only
   by a channel admin (`create@dms:Channel` at the module room) and only at a
   channel whose room `dms` made; links of `dms:Document.channel` and (since 0.7.0-alpha.4)
-  `dms:Channel.channelReleased`, at both its ends, only by the module's carriers; a delete of a channel with readers only by the module's
+  `dms:Channel.channelReleased`, at both its ends, and (since 0.7.0-alpha.30) the deprecated
+  `dms:Document.source` only by the module's carriers; a delete of a channel with readers only by the module's
   carriers (`deleteChannel`), since a hook cannot write when
   an object is deleted. A caller who can neither read nor write the object nor
   create such objects where it lies is left to the kernel's own answer.
+  Since 0.7.0-alpha.30 the carriers' links at ends that take one target are checked too: a link
+  at `channel`, `source` or `releasedFrom` of a document, at `channelRoom` of a channel, or to a
+  room that is another channel's room is refused (`dms.channel_managed`, "holds one already")
+  while the end holds a target, read as the carrier with the order so far (the kernel counts the
+  targets of an end only at the end of an order). An end the view names as ambiguous counts as
+  taken. Everyone else is refused these links anyway, with the same answer whether the end is
+  taken or not.
 - **A reader deleted** (since 0.7.0-alpha.20): `channelReaders` and the
   scan source's `readers` are weak references; the kernel ends the links to a
   deleted account or group in the same order, runs no `unlink` hook for them

@@ -132,6 +132,16 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
+## Upgrading to 0.7.0-alpha.30
+
+No data changes. Links that take one target are kept to one by the module (client contract,
+section 3.3, "Links that take one target"), and the deprecated link `source` of a document is
+linked and unlinked only by the module. Consequence for operators: a document that still has
+`source` (a document of a scan source stored before 0.6.0) but no `channel` keeps pointing at that
+scan source, and no one but the module can end that link. Such documents block `deleteChannel` of
+that scanner channel, as before; no operation ends their `source`. Delete those documents, or
+store their content elsewhere and delete them, before the channel is deleted.
+
 ## Upgrading to 0.7.0-alpha.23
 
 Needs kernel 0.13.0-beta.3 or later.

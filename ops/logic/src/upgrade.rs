@@ -2077,11 +2077,16 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str) -> Result<(usi
     }
 }
 
-/// Step 6: `channel` from `source` at a document that is not frozen; returns whether the step
-/// cannot bring it over (its source is no channel, or it is frozen after all).
+/// Step 6: `channel` from `source` at a document that is not frozen and was not released from a
+/// channel (`releasedFrom`); returns whether the step cannot bring it over (its source is no
+/// channel, it lists more than one source, or it is frozen after all).
 fn channel_link(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
     if is_frozen(view) || !listed(view, END_CHANNEL).is_empty() {
         return Ok(is_frozen(view));
+    }
+    // a document released from its channel left it on purpose: it is not filed back by its source
+    if !listed(view, crate::END_RELEASED_FROM).is_empty() {
+        return Ok(false);
     }
     let sources = listed(view, END_SOURCE);
     let Some(source) = crate::view::sole(view, END_SOURCE) else {

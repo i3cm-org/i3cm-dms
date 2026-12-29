@@ -4015,3 +4015,30 @@ fn a_referenced_mark_stays_when_the_marks_are_cleared() {
     assert!(seen.iter().any(|r| r["items"] == json!([{ "id": "uf1" }])), "{seen:?}");
     assert!(f.views.contains_key("uf1"), "the mark stays");
 }
+
+/// Step 6 links `channel` from `source` only at a document that was not released from a channel
+/// (it left the channel on purpose) and that lists one source; the others keep only `source`.
+#[test]
+fn a_released_document_and_two_sources_are_not_linked() {
+    let mut released = sourced(doc("r01", None), "s1");
+    released["references"]["releasedFrom"] = json!(["s1"]);
+    let mut two = sourced(doc("r02", None), "s1");
+    two["references"]["source"] = json!(["s1", "s2"]);
+    let mut f = tenant(
+        vec![
+            released,
+            two,
+            sourced(doc("r03", None), "s1"),
+            with_room(scan_source("s1", true), "r-s1"),
+            with_room(scan_source("s2", true), "r-s2"),
+            json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
+            json!({ "id": "r-s2", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }),
+        ],
+        &[],
+    );
+    upgrade_all(&mut f);
+    let channel = |id: &str| f.views[id]["references"]["channel"].clone();
+    assert_eq!(channel("r03"), json!(["s1"]));
+    assert!(channel("r01").as_array().is_none_or(|a| a.is_empty()), "{}", channel("r01"));
+    assert!(channel("r02").as_array().is_none_or(|a| a.is_empty()), "{}", channel("r02"));
+}

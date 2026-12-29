@@ -95,10 +95,12 @@ fn link(reference: &str, type_: &str, id: &str, other: &str) -> Value {
 }
 
 /// A second channel, source, released-from channel or room, and a room that is another channel's
-/// already: refused for the module's carriers and for anyone else, naming the end that is taken.
+/// already: refused for the module's carriers, naming the end that is taken. Anyone else gets the
+/// same answer whether the end is taken or free, so the answer tells nothing about the object.
 #[test]
 fn a_second_target_is_refused_for_every_caller() {
     let s = system();
+    let managed = |p: &Value| guard_channel(&clerk(), &s, &carriers(), p).unwrap_err();
     for (p, what) in [
         (link("dms:Document.channel", "dms:Document", D, C2), "channel"),
         (link("dms:Document.source", "dms:Document", D, S2), "source"),
@@ -107,13 +109,27 @@ fn a_second_target_is_refused_for_every_caller() {
         (link("dms:Channel.channelRoom", "dms:Channel", C2, R3), "channelRoom"),
         (link("dms:Channel.channelRoom", "dms:Channel", C3, R2), "channel"),
     ] {
-        for (who, caller) in [("carrier", Fake::default()), ("clerk", clerk())] {
-            let e = guard_channel(&caller, &s, &carriers(), &p).unwrap_err();
-            let e = err(&e);
-            assert_eq!(e["error_id"], "dms.channel_managed", "{who} {p}");
-            assert_eq!(e["params"]["what"], what, "{who} {p}");
-            assert!(e["description"].as_str().unwrap().contains("holds one already"), "{who} {p}: {e}");
-        }
+        let e = err(&guard_channel(&Fake::default(), &s, &carriers(), &p).unwrap_err());
+        assert_eq!(e["error_id"], "dms.channel_managed", "{p}");
+        assert_eq!(e["params"]["what"], what, "{p}");
+        assert!(e["description"].as_str().unwrap().contains("holds one already"), "{p}: {e}");
+        // the clerk: the general refusal, the same as at a free end of the same link
+        let e = err(&managed(&p));
+        assert!(e["description"].as_str().unwrap().contains("set by the module only"), "{p}: {e}");
+        let mut free = p.clone();
+        let (id, other) = (p["id"].as_str().unwrap(), p["other"].as_str().unwrap());
+        let swap = |x: &str| -> String {
+            match x {
+                D => FREE,
+                C2 if p["reference"] == "dms:Channel.channelRoom" => C3,
+                R2 => R3,
+                x => x,
+            }
+            .to_string()
+        };
+        free["id"] = json!(swap(id));
+        free["other"] = json!(swap(other));
+        assert_eq!(managed(&p), managed(&free), "{p}");
     }
     // the same links where the end is free: the carriers pass, anyone else is refused as before
     for p in [
@@ -245,4 +261,28 @@ fn readers_get_no_grant_at_a_channel_with_two_rooms() {
     let out = crate::readers::keep_readers(&grantor, &grantor, &p).unwrap();
     assert_eq!(out, json!({ "granted": 0, "revoked": 0 }));
     assert!(grantor.orders.borrow().is_empty());
+}
+
+/// An end the kernel leaves out of the view as ambiguous counts as taken, at the object and at
+/// the room; a channel listed at the room that cannot be read refuses the link.
+#[test]
+fn an_ambiguous_end_or_an_unreadable_channel_counts_as_taken() {
+    let mut s = system();
+    s.views.get_mut(FREE).unwrap()["referencesAmbiguous"] = json!(["channel"]);
+    s.views.get_mut(R3).unwrap()["referencesAmbiguous"] = json!(["channel"]);
+    for (p, what) in [
+        (link("dms:Document.channel", "dms:Document", FREE, C2), "channel"),
+        (link("dms:Channel.channelRoom", "dms:Channel", C3, R3), "channel"),
+    ] {
+        let e = err(&guard_channel(&Fake::default(), &s, &carriers(), &p).unwrap_err());
+        assert_eq!(e["params"]["what"], what, "{p}");
+    }
+    let mut s = system();
+    s.views.get_mut(R3).unwrap()["references"]["channel"] = json!(["c-unreadable"]);
+    s.fail_get = vec!["c-unreadable".into()];
+    let p = link("dms:Channel.channelRoom", "dms:Channel", C3, R3);
+    assert_eq!(
+        err(&guard_channel(&Fake::default(), &s, &carriers(), &p).unwrap_err())["error_id"],
+        "kernel.unavailable"
+    );
 }

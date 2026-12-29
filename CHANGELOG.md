@@ -25,7 +25,18 @@ Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no
 - Decisions that read an end that takes one target (the reader assignments at a channel's room,
   releasing and returning documents, the steps of `upgradeStock`, the tasks of channel faults)
   take none of two targets: the reader hook grants nothing at a channel whose view lists two
-  rooms, and a document linked to two channels is not released.
+  rooms, and a document linked to two channels is not released. A reader removed loses the
+  module's assignments at every room the channel's view lists.
+- `upgradeStock` no longer links `channel` from `source` at a document that was released from a
+  channel (`releasedFrom`): a released document is not filed back into a channel.
+- An end the kernel leaves out of an object view as ambiguous counts as taken.
+
+### Note for operators
+
+- A document that still has `source` (stored from a scan source before 0.6.0) but no `channel`
+  keeps blocking `deleteChannel` of that scanner channel, and only the module can end `source` now;
+  no operation does. Delete those documents (or store their content elsewhere first) before the
+  channel is deleted (operator guide, "Upgrading to 0.7.0-alpha.30").
 
 ### Operational note
 
