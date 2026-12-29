@@ -567,17 +567,24 @@ export const carriers: CarrierDef[] = [
  *   work through a named filter below (`upgrade…`); a run goes in passes, a later pass only over
  *   the steps that left objects open, and ends at a pass without progress or after ten passes. A
  *   call handles at most 50 objects (in the step for `mdplain` 10 documents and 2 MiB of texts, in
- *   the step `missingRecords`, which reads every document with content, 500) and ends after 4 s
- *   once it has handled one or read a page. A lock leaves the object open for the next pass,
+ *   the step `missingRecords`, which reads every document with content in each run, 500; never
+ *   more than `limit`, 1 to 50, for that call) and ends after 4 s once it has handled one or read
+ *   a page; `channels`, `inputSha256` and `contentHash` go on page after page of 50 within that
+ *   time, up to 500 objects. The steps `channels` and `rooms` write in orders of 25 documents
+ *   (fewer once their parts and images reach 100), move a document with more than 100 parts and images in a call of
+ *   its own and leave one with more than 2,000 (`tooManyParts`, unmigratable). A lock leaves the object open for the next pass,
  *   unmarked; any other failed write counts at the object's mark (`dms:UpgradeFailure`, `tries`),
  *   final after three, until a run with `retryFailed` clears the marks and tries again.
  *   `acceptFailure {id}`, for the same callers, accepts a final mark without trying again
  *   (`acceptedAt`): the object stays passed over, and the mark's task comes off.
  *   `skip` leaves steps out, `only` runs steps alone (a step name or a list; also the groups
  *   `inputSha256`, `tasks` and `unpackRecords`; `skipMdplain: true` is `skip: "mdplain"`); they
- *   travel in `next`, may switch a paused run, and a `next` of 0.5.2 is taken. `stepOver: true`
- *   with `next` passes the next object of the step over (after a call the kernel ended with
- *   `module.timeout` on it) and reports it as unmigratable. A stored `mdplain`
+ *   travel in `next`, may switch a paused run, and a `next` of 0.5.2 is taken. A run takes
+ *   `movedChannels` only with `movedDocuments`, `contentHash` only with `inputSha256` and
+ *   `archiveHashes`, and `openRuns`, `unpackPending` and `unpackLogs` only with `archiveHashes`
+ *   (`dms.bad_params` otherwise). `stepOver: true` with `next` passes the next object of the step
+ *   over and does nothing else (after a call the kernel ended with `module.timeout` on it; `limit:
+ *   1` finds that object), and reports it as unmigratable (in `movedDocuments` as open). A stored `mdplain`
  *   that differs from the new cut only in white space, line endings or a byte order mark is not
  *   written again. Repeatable: it writes nothing where the stock is in step and leaves what is
  *   frozen as it is. Not a lifecycle hook: the kernel runs those in one order under its time
@@ -927,10 +934,11 @@ export const filters: Record<string, FilterDef> = {
   upgradeUnpackState: { type: "dms:Document", where: "unpackState.exists() and not(_frozen = true and unpackRecord.exists())" },
   /**
    * Step 3 (`missingRecords`) since 0.8.0-alpha.2: every document with content, the module decides
-   * per document what it needs. A filter of what is missing (an OR of record ends, media types,
-   * `_texts` and `_freezable`, which walks the parts) finds few documents in a large stock, and the
-   * kernel reads every document of the type to find them: on 150,000 documents one page took
-   * longer than any call may. This filter finds a page at once, and the time budget bounds a call.
+   * per document what it needs, from the views of the page. A filter of what is missing (an OR of
+   * record ends, media types, `_texts` and `_freezable`, which walks the parts) finds few documents
+   * in a large stock, and the kernel reads every document of the type to find them: on a large
+   * stock one page took longer than a call may. This filter finds a page at once, and the time
+   * budget bounds a call; each run reads every document with content once in this step.
    */
   upgradeMissingRecord: { type: "dms:Document", where: "_content.exists()" },
   upgradeMdplain: { type: "dms:Document", where: "_texts.md.exists()" },

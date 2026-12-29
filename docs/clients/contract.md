@@ -1369,16 +1369,27 @@ the module room.
 {"next": { … }, "skipMdplain": true}       // go on, switched to skip the mdplain step
 {"skip": ["missingRecords", "mdplain"]}    // start, leaving out these steps (since 0.8.0-alpha.2)
 {"only": ["channels", "rooms"]}            // start, running only these steps (since 0.8.0-alpha.2)
-{"next": { … }, "stepOver": true}          // go on, passing over the next object of the step
+{"next": { … }, "limit": 1}                // go on, handling one object in this call (since 0.8.0-alpha.2)
+{"next": { … }, "stepOver": true}          // pass over the next object of the step, nothing else
 ```
 
 `skip` and `only` take a step name or a list of them (also the groups `inputSha256`, `tasks` and
 `unpackRecords`; not `clearFailures` or `report`); `skipMdplain: true` is `skip: "mdplain"`. A step
 named in both is `dms.bad_params`. Both are carried in `next` (`skipMdplain` for `mdplain`, `skip`
-for the others). `retryFailed` counts only without `next`. `stepOver: true` needs `next`: the
-first object of the step after its position is passed over, named in `steppedOver` and reported
-as unmigratable at the end; for a call that the kernel ended with `module.timeout` on that object
-(the kernel takes back such a call, so the module cannot note the object itself).
+for the others). A run takes a step only with the steps it needs, given or carried
+(`dms.bad_params` with `params.step` and `params.needs` otherwise): `movedChannels` with
+`movedDocuments`, `contentHash` with `inputSha256` and `archiveHashes`, `openRuns`,
+`unpackPending` and `unpackLogs` with `archiveHashes`. `only` given with `next` must name a step at
+or after the step of `next`. `retryFailed` counts only without `next`. `limit` (1 to 50) caps the
+objects of the call it is given with and is not carried in `next`. `stepOver: true` needs `next`:
+the first object of the step after its position is passed over, named in `steppedOver` and
+reported as unmigratable at the end (in `movedDocuments` as open), and the call does nothing else
+(`more: true` and the `next` after the object); for a call that the kernel ended with
+`module.timeout` on that object (the kernel takes back such a call, so the module cannot note the
+object itself). Find the object with `limit: 1`: the call that ends with `module.timeout` was
+given the `next` to step over with. `stepOver` is `dms.bad_params` at `clearFailures` and the
+report, with a failure mark still to write in `next`, before the object a failed call stops at,
+and after the step's last object (skip that step instead).
 
 **The loop.** Start without `next`; while the answer has `more: true`, call again with `next`
 exactly as received. On `dms.upgrade_object_failed` or `dms.upgrade_mark_failed` (409) call again
@@ -1698,5 +1709,5 @@ each case's name:
 | 0.7.0-alpha.31 (2026-12-29) | **Security:** parts of documents and images (section 3.3, "Parts of documents and images"): a link at `container` of a document or `document` of an image is refused with `dms.document_managed` (409) unless the part is new in the order (created or cloned in it, also by `sameWholeAs`) or the module links it; an `attach` of `dms:Document` (or a subtype) or `dms:Image` to an existing object of another type is refused with `dms.document_managed` (409), except for the module and for another module's carrier attaching a type of its own. |
 | 0.7.0-alpha.32 (2026-12-29) | **Security:** a channel with readers deleted along with a whole (section 2, readers; on kernels that run the delete checks of parts) is refused with `dms.channel_managed` (409) for everyone but the module, also for a caller who cannot see it (the kernel's generic refusal of a part's delete then); one without readers, and a document, deleted along with a whole need the right to delete them as whole objects, as for a delete by name (`rights.denied`). Deleting a document of another module's subtype by name: a folder type attached to it no longer counts as one of its own types. **Fixed:** a second link of a reader already named in `channelReaders` is refused with `dms.channel_managed` (409); a reader's assignment ends only with the last link that names it. |
 | 0.8.0-alpha.1 (2026-12-29) | Needs kernel 0.13.0-beta.5 (rooms with kinds, seats and folders). **Contract change:** `channelReaders` is read only, derived from the seat `readers` of the channel's room; readers are seated with the new `setChannelReaders {room, seat, holder, change}` -> `{channel, readers, readerCount}` (section 2). `dms:Binder` is a folder of the kernel: its name and documents are the folder's `name` and `items`, the reverse end `binders` is gone (`_folders` instead). `deleteChannel` answers `{id, room}`, `releaseChannel` without `readers`. `upgradeStock` lost the steps `binders`, `readers` and `sourceAssignments`; the update converts the readers by itself. Details: CHANGELOG. |
-| 0.8.0-alpha.2 (2026-12-30) | `upgradeStock` takes `skip` and `only` for every step (a name or a list; `skipMdplain` stays) and `stepOver` with `next`; the answer may carry `steppedOver`, and `rooms` counts `tooManyParts`. No other change of the calls. |
+| 0.8.0-alpha.2 (2026-12-29) | `upgradeStock` takes `skip` and `only` for every step (a name or a list; `skipMdplain` stays; steps that need others are refused without them), `limit` and `stepOver` with `next`; the answer may carry `steppedOver`, and `channels` and `rooms` count `tooManyParts`. No other change of the calls. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

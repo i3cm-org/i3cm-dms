@@ -4,11 +4,12 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
-## 0.8.0-alpha.2 (2026-12-30)
+## 0.8.0-alpha.2 (2026-12-29)
 
 Needs kernel 0.13.0-beta.5 or later, as 0.8.0-alpha.1 (`minKernel` and kernel features unchanged).
-No data changes, no change of the calls beyond the new options of `upgradeStock`. Fixes runs of
-`upgradeStock` on stocks updated from 0.5 that ended every call with `module.timeout`.
+No data changes, no change of the calls beyond the new options of `upgradeStock` and the new
+counts `channels.tooManyParts` and `rooms.tooManyParts`. Fixes runs of `upgradeStock` on large
+stocks updated from 0.5 that ended every call with `module.timeout`.
 
 ### Fixed
 
@@ -16,32 +17,56 @@ No data changes, no change of the calls beyond the new options of `upgradeStock`
   named filter `dms:upgradeMissingRecord` asked for what is missing (an OR of record ends, media
   types, `_texts` and `_freezable`, which walks the parts of every document). Such a filter finds
   few documents in a large stock, and the kernel reads every document of the type to find a page
-  of them: on 4,000 documents a page took longer than a call may (`module.timeout` on every call,
-  no `next`), on 155,000 more than ten minutes. The filter is now `_content.exists()`, which finds
-  a page at once; the step decides per document from its view and asks for its records only
-  where the view leaves the question open. Up to 500 documents per call, bounded by the 4 s
-  budget; a document that needs nothing is no longer counted as unmigratable.
+  of them: on a stock of some thousand documents a page took longer than a call may
+  (`module.timeout` on every call, no `next`). The filter is now `_content.exists()`, which finds
+  a page at once, with the views and references of its documents; the step decides per document
+  from its view (a record at the ends `renderRecord` and `unpackRecord` included) and asks for
+  its records by `documentId` only where the end is empty. Up to 500 documents per call, bounded
+  by the 4 s budget; a document that needs nothing is no longer counted as unmigratable. Each run
+  reads every document with content once in this step.
 - **The time budget also between pages that find nothing to do.** A call that has read a page
-  ends after 4 s, also when no object was handled yet (a run over many empty steps or pages).
-- **`channels` and `rooms` write a page in one order.** Each document got an order of its own
-  (and its channel was read again for each): a dry run brought about four documents over per
-  call. The links, and the placements, of a page now go in one order at the end of the page, and
-  a call reads each channel once; a refused write is still the failure of the document whose
-  operation the kernel names (`op_index`).
-- **`rooms` takes a document with many parts alone.** The kernel moves the parts along with the
-  document, outside the module's clock: a document with more than 100 parts is placed in a call
-  of its own, one with more than 2,000 is left (`rooms.tooManyParts`, unmigratable) for
+  ends after 4 s, also when no object was handled yet (a run over many empty steps or pages), and
+  the report reads its marks on in the next call once the time is up.
+- **`channels`, `inputSha256` and `contentHash` use their time.** They took 50 objects per call
+  in well under the 4 s budget, so a large stock took thousands of calls per step. They now go on
+  page after page of 50 until the time is used, up to 500 objects per call.
+- **`openRuns`, `unpackPending` and `unpackLogs` no longer count records as unmigratable when the
+  call's questions about references are spent.** The module asks the kernel at most 16 such
+  questions per call; a record beyond them was counted as referenced and unmigratable (since
+  0.7.0-alpha.20), so a run reported many records it had not tried and needed more runs. The call
+  now ends before such a record, and the next call takes it first.
+- **`channels` and `rooms` write in orders of 25.** Each document got an order of its own
+  (and its channel was read again for each), so a call brought only a few documents over. The
+  links, and the placements, now go in orders of 25 documents (fewer once their parts and images
+  reach 100), the call checks its time between them, and it reads each channel once (a read that
+  fails is the failure of the document in hand, not kept); a refused write is still the failure
+  of the document whose operation the kernel names (`op_index`).
+- **`channels` and `rooms` take a document with many parts alone.** The kernel moves the parts
+  and images along with the document, outside the module's clock (in `channels` the link makes
+  the filing rule move it). They are counted from the view's ends `parts` and `images`, and where
+  the view cuts them at 100, from the archive's `dms:UnpackLog` (`partCount`) or the unpacking
+  record of an earlier version. A document with more than 100 is moved in a call of its own, one
+  with more than 2,000 is left (`channels.tooManyParts`, `rooms.tooManyParts`, unmigratable) for
   `adoptChannel` or `file`.
 
 ### Added
 
 - **`upgradeStock {skip, only}` for every step.** Each takes a step name or a list (also the
   groups `inputSha256`, `tasks` and `unpackRecords`; not `clearFailures` or `report`);
-  `skipMdplain: true` is `skip: "mdplain"`, as before. Carried in `next`.
+  `skipMdplain: true` is `skip: "mdplain"`, as before. Carried in `next`. A run takes a step only
+  with the steps it needs, given or carried (`dms.bad_params` with `step` and `needs` otherwise):
+  `movedChannels` with `movedDocuments`, `contentHash` with `inputSha256` and `archiveHashes`,
+  `openRuns`, `unpackPending` and `unpackLogs` with `archiveHashes`. `only` given with `next`
+  names a step at or after its position.
+- **`upgradeStock {limit}`** (1 to 50): the most objects this call handles, in any step; not
+  carried in `next`. `limit: 1` finds the object a call ends on.
 - **`upgradeStock {next, stepOver: true}`** passes the next object of the step over, names it in
-  `steppedOver` and reports it as unmigratable: the way past an object on which the kernel ended a
-  call with `module.timeout` (such a call is taken back whole, so the module cannot note the
-  object itself).
+  `steppedOver` and reports it as unmigratable (in `movedDocuments` as open, so that
+  `movedChannels` keeps the old rooms of its channel), and does nothing else in that call: the
+  way past an object on which the kernel ended a call with `module.timeout` (such a call is taken
+  back whole, so the module cannot note the object itself). Refused at `clearFailures` and the
+  report, with a failure mark still to write, before the object a failed call stops at, and after
+  the step's last object.
 
 ## 0.8.0-alpha.1 (2026-12-29)
 

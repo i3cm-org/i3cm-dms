@@ -455,7 +455,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "missingRecords": { "render": 2, "unpack": 0, "stageUnknown": 1 },
             "unpackTypes": { "hashesSet": 0, "hashesUnknown": 0, "records": 0, "pending": 2, "logs": 1, "partsDeleted": 0, "deleted": 0, "frozen": 0 },
             "mdplain": { "checked": 7, "written": 7 },
-            "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0 },
+            "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0, "tooManyParts": 0 },
             "rooms": { "placed": 1, "withoutRoom": 0, "tooManyParts": 0 },
             "movedChannels": { "documents": 0, "skipped": 0, "looseLeft": 0, "channels": 0 },
             "contentHash": { "cleared": 1, "otherMethod": 1 },
@@ -587,7 +587,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "missingRecords": { "render": 0, "unpack": 0, "stageUnknown": 0 },
             "unpackTypes": { "hashesSet": 0, "hashesUnknown": 0, "records": 1, "pending": 0, "logs": 0, "partsDeleted": 0, "deleted": 0, "frozen": 1 },
             "mdplain": { "checked": 7, "written": 0 },
-            "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0 },
+            "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0, "tooManyParts": 0 },
             "rooms": { "placed": 0, "withoutRoom": 0, "tooManyParts": 0 },
             "movedChannels": { "documents": 0, "skipped": 0, "looseLeft": 0, "channels": 0 },
             "contentHash": { "cleared": 0, "otherMethod": 1 },
@@ -2036,7 +2036,10 @@ fn a_source_that_is_no_channel_leaves_its_documents_unmigratable() {
     );
     let (out, _, _) = upgrade_all(&mut f);
     // a channel without a room: the filing rule would refuse the link (no room to place into)
-    assert_eq!(out["channels"], json!({ "linked": 1, "sourceNotChannel": 1, "withoutRoom": 1 }));
+    assert_eq!(
+        out["channels"],
+        json!({ "linked": 1, "sourceNotChannel": 1, "withoutRoom": 1, "tooManyParts": 0 })
+    );
     assert_eq!(out["unmigratable"], 2);
     assert_eq!(out["unmigratableIds"], json!(["d02", "d03"]));
     assert!(f.views["d03"]["references"].get("channel").is_none());
@@ -2976,14 +2979,18 @@ fn a_stale_record_with_many_parts_takes_several_calls() {
 }
 
 /// The steps of 0.7.0 run out of the order of their numbers, after the tasks of records; since
-/// 0.8.0-alpha.2 `only` takes each of them, and a run of `only: "mdplain"` leaves the unpacking
-/// records as they are.
+/// 0.8.0-alpha.2 `only` takes each of them (those that delete unpacking records together with
+/// `archiveHashes`, which reads them), and a run of `only: "mdplain"` leaves the unpacking records
+/// as they are.
 #[test]
 fn only_runs_no_step_of_the_unpacking() {
-    for step in ["archiveHashes", "openRuns", "unpackPending", "unpackLogs"] {
+    for step in ["openRuns", "unpackPending", "unpackLogs"] {
         let f = types_stock();
-        upgrade_stock(&clerk(), &f, &json!({ "only": step })).unwrap();
+        upgrade_stock(&clerk(), &f, &json!({ "only": ["archiveHashes", step] })).unwrap();
+        let e = upgrade_stock(&clerk(), &f, &json!({ "only": step })).unwrap_err();
+        assert!(e.contains("dms.bad_params") && e.contains("archiveHashes"), "{step}: {e}");
     }
+    upgrade_stock(&clerk(), &types_stock(), &json!({ "only": "archiveHashes" })).unwrap();
     let mut f = types_stock();
     drive(&mut f, json!({ "only": "mdplain" }), |_| {});
     for r in ["u1", "u2", "u3", "u4", "u5"] {
@@ -3549,14 +3556,16 @@ fn skip_and_only_take_every_step() {
     assert_eq!(out["next"]["skipMdplain"], true);
 }
 
-/// The step `missingRecords` goes through every document with content and decides per document:
-/// one that needs nothing (a text document with `md`, an archive with parts) asks the kernel no
-/// query for its records.
+/// The step `missingRecords` goes through every document with content and decides per document,
+/// from the views its page brings (no read per document): one that needs nothing (a text
+/// document with `md`, an archive with its log, a PDF with a record at its end) asks the kernel
+/// no query for its records.
 #[test]
 fn missing_records_asks_no_query_for_a_document_that_needs_nothing() {
-    let mut zip = doc("z1", Some("application/zip"));
-    zip["parts"][0]["attributes"]["partCount"] = json!(3);
-    let f = tenant(vec![doc("t1", Some("text/plain")), zip, doc("p1", Some(PDF))], &["t1"]);
+    let zip = attached(doc("z1", Some(ZIP)), "dms:UnpackLog", json!({ "sha256": "sha-z1", "partCount": 3 }));
+    let mut linked = doc("p0", Some(PDF));
+    linked["references"]["renderRecord"] = json!(["rr-p0"]);
+    let f = tenant(vec![doc("t1", Some("text/plain")), zip, linked, doc("p1", Some(PDF))], &["t1"]);
     let out = upgrade_stock(&clerk(), &f, &json!({ "only": "missingRecords" })).unwrap();
     assert_eq!(out["missingRecords"]["render"], 1, "{out}");
     let asked: Vec<String> = f
@@ -3567,6 +3576,16 @@ fn missing_records_asks_no_query_for_a_document_that_needs_nothing() {
         .filter(|w| w.starts_with("documentId"))
         .collect();
     assert_eq!(asked, vec!["documentId = 'p1'".to_string()], "{asked:?}");
+    let gets = f.trace.borrow().iter().filter(|r| r.starts_with("get ")).count();
+    assert_eq!(gets, 0, "the page brings the views: {:?}", f.trace.borrow());
+    let page = f
+        .queries
+        .borrow()
+        .iter()
+        .find(|q| q["where"] == "@dms:upgradeMissingRecord")
+        .cloned()
+        .unwrap();
+    assert_eq!(page["references"], true, "{page}");
 }
 
 /// A call that has read a page ends once its time is up, also when the pages found nothing to
@@ -3584,34 +3603,153 @@ fn a_call_ends_with_its_time_also_between_empty_pages() {
 
 /// `stepOver` with `next`: the first object of the step after the position is passed over (for a
 /// call that the kernel ended with `module.timeout` on it), named in `steppedOver` and reported as
-/// unmigratable at the end.
+/// unmigratable at the end. The call does nothing else, so a call that steps over cannot end on
+/// the next object in turn and step over the same one again.
 #[test]
 fn step_over_passes_one_object_over() {
     let mut f = tenant(vec![doc("d1", Some(PDF)), doc("d2", Some(PDF))], &[]);
     let next = json!({ "step": "missingRecords", "after": null, "pass": 1, "skipMdplain": true });
     let out = upgrade_stock(&clerk(), &f, &json!({ "next": next, "stepOver": true })).unwrap();
     assert_eq!(out["steppedOver"], "d1", "{out}");
+    assert_eq!(out["next"]["after"], "d1", "{out}");
+    assert_eq!(out["more"], true, "{out}");
+    assert!(f.orders.borrow().is_empty(), "the call steps over and writes nothing");
     apply(&mut f);
+    let d = drive(&mut f, json!({ "next": out["next"] }), |_| {});
     assert_eq!(records_of(&f, "d1"), 0);
     assert_eq!(records_of(&f, "d2"), 1);
-    let d = drive(&mut f, json!({ "next": out["next"] }), |_| {});
     assert_eq!(d.last["unmigratableIds"], json!(["d1"]), "{}", d.last);
 }
 
-/// The step `rooms` places a document with many parts in a call of its own, and leaves one with
-/// very many (`rooms.tooManyParts`, unmigratable): the kernel moves the parts along.
+/// `stepOver` is refused where it cannot pass an object over: at a step without a search, with a
+/// mark still to write, before the object a failed call stops at, and after the last object of
+/// the step (the step that timed out is then skipped). In the step `movedDocuments` the object
+/// passed over counts as open, so that `movedChannels` keeps the old rooms of its channel.
+#[test]
+fn step_over_is_refused_where_it_passes_nothing_over() {
+    let f = tenant(vec![doc("d1", Some(PDF)), doc("d2", Some(PDF))], &[]);
+    for (next, why) in [
+        (
+            json!({ "step": "clearFailures", "after": null, "pass": 1 }),
+            "no object to pass over",
+        ),
+        (json!({ "step": "report", "after": null, "pass": 1 }), "no object to pass over"),
+        (
+            json!({ "step": "missingRecords", "after": null, "pass": 1,
+                    "until": { "pass": 1, "step": "missingRecords", "id": "d1" },
+                    "failure": { "step": "missingRecords", "id": "d1", "tries": 1 } }),
+            "failure mark",
+        ),
+        (
+            json!({ "step": "missingRecords", "after": null, "pass": 1, "until": { "pass": 1, "step": "missingRecords", "id": "d1" } }),
+            "failed call",
+        ),
+        (json!({ "step": "missingRecords", "after": "d2", "pass": 1 }), "no object after"),
+    ] {
+        let e = upgrade_stock(&clerk(), &f, &json!({ "next": next, "stepOver": true })).unwrap_err();
+        assert!(e.contains("dms.bad_params") && e.contains(why), "{next}: {e}");
+    }
+    // movedDocuments: open, not unmigratable
+    let mut moved = with_room(channel_with("c1", "r-c1", &[]), "r-c1");
+    moved["parts"][0]["attributes"]["formerRooms"] = json!(["r-old"]);
+    let f = tenant(vec![moved, of_channel(doc("m1", None), "c1")], &[]);
+    let next = json!({ "step": "movedDocuments", "after": null, "pass": 1 });
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": next, "stepOver": true })).unwrap();
+    assert_eq!(out["steppedOver"], "m1", "{out}");
+    assert_eq!(out["next"]["open"]["ids"], json!(["m1"]), "{out}");
+    assert_eq!(out["next"]["openSteps"], json!(["movedDocuments"]), "{out}");
+    assert!(out["next"].get("unmigratable").is_none(), "{out}");
+}
+
+/// A run takes a step only with the steps it needs (`skip` and `only`, given or carried in
+/// `next`): `movedChannels` with `movedDocuments`, `contentHash` with `inputSha256` and
+/// `archiveHashes`, the steps that turn unpacking records into types with `archiveHashes`.
+#[test]
+fn a_run_takes_a_step_only_with_the_steps_it_needs() {
+    let f = tenant(vec![doc("d1", Some(PDF))], &[]);
+    for (bad, step, needs) in [
+        (json!({ "skip": "movedDocuments" }), "movedChannels", "movedDocuments"),
+        (json!({ "only": "movedChannels" }), "movedChannels", "movedDocuments"),
+        (json!({ "skip": "inputSha256" }), "contentHash", "inputRenderRecords"),
+        (json!({ "only": ["contentHash", "inputSha256"] }), "contentHash", "archiveHashes"),
+        (json!({ "skip": "archiveHashes" }), "contentHash", "archiveHashes"),
+        (json!({ "only": "unpackLogs" }), "unpackLogs", "archiveHashes"),
+        (
+            json!({ "next": { "step": "renderRecords", "after": null, "pass": 1, "skip": ["movedDocuments"] } }),
+            "movedChannels",
+            "movedDocuments",
+        ),
+    ] {
+        let e = upgrade_stock(&clerk(), &f, &bad).unwrap_err();
+        let err: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(err["error_id"], "dms.bad_params", "{bad}: {e}");
+        assert_eq!(
+            (err["params"]["step"].as_str(), err["params"]["needs"].as_str()),
+            (Some(step), Some(needs)),
+            "{bad}: {e}"
+        );
+    }
+    for good in [
+        json!({ "only": ["movedDocuments", "movedChannels"] }),
+        json!({ "only": ["contentHash", "inputSha256", "archiveHashes"] }),
+        json!({ "only": ["archiveHashes", "openRuns", "unpackPending", "unpackLogs"] }),
+        json!({ "skip": ["movedDocuments", "movedChannels"] }),
+        json!({ "skip": ["contentHash", "inputSha256"] }),
+        json!({ "only": "movedDocuments" }),
+    ] {
+        assert!(upgrade_stock(&clerk(), &f, &good).is_ok(), "{good}");
+    }
+    // `only` that names no step at or after the position of next
+    let next = json!({ "step": "channels", "after": null, "pass": 1 });
+    let e = upgrade_stock(&clerk(), &f, &json!({ "next": next, "only": "mdplain" })).unwrap_err();
+    assert!(e.contains("dms.bad_params") && e.contains("before the position"), "{e}");
+}
+
+/// `limit` caps the objects of one call (1 to 50), in every step; it is not carried in `next`.
+#[test]
+fn limit_caps_the_objects_of_a_call() {
+    let f = tenant((0..5).map(|i| doc(&format!("d{i}"), Some(PDF))).collect(), &[]);
+    for bad in [json!(0), json!(51), json!("1"), json!(1.5), json!(-1)] {
+        let e = upgrade_stock(&clerk(), &f, &json!({ "limit": bad })).unwrap_err();
+        assert!(e.contains("dms.bad_params") && e.contains("limit"), "{bad}: {e}");
+    }
+    let next = json!({ "step": "missingRecords", "after": null, "pass": 1, "skipMdplain": true });
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": next, "limit": 1 })).unwrap();
+    assert_eq!(out["missingRecords"]["render"], 1, "{out}");
+    assert_eq!(out["next"]["after"], "d0", "{out}");
+    assert!(out["next"].get("limit").is_none(), "{out}");
+    let mut objects: Vec<Value> = (0..5).map(|i| sourced(doc(&format!("d{i}"), None), "s1")).collect();
+    objects.push(with_room(scan_source("s1", true), "r-s1"));
+    objects.push(json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }));
+    let f = tenant(objects, &[]);
+    let next = json!({ "step": "channels", "after": null, "pass": 1 });
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": next, "limit": 2 })).unwrap();
+    assert_eq!(out["channels"]["linked"], 2, "{out}");
+}
+
+/// A document with many parts and images: the kernel moves them along when the step `rooms`
+/// places it, or when the step `channels` links it (the filing rule places it). Its view lists
+/// at most 100 per end and names a cut end in `referencesTruncated`; the archive's
+/// `dms:UnpackLog` (or the unpacking record of an earlier version) counts them. One with more
+/// than 100 goes in a call of its own, one with more than 2,000 is left
+/// (`tooManyParts`, unmigratable).
+fn many_parts(mut v: Value, n: usize, log: Option<u64>) -> Value {
+    let id = v["id"].as_str().unwrap().to_string();
+    v["references"]["parts"] = json!((0..n).map(|i| format!("{id}-p{i:04}")).collect::<Vec<_>>());
+    match log {
+        Some(c) => attached(v, "dms:UnpackLog", json!({ "sha256": format!("sha-{id}"), "partCount": c })),
+        None => v,
+    }
+}
+
 #[test]
 fn rooms_takes_documents_with_many_parts_alone() {
-    let parts = |v: Value, n: u64| {
-        let mut v = v;
-        v["parts"][0]["attributes"]["partCount"] = json!(n);
-        v
-    };
     let objects = vec![
         with_room(channel_with("c1", "r-c1", &[]), "r-c1"),
         of_channel(doc("d1", None), "c1"),
-        parts(of_channel(doc("d2", None), "c1"), crate::upgrade::PARTS_ALONE + 1),
-        parts(of_channel(doc("d3", None), "c1"), crate::upgrade::MAX_PARTS_PLACED + 1),
+        many_parts(of_channel(doc("d2", None), "c1"), 150, None),
+        many_parts(of_channel(doc("d3", None), "c1"), 150, Some(crate::upgrade::MAX_PARTS_PLACED + 1)),
+        many_parts(of_channel(doc("d4", None), "c1"), 30, None),
     ];
     let mut f = tenant(objects, &[]);
     let next = json!({ "step": "rooms", "after": null, "pass": 1, "only": "rooms" });
@@ -3619,32 +3757,175 @@ fn rooms_takes_documents_with_many_parts_alone() {
     assert_eq!(out["rooms"]["placed"], 1, "{out}");
     assert_eq!(out["next"]["after"], "d1", "{out}");
     apply(&mut f);
+    // d2 in a call of its own
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": out["next"] })).unwrap();
+    assert_eq!(out["rooms"]["placed"], 1, "{out}");
+    assert_eq!(out["next"]["after"], "d2", "{out}");
+    assert_eq!(f.orders.borrow().len(), 1);
+    apply(&mut f);
     let d = drive(&mut f, json!({ "next": out["next"] }), |_| {});
     let placed = |id: &str| f.views[id]["rooms"].as_array().unwrap().iter().any(|r| r == "r-c1");
-    assert!(placed("d1") && placed("d2"));
+    assert!(placed("d1") && placed("d2") && placed("d4"));
     assert!(!placed("d3"));
     assert_eq!(d.total["rooms"]["tooManyParts"], 1, "{}", d.total);
     assert_eq!(d.last["unmigratableIds"], json!(["d3"]), "{}", d.last);
 }
 
-/// The steps `channels` and `rooms` write a page in one order: the links of all its documents in
-/// one, the placements in one, and the channel is read once per call.
+/// The step `channels` keeps to the same bounds: the link makes the filing rule move the document
+/// with its parts. A stock of an earlier version counts them at the unpacking record.
 #[test]
-fn channels_and_rooms_write_a_page_in_one_order() {
+fn channels_takes_documents_with_many_parts_alone() {
+    let mut objects = vec![
+        sourced(doc("d1", None), "s1"),
+        many_parts(sourced(doc("d2", None), "s1"), 120, None),
+        many_parts(sourced(doc("d3", None), "s1"), 120, None),
+        record(
+            "rec-d3",
+            "dms:UnpackRecord",
+            json!({ "documentId": "d3", "unpackParts": 5000, "unpackTries": 1 }),
+        ),
+        sourced(doc("d4", None), "s1"),
+    ];
+    objects.push(with_room(scan_source("s1", true), "r-s1"));
+    objects.push(json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }));
+    let mut f = tenant(objects, &[]);
+    let next = json!({ "step": "channels", "after": null, "pass": 1, "only": "channels" });
+    let d = drive(&mut f, json!({ "next": next }), |_| {});
+    let channel = |id: &str| f.views[id]["references"]["channel"].clone();
+    assert_eq!(channel("d1"), json!(["s1"]));
+    assert_eq!(channel("d2"), json!(["s1"]));
+    assert_eq!(channel("d4"), json!(["s1"]));
+    assert!(channel("d3").as_array().is_none_or(|a| a.is_empty()));
+    assert_eq!(d.total["channels"]["tooManyParts"], 1, "{}", d.total);
+    assert_eq!(d.last["unmigratableIds"], json!(["d3"]), "{}", d.last);
+}
+
+/// The steps `channels` and `rooms` write a page in orders of 25 documents each (fewer once
+/// their parts reach 100), and read the channel once per call.
+#[test]
+fn channels_and_rooms_write_in_orders_of_25() {
     let mut objects: Vec<Value> = (0..30).map(|i| sourced(doc(&format!("d{i:02}"), None), "s1")).collect();
     objects.push(with_room(scan_source("s1", true), "r-s1"));
     objects.push(json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }));
-    let f = tenant(objects, &[]);
+    let f = tenant(objects.clone(), &[]);
     let next = json!({ "step": "channels", "after": null, "pass": 1, "only": "channels" });
-    let out = upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap();
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": next.clone() })).unwrap();
     assert_eq!(out["channels"]["linked"], 30, "{out}");
     let orders = f.orders.borrow().clone();
-    assert_eq!(orders.len(), 1, "{orders:?}");
-    assert_eq!(orders[0].as_array().unwrap().len(), 30);
+    assert_eq!(
+        orders.iter().map(|o| o.as_array().unwrap().len()).collect::<Vec<_>>(),
+        vec![25, 5],
+        "{orders:?}"
+    );
     let reads = f.trace.borrow().iter().filter(|r| r.as_str() == "get s1").count();
     assert_eq!(reads, 1, "the channel is read once");
+    // documents with parts: an order ends once they reach 100
+    for v in objects.iter_mut().take(30) {
+        *v = many_parts(v.clone(), 40, None);
+    }
+    let f = tenant(objects, &[]);
+    upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap();
+    let sizes: Vec<usize> = f.orders.borrow().iter().map(|o| o.as_array().unwrap().len()).collect();
+    assert_eq!(sizes, vec![3; 10], "{sizes:?}");
 }
 
+/// The calls of the steps `channels` and `rooms` end with their time between their orders, and
+/// the step `channels` goes on page after page while its time allows (up to 500 documents).
+#[test]
+fn channels_pages_on_while_the_time_allows() {
+    let mut objects: Vec<Value> = (0..120).map(|i| sourced(doc(&format!("d{i:03}"), None), "s1")).collect();
+    objects.push(with_room(scan_source("s1", true), "r-s1"));
+    objects.push(json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }));
+    let mut f = tenant(objects, &[]);
+    f.clock.set(Some(0));
+    f.tick_ms = 1;
+    let next = json!({ "step": "channels", "after": null, "pass": 1, "only": "channels" });
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap();
+    assert_eq!(out["channels"]["linked"], 120, "{out}");
+    let pages = f.queries.borrow().iter().filter(|q| q["where"] == "@dms:upgradeChannel").count();
+    assert!(pages >= 3, "pages of 50: {pages}");
+    assert!(
+        f.queries
+            .borrow()
+            .iter()
+            .filter(|q| q["where"] == "@dms:upgradeChannel")
+            .all(|q| q["limit"] == 50)
+    );
+}
+
+/// The calls of the steps `channels` and `rooms` end with their time between their orders.
+#[test]
+fn channels_end_with_the_time_between_orders() {
+    let mut objects: Vec<Value> = (0..30).map(|i| sourced(doc(&format!("d{i:02}"), None), "s1")).collect();
+    objects.push(with_room(scan_source("s1", true), "r-s1"));
+    objects.push(json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }));
+    let mut f = tenant(objects, &[]);
+    f.clock.set(Some(0));
+    // each reading of the clock advances it by 300 ms: past 4 s after about a dozen objects
+    f.tick_ms = 300;
+    let next = json!({ "step": "channels", "after": null, "pass": 1, "only": "channels" });
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap();
+    let linked = out["channels"]["linked"].as_u64().unwrap();
+    assert!((1..30).contains(&linked), "{out}");
+    assert_eq!(out["more"], true);
+    let written: usize = f.orders.borrow().iter().map(|o| o.as_array().unwrap().len()).sum();
+    assert_eq!(written as u64, linked, "what the call counted it wrote");
+}
+
+/// The questions about references are budgeted per call: an unpacking record the budget does not
+/// reach waits for the next call, and is not counted as referenced or unmigratable.
+#[test]
+fn unpacking_records_wait_for_the_next_call_when_the_questions_are_spent() {
+    let mut objects = vec![];
+    for i in 0..20 {
+        objects.push(doc(&format!("z{i:02}"), Some(ZIP)));
+        objects.push(record(
+            &format!("u{i:02}"),
+            "dms:UnpackRecord",
+            json!({ "documentId": format!("z{i:02}"), "inputSha256": format!("sha-z{i:02}"), "unpackOutcome": "ok",
+                    "unpackParts": 0, "unpackBytes": 0, "unpackTries": 1, "unpackTool": "unzip" }),
+        ));
+    }
+    let mut f = tenant(objects, &[]);
+    let mut params = json!({ "only": ["archiveHashes", "unpackLogs"] });
+    let mut calls = 0;
+    let mut logs = 0;
+    let last = loop {
+        let out = crate::blocked::per_call(|| upgrade_stock(&clerk(), &f, &params)).unwrap();
+        calls += 1;
+        logs += out["unpackTypes"]["logs"].as_u64().unwrap();
+        if calls == 1 {
+            assert!(out.get("referenced").is_none(), "{out}");
+            assert_eq!(out["unpackTypes"]["records"], out["unpackTypes"]["logs"], "{out}");
+        }
+        apply(&mut f);
+        match out.get("next") {
+            Some(n) => params = json!({ "next": n }),
+            None => break out,
+        }
+        assert!(calls < 20, "no end");
+    };
+    assert_eq!(last["unmigratable"], 0, "{last}");
+    assert_eq!(logs, 20);
+    assert!(calls >= 3, "the budget of questions ended a call: {calls}");
+    assert!((0..20).all(|i| !f.views.contains_key(&format!("u{i:02}"))));
+}
+
+/// A channel read that fails is no answer: the call fails on the document in hand (the channel
+/// is not taken as no channel).
+#[test]
+fn a_failed_channel_read_fails_the_document_and_is_not_kept() {
+    let mut objects: Vec<Value> = (0..3).map(|i| sourced(doc(&format!("d{i}"), None), "s1")).collect();
+    objects.push(with_room(scan_source("s1", true), "r-s1"));
+    objects.push(json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }));
+    let mut f = tenant(objects, &[]);
+    f.fail_get = vec!["s1".into()];
+    let next = json!({ "step": "channels", "after": null, "pass": 1, "only": "channels" });
+    let e = upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap_err();
+    let err: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(err["error_id"], "dms.upgrade_object_failed", "{e}");
+    assert_eq!(err["params"]["id"], "d0", "{e}");
+}
 /// A refused write in a page's order is the failure of the object whose operation the kernel
 /// names: the redo stops before it, and the others come over.
 #[test]
