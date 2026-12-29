@@ -455,8 +455,8 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "missingRecords": { "render": 2, "unpack": 0, "stageUnknown": 1 },
             "unpackTypes": { "hashesSet": 0, "hashesUnknown": 0, "records": 0, "pending": 2, "logs": 1, "partsDeleted": 0, "deleted": 0, "frozen": 0 },
             "mdplain": { "checked": 7, "written": 7 },
-            "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0, "tooManyParts": 0 },
-            "rooms": { "placed": 1, "withoutRoom": 0, "tooManyParts": 0 },
+            "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0, "tooManyParts": 0, "followersLeft": 0 },
+            "rooms": { "placed": 1, "withoutRoom": 0, "tooManyParts": 0, "followersLeft": 0 },
             "movedChannels": { "documents": 0, "skipped": 0, "looseLeft": 0, "channels": 0 },
             "contentHash": { "cleared": 1, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
@@ -587,8 +587,8 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "missingRecords": { "render": 0, "unpack": 0, "stageUnknown": 0 },
             "unpackTypes": { "hashesSet": 0, "hashesUnknown": 0, "records": 1, "pending": 0, "logs": 0, "partsDeleted": 0, "deleted": 0, "frozen": 1 },
             "mdplain": { "checked": 7, "written": 0 },
-            "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0, "tooManyParts": 0 },
-            "rooms": { "placed": 0, "withoutRoom": 0, "tooManyParts": 0 },
+            "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0, "tooManyParts": 0, "followersLeft": 0 },
+            "rooms": { "placed": 0, "withoutRoom": 0, "tooManyParts": 0, "followersLeft": 0 },
             "movedChannels": { "documents": 0, "skipped": 0, "looseLeft": 0, "channels": 0 },
             "contentHash": { "cleared": 0, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
@@ -2038,7 +2038,7 @@ fn a_source_that_is_no_channel_leaves_its_documents_unmigratable() {
     // a channel without a room: the filing rule would refuse the link (no room to place into)
     assert_eq!(
         out["channels"],
-        json!({ "linked": 1, "sourceNotChannel": 1, "withoutRoom": 1, "tooManyParts": 0 })
+        json!({ "linked": 1, "sourceNotChannel": 1, "withoutRoom": 1, "tooManyParts": 0, "followersLeft": 0 })
     );
     assert_eq!(out["unmigratable"], 2);
     assert_eq!(out["unmigratableIds"], json!(["d02", "d03"]));
@@ -3893,8 +3893,16 @@ fn step_over_at_a_steps_end_walks_on_to_the_next_object() {
     let mut objects = vec![doc("d1", Some(PDF)), sourced(doc("d2", None), "s1")];
     objects.push(with_room(scan_source("s1", true), "r-s1"));
     objects.push(json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }));
-    let f = tenant(objects, &[]);
+    let mut f = tenant(objects, &[]);
     let next = json!({ "step": "missingRecords", "after": "d2", "pass": 1, "skipMdplain": true });
+    // the walk over the steps uses the call's time: the position reached, nothing stepped over
+    f.clock.set(Some(0));
+    f.tick_ms = 5000;
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": next, "stepOver": true })).unwrap();
+    assert!(out.get("steppedOver").is_none(), "{out}");
+    assert_eq!(out["more"], true, "{out}");
+    assert_eq!(out["next"]["step"], "channels", "{out}");
+    f.clock.set(None);
     let out = upgrade_stock(&clerk(), &f, &json!({ "next": next, "stepOver": true })).unwrap();
     assert_eq!(out["steppedOver"], "d2", "{out}");
     assert_eq!(out["next"]["step"], "channels", "{out}");
@@ -3917,7 +3925,7 @@ fn part_of(id: &str, whole: &str) -> Value {
 fn channels_and_rooms_take_the_parts_own_placements_out_of_the_module_room() {
     let archive = |id: &str| {
         let mut v = doc(id, Some(ZIP));
-        v["references"]["parts"] = json!([format!("{id}-p1"), format!("{id}-p2")]);
+        v["references"]["parts"] = json!([format!("{id}-p1"), format!("{id}-p2"), format!("{id}-p3")]);
         v["placements"] = json!([{ "room": "r-dms", "origin": "own" }]);
         v
     };
@@ -3925,16 +3933,28 @@ fn channels_and_rooms_take_the_parts_own_placements_out_of_the_module_room() {
         sourced(archive("za"), "s1"),
         part_of("za-p1", "za"),
         part_of("za-p2", "za"),
+        attached(part_of("za-p3", "za"), "acme:Scan", json!({})),
         of_channel(archive("zb"), "c1"),
         part_of("zb-p1", "zb"),
         part_of("zb-p2", "zb"),
+        part_of("zb-p3", "zb"),
         with_room(channel_with("c1", "r-c1", &[]), "r-c1"),
     ];
     objects.push(with_room(scan_source("s1", true), "r-s1"));
     objects.push(json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }));
     let mut f = tenant(objects, &[]);
-    drive(&mut f, json!({ "only": ["channels", "rooms"] }), |_| {});
-    for (p, room) in [("za-p1", "r-s1"), ("za-p2", "r-s1"), ("zb-p1", "r-c1"), ("zb-p2", "r-c1")] {
+    let d = drive(&mut f, json!({ "only": ["channels", "rooms"] }), |_| {});
+    // a part with a type of another module stays, counted and named
+    assert_eq!(d.total["channels"]["followersLeft"], 1, "{}", d.total);
+    assert_eq!(d.total["followersLeftIds"], json!(["za-p3"]), "{}", d.total);
+    assert_eq!(f.views["za-p3"]["placements"], json!([{ "room": "r-dms", "origin": "own" }]));
+    for (p, room) in [
+        ("za-p1", "r-s1"),
+        ("za-p2", "r-s1"),
+        ("zb-p1", "r-c1"),
+        ("zb-p2", "r-c1"),
+        ("zb-p3", "r-c1"),
+    ] {
         let placements = f.views[p]["placements"].clone();
         assert_eq!(placements, json!([{ "room": room, "origin": "own" }]), "{p}: {placements}");
     }

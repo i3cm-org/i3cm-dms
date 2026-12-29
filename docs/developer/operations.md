@@ -2201,7 +2201,7 @@ more calls.
 
 `{next?, retryFailed?, skipMdplain?, skip?, only?, limit?, stepOver?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders (up to 0.7), channels, readers (up to 0.7), sourceAssignments (up to 0.7), rooms, movedChannels,
 frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, unmigratable?,
-unmigratableIds?, passes?, referenced?, more?, next?}` (`referenced` since 0.7.0-alpha.16: what this
+unmigratableIds?, passes?, steppedOver?, followersLeftIds?, referenced?, more?, next?}` (`referenced` since 0.7.0-alpha.16: what this
 call left in place for live references, see
 [Live references and deletes](#live-references-and-deletes-since-070-alpha16); a referenced
 unpacking record is not brought over and counts as unmigratable; once the reference ends, a
@@ -2522,7 +2522,9 @@ object (the call that times out started from the `next` to step over with).
 a failure mark still to write in `next` (call once without it), before the
 object a failed call stops at (`until`), and when no step after the position
 has an object; at the end of a step it walks on to the first object of the
-steps the pass runs after it. A query of a step that itself exceeds the limit
+steps the pass runs after it, and once that walk used 3 s it answers the
+position reached without `steppedOver` (call `stepOver` again with that
+`next`). A query of a step that itself exceeds the limit
 is avoided with `skip` of that step.
 
 **Orders.** The steps `channels` and `rooms` queue the link or placement of
@@ -2549,14 +2551,18 @@ rule places it), outside the module's clock: they are counted from the view's
 ends `parts` and `images` (at most 100 each), and where the view cuts one,
 from the archive's `dms:UnpackLog` (`partCount`) or, for a stock of an earlier
 version, its unpacking record (`unpackTreeParts`, `unpackParts`). A document
-with more than 100 is moved in a call of its own, one with more than 1,000 is
+with more than 100 is moved in a call of its own, one with more than 250 is
 left (`channels.tooManyParts`, `rooms.tooManyParts`, unmigratable);
 `adoptChannel` or `file` moves it. Each part and image keeps the placement of
 its own it was created with in the module room when the document leaves it, so
 the same order ends those (as `alignRooms` with `from`: a placement of its own
 in the channel's room first, then the remove; loose objects are placed in the
-channel's room and leave the module room); a document whose followers do not
-get through in a call of its own is left as well.
+channel's room and leave the module room), at most 250 movements per
+document (`FOLLOW_MOVES`); a document whose followers do not get through in a
+call of its own is left as well. Followers the module cannot move (a type of
+another module, types it cannot read) stay and are counted in
+`channels.followersLeft` and `rooms.followersLeft`, the first 50 named in
+`followersLeftIds` (those the caller reads).
 
 **Passes.** A run goes through the steps in passes (`next.pass`, from 1).
 When a pass reaches the end of its last step, another pass starts if the pass

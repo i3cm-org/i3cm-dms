@@ -572,8 +572,9 @@ export const carriers: CarrierDef[] = [
  *   a page; `channels`, `inputSha256`, `contentHash` and `archiveHashes` go on page after page of
  *   50 within 3 s, up to 500 objects (`missingRecords` too). The steps `channels` and `rooms` write in orders of 25 documents
  *   (fewer once their parts and images reach 100), move a document with more than 100 parts and images in a call of
- *   its own and leave one with more than 1,000 (`tooManyParts`, unmigratable); the own
- *   placements of its parts and images in the module room end in the same order. A lock leaves the object open for the next pass,
+ *   its own and leave one with more than 250 (`tooManyParts`, unmigratable); the own
+ *   placements of its parts and images in the module room end in the same order (those the
+ *   module cannot move are counted in `followersLeft`). A lock leaves the object open for the next pass,
  *   unmarked; any other failed write counts at the object's mark (`dms:UpgradeFailure`, `tries`),
  *   final after three, until a run with `retryFailed` clears the marks and tries again.
  *   `acceptFailure {id}`, for the same callers, accepts a final mark without trying again

@@ -265,7 +265,7 @@ pub const SCAN_DOCUMENTS_PER_SECTION: usize = 500;
 /// `rooms` (the kernel moves them along, outside the module's clock): it is left and counted
 /// (`channels.tooManyParts`, `rooms.tooManyParts`, and as unmigratable); `adoptChannel` or a
 /// clerk's `file` moves it. See [`followers`] for how they are counted.
-pub const MAX_PARTS_PLACED: u64 = 1000;
+pub const MAX_PARTS_PLACED: u64 = 250;
 
 /// A document with more parts and images than this is moved by the steps `channels` and `rooms`
 /// in a call of its own; an order of these steps carries at most this many of them (below).
@@ -1072,11 +1072,13 @@ fn dependencies(c: &Cursor) -> Result<(), String> {
 /// `stepOver`: the first object of the step of `cursor` after its position is passed over: the
 /// position moves on to it, and it counts as unmigratable (in the step `movedDocuments` as open,
 /// so that the step `movedChannels` keeps the old rooms of its channel). At the end of a step it
-/// walks on to the first object of the steps the pass runs after it. Refused where nothing can be
+/// walks on to the first object of the steps the pass runs after it; once that walk used
+/// [`PAGING_MILLIS`], it answers the position reached without an object (`None`), and `stepOver`
+/// with that `next` goes on. Refused where nothing can be
 /// passed over: at a step without a search (deleting the marks, the report), with a mark still to
 /// write (`failure`), before the object a failed call stops at (`until`) and when no step after
 /// the position has an object.
-fn step_over_next(system: &dyn Host, mut cursor: Cursor) -> Result<(Cursor, String), String> {
+fn step_over_next(system: &dyn Host, mut cursor: Cursor) -> Result<(Cursor, Option<String>), String> {
     let refuse = |why: &str, hint: &str| bad_param("stepOver", why, hint);
     let (type_, Some(filter)) = cursor.step.query() else {
         return Err(refuse(
@@ -1093,6 +1095,8 @@ fn step_over_next(system: &dyn Host, mut cursor: Cursor) -> Result<(Cursor, Stri
     // the first object after the position, in this step or (at a step's end) in the steps the
     // pass runs after it
     let (mut type_, mut filter) = (type_, filter);
+    let began = system.millis();
+    let late = || began.is_some_and(|b| system.millis().is_some_and(|n| n.saturating_sub(b) >= PAGING_MILLIS));
     let id = loop {
         let mut q = json!({ "where": filter, "limit": 1 });
         if let Some(a) = &cursor.after {
@@ -1112,6 +1116,10 @@ fn step_over_next(system: &dyn Host, mut cursor: Cursor) -> Result<(Cursor, Stri
             Some((s, (t, Some(f)))) if s != Step::Report => {
                 cursor = cursor.advance(s);
                 (type_, filter) = (t, f);
+                // searches of empty steps take their time: the next call goes on from here
+                if late() {
+                    return Ok((cursor, None));
+                }
             }
             _ => {
                 return Err(refuse(
@@ -1141,7 +1149,7 @@ fn step_over_next(system: &dyn Host, mut cursor: Cursor) -> Result<(Cursor, Stri
     } else {
         cursor.unmigratable.add(&id);
     }
-    Ok((cursor, id))
+    Ok((cursor, Some(id)))
 }
 
 fn both_options() -> String {
@@ -1267,6 +1275,10 @@ pub struct Report {
     /// Documents the step `channels` left because they have more than [`MAX_PARTS_PLACED`] parts
     /// and images (the link would make the filing rule move them all).
     pub channels_too_many_parts: u64,
+    /// Parts, images and loose objects the step `channels` left in the module room because the
+    /// module cannot move them (a type of another module, a type it cannot read), with the first
+    /// [`MAX_FAILED_IDS`] of them.
+    pub channels_followers_left: Tally,
     /// Documents placed into their channel's room.
     pub rooms_placed: u64,
     /// Documents whose channel has no room: left where they are.
@@ -1274,6 +1286,8 @@ pub struct Report {
     /// Documents the step `rooms` left because they have more than [`MAX_PARTS_PLACED`] parts and
     /// images.
     pub rooms_too_many_parts: u64,
+    /// As [`Report::channels_followers_left`], for the step `rooms`.
+    pub rooms_followers_left: Tally,
     /// Documents brought out of the rooms of their channel's earlier moves (step `movedDocuments`),
     /// each once its followers are through.
     pub moved_documents: u64,
@@ -1389,8 +1403,8 @@ impl Report {
                 "deleted": self.types_deleted, "frozen": self.types_frozen,
             },
             "mdplain": { "checked": self.mdplain_checked, "written": self.mdplain_written },
-            "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel, "withoutRoom": self.channels_without_room, "tooManyParts": self.channels_too_many_parts },
-            "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room, "tooManyParts": self.rooms_too_many_parts },
+            "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel, "withoutRoom": self.channels_without_room, "tooManyParts": self.channels_too_many_parts, "followersLeft": self.channels_followers_left.count },
+            "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room, "tooManyParts": self.rooms_too_many_parts, "followersLeft": self.rooms_followers_left.count },
             "movedChannels": { "documents": self.moved_documents, "skipped": self.moved_skipped, "looseLeft": self.moved_loose_left, "channels": self.moved_channels },
             "contentHash": { "cleared": self.content_hash_cleared, "otherMethod": self.content_hash_other_method },
             "inputSha256": { "renderRecords": self.input_render_records, "unpackRecords": self.input_unpack_records,
@@ -1417,6 +1431,17 @@ impl Report {
         }
         if !self.unmarked_ids.is_empty() {
             v["unmarkedIds"] = json!(self.unmarked_ids);
+        }
+        // the followers left by `channels` and `rooms`, as the caller may read them
+        let mut left: Vec<&String> = self.channels_followers_left.ids.iter().collect();
+        left.extend(
+            self.rooms_followers_left
+                .ids
+                .iter()
+                .filter(|i| !self.channels_followers_left.ids.contains(i)),
+        );
+        if !left.is_empty() {
+            v["followersLeftIds"] = json!(left);
         }
         v
     }
@@ -1596,15 +1621,19 @@ fn fits(system: &dyn Host, run: &mut Run, id: &str, view: &Value, room: &str) ->
         run.defer = true;
         return Ok(None);
     }
-    let module = system
-        .rooms()
-        .ok()
-        .and_then(|r| r.get(crate::MODULE_ROOM).and_then(Value::as_str).map(String::from));
+    let module = system.rooms()?.get(crate::MODULE_ROOM).and_then(Value::as_str).map(String::from);
     let mut ops = vec![];
     if let Some(module) = module.filter(|m| crate::follow::has_followers(view) && crate::view::rooms_of(view).contains(m)) {
         let began = system.millis();
-        let limit = usize::try_from(2 * MAX_PARTS_PLACED).unwrap_or(usize::MAX) + 10;
-        let mut budget = crate::follow::Budget::new(system, began, crate::follow::FOLLOW_MILLIS, limit, limit);
+        // the movements of one order the kernel carries out after the module's clock: as for the
+        // move of a channel, at most [`crate::follow::FOLLOW_MOVES`]
+        let mut budget = crate::follow::Budget::new(
+            system,
+            began,
+            crate::follow::FOLLOW_MILLIS,
+            crate::follow::FOLLOW_READS,
+            crate::follow::FOLLOW_MOVES,
+        );
         let skipped = std::cell::RefCell::new(vec![]);
         let target = [room.to_string()];
         let vacated = [module];
@@ -1617,7 +1646,18 @@ fn fits(system: &dyn Host, run: &mut Run, id: &str, view: &Value, room: &str) ->
             owner: None,
         };
         match crate::follow::follow(system, &mut budget, &mut HashSet::new(), &rooms, id, view, None)? {
-            crate::follow::Follow::Done { ops: o } => ops = o,
+            crate::follow::Follow::Done { ops: o } => {
+                ops = o;
+                // followers the module cannot move stay where they are: counted and named
+                let left = if run.current.is_some_and(|(s, _)| s == Step::Rooms) {
+                    &mut run.report.rooms_followers_left
+                } else {
+                    &mut run.report.channels_followers_left
+                };
+                for f in skipped.into_inner() {
+                    left.add(&f);
+                }
+            }
             // the walk did not get through: in a call of its own, or left when it was alone
             _ if run.section_used > 0 => {
                 run.defer = true;
@@ -1642,7 +1682,7 @@ struct End {
 
 /// `upgradeStock {next?, retryFailed?, skipMdplain?, skip?, only?, limit?, stepOver?} -> {renderRecords, unpackRecords,
 /// missingRecords, mdplain, channels, rooms, ..., frozenSkipped, doclingBacklog, failed, failedIds?, failures,
-/// unmarkedIds?, open?, openIds?, unmigratable?, unmigratableIds?, passes?, steppedOver?, more?: true, next?}`:
+/// unmarkedIds?, open?, openIds?, unmigratable?, unmigratableIds?, passes?, steppedOver?, followersLeftIds?, more?: true, next?}`:
 /// one budgeted section of the steps (`retryFailed` counts only without `next`; `skip`,
 /// `skipMdplain` and `only` are carried in `next` and added to it; `limit` caps this call;
 /// `stepOver` only passes an object over), from the start or from `next` of the previous answer, as the carrier `system`.
@@ -1839,7 +1879,11 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
         }
         let (cursor, id) = step_over_next(system, cursor)?;
         let mut out = run.report.to_json();
-        out["steppedOver"] = json!(id);
+        // without an object when the walk over empty steps used the call's time: stepOver again
+        // with this next
+        if let Some(id) = id {
+            out["steppedOver"] = json!(id);
+        }
         out["more"] = json!(true);
         out["next"] = cursor.to_state();
         list_readable(caller, &mut out);
@@ -1887,7 +1931,8 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
 /// Reads of the caller per call that decide which ids an answer lists ([`list_readable`]).
 pub const MAX_CALLER_READS: usize = 200;
 
-/// The id lists of an answer (`failedIds`, `unmarkedIds`, `openIds`, `unmigratableIds`) keep only
+/// The id lists of an answer (`failedIds`, `unmarkedIds`, `openIds`, `unmigratableIds`,
+/// `followersLeftIds`) keep only
 /// the ids the caller reads (`get`, any type; a failed read lists nothing). The steps find the
 /// objects as the carrier `system`, tenant-wide, and the counts stay theirs: an object the caller
 /// cannot read is counted, not listed. Each list holds the first [`MAX_FAILED_IDS`] found, so it
@@ -1895,7 +1940,7 @@ pub const MAX_CALLER_READS: usize = 200;
 /// (an id in two lists is read once); an id beyond them is not listed.
 pub(crate) fn list_readable(caller: &dyn Host, out: &mut Value) {
     let mut seen: HashMap<String, bool> = HashMap::new();
-    for key in ["failedIds", "unmarkedIds", "openIds", "unmigratableIds"] {
+    for key in ["failedIds", "unmarkedIds", "openIds", "unmigratableIds", "followersLeftIds"] {
         let Some(ids) = out.get(key).and_then(Value::as_array).cloned() else {
             continue;
         };

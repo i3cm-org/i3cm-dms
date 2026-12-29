@@ -51,15 +51,18 @@ stocks updated from 0.5 that ended every call with `module.timeout`.
   the filing rule move it). They are counted from the view's ends `parts` and `images`, and where
   the view cuts them at 100, from the archive's `dms:UnpackLog` (`partCount`) or the unpacking
   record of an earlier version. A document with more than 100 is moved in a call of its own, one
-  with more than 1,000 is left (`channels.tooManyParts`, `rooms.tooManyParts`, unmigratable) for
-  `adoptChannel` or `file`.
+  with more than 250 is left (`channels.tooManyParts`, `rooms.tooManyParts`, unmigratable): the
+  kernel carries out the moves of its parts after the module's clock, and a large archive in one
+  order would exceed the call's limit. `alignRooms` or `adoptChannel` moves it.
 - **`channels` and `rooms` take the parts' own placements out of the module room.** When the
   filing rule moved a document into its channel's room, its parts and images lay there through
   it, but each kept the placement of its own it was created with in the module room (the module
   room kept showing them). The same order now ends those placements, as `alignRooms` with `from`
   does: each part and image gets a placement of its own in the channel's room, then leaves the
-  module room; loose objects follow. A document whose followers do not get through in a call of
-  its own is left (`tooManyParts`, unmigratable). For a stock brought over by an earlier version,
+  module room; loose objects follow. At most 250 such movements per document; a document whose
+  followers do not get through in a call of its own is left (`tooManyParts`, unmigratable).
+  Followers the module cannot move (a type of another module) stay in the module room and are
+  counted (`channels.followersLeft`, `rooms.followersLeft`) and named (`followersLeftIds`). For a stock brought over by an earlier version,
   `alignRooms {id, from: [module room], room: <channel room>}` takes them out.
 
 ### Added
@@ -78,7 +81,8 @@ stocks updated from 0.5 that ended every call with `module.timeout`.
   `movedChannels` keeps the old rooms of its channel), and does nothing else in that call: the
   way past an object on which the kernel ended a call with `module.timeout` (such a call is taken
   back whole, so the module cannot note the object itself). At a step's end it walks on to the
-  first object of the steps after it. Refused at `clearFailures` and the report, with a failure
+  first object of the steps after it; once that walk used 3 s, it answers the position reached
+  without `steppedOver`, and `stepOver` with that `next` goes on. Refused at `clearFailures` and the report, with a failure
   mark still to write, before the object a failed call stops at, and when no later step has an
   object.
 
