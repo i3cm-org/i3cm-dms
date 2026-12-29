@@ -62,7 +62,13 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
     let Ok(room_view) = system.get(room) else {
         return Err(not_found(room));
     };
-    let Some(channel) = channels_at(system, room, &room_view).into_iter().next() else {
+    // the room of exactly one channel: a room is the room of one channel only, and one that lists
+    // two (a second link standing inside an order) decides for neither
+    let channels = channels_at(system, room, &room_view);
+    if channels.len() > 1 {
+        return Err(crate::channel::second_target(crate::END_CHANNEL));
+    }
+    let Some(channel) = channels.into_iter().next() else {
         return Err(bad_param(
             "room",
             "not the room of a channel",

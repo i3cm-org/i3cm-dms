@@ -67,6 +67,10 @@ Known limits of this pre-release (the kernel does not offer these yet):
 
 ### Changed
 
+- Contains the security changes of 0.7.0-alpha.30 and 0.7.0-alpha.31 (below). The reader
+  decision of 0.7.0-alpha.30 (no grant at a channel that lists two rooms) holds for the seat:
+  `setChannelReaders` seats or unseats only at the room of exactly one channel; a room that lists
+  two answers `dms.channel_managed` (`params.what` `channel`) and nothing is written.
 - `createChannel` creates the channel's room with the kind `dms:channel`. The upgrade hook
   `upgradeChannels` gives the rooms of the module's channels of earlier versions the kind, as the
   carrier `rooms`; it seats no one and ends no assignment. Rooms of adopted channels and of frozen
