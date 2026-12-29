@@ -31,8 +31,9 @@ Known limits of this pre-release (the kernel does not offer these yet):
   and `einvoice` (profile `dms:readsEInvoices`, accounts, granted directly by an administrator).
   `dms:Channel.channelReaders` is derived by the kernel from the seat `readers`; linking or
   unlinking it is refused by the kernel (`attribute.derived`). Readers are seated and unseated
-  with the new operation `setChannelReaders {room, seat: "readers", holder, change: "add" |
-  "remove"}` -> `{channel, readers}`, for a channel admin who reads the holder, at a channel the
+  with the new operation `setChannelReaders {room, seat: "readers", holder, change: "seat" |
+  "unseat"}` -> `{channel, readers}` (the form in which the kernel's user interface calls the
+  operation of a seat; `add` and `remove` are accepted as the same), for a channel admin who reads the holder, at a channel the
   module made; a holder the caller cannot read gets `object.not_found` (the account of an agent a
   person invited included: it lies where nobody reads it). An agent a person invited as the
   caller is refused by the module: the kernel's `may-caller` is false for such a caller, so the

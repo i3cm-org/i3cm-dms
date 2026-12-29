@@ -135,7 +135,7 @@ profile that carries these rights is granted these operations.
 **Since 0.8.0:** the readers of a channel are the holders of the seat `readers` of the channel's
 room (kind `dms:channel`). `channelReaders` is derived from the seat and read only: a link or
 unlink answers the kernel's `attribute.derived`. A channel admin seats and unseats a reader with
-`setChannelReaders {room, seat: "readers", holder, change: "add" | "remove"}` -> `{channel,
+`setChannelReaders {room, seat: "readers", holder, change: "seat" | "unseat"}` -> `{channel,
 readers}`: only at a channel the module made (`dms.channel_managed` otherwise, and without
 `dms:channelAdmin`), only a holder the caller reads (`object.not_found` naming the holder
 otherwise; the account of an agent a person invited is never readable, so such an agent is never
