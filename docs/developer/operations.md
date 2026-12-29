@@ -19,7 +19,9 @@ current state is:
   reads the room, the room is the room of exactly one channel and the caller reads that channel
   (otherwise `object.not_found` naming the room: one answer for an unknown id, a room that is no
   channel's and a room or channel the caller cannot read); the channel belongs to the module (its
-  room lies directly under the module room; `dms.channel_managed` for an adopted channel); the
+  room has the kind `dms:channel` or lies directly under the module room, the one test of "a
+  channel the module made" that `guardChannel`, `deleteChannel`, `setChannelReaders` and
+  `upgradeChannels` share; `dms.channel_managed` for an adopted channel); the
   channel is not frozen (`object.frozen`) and the caller may write it (`write@dms:Channel`,
   `dms.channel_managed` otherwise), both as up to 0.7; the caller reads the holder
   (`may-caller(holder, read)`; `object.not_found` naming the holder otherwise, also for the
@@ -27,34 +29,40 @@ current state is:
   invited as the caller is refused by the operation itself: `may-caller` is always false for such
   a caller, so it answers `object.not_found` for the holder (`dms.channel_managed` before that
   when the agent lacks `create@dms:Channel`) and sends no order. Seating twice or unseating a
-  holder not seated writes nothing. The seat `einvoice` (accounts, profile `readsEInvoices`) is
+  holder not seated writes nothing. The answer is `{channel, readers, readerCount}`: the seat's
+  holders after the change that the caller may read (`may-caller(holder, read)`), and the number
+  of all of them. The seat `einvoice` (accounts, profile `readsEInvoices`) is
   granted directly by an administrator (`POST /v1/rooms/{id}/seats/einvoice/holders`).
 - **`createChannel`** creates the room with `kind: "dms:channel"`. **`upgradeChannels`** (the
   lifecycle hook, on `activate` and `upgrade`) brings the readers of 0.7 over to the seat after
   the phase that makes scan sources channels. Its rule: **the update keeps exactly who reads,
   nobody loses reading, nobody gains it.** Under 0.7 only an assignment made a reader read; a
-  link at `channelReaders` or an entry of a former list granted nothing. The readers are
-  converted only on `activate` or on an `upgrade` whose `from` (the version the kernel recorded)
-  lies before 0.8.0 (no `from`: converted); an update from 0.8 on sets missing kinds only, so an
-  assignment made under 0.8 is never converted. Phases:
+  link at `channelReaders` or an entry of a former list granted nothing. A live
+  `dms:channelReader` keeps its rights, so every `activate` and `upgrade` converts it (also after
+  an update that stopped and a newer version installed meanwhile); `dms:sourceReader` only on an
+  `upgrade` whose `from` (the version the kernel recorded) lies before 0.7.0-alpha.12, the last in
+  which it granted reading (to every holder). Phases:
   - phase `kinds` (pages of 20 channels): the room of every channel the module made (directly
     under the module room, not frozen) without a kind gets `dms:channel`, once, as the carrier
     `rooms`. Before that, the channel's `channelReaders` (the links of 0.7) and, at a scan source
     of an earlier version that is not frozen, its former list `readers` are read (once the room
     has its kind, the kernel writes `channelReaders` from the seat's holders and ends the earlier
-    links). They are not seated: those without an assignment of point 2 at the room (read as the
-    carrier `readers` at the holder's end `assignments`) are counted and named (`named`,
+    links). They are not seated: those that hold no reader assignment of their own at the room as
+    the phase `readers` converts it (read as the carrier `readers` at the holder's end
+    `assignments`; they may still read through a group) are counted and named (`named`,
     `namedHolders`); as `system`, the former list is unlinked. Rooms of adopted channels, rooms
     with another kind and frozen rooms are skipped;
-  - phase `readers` (pages of 20 assignments): every assignment of `dms:channelReader` made by the
-    module (`origin` `module:dms`) or by hand (no `origin`), and, only on an update from a version
-    before 0.7.0-alpha.12 (`from`), of `dms:sourceReader` made by the module (the query `profile in ('dms:channelReader', 'dms:sourceReader')` on `base:Assignment`,
-    read as the carrier `readers`), not frozen, without `profileRooms`, at the room of a channel
-    the module made that has the kind and is not frozen, of a holder that fits the seat: its
-    holder is seated (one order of `system` per page), then the assignment ends (one order of
-    `readers` per page, after the seats). Any other assignment is left and counted, a
-    `dms:sourceReader` made by hand included (it granted nothing), and one made by the module on
-    an activation or an update from 0.7.0-alpha.12 on (the profile has had no rights since).
+  - phase `readers` (pages of 20 assignments): every assignment made by the module (`origin`
+    `module:dms`) or by hand (no `origin`) of `dms:channelReader`, and, only on an update from a
+    version before 0.7.0-alpha.12 (`from`), of `dms:sourceReader` (the query `profile in
+    ('dms:channelReader', 'dms:sourceReader')` on `base:Assignment`, read as the carrier
+    `readers`), not frozen, without `profileRooms`, with exactly one room, that room having the
+    kind `dms:channel` and not frozen, of a holder that fits the seat: its holder is seated (one
+    order of `system` per page); the seat's holders are read again after that order, and the
+    assignments of holders the seat names end (one order of `readers` per page); one whose holder
+    the seat does not name is kept (`notSeated`). Any other assignment is left and counted: one
+    of another origin, with more than one room, and every `dms:sourceReader` on an activation or
+    an update from 0.7.0-alpha.12 on (the profile has had no rights since).
   Where the host has a clock, a section of either phase also ends once 4 s
   (`SECTION_MILLIS`) have passed, after the channel or assignment it handled last, which it
   hands on as `after`.
@@ -70,10 +78,11 @@ current state is:
   former assignment stays, and it keeps reading through it until an administrator ends it
   (unseating does not end it; `deleteChannel` does).
   The answer is `kinds: {set, present, skipped}` and `readers: {seated, present, ended, left,
-  kept: {unreadable?, noCarrier?, inactive?, invited?, seatGroup?}, keptHolders, keptAssignments,
-  named, namedHolders}` (`kept` counts each assignment whose holder does not fit; the ids are the
+  kept: {unreadable?, noCarrier?, inactive?, invited?, seatGroup?, notSeated?}, keptHolders,
+  keptAssignments, named, namedHolders}` (`kept` counts each assignment whose holder does not fit
+  or was not seated; the ids are the
   first 50 holders, each once, and the first 50 assignments kept for them; `named` the readers of
-  links and lists without such an assignment, the first 50 named), carried from section to
+  links and lists without a reader assignment of their own at the room, the first 50 named), carried from section to
   section in `state`. The kernel keeps only `more` and `state` of a lifecycle hook's answer to
   hand on to the next section and drops the last answer, so the counts show nowhere (no sync
   report, no log). A field `report` in a hook's answer, shown in the sync report
@@ -90,11 +99,13 @@ current state is:
   readers' links. The hook `keepReaders` and its carrier work are gone. `deleteChannel` ends the
   module's own assignments of `dms:channelReader` and `dms:sourceReader` (`origin` `module:dms`,
   not frozen) the update kept at the channel's room, as the carrier `readers` (it impersonates
-  `system` and `readers`; the query `profile in ('dms:channelReader', 'dms:sourceReader') and
-  origin = 'module:dms'`), in the same open order as the delete of the channel and its room;
+  `system` and `readers`; the query `{"room": <room>, "references": true}` of kernel feature
+  `query-room`, one page of at most 500, any further ones end with the room), in the same open
+  order as the delete of the channel and its room;
   assignments, groups and memberships at the room do not stop the delete of the room (the kernel
   does not count them as objects left there) and end with it. A channel the module made (decided
-  by its room alone: directly under the module room, or of the kind `dms:channel`) is deleted
+  by its room alone: of the kind `dms:channel`, also when moved elsewhere, or directly under the
+  module room) is deleted
   only through `deleteChannel`, also when it goes with a whole (`deletedWith`, since
   0.7.0-alpha.32: refused for every caller but the module's carriers); an adopted channel deleted
   with a whole needs the kernel's right to delete it as a whole object.

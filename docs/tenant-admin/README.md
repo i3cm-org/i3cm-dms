@@ -57,7 +57,7 @@ assignment names, and in the rooms below it.
 |---|---|---|
 | `reader` | root | reads documents, images, binders and the deprecated scan sources (so that frozen documents still show theirs) |
 | `clerk` | root; records in `dms-work` | `reader`, plus: writes, creates and deletes documents and binders; puts documents into binders (`items`), frozen ones too; writes and deletes images but creates none (the renderers' images are created by the module); reads rooms; reads the rendering and unpacking records and the failure marks of `upgradeStock` in `dms-work`. Has a document rendered or an archive unpacked again through the operation `retry`, and clears records of deleted documents through `sweepRecords`; it does not write records itself. Places and moves documents only through the operation `file`: it has no `place` or `remove` of its own |
-| `sourceReader` | `dms-nobody` (empty) | **deprecated since 0.7.0-alpha.3, do not assign**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelReader`, up to 0.7.0-alpha.2 also scan sources). Up to 0.7 `upgradeStock` replaced its assignments at the rooms of channels by `channelReader` and counted what was left (`deprecatedProfiles`); since 0.8.0 the update seats the holders of those the module made and leaves the others (see "Seat the readers at the channel's room" below); it goes in a later version |
+| `sourceReader` | `dms-nobody` (empty) | **deprecated since 0.7.0-alpha.3, do not assign**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelReader`, up to 0.7.0-alpha.2 also scan sources). Up to 0.7 `upgradeStock` replaced its assignments at the rooms of channels by `channelReader` and counted what was left (`deprecatedProfiles`); only on an update from a version before 0.7.0-alpha.12 the update seats the holders of its assignments at channel rooms, made by the module or by hand, and otherwise leaves them (see "Seat the readers at the channel's room" below); it goes in a later version |
 | `renderer` | root; records in `dms-work` | reads documents and images; `derive` on documents (the derived texts `md` and `mdplain`, also of frozen documents); reads and writes rendering records, its work items. Cannot change a document's attributes, content or other texts and creates no images (results go through `render`) |
 | `unpacker` | root; records in `dms-work` | reads documents; `derive` on documents; reads and writes unpacking records. Cannot create or change documents (parts go through `addParts`); it writes unpacking records, the counts of the limits included, so give it only to trusted unpackers |
 | `einvoiceReader` | `dms-nobody` (empty) | since 0.7.0-alpha.15 (first form): meant to be assigned at the room of each channel whose switch is on (an adopted channel's room, such as a mailbox's, lies in its module), or at the root room on purpose to read every document; without a room it reads nothing. Reads documents; reads and writes the work type `dms:EInvoicePending` (locks it, reports failed attempts to the kernel); reads `dms:EInvoiceLog`. Writes no document; closes the reading through `finishEInvoice`. The invoice data it reads goes into another module, with the rights it holds there |
@@ -206,18 +206,22 @@ readers and documents stay as they are.
    `upgradeChannels`) and keeps exactly who reads: nobody loses reading, nobody gains it. Every
    holder of an assignment of `dms:channelReader` (made by the module or by hand) at the
    channel's room holds the seat afterwards (on an update from a version before 0.7.0-alpha.12
-   also of `dms:sourceReader` made by the module, which granted reading until then), and
+   also of `dms:sourceReader` made by the module or by hand, which granted reading to every
+   holder until then), and
    those assignments end once the seat is held, so no reader loses access in between. Groups stay
-   groups. A reader only linked at `channelReaders` or listed at a scan source, without such an
-   assignment, did not read and is not seated: **review the links before the update** and seat
+   groups. A reader only linked at `channelReaders` or listed at a scan source, without a reader
+   assignment of its own at the room, is not seated (it may still read through a group): **review the links before the update** and seat
    such a reader by hand afterwards if it should read. Left for an administrator: such
-   assignments of another origin (the copy of an invited agent, a rule), a `dms:sourceReader`
-   made by hand or, from 0.7.0-alpha.12 on, by the module (it grants nothing), with the profile's own rooms, at a frozen room, at a room that is no channel room
+   assignments of another origin (the copy of an invited agent, a rule), every
+   `dms:sourceReader` on an update from 0.7.0-alpha.12 on (it grants nothing), with the
+   profile's own rooms, with more than one room, at a frozen room, at a room that is no channel room
    the module made, or of a holder that does not fit the seat (one the module cannot read, a
-   deactivated account, an invited agent's account, a seat group). Such a holder keeps reading
+   deactivated account, an invited agent's account, a seat group, or one the seat did not take).
+   Such a holder keeps reading
    through its assignment until an administrator ends it (unseating does not end it;
-   `deleteChannel` ends the module's own ones at the channel's room). Readers are converted only
-   by the update from a version before 0.8; an assignment made later is never touched. The update's own counts show nowhere (the kernel does not keep a
+   `deleteChannel` ends the module's own ones at the channel's room). Every activation and update
+   converts the live assignments of `dms:channelReader` at a channel's room, also one made by
+   hand under 0.8: it keeps its rights until then, so this keeps who reads. The update's own counts show nowhere (the kernel does not keep a
    lifecycle hook's answer): find these as the assignments of `dms:channelReader` or
    `dms:sourceReader` still there after the update (`GET /v1/types/base:Assignment/objects?where=profile
    in ('dms:channelReader', 'dms:sourceReader')`); seat their holders by hand where they belong,
@@ -238,7 +242,8 @@ readers and documents stay as they are.
 **The deprecated profiles `dms:sourceReader` and `dms:sourceAdmin`.** (What follows on
 `upgradeStock`, its step `sourceAssignments`, its named filter and `deprecatedProfiles` describes
 the versions up to 0.7; since 0.8.0 they are gone, and the update to 0.8 converts the assignments
-of `dms:sourceReader` the module made, see "Seat the readers at the channel's room" below.) Up to 0.7.0-alpha.2 the
+of `dms:sourceReader` (made by the module or by hand) only from a version before 0.7.0-alpha.12,
+see "Seat the readers at the channel's room" below.) Up to 0.7.0-alpha.2 the
 readers of a scan source held `dms:sourceReader` at its room, and `dms:sourceAdmin` was the former
 name of `dms:channelAdmin`. Both stay declared in 0.7.0-alpha.3 with the rights of
 `dms:channelReader` and `dms:channelAdmin`, so that no reader loses access to documents with the upgrade (a holder of `dms:sourceReader` at the room of a scan source frozen before 0.6.0, which never became a channel, no longer reads that scan-source object unless it holds `dms:reader`); do not

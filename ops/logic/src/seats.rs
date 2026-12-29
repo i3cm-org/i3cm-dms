@@ -22,8 +22,8 @@
 //!    `dms.channel_managed`;
 //! 2. the caller reads the room, the room is the room of a channel the caller reads (else
 //!    `object.not_found` naming the room, the same answer for an unknown id, a room that is no
-//!    channel's and a channel the caller cannot read), and the module made it (directly under the
-//!    module room); an adopted channel's readers are its module's business (`dms.channel_managed`);
+//!    channel's and a channel the caller cannot read), and the module made it (its room has the
+//!    kind `dms:channel` or lies directly under the module room); an adopted channel's readers are its module's business (`dms.channel_managed`);
 //!    the channel is not frozen (`object.frozen`), and the caller may write it
 //!    (`write@dms:Channel`, else `dms.channel_managed`), as up to 0.7;
 //! 3. the caller may read the holder (`may-caller(holder, read)`, asked of the kernel for the
@@ -35,8 +35,9 @@
 //! always false for such a caller, so the third check answers `object.not_found` naming the holder
 //! (or the first `dms.channel_managed`, when the agent lacks `create@dms:Channel` at the module
 //! room); no order is sent. Seating a holder already seated, or unseating one not seated, writes
-//! nothing. The answer is `{channel, readers}`: the channel and the holders of the seat after the
-//! change.
+//! nothing. The answer is `{channel, readers, readerCount}`: the channel, the holders of the seat
+//! after the change that the caller may read (`may-caller(holder, read)`), and the number of all
+//! its holders.
 
 use serde_json::{Value, json};
 
@@ -118,7 +119,15 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
         system.order(&json!([{ "op": "unseat", "room": room, "seat": SEAT_READERS, "holder": holder }]))?;
         readers.retain(|h| h != holder);
     }
-    Ok(json!({ "channel": channel, "readers": readers }))
+    // the holders the caller may read, and how many hold the seat in all
+    let total = readers.len();
+    let mut shown = vec![];
+    for h in readers {
+        if caller.may_caller(&h, "read")? {
+            shown.push(h);
+        }
+    }
+    Ok(json!({ "channel": channel, "readers": shown, "readerCount": total }))
 }
 
 fn managed(why: &str) -> String {
@@ -166,6 +175,9 @@ pub enum Unfit {
     Invited,
     /// A seat group of the kernel's (`base:Group.seat`): a seat group holds no other seat.
     SeatGroup,
+    /// The seat order went through, but the seat's holders, read again after it, do not name the
+    /// holder: its assignment is not ended.
+    NotSeated,
 }
 
 /// What the upgrade hook did with the readers of earlier versions.
@@ -181,7 +193,8 @@ pub struct Former {
     /// [`former_assignments`]).
     pub left: u64,
     /// Former readers (a link, an entry of a former list, or an assignment's holder) that do not
-    /// take the seat, by reason: `unreadable`, `noCarrier`, `inactive`, `invited`, `seatGroup`.
+    /// take the seat, by reason: `unreadable`, `noCarrier`, `inactive`, `invited`, `seatGroup`,
+    /// `notSeated`.
     /// Their assignments stay.
     pub kept: std::collections::BTreeMap<String, u64>,
     /// The first [`MAX_KEPT_IDS`] holders kept, each once.
@@ -189,8 +202,8 @@ pub struct Former {
     /// The first [`MAX_KEPT_IDS`] assignments kept because of their holder.
     pub kept_assignments: Vec<String>,
     /// Readers named by a link at `channelReaders` or in the former list of a scan source that
-    /// held no assignment of a former reader profile at the channel's room ([`reads_in_0_7`]):
-    /// they did not read under 0.7 and are not seated.
+    /// hold no reader assignment of their own at the channel's room ([`reads_in_0_7`]; they may
+    /// read through a group): the link alone does not seat them.
     pub named: u64,
     /// The first [`MAX_KEPT_IDS`] of them, each once.
     pub named_holders: Vec<String>,
@@ -204,6 +217,7 @@ impl Unfit {
             Unfit::Inactive => "inactive",
             Unfit::Invited => "invited",
             Unfit::SeatGroup => "seatGroup",
+            Unfit::NotSeated => "notSeated",
         }
     }
 }
@@ -243,7 +257,7 @@ impl Former {
         }
     }
 
-    /// Notes a reader named by a link or a former list that did not read under 0.7.
+    /// Notes a reader named by a link or a former list that holds no reader assignment of its own at the room.
     fn name(&mut self, holder: &str) {
         self.named += 1;
         if self.named_holders.len() < MAX_KEPT_IDS && !self.named_holders.iter().any(|h| h == holder) {
@@ -375,18 +389,20 @@ pub fn named_readers(system: &dyn Host, id: &str, view: &Value, list: &[String])
     Ok(named)
 }
 
-/// Whether an assignment (its view `v`) made its holder read at its room under 0.7: a
-/// `dms:channelReader` made by the module or by a person (no `origin`), or, when `sources` (an
-/// update from a version before 0.7.0-alpha.12, see [`crate::channel`]), a `dms:sourceReader` made
-/// by the module. Since 0.7.0-alpha.12 the profile `dms:sourceReader` has no rights of its own, so
-/// its holders did not read through it and are not converted; one made by hand never counted.
+/// Whether an assignment (its view `v`) made its holder read at its room under 0.7 and is one the
+/// update converts: made by the module (`origin` `module:dms`) or by a person (no `origin`; one of
+/// another origin, the copy of an invited agent or a rule, only its person, a tenant
+/// administrator or the kernel may end), of `dms:channelReader`, or, when `sources` (an update
+/// from a version before 0.7.0-alpha.12), of `dms:sourceReader`: up to 0.7.0-alpha.11 that profile
+/// granted reading to every holder, since then it has no rights, so its holders do not read
+/// through it and are not converted.
 pub fn converts_profile(v: &Value, sources: bool) -> bool {
     let profile = attribute(v, ASSIGNMENT, "profile").and_then(Value::as_str).unwrap_or("");
     let origin = attribute(v, ASSIGNMENT, "origin").and_then(Value::as_str).unwrap_or("");
-    (profile == CHANNEL_READER && (origin.is_empty() || origin == ORIGIN)) || (sources && profile == SOURCE_READER && origin == ORIGIN)
+    (origin.is_empty() || origin == ORIGIN) && (profile == CHANNEL_READER || (sources && profile == SOURCE_READER))
 }
 
-/// Whether `holder` read the channel's `room` under 0.7: it holds an assignment there of the kind
+/// Whether `holder` holds a reader assignment of its own at the channel's `room`: one of the kind
 /// [`converts_profile`] accepts, read as the carrier `readers` at the holder's end `assignments`.
 /// A link at `channelReaders` or an entry of a former list alone granted nothing.
 pub fn reads_in_0_7(readers: &dyn Host, holder: &str, room: &str, sources: bool) -> Result<bool, String> {
@@ -407,8 +423,9 @@ pub fn reads_in_0_7(readers: &dyn Host, holder: &str, room: &str, sources: bool)
 /// The reverse end of `base:Assignment.holder` at a carrier.
 pub const END_ASSIGNMENTS: &str = "assignments";
 
-/// Notes the readers `named` at the channel's `room` that did not read there under 0.7
-/// ([`reads_in_0_7`]): they are not seated; the answer names them for an administrator.
+/// Notes the readers `named` at the channel's `room` that hold no reader assignment of their own at
+/// the room ([`reads_in_0_7`]; a group they belong to may hold one): the link or list entry alone
+/// does not seat them; the answer names them for an administrator.
 pub fn note_named(readers: &dyn Host, room: &str, named: &[String], sources: bool, former: &mut Former) -> Result<(), String> {
     for h in named {
         if !reads_in_0_7(readers, h, room, sources)? {
@@ -423,20 +440,21 @@ pub fn note_named(readers: &dyn Host, room: &str, named: &[String], sources: boo
 /// which reads and ends assignments) after `after`, one page. An assignment is converted when
 ///
 /// - it is a `dms:channelReader` the module made (`origin` `module:dms`) or a person did (no
-///   `origin`), or, when `sources`, a `dms:sourceReader` the module made ([`converts_profile`]):
-///   one of another origin (the copy of an invited agent, a rule) only its person, a tenant
-///   administrator or the kernel may end; a `dms:sourceReader` made by hand granted no reading,
-///   nor did one made by the module since 0.7.0-alpha.12;
-/// - it is not frozen and has no `profileRooms`;
-/// - its room is the room of a channel the module made (directly under the module room), with the
-///   kind `dms:channel` and not frozen;
+///   `origin`), or, when `sources`, a `dms:sourceReader` made so ([`converts_profile`]): one of
+///   another origin (the copy of an invited agent, a rule) only its person, a tenant
+///   administrator or the kernel may end; a `dms:sourceReader` has granted no reading since
+///   0.7.0-alpha.12;
+/// - it is not frozen, has no `profileRooms` and exactly one room;
+/// - that room has the kind `dms:channel` (only the module's carrier sets it, so it is the room of
+///   a channel the module made) and is not frozen;
 /// - its holder fits the seat ([`fit`]); one that does not is kept with its assignment and noted
 ///   by reason (`kept`, `keptHolders`, `keptAssignments`).
 ///
 /// Then its holder is seated at the seat `readers` of that room (unless it holds it already), in
-/// one order of the carrier `system` for the whole page, and only after that order the
-/// assignments end, in one order of the carrier `readers`: a reader holds the seat before its
-/// former assignment ends, so it never loses access in between. Any other assignment is left and
+/// one order of the carrier `system` for the whole page; the seats' holders are read again after
+/// it, and only the assignments of holders the seat now names end, in one order of the carrier
+/// `readers`: a reader holds the seat before its former assignment ends, so it never loses access
+/// in between. A holder the seat does not name after the order is kept (`notSeated`). Any other assignment is left and
 /// counted (`left`) for an administrator. An order the kernel refuses aborts the whole section,
 /// so the checks come before it. Converted assignments are gone, so a later run passes
 /// over them: the phase is safe to run again. Returns the cursor of the next page; when `late`
@@ -471,6 +489,8 @@ pub fn former_assignments(
     // per room: whether it takes seats, and its holders as planned so far
     let mut rooms: std::collections::HashMap<String, Option<Vec<String>>> = std::collections::HashMap::new();
     let (mut seats, mut ends) = (vec![], vec![]);
+    // the holders this page seats, by room, and the assignments to end with their room and holder
+    let mut newly: Vec<(String, String)> = vec![];
     let mut stopped: Option<String> = None;
     for (i, id) in ids.iter().enumerate() {
         if i > 0 && late() {
@@ -483,7 +503,9 @@ pub fn former_assignments(
             continue;
         }
         let profile_rooms = attribute(&v, ASSIGNMENT, "profileRooms").and_then(Value::as_bool).unwrap_or(false);
-        let room = crate::view::rooms_of(&v).into_iter().next();
+        // exactly one room: an assignment at several rooms is left for an administrator
+        let all_rooms = crate::view::rooms_of(&v);
+        let room = (all_rooms.len() == 1).then(|| all_rooms[0].clone());
         let holder = listed(&v, "holder").into_iter().next();
         let (Some(room), Some(holder)) = (room, holder) else {
             former.left += 1;
@@ -498,15 +520,17 @@ pub fn former_assignments(
                 module = Some(module_room(system)?);
             }
             let module = module.as_deref().unwrap_or_default();
-            let takes = match system.get(&room) {
-                Ok(rv) => {
-                    !crate::view::is_frozen(&rv)
-                        && crate::view::room_parent(&rv).iter().any(|p| p == module)
-                        && attribute(&rv, crate::ROOM, "kind").and_then(Value::as_str) == Some(crate::KIND_CHANNEL)
-                }
-                Err(e) if crate::is_not_found(&e) => false,
-                Err(e) => return Err(e),
-            };
+            // a channel the module made ([`crate::channel::is_dms_room`]) whose room has the kind:
+            // only such a room has the seat
+            let takes = room != module
+                && match system.get(&room) {
+                    Ok(rv) => {
+                        !crate::view::is_frozen(&rv)
+                            && attribute(&rv, crate::ROOM, "kind").and_then(Value::as_str) == Some(crate::KIND_CHANNEL)
+                    }
+                    Err(e) if crate::is_not_found(&e) => false,
+                    Err(e) => return Err(e),
+                };
             let holders = if takes {
                 Some(holders_of(system, &room, SEAT_READERS)?)
             } else {
@@ -524,52 +548,68 @@ pub fn former_assignments(
             former.keep(&holder, why, Some(id));
             continue;
         }
-        seats.extend(seat_ops(system, readers, &room, std::slice::from_ref(&holder), seated, former)?);
-        ends.push(json!({ "op": "delete", "id": id }));
-        former.ended += 1;
+        let planned = seat_ops(system, readers, &room, std::slice::from_ref(&holder), seated, former)?;
+        if !planned.is_empty() {
+            newly.push((room.clone(), holder.clone()));
+        }
+        seats.extend(planned);
+        ends.push((id.clone(), room, holder));
     }
     if !seats.is_empty() {
         system.order(&Value::Array(seats))?;
     }
-    if !ends.is_empty() {
-        readers.order(&Value::Array(ends))?;
+    // the seats' holders after the order: only an assignment whose holder the seat names ends
+    let mut now: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for (room, _) in &newly {
+        if !now.contains_key(room) {
+            now.insert(room.clone(), holders_of(system, room, SEAT_READERS)?);
+        }
+    }
+    let holds = |room: &str, holder: &str| now.get(room).is_none_or(|h| h.iter().any(|x| x == holder));
+    for (room, holder) in &newly {
+        if !holds(room, holder) {
+            former.seated = former.seated.saturating_sub(1);
+        }
+    }
+    let mut end_ops = vec![];
+    for (id, room, holder) in &ends {
+        if holds(room, holder) {
+            end_ops.push(json!({ "op": "delete", "id": id }));
+            former.ended += 1;
+        } else {
+            former.keep(holder, Unfit::NotSeated, Some(id));
+        }
+    }
+    if !end_ops.is_empty() {
+        readers.order(&Value::Array(end_ops))?;
     }
     Ok(stopped.or_else(|| page.get("next").and_then(Value::as_str).map(String::from)))
 }
 
-/// The query for the module's own assignments of the former reader profiles.
-pub const WHERE_MODULE_READER_ASSIGNMENTS: &str = "profile in ('dms:channelReader', 'dms:sourceReader') and origin = 'module:dms'";
+/// At most this many assignments at a room [`module_assignments_at`] reads (one page of the kernel).
+pub const ROOM_ASSIGNMENTS: u32 = 500;
 
 /// The module's own assignments of `dms:channelReader` and `dms:sourceReader` (origin
 /// `module:dms`) at `room` that are not frozen, read as the carrier `readers`: what the upgrade
-/// kept for a holder that did not fit the seat. `deleteChannel` ends them with the room. The
-/// assignments of the whole tenant are paged through; after the upgrade only the kept ones are
-/// left.
+/// kept for a holder that did not fit the seat. `deleteChannel` ends them before the room. Read
+/// with the query key `room` (kernel feature `query-room`), which reads the room's placements
+/// only, in one page of at most [`ROOM_ASSIGNMENTS`]: any beyond it end with the room, as every
+/// assignment at a deleted room does.
 pub fn module_assignments_at(readers: &dyn Host, room: &str) -> Result<Vec<String>, String> {
+    let page = readers.query(ASSIGNMENT, &json!({ "room": room, "references": true, "limit": ROOM_ASSIGNMENTS }))?;
     let mut out = vec![];
-    let mut after: Option<String> = None;
-    loop {
-        let mut q = json!({ "where": WHERE_MODULE_READER_ASSIGNMENTS, "limit": 100 });
-        if let Some(a) = &after {
-            q["after"] = json!(a);
-        }
-        let page = readers.query(ASSIGNMENT, &q)?;
-        for v in page.get("items").and_then(Value::as_array).into_iter().flatten() {
-            let Some(id) = v.get("id").and_then(Value::as_str) else { continue };
-            let Ok(v) = readers.get(id) else { continue };
-            let profile = attribute(&v, ASSIGNMENT, "profile").and_then(Value::as_str).unwrap_or("");
-            let origin = attribute(&v, ASSIGNMENT, "origin").and_then(Value::as_str).unwrap_or("");
-            if (profile == CHANNEL_READER || profile == SOURCE_READER)
-                && origin == ORIGIN
-                && !crate::view::is_frozen(&v)
-                && crate::view::rooms_of(&v).iter().any(|r| r == room)
-            {
-                out.push(id.to_string());
-            }
-        }
-        match page.get("next").and_then(Value::as_str) {
-            Some(n) => after = Some(n.to_string()),
-            None => return Ok(out),
+    for v in page.get("items").and_then(Value::as_array).into_iter().flatten() {
+        let Some(id) = v.get("id").and_then(Value::as_str) else { continue };
+        let Ok(v) = readers.get(id) else { continue };
+        let profile = attribute(&v, ASSIGNMENT, "profile").and_then(Value::as_str).unwrap_or("");
+        let origin = attribute(&v, ASSIGNMENT, "origin").and_then(Value::as_str).unwrap_or("");
+        if (profile == CHANNEL_READER || profile == SOURCE_READER)
+            && origin == ORIGIN
+            && !crate::view::is_frozen(&v)
+            && crate::view::rooms_of(&v).iter().any(|r| r == room)
+        {
+            out.push(id.to_string());
         }
     }
+    Ok(out)
 }

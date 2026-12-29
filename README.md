@@ -34,7 +34,7 @@ the storage, full-text search and file-system functions of the i3cm core.
 
 **Version and kernel.** This branch holds module version `0.8.0-alpha.1` (unreleased), a
 pre-release that **requires kernel 0.13.0-beta.5 or later** (`minKernel` 0.13.0-beta.5 and the
-kernel features `weak-references`, `room-kinds`, `seats`, `folders` and `folder-supertype`; an
+kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype` and `query-room`; an
 earlier kernel refuses the package with `module.kernel_too_old`) and the module interface
 `i3cm:module@0.13.0` (see [docs/operator/README.md](docs/operator/README.md)); the released
 version 0.5.4 requires kernel 0.12.4 or later. The released version 0.4.3 runs on kernel 0.11.3
@@ -144,7 +144,7 @@ or above. The full table is in
 |---|---|
 | `reader` | reads documents, images, binders and the deprecated scan sources |
 | `clerk` | `reader`, plus writing, creating and deleting documents and binders, writing and deleting images (it creates none); puts documents into binders (`items`), frozen ones too; files documents into rooms through `file` (no `place` or `remove` of its own); reads rooms; reads the records and failure marks in `dms-work` and starts work again through `retry`; clears orphaned records with `sweepRecords` |
-| `sourceReader` | deprecated since 0.7.0-alpha.3, do not assign: no rights since 0.7.0-alpha.12 (before, those of `channelReader`); up to 0.7 `upgradeStock` replaced its assignments and counted what was left, since 0.8.0 the update seats the holders of those the module made |
+| `sourceReader` | deprecated since 0.7.0-alpha.3, do not assign: no rights since 0.7.0-alpha.12 (before, those of `channelReader`); up to 0.7 `upgradeStock` replaced its assignments and counted what was left, since 0.8.0 only on an update from a version before 0.7.0-alpha.12 the update seats the holders of its assignments at channel rooms, made by the module or by hand, and otherwise leaves them |
 | `renderer` | reads documents and images everywhere, reads and writes rendering records, `derive` on documents; results only through `render` |
 | `unpacker` | reads documents everywhere, reads and writes unpacking records, `derive` on documents; parts only through `addParts` and `finishUnpack` |
 | `importer` | creates documents in the module room and so in the rooms of the module's channels (documents come into those rooms only through `channel` in `import`); reads nothing |
@@ -159,7 +159,7 @@ seat's holders and is read only. Up to 0.7 a channel admin linked readers at
 `channelReaders`, and the module assigned `dms:channelReader` at the channel's
 room and ended it when the reader was removed; the update to 0.8 seats the
 holders of those assignments by itself, keeping exactly who reads (a reader
-only linked, without an assignment, did not read and is not seated). Only the
+only linked, without a reader assignment of its own at the room, is not seated). Only the
 module seats; an administrator who may grant memberships at the room can also
 unseat, and a holder may leave on its own. Up to 0.7.0-alpha.2 the readers of
 a scan source held `dms:sourceReader` there; up to 0.7 `upgradeStock` replaced

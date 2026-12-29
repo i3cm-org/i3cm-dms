@@ -2,7 +2,8 @@
 
 Version 0.8.0 of `dms` uses the kernel's rooms with kinds, seats and folders, which kernel
 0.13.0-beta.5 offers (features `folders`, `room-kinds` and `seats` in `GET /v1/version`; the move
-of existing binders under `folder-supertype`). The package names the four features in
+of existing binders under `folder-supertype`; the query key `room` under `query-room`). The
+package names the five features in
 `kernelFeatures`; a kernel without them refuses it (`module.kernel_feature_missing`), and
 `minKernel` is 0.13.0-beta.5. This page lists every interface the
 module relies on as the kernel offers it, and what the kernel does not offer yet.

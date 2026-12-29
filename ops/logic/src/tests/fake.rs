@@ -194,6 +194,9 @@ pub struct Fake {
     /// (`grant.reserved`, reason `delegated`). Not a question the module can ask; set on the
     /// identity whose orders carry the `seat` and `unseat`.
     pub delegated: bool,
+    /// Holders a `seat` operation passes over without an error (a seat the kernel did not take,
+    /// for whatever reason): the order goes through, the holder is not seated.
+    pub seat_ignored: Vec<String>,
 }
 
 /// Ends of the types of the fake's objects that carry the names of ends of `tasks:Task`:
@@ -746,6 +749,19 @@ impl Host for Fake {
                 .collect();
             &filtered
         };
+        // the filter key `room` (kernel feature `query-room`): only objects placed in that room
+        let in_room: Vec<Value>;
+        let items: &[Value] = match filter.get("room").and_then(Value::as_str) {
+            Some(r) => {
+                in_room = items
+                    .iter()
+                    .filter(|v| crate::view::rooms_of(v).iter().any(|x| x == r))
+                    .cloned()
+                    .collect();
+                &in_room
+            }
+            None => items,
+        };
         let limit = filter.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
         let start = match filter.get("after").and_then(Value::as_str) {
             // ordered by id: after an id that has left the answers, the next greater one
@@ -1047,7 +1063,7 @@ impl Host for Fake {
             let mut seats = self.seats.borrow_mut();
             let holders = seats.entry(key).or_default();
             let seated = holders.contains(&holder);
-            if kind == "seat" && !seated {
+            if kind == "seat" && !seated && !self.seat_ignored.contains(&holder) {
                 holders.push(holder);
             } else if kind == "unseat" {
                 if !seated {

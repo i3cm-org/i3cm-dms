@@ -755,10 +755,9 @@ fn the_kernel_versions_agree() {
         "the WIT copy names the tag"
     );
     // the features the module relies on
-    assert!(
-        module
-            .contains(r#"kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype"]"#)
-    );
+    assert!(module.contains(
+        r#"kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room"]"#
+    ));
 }
 
 /// Who each profile is meant for (`assign`, a hint for user interfaces): the readers of channels

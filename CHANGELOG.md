@@ -8,8 +8,8 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 Built on the kernel's rooms with kinds, seats and folders: **needs kernel 0.13.0-beta.5 or
 later** (`minKernel` 0.13.0-beta.5; an earlier kernel refuses the package with
-`module.kernel_too_old`) and the kernel features `room-kinds`, `seats`, `folders` and
-`folder-supertype` (a kernel without them refuses it with `module.kernel_feature_missing`). CI
+`module.kernel_too_old`) and the kernel features `room-kinds`, `seats`, `folders`,
+`folder-supertype` and `query-room` (a kernel without them refuses it with `module.kernel_feature_missing`). CI
 checks against the tag v0.13.0-beta.5. What the module uses of the kernel, and what the kernel does not offer yet,
 is listed in [docs/developer/pending-kernel-api.md](docs/developer/pending-kernel-api.md). There
 is no way back to an earlier version after the update (a room's kind cannot be taken back): back
@@ -34,7 +34,8 @@ Known limits of this pre-release (the kernel does not offer these yet):
   `dms:Channel.channelReaders` is derived by the kernel from the seat `readers`; linking or
   unlinking it is refused by the kernel (`attribute.derived`). Readers are seated and unseated
   with the new operation `setChannelReaders {room, seat: "readers", holder, change: "seat" |
-  "unseat"}` -> `{channel, readers}` (the form in which the kernel's user interface calls the
+  "unseat"}` -> `{channel, readers, readerCount}` (`readers` lists the seat's holders the caller
+  may read, `readerCount` counts all; the form in which the kernel's user interface calls the
   operation of a seat; `add` and `remove` are accepted as the same), for a channel admin who reads
   the room, reads and may write the channel (`write@dms:Channel`, else `dms.channel_managed`) and
   reads the holder, at a channel the module made that is not frozen (`object.frozen`, as up to
@@ -150,23 +151,30 @@ The update brings the readers of 0.7 over to the seat by itself, in the lifecycl
 `upgradeChannels`, before any operation of the new version is answered (in sections; until it is
 done the module answers `module.upgrade_pending`). No reader loses access in between: a former
 assignment ends only after its holder holds the seat, and the orders of a section commit
-together. The readers are converted only when the module is activated or updated from a version
-before 0.8.0 (the kernel's `from`); a later update from 0.8 on sets missing kinds only, so an
-assignment someone makes under 0.8 is never converted.
+together. A live `dms:channelReader` keeps its rights, so the hook converts it on every activation
+and update (also after an update that stopped before it was done and a newer version installed
+meanwhile); `dms:sourceReader` only on an update from a version before 0.7.0-alpha.12 (the
+kernel's `from`), the last in which it granted reading. **Do not install a newer version while
+the module answers `module.upgrade_pending`:** sync the same version again until the update is
+done, otherwise the newer version's update no longer converts `dms:sourceReader`.
 
 1. For each channel the module made (its room directly under the module room, not frozen) whose
    room has no kind yet: the accounts and groups its `channelReaders` linked, and the former list
    `readers` of a scan source of an earlier version, are read; then the room gets the kind
    `dms:channel` (as the carrier `rooms`) and the former list is unlinked (as the carrier
-   `system`). Those named so who hold no assignment as in point 2 at the room did not read under
-   0.7: they are not seated, and the answer names them (`named`, `namedHolders`). **Review the
-   links and lists before the update:** a reader that should read under 0.8 and holds no such
-   assignment is seated by an administrator afterwards (`setChannelReaders`).
-2. Every assignment of `dms:channelReader` made by the module or by hand (no `origin`), and, on
-   an update from a version before 0.7.0-alpha.12, of `dms:sourceReader` made by the module (a
-   query on `profile`, read as the carrier `readers`), not frozen and without `profileRooms`, at the room of a channel the module made that has the
-   kind and is not frozen: its holder is seated (unless it holds the seat), then the assignment
-   ends. Groups stay groups: a group holds the seat, its members read through it.
+   `system`). Those named so who hold no reader assignment of their own at the room (as in point
+   2; they may still read through a group) are not seated, and the answer names them (`named`,
+   `namedHolders`). **Review the links and lists before the update:** a reader that should read
+   under 0.8 and holds no such assignment is seated by an administrator afterwards
+   (`setChannelReaders`).
+2. Every assignment made by the module or by hand (no `origin`) of `dms:channelReader`, and, on
+   an update from a version before 0.7.0-alpha.12, of `dms:sourceReader` (up to 0.7.0-alpha.11
+   it granted reading to every holder, as 0.7's `upgradeStock` converted it), found by a query on
+   `profile` as the carrier `readers`, not frozen, without `profileRooms`, with exactly one room,
+   that room being one of a channel the module made (it has the kind `dms:channel`) and not
+   frozen: its holder is seated (unless it holds the seat), then the assignment ends, but only
+   when the seat's holders, read again after the seat order, name the holder (otherwise it is
+   kept, `notSeated`). Groups stay groups: a group holds the seat, its members read through it.
 3. Only holders that fit the seat are seated: readable by the module's carrier, a group that is
    no seat group, or an account that is no delegated account (the account of an agent a person
    invited); the kernel would refuse any other holder, and with it the order and the whole
@@ -176,25 +184,25 @@ assignment someone makes under 0.8 is never converted.
    assignment and keeps reading through it until an administrator ends it; unseating at the seat
    does not end it.
 4. Left as they are, and counted (`left`): such assignments of another origin (the copy of an
-   invited agent, a rule), a `dms:sourceReader` made by hand (it granted nothing), a
-   `dms:sourceReader` made by the module on an activation or an update from 0.7.0-alpha.12 on
-   (the profile has had no rights since then, so seating its holder would grant reading it did
-   not have), with
-   `profileRooms`, frozen, at a frozen room or a room that is no channel room the module made.
-   They keep the rights of the deprecated profile; an administrator seats the holder where it
-   belongs (`setChannelReaders`) and ends the assignment.
+   invited agent, a rule), every `dms:sourceReader` on an activation or an update from
+   0.7.0-alpha.12 on (the profile has had no rights since then, so seating its holder would grant
+   reading it did not have), with `profileRooms`, with more than one room, frozen, at a frozen
+   room or a room that is no channel room the module made. An administrator seats the holder
+   where it belongs (`setChannelReaders`) and ends the assignment.
 
 The hook works in sections of at most 20 channels or assignments, and where the host has a clock
 a section also ends after about 4 seconds, handing on the last one it handled. It answers
 `readers: {seated, present, ended, left, kept: {unreadable, noCarrier, inactive, invited,
-seatGroup}, keptHolders, keptAssignments, named, namedHolders}`, but the kernel keeps only `more`
+seatGroup, notSeated}, keptHolders, keptAssignments, named, namedHolders}`, but the kernel keeps only `more`
 and `state` of a lifecycle hook's answer: the report shows neither in the sync report nor in a
 log. A field `report` in a hook's answer, shown in the sync report (`tenants[].report`), is
 announced for kernel 0.13.0-beta.6. Until then, what was kept or left shows in the tenant itself:
 every assignment of `dms:channelReader` or `dms:sourceReader` still there after the update is one
 the hook kept or left (`GET /v1/types/base:Assignment/objects?where=profile in
 ('dms:channelReader', 'dms:sourceReader')`; see the operator guide, "Upgrading to
-0.8.0-alpha.1"). `deleteChannel` ends the module's own kept assignments at the channel's room.
+0.8.0-alpha.1"). `deleteChannel` ends the module's own kept assignments at the channel's room
+(found with the query key `room`, kernel feature `query-room`; up to 500, any further ones end
+with the room).
 Running the hook again writes nothing for stock already converted and refuses nothing. Should the
 kernel still refuse a seat, the update stops (the module stays `module.upgrade_pending` and is
 retried) and the error names the room or the holder; an administrator ends that holder's former

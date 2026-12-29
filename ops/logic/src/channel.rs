@@ -1789,29 +1789,22 @@ pub fn guard_delete_with_whole(caller: &dyn Host, system: &dyn Host, carriers: &
     if caller.may(id, "delete")? { Ok(json!({})) } else { Err(denied()) }
 }
 
-/// Whether the channel `view` is one the module made, decided by its room alone: the room lies
-/// directly under the module room, or it has the kind `dms:channel` (only the module's carrier sets
-/// that kind). The channel's `channelReaders` do not count: links of earlier versions may stand at
-/// any channel. A channel without a room is no channel the module made; a failed read of the room
-/// is an error.
+/// Whether the channel `view` is one the module made, decided by its room alone
+/// ([`dms_room_checked`]). The channel's `channelReaders` do not count: links of earlier versions
+/// may stand at any channel. A channel without a room is no channel the module made; a failed read
+/// of the room is an error.
 fn made_by_dms(system: &dyn Host, view: &Value) -> Result<bool, String> {
     let Some(room) = Channel::of(view).and_then(|c| c.room) else {
         return Ok(false);
     };
-    let module = crate::module_room(system)?;
-    if room == module {
-        return Ok(false);
-    }
-    let rv = system.get(&room)?;
-    Ok(
-        crate::view::room_parent(&rv).contains(&module)
-            || attribute(&rv, ROOM, "kind").and_then(Value::as_str) == Some(crate::KIND_CHANNEL),
-    )
+    dms_room_checked(system, &room)
 }
 
-/// Whether `room` is a room the module made for a channel: directly under the module room `dms`
-/// (`createChannel`, and `createScanSource` of earlier versions), read as `host` (a carrier that
-/// reads rooms).
+/// Whether `room` is a room the module made for a channel, read as `host` (a carrier that reads
+/// rooms): it has the kind `dms:channel` (only the module's carrier sets that kind, so it stays
+/// the module's when someone moves it), or it lies directly under the module room `dms`
+/// (`createChannel`, and `createScanSource` of earlier versions). The one test of "a channel the
+/// module made" for `guardChannel`, `deleteChannel`, `setChannelReaders` and the upgrade.
 pub fn is_dms_room(host: &dyn Host, room: &str) -> bool {
     dms_room_checked(host, room).unwrap_or(false)
 }
@@ -1823,7 +1816,11 @@ pub fn dms_room_checked(host: &dyn Host, room: &str) -> Result<bool, String> {
     if room == module {
         return Ok(false);
     }
-    Ok(crate::view::room_parent(&host.get(room)?).contains(&module))
+    let rv = host.get(room)?;
+    Ok(
+        attribute(&rv, ROOM, "kind").and_then(Value::as_str) == Some(crate::KIND_CHANNEL)
+            || crate::view::room_parent(&rv).contains(&module),
+    )
 }
 
 /// The hook `guardChannel` (phase `before`, on `create` and `update` of `dms:Channel` and on
@@ -2137,20 +2134,21 @@ impl Kinds {
 ///    channel's `channelReaders` named up to 0.7 (read before the kind is set: the kernel then
 ///    writes the reference from the seat and ends the earlier links), and the former list
 ///    `readers` of a scan source of an earlier version, are not seated: a link or a list entry
-///    granted nothing under 0.7, only an assignment did. Those without such an assignment at the
-///    room are named in the answer (`named`, `namedHolders`) for an administrator; the former list
-///    is unlinked as the carrier `system`.
-/// 3. `readers` (since 0.8.0): every assignment of `dms:channelReader` (made by the module or by a
-///    person) or, on an update from a version before 0.7.0-alpha.12, of `dms:sourceReader` (made
-///    by the module; the profile has had no rights since) at the room of a channel the module
-///    made: its holder is seated, then the assignment ends
+///    granted nothing under 0.7, only an assignment did. Those that hold no reader assignment of
+///    their own at the room (as phase 3 converts it) are named in the answer (`named`,
+///    `namedHolders`) for an administrator; the former list is unlinked as the carrier `system`.
+/// 3. `readers` (since 0.8.0): every live assignment of `dms:channelReader` (made by the module or
+///    by a person) or, on an update from a version before 0.7.0-alpha.12, of `dms:sourceReader`
+///    (made by the module or by a person; the profile has had no rights since) at the one room of
+///    a channel the module made: its holder is seated, then the assignment ends
 ///    ([`crate::seats::former_assignments`]); the holder holds the seat before its former
 ///    assignment ends, so no reader loses access in between.
 ///
-/// The update keeps exactly who reads: nobody loses reading, nobody gains it. The readers are
-/// converted (the names of phase 2 and phase 3) only by an activation or by an update from a
-/// version before 0.8.0 (`from`); an update from 0.8 on sets missing kinds only, so an assignment
-/// someone makes later is never converted.
+/// The update keeps exactly who reads: nobody loses reading, nobody gains it. A live
+/// `dms:channelReader` at a channel's room keeps its rights, so converting it keeps who reads on
+/// any run: every activation and update converts them (also one that follows an update that
+/// stopped before it was done). `dms:sourceReader` is converted only from before 0.7.0-alpha.12
+/// (`from`), the last versions in which it granted reading.
 ///
 /// Works in sections: the scan sources in pages of [`PAGE`], channels and assignments in pages of
 /// [`UPGRADE_PAGE`]; where the host has a clock, a section of phase 2 or 3 also ends once
@@ -2168,7 +2166,6 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
         .unwrap_or_default();
     let after = state.and_then(|s| s.get("after")).and_then(Value::as_str);
     let phase = state.and_then(|s| s.get("phase")).and_then(Value::as_str).unwrap_or("");
-    let converts = converts_readers(params);
     let sources = converts_source_readers(params);
     // the section's time, where the host has a clock: a section that handled a channel or an
     // assignment ends with `more` once it is up, handing on the last one handled as `after`
@@ -2241,9 +2238,7 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
                     kinds.present += 1;
                     // a former list of a scan source left from an earlier run: noted and unlinked
                     let list = crate::seats::former_list(system, id, &view)?;
-                    if converts {
-                        crate::seats::note_named(readers, &room, &list, sources, &mut former)?;
-                    }
+                    crate::seats::note_named(readers, &room, &list, sources, &mut former)?;
                     unlink_former_list(system, id, &room, &list)?;
                 }
                 Some(_) => kinds.skipped += 1,
@@ -2256,9 +2251,7 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
                     let named = crate::seats::named_readers(system, id, &view, &list)?;
                     // a link or a list entry alone granted nothing under 0.7: only holders of an
                     // assignment read, and the readers phase seats them; the others are named
-                    if converts {
-                        crate::seats::note_named(readers, &room, &named, sources, &mut former)?;
-                    }
+                    crate::seats::note_named(readers, &room, &named, sources, &mut former)?;
                     rooms
                         .order(&json!([{ "op": "update", "id": room, "types": { ROOM: { "kind": KIND_CHANNEL } } }]))
                         .map_err(|e| naming_room(e, &room))?;
@@ -2274,11 +2267,6 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
                 json!({ "phase": "kinds", "after": n, "channels": done.to_json(), "kinds": kinds.to_json(), "readers": former.to_json() });
             return Ok(out);
         }
-    }
-    // the readers of 0.7 are converted only by an update from a version before 0.8 (or an
-    // activation): an assignment someone makes later is never touched
-    if !converts {
-        return Ok(counts(&done, &kinds, &former));
     }
     let after = if phase == "readers" { after } else { None };
     let next = crate::seats::former_assignments(system, readers, after, UPGRADE_PAGE, &late, sources, &mut former)?;
@@ -2305,21 +2293,7 @@ fn unlink_former_list(system: &dyn Host, id: &str, room: &str, list: &[String]) 
     Ok(())
 }
 
-/// Whether this run of `upgradeChannels` converts the readers of 0.7: an activation, or an update
-/// from a version before 0.8.0 (`from`, as the kernel passes it; an update without a recorded
-/// version counts as one from an earlier version). A run without `on` (a test, a call by hand)
-/// converts.
-fn converts_readers(params: &Value) -> bool {
-    match params.get("on").and_then(Value::as_str) {
-        Some("upgrade") => match params.get("from").and_then(Value::as_str) {
-            Some(from) => version_below_0_8(from),
-            None => true,
-        },
-        _ => true,
-    }
-}
-
-/// Whether this run of `upgradeChannels` converts the module's own assignments of
+/// Whether this run of `upgradeChannels` converts the assignments of
 /// `dms:sourceReader`: only an update from a version before 0.7.0-alpha.12 (`from`), the last in
 /// which the profile granted reading. An activation, an update without a recorded version or with
 /// one that does not parse, and a run without `on` leave them (counted as `left`): converting them
@@ -2350,17 +2324,6 @@ fn version_below_0_7_alpha_12(version: &str) -> bool {
             .and_then(|n| n.split('.').next())
             .and_then(|n| n.parse::<u64>().ok())
             .is_some_and(|n| n < 12),
-    }
-}
-
-/// Whether `version` (`major.minor.patch[-pre]`) lies before 0.8.0; a version that does not parse
-/// counts as earlier.
-fn version_below_0_8(version: &str) -> bool {
-    let core = version.split(['-', '+']).next().unwrap_or("");
-    let mut it = core.split('.').map(|x| x.parse::<u64>().ok());
-    match (it.next().flatten(), it.next().flatten()) {
-        (Some(major), Some(minor)) => (major, minor) < (0, 8),
-        _ => true,
     }
 }
 
