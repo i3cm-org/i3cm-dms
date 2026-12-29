@@ -4,6 +4,16 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## Unreleased
+
+### Operational note
+
+- Kernel 0.13.0-beta.4.1 lifts the 300 s cap on the end of an explicit transaction (it counts
+  module code only) and makes the detach of `dms:UnpackPending` independent of the number of
+  parts. On that kernel archives of up to 10,000 files unpack inside one transaction again, and
+  the close of a large archive without one passes at the first try (drone contract, section 9.4,
+  with measurements). On older kernels the note of 0.7.0-alpha.28 still applies.
+
 ## 0.7.0-alpha.29 (2026-12-28)
 
 Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no change for drones.

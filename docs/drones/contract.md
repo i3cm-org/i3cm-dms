@@ -921,8 +921,8 @@ under load and failed with `module.timeout`. Inside a transaction the calls add 
 `md` and the detach.
 
 **Limit: at most 10,000 parts per archive, with or without a transaction** (the module's limit,
-since 0.7.0-alpha.14; 25,000 without a transaction before; with current kernels a transaction
-holds far fewer, see the last point below). The last call's order detaches `dms:UnpackPending`,
+since 0.7.0-alpha.14; 25,000 without a transaction before; on kernels before 0.13.0-beta.4.1 a
+transaction holds far fewer, see the last point below). The last call's order detaches `dms:UnpackPending`,
 and up to kernel 0.13.0-alpha.3 the kernel checks every part of the archive again after a detach
 on it, in two steps, neither in the module's hands. The first runs before the module's hooks
 and counts against the 10 s, which run from the start of the request and are checked only while
@@ -951,12 +951,16 @@ end 170 s). So:
   10,000 parts 170 s on the tenant above (earlier measurements; for current kernels see the next
   point). The module's limit inside a transaction is the same as without one, 10,000 parts, and a
   drone waits at least 300 s for the end of a transaction.
-- **Large archives without a transaction (operational note).** Current kernels cap the end of an
-  explicit transaction at 300 s, the kernel's own work after the hooks included: a transaction
-  holding an archive of more than about 3,000 files is expected to fail at its end. A drone
-  unpacks such an archive without an explicit transaction, where each call of `addParts` and
-  `finishUnpack` is bounded on its own, until a kernel release lifts the cap; the module's limit
-  of 10,000 parts stays.
+- **Large archives and the end of a transaction (operational note).** Kernels before 0.13.0-beta.4.1
+  cap the end of an explicit transaction at 300 s, the kernel's own work after the hooks included:
+  there a transaction holding an archive of more than about 3,000 files is expected to fail at its
+  end, so a drone unpacks such an archive without an explicit transaction. From kernel
+  0.13.0-beta.4.1 the cap counts module code only, and the detach of `dms:UnpackPending` no longer
+  grows with the parts. Measured there with 10,000 files under load: inside one transaction 12
+  calls of `finishUnpack` (4.6 to 12.7 s of wall time each), the end of the transaction after
+  122 s, the whole unpacking 2,598 s; without a transaction the counting calls took 0.3 to 0.5 s
+  and the close 1.4 s. The module's limit of 10,000 parts stays; the transaction's own deadline
+  (3,600 s) now bounds a slow upload.
 
 The limit goes up once the kernel's detach no longer checks every part of the whole.
 
