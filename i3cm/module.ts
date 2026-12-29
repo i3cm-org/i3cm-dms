@@ -569,10 +569,11 @@ export const carriers: CarrierDef[] = [
  *   call handles at most 50 objects (in the step for `mdplain` 10 documents and 2 MiB of texts, in
  *   the step `missingRecords`, which reads every document with content in each run, 500; never
  *   more than `limit`, 1 to 50, for that call) and ends after 4 s once it has handled one or read
- *   a page; `channels`, `inputSha256` and `contentHash` go on page after page of 50 within that
- *   time, up to 500 objects. The steps `channels` and `rooms` write in orders of 25 documents
+ *   a page; `channels`, `inputSha256`, `contentHash` and `archiveHashes` go on page after page of
+ *   50 within 3 s, up to 500 objects (`missingRecords` too). The steps `channels` and `rooms` write in orders of 25 documents
  *   (fewer once their parts and images reach 100), move a document with more than 100 parts and images in a call of
- *   its own and leave one with more than 2,000 (`tooManyParts`, unmigratable). A lock leaves the object open for the next pass,
+ *   its own and leave one with more than 1,000 (`tooManyParts`, unmigratable); the own
+ *   placements of its parts and images in the module room end in the same order. A lock leaves the object open for the next pass,
  *   unmarked; any other failed write counts at the object's mark (`dms:UpgradeFailure`, `tries`),
  *   final after three, until a run with `retryFailed` clears the marks and tries again.
  *   `acceptFailure {id}`, for the same callers, accepts a final mark without trying again
@@ -580,10 +581,10 @@ export const carriers: CarrierDef[] = [
  *   `skip` leaves steps out, `only` runs steps alone (a step name or a list; also the groups
  *   `inputSha256`, `tasks` and `unpackRecords`; `skipMdplain: true` is `skip: "mdplain"`); they
  *   travel in `next`, may switch a paused run, and a `next` of 0.5.2 is taken. A run takes
- *   `movedChannels` only with `movedDocuments`, `contentHash` only with `inputSha256` and
- *   `archiveHashes`, and `openRuns`, `unpackPending` and `unpackLogs` only with `archiveHashes`
+ *   `movedChannels` only with `movedDocuments`, `contentHash` and `archiveHashes` only with
+ *   `inputSha256`, and `openRuns`, `unpackPending` and `unpackLogs` only with `archiveHashes`
  *   (`dms.bad_params` otherwise). `stepOver: true` with `next` passes the next object of the step
- *   over and does nothing else (after a call the kernel ended with `module.timeout` on it; `limit:
+ *   (at a step's end, of the steps after it) over and does nothing else (after a call the kernel ended with `module.timeout` on it; `limit:
  *   1` finds that object), and reports it as unmigratable (in `movedDocuments` as open). A stored `mdplain`
  *   that differs from the new cut only in white space, line endings or a byte order mark is not
  *   written again. Repeatable: it writes nothing where the stock is in step and leaves what is

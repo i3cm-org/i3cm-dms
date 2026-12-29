@@ -2486,8 +2486,8 @@ are added to it, and where the run then leaves out the step `next` stands at,
 it goes on at the start of the next step it takes (a paused run switched to
 `skipMdplain` goes on at the step `channels`; switched to `only: "mdplain"`, a
 `next` before that step starts it from the beginning). `only` given with
-`next` must name a step at or after the step of `next` (`dms.bad_params`: a run
-whose steps all lie behind it would only report). The steps left out are
+`next` must name only steps at or after the step of `next` (`dms.bad_params`
+with the steps behind in `params.behind`: they would be left out unseen). The steps left out are
 dropped from the steps of the pass and from those that left objects open, so
 no later pass runs them, and a pass left without steps goes to the report. A
 mark still to write goes along. A `next` of 0.5.2 is taken.
@@ -2499,7 +2499,8 @@ needs, whether `skip` and `only` are given or carried in `next`
 | Step | Needs | Why |
 |---|---|---|
 | `movedChannels` | `movedDocuments` | it empties `formerRooms`, which `movedDocuments` reads to bring documents out of the old rooms |
-| `contentHash` | `inputSha256`, `archiveHashes` | it removes the deprecated `contentHash`, which they read as the content earlier work was on |
+| `contentHash` | `inputSha256` | it removes the deprecated `contentHash`, which `inputSha256` reads as the content earlier work was on |
+| `archiveHashes` | `inputSha256` | it reads the content an unpacking record's work is on from the record's `inputSha256`, which `inputSha256` fills |
 | `openRuns`, `unpackPending`, `unpackLogs` | `archiveHashes` | they delete the unpacking records `archiveHashes` reads |
 
 A `next` written by hand cannot be told from one the module wrote, so the
@@ -2519,9 +2520,10 @@ note itself because the kernel takes back such a call; `limit: 1` finds the
 object (the call that times out started from the `next` to step over with).
 `stepOver` is `dms.bad_params` at `clearFailures` and `report` (no search), with
 a failure mark still to write in `next` (call once without it), before the
-object a failed call stops at (`until`), and after the step's last object: a
-query of a step that itself exceeds the limit is avoided with `skip` of that
-step.
+object a failed call stops at (`until`), and when no step after the position
+has an object; at the end of a step it walks on to the first object of the
+steps the pass runs after it. A query of a step that itself exceeds the limit
+is avoided with `skip` of that step.
 
 **Orders.** The steps `channels` and `rooms` queue the link or placement of
 each document and write them in orders of 25 documents, fewer once the parts
@@ -2531,11 +2533,12 @@ the failure of the document in hand and is not kept). A refusal is the failure
 of the document whose operation the kernel names (`op_index`; without it, the
 first queued), handled as a failed write of that document alone.
 
-**Time.** A call ends after 4 s (where the host has a clock) once it has
+**Time.** A call ends after 4 s (3 s in the steps that page on with the time and
+in `missingRecords`; where the host has a clock) once it has
 handled an object or read a page, also when the pages found nothing to do; the
 time is checked before each object, so also between the orders of `channels`
 and `rooms`, and the report reads its marks on in the next call once the time
-is up. The steps `channels`, `inputSha256` and `contentHash` go on page after
+is up. The steps `channels`, `inputSha256`, `contentHash` and `archiveHashes` go on page after
 page of 50 until the time is used, up to 500 objects per call; `missingRecords`
 reads pages of 500. The questions about live references are budgeted per call
 (16): an unpacking record of `openRuns`, `unpackPending` or `unpackLogs` the
@@ -2546,9 +2549,14 @@ rule places it), outside the module's clock: they are counted from the view's
 ends `parts` and `images` (at most 100 each), and where the view cuts one,
 from the archive's `dms:UnpackLog` (`partCount`) or, for a stock of an earlier
 version, its unpacking record (`unpackTreeParts`, `unpackParts`). A document
-with more than 100 is moved in a call of its own, one with more than 2,000 is
+with more than 100 is moved in a call of its own, one with more than 1,000 is
 left (`channels.tooManyParts`, `rooms.tooManyParts`, unmigratable);
-`adoptChannel` or `file` moves it.
+`adoptChannel` or `file` moves it. Each part and image keeps the placement of
+its own it was created with in the module room when the document leaves it, so
+the same order ends those (as `alignRooms` with `from`: a placement of its own
+in the channel's room first, then the remove; loose objects are placed in the
+channel's room and leave the module room); a document whose followers do not
+get through in a call of its own is left as well.
 
 **Passes.** A run goes through the steps in passes (`next.pass`, from 1).
 When a pass reaches the end of its last step, another pass starts if the pass

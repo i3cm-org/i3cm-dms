@@ -22,14 +22,19 @@ stocks updated from 0.5 that ended every call with `module.timeout`.
   a page at once, with the views and references of its documents; the step decides per document
   from its view (a record at the ends `renderRecord` and `unpackRecord` included) and asks for
   its records by `documentId` only where the end is empty. Up to 500 documents per call, bounded
-  by the 4 s budget; a document that needs nothing is no longer counted as unmigratable. Each run
-  reads every document with content once in this step.
+  by a 3 s budget; a document that needs nothing is no longer counted as unmigratable. Each run
+  reads every document with content once in this step. One condition is now read from the
+  archive itself: whether it may get unpacking work asks the archive's own types (not frozen, no
+  `dms:UnpackPending`, `dms:UnpackLog` or failure type), where the filter asked `_freezable`, which
+  looked at its parts as well.
 - **The time budget also between pages that find nothing to do.** A call that has read a page
   ends after 4 s, also when no object was handled yet (a run over many empty steps or pages), and
   the report reads its marks on in the next call once the time is up.
-- **`channels`, `inputSha256` and `contentHash` use their time.** They took 50 objects per call
-  in well under the 4 s budget, so a large stock took thousands of calls per step. They now go on
-  page after page of 50 until the time is used, up to 500 objects per call.
+- **`channels`, `inputSha256`, `contentHash` and `archiveHashes` use their time.** They took 50
+  objects per call in well under the budget, so a large stock took thousands of calls per step.
+  They now go on page after page of 50 until 3 s are used (less than the 4 s of the other steps:
+  a call overshoots by the object in hand, and the kernel's own work on the order, such as the
+  filing rule after `channels`, comes after the module's clock), up to 500 objects per call.
 - **`openRuns`, `unpackPending` and `unpackLogs` no longer count records as unmigratable when the
   call's questions about references are spent.** The module asks the kernel at most 16 such
   questions per call; a record beyond them was counted as referenced and unmigratable (since
@@ -46,8 +51,16 @@ stocks updated from 0.5 that ended every call with `module.timeout`.
   the filing rule move it). They are counted from the view's ends `parts` and `images`, and where
   the view cuts them at 100, from the archive's `dms:UnpackLog` (`partCount`) or the unpacking
   record of an earlier version. A document with more than 100 is moved in a call of its own, one
-  with more than 2,000 is left (`channels.tooManyParts`, `rooms.tooManyParts`, unmigratable) for
+  with more than 1,000 is left (`channels.tooManyParts`, `rooms.tooManyParts`, unmigratable) for
   `adoptChannel` or `file`.
+- **`channels` and `rooms` take the parts' own placements out of the module room.** When the
+  filing rule moved a document into its channel's room, its parts and images lay there through
+  it, but each kept the placement of its own it was created with in the module room (the module
+  room kept showing them). The same order now ends those placements, as `alignRooms` with `from`
+  does: each part and image gets a placement of its own in the channel's room, then leaves the
+  module room; loose objects follow. A document whose followers do not get through in a call of
+  its own is left (`tooManyParts`, unmigratable). For a stock brought over by an earlier version,
+  `alignRooms {id, from: [module room], room: <channel room>}` takes them out.
 
 ### Added
 
@@ -55,18 +68,19 @@ stocks updated from 0.5 that ended every call with `module.timeout`.
   groups `inputSha256`, `tasks` and `unpackRecords`; not `clearFailures` or `report`);
   `skipMdplain: true` is `skip: "mdplain"`, as before. Carried in `next`. A run takes a step only
   with the steps it needs, given or carried (`dms.bad_params` with `step` and `needs` otherwise):
-  `movedChannels` with `movedDocuments`, `contentHash` with `inputSha256` and `archiveHashes`,
-  `openRuns`, `unpackPending` and `unpackLogs` with `archiveHashes`. `only` given with `next`
-  names a step at or after its position.
+  `movedChannels` with `movedDocuments`, `contentHash` and `archiveHashes` with `inputSha256`,
+  `openRuns`, `unpackPending` and `unpackLogs` with `archiveHashes`. `only` given with `next` is
+  refused while it names steps before the position (`params.behind`).
 - **`upgradeStock {limit}`** (1 to 50): the most objects this call handles, in any step; not
   carried in `next`. `limit: 1` finds the object a call ends on.
 - **`upgradeStock {next, stepOver: true}`** passes the next object of the step over, names it in
   `steppedOver` and reports it as unmigratable (in `movedDocuments` as open, so that
   `movedChannels` keeps the old rooms of its channel), and does nothing else in that call: the
   way past an object on which the kernel ended a call with `module.timeout` (such a call is taken
-  back whole, so the module cannot note the object itself). Refused at `clearFailures` and the
-  report, with a failure mark still to write, before the object a failed call stops at, and after
-  the step's last object.
+  back whole, so the module cannot note the object itself). At a step's end it walks on to the
+  first object of the steps after it. Refused at `clearFailures` and the report, with a failure
+  mark still to write, before the object a failed call stops at, and when no later step has an
+  object.
 
 ## 0.8.0-alpha.1 (2026-12-29)
 

@@ -144,8 +144,8 @@ stocks of earlier versions. If a run under 0.8.0-alpha.1 ended every call with
 step `missingRecords` no longer searches what the kernel cannot find in time.
 
 **Cost.** The step `missingRecords` reads every document with content once in each run (pages of
-500, each call bounded by its 4 s budget); on a large stock that is many calls even when nothing
-is missing. The steps `channels`, `inputSha256` and `contentHash` take up to 500 objects per call
+500, each call bounded by a 3 s budget); on a large stock that is many calls even when nothing
+is missing. The steps `channels`, `inputSha256`, `contentHash` and `archiveHashes` take up to 500 objects per call
 as their time allows. Leave out with `skip` what an earlier run brought over already.
 
 **When a call still ends with `module.timeout`** (the kernel ends the call and takes back
@@ -159,7 +159,7 @@ everything it wrote, so no `next` comes back):
    without `limit`. The run reports the object as unmigratable at the end (in `movedDocuments` as
    open). A clerk brings such an object over by hand (`retry`, `file`, `adoptChannel`).
 3. **Or leave the step out.** If the step times out before it handles any object (its search
-   itself takes too long, or `stepOver` answers that the step has no object after the position),
+   itself takes too long, or `stepOver` answers that no step after the position has an object),
    start the run with `skip` naming the step, e.g. `{"skipMdplain": true, "skip":
    ["missingRecords"]}`, and run it later on its own (`{"only": "missingRecords"}`). `skip` and
    `only` take a step name or a list (also the groups `inputSha256`, `tasks`, `unpackRecords`).
@@ -168,8 +168,8 @@ everything it wrote, so no `next` comes back):
    `next` by hand: the module cannot tell it from its own, and does not check what it leaves out.
 
 **Steps that need others.** A run takes a step only with the steps it needs (`dms.bad_params`
-names `step` and `needs` otherwise): `movedChannels` with `movedDocuments`, `contentHash` with
-`inputSha256` and `archiveHashes`, `openRuns`, `unpackPending` and `unpackLogs` with
+names `step` and `needs` otherwise): `movedChannels` with `movedDocuments`, `contentHash` and
+`archiveHashes` with `inputSha256`, `openRuns`, `unpackPending` and `unpackLogs` with
 `archiveHashes`. Skip them together, or run them together with `only`.
 
 **What a skipped step leaves undone**, until a later run takes it:
@@ -183,12 +183,12 @@ names `step` and `needs` otherwise): `movedChannels` with `movedDocuments`, `con
 | `channels` | documents of scan sources without `channel` (they keep `source`) |
 | `rooms` | documents outside their channel's room: the channel's readers do not see them there |
 | `movedDocuments` (with `movedChannels`) | documents keep their own placements in the rooms of earlier moves of their channel, and the channel keeps `formerRooms` |
-| `inputSha256` (with `contentHash`) | records without `inputSha256`: content replaced before 0.6 is not noticed for them |
+| `inputSha256` (with `contentHash`, `archiveHashes` and the steps that need it) | records without `inputSha256`: content replaced before 0.6 is not noticed for them |
 | `contentHash` | the deprecated `contentHash` stays at the documents |
 | `contentPending` | documents keep the mark of new content, with their records of earlier content |
 | `channelFaults` | the fault fields of an earlier version stay at the channels; a failing channel stays `failing` |
 | `tasks` | no task for work given up, for faulty channels or for final failure marks |
-| `archiveHashes` (with `openRuns`, `unpackPending`, `unpackLogs`, `contentHash`) | parts without `archiveSha256`: the next unpacking of the archive reconciles them as parts of earlier content |
+| `archiveHashes` (with `openRuns`, `unpackPending`, `unpackLogs`) | parts without `archiveSha256`: the next unpacking of the archive reconciles them as parts of earlier content |
 | `openRuns`, `unpackPending`, `unpackLogs` | unpacking records of earlier versions stay; their archives are not in the unpacking work list and have no log |
 
 ## Upgrading to 0.8.0-alpha.1

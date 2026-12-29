@@ -2986,11 +2986,11 @@ fn a_stale_record_with_many_parts_takes_several_calls() {
 fn only_runs_no_step_of_the_unpacking() {
     for step in ["openRuns", "unpackPending", "unpackLogs"] {
         let f = types_stock();
-        upgrade_stock(&clerk(), &f, &json!({ "only": ["archiveHashes", step] })).unwrap();
+        upgrade_stock(&clerk(), &f, &json!({ "only": ["inputSha256", "archiveHashes", step] })).unwrap();
         let e = upgrade_stock(&clerk(), &f, &json!({ "only": step })).unwrap_err();
         assert!(e.contains("dms.bad_params") && e.contains("archiveHashes"), "{step}: {e}");
     }
-    upgrade_stock(&clerk(), &types_stock(), &json!({ "only": "archiveHashes" })).unwrap();
+    upgrade_stock(&clerk(), &types_stock(), &json!({ "only": ["inputSha256", "archiveHashes"] })).unwrap();
     let mut f = types_stock();
     drive(&mut f, json!({ "only": "mdplain" }), |_| {});
     for r in ["u1", "u2", "u3", "u4", "u5"] {
@@ -3644,7 +3644,10 @@ fn step_over_is_refused_where_it_passes_nothing_over() {
             json!({ "step": "missingRecords", "after": null, "pass": 1, "until": { "pass": 1, "step": "missingRecords", "id": "d1" } }),
             "failed call",
         ),
-        (json!({ "step": "missingRecords", "after": "d2", "pass": 1 }), "no object after"),
+        (
+            json!({ "step": "missingRecords", "after": "d2", "pass": 1, "skipMdplain": true }),
+            "no object after",
+        ),
     ] {
         let e = upgrade_stock(&clerk(), &f, &json!({ "next": next, "stepOver": true })).unwrap_err();
         assert!(e.contains("dms.bad_params") && e.contains(why), "{next}: {e}");
@@ -3671,9 +3674,15 @@ fn a_run_takes_a_step_only_with_the_steps_it_needs() {
         (json!({ "skip": "movedDocuments" }), "movedChannels", "movedDocuments"),
         (json!({ "only": "movedChannels" }), "movedChannels", "movedDocuments"),
         (json!({ "skip": "inputSha256" }), "contentHash", "inputRenderRecords"),
-        (json!({ "only": ["contentHash", "inputSha256"] }), "contentHash", "archiveHashes"),
-        (json!({ "skip": "archiveHashes" }), "contentHash", "archiveHashes"),
+        (json!({ "only": "contentHash" }), "contentHash", "inputRenderRecords"),
+        (json!({ "skip": "archiveHashes" }), "openRuns", "archiveHashes"),
         (json!({ "only": "unpackLogs" }), "unpackLogs", "archiveHashes"),
+        (json!({ "only": "archiveHashes" }), "archiveHashes", "inputRenderRecords"),
+        (
+            json!({ "skip": ["contentHash", "inputSha256"] }),
+            "archiveHashes",
+            "inputRenderRecords",
+        ),
         (
             json!({ "next": { "step": "renderRecords", "after": null, "pass": 1, "skip": ["movedDocuments"] } }),
             "movedChannels",
@@ -3691,18 +3700,23 @@ fn a_run_takes_a_step_only_with_the_steps_it_needs() {
     }
     for good in [
         json!({ "only": ["movedDocuments", "movedChannels"] }),
-        json!({ "only": ["contentHash", "inputSha256", "archiveHashes"] }),
-        json!({ "only": ["archiveHashes", "openRuns", "unpackPending", "unpackLogs"] }),
+        json!({ "only": ["contentHash", "inputSha256"] }),
+        json!({ "only": ["inputSha256", "archiveHashes", "openRuns", "unpackPending", "unpackLogs"] }),
         json!({ "skip": ["movedDocuments", "movedChannels"] }),
-        json!({ "skip": ["contentHash", "inputSha256"] }),
+        json!({ "skip": ["contentHash", "archiveHashes", "openRuns", "unpackPending", "unpackLogs"] }),
         json!({ "only": "movedDocuments" }),
     ] {
         assert!(upgrade_stock(&clerk(), &f, &good).is_ok(), "{good}");
     }
-    // `only` that names no step at or after the position of next
+    // `only` that names steps before the position of next: refused, naming them
     let next = json!({ "step": "channels", "after": null, "pass": 1 });
-    let e = upgrade_stock(&clerk(), &f, &json!({ "next": next, "only": "mdplain" })).unwrap_err();
-    assert!(e.contains("dms.bad_params") && e.contains("before the position"), "{e}");
+    for only in [json!("mdplain"), json!(["mdplain", "channels"])] {
+        let e = upgrade_stock(&clerk(), &f, &json!({ "next": next, "only": only })).unwrap_err();
+        let err: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(err["error_id"], "dms.bad_params", "{e}");
+        assert_eq!(err["params"]["behind"], json!(["mdplain"]), "{e}");
+    }
+    assert!(upgrade_stock(&clerk(), &f, &json!({ "next": next, "only": ["channels", "rooms"] })).is_ok());
 }
 
 /// `limit` caps the objects of one call (1 to 50), in every step; it is not carried in `next`.
@@ -3872,6 +3886,60 @@ fn channels_end_with_the_time_between_orders() {
     assert_eq!(written as u64, linked, "what the call counted it wrote");
 }
 
+/// `stepOver` at the end of a step walks on to the first object of the steps the pass runs after
+/// it (the call that timed out was at a step's boundary).
+#[test]
+fn step_over_at_a_steps_end_walks_on_to_the_next_object() {
+    let mut objects = vec![doc("d1", Some(PDF)), sourced(doc("d2", None), "s1")];
+    objects.push(with_room(scan_source("s1", true), "r-s1"));
+    objects.push(json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }));
+    let f = tenant(objects, &[]);
+    let next = json!({ "step": "missingRecords", "after": "d2", "pass": 1, "skipMdplain": true });
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": next, "stepOver": true })).unwrap();
+    assert_eq!(out["steppedOver"], "d2", "{out}");
+    assert_eq!(out["next"]["step"], "channels", "{out}");
+    assert_eq!(out["next"]["after"], "d2", "{out}");
+}
+
+/// A part in the kernel's shape: in the room of its whole through it, and with the placement of
+/// its own it was created with in the module room.
+fn part_of(id: &str, whole: &str) -> Value {
+    let mut v = doc(id, Some(PDF));
+    v["references"]["container"] = json!([whole]);
+    v["placements"] = json!([{ "room": "r-dms", "origin": "own" }]);
+    v
+}
+
+/// When `channels` links an archive (the filing rule moves it into the channel's room) or `rooms`
+/// places it, its parts leave the module room in the same order: each gets a placement of its own
+/// in the channel's room, and its own one in the module room ends.
+#[test]
+fn channels_and_rooms_take_the_parts_own_placements_out_of_the_module_room() {
+    let archive = |id: &str| {
+        let mut v = doc(id, Some(ZIP));
+        v["references"]["parts"] = json!([format!("{id}-p1"), format!("{id}-p2")]);
+        v["placements"] = json!([{ "room": "r-dms", "origin": "own" }]);
+        v
+    };
+    let mut objects = vec![
+        sourced(archive("za"), "s1"),
+        part_of("za-p1", "za"),
+        part_of("za-p2", "za"),
+        of_channel(archive("zb"), "c1"),
+        part_of("zb-p1", "zb"),
+        part_of("zb-p2", "zb"),
+        with_room(channel_with("c1", "r-c1", &[]), "r-c1"),
+    ];
+    objects.push(with_room(scan_source("s1", true), "r-s1"));
+    objects.push(json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }));
+    let mut f = tenant(objects, &[]);
+    drive(&mut f, json!({ "only": ["channels", "rooms"] }), |_| {});
+    for (p, room) in [("za-p1", "r-s1"), ("za-p2", "r-s1"), ("zb-p1", "r-c1"), ("zb-p2", "r-c1")] {
+        let placements = f.views[p]["placements"].clone();
+        assert_eq!(placements, json!([{ "room": room, "origin": "own" }]), "{p}: {placements}");
+    }
+}
+
 /// The questions about references are budgeted per call: an unpacking record the budget does not
 /// reach waits for the next call, and is not counted as referenced or unmigratable.
 #[test]
@@ -3887,7 +3955,7 @@ fn unpacking_records_wait_for_the_next_call_when_the_questions_are_spent() {
         ));
     }
     let mut f = tenant(objects, &[]);
-    let mut params = json!({ "only": ["archiveHashes", "unpackLogs"] });
+    let mut params = json!({ "only": ["inputSha256", "archiveHashes", "unpackLogs"] });
     let mut calls = 0;
     let mut logs = 0;
     let last = loop {

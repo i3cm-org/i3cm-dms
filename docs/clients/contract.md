@@ -1378,9 +1378,9 @@ the module room.
 named in both is `dms.bad_params`. Both are carried in `next` (`skipMdplain` for `mdplain`, `skip`
 for the others). A run takes a step only with the steps it needs, given or carried
 (`dms.bad_params` with `params.step` and `params.needs` otherwise): `movedChannels` with
-`movedDocuments`, `contentHash` with `inputSha256` and `archiveHashes`, `openRuns`,
-`unpackPending` and `unpackLogs` with `archiveHashes`. `only` given with `next` must name a step at
-or after the step of `next`. `retryFailed` counts only without `next`. `limit` (1 to 50) caps the
+`movedDocuments`, `contentHash` and `archiveHashes` with `inputSha256`, `openRuns`,
+`unpackPending` and `unpackLogs` with `archiveHashes`. `only` given with `next` must name only
+steps at or after the step of `next` (the others are named in `params.behind`). `retryFailed` counts only without `next`. `limit` (1 to 50) caps the
 objects of the call it is given with and is not carried in `next`. `stepOver: true` needs `next`:
 the first object of the step after its position is passed over, named in `steppedOver` and
 reported as unmigratable at the end (in `movedDocuments` as open), and the call does nothing else
@@ -1389,7 +1389,8 @@ reported as unmigratable at the end (in `movedDocuments` as open), and the call 
 object itself). Find the object with `limit: 1`: the call that ends with `module.timeout` was
 given the `next` to step over with. `stepOver` is `dms.bad_params` at `clearFailures` and the
 report, with a failure mark still to write in `next`, before the object a failed call stops at,
-and after the step's last object (skip that step instead).
+and when no step after the position has an object (skip that step instead); at the end of a step
+it walks on to the first object of the steps after it.
 
 **The loop.** Start without `next`; while the answer has `more: true`, call again with `next`
 exactly as received. On `dms.upgrade_object_failed` or `dms.upgrade_mark_failed` (409) call again

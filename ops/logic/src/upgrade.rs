@@ -150,15 +150,17 @@
 //!
 //! **Budget.** A call handles at most [`DOCUMENTS_PER_SECTION`] objects (documents, records,
 //! channels, marks), in the step `missingRecords` [`SCAN_DOCUMENTS_PER_SECTION`], in the steps
-//! `channels`, `inputSha256` and `contentHash` [`TIMED_OBJECTS_PER_SECTION`] in pages of
-//! [`DOCUMENTS_PER_SECTION`] ([`TIMED_STEPS`]), in the step for
+//! `channels`, `inputSha256`, `contentHash` and `archiveHashes` [`TIMED_OBJECTS_PER_SECTION`] in
+//! pages of [`DOCUMENTS_PER_SECTION`] ([`TIMED_STEPS`]), in the step for
 //! `mdplain` at most [`MDPLAIN_DOCUMENTS_PER_SECTION`]
 //! documents and [`MDPLAIN_BYTES_PER_SECTION`] of `md` and `mdplain` (it stops before reading the
 //! next document), and never more than the caller's `limit`; and where the host has a clock, a
-//! call that has handled an object or read a page ends after [`SECTION_MILLIS`] (also when its
+//! call that has handled an object or read a page ends after [`SECTION_MILLIS`] (in the steps that
+//! page on with the time and `missingRecords` after [`PAGING_MILLIS`]; also when its
 //! pages found nothing to do, and before the report reads on). The steps `channels` and `rooms`
 //! move a document with its parts and images ([`followers`]): one with more than [`PARTS_ALONE`]
-//! goes in a call of its own, one with more than [`MAX_PARTS_PLACED`] is left. They write a page
+//! goes in a call of its own, one with more than [`MAX_PARTS_PLACED`] is left; the followers' own
+//! placements in the module room end in the same order ([`fits`]). They write a page
 //! in orders of [`OBJECTS_PER_ORDER`] documents (fewer once their followers reach
 //! [`PARTS_ALONE`]; [`flush`]), check the time between them, and read each channel once per call.
 //! A [`Cursor`] says where the next call goes on. The object view names the
@@ -168,9 +170,10 @@
 //! **Options.** `skip` leaves steps out of the run, in every pass; `only` runs steps alone (after
 //! `clearFailures` with `retryFailed`), ending with the usual report: a step name or a list, also
 //! a group ([`option_steps`]); `skipMdplain` is `skip: "mdplain"`. They are carried in `next`. A
-//! run takes a step only with the steps it needs ([`NEEDS`]), and `only` given with `next` names a
-//! step at or after its position. `limit` (1 to [`MAX_LIMIT`]) caps the objects of the call it is
-//! given with; it is not carried. `stepOver` with `next` passes the next object of the step over
+//! run takes a step only with the steps it needs ([`NEEDS`]), and `only` given with `next` names
+//! only steps at or after its position. `limit` (1 to [`MAX_LIMIT`]) caps the objects of the call it is
+//! given with; it is not carried. `stepOver` with `next` passes the next object of the step (at a
+//! step's end: of the steps after it) over
 //! (counted as unmigratable; in `movedDocuments` as open) and does nothing else: the way past an
 //! object on which the kernel ended a call with `module.timeout`, which takes back the whole call,
 //! so the module cannot note the object itself. `limit: 1` finds that object: the call that ends
@@ -262,7 +265,7 @@ pub const SCAN_DOCUMENTS_PER_SECTION: usize = 500;
 /// `rooms` (the kernel moves them along, outside the module's clock): it is left and counted
 /// (`channels.tooManyParts`, `rooms.tooManyParts`, and as unmigratable); `adoptChannel` or a
 /// clerk's `file` moves it. See [`followers`] for how they are counted.
-pub const MAX_PARTS_PLACED: u64 = 2000;
+pub const MAX_PARTS_PLACED: u64 = 1000;
 
 /// A document with more parts and images than this is moved by the steps `channels` and `rooms`
 /// in a call of its own; an order of these steps carries at most this many of them (below).
@@ -279,11 +282,12 @@ pub const TIMED_OBJECTS_PER_SECTION: usize = 500;
 
 /// The steps whose calls go on page after page until their time is used, up to
 /// [`TIMED_OBJECTS_PER_SECTION`] objects: each object takes a few reads and one small write.
-pub const TIMED_STEPS: [Step; 4] = [
+pub const TIMED_STEPS: [Step; 5] = [
     Step::Channels,
     Step::InputRenderRecords,
     Step::InputUnpackRecords,
     Step::ContentHash,
+    Step::ArchiveHashes,
 ];
 
 /// The most objects a caller may ask a call to handle (`limit`).
@@ -305,6 +309,12 @@ pub const MDPLAIN_BYTES_PER_SECTION: usize = 2 * 1024 * 1024;
 /// Wall time of a section, in milliseconds, where the host has a clock: a section that has handled
 /// at least one object ends with `more` once this much time has passed.
 pub const SECTION_MILLIS: u64 = 4000;
+
+/// Wall time of a section in the steps that page on with the time ([`TIMED_STEPS`] and
+/// `missingRecords`), in milliseconds: less than [`SECTION_MILLIS`], as a call may overshoot by the
+/// object in hand, and the kernel's own work on the order (the filing rule after `channels`) comes
+/// after the module's clock.
+pub const PAGING_MILLIS: u64 = 3000;
 
 /// Failure marks read per call in the step that reports them ([`Step::Report`]).
 pub const MARKS_PER_REPORT_CALL: usize = 1000;
@@ -1026,15 +1036,14 @@ fn step_index(step: Step) -> usize {
 /// Steps that a run may take only together with others: each step with those that must run before
 /// it in the same run, as the step reads what they leave or keeps what they would lose.
 /// `movedChannels` empties `formerRooms`, which `movedDocuments` needs to bring documents out of
-/// the old rooms; `contentHash` removes the deprecated `contentHash`, which `inputSha256` and
-/// `archiveHashes` read; `openRuns`, `unpackPending` and `unpackLogs` delete the unpacking records
-/// `archiveHashes` reads.
-pub const NEEDS: [(Step, &[Step]); 5] = [
+/// the old rooms; `contentHash` removes the deprecated `contentHash`, which `inputSha256` reads;
+/// `archiveHashes` reads the content an unpacking record's work is on from its `inputSha256`,
+/// which `inputSha256` fills; `openRuns`, `unpackPending` and `unpackLogs` delete the unpacking
+/// records `archiveHashes` reads.
+pub const NEEDS: [(Step, &[Step]); 6] = [
     (Step::MovedChannels, &[Step::MovedDocuments]),
-    (
-        Step::ContentHash,
-        &[Step::InputRenderRecords, Step::InputUnpackRecords, Step::ArchiveHashes],
-    ),
+    (Step::ContentHash, &[Step::InputRenderRecords, Step::InputUnpackRecords]),
+    (Step::ArchiveHashes, &[Step::InputRenderRecords, Step::InputUnpackRecords]),
     (Step::OpenRuns, &[Step::ArchiveHashes]),
     (Step::UnpackPending, &[Step::ArchiveHashes]),
     (Step::UnpackLogs, &[Step::ArchiveHashes]),
@@ -1062,10 +1071,11 @@ fn dependencies(c: &Cursor) -> Result<(), String> {
 
 /// `stepOver`: the first object of the step of `cursor` after its position is passed over: the
 /// position moves on to it, and it counts as unmigratable (in the step `movedDocuments` as open,
-/// so that the step `movedChannels` keeps the old rooms of its channel). Refused where nothing can
-/// be passed over: at a step without a search (deleting the marks, the report), with a mark still
-/// to write (`failure`), before the object a failed call stops at (`until`) and when the step has
-/// no object after the position.
+/// so that the step `movedChannels` keeps the old rooms of its channel). At the end of a step it
+/// walks on to the first object of the steps the pass runs after it. Refused where nothing can be
+/// passed over: at a step without a search (deleting the marks, the report), with a mark still to
+/// write (`failure`), before the object a failed call stops at (`until`) and when no step after
+/// the position has an object.
 fn step_over_next(system: &dyn Host, mut cursor: Cursor) -> Result<(Cursor, String), String> {
     let refuse = |why: &str, hint: &str| bad_param("stepOver", why, hint);
     let (type_, Some(filter)) = cursor.step.query() else {
@@ -1080,23 +1090,36 @@ fn step_over_next(system: &dyn Host, mut cursor: Cursor) -> Result<(Cursor, Stri
             "call upgradeStock with this next once without stepOver: it writes the mark and goes on",
         ));
     }
-    let mut q = json!({ "where": filter, "limit": 1 });
-    if let Some(a) = &cursor.after {
-        q["after"] = json!(a);
-    }
-    let page = system.query(type_, &q)?;
-    let Some(id) = page
-        .get("items")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(|v| v.get("id"))
-        .and_then(Value::as_str)
-        .map(String::from)
-    else {
-        return Err(refuse(
-            "the step of next has no object after the position",
-            "skip the step that the call ended in (skip with next), and run it later with only",
-        ));
+    // the first object after the position, in this step or (at a step's end) in the steps the
+    // pass runs after it
+    let (mut type_, mut filter) = (type_, filter);
+    let id = loop {
+        let mut q = json!({ "where": filter, "limit": 1 });
+        if let Some(a) = &cursor.after {
+            q["after"] = json!(a);
+        }
+        let page = system.query(type_, &q)?;
+        if let Some(id) = page
+            .get("items")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(|v| v.get("id"))
+            .and_then(Value::as_str)
+        {
+            break id.to_string();
+        }
+        match cursor.next_step().map(|s| (s, s.query())) {
+            Some((s, (t, Some(f)))) if s != Step::Report => {
+                cursor = cursor.advance(s);
+                (type_, filter) = (t, f);
+            }
+            _ => {
+                return Err(refuse(
+                    "no object after the position in the step of next or a later step",
+                    "skip the step that the call ended in (skip with next), and run it later with only",
+                ));
+            }
+        }
     };
     // the object a failed call stops at comes first: it is passed over there
     if cursor
@@ -1549,11 +1572,22 @@ pub fn followers(system: &dyn Host, id: &str, view: &Value) -> Result<u64, Strin
     Ok(n)
 }
 
-/// Whether a document the steps `channels` and `rooms` would move fits this call: `None` when it
-/// is left for good (more than [`MAX_PARTS_PLACED`] followers) or waits for a call of its own (more
-/// than [`PARTS_ALONE`], and the call handled an object before it: the section ends before it);
-/// else its followers, and a document with many goes last (the section ends after it).
-fn fits(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<Option<u64>, String> {
+/// Whether a document the steps `channels` and `rooms` would move into `room` fits this call, and
+/// the movements of its followers. `None` when it is left for good (more than
+/// [`MAX_PARTS_PLACED`] followers, or a walk over them that does not get through in a call of its
+/// own) or waits for a call of its own (more than [`PARTS_ALONE`] followers, or a walk that does
+/// not get through, and the call handled an object before it: the section ends before it); else
+/// its followers and their movements, and a document with many goes last (the section ends after
+/// it).
+///
+/// The kernel moves the document out of the module room (the filing rule, once it lies in its
+/// channel's room), and its parts and images lie in the channel's room through it; but each of
+/// them keeps the placement of its own it was created with in the module room. So the followers'
+/// own placements in the module room end in the same order, as `alignRooms` with `from` ends them
+/// ([`crate::follow`]: a placement of its own in the channel's room first, then the remove; loose
+/// objects are placed in the channel's room and leave the module room). A follower the module
+/// cannot move (a type of another module) is passed over.
+fn fits(system: &dyn Host, run: &mut Run, id: &str, view: &Value, room: &str) -> Result<Option<(u64, Vec<Value>)>, String> {
     let n = followers(system, id, view)?;
     if n > MAX_PARTS_PLACED {
         return Ok(None);
@@ -1562,8 +1596,38 @@ fn fits(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<Opti
         run.defer = true;
         return Ok(None);
     }
+    let module = system
+        .rooms()
+        .ok()
+        .and_then(|r| r.get(crate::MODULE_ROOM).and_then(Value::as_str).map(String::from));
+    let mut ops = vec![];
+    if let Some(module) = module.filter(|m| crate::follow::has_followers(view) && crate::view::rooms_of(view).contains(m)) {
+        let began = system.millis();
+        let limit = usize::try_from(2 * MAX_PARTS_PLACED).unwrap_or(usize::MAX) + 10;
+        let mut budget = crate::follow::Budget::new(system, began, crate::follow::FOLLOW_MILLIS, limit, limit);
+        let skipped = std::cell::RefCell::new(vec![]);
+        let target = [room.to_string()];
+        let vacated = [module];
+        let rooms = crate::follow::Rooms {
+            room,
+            target: &target,
+            vacated: &vacated,
+            loose_at_document: true,
+            skip: Some(&skipped),
+            owner: None,
+        };
+        match crate::follow::follow(system, &mut budget, &mut HashSet::new(), &rooms, id, view, None)? {
+            crate::follow::Follow::Done { ops: o } => ops = o,
+            // the walk did not get through: in a call of its own, or left when it was alone
+            _ if run.section_used > 0 => {
+                run.defer = true;
+                return Ok(None);
+            }
+            _ => return Ok(None),
+        }
+    }
     run.close = n > PARTS_ALONE;
-    Ok(Some(n))
+    Ok(Some((n.max(ops.len() as u64 / 2), ops)))
 }
 
 /// What the last answer of a run reports: the final marks counted, what the last pass left open,
@@ -1731,13 +1795,15 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
                     "pass next of the previous answer unchanged, or leave it out to start from the beginning",
                 )
             })?;
-            // `only` that names no step at or after the position would end the run unseen
+            // `only` that names steps before the position would leave them out unseen
             let at = step_index(c.step);
-            if only_given && only.iter().all(|s| step_index(*s) < at) {
-                return Err(bad_param(
-                    "only",
-                    "every step named lies before the position of next",
-                    "name a step at or after the step of next, or start a new run without next",
+            let behind: Vec<&str> = only.iter().filter(|s| step_index(**s) < at).map(|s| s.name()).collect();
+            if only_given && !behind.is_empty() {
+                return Err(error(
+                    "dms.bad_params",
+                    "steps named in only lie before the position of next",
+                    json!({ "param": "only", "behind": behind,
+                            "hint": "name only steps at or after the step of next (next carries the only of its run), or start a new run without next" }),
                 ));
             }
             with_options(c, skip, only)?
@@ -2057,6 +2123,8 @@ fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Opt
     let late = |step: Step| {
         let limit = if step == Step::MovedDocuments {
             crate::follow::FOLLOW_MILLIS
+        } else if step == Step::MissingRecords || TIMED_STEPS.contains(&step) {
+            PAGING_MILLIS
         } else {
             SECTION_MILLIS
         };
@@ -2403,20 +2471,20 @@ fn channel_link(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
         run.report.channels_without_room += 1;
         return Ok(true);
     }
-    // the link makes the filing rule move the document with its parts and images
-    let Some(n) = fits(system, run, id, view)? else {
+    // the link makes the filing rule place the document into the channel's room and take it out
+    // of the module room; its parts and images lie in the channel's room through it but keep their
+    // own placements in the module room, which end in the same order ([`fits`])
+    let room = room.unwrap_or_default();
+    let Some((n, follow)) = fits(system, run, id, view, &room)? else {
         if run.defer {
             return Ok(false);
         }
         run.report.channels_too_many_parts += 1;
         return Ok(true);
     };
-    queue(
-        run,
-        id,
-        vec![json!({ "op": "link", "reference": LINK_CHANNEL, "from": id, "to": source })],
-        n,
-    );
+    let mut ops = vec![json!({ "op": "link", "reference": LINK_CHANNEL, "from": id, "to": source })];
+    ops.extend(follow);
+    queue(run, id, ops, n);
     run.report.channels_linked += 1;
     Ok(false)
 }
@@ -2442,17 +2510,19 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
     if crate::view::rooms_of(view).contains(&room) {
         return Ok(false);
     }
-    // the kernel moves the parts and images along with the document, outside the module's clock:
-    // a document with many goes in a call of its own, one with very many is left for
-    // `adoptChannel` or `file`
-    let Some(n) = fits(system, run, id, view)? else {
+    // the kernel moves the parts and images along with the document, outside the module's clock,
+    // and their own placements in the module room end in the same order ([`fits`]): a document
+    // with many goes in a call of its own, one with very many is left for `adoptChannel` or `file`
+    let Some((n, follow)) = fits(system, run, id, view, &room)? else {
         if run.defer {
             return Ok(false);
         }
         run.report.rooms_too_many_parts += 1;
         return Ok(true);
     };
-    queue(run, id, vec![json!({ "op": "place", "id": id, "room": room })], n);
+    let mut ops = vec![json!({ "op": "place", "id": id, "room": room })];
+    ops.extend(follow);
+    queue(run, id, ops, n);
     run.report.rooms_placed += 1;
     Ok(false)
 }
