@@ -424,7 +424,7 @@ fn rooms_seats_and_folders_are_declared() {
     assert_eq!(crate::KIND_CHANNEL, "dms:channel");
     assert!(
         flat.contains(
-            r#"export const folderTypes: FolderTypeDef[] = [ { type: "dms:Binder", accepts: ["dms:Document"], itemsFrom: "items", upload: "dms:intoBinder" }, ];"#
+            r#"export const folderTypes: FolderTypeDef[] = [ { type: "dms:Binder", accepts: ["dms:Document"], itemsFrom: "items", nameFrom: "name", upload: "dms:intoBinder" }, ];"#
         )
     );
     assert!(flat.contains(r#"{ name: "intoBinder", impersonates: ["system"], kernelOnly: true }"#));
@@ -441,8 +441,12 @@ fn rooms_seats_and_folders_are_declared() {
     // guard is written, but neither declared nor dispatched
     assert!(!flat.contains(r#" on: "place""#) && !flat.contains(r#" on: "remove""#));
     assert!(!flat.contains(r#"name: "guardPlacement""#));
-    // only fields the kernel's folder types and room kinds know
-    assert!(!flat.contains("nameFrom"));
+    // the binders of earlier versions are moved by the kernel's module sync (feature
+    // `folder-supertype`), from the reference and attribute `dms:Binder` no longer declares
+    let types = flat_of(include_str!("../../../i3cm/types/documents.ts"));
+    let binder = &types[types.find("export class Binder extends Folder {").unwrap()..];
+    let binder = &binder[..binder.find('}').unwrap()];
+    assert!(!binder.contains("name") && !binder.contains("items"), "{binder}");
     // the readers are the seat's: no hook on the end any more, and the carrier `system` seats
     assert!(!flat.contains(r#"end: "channelReaders""#));
     assert!(!flat.contains(r#"op: "keepReaders""#) && !flat.contains(r#"name: "keepReaders""#));
@@ -754,7 +758,10 @@ fn the_kernel_versions_agree() {
         "the WIT copy names the tag or the development line after it"
     );
     // the features the module relies on
-    assert!(module.contains(r#"kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders"]"#));
+    assert!(
+        module
+            .contains(r#"kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype"]"#)
+    );
 }
 
 /// Who each profile is meant for (`assign`, a hint for user interfaces): the readers of channels

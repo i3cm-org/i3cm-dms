@@ -591,9 +591,9 @@ export class ScanSource {
  * document needs the right to write the binder and to read the document, also when the document is
  * frozen. The filing protects nothing: whoever may delete a document deletes it, and it leaves
  * every binder. Every object shows its folders at the kernel's end `_folders` (the end `binders` of
- * a document is gone). The kernel does not move binders of earlier versions yet: it refuses to
- * install this version in a tenant that has binders (`install.supertype_changed`) until it moves
- * their `name` and `items` into the folder part (`itemsFrom` in `module.ts`). An upload into a
+ * a document is gone). The kernel's module sync moves the binders of earlier versions (kernel
+ * feature `folder-supertype`): it gives each the folder part and moves `name` and `items` into it
+ * (`itemsFrom` and `nameFrom` in `module.ts`). An upload into a
  * binder will go to `dms:intoBinder` once the kernel offers uploads into folders. Rights on
  * `dms:Binder` cover its folder part. A binder is never frozen.
  */

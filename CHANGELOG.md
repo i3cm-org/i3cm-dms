@@ -7,7 +7,7 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 ## 0.8.0-alpha.1 (unreleased)
 
 Built on the kernel's rooms with kinds, seats and folders, which no kernel release names yet:
-the package needs the kernel features `room-kinds`, `seats` and `folders` (a kernel without them
+the package needs the kernel features `room-kinds`, `seats`, `folders` and `folder-supertype` (a kernel without them
 refuses it with `module.kernel_feature_missing`); `minKernel` stays 0.13.0-beta.3 until a kernel
 release names them. What the module uses of the kernel, and what the kernel does not offer yet,
 is listed in [docs/developer/pending-kernel-api.md](docs/developer/pending-kernel-api.md). There
@@ -16,9 +16,9 @@ up the tenant first.
 
 Known limits of this pre-release (the kernel does not offer these yet):
 
-- **A tenant with binders cannot take this version:** the kernel refuses to install it
-  (`install.supertype_changed`), since it does not move existing binders into folders yet.
-  Fresh tenants and tenants without binders are not affected.
+- **No compartments in moved binders:** the kernel does not create the compartments of a folder
+  type in binders it moved from 0.7 (announced for kernel 0.13.0-beta.6); `dms:Binder` declares
+  no compartments, so nothing is missing today.
 - **No uploads into binders:** `intoBinder` is declared, but the kernel does not call it yet.
 - **Moves past `file` are not guarded:** the guard below is written, but not declared, because
   the kernel runs no hooks on `place` and `remove` yet; such moves follow the kernel's rights
@@ -42,8 +42,8 @@ Known limits of this pre-release (the kernel does not offer these yet):
   nothing. At adopted channels the field is no longer written.
 - **`dms:Binder` is a folder of the kernel** (`extends base:Folder`, same ids). `name` and `items`
   are no attributes of `dms:Binder` any more: the binder's name is the folder's `name`, its
-  documents are the folder's `items` (the kernel will move those of earlier versions over once;
-  until then a tenant with binders cannot take this version, see above). Filing into a binder protects nothing: whoever may delete a document deletes it, and
+  documents are the folder's `items`. The kernel moves the binders of earlier versions itself
+  (see "Update from 0.7"). Filing into a binder protects nothing: whoever may delete a document deletes it, and
   it leaves every binder. The reverse end `binders` of a document is gone; the kernel's end
   `_folders` (on every type) replaces it. Rights on `dms:Binder` cover the folder part.
 - **Answers without readers:** `deleteChannel` answers `{id, room}` (no `readers`);
@@ -100,6 +100,26 @@ Known limits of this pre-release (the kernel does not offer these yet):
   `sourceAdmin`.
 
 ### Update from 0.7
+
+**Binders.** Before the module's own sync and its hooks in a tenant, the kernel's module sync
+(feature `folder-supertype`) makes every existing binder a folder, frozen and deleted ones
+included: it adds the parts `base:Folder` and `base:Structure` with the same id, moves the links
+of `dms:Binder.items` into `base:Folder.items` and `dms:Binder.name` into `base:Structure.name`
+(`itemsFrom` and `nameFrom` in the module's `folderTypes`), and clears the old values in the same
+step, in pages of 500 binders. Each binder moved gets a version of the kernel's own (kind
+`migration`); a frozen binder keeps its content as it was. What changes for the data:
+
+- the order of a binder's documents is lost: a folder's items are unordered (no rank);
+- a document filed twice in one binder is filed once;
+- links to documents deleted before the update are dropped, except in frozen binders;
+- `base:Folder.items` is a weak reference: filing protects no document (as described above).
+
+The sync report names the move as `types.supertype_added` with `{objects, frozen, items, names}`
+(a dry run of the install names `objects` only). The module's code does not move binders and the
+upgrade hooks do not touch them. The step `binders` of `upgradeStock` (documents' `concerns` to
+binders, from 0.6) must have run through under 0.7, since this version no longer has it.
+
+**Readers.**
 
 The update brings the readers of 0.7 over to the seat by itself, in the lifecycle hook
 `upgradeChannels`, before any operation of the new version is answered (in sections; until it is

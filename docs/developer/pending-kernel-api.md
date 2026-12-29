@@ -2,7 +2,7 @@
 
 Version 0.8.0 of `dms` uses the kernel's rooms with kinds, seats and folders. They are on the
 kernel's development line after 0.13.0-beta.3 (features `folders`, `room-kinds` and `seats` in
-`GET /v1/version`), not yet in a kernel release. The package names the three features in
+`GET /v1/version`; the move of existing binders under `folder-supertype`), not yet in a kernel release. The package names the four features in
 `kernelFeatures`; a kernel without them refuses it (`module.kernel_feature_missing`). `minKernel`
 stays 0.13.0-beta.3 until a kernel release names the features. This page lists every interface the
 module relies on as the kernel offers it, and what the kernel does not offer yet.
@@ -45,13 +45,19 @@ seat `readers` takes persons and groups: `readsChannel` keeps the default `assig
 
 - `roomKinds: RoomKindDef[]`: `{name, title, serves: {type, via}, seats: [{name, title,
   profiles, fill, operation?, operationTitle?}]}`; `serves.via` a reference to one `base:Room`.
-- `folderTypes: FolderTypeDef[]`: `{type, accepts, itemsFrom, upload}`. `itemsFrom` and `upload`
-  are kept by the kernel for later use. Other fields are refused (`folderTypes.bad_definition`).
+- `folderTypes: FolderTypeDef[]`: `{type, accepts, itemsFrom, nameFrom, upload}`. `itemsFrom` and
+  `nameFrom` name what `dms:Binder` stored up to 0.7 (both no longer declared), for the move of
+  existing binders; `upload` is kept by the kernel for later use. Other fields are refused
+  (`folderTypes.bad_definition`).
 - `kernelOnly: true` on `intoBinder`: no hook or schedule runs it, and it is no data source.
 - `@seat("channel", "readers")` on `dms:Channel.channelReaders`, an optional list of
   `base:Carrier` (`seat.bad_derived` otherwise); `seat` from `@i3cm/lib`.
 - `dms:Binder extends Folder` (`@i3cm/base`): `name` from `base:Structure`, `items` with the
-  reverse end `_folders` on every type.
+  reverse end `_folders` on every type; `folderTypes` names `itemsFrom: "items"` and `nameFrom:
+  "name"`, which the module sync (feature `folder-supertype`) moves for existing binders: report
+  `types.supertype_added {objects, frozen, items, names}`, items unordered and each once, links to
+  documents deleted before dropped except in frozen binders, `folder.attach_room` for a binder
+  that is a room (none is).
 - Seat profiles `readsChannel` and `readsEInvoices` without a fixed room and no `data` profiles
   (`seat.profile_fixed_room` otherwise).
 - `grant` on `base:GroupMembership` at the module room for the carrier `system`, to seat.
@@ -87,7 +93,7 @@ leaves no step without the right, so the module needs no such form.
 |---|---|
 | Hooks on `place` and `remove` (refused by the module check, `hook.invalid`) | `guardPlacement` is written and tested but not declared; moves past `file` follow the kernel's rights alone, as up to 0.7 |
 | Uploads into folders | `intoBinder` is declared (`upload` of the folder type) but not called |
-| Moving existing data into a folder type (`itemsFrom`) | The kernel refuses to install this version in a tenant that has binders (`install.supertype_changed`); fresh tenants are not affected |
+| Compartments in folders moved from an earlier version (announced for 0.13.0-beta.6) | none: `dms:Binder` declares no compartments |
 | Rights of rooms without a type | not used |
 | FUSE for folders | not used |
 

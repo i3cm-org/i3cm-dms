@@ -136,10 +136,17 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 
 ## Upgrading to 0.8.0-alpha.1 (unreleased)
 
-Needs a kernel with the features `room-kinds`, `seats` and `folders` (the package is refused
-otherwise); there is no way back after the update, so back up the tenant first. A tenant with
-binders cannot take this version yet (the kernel does not move binders into folders yet); the
-step `binders` of `upgradeStock` must have run through under 0.7.
+Needs a kernel with the features `room-kinds`, `seats`, `folders` and `folder-supertype` (the
+package is refused otherwise); there is no way back after the update, so back up the tenant
+first. The step `binders` of `upgradeStock` must have run through under 0.7.
+
+Binders become folders of the kernel by themselves: the kernel's module sync moves each binder's
+documents and name into its folder part before the module's own sync, in pages of 500 (a page
+that fails fails the sync, and the next sync goes on). The sync report shows
+`types.supertype_added` with `{objects, frozen, items, names}`; a dry run of the install shows
+`objects`. The order of a binder's documents is lost, a document filed twice is filed once, and
+links to documents deleted before are dropped (except in frozen binders). Moved binders get no
+compartments (none are declared; the kernel adds compartment backfill in 0.13.0-beta.6).
 
 The readers of channels move from assignments to the seat `readers` of each channel's room by
 themselves, in the lifecycle hook `upgradeChannels` (no call of `upgradeStock` needed for them):

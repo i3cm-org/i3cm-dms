@@ -63,8 +63,11 @@ current state is:
   deleted with a whole needs the kernel's right to delete it as a whole object.
 - **Binders** are folders of the kernel (`dms:Binder extends base:Folder`): their name and
   documents are the folder's `name` and `items`; a document's folders are the kernel's end
-  `_folders`. The kernel does not move binders of earlier versions yet: it refuses this version in
-  a tenant that has binders (`install.supertype_changed`). **`intoBinder`** `{folder, ticket, filename?, mediaType?, compartment?}` →
+  `_folders`. The kernel's module sync moves the binders of earlier versions (feature
+  `folder-supertype`, `itemsFrom: "items"` and `nameFrom: "name"` in `folderTypes`): their items
+  and name go into the folder part before the module's own sync and hooks, unordered, each
+  document once, links to documents deleted before dropped (kept in frozen binders); the module
+  moves nothing itself. **`intoBinder`** `{folder, ticket, filename?, mediaType?, compartment?}` →
   `{object, readable, duplicateOf?}` (`kernelOnly`, called by the kernel for an upload into a
   binder, as `system`): the document is created in the first room of the binder where the caller
   may create documents (the reserved rooms and the rooms of channels passed over; none left: the

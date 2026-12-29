@@ -26,7 +26,9 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef, RoomKind
  * `dms:Binder` is a folder type (`folderTypes`, `extends base:Folder`), `channelReaders` is derived
  * from the seat (`@seat`, read with the host functions `seat-holders` and `may-caller`), and
  * `intoBinder` is called by the kernel only (`kernelOnly`). The kernel features `room-kinds`,
- * `seats` and `folders` gate this: a kernel without them refuses the package. `minKernel` stays at
+ * `seats` and `folders` gate this, and `folder-supertype` the move of existing binders (the
+ * module sync adds `base:Folder` over `dms:Binder` and moves their name and items): a kernel
+ * without them refuses the package. `minKernel` stays at
  * 0.13.0-beta.3 until a kernel release names these features. Not used yet, because the kernel does
  * not offer it: hooks on `place` and `remove` (the guard `guardPlacement` is written but not
  * declared; moves past `file` follow the kernel's rights alone, as up to 0.7) and uploads into
@@ -38,7 +40,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef, RoomKind
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.8.0-alpha.1", minKernel: "0.13.0-beta.3", kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.8.0-alpha.1", minKernel: "0.13.0-beta.3", kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -412,13 +414,15 @@ export const roomKinds: RoomKindDef[] = [{
 
 /**
  * `dms:Binder` is a folder type of the kernel since 0.8.0 (`extends base:Folder`), without
- * compartments: only documents are filed in it (`accepts`). `itemsFrom` names the stored
- * attribute of earlier versions; the kernel keeps it for a later move of existing data and does
- * not move it yet. `upload` names `intoBinder`, which the kernel will run for uploads into a
- * binder once it offers them.
+ * compartments: only documents are filed in it (`accepts`). `itemsFrom` and `nameFrom` name the
+ * reference and the attribute of `dms:Binder` up to 0.7: the kernel's module sync (feature
+ * `folder-supertype`) moves them into `base:Folder.items` and `base:Structure.name` of every
+ * existing binder, before the module's own sync and hooks; the module moves nothing itself.
+ * `upload` names `intoBinder`, which the kernel will run for uploads into a binder once it offers
+ * them.
  */
 export const folderTypes: FolderTypeDef[] = [
-  { type: "dms:Binder", accepts: ["dms:Document"], itemsFrom: "items", upload: "dms:intoBinder" },
+  { type: "dms:Binder", accepts: ["dms:Document"], itemsFrom: "items", nameFrom: "name", upload: "dms:intoBinder" },
 ];
 
 /** The module's own identities for its operations and hooks. */
