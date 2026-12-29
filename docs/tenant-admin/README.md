@@ -193,8 +193,8 @@ readers and documents stay as they are.
    `createScanSource` is gone.
 2. **Seat the readers at the channel's room** (since 0.8.0): the channel's room has the kind
    `dms:channel` with the seats `readers` and `einvoice`. A channel admin seats each account or
-   group with `setChannelReaders {room, seat: "readers", holder, change: "add"}` (and unseats it
-   with `change: "remove"`); the holder gets the profile `dms:readsChannel` at the room. The seat
+   group with `setChannelReaders {room, seat: "readers", holder, change: "seat"}` (and unseats it
+   with `change: "unseat"`); the holder gets the profile `dms:readsChannel` at the room. The seat
    `einvoice` (profile `dms:readsEInvoices`, accounts only) is granted directly. An agent a person
    invited seats no one. `channelReaders` shows the seat's holders and cannot be linked any more.
    Up to 0.7 readers were linked at `channelReaders` and the module's carrier `readers` made
