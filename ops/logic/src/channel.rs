@@ -1839,8 +1839,8 @@ pub fn dms_room_checked(host: &dyn Host, room: &str) -> Result<bool, String> {
 /// to the kernel, gets the kernel's refusal (its rights check asks `write` on the holder's type,
 /// which such a caller lacks).
 ///
-/// On `delete` a channel with readers is refused for anyone but the module's carriers (it goes
-/// through `deleteChannel`); a channel deleted as a part of a whole (`deletedWith`) is never left
+/// On `delete` a channel the module made is refused for anyone but the module's carriers (it goes
+/// through `deleteChannel`, which deletes its room with it); a channel deleted as a part of a whole (`deletedWith`) is never left
 /// to the kernel, which checks the rights on the whole only ([`guard_delete_with_whole`]).
 ///
 /// One exception for creates: the carrier of another module (`base:Registered` key

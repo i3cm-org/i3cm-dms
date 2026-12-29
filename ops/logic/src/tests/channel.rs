@@ -4027,3 +4027,107 @@ fn the_call_that_moves_a_channel_only_relinks_it() {
     assert_eq!(out["rehomed"], true, "{out}");
     assert!(movements(&system).is_empty());
 }
+
+// ---------------------------------------------------------------------------------------------
+// guardChannel on the delete of a channel deleted with a whole (`deletedWith`)
+
+/// The carrier `system` for the cascade tests: the module room, the room of a channel the module
+/// made (`ROOM`, directly under it) and an adopted channel's room elsewhere (`room-mail`).
+fn cascade_system(channels: Vec<Value>) -> Fake {
+    let mut views = channels;
+    views.push(json!({ "id": ROOM, "types": [{ "type": "base:Room" }], "references": { "parent": ["room-dms"] } }));
+    views.push(json!({ "id": "room-mail", "types": [{ "type": "base:Room" }], "references": { "parent": ["room-mailboxes"] } }));
+    let mut f = system_with(views);
+    f.rooms = json!({ "dms": "room-dms" });
+    f
+}
+
+fn deleter(me: &str, may: &[&str]) -> Fake {
+    Fake {
+        me: me.into(),
+        may: may.iter().map(|a| a.to_string()).collect(),
+        ..Fake::default()
+    }
+}
+
+fn cascade_carriers() -> Vec<String> {
+    vec!["acct-dms-system".to_string(), "acct-dms-rooms".to_string()]
+}
+
+fn deleted_with_whole() -> Value {
+    json!({ "phase": "before", "on": "delete", "type": "dms:Channel", "id": CH, "deletedWith": "w-folder",
+            "op": { "op": "delete", "id": "w-folder" } })
+}
+
+/// A channel the module made, deleted with a whole (the kernel runs its delete hooks with
+/// `deletedWith` and checks the rights on the whole only): refused for every caller but the
+/// module's carriers, also for one who may delete it (it goes through `deleteChannel`, which
+/// deletes its room with it). An adopted channel goes only with the kernel's right to delete it as
+/// a whole object (`may(id, "delete")`), never with a right on one type of it; a hook without the
+/// part's id refuses. Deleted by name, a stranger is left to the kernel at an adopted channel.
+#[test]
+fn a_channel_deleted_with_a_whole_is_refused() {
+    let p = deleted_with_whole();
+    let made = cascade_system(vec![channel(CH, "C", "folder", "active", Some(ROOM))]);
+    let clerk = deleter("acct-clerk", &["delete@dms:Document"]);
+    let admin = deleter("acct-root-admin", &["write@dms:Channel", "delete"]);
+    for caller in [&clerk, &admin, &deleter("acct-stranger", &[])] {
+        let e = guard_channel(caller, &made, &cascade_carriers(), &p).unwrap_err();
+        assert!(
+            e.contains("\"dms.channel_managed\"") && e.contains("deleteChannel"),
+            "{}: {e}",
+            caller.me
+        );
+    }
+    assert!(guard_channel(&deleter("acct-dms-system", &[]), &made, &cascade_carriers(), &p).is_ok());
+    // a channel whose view lists readers (derived from the seat) counts as made by the module
+    let mut seated = channel(CH, "C", "folder", "active", Some("room-mail"));
+    seated["references"]["channelReaders"] = json!(["g1"]);
+    let e = guard_channel(&admin, &cascade_system(vec![seated]), &cascade_carriers(), &p).unwrap_err();
+    assert!(e.contains("\"dms.channel_managed\""), "{e}");
+    // adopted: only with the right to delete the channel as a whole object
+    let adopted = cascade_system(vec![channel(CH, "C", "mailbox", "active", Some("room-mail"))]);
+    let e = guard_channel(&clerk, &adopted, &cascade_carriers(), &p).unwrap_err();
+    assert!(e.contains("\"rights.denied\""), "{e}");
+    assert!(guard_channel(&admin, &adopted, &cascade_carriers(), &p).is_ok());
+    let facet = deleter("acct-mail", &["delete@mail:Mailbox", "delete@dms:Channel"]);
+    assert!(guard_channel(&facet, &adopted, &cascade_carriers(), &p).is_err());
+    let owner = deleter("acct-mail", &["delete@mail:Mailbox", "delete"]);
+    assert!(crate::channel::guard_delete_with_whole(&owner, &adopted, &cascade_carriers(), &p).is_ok());
+    // without the part's id: refused, the operation's id (the whole) does not stand in
+    let mut no_id = p.clone();
+    no_id.as_object_mut().unwrap().remove("id");
+    assert!(guard_channel(&admin, &adopted, &cascade_carriers(), &no_id).is_err());
+    // deleted by name (no `deletedWith`, or an empty one): unchanged
+    let mut named = p.clone();
+    named.as_object_mut().unwrap().remove("deletedWith");
+    named["op"]["id"] = json!(CH);
+    assert!(guard_channel(&clerk, &adopted, &cascade_carriers(), &named).is_ok());
+    named["deletedWith"] = json!("");
+    assert!(guard_channel(&clerk, &adopted, &cascade_carriers(), &named).is_ok());
+    // a channel admin who reads the channel the module made is refused by name as before
+    let reading = deleter("acct-root-admin", &["write@dms:Channel", "delete"]).with(CH, channel(CH, "C", "folder", "active", Some(ROOM)));
+    let e = guard_channel(&reading, &made, &cascade_carriers(), &named).unwrap_err();
+    assert!(e.contains("\"dms.channel_managed\""), "{e}");
+}
+
+/// A hidden channel deleted with a whole: no carrier reads it (`object.not_found`), and the hook
+/// runs all the same; it refuses, also for a caller who may delete it. Another failed read is
+/// returned as it is. Deleted by name, a channel the carrier does not find is the kernel's.
+#[test]
+fn a_hidden_channel_deleted_with_a_whole_is_refused() {
+    let p = deleted_with_whole();
+    let admin = deleter("acct-root-admin", &["write@dms:Channel", "delete"]);
+    let hidden = cascade_system(vec![]);
+    let e = guard_channel(&admin, &hidden, &cascade_carriers(), &p).unwrap_err();
+    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["error_id"], "rights.denied", "{e}");
+    let mut failing = cascade_system(vec![channel(CH, "C", "mailbox", "active", Some("room-mail"))]);
+    failing.fail_get = vec![CH.into()];
+    let e = guard_channel(&admin, &failing, &cascade_carriers(), &p).unwrap_err();
+    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["error_id"], "kernel.unavailable", "{e}");
+    // by name
+    let direct = json!({ "phase": "before", "on": "delete", "type": "dms:Channel", "id": CH, "op": { "op": "delete", "id": CH } });
+    assert!(guard_channel(&admin, &hidden, &cascade_carriers(), &direct).is_ok());
+    let e = guard_channel(&admin, &failing, &cascade_carriers(), &direct).unwrap_err();
+    assert!(e.contains("kernel.unavailable"), "{e}");
+}
