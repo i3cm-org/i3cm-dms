@@ -339,7 +339,7 @@ fn seated(f: &Fake, room: &str) -> Vec<String> {
 /// reader loses access in between. A `dms:sourceReader` (it has had no rights since 0.7.0-alpha.12,
 /// whoever made it), assignments of another origin, at a room the module did not make, or of a
 /// holder the carrier does not read are left and counted. Groups stay groups. A later update from 0.8
-/// converts a live `dms:channelReader` made by hand since (it keeps its rights, so the seat keeps
+/// to a higher version converts a live `dms:channelReader` made by hand since (it keeps its rights, so the seat keeps
 /// who reads), but still no `dms:sourceReader`.
 #[test]
 fn the_readers_of_earlier_versions_hold_the_seat_after_the_upgrade() {

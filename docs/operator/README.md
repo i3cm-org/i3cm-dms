@@ -55,7 +55,7 @@ render and unpack documents.
 | 0.7.0-alpha.30 (pre-release) | **0.13.0-beta.3 or later** (`minKernel` 0.13.0-beta.3 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.31 (pre-release) | **0.13.0-beta.3 or later** (`minKernel` 0.13.0-beta.3 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.32 (pre-release) | **0.13.0-beta.3 or later** (`minKernel` 0.13.0-beta.3 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
-| 0.8.0-alpha.1 (unreleased) | **0.13.0-beta.5 or later** (`minKernel` 0.13.0-beta.5 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype` and `query-room`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.8.0-alpha.1 (pre-release) | **0.13.0-beta.5 or later** (`minKernel` 0.13.0-beta.5 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype` and `query-room`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -135,7 +135,7 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
-## Upgrading to 0.8.0-alpha.1 (unreleased)
+## Upgrading to 0.8.0-alpha.1
 
 Needs kernel 0.13.0-beta.5 or later, with the features `room-kinds`, `seats`, `folders`,
 `folder-supertype` and `query-room` (the package is refused otherwise): upgrade the kernel first; there is no way back after the update, so back up the tenant
@@ -161,14 +161,18 @@ throughout; groups stay groups. Under 0.7 a link at `channelReaders`, or an entr
 source's former list, granted nothing by itself: a reader named only so is not seated. **Before
 the update, review the channels' readers:** a reader linked at a channel without a reader
 assignment of its own at its room is not seated (it may still read through a group); seat it
-afterwards with `dms:setChannelReaders` if it should. Every activation and update converts the
-live assignments of `dms:channelReader` at a channel's room (they keep their rights, so this
-keeps who reads), also one made by hand under 0.8. The hook works in sections of at most 20
+afterwards with `dms:setChannelReaders` if it should. The hook converts the live assignments of
+`dms:channelReader` at a channel's room whenever it runs (they keep their rights, so this keeps
+who reads): on an activation and on every update to a higher version, not on a sync of the same
+version. **Do not assign `dms:channelReader` by hand after the update;** seat readers with
+`dms:setChannelReaders`. Such an assignment grants reading past the seat, is missing from
+`channelReaders`, and is converted only at the next update to a higher `dms` version. The hook works in sections of at most 20
 channels or assignments, each ending after about 4 seconds.
 
 **Do not install a newer `dms` version while the update is pending** (operations answer
-`module.upgrade_pending`): sync the same version again until the update is done. The kernel
-passes the newer version's update the version it recorded last, and from 0.7.0-alpha.12 on the
+`module.upgrade_pending`): sync the same version again: the kernel then continues a hook that stopped between sections,
+and, when a section was refused (the sync is rolled back and the version stays unrecorded), runs
+the update again from the version recorded before. The kernel passes the newer version's update the version it recorded last, and from 0.7.0-alpha.12 on the
 update no longer converts `dms:sourceReader`; an update that stopped before its readers phase
 from an earlier version would leave those readers unseated.
 

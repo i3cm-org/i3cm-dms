@@ -2145,9 +2145,10 @@ impl Kinds {
 ///    assignment ends, so no reader loses access in between.
 ///
 /// The update keeps exactly who reads: nobody loses reading, nobody gains it. A live
-/// `dms:channelReader` at a channel's room keeps its rights, so converting it keeps who reads on
-/// any run: every activation and update converts them (also one that follows an update that
-/// stopped before it was done). `dms:sourceReader` is converted only from before 0.7.0-alpha.12
+/// `dms:channelReader` at a channel's room keeps its rights, so converting it keeps who reads
+/// whenever the hook runs: on every activation and on every update to a higher version (also one
+/// that follows an update that stopped before it was done; the kernel does not run the hook for a
+/// sync of the same version). `dms:sourceReader` is converted only from before 0.7.0-alpha.12
 /// (`from`), the last versions in which it granted reading.
 ///
 /// Works in sections: the scan sources in pages of [`PAGE`], channels and assignments in pages of

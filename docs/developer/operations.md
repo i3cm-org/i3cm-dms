@@ -5,7 +5,7 @@
 
 ## Since 0.8.0: rooms with kinds, seats and folders
 
-Version 0.8.0 (unreleased, `0.8.0-alpha.1`) moves the module onto the kernel's rooms with kinds,
+Version 0.8.0 (since `0.8.0-alpha.1`) moves the module onto the kernel's rooms with kinds,
 seats and folders. Where the sections below still describe readers as links, the step `binders`,
 `readers` or `sourceAssignments` of `upgradeStock`, or `Binder.items`, they describe 0.7; the
 current state is:
@@ -31,15 +31,18 @@ current state is:
   when the agent lacks `create@dms:Channel`) and sends no order. Seating twice or unseating a
   holder not seated writes nothing. The answer is `{channel, readers, readerCount}`: the seat's
   holders after the change that the caller may read (`may-caller(holder, read)`), and the number
-  of all of them. The seat `einvoice` (accounts, profile `readsEInvoices`) is
+  of all of them. The filter matters only for a caller who may write the channel without the
+  profile `dms:channelAdmin` (that profile reads `base:Carrier` at the root, so all holders). The seat `einvoice` (accounts, profile `readsEInvoices`) is
   granted directly by an administrator (`POST /v1/rooms/{id}/seats/einvoice/holders`).
 - **`createChannel`** creates the room with `kind: "dms:channel"`. **`upgradeChannels`** (the
   lifecycle hook, on `activate` and `upgrade`) brings the readers of 0.7 over to the seat after
   the phase that makes scan sources channels. Its rule: **the update keeps exactly who reads,
   nobody loses reading, nobody gains it.** Under 0.7 only an assignment made a reader read; a
   link at `channelReaders` or an entry of a former list granted nothing. A live
-  `dms:channelReader` keeps its rights, so every `activate` and `upgrade` converts it (also after
-  an update that stopped and a newer version installed meanwhile); `dms:sourceReader` only on an
+  `dms:channelReader` keeps its rights, so the hook converts it whenever it runs: on `activate`
+  and on every `upgrade` (the kernel runs `upgrade` only for a higher version, not for a sync of
+  the same version; an assignment made by hand after the update is converted at the next higher
+  version, and until then grants reading past the seat and is missing from `channelReaders`); `dms:sourceReader` only on an
   `upgrade` whose `from` (the version the kernel recorded) lies before 0.7.0-alpha.12, the last in
   which it granted reading (to every holder). Phases:
   - phase `kinds` (pages of 20 channels): the room of every channel the module made (directly

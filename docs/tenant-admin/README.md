@@ -219,9 +219,11 @@ readers and documents stay as they are.
    deactivated account, an invited agent's account, a seat group, or one the seat did not take).
    Such a holder keeps reading
    through its assignment until an administrator ends it (unseating does not end it;
-   `deleteChannel` ends the module's own ones at the channel's room). Every activation and update
-   converts the live assignments of `dms:channelReader` at a channel's room, also one made by
-   hand under 0.8: it keeps its rights until then, so this keeps who reads. The update's own counts show nowhere (the kernel does not keep a
+   `deleteChannel` ends the module's own ones at the channel's room). **Do not assign
+   `dms:channelReader` by hand after the update;** seat readers with `setChannelReaders`. Such an
+   assignment grants reading past the seat and is missing from `channelReaders` until the next
+   update of `dms` to a higher version converts it (a sync of the same version runs no update).
+   The update's own counts show nowhere (the kernel does not keep a
    lifecycle hook's answer): find these as the assignments of `dms:channelReader` or
    `dms:sourceReader` still there after the update (`GET /v1/types/base:Assignment/objects?where=profile
    in ('dms:channelReader', 'dms:sourceReader')`); seat their holders by hand where they belong,

@@ -4,7 +4,7 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
-## 0.8.0-alpha.1 (unreleased)
+## 0.8.0-alpha.1 (2026-12-29)
 
 Built on the kernel's rooms with kinds, seats and folders: **needs kernel 0.13.0-beta.5 or
 later** (`minKernel` 0.13.0-beta.5; an earlier kernel refuses the package with
@@ -151,12 +151,17 @@ The update brings the readers of 0.7 over to the seat by itself, in the lifecycl
 `upgradeChannels`, before any operation of the new version is answered (in sections; until it is
 done the module answers `module.upgrade_pending`). No reader loses access in between: a former
 assignment ends only after its holder holds the seat, and the orders of a section commit
-together. A live `dms:channelReader` keeps its rights, so the hook converts it on every activation
-and update (also after an update that stopped before it was done and a newer version installed
-meanwhile); `dms:sourceReader` only on an update from a version before 0.7.0-alpha.12 (the
-kernel's `from`), the last in which it granted reading. **Do not install a newer version while
-the module answers `module.upgrade_pending`:** sync the same version again until the update is
-done, otherwise the newer version's update no longer converts `dms:sourceReader`.
+together. A live `dms:channelReader` keeps its rights, so the hook converts it whenever it runs:
+on an activation and on every update to a higher version (the kernel runs no hook for a sync of
+the same version); `dms:sourceReader` only on an update from a version before 0.7.0-alpha.12
+(the kernel's `from`), the last in which it granted reading. **Do not assign `dms:channelReader`
+by hand after the update** (seat readers with `setChannelReaders`): such an assignment grants
+reading past the seat, is missing from `channelReaders`, and is converted only at the next update
+to a higher version. **Do not install a newer version while the module answers
+`module.upgrade_pending`:** sync the same version again: the kernel then continues a hook that stopped between sections,
+and, when a section was refused (the sync is rolled back and the version stays unrecorded), runs
+the update again from the version recorded before; a newer version's update no longer converts
+`dms:sourceReader`.
 
 1. For each channel the module made (its room directly under the module room, not frozen) whose
    room has no kind yet: the accounts and groups its `channelReaders` linked, and the former list
