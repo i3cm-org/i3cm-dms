@@ -111,7 +111,7 @@ below it. Profiles are assigned by a tenant administrator
 | `dms:clerk` | admin, and ingest with `file` | read, write, create and delete documents and binders; edit and delete images; read rooms; read the records the module keeps for later processing and the failure marks of the upgrade. Calls `file`, `retry`, `alignRooms`; in the module room also `sweepRecords` and `upgradeStock`. |
 | `dms:sourceAdmin` | admin | **deprecated since 0.7.0-alpha.3**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelAdmin`); not to be assigned, replace its assignments by `channelAdmin`. Up to 0.7.0-alpha.2 it read, wrote and created scan sources (`createScanSource`) |
 | `dms:reader` | reading | read documents, images and binders, and the deprecated scan sources |
-| `dms:sourceReader` | reading | **deprecated since 0.7.0-alpha.3**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelReader`); `upgradeStock` replaces its assignments at the rooms of channels by `channelReader`. Up to 0.7.0-alpha.2 it was assigned at a scan source's room and read the scan source too |
+| `dms:sourceReader` | reading | **deprecated since 0.7.0-alpha.3**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelReader`); up to 0.7 `upgradeStock` replaced its assignments at the rooms of channels by `channelReader`, since 0.8.0 the update seats the holders of those the module made. Up to 0.7.0-alpha.2 it was assigned at a scan source's room and read the scan source too |
 | `dms:channelAdmin` (since 0.6.0-alpha.1) | admin | replaces `sourceAdmin`: read, write and create channels in the module room (scanners too); needed for `createChannel` and `setChannelState`. Since 0.6.0-alpha.2 it is the profile that names a channel's readers (which grants them) and deletes channels, through `deleteChannel` only; it is recognised by `create@dms:Channel` at the module room. Since 0.8.0 it seats a channel's readers through `setChannelReaders` instead and reads the rooms in the module room (the channels' rooms with their seats). Up to 0.7.0-alpha.2 it also created and deleted scan sources (`createScanSource`, `deleteScanSource`, both gone). |
 | `dms:channelReader` (since 0.6.0-alpha.1) | reading | **deprecated since 0.8.0** (replaced by the seat `readers` and its profile `readsChannel`; the update to 0.8 seats its holders and ends the assignments at channels' rooms): read documents, images and the channel, assigned at a channel's room (since 0.7.0-alpha.3 at a scanner's room too). `dms:reader` does not read channels (they carry the ingesters' error texts and refused items). |
 | `dms:intakeResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the inbound channels (section 3.3): reads channels wherever they lie (also adopted channels outside the module room) and the accounts and groups named as readers; writes a channel's name, description, location and `state` (directly, or through `setChannelState`, which also ends the run of errors): it reports, pauses and retires channels. Since 0.6.0-alpha.2 it does not name readers: naming a reader grants it the reader profile, which is for channel admins (`dms.channel_managed`). Room, `kind`, `ingestTypes` and `ingestRooms` are written by the module only: writing them is refused with `dms.channel_managed`. |
@@ -1389,7 +1389,11 @@ that are not frozen (section [3.3](#33-channels)); the report counts them in
 not in this operation. A document whose source is no channel (a scan source frozen before 0.6)
 is counted in `channels.sourceNotChannel` and in `unmigratable`.
 
-**Since 0.6.0-alpha.2:** two further steps. `readers` names, at every channel with a room made by
+**Since 0.8.0 the steps `binders`, `readers` and `sourceAssignments` and the report
+`deprecatedProfiles` are gone** (the kernel's module sync moves the binders, the lifecycle hook
+`upgradeChannels` the readers); what this section says of them describes the versions up to 0.7.
+
+**Since 0.6.0-alpha.2 (up to 0.7):** two further steps. `readers` names, at every channel with a room made by
 `dms`, the readers its scan source kept (`readers` of 0.5) at `channelReaders` and unlinks them
 from the former list in the same order (a move, done once), and gives every reader without its
 assignment one (`readers.channels` looked at, `readers.granted` made, counted after the order went
@@ -1429,7 +1433,7 @@ empties the old fields and turns `failing` into `active`, in one order. Counted 
 `channelFaults`: `channels` (looked at), `faults`, `rejectedCases` (attached), `activated`. A run
 over a stock in step writes nothing.
 
-**Since 0.7.0-alpha.3:** a step `sourceAssignments`, after `readers`, replaces each assignment of
+**Since 0.7.0-alpha.3 (up to 0.7):** a step `sourceAssignments`, after `readers`, replaces each assignment of
 the deprecated `dms:sourceReader` at the room of a channel made by `dms` that is not frozen by one
 of `dms:channelReader`: it links the holder at the channel's `channelReaders`, and the module's
 hook makes the new assignment and ends the old one (made by the module or by hand). Assignments of
@@ -1439,8 +1443,8 @@ agent or a rule), are left and listed as unmigratable. Counted in `sourceAssignm
 `assignments` (looked at), `replaced` (after the order went through), `admin`, `left`. A second
 run writes nothing.
 
-**Since 0.7.0-alpha.12:** both deprecated profiles give no rights, and the last answer of a run
-has `deprecatedProfiles: {sourceReader, sourceAdmin, ids?}`: the assignments of the two profiles
+**Since 0.7.0-alpha.12:** both deprecated profiles give no rights, and (up to 0.7) the last answer of a run
+had `deprecatedProfiles: {sourceReader, sourceAdmin, ids?}`: the assignments of the two profiles
 still there (counted as the module's carrier sees them) and `ids`, the first 50 of them the caller
 can read; one the caller cannot read is counted, not listed. In the same way `unmigratableIds`
 lists no assignment the caller cannot read (still counted in `unmigratable`). The count belongs to the step that

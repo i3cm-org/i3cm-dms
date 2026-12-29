@@ -100,13 +100,17 @@ The reference documentation is in [docs/](docs/README.md):
   keeps them; renderers and unpackers lock them.
 - `dms:Rendition` and `dms:UnpackAttempt`, the records attached to documents by
   earlier versions, are read only.
-- `dms:Binder` holds its documents in `items` (`Ref<Document, "binders">[]`), a
-  datum of the binder: filing a document into a binder is a `link` at
-  `dms:Binder.items`, which needs the right to write the binder and to read the
-  document, also a frozen one; the binder gets a new version, the document does
-  not. Each document shows its binders at the end `binders`. Earlier versions
-  filed through the document's `concerns`; `upgradeStock` moves those links
-  to `items` (see [Upgrading from 0.4](#upgrading-from-04)).
+- `dms:Binder` is a folder of the kernel (since 0.8.0, `extends base:Folder`):
+  its documents are the folder's `items` (a weak reference) and its name the
+  folder's `name`. Filing a document into a binder is a `link` at
+  `base:Folder.items`, which needs the right to write the binder and to read
+  the document, also a frozen one; the binder gets a new version, the document
+  does not. Each document shows its folders at the kernel's end `_folders`. A
+  right on `base:Folder` covers the binders' `items` and `name` too (refiling
+  and renaming; it makes no clerk). Up to 0.7 a binder held its documents in
+  `dms:Binder.items` (end `binders`), and earlier versions filed through the
+  document's `concerns`, which `upgradeStock` moved to `items` up to 0.7 (see
+  [Upgrading from 0.4](#upgrading-from-04)).
 - `concerns`, `source` and `duplicateOf` are data of the document: linking
   needs the right to write the document, and the kernel checks it. The module
   adds no hook.
@@ -140,7 +144,7 @@ or above. The full table is in
 |---|---|
 | `reader` | reads documents, images, binders and the deprecated scan sources |
 | `clerk` | `reader`, plus writing, creating and deleting documents and binders, writing and deleting images (it creates none); puts documents into binders (`items`), frozen ones too; files documents into rooms through `file` (no `place` or `remove` of its own); reads rooms; reads the records and failure marks in `dms-work` and starts work again through `retry`; clears orphaned records with `sweepRecords` |
-| `sourceReader` | deprecated since 0.7.0-alpha.3, do not assign: no rights since 0.7.0-alpha.12 (before, those of `channelReader`); `upgradeStock` replaces its assignments and counts what is left |
+| `sourceReader` | deprecated since 0.7.0-alpha.3, do not assign: no rights since 0.7.0-alpha.12 (before, those of `channelReader`); up to 0.7 `upgradeStock` replaced its assignments and counted what was left, since 0.8.0 the update seats the holders of those the module made |
 | `renderer` | reads documents and images everywhere, reads and writes rendering records, `derive` on documents; results only through `render` |
 | `unpacker` | reads documents everywhere, reads and writes unpacking records, `derive` on documents; parts only through `addParts` and `finishUnpack` |
 | `importer` | creates documents in the module room and so in the rooms of the module's channels (documents come into those rooms only through `channel` in `import`); reads nothing |
@@ -153,9 +157,13 @@ or above. The full table is in
 seats each account or group with `setChannelReaders`; `channelReaders` shows the
 seat's holders and is read only. Up to 0.7 a channel admin linked readers at
 `channelReaders`, and the module assigned `dms:channelReader` at the channel's
-room and ended it when the reader was removed; the update to 0.8 seats those
-readers by itself. Up to 0.7.0-alpha.2 the readers of a scan source held
-`dms:sourceReader` there; `upgradeStock` replaces those assignments (see
+room and ended it when the reader was removed; the update to 0.8 seats the
+holders of those assignments by itself, keeping exactly who reads (a reader
+only linked, without an assignment, did not read and is not seated). Only the
+module seats; an administrator who may grant memberships at the room can also
+unseat, and a holder may leave on its own. Up to 0.7.0-alpha.2 the readers of
+a scan source held `dms:sourceReader` there; up to 0.7 `upgradeStock` replaced
+those assignments (see
 [docs/operator/](docs/operator/README.md#upgrading-to-070-alpha3)).
 
 - An assignment **without `room`** acts at the placeholder room `dms-nobody`

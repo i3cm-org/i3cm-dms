@@ -265,9 +265,11 @@ impl Guest for Dms {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
                     dms_logic::on_unpack_detached(&Kernel(&system), &params, &now())
                 }
+                // the reader assignments the upgrade kept at the room are ended as `readers`
                 "deleteChannel" => {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
-                    dms_logic::delete_channel(&caller, &Kernel(&system), &params)
+                    let readers = conn.impersonate(CARRIER_READERS)?;
+                    dms_logic::delete_channel(&caller, &Kernel(&system), &Kernel(&readers), &params)
                 }
                 // the operation of the seat `readers` of a channel's room: seats and unseats as `system`
                 "setChannelReaders" => {

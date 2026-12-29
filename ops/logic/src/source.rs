@@ -163,12 +163,15 @@ fn has_credentials(location: &str) -> bool {
 ///
 /// The order detaches the module's own task of a channel with a fault (with it go the marks `tasks`
 /// 0.8 puts on an open task, which the carrier may not delete), then deletes the channel and its
-/// room; the seats of the room and their memberships end with the room. An assignment someone made
-/// directly at the room makes the deletion of the room fail with the kernel's refusal: nothing is
-/// deleted then. The room of a
+/// room; the seats of the room and their memberships end with the room. Assignments, groups and
+/// memberships at the room do not stop its deletion (the kernel does not count them as objects
+/// left in the room) and end with it. Before that, in the same order, the module's own assignments
+/// of `dms:channelReader` and `dms:sourceReader` at the room that the upgrade to 0.8 kept are ended
+/// as the carrier `readers` ([`crate::seats::module_assignments_at`]), so that none outlives its
+/// channel. The room of a
 /// scan source without `channelRoom` is taken from its `room` only when that room names this
 /// source at `scanSource` and no channel links it.
-pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+pub fn delete_channel(caller: &dyn Host, system: &dyn Host, readers: &dyn Host, params: &Value) -> Result<Value, String> {
     let what = "channel";
     let id = required(params, "id", "give the id of the channel")?;
     let not_found = || crate::not_found(id);
@@ -272,6 +275,14 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> R
     if let Some(r) = &room {
         // the room too, read first: a task part someone attached to it goes before its delete
         ops.extend(crate::task::read_delete_ops(system, r)?);
+    }
+    // the reader assignments of 0.7 the upgrade kept at the room end first, in the same open order
+    // (a refusal of the delete below aborts them too)
+    if let Some(r) = &room {
+        let kept = crate::seats::module_assignments_at(readers, r)?;
+        if !kept.is_empty() {
+            readers.order(&Value::Array(kept.iter().map(|a| json!({ "op": "delete", "id": a })).collect()))?;
+        }
     }
     system
         .order(&Value::Array(ops))

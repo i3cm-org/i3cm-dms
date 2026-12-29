@@ -334,14 +334,15 @@ export const profiles: ProfileDef[] = [
   /**
    * Deprecated since 0.8.0: the profile of the module's carrier `readers`, which made and ended the
    * assignments of `channelReader` up to 0.7 (hook `keepReaders`, gone). Since 0.8.0 only the
-   * upgrade hook `upgradeChannels` acts as that carrier: it reads the assignments of
-   * `channelReader` and `sourceReader` (a query on `profile`) and ends each one
-   * once its holder holds the seat `readers` of the channel's room. It also reads the part
+   * upgrade hook `upgradeChannels` and `deleteChannel` act as that carrier: the hook reads the
+   * assignments of `channelReader` and `sourceReader` (a query on `profile`) and ends each one
+   * once its holder holds the seat `readers` of the channel's room; `deleteChannel` ends the
+   * module's own ones the update kept at the channel's room. It also reads the part
    * `base:Account` of the holders (`deactivated`): a deactivated account is not seated, its
    * assignment stays. Both stay declared until they are retired with `channelReader`.
    */
   { name: "readerGrantor", assign: "account",
-    selfService: "held only by the module's carrier, which ends the reader assignments of earlier versions in the upgrade hook once their holders hold the seat readers",
+    selfService: "held only by the module's carrier, which ends the reader assignments of earlier versions in the upgrade hook once their holders hold the seat readers, and with their channel in deleteChannel",
     rights: [
     { sign: "+", art: ["grant", "read"], types: ["base:Assignment"], room: "root" },
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"], room: "root" },
@@ -390,15 +391,18 @@ export const profiles: ProfileDef[] = [
 /**
  * The kind of the rooms the module makes for its channels (`createChannel`), since 0.8.0. Not a
  * folder: only the filing rule fills the room, and the channel's view shows its documents. Seats:
- * - `readers`: accounts and groups that read the channel (`readsChannel`), seated and unseated only
- *   by the module through `setChannelReaders {room, seat, holder, change}`, which checks that the
- *   caller is a channel admin and reads the holder; `channelReaders` of the channel shows them;
+ * - `readers`: accounts and groups that read the channel (`readsChannel`), seated only by the
+ *   module through `setChannelReaders {room, seat, holder, change}`, which checks that the caller
+ *   is a channel admin who may write the channel and reads the holder (`fill` governs seating
+ *   only: an administrator who may grant memberships at the room unseats too, and a holder may
+ *   leave); `channelReaders` of the channel shows them;
  * - `einvoice`: accounts of drones that read e-invoices (`readsEInvoices`), seated by whoever may
  *   grant at the room.
  * The upgrade hook `upgradeChannels` gives the rooms of the channels of earlier versions the kind,
- * once, and seats their readers of earlier versions (`channelReaders` up to 0.7, the assignments
- * of `channelReader` and `sourceReader` at the room), ending those assignments after the seat is
- * held; rooms of adopted channels belong to their module and get none.
+ * once, and seats the readers of earlier versions (the holders of the assignments of
+ * `channelReader`, and of `sourceReader` the module made, at the room; a link at `channelReaders`
+ * alone granted nothing and is not seated), ending those assignments after the seat is held; rooms
+ * of adopted channels belong to their module and get none.
  */
 export const roomKinds: RoomKindDef[] = [{
   name: "channel",
@@ -610,7 +614,7 @@ export const operations: OperationDef[] = [
    * assignments as `readers`
    */
   { name: "upgradeChannels", hookOnly: true, impersonates: ["rooms", "readers"] },
-  { name: "deleteChannel", impersonates: ["system"] },
+  { name: "deleteChannel", impersonates: ["system", "readers"] },
   /** the operation of the seat `readers` of a channel's room: seats and unseats as `system` */
   { name: "setChannelReaders", impersonates: ["system"] },
   /** the upload into a binder: called by the kernel only, with the caller in the context */

@@ -52,6 +52,9 @@ pub const MAX_INGEST: usize = 10;
 pub const MAX_LISTED: usize = 1000;
 /// Channels read per query in `myChannels` and scan sources per section of the upgrade hook.
 const PAGE: u32 = 100;
+/// Channels and assignments per section of the phases `kinds` and `readers` of `upgradeChannels`:
+/// each costs several reads and orders, so a section stays short.
+const UPGRADE_PAGE: u32 = 20;
 /// The most pages `myChannels` reads.
 const MAX_PAGES: usize = 100;
 /// Frozen scan sources listed by id in the upgrade hook's answer.
@@ -1754,7 +1757,8 @@ pub fn deleted_with_a_whole(params: &Value) -> bool {
 /// "delete")`: `*` or a type it has carried since its creation, so also the module that owns an
 /// adopted channel; never a facet attached later; `false` for an object the caller cannot see).
 ///
-/// A channel the module made (its room lies directly under the module room) is refused with
+/// A channel the module made ([`made_by_dms`]: its room lies directly under the module room or has
+/// the kind `dms:channel`) is refused with
 /// `dms.channel_managed` (it goes through `deleteChannel`, which deletes its room with it), anyone
 /// else with `rights.denied`: also a channel the carrier does not find (a hidden part, which no
 /// carrier reads) and a hook without the part's `id`. Any other failed read is returned.
@@ -1785,17 +1789,24 @@ pub fn guard_delete_with_whole(caller: &dyn Host, system: &dyn Host, carriers: &
     if caller.may(id, "delete")? { Ok(json!({})) } else { Err(denied()) }
 }
 
-/// Whether the channel `view` is one the module made: its one room lies directly under the module
-/// room, or the kernel derives readers for it (they come from the seat `readers` of a room of the
-/// kind `dms:channel`). A failed read of the room is an error.
+/// Whether the channel `view` is one the module made, decided by its room alone: the room lies
+/// directly under the module room, or it has the kind `dms:channel` (only the module's carrier sets
+/// that kind). The channel's `channelReaders` do not count: links of earlier versions may stand at
+/// any channel. A channel without a room is no channel the module made; a failed read of the room
+/// is an error.
 fn made_by_dms(system: &dyn Host, view: &Value) -> Result<bool, String> {
-    if !listed(view, crate::END_CHANNEL_READERS).is_empty() {
-        return Ok(true);
+    let Some(room) = Channel::of(view).and_then(|c| c.room) else {
+        return Ok(false);
+    };
+    let module = crate::module_room(system)?;
+    if room == module {
+        return Ok(false);
     }
-    match Channel::of(view).and_then(|c| c.room) {
-        Some(r) => dms_room_checked(system, &r),
-        None => Ok(false),
-    }
+    let rv = system.get(&room)?;
+    Ok(
+        crate::view::room_parent(&rv).contains(&module)
+            || attribute(&rv, ROOM, "kind").and_then(Value::as_str) == Some(crate::KIND_CHANNEL),
+    )
 }
 
 /// Whether `room` is a room the module made for a channel: directly under the module room `dms`
@@ -1912,7 +1923,8 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
         return if for_the_kernel() { ok } else { Err(managed(end)) };
     }
     match on {
-        // a channel the module made (its room lies directly under the module room) goes with
+        // a channel the module made (its room lies directly under the module room or has the kind
+        // `dms:channel`) goes with
         // deleteChannel, which deletes its room in the same order: deleted on its own, the room
         // would stay behind with its seats held
         //
@@ -2124,17 +2136,27 @@ impl Kinds {
 ///    rooms and those of frozen scan sources, which never became channels. The readers the
 ///    channel's `channelReaders` named up to 0.7 (read before the kind is set: the kernel then
 ///    writes the reference from the seat and ends the earlier links), and the former list
-///    `readers` of a scan source of an earlier version, are seated at the seat `readers` as the
-///    carrier `system`, which unlinks that former list in the same order.
-/// 3. `readers` (since 0.8.0): every assignment of `dms:channelReader` or `dms:sourceReader` at the
-///    room of a channel the module made: its holder is seated, then the assignment ends
+///    `readers` of a scan source of an earlier version, are not seated: a link or a list entry
+///    granted nothing under 0.7, only an assignment did. Those without such an assignment at the
+///    room are named in the answer (`named`, `namedHolders`) for an administrator; the former list
+///    is unlinked as the carrier `system`.
+/// 3. `readers` (since 0.8.0): every assignment of `dms:channelReader` (made by the module or by a
+///    person) or of `dms:sourceReader` (made by the module) at the room of a channel the module
+///    made: its holder is seated, then the assignment ends
 ///    ([`crate::seats::former_assignments`]); the holder holds the seat before its former
 ///    assignment ends, so no reader loses access in between.
 ///
-/// Works in sections of [`PAGE`] objects: `{more, state}` hands on to the next order, `state`
-/// carries the phase, the position and the counts. Safe to run again: rooms with the kind are
-/// passed over in phase 2, converted assignments are gone in phase 3, and seating a holder seated
-/// already writes nothing.
+/// The update keeps exactly who reads: nobody loses reading, nobody gains it. The readers are
+/// converted (the names of phase 2 and phase 3) only by an activation or by an update from a
+/// version before 0.8.0 (`from`); an update from 0.8 on sets missing kinds only, so an assignment
+/// someone makes later is never converted.
+///
+/// Works in sections: the scan sources in pages of [`PAGE`], channels and assignments in pages of
+/// [`UPGRADE_PAGE`]; where the host has a clock, a section of phase 2 or 3 also ends once
+/// [`crate::upgrade::SECTION_MILLIS`] have passed, after the channel or assignment it handled
+/// last. `{more, state}` hands on to the next order, `state` carries the phase, the position and
+/// the counts. Safe to run again: rooms with the kind are passed over in phase 2, converted
+/// assignments are gone in phase 3, and seating a holder seated already writes nothing.
 pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host, params: &Value) -> Result<Value, String> {
     let state = params.get("state").filter(|v| v.is_object());
     let mut done = state.and_then(|s| s.get("channels")).map(Adopted::from_json).unwrap_or_default();
@@ -2145,6 +2167,17 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
         .unwrap_or_default();
     let after = state.and_then(|s| s.get("after")).and_then(Value::as_str);
     let phase = state.and_then(|s| s.get("phase")).and_then(Value::as_str).unwrap_or("");
+    let converts = converts_readers(params);
+    // the section's time, where the host has a clock: a section that handled a channel or an
+    // assignment ends with `more` once it is up, handing on the last one handled as `after`
+    let began = system.millis();
+    let late = || {
+        began.is_some_and(|b| {
+            system
+                .millis()
+                .is_some_and(|n| n.saturating_sub(b) >= crate::upgrade::SECTION_MILLIS)
+        })
+    };
     let counts = |done: &Adopted, kinds: &Kinds, former: &crate::seats::Former| json!({ "channels": done.to_json(), "kinds": kinds.to_json(), "readers": former.to_json() });
     let mut q = json!({ "limit": PAGE });
     if let Some(a) = after {
@@ -2178,11 +2211,20 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
             out["state"] = json!({ "after": n, "channels": done.to_json() });
             return Ok(out);
         }
-        q = json!({ "limit": PAGE });
     }
     if phase.is_empty() || phase == "kinds" {
+        let mut q = json!({ "limit": UPGRADE_PAGE });
+        if let Some(a) = after.filter(|_| phase == "kinds") {
+            q["after"] = json!(a);
+        }
         let page = system.query(CHANNEL, &q)?;
-        for id in &page_ids(&page) {
+        let ids = page_ids(&page);
+        let mut stopped: Option<String> = None;
+        for (i, id) in ids.iter().enumerate() {
+            if i > 0 && late() {
+                stopped = Some(ids[i - 1].clone());
+                break;
+            }
             let Ok(view) = system.get(id) else { continue };
             let Some(room) = Channel::of(&view).and_then(|c| c.room) else {
                 continue;
@@ -2195,9 +2237,12 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
             match attribute(&rv, ROOM, "kind").and_then(Value::as_str).filter(|k| !k.is_empty()) {
                 Some(KIND_CHANNEL) => {
                     kinds.present += 1;
-                    // a former list of a scan source left from an earlier run: seated and unlinked
+                    // a former list of a scan source left from an earlier run: noted and unlinked
                     let list = crate::seats::former_list(system, id, &view)?;
-                    seat_named(system, readers, id, &room, &list, &list, &mut former)?;
+                    if converts {
+                        crate::seats::note_named(readers, &room, &list, &mut former)?;
+                    }
+                    unlink_former_list(system, id, &room, &list)?;
                 }
                 Some(_) => kinds.skipped += 1,
                 // a frozen room keeps its data: no kind, so no seat either
@@ -2207,15 +2252,20 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
                     // seat
                     let list = crate::seats::former_list(system, id, &view)?;
                     let named = crate::seats::named_readers(system, id, &view, &list)?;
+                    // a link or a list entry alone granted nothing under 0.7: only holders of an
+                    // assignment read, and the readers phase seats them; the others are named
+                    if converts {
+                        crate::seats::note_named(readers, &room, &named, &mut former)?;
+                    }
                     rooms
                         .order(&json!([{ "op": "update", "id": room, "types": { ROOM: { "kind": KIND_CHANNEL } } }]))
                         .map_err(|e| naming_room(e, &room))?;
                     kinds.set += 1;
-                    seat_named(system, readers, id, &room, &named, &list, &mut former)?;
+                    unlink_former_list(system, id, &room, &list)?;
                 }
             }
         }
-        if let Some(n) = page.get("next").and_then(Value::as_str) {
+        if let Some(n) = stopped.or_else(|| page.get("next").and_then(Value::as_str).map(String::from)) {
             let mut out = counts(&done, &kinds, &former);
             out["more"] = json!(true);
             out["state"] =
@@ -2223,8 +2273,13 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
             return Ok(out);
         }
     }
+    // the readers of 0.7 are converted only by an update from a version before 0.8 (or an
+    // activation): an assignment someone makes later is never touched
+    if !converts {
+        return Ok(counts(&done, &kinds, &former));
+    }
     let after = if phase == "readers" { after } else { None };
-    let next = crate::seats::former_assignments(system, readers, after, PAGE, &mut former)?;
+    let next = crate::seats::former_assignments(system, readers, after, UPGRADE_PAGE, &late, &mut former)?;
     let mut out = counts(&done, &kinds, &former);
     if let Some(n) = next {
         out["more"] = json!(true);
@@ -2234,33 +2289,43 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
     Ok(out)
 }
 
-/// Seats `named` at the seat `readers` of `room` (the room of channel `id`) and unlinks the former
-/// list `list` of a scan source of an earlier version, in one order of the carrier `system`; a
-/// refusal names the room. `accounts` (the carrier `readers`) reads whether a holder is
-/// deactivated.
-fn seat_named(
-    system: &dyn Host,
-    accounts: &dyn Host,
-    id: &str,
-    room: &str,
-    named: &[String],
-    list: &[String],
-    former: &mut crate::seats::Former,
-) -> Result<(), String> {
-    if named.is_empty() && list.is_empty() {
+/// Unlinks the former list `list` of a scan source of an earlier version (channel `id`), in one
+/// order of the carrier `system`; a refusal names the room.
+fn unlink_former_list(system: &dyn Host, id: &str, room: &str, list: &[String]) -> Result<(), String> {
+    if list.is_empty() {
         return Ok(());
     }
-    let mut seated = crate::holders_of(system, room, crate::SEAT_READERS)?;
-    let mut ops = crate::seats::seat_ops(system, accounts, room, named, &mut seated, former)?;
-    ops.extend(
-        list.iter()
-            .map(|r| json!({ "op": "unlink", "id": id, "end": crate::END_READERS, "target": r })),
-    );
-    if ops.is_empty() {
-        return Ok(());
-    }
+    let ops: Vec<Value> = list
+        .iter()
+        .map(|r| json!({ "op": "unlink", "id": id, "end": crate::END_READERS, "target": r }))
+        .collect();
     system.order(&Value::Array(ops)).map_err(|e| naming_seat(e, room))?;
     Ok(())
+}
+
+/// Whether this run of `upgradeChannels` converts the readers of 0.7: an activation, or an update
+/// from a version before 0.8.0 (`from`, as the kernel passes it; an update without a recorded
+/// version counts as one from an earlier version). A run without `on` (a test, a call by hand)
+/// converts.
+fn converts_readers(params: &Value) -> bool {
+    match params.get("on").and_then(Value::as_str) {
+        Some("upgrade") => match params.get("from").and_then(Value::as_str) {
+            Some(from) => version_below_0_8(from),
+            None => true,
+        },
+        _ => true,
+    }
+}
+
+/// Whether `version` (`major.minor.patch[-pre]`) lies before 0.8.0; a version that does not parse
+/// counts as earlier.
+fn version_below_0_8(version: &str) -> bool {
+    let core = version.split(['-', '+']).next().unwrap_or("");
+    let mut it = core.split('.').map(|x| x.parse::<u64>().ok());
+    match (it.next().flatten(), it.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) < (0, 8),
+        _ => true,
+    }
 }
 
 /// A refusal of the kernel while seating the readers of a channel's room, with the room named.

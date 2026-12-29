@@ -94,8 +94,8 @@ leaves no step without the right, so the module needs no such form.
 | Hooks on `place` and `remove` (refused by the module check, `hook.invalid`) | `guardPlacement` is written and tested but not declared; moves past `file` follow the kernel's rights alone, as up to 0.7 |
 | Uploads into folders | `intoBinder` is declared (`upload` of the folder type) but not called |
 | Compartments in folders moved from an earlier version (announced for 0.13.0-beta.6) | none: `dms:Binder` declares no compartments |
-| `may(room, "create@<folder type>")` as an order decides it, before 0.13.0-beta.5: earlier kernels check the folder type's supertype `base:Structure` (required `name`) as a type of its own, which only a right on `*` covers | the clerk is asked as `create@dms:Binder`; on such kernels that is false for every clerk, and `file`, `retry`, `sweepRecords` and `upgradeStock` refuse clerks |
-| A place for the answer of a lifecycle hook (a field `report`, shown in the sync report, announced for 0.13.0-beta.6) | the counts of `upgradeChannels` (`readers.kept`, `keptHolders`) show nowhere; administrators find kept holders as the remaining assignments of `dms:channelReader` and `dms:sourceReader` |
+| `may(room, "create@<folder type>")` as an order decides it, in kernel builds without commit `c6bf6522` (the 0.13.0-beta.5 builds that include the fix answer it right): those check the folder type's supertype `base:Structure` (required `name`) as a type of its own, which only a right on `*` covers | the clerk is asked as `create@dms:Binder`; on such kernels that is false for every clerk, and `file`, `retry`, `sweepRecords` and `upgradeStock` refuse clerks |
+| A place for the answer of a lifecycle hook (a field `report`, shown in the sync report, announced for 0.13.0-beta.6) | the counts of `upgradeChannels` (`readers.kept`, `keptHolders`, `named`) show nowhere; administrators find kept holders as the remaining assignments of `dms:channelReader` and `dms:sourceReader` |
 | Rights of rooms without a type | not used |
 | FUSE for folders | not used |
 
@@ -108,3 +108,6 @@ room (profile `keeper`), which the kernel asks for `seat` and `unseat`. So every
 that impersonates `system` is warned about. Only `setChannelReaders` and the lifecycle hook `upgradeChannels` (`hookOnly`, not warned about) use the right; no other
 operation seats, assigns, adds members or creates accounts or tokens. A carrier of its own for
 seating (holding only the `grant`) would leave the warning on `setChannelReaders` alone.
+`deleteChannel` also impersonates the deprecated carrier `readers` (profile `readerGrantor`,
+`grant` on `base:Assignment`), only to end the reader assignments of 0.7 the update kept at the
+channel's room; it makes none.

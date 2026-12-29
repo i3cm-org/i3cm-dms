@@ -11,36 +11,52 @@ seats and folders. Where the sections below still describe readers as links, the
 current state is:
 
 - **Readers of a channel** are the holders of the seat `readers` of the channel's room (kind
-  `dms:channel`); `channelReaders` is derived and read only. `setChannelReaders` `{room, seat:
+  `dms:channel`); `channelReaders` is derived and read only. The seat's `fill: "operation"` governs
+  seating only: only the module seats, while an administrator who may grant memberships at the
+  room unseats, and every holder may leave on its own. `setChannelReaders` `{room, seat:
   "readers", holder, change: "seat" | "unseat"}` → `{channel, readers}` (as `system`): the caller
-  holds `create@dms:Channel` at the module room (`dms.channel_managed` otherwise), the channel
-  belongs to the module (its room lies directly under the module room; `dms.channel_managed` for
-  an adopted channel, `dms.bad_params` for a room that is no channel's), the caller reads the
-  holder (`may-caller(holder, read)`; `object.not_found` naming the holder otherwise, also for
-  the account of an agent a person invited, which lies where nobody reads it). An agent a person
+  holds `create@dms:Channel` at the module room (`dms.channel_managed` otherwise); the caller
+  reads the room, the room is the room of exactly one channel and the caller reads that channel
+  (otherwise `object.not_found` naming the room: one answer for an unknown id, a room that is no
+  channel's and a room or channel the caller cannot read); the channel belongs to the module (its
+  room lies directly under the module room; `dms.channel_managed` for an adopted channel); the
+  channel is not frozen (`object.frozen`) and the caller may write it (`write@dms:Channel`,
+  `dms.channel_managed` otherwise), both as up to 0.7; the caller reads the holder
+  (`may-caller(holder, read)`; `object.not_found` naming the holder otherwise, also for the
+  account of an agent a person invited, which lies where nobody reads it). An agent a person
   invited as the caller is refused by the operation itself: `may-caller` is always false for such
   a caller, so it answers `object.not_found` for the holder (`dms.channel_managed` before that
   when the agent lacks `create@dms:Channel`) and sends no order. Seating twice or unseating a
   holder not seated writes nothing. The seat `einvoice` (accounts, profile `readsEInvoices`) is
   granted directly by an administrator (`POST /v1/rooms/{id}/seats/einvoice/holders`).
 - **`createChannel`** creates the room with `kind: "dms:channel"`. **`upgradeChannels`** (the
-  lifecycle hook, on `activate` and `upgrade`) brings the readers of 0.7 over to the seat, in
-  sections of 100, after the phase that makes scan sources channels:
-  - phase `kinds`: the room of every channel the module made (directly under the module room, not
-    frozen) without a kind gets `dms:channel`, once, as the carrier `rooms`. Before that, the
-    channel's `channelReaders` (the links of 0.7) and, at a scan source of an earlier version
-    that is not frozen, its former list `readers` are read: once the room has its kind, the
-    kernel writes `channelReaders` from the seat's holders and ends the earlier links. Then, as
-    `system`, one order seats each of them that fits the seat (see below; groups stay groups)
-    and unlinks the former list.
-    Rooms of adopted channels, rooms with another kind and frozen rooms are skipped;
-  - phase `readers`: every assignment of `dms:channelReader` or `dms:sourceReader` (the query
-    `profile in ('dms:channelReader', 'dms:sourceReader')` on `base:Assignment`, read as the
-    carrier `readers`) made by the module (`origin` `module:dms`) or by hand (no `origin`), not
-    frozen, without `profileRooms`, at the room of a channel the module made that has the kind
-    and is not frozen, of a holder that fits the seat: its holder is seated (one order of
-    `system` per page), then the assignment ends (one order of `readers` per page, after the
-    seats). Any other assignment is left and counted.
+  lifecycle hook, on `activate` and `upgrade`) brings the readers of 0.7 over to the seat after
+  the phase that makes scan sources channels. Its rule: **the update keeps exactly who reads,
+  nobody loses reading, nobody gains it.** Under 0.7 only an assignment made a reader read; a
+  link at `channelReaders` or an entry of a former list granted nothing. The readers are
+  converted only on `activate` or on an `upgrade` whose `from` (the version the kernel recorded)
+  lies before 0.8.0 (no `from`: converted); an update from 0.8 on sets missing kinds only, so an
+  assignment made under 0.8 is never converted. Phases:
+  - phase `kinds` (pages of 20 channels): the room of every channel the module made (directly
+    under the module room, not frozen) without a kind gets `dms:channel`, once, as the carrier
+    `rooms`. Before that, the channel's `channelReaders` (the links of 0.7) and, at a scan source
+    of an earlier version that is not frozen, its former list `readers` are read (once the room
+    has its kind, the kernel writes `channelReaders` from the seat's holders and ends the earlier
+    links). They are not seated: those without an assignment of point 2 at the room (read as the
+    carrier `readers` at the holder's end `assignments`) are counted and named (`named`,
+    `namedHolders`); as `system`, the former list is unlinked. Rooms of adopted channels, rooms
+    with another kind and frozen rooms are skipped;
+  - phase `readers` (pages of 20 assignments): every assignment of `dms:channelReader` made by the
+    module (`origin` `module:dms`) or by hand (no `origin`), and of `dms:sourceReader` made by the
+    module (the query `profile in ('dms:channelReader', 'dms:sourceReader')` on `base:Assignment`,
+    read as the carrier `readers`), not frozen, without `profileRooms`, at the room of a channel
+    the module made that has the kind and is not frozen, of a holder that fits the seat: its
+    holder is seated (one order of `system` per page), then the assignment ends (one order of
+    `readers` per page, after the seats). Any other assignment is left and counted, a
+    `dms:sourceReader` made by hand included (it granted nothing).
+  Where the host has a clock, a section of either phase also ends once 4 s
+  (`SECTION_MILLIS`) have passed, after the channel or assignment it handled last, which it
+  hands on as `after`.
   A holder fits the seat when the carrier `system` reads it and it is a group that is no seat
   group (`base:Group.seat` empty) or an account that is no delegated account (an agent account
   that names its invitation at `delegation`, or one with a `sponsor` and no `origin`): the kernel
@@ -49,40 +65,56 @@ current state is:
   `base:Account`, which `system` does not read (its rights on `base:AgentAccount` and
   `base:Carrier` do not cover it), so the hook reads it as the carrier `readers`, whose profile
   `readerGrantor` reads `base:Account` since 0.8.0-alpha.1. The kernel would seat a deactivated
-  account; the module leaves it to an administrator. A holder that does not fit is not seated and
-  its former assignment stays.
+  account; the module leaves it to an administrator. A holder that does not fit is not seated, its
+  former assignment stays, and it keeps reading through it until an administrator ends it
+  (unseating does not end it; `deleteChannel` does).
   The answer is `kinds: {set, present, skipped}` and `readers: {seated, present, ended, left,
-  kept: {unreadable?, noCarrier?, inactive?, invited?, seatGroup?}, keptHolders, keptAssignments}`
-  (`kept` counts each link, entry of a former list or assignment whose holder does not fit; the
-  ids are the first 50 holders, each once, and the first 50 assignments kept for them), carried
-  from section to section in `state`. The kernel keeps only `more` and `state` of a lifecycle
-  hook's answer to hand on to the next section and drops the last answer, so the counts show
-  nowhere (no sync report, no log). A field `report` in a hook's answer, shown in the sync report
-  (`tenants[].report`), is announced for kernel 0.13.0-beta.6. An administrator finds what was kept or left as the assignments of
-  `dms:channelReader` or `dms:sourceReader` still there after the update (a query on
-  `base:Assignment` with `where=profile in ('dms:channelReader', 'dms:sourceReader')`). No reader loses access in between: the former assignments keep their rights until the
-  holder holds the seat, and all orders of one section commit together. Safe to run again:
-  rooms with the kind and seated holders are passed over, converted assignments are gone. The
-  kernel's order operation `adopt` (feature `seat-adopt`) is not used: it turns one group whose
-  assignments are exactly the seat's profiles at the room into the seat group, while the readers
-  of 0.7 each held their own assignment of a profile the seat does not have.
+  kept: {unreadable?, noCarrier?, inactive?, invited?, seatGroup?}, keptHolders, keptAssignments,
+  named, namedHolders}` (`kept` counts each assignment whose holder does not fit; the ids are the
+  first 50 holders, each once, and the first 50 assignments kept for them; `named` the readers of
+  links and lists without such an assignment, the first 50 named), carried from section to
+  section in `state`. The kernel keeps only `more` and `state` of a lifecycle hook's answer to
+  hand on to the next section and drops the last answer, so the counts show nowhere (no sync
+  report, no log). A field `report` in a hook's answer, shown in the sync report
+  (`tenants[].report`), is announced for kernel 0.13.0-beta.6. An administrator finds what was
+  kept or left as the assignments of `dms:channelReader` or `dms:sourceReader` still there after
+  the update (a query on `base:Assignment` with `where=profile in ('dms:channelReader',
+  'dms:sourceReader')`). No reader loses access in between: the former assignments keep their
+  rights until the holder holds the seat, and all orders of one section commit together. Safe to
+  run again: rooms with the kind and seated holders are passed over, converted assignments are
+  gone. The kernel's order operation `adopt` (feature `seat-adopt`) is not used: it turns one
+  group whose assignments are exactly the seat's profiles at the room into the seat group, while
+  the readers of 0.7 each held their own assignment of a profile the seat does not have.
 - **`deleteChannel`** answers `{id, room}`, **`releaseChannel`** without `readers`; neither ends
-  readers' links. The hook `keepReaders` and its carrier work are gone. A channel the module
-  made is deleted only through `deleteChannel`, also when it goes with a whole (`deletedWith`,
-  since 0.7.0-alpha.32: refused for every caller but the module's carriers); an adopted channel
-  deleted with a whole needs the kernel's right to delete it as a whole object.
+  readers' links. The hook `keepReaders` and its carrier work are gone. `deleteChannel` ends the
+  module's own assignments of `dms:channelReader` and `dms:sourceReader` (`origin` `module:dms`,
+  not frozen) the update kept at the channel's room, as the carrier `readers` (it impersonates
+  `system` and `readers`; the query `profile in ('dms:channelReader', 'dms:sourceReader') and
+  origin = 'module:dms'`), in the same open order as the delete of the channel and its room;
+  assignments, groups and memberships at the room do not stop the delete of the room (the kernel
+  does not count them as objects left there) and end with it. A channel the module made (decided
+  by its room alone: directly under the module room, or of the kind `dms:channel`) is deleted
+  only through `deleteChannel`, also when it goes with a whole (`deletedWith`, since
+  0.7.0-alpha.32: refused for every caller but the module's carriers); an adopted channel deleted
+  with a whole needs the kernel's right to delete it as a whole object.
 - **Binders** are folders of the kernel (`dms:Binder extends base:Folder`): their name and
   documents are the folder's `name` and `items`; a document's folders are the kernel's end
   `_folders`. The kernel's module sync moves the binders of earlier versions (feature
   `folder-supertype`, `itemsFrom: "items"` and `nameFrom: "name"` in `folderTypes`): their items
   and name go into the folder part before the module's own sync and hooks, unordered, each
   document once, links to documents deleted before dropped (kept in frozen binders); the module
-  moves nothing itself. **`intoBinder`** `{folder, ticket, filename?, mediaType?, compartment?}` →
-  `{object, readable, duplicateOf?}` (`kernelOnly`, called by the kernel for an upload into a
-  binder, as `system`): the document is created in the first room of the binder where the caller
+  moves nothing itself. A right on `base:Folder` covers the binders' `items` and `name` too:
+  whoever holds it refiles and renames binders (it makes no clerk). A document a kernel
+  transaction is filing (a pending link at `items`) cannot be deleted by anyone else until the
+  transaction ends (`lock.held`). **`intoBinder`** `{folder, ticket, filename?, mediaType?,
+  compartment?}` → `{object, readable, duplicateOf?}` (`kernelOnly`, called by the kernel for an
+  upload into a binder, as `system`): only a binder (`dms:Binder` or a type that extends it;
+  another folder is `dms.bad_params`); the document lies in the binder's rooms where the caller
   may create documents (the reserved rooms and the rooms of channels passed over; none left: the
-  module room), placed in the binder's other rooms, and filed into the binder by the carrier.
-  Without the right in any such room the upload is refused before anything is written. The kernel
+  module room), created in the first and placed in the others, and is filed into the binder by
+  the carrier. Without the right in any such room the upload is refused before anything is
+  written. Import and placement are two orders of the carrier in the call's open order: a refusal
+  of the second aborts the call, the created document included. The kernel
   does not offer uploads into folders yet, so it does not call `intoBinder` so far.
 - **`guardPlacement`** (written for a hook before `place` and `remove` of `dms:Document`; not
   declared, because the kernel runs no such hooks yet, so moves past `file` follow the kernel's
@@ -1178,20 +1210,22 @@ errors in the client contract
   `channelReaders`, as the carrier `readers`). A channel's readers are the holders of the seat
   `readers` of its room (kind `dms:channel`, profile `dms:readsChannel`, `fill: "operation"`):
   only the module seats them, through `setChannelReaders` (as `system`, after its checks; see
-  "Since 0.8.0" above). The kernel derives `channelReaders` from the seat's holders (`@seat`,
+  "Since 0.8.0" above); `fill` governs seating only, so an administrator who may grant
+  memberships at the room unseats, and a holder may leave on its own. The kernel derives `channelReaders` from the seat's holders (`@seat`,
   read only; a write is the kernel's `attribute.derived`), so there is no link hook on it and no
   assignment the module keeps: the kernel gives the seat group the profile at the room, and a
   holder reads through its membership. A reader is a holder once; seating it again writes
   nothing.
-- **The readers of earlier versions** (lifecycle hook `upgradeChannels`, since 0.8.0): see the
-  hook below. Every reader of a channel the module made holds the seat after the update, and the
-  assignments of `dms:channelReader` and `dms:sourceReader` at the channel's room end, each only
-  after its holder holds the seat.
+- **The readers of earlier versions** (lifecycle hook `upgradeChannels`, since 0.8.0): see
+  "Since 0.8.0" above. The update keeps exactly who reads: every holder of a converted assignment
+  (`dms:channelReader` by the module or by hand, `dms:sourceReader` by the module) at the room of
+  a channel the module made holds the seat afterwards, and that assignment ends only after its
+  holder holds the seat; links and former lists without such an assignment are not seated.
 - **Guards** (`guardChannel`, phase `before`): links of `dms:Document.channel` and (since
   0.7.0-alpha.4) `dms:Channel.channelReleased`, at both its ends, and (since 0.7.0-alpha.30) the
   deprecated `dms:Document.source` only by the module's carriers; a delete of a channel the
-  module made (its room lies directly under the module room, or the kernel derives readers for
-  it) only by the module's carriers (`deleteChannel`, which deletes its room with it: deleted on
+  module made (decided by its room alone: directly under the module room, or of the kind
+  `dms:channel`) only by the module's carriers (`deleteChannel`, which deletes its room with it: deleted on
   its own, the room would stay behind with its seats held). A caller who can neither read nor
   write the object nor create such objects where it lies is left to the kernel's own answer,
   except (since 0.7.0-alpha.32) on the delete of a channel deleted with a whole (`deletedWith`
@@ -1496,8 +1530,9 @@ in this order, before anything is written:
    `create@dms:Binder` at the room: at a room the kernel answers only
    `create@<type>`, and of the module's profiles only `clerk` may create
    binders (`create@dms:Document` would let importers through). A profile that
-   may create documents but not binders therefore cannot use `file`. Kernels
-   before 0.13.0-beta.5 answer `create@dms:Binder` false for every clerk since
+   may create documents but not binders therefore cannot use `file`. Kernel
+   builds without commit `c6bf6522` (the 0.13.0-beta.5 builds that include the
+   fix answer it right) answer `create@dms:Binder` false for every clerk since
    binders are folders (the kernel asked a right on the name part
    `base:Structure`); on them `file` refuses clerks. Both must
    be rooms (`dms.bad_params` otherwise); `from` must be a room of the
@@ -2148,7 +2183,12 @@ more calls.
 
 ### `upgradeStock`
 
-`{next?, retryFailed?, skipMdplain?, only?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders, channels, readers, sourceAssignments, rooms, movedChannels,
+> Since 0.8.0 the steps 5 (`binders`), 7 (`readers`) and 7a (`sourceAssignments`), their named
+> filters and the report `deprecatedProfiles` are gone: what is said of them below describes the
+> versions up to 0.7. Binders are moved by the kernel's module sync, the readers by the lifecycle
+> hook `upgradeChannels` (see "Since 0.8.0" above).
+
+`{next?, retryFailed?, skipMdplain?, only?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders (up to 0.7), channels, readers (up to 0.7), sourceAssignments (up to 0.7), rooms, movedChannels,
 frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, unmigratable?,
 unmigratableIds?, passes?, referenced?, more?, next?}` (`referenced` since 0.7.0-alpha.16: what this
 call left in place for live references, see
@@ -2207,8 +2247,10 @@ The steps, in this order:
    creates one when needed.
 4. **`mdplain`.** Each document with `md` gets `mdplain` cut again; it is
    written where it differs or is missing.
-5. **Binders.** Each link `concerns` from a document to a `dms:Binder`
-   becomes a link at `dms:Binder.items`; the link `concerns` is then ended.
+5. **Binders** (up to 0.7; since 0.8.0 the kernel's module sync moves the
+   binders into the folder part). Each link `concerns` from a document to a
+   `dms:Binder` became a link at `dms:Binder.items`; the link `concerns` was
+   then ended.
 6. **Channels** (since 0.6.0-alpha.1). Each document with `source` and without
    `channel` that is not frozen gets `channel` set to its source. Left with
    `source` only (unmigratable): documents whose channel has no room
@@ -2389,7 +2431,7 @@ The steps, in this order:
    ends before it (`next` names the step `report`), so that a slow report
    never takes the last section's work back with it. It reads at most 1000
    marks per call and goes on with `more`, carrying the count in `next`. Then
-   (since 0.7.0-alpha.12) it counts the assignments left of the deprecated
+   (from 0.7.0-alpha.12 to 0.7) it counted the assignments left of the deprecated
    profiles `dms:sourceReader` and `dms:sourceAdmin` (named filter
    `dms:upgradeSourceAssignments`, read as the carrier `system`), within the
    same 1000 objects read per call, carrying the position and the counts in
@@ -2406,10 +2448,10 @@ over drops out of it:
 | 2 | `dms:upgradeUnpackAttempt`, `dms:upgradeUnpackState` | documents with an attached `dms:UnpackAttempt` (`unpackOutcome.exists()`) or with `unpackState`, a frozen one only while it has no unpacking record |
 | 3 | `dms:upgradeMissingRecord` | documents with content without the rendering record their media type needs (with `md`: only PDFs and images), or archives without an unpacking record |
 | 4 | `dms:upgradeMdplain` | documents with `md` (`_texts.md.exists()`): whether `mdplain` differs is no filter, so this step compares |
-| 5 | `dms:upgradeBinder` | binders still linked by `concerns` (`documents.exists()`) |
+| 5 (up to 0.7) | `dms:upgradeBinder` | binders still linked by `concerns` (`documents.exists()`) |
 | 6 | `dms:upgradeChannel` | documents with `source`, without `channel`, not frozen |
-| 7 | `dms:upgradeReaders` | channels with a room, not frozen: whether a reader or an assignment is missing is no filter, so this step compares |
-| 7a | `dms:upgradeSourceAssignments` | assignments (`base:Assignment`) of `dms:sourceReader` or `dms:sourceAdmin` |
+| 7 (up to 0.7) | `dms:upgradeReaders` | channels with a room, not frozen: whether a reader or an assignment is missing is no filter, so this step compares |
+| 7a (up to 0.7) | `dms:upgradeSourceAssignments` | assignments (`base:Assignment`) of `dms:sourceReader` or `dms:sourceAdmin` |
 | 8 | `dms:upgradeRoom` | documents with `channel` that lie in no channel's room (`not(_room.channel.exists())`), not frozen |
 | 9 | `dms:upgradeInputRender`, `dms:upgradeInputUnpack` | records without `inputSha256` |
 | 10 | `dms:upgradeContentHash` | documents with `contentHash`, not frozen |
@@ -2593,7 +2635,7 @@ step `report`) `failed` is the number of final marks and `failedIds` their
 first 50 objects, and `open` and `openIds` (first 50) name the objects the
 last pass left open (locked, or failed fewer than three times, or unmarked),
 `unmigratable` and `unmigratableIds` what cannot be brought over (above),
-`passes` the number of passes, and `deprecatedProfiles` (since
+`passes` the number of passes, and, up to 0.7, `deprecatedProfiles` (since
 0.7.0-alpha.12) `{sourceReader, sourceAdmin, ids?}`: the assignments left of
 the two deprecated profiles, and the first 50 of them the caller can read (one
 it cannot read is counted, not listed). To check

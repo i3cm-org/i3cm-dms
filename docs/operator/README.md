@@ -149,23 +149,37 @@ links to documents deleted before are dropped (except in frozen binders). Moved 
 compartments (none are declared; the kernel adds compartment backfill in 0.13.0-beta.6).
 
 The readers of channels move from assignments to the seat `readers` of each channel's room by
-themselves, in the lifecycle hook `upgradeChannels` (no call of `upgradeStock` needed for them):
-the room of every channel the module made gets the kind `dms:channel`, every account or group
-`channelReaders` linked and every holder of an assignment of `dms:channelReader` or
-`dms:sourceReader` at the room (made by the module or by hand) is seated, and those assignments
-end after the seat is held. Readers keep reading throughout; groups stay groups. Holders that do
-not fit the seat (unreadable for the module, deactivated accounts, accounts of invited agents,
-seat groups) are not seated and keep their former assignment. The hook counts what it did, but
-the kernel does not keep a lifecycle hook's answer: the counts show neither in the sync report nor
-in a log (a field `report` shown in the sync report is announced for kernel 0.13.0-beta.6). **After the update, look at the assignments that are left:** every assignment of
-`dms:channelReader` or `dms:sourceReader` still there is one the hook kept for its holder or left
-(another origin, `profileRooms`, frozen, at a room that is no channel room of the module). List
-them as a tenant administrator with `GET /v1/types/base:Assignment/objects?where=profile in
+themselves, in the lifecycle hook `upgradeChannels` (no call of `upgradeStock` needed for them).
+**The rule: the update keeps exactly who reads; nobody loses reading, nobody gains it.** The room
+of every channel the module made gets the kind `dms:channel`; every holder of an assignment of
+`dms:channelReader` (made by the module or by hand) or of `dms:sourceReader` (made by the module)
+at the room is seated, and those assignments end after the seat is held. Readers keep reading
+throughout; groups stay groups. Under 0.7 a link at `channelReaders`, or an entry of a scan
+source's former list, granted nothing by itself: a reader named only so is not seated. **Before
+the update, review the channels' readers:** a reader linked at a channel without an assignment at
+its room does not read there now and will not read after the update; seat it afterwards with
+`dms:setChannelReaders` if it should. The readers are converted only by an update from a version
+before 0.8.0 (or an activation); a later update converts nothing, so an assignment made by hand
+under 0.8 stays as it is. The hook works in sections of at most 20 channels or assignments, each
+ending after about 4 seconds.
+
+Holders that do not fit the seat (unreadable for the module, deactivated accounts, accounts of
+invited agents, seat groups) are not seated and keep their former assignment; they keep reading
+through it until an administrator ends it (unseating at the seat does not end it;
+`dms:deleteChannel` ends the module's own ones at the channel's room). The hook counts what it
+did (with `named` for readers named only by a link or list), but the kernel does not keep a
+lifecycle hook's answer: the counts show neither in the sync report nor in a log (a field `report`
+shown in the sync report is announced for kernel 0.13.0-beta.6). **After the update, look at the
+assignments that are left:** every assignment of `dms:channelReader` or `dms:sourceReader` still
+there is one the hook kept for its holder or left (another origin, a `dms:sourceReader` made by
+hand, `profileRooms`, frozen, at a room that is no channel room of the module). List them as a
+tenant administrator with `GET /v1/types/base:Assignment/objects?where=profile in
 ('dms:channelReader', 'dms:sourceReader')` (each names its `holder` and its room); an empty list
 means every reader was brought over. They keep the rights of the deprecated profile; for each,
 decide: seat the holder where it belongs (`dms:setChannelReaders`; a deactivated account only if
-it is to read again once switched on) and end the assignment, or end the assignment alone. If the kernel refuses to seat a holder, the update stops; the error names the room
-or the holder. End that holder's former assignment there, then sync the module again.
+it is to read again once switched on) and end the assignment, or end the assignment alone. If the
+kernel refuses to seat a holder, the update stops; the error names the room or the holder. End
+that holder's former assignment there, then sync the module again.
 
 ## Upgrading to 0.7.0-alpha.32
 

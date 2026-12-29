@@ -4082,11 +4082,20 @@ fn a_channel_deleted_with_a_whole_is_refused() {
         );
     }
     assert!(guard_channel(&deleter("acct-dms-system", &[]), &made, &cascade_carriers(), &p).is_ok());
-    // a channel whose view lists readers (derived from the seat) counts as made by the module
-    let mut seated = channel(CH, "C", "folder", "active", Some("room-mail"));
+    // the room decides, not the readers: a room of the kind `dms:channel` counts as the module's,
+    // wherever it lies; readers listed at a channel in another room do not
+    let mut seated = channel(CH, "C", "folder", "active", Some("room-kind"));
     seated["references"]["channelReaders"] = json!(["g1"]);
-    let e = guard_channel(&admin, &cascade_system(vec![seated]), &cascade_carriers(), &p).unwrap_err();
+    let mut system = cascade_system(vec![seated.clone()]);
+    system.views.insert(
+        "room-kind".into(),
+        json!({ "id": "room-kind", "types": [{ "type": "base:Room" }], "parts": [{ "type": "base:Room", "attributes": { "kind": "dms:channel" } }],
+                "references": { "parent": ["room-elsewhere"] } }),
+    );
+    let e = guard_channel(&admin, &system, &cascade_carriers(), &p).unwrap_err();
     assert!(e.contains("\"dms.channel_managed\""), "{e}");
+    seated["references"]["channelRoom"] = json!(["room-mail"]);
+    assert!(guard_channel(&admin, &cascade_system(vec![seated]), &cascade_carriers(), &p).is_ok());
     // adopted: only with the right to delete the channel as a whole object
     let adopted = cascade_system(vec![channel(CH, "C", "mailbox", "active", Some("room-mail"))]);
     let e = guard_channel(&clerk, &adopted, &cascade_carriers(), &p).unwrap_err();

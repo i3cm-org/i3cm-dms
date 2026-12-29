@@ -2,18 +2,21 @@
 //! duplicateOf?}`: the upload into a binder.
 //!
 //! `dms:Binder` is a folder type of the kernel (`extends base:Folder`, `folderTypes` in
-//! `module.ts`). An upload into a binder (or into a free subfolder below one) comes to this
+//! `module.ts`). An upload into a binder comes to this
 //! operation from the kernel only (`kernelOnly`): the kernel checked that the caller may write the
 //! folder and runs the operation as the module's carrier, with the caller in the context of the
 //! call, not in its input. The operation asks the caller's rights of the kernel
 //! ([`Host::may_caller`]).
 //!
-//! 1. **Where:** the document lies in every room of the folder, in one order. The module's
-//!    reserved rooms and the rooms of channels are passed over; when no room is left, the module
-//!    room `dms`.
-//! 2. **Right:** the caller may create documents (`create@dms:Document`) in at least one of these
-//!    rooms; the document is created in the first such room, the other rooms are placements of the
-//!    carrier `system`. Otherwise `rights.denied`, and nothing is written.
+//! 0. **What:** only a binder (`dms:Binder` or a type that extends it); any other folder, a free
+//!    subfolder included, is refused (`dms.bad_params`).
+//! 1. **Where:** the binder's rooms, the module's reserved rooms and the rooms of channels passed
+//!    over; when no room is left, the module room `dms`.
+//! 2. **Right:** of these, only the rooms where the caller may create documents
+//!    (`create@dms:Document`): the document is created in the first such room and placed by the
+//!    carrier `system` in the others; a room where the caller may not create documents gets no
+//!    placement (the upload gives no one more reading than the caller could). None:
+//!    `rights.denied`, and nothing is written.
 //! 3. **Created** the way `import` creates (duplicate key, records through the hooks), without a
 //!    channel and without `concerns`.
 //! 4. **Filed:** the carrier `system` links the document at the folder's `items`; the caller need
@@ -23,7 +26,7 @@ use serde_json::{Value, json};
 
 use crate::view::{has_type, is_frozen, rooms_of};
 use crate::{
-    BINDER, DOCUMENT, FOLDER, Host, LINK_FOLDER_ITEMS, bad_param, error, is_channel_room, module_room, not_found, opt_str, reserved_rooms,
+    BINDER, DOCUMENT, Host, LINK_FOLDER_ITEMS, bad_param, error, is_channel_room, module_room, not_found, opt_str, reserved_rooms,
 };
 
 /// `caller`: the identity of the call (the carrier the kernel runs it as), which answers
@@ -41,8 +44,19 @@ pub fn into_binder(caller: &dyn Host, system: &dyn Host, params: &Value, now: &s
         ));
     }
     let view = system.get(folder).map_err(|_| not_found(folder))?;
-    if !has_type(&view, BINDER) && !has_type(&view, FOLDER) {
-        return Err(bad_param("folder", "not a folder", "give the id of a binder"));
+    // a binder or a type that extends it (its part `dms:Binder`); a free folder is not the
+    // module's
+    let binder = has_type(&view, BINDER)
+        || view
+            .get("parts")
+            .and_then(Value::as_array)
+            .is_some_and(|p| p.iter().any(|x| x.get("type").and_then(Value::as_str) == Some(BINDER)));
+    if !binder {
+        return Err(bad_param(
+            "folder",
+            "not a binder",
+            "upload into a binder of dms; other folders are not the module's",
+        ));
     }
     if is_frozen(&view) {
         return Err(error("object.frozen", "the folder is frozen", json!({ "id": folder })));
@@ -56,14 +70,14 @@ pub fn into_binder(caller: &dyn Host, system: &dyn Host, params: &Value, now: &s
     if rooms.is_empty() {
         rooms.push(module_room(system)?);
     }
-    let mut at = None;
+    let mut allowed = vec![];
     for r in &rooms {
         if caller.may_caller(r, &format!("create@{DOCUMENT}"))? {
-            at = Some(r.clone());
-            break;
+            allowed.push(r.clone());
         }
     }
-    let Some(at) = at else {
+    let rooms = allowed;
+    let Some(at) = rooms.first().cloned() else {
         return Err(error(
             "rights.denied",
             "uploading into the binder needs the right to create documents in one of its rooms",
@@ -76,6 +90,8 @@ pub fn into_binder(caller: &dyn Host, system: &dyn Host, params: &Value, now: &s
             import[k] = v.clone();
         }
     }
+    // two orders of the carrier, both in the call's open order: a refusal of the second (a
+    // placement, the link) aborts the whole call, the created document included
     let stored = crate::import::import(system, system, &import, now)?;
     let doc = crate::created(&stored, "id")?;
     let mut ops: Vec<Value> = rooms

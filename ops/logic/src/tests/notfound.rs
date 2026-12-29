@@ -203,7 +203,7 @@ fn rows() -> Vec<Row> {
             |c, s, p| crate::adopt_channel(c, s, s, p),
         ),
         row("deleteChannel", json!({ "id": CH }), "acct-admin", ALL, |c, s, p| {
-            crate::delete_channel(c, s, p)
+            crate::delete_channel(c, s, s, p)
         }),
         row(
             "setChannelState",
