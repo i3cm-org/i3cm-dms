@@ -414,10 +414,6 @@ impl Fake {
                     .is_some_and(|t| t >= 3)
                     && crate::view::attribute(v, crate::UPGRADE_FAILURE, "acceptedAt").is_none_or(Value::is_null)
             }
-            // `profile in ('dms:channelReader', 'dms:sourceReader')`
-            "ReaderAssignments" => crate::view::attribute(v, crate::seats::ASSIGNMENT, "profile")
-                .and_then(Value::as_str)
-                .is_some_and(|p| p == crate::seats::CHANNEL_READER || p == crate::seats::SOURCE_READER),
             other => panic!("the test host does not know the filter upgrade{other}"),
         }
     }

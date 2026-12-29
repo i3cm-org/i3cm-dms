@@ -147,9 +147,12 @@ the room of every channel the module made gets the kind `dms:channel`, every acc
 `channelReaders` linked and every holder of an assignment of `dms:channelReader` or
 `dms:sourceReader` at the room (made by the module or by hand) is seated, and those assignments
 end after the seat is held. Readers keep reading throughout; groups stay groups. The hook's
-counts are `kinds: {set, present, skipped}` and `readers: {seated, present, ended, left}`.
-Assignments it leaves (another origin, `profileRooms`, frozen, at a room that is no channel room
-of the module, of a holder the module cannot read) keep the rights of the deprecated profile; list
+counts are `kinds: {set, present, skipped}` and `readers: {seated, present, ended, left, kept,
+keptHolders, keptAssignments}`. Holders that do not fit the seat (unreadable for the module,
+deactivated accounts, accounts of invited agents, seat groups) are not seated and keep their
+former assignment; `kept` counts them by reason and `keptHolders` and `keptAssignments` name the
+first 50. Assignments it leaves (another origin, `profileRooms`, frozen, at a room that is no
+channel room of the module, or kept for their holder) keep the rights of the deprecated profile; list
 them with `GET /v1/types/base:Assignment/objects?where=profile in ('dms:channelReader',
 'dms:sourceReader')`, seat each holder where it belongs (`dms:setChannelReaders`) and end the
 assignment. If the kernel refuses to seat a holder, the update stops; the error names the room

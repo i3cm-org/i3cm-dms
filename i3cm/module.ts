@@ -333,7 +333,7 @@ export const profiles: ProfileDef[] = [
    * Deprecated since 0.8.0: the profile of the module's carrier `readers`, which made and ended the
    * assignments of `channelReader` up to 0.7 (hook `keepReaders`, gone). Since 0.8.0 only the
    * upgrade hook `upgradeChannels` acts as that carrier: it reads the assignments of
-   * `channelReader` and `sourceReader` (named filter `upgradeReaderAssignments`) and ends each one
+   * `channelReader` and `sourceReader` (a query on `profile`) and ends each one
    * once its holder holds the seat `readers` of the channel's room. Both stay declared until they
    * are retired with `channelReader`.
    */
@@ -931,12 +931,6 @@ export const filters: Record<string, FilterDef> = {
    * is counted as unmigratable.
    */
   upgradeArchiveHashes: { type: "dms:Document", where: "archiveId.exists() and archiveSha256.empty() and not(_frozen = true)" },
-  /**
-   * the assignments of the former reader profiles (since 0.8.0): the upgrade hook `upgradeChannels`
-   * reads them as the carrier `readers`, seats each holder at the seat `readers` of the channel's
-   * room and ends the assignment
-   */
-  upgradeReaderAssignments: { type: "base:Assignment", where: "profile in ('dms:channelReader', 'dms:sourceReader')" },
   upgradeOpenRuns: { type: "dms:UnpackRecord", where: "unpackOutcome = 'partial' or unpackState in ('waiting', 'stale')" },
   upgradeUnpackPending: { type: "dms:UnpackRecord", where: "unpackState.empty() and not(unpackOutcome in ('partial', 'ok', 'empty', 'skipped'))" },
   upgradeUnpackLogs: { type: "dms:UnpackRecord", where: "unpackState.empty() and unpackOutcome in ('ok', 'empty', 'skipped')" },

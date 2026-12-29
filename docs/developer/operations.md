@@ -31,17 +31,26 @@ current state is:
     channel's `channelReaders` (the links of 0.7) and, at a scan source of an earlier version
     that is not frozen, its former list `readers` are read: once the room has its kind, the
     kernel writes `channelReaders` from the seat's holders and ends the earlier links. Then, as
-    `system`, one order seats each of them at the seat `readers` (live accounts and groups the
-    carrier reads that are no seat groups; groups stay groups) and unlinks the former list.
+    `system`, one order seats each of them that fits the seat (see below; groups stay groups)
+    and unlinks the former list.
     Rooms of adopted channels, rooms with another kind and frozen rooms are skipped;
-  - phase `readers`: every assignment of `dms:channelReader` or `dms:sourceReader` (named filter
-    `upgradeReaderAssignments`, read as the carrier `readers`) made by the module (`origin`
-    `module:dms`) or by hand (no `origin`), not frozen, without `profileRooms`, at the room of a
-    channel the module made that has the kind and is not frozen, of a holder the carrier `system`
-    reads: its holder is seated (one order of `system` per page), then the assignment ends (one
-    order of `readers` per page, after the seats). Any other assignment is left and counted.
-  The answer adds `kinds: {set, present, skipped}` and `readers: {seated, present, ended,
-  left}`. No reader loses access in between: the former assignments keep their rights until the
+  - phase `readers`: every assignment of `dms:channelReader` or `dms:sourceReader` (the query
+    `profile in ('dms:channelReader', 'dms:sourceReader')` on `base:Assignment`, read as the
+    carrier `readers`) made by the module (`origin` `module:dms`) or by hand (no `origin`), not
+    frozen, without `profileRooms`, at the room of a channel the module made that has the kind
+    and is not frozen, of a holder that fits the seat: its holder is seated (one order of
+    `system` per page), then the assignment ends (one order of `readers` per page, after the
+    seats). Any other assignment is left and counted.
+  A holder fits the seat when the carrier `system` reads it and it is a group that is no seat
+  group (`base:Group.seat` empty) or an account that is not deactivated (`deactivated`) and no
+  delegated account (an agent account that names its invitation at `delegation`, or one with a
+  `sponsor` and no `origin`). The kernel refuses a seat order for any other holder and with it the
+  whole section, so the hook checks first: a holder that does not fit is not seated, its former
+  assignment stays, and the answer names it.
+  The answer adds `kinds: {set, present, skipped}` and `readers: {seated, present, ended, left,
+  kept: {unreadable?, noCarrier?, inactive?, invited?, seatGroup?}, keptHolders, keptAssignments}`
+  (`kept` counts each link, entry of a former list or assignment whose holder does not fit; the
+  ids are the first 50 holders, each once, and the first 50 assignments kept for them). No reader loses access in between: the former assignments keep their rights until the
   holder holds the seat, and all orders of one section commit together. Safe to run again:
   rooms with the kind and seated holders are passed over, converted assignments are gone. The
   kernel's order operation `adopt` (feature `seat-adopt`) is not used: it turns one group whose

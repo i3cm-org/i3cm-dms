@@ -113,23 +113,26 @@ and the orders of a section commit together.
    `dms:channel` (as the carrier `rooms`), and they are seated at the seat `readers` (as the
    carrier `system`), the former list unlinked in the same order. Groups stay groups: a group
    holds the seat, its members read through it.
-2. Every assignment of `dms:channelReader` or `dms:sourceReader` (named filter
-   `upgradeReaderAssignments`, read as the carrier `readers`) made by the module or by hand (no
-   `origin`), not frozen and without `profileRooms`, at the room of a channel the module made that
-   has the kind and is not frozen: its holder is seated (unless it holds the seat), then the
-   assignment ends.
-3. Left as they are, and counted: such assignments of another origin (the copy of an invited
-   agent, a rule), with `profileRooms`, frozen, at a frozen room or a room that is no channel room
-   the module made, and of a holder the module's carrier cannot read (the account of an invited
-   agent, which lies where nobody reads it) or that is a seat group. They keep the rights of the
-   deprecated profile; an administrator seats the holder where it belongs (`setChannelReaders`)
-   and ends the assignment.
+2. Every assignment of `dms:channelReader` or `dms:sourceReader` (a query on `profile`, read as
+   the carrier `readers`) made by the module or by hand (no `origin`), not frozen and without
+   `profileRooms`, at the room of a channel the module made that has the kind and is not frozen:
+   its holder is seated (unless it holds the seat), then the assignment ends.
+3. Only holders that fit the seat are seated, since the kernel would refuse the order and with
+   it the whole section: readable by the module's carrier, a group that is no seat group, or an
+   account that is not deactivated and is no delegated account (the account of an agent a person
+   invited). A holder that does not fit keeps its former assignment and is reported:
+   `kept: {unreadable, noCarrier, inactive, invited, seatGroup}` (counts, only those that occur),
+   `keptHolders` and `keptAssignments` (the first 50 ids each).
+4. Left as they are, and counted (`left`): such assignments of another origin (the copy of an
+   invited agent, a rule), with `profileRooms`, frozen, at a frozen room or a room that is no
+   channel room the module made. They keep the rights of the deprecated profile; an administrator
+   seats the holder where it belongs (`setChannelReaders`) and ends the assignment.
 
-The hook's answer adds `readers: {seated, present, ended, left}`. Running it again writes nothing
-for stock already converted and refuses nothing. A refusal of the kernel while seating (a holder
-the seat does not take) fails the update and names the room (from the links) or the kernel names
-the holder (from the assignments); an administrator ends that holder's former assignment, then the
-module is updated again. The kernel's `adopt` (feature
+The hook's answer adds `readers: {seated, present, ended, left, kept, keptHolders,
+keptAssignments}`. Running it again writes nothing for stock already converted and refuses
+nothing. Should the kernel still refuse a seat, the update stops (the module stays
+`module.upgrade_pending` and is retried) and the error names the room or the holder; an
+administrator ends that holder's former assignment, then the module is updated again. The kernel's `adopt` (feature
 `seat-adopt`) is not used: it turns one group whose assignments are exactly the seat's profiles at
 the room into the seat group, while each reader of 0.7 held its own assignment of a profile the
 seat does not have.

@@ -206,9 +206,10 @@ readers and documents stay as they are.
    module or by hand, holds the seat afterwards, and those assignments end once the seat is held,
    so no reader loses access in between. Groups stay groups. Left for an administrator: such
    assignments of another origin (the copy of an invited agent, a rule), with the profile's own
-   rooms, at a frozen room, at a room that is no channel room the module made, or of a holder the
-   module cannot read (an invited agent's account); seat their holders by hand where they belong,
-   then end the assignment.
+   rooms, at a frozen room, at a room that is no channel room the module made, or of a holder that
+   does not fit the seat (one the module cannot read, a deactivated account, an invited agent's
+   account, a seat group; the update's answer names them in `keptHolders` and `keptAssignments`);
+   seat their holders by hand where they belong, then end the assignment.
 3. The importer agent gets `dms:importer` and calls `import` with `channel` set to the id of the
    channel (for a scan source of an earlier version: its id, the same object). The document is
    created in the channel's room. Imports into one channel run one after the other. A file

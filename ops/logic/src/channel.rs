@@ -2249,7 +2249,7 @@ fn seat_named(
         return Ok(());
     }
     let mut seated = crate::holders_of(system, room, crate::SEAT_READERS)?;
-    let mut ops = crate::seats::seat_ops(system, room, named, &mut seated, former);
+    let mut ops = crate::seats::seat_ops(system, room, named, &mut seated, former)?;
     ops.extend(
         list.iter()
             .map(|r| json!({ "op": "unlink", "id": id, "end": crate::END_READERS, "target": r })),

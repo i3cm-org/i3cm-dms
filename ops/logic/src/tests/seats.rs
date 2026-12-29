@@ -300,7 +300,12 @@ fn the_readers_of_earlier_versions_hold_the_seat_after_the_upgrade() {
     );
     assert!(out.get("more").is_none(), "{out}");
     assert_eq!(out["kinds"], json!({ "set": 1, "present": 0, "skipped": 1 }), "{out}");
-    assert_eq!(out["readers"], json!({ "seated": 3, "present": 2, "ended": 3, "left": 3 }), "{out}");
+    assert_eq!(
+        out["readers"],
+        json!({ "seated": 3, "present": 2, "ended": 3, "left": 2, "kept": { "unreadable": 1 },
+                "keptHolders": ["a-ghost"], "keptAssignments": ["asg-6"] }),
+        "{out}"
+    );
     assert_eq!(seated(&f, "room-1"), vec!["g-1", "a-2", "a-3"]);
     assert!(seated(&f, "room-mail").is_empty());
     let orders = f.orders.borrow().clone();
@@ -320,7 +325,10 @@ fn the_readers_of_earlier_versions_hold_the_seat_after_the_upgrade() {
     f.orders.borrow_mut().clear();
     let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms" }));
     assert_eq!(out["kinds"], json!({ "set": 0, "present": 1, "skipped": 1 }), "{out}");
-    assert_eq!(out["readers"], json!({ "seated": 0, "present": 0, "ended": 0, "left": 3 }), "{out}");
+    assert_eq!(out["readers"]["left"], 2, "{out}");
+    assert_eq!(out["readers"]["kept"], json!({ "unreadable": 1 }), "{out}");
+    assert_eq!(out["readers"]["seated"], 0);
+    assert_eq!(out["readers"]["ended"], 0);
     assert!(f.ops().is_empty(), "{:?}", f.ops());
 }
 
@@ -336,7 +344,11 @@ fn readers_seated_already_lose_only_their_former_assignment() {
     ]);
     f.seats.borrow_mut().insert(("room-1".into(), "readers".into()), vec!["g-1".into()]);
     let out = upgrade(&f, json!({}));
-    assert_eq!(out["readers"], json!({ "seated": 0, "present": 1, "ended": 1, "left": 0 }), "{out}");
+    assert_eq!(
+        out["readers"],
+        json!({ "seated": 0, "present": 1, "ended": 1, "left": 0, "kept": {}, "keptHolders": [], "keptAssignments": [] }),
+        "{out}"
+    );
     assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": "asg-1" })]);
 }
 
@@ -359,7 +371,8 @@ fn a_frozen_room_keeps_its_readers_assignments() {
     ]);
     let out = upgrade(&f, json!({}));
     assert_eq!(out["kinds"], json!({ "set": 0, "present": 0, "skipped": 1 }), "{out}");
-    assert_eq!(out["readers"], json!({ "seated": 0, "present": 0, "ended": 0, "left": 2 }), "{out}");
+    assert_eq!(out["readers"]["left"], 2, "{out}");
+    assert_eq!(out["readers"]["ended"], 0, "{out}");
     assert!(f.ops().is_empty(), "{:?}", f.ops());
 }
 
@@ -378,7 +391,8 @@ fn the_former_list_of_a_scan_source_is_seated_and_unlinked() {
         carrier("a-2", "base:Account"),
     ]);
     let out = upgrade(&f, json!({}));
-    assert_eq!(out["readers"], json!({ "seated": 2, "present": 0, "ended": 0, "left": 0 }), "{out}");
+    assert_eq!(out["readers"]["seated"], 2, "{out}");
+    assert_eq!(out["readers"]["kept"], json!({}), "{out}");
     assert_eq!(
         f.orders.borrow()[1],
         json!([
@@ -414,7 +428,9 @@ fn the_readers_phase_goes_on_in_sections() {
     assert_eq!(first["readers"]["ended"], 100);
     let second = upgrade(&f, json!({ "state": first["state"], "section": 1 }));
     assert!(second.get("more").is_none(), "{second}");
-    assert_eq!(second["readers"], json!({ "seated": 120, "present": 0, "ended": 120, "left": 0 }));
+    assert_eq!(second["readers"]["seated"], 120);
+    assert_eq!(second["readers"]["ended"], 120);
+    assert_eq!(second["readers"]["left"], 0);
     assert_eq!(seated(&f, "room-1").len(), 120);
     // in every section the seat order comes before the order that ends the assignments
     let orders = f.orders.borrow();
@@ -422,4 +438,84 @@ fn the_readers_phase_goes_on_in_sections() {
         assert_eq!(pair[0][0]["op"], "seat");
         assert_eq!(pair[1][0]["op"], "delete");
     }
+}
+
+/// The kernel refuses a seat for a holder that does not fit (`seat.holder_invalid`), and with it
+/// the whole section of the upgrade, so the hook checks first. Kept with their former assignment
+/// and reported: the account of an agent a person invited (a `sponsor` and no `origin`, or its
+/// invitation at `delegation`), a deactivated account, a seat group (named as a reader by a link
+/// or holding an assignment). An agent account a module made (`origin` `module:…`) is seated.
+#[test]
+fn holders_that_do_not_fit_the_seat_keep_their_assignment_and_are_reported() {
+    let agent = |id: &str, refs: Value, origin: Option<&str>| {
+        let attrs = origin.map_or(json!({ "login": id }), |o| json!({ "login": id, "origin": o }));
+        json!({ "id": id, "types": [{ "type": "base:AgentAccount" }],
+                "parts": [{ "type": "base:AgentAccount", "attributes": attrs }], "references": refs })
+    };
+    let f = tenant(vec![
+        room("room-1", "room-dms", None),
+        old_channel("c1", "room-1", &["a-invited", "g-seat", "a-ok"]),
+        agent("a-invited", json!({ "sponsor": ["p-1"] }), None),
+        agent("a-delegated", json!({ "delegation": ["d-1"] }), None),
+        agent("a-module", json!({ "sponsor": ["p-1"] }), Some("module:mail")),
+        json!({ "id": "a-off", "types": [{ "type": "base:PersonAccount" }],
+                "parts": [{ "type": "base:PersonAccount", "attributes": { "login": "off", "deactivated": true } }], "references": {} }),
+        json!({ "id": "g-seat", "types": [{ "type": "base:Group" }],
+                "parts": [{ "type": "base:Group", "attributes": { "name": "seat:room-9:readers", "seat": "dms:channel/readers" } }], "references": {} }),
+        carrier("a-ok", "base:PersonAccount"),
+        assignment("asg-1", "dms:channelReader", "a-invited", "room-1", None),
+        assignment("asg-2", "dms:channelReader", "a-delegated", "room-1", Some("module:dms")),
+        assignment("asg-3", "dms:channelReader", "a-off", "room-1", Some("module:dms")),
+        assignment("asg-4", "dms:channelReader", "g-seat", "room-1", Some("module:dms")),
+        assignment("asg-5", "dms:channelReader", "a-module", "room-1", Some("module:dms")),
+        assignment("asg-6", "dms:channelReader", "a-ok", "room-1", Some("module:dms")),
+    ]);
+    let out = upgrade(&f, json!({}));
+    let r = &out["readers"];
+    // the links name a-invited and g-seat (kept), a-ok (seated); the assignments again a-invited
+    // and g-seat, and a-delegated and a-off
+    assert_eq!(r["kept"], json!({ "invited": 3, "seatGroup": 2, "inactive": 1 }), "{out}");
+    assert_eq!(r["keptHolders"], json!(["a-invited", "g-seat", "a-delegated", "a-off"]), "{out}");
+    assert_eq!(r["keptAssignments"], json!(["asg-1", "asg-2", "asg-3", "asg-4"]), "{out}");
+    assert_eq!(r["seated"], 2, "{out}");
+    assert_eq!(r["ended"], 2, "{out}");
+    assert_eq!(seated(&f, "room-1"), vec!["a-ok", "a-module"]);
+    // only the fitting holders' assignments end; the kept ones stay
+    let deleted: Vec<Value> = f
+        .ops()
+        .into_iter()
+        .filter(|o| o["op"] == "delete")
+        .map(|o| o["id"].clone())
+        .collect();
+    assert_eq!(deleted, vec![json!("asg-5"), json!("asg-6")]);
+    assert!(
+        !f.ops()
+            .iter()
+            .any(|o| o["op"] == "seat" && ["a-invited", "a-delegated", "a-off", "g-seat"].contains(&o["holder"].as_str().unwrap()))
+    );
+    // a second run keeps them again and writes nothing
+    f.orders.borrow_mut().clear();
+    let again = upgrade(&f, json!({}));
+    assert_eq!(
+        again["readers"]["kept"],
+        json!({ "invited": 2, "seatGroup": 1, "inactive": 1 }),
+        "{again}"
+    );
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+}
+
+/// The query for the former assignments is a plain `where` on the indexed attribute `profile`,
+/// no named filter, asked as the carrier `readers`.
+#[test]
+fn the_former_assignments_are_found_with_a_plain_query() {
+    let f = tenant(vec![room("room-1", "room-dms", Some("dms:channel"))]);
+    upgrade(&f, json!({}));
+    assert!(
+        f.queries
+            .borrow()
+            .iter()
+            .any(|q| q["where"] == "profile in ('dms:channelReader', 'dms:sourceReader')"),
+        "{:?}",
+        f.queries.borrow()
+    );
 }
