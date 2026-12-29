@@ -2557,8 +2557,9 @@ left (`channels.tooManyParts`, `rooms.tooManyParts`, unmigratable);
 its own it was created with in the module room when the document leaves it, so
 the same order ends those (as `alignRooms` with `from`: a placement of its own
 in the channel's room first, then the remove; loose objects are placed in the
-channel's room and leave the module room), at most 250 movements per
-document (`FOLLOW_MOVES`); a document whose followers do not get through in a
+channel's room and leave the module room), at most 510 movements per
+document (a place and a remove for each of 250 followers); a document whose
+followers do not get through in a
 call of its own is left as well. Followers the module cannot move (a type of
 another module, types it cannot read) stay and are counted in
 `channels.followersLeft` and `rooms.followersLeft`, the first 50 named in

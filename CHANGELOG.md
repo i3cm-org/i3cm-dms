@@ -59,10 +59,12 @@ stocks updated from 0.5 that ended every call with `module.timeout`.
   it, but each kept the placement of its own it was created with in the module room (the module
   room kept showing them). The same order now ends those placements, as `alignRooms` with `from`
   does: each part and image gets a placement of its own in the channel's room, then leaves the
-  module room; loose objects follow. At most 250 such movements per document; a document whose
-  followers do not get through in a call of its own is left (`tooManyParts`, unmigratable).
-  Followers the module cannot move (a type of another module) stay in the module room and are
-  counted (`channels.followersLeft`, `rooms.followersLeft`) and named (`followersLeftIds`). For a stock brought over by an earlier version,
+  module room; loose objects follow. At most 510 such movements per document (a place and a
+  remove for each of 250 followers); a document whose followers do not get through in a call of
+  its own is left (`tooManyParts`, unmigratable). Followers the module cannot move (a type of
+  another module) stay in the module room and are counted (`channels.followersLeft`,
+  `rooms.followersLeft`) and named (`followersLeftIds`). For a stock brought over by an earlier
+  version,
   `alignRooms {id, from: [module room], room: <channel room>}` takes them out.
 
 ### Added

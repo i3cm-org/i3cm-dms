@@ -1625,14 +1625,15 @@ fn fits(system: &dyn Host, run: &mut Run, id: &str, view: &Value, room: &str) ->
     let mut ops = vec![];
     if let Some(module) = module.filter(|m| crate::follow::has_followers(view) && crate::view::rooms_of(view).contains(m)) {
         let began = system.millis();
-        // the movements of one order the kernel carries out after the module's clock: as for the
-        // move of a channel, at most [`crate::follow::FOLLOW_MOVES`]
+        // the movements the kernel carries out after the module's clock: a place and a remove
+        // for each of up to [`MAX_PARTS_PLACED`] followers (measured: 150 parts in about 2.5 s)
+        let moves = usize::try_from(2 * MAX_PARTS_PLACED + 10).unwrap_or(usize::MAX);
         let mut budget = crate::follow::Budget::new(
             system,
             began,
             crate::follow::FOLLOW_MILLIS,
-            crate::follow::FOLLOW_READS,
-            crate::follow::FOLLOW_MOVES,
+            crate::follow::FOLLOW_READS.max(2 * moves),
+            moves,
         );
         let skipped = std::cell::RefCell::new(vec![]);
         let target = [room.to_string()];
