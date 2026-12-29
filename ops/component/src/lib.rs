@@ -189,6 +189,19 @@ impl Guest for Dms {
                     let facets = conn.impersonate(CARRIER_FACETS)?;
                     dms_logic::adopt_channel(&caller, &Kernel(&system), &Kernel(&facets), &params)
                 }
+                // a channel deleted with its whole: `facets` reads the types of an adopted channel,
+                // impersonated only when the first checks do not decide
+                "guardChannel"
+                    if params.get("on").and_then(Value::as_str) == Some("delete") && dms_logic::channel::deleted_with_a_whole(&params) =>
+                {
+                    let system = conn.impersonate(CARRIER_SYSTEM)?;
+                    let carriers = guard_carriers(conn)?;
+                    let read = |id: &str| -> Result<Value, String> {
+                        let facets = conn.impersonate(CARRIER_FACETS)?;
+                        parse(facets.get(id)?)
+                    };
+                    dms_logic::channel::guard_delete_with_whole(&caller, &Kernel(&system), &read, &carriers, &params)
+                }
                 "guardChannel" => {
                     // a `before` hook in the writer's identity: the module's own carriers pass
                     let system = conn.impersonate(CARRIER_SYSTEM)?;

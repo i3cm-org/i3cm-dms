@@ -148,10 +148,14 @@ admin names readers, and `channelReaders` is set only on channels with a room ma
 `dms:channelAdmin` no longer deletes channels directly: it calls `deleteChannel`.
 Since 0.7.0-alpha.32 a reader is named once: a link of an account or group the channel's
 `channelReaders` lists already answers `dms.channel_managed` (409, "a reader of the channel
-already"), also the second of two such links in one order. A channel deleted along with a whole
-(linked as its part through a reference that is not the module's, on a kernel that runs the
-delete checks of such parts) is refused the same way when it has readers, whoever deletes the
-whole; a caller who cannot read the channel gets the kernel's generic refusal of a part's delete.
+already"), also the second of two such links in one order (two orders at the same time may still
+both pass; the assignment ends only with the last link, so that does no harm). A channel deleted
+along with a whole (linked as its part through a reference that is not the module's, on a kernel
+that runs the delete checks of such parts) is refused the same way when it has readers, whoever
+deletes the whole; without readers it needs `delete@dms:Channel` (for an adopted channel, the
+rights of its module on its own types), else `rights.denied`. A document deleted along with a
+whole needs what deleting it by name needs. A caller who cannot read the part gets the kernel's
+generic refusal of a part's delete.
 
 The profiles of drones (`dms:renderer`, `dms:unpacker`) are in the drone contract.
 
@@ -1656,5 +1660,5 @@ each case's name:
 | 0.7.0-alpha.23 (2026-12-28) | Needs kernel 0.13.0-beta.3. No change of the calls. A caller that moves a document itself (the kernel's `move`; the module that calls `releaseFromChannel` or `returnToChannel`, whose own `place` and `remove` the kernel checks; a module that moves its own documents before `alignRooms`) needs `place` and `remove` on `*` or on one type the document has carried since its creation (`dms:Document`, or the module's subtype); types attached later (a task, the module's facets, failure types) go along. A right only on such a type moves no document. |
 | 0.7.0-alpha.30 (2026-12-29) | **Security:** links that take one target (section 3.3, "Links that take one target"): a link at `channel`, `source` or `releasedFrom` of a document, at `channelRoom` of a channel, or to a room that is another channel's room, is refused with `dms.channel_managed` (409) while the end holds a target, for every caller; the end is freed first. The deprecated link `source` of a document is linked and unlinked only by the module (`dms.channel_managed` for anyone else). |
 | 0.7.0-alpha.31 (2026-12-29) | **Security:** parts of documents and images (section 3.3, "Parts of documents and images"): a link at `container` of a document or `document` of an image is refused with `dms.document_managed` (409) unless the part is new in the order (created or cloned in it, also by `sameWholeAs`) or the module links it; an `attach` of `dms:Document` (or a subtype) or `dms:Image` to an existing object of another type is refused with `dms.document_managed` (409), except for the module and for another module's carrier attaching a type of its own. |
-| 0.7.0-alpha.32 (2026-12-29) | **Security:** a channel with readers deleted along with a whole (section 2, readers; on kernels that run the delete checks of parts) is refused with `dms.channel_managed` (409) for everyone but the module, also for a caller who cannot see it (the kernel's generic refusal of a part's delete then). **Fixed:** a second link of a reader already named in `channelReaders` is refused with `dms.channel_managed` (409); a reader's assignment ends only with the last link that names it. |
+| 0.7.0-alpha.32 (2026-12-29) | **Security:** a channel with readers deleted along with a whole (section 2, readers; on kernels that run the delete checks of parts) is refused with `dms.channel_managed` (409) for everyone but the module, also for a caller who cannot see it (the kernel's generic refusal of a part's delete then); one without readers needs `delete@dms:Channel` (`rights.denied`). Deleting a document of another module's subtype needs `delete` on every type of it outside `dms` and the task part (before: one). **Fixed:** a second link of a reader already named in `channelReaders` is refused with `dms.channel_managed` (409); a reader's assignment ends only with the last link that names it. |
 | 0.6.0-alpha.1, kernel probe | The ends of `dms:Channel` are `channelRoom` and `channelReaders` (were `room` and `readers`): the kernel refuses a link hook whose end name several references of one object share, and a scan source carries its own `room` and `readers`. The room link is guarded by a hook at `channelRoom`; a scan source's `room` and `readers` stay one more version and decide nothing. Facet types must not reuse the channel's end names. The carrier of `dms` reads `base:Registered`, so module carriers are recognised in `adoptChannel`. |

@@ -1741,6 +1741,81 @@ fn switch_managed() -> String {
     )
 }
 
+fn with_readers_managed() -> String {
+    error(
+        "dms.channel_managed",
+        "a channel with readers is deleted by the module",
+        json!({ "what": "delete", "hint": "a channel made by dms goes with dms:deleteChannel, which ends the readers' assignments first; an adopted channel is deleted by its own module once dms:upgradeStock has removed its readers" }),
+    )
+}
+
+/// Whether the hook runs for a part deleted with its whole: the kernel names the object deleted in
+/// `deletedWith` (a delete by name carries no such key).
+pub fn deleted_with_a_whole(params: &Value) -> bool {
+    params.get("deletedWith").and_then(Value::as_str).is_some_and(|w| !w.is_empty())
+}
+
+/// `guardChannel` on `delete` of a channel deleted with its whole (`deletedWith`), in the deleter's
+/// identity. The kernel checks the rights on the whole only, and runs the hook also for a part
+/// the caller cannot read (a refusal then becomes its generic `delete.part_refused`), so nothing
+/// is left to it. Passes:
+///
+/// 1. the module's carriers (`carriers`);
+/// 2. a channel without readers (read as `system`), for a caller with `delete@dms:Channel` on it,
+///    or with `delete` on every explicit type of it outside `dms`, the base and the task part, of
+///    which there is one at least: the module that owns an adopted channel (read with `read`, as
+///    the carrier `facets`, which reads every type).
+///
+/// A channel with readers is refused with `dms.channel_managed` (it goes through `deleteChannel`),
+/// anyone else with `rights.denied`. A read that fails (a hidden part, which no carrier reads)
+/// refuses.
+pub fn guard_delete_with_whole(
+    caller: &dyn Host,
+    system: &dyn Host,
+    read: &dyn Fn(&str) -> Result<Value, String>,
+    carriers: &[String],
+    params: &Value,
+) -> Result<Value, String> {
+    let me = caller.me()?;
+    if carriers.contains(&me) {
+        return Ok(json!({}));
+    }
+    let id = params
+        .get("id")
+        .and_then(Value::as_str)
+        .or_else(|| params["op"].get("id").and_then(Value::as_str))
+        .unwrap_or("");
+    let denied = || {
+        error(
+            "rights.denied",
+            "deleting a channel with a whole needs the right to delete dms:Channel",
+            json!({ "id": id, "hint": "a channel goes with dms:deleteChannel, or with the module that owns it; end its link to the whole first" }),
+        )
+    };
+    let Ok(view) = system.get(id) else {
+        return Err(denied());
+    };
+    if !listed(&view, crate::END_CHANNEL_READERS).is_empty() {
+        return Err(with_readers_managed());
+    }
+    if caller.may(id, &format!("delete@{CHANNEL}"))? {
+        return Ok(json!({}));
+    }
+    let Ok(full) = read(id) else {
+        return Err(denied());
+    };
+    let own: Vec<String> = module_types(&full, true).into_iter().filter(|t| !t.starts_with("base:")).collect();
+    if own.is_empty() {
+        return Err(denied());
+    }
+    for t in &own {
+        if !caller.may(id, &format!("delete@{t}"))? {
+            return Err(denied());
+        }
+    }
+    Ok(json!({}))
+}
+
 fn readers_managed(why: &str) -> String {
     error(
         "dms.channel_managed",
@@ -1792,7 +1867,7 @@ pub fn dms_room_checked(host: &dyn Host, room: &str) -> Result<bool, String> {
 ///
 /// On `delete` a channel with readers is refused for anyone but the module's carriers (it goes
 /// through `deleteChannel`); a channel deleted as a part of a whole (`deletedWith`) is never left
-/// to the kernel, which checks the rights on the whole only.
+/// to the kernel, which checks the rights on the whole only ([`guard_delete_with_whole`]).
 ///
 /// One exception for creates: the carrier of another module (`base:Registered` key
 /// `<module>:<carrier>`, the module not `dms`) may create a new object of a type of its own
@@ -1906,25 +1981,23 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
         // deleteChannel, which ends the readers' links (and assignments) first
         //
         // A part deleted with its whole (`deletedWith` set: the kernel runs the delete hooks of
-        // the parts it takes along) is never left to the kernel: it checks the rights on the whole
-        // only, so a caller who cannot see the channel would delete it, and leave its readers'
-        // assignments at its room. Such a caller is refused as anyone else (the kernel answers
-        // `delete.part_refused` without naming the part when the caller cannot read it).
+        // the parts it takes along) is never left to the kernel, which checks the rights on the
+        // whole only: [`guard_delete_with_whole`].
         "delete" => {
-            let with_a_whole = params.get("deletedWith").and_then(Value::as_str).is_some_and(|w| !w.is_empty());
-            if !with_a_whole && for_the_kernel() {
+            if deleted_with_a_whole(params) {
+                return guard_delete_with_whole(caller, system, &|i: &str| system.get(i), carriers, params);
+            }
+            if for_the_kernel() {
                 return ok;
             }
-            let has_readers = system.get(id).is_ok_and(|v| !listed(&v, crate::END_CHANNEL_READERS).is_empty());
-            if has_readers {
-                Err(error(
-                    "dms.channel_managed",
-                    "a channel with readers is deleted by the module",
-                    json!({ "what": "delete", "hint": "a channel made by dms goes with dms:deleteChannel, which ends the readers' assignments first; an adopted channel is deleted by its own module once dms:upgradeStock has removed its readers" }),
-                ))
-            } else {
-                ok
-            }
+            // a channel the carrier does not find is the kernel's to answer; any other failed read
+            // refuses
+            let has_readers = match system.get(id) {
+                Ok(v) => !listed(&v, crate::END_CHANNEL_READERS).is_empty(),
+                Err(e) if crate::is_not_found(&e) => false,
+                Err(e) => return Err(e),
+            };
+            if has_readers { Err(with_readers_managed()) } else { ok }
         }
         // the kernel runs the create hooks of the attached type only (and of its supertypes): an
         // attach of `dms:Channel`, or of a type that extends it, comes here. Attaching another

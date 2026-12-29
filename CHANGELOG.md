@@ -17,9 +17,17 @@ Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no
   see the channel to the kernel, expecting it to refuse; when a channel goes along with a whole,
   the kernel only checks the rights on the whole. A channel deleted along with a whole is now
   never left to the kernel: a channel with readers is refused for everyone but the module
-  (`dms.channel_managed`, 409; the kernel answers its generic refusal of a part's delete to a
-  caller who cannot read the channel), as a direct delete is. A document deleted along with a
-  whole was already held to the module's own rule (`delete@dms:Document`).
+  (`dms.channel_managed`, 409), as a direct delete is; a channel without readers goes only for a
+  caller who may delete it (`delete@dms:Channel`), or, for a channel adopted by another module,
+  who may delete every type of that module on it (`rights.denied` otherwise). A caller who cannot
+  read the channel gets the kernel's generic refusal of a part's delete instead.
+- A document deleted along with a whole is held to the module's own rule for deleting a document
+  (`delete@dms:Document`, or for another module's subtype the rights of that module). That rule
+  is tightened: for a subtype, `delete` is now needed on every type of the object outside `dms`
+  and the task part, one of them not a kernel type; before, one of them sufficed, so a folder type
+  attached to such a document made it deletable with the right on folders.
+- A channel or document that the module's carriers cannot read at all (a hidden object) and that
+  goes along with a whole is refused, where before the module left it to the kernel.
 - This needs a kernel that runs the delete checks of the parts deleted with a whole, announced
   for the kernel's next pre-release. On earlier kernels such a delete runs no check of the module
   for the parts at all (see 0.7.0-alpha.31, "Known limit").
@@ -28,14 +36,21 @@ Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no
   what such a link could be used for. Attaches of other modules' types that make a channel a part
   (a task with a parent, for example) are left as they are, since they are used.
 
+### Known limit
+
+- Images, the module's records, binders, channel faults, refused items and scan sources of
+  earlier versions have no delete check of the module. Linked as parts of a whole over a
+  reference that is not the module's, they go with the whole on the rights on the whole.
+
 ### Fixed
 
 - A channel admin could name the same account or group twice in `channelReaders` (two links, also
   in one order). Ending one of the two links took the reader's `dms:channelReader` assignment
   away while the other link still named it. A second link of a reader already named is now
   refused (`dms.channel_managed`, 409, "a reader of the channel already"), and the assignment ends
-  only with the last link that names the reader. `deleteChannel` and `upgradeStock` handle a
-  reader named twice by an earlier version once.
+  only with the last link that names the reader. Two orders running at the same time may still
+  link a reader twice; that does no harm, since the assignment ends only with the last link.
+  `deleteChannel`, `releaseChannel` and `upgradeStock` handle a reader named twice once.
 
 ## 0.7.0-alpha.31 (2026-12-29)
 

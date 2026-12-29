@@ -139,9 +139,19 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 No data changes, no change of profiles. A channel with readers is no longer deleted along with a
 whole it was linked to as a part (a kernel folder, say), whoever deletes the whole; this takes
 effect on a kernel that runs the delete checks of such parts. A second link of a reader already
-named in a channel's `channelReaders` is refused (`dms.channel_managed`, 409). Readers named twice
-by an earlier version keep their assignment until the last link that names them ends; to find
-them, compare a channel's `channelReaders` for repeated ids and unlink the repeats by link id.
+named in a channel's `channelReaders` is refused (`dms.channel_managed`, 409); two orders at the
+same time may still link a reader twice, which does no harm. Readers named twice keep their
+assignment until the last link that names them ends. To find them, look for repeated ids in a
+channel's `channelReaders`; to repair one, unlink it by target (`{"op": "unlink", "id":
+"<channel>", "end": "channelReaders", "target": "<reader>"}`, which ends every link to it) and
+link it once again in the same order (object views do not show link ids).
+
+A channel deleted along with a whole now needs the right to delete it (`delete@dms:Channel`, or
+for an adopted channel the rights of its module on its own types), and a document of another
+module's subtype needs `delete` on every type of it outside `dms` and the task part. Images,
+records, binders, channel faults, refused items and scan sources of earlier versions have no
+delete check of the module: linked as parts of a whole over a reference that is not the module's
+(a kernel folder), they go with the whole.
 
 ## Upgrading to 0.7.0-alpha.31
 

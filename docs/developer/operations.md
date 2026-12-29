@@ -880,9 +880,10 @@ deleted with `delete@dms:Document` on it (clerks, the carrier `system`) or by th
 carriers; a right on a type attached to it later (a facet, a work or failure type, such as those
 the preparation responsible resolves) does not delete it. An object of another module's subtype
 of `dms:Document` (read as the carrier `facets`: it carries no explicit `dms:Document`) is deleted
-by a caller with `delete` on one of its explicit types outside `dms` and the task part; which of
+by a caller with `delete` on one of its explicit types outside `dms` and the task part (since
+0.7.0-alpha.32: on every one of them, one at least not a `base:` type); which of
 them counts is that module's and the kernel's rule (for comparison: the kernel's rule for 0.13.0-beta.1 is that deleting or freezing a whole object needs the right on `*` or on a type the object has carried since its creation, facets and failure types not counting (an interim rule until profiles without types)). An object the carrier cannot read
-is left to the kernel. Anyone else gets `rights.denied` (status 404 in the module's error, its
+is left to the kernel (since 0.7.0-alpha.32 not when it is deleted with a whole: refused). Anyone else gets `rights.denied` (status 404 in the module's error, its
 status for a missing right). An error of a rights question fails the delete. Decision of this
 version, to be confirmed.
 
@@ -1111,12 +1112,27 @@ errors in the client contract
   create such objects where it lies is left to the kernel's own answer, except
   (since 0.7.0-alpha.32) on the delete of a channel deleted with a whole
   (`deletedWith` set, on kernels that run the delete hooks of parts): the kernel
-  checks the rights on the whole only, so a channel with readers is refused for
-  every caller but the module's carriers. Since 0.7.0-alpha.32 a link of
+  checks the rights on the whole only and runs the hook also for a part the
+  caller cannot read, so a channel with readers is refused for every caller but
+  the module's carriers, one without readers passes only with
+  `delete@dms:Channel` on it or with `delete` on every type outside `dms`, the
+  base and the task part that it carries (the owning module of an adopted
+  channel, read as `facets`), and a channel the carrier cannot read (hidden)
+  is refused (`rights.denied`). Deleted by name, a channel the carrier does not
+  find is the kernel's, any other failed read refuses. Since 0.7.0-alpha.32 a link of
   `channelReaders` to an account or group the channel lists already is refused
   (`dms.channel_managed`, "a reader of the channel already"; read as `system`
   with the order so far, through the end when the view truncates it); the
-  module's carriers are not asked (their steps read the readers first).
+  module's carriers are not asked (their steps read the readers first). Two
+  orders at the same time may still link a reader twice; `keepReaders` ends the
+  assignment only with the last link, so that does no harm.
+- **Delete of a document** (`guardDocument`, `delete`): since 0.7.0-alpha.32 a
+  subtype of another module needs `delete` on every explicit type outside `dms`
+  and the task part, one of them not a `base:` type (before: one of them); a
+  document deleted with a whole that `facets` cannot read is refused instead of
+  left to the kernel. Known limit: `dms:Image`, the records, binders, channel
+  faults, refused items and the deprecated scan source have no delete hook;
+  hung under a foreign whole they go with the rights on the whole.
   Since 0.7.0-alpha.30 the carriers' links at ends that take one target are checked too: a link
   at `channel`, `source` or `releasedFrom` of a document, at `channelRoom` of a channel, or to a
   room that is another channel's room is refused (`dms.channel_managed`, "holds one already")

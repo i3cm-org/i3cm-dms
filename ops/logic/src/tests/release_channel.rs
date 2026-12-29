@@ -455,3 +455,24 @@ fn a_scan_source_is_refused() {
     assert!(err(&e)["hint"].as_str().unwrap().contains("deleteChannel"), "{e}");
     assert!(s.ops().is_empty());
 }
+
+/// A reader linked twice (an earlier version let a second link through) is unlinked once (the
+/// unlink by target ends every link to it) and counted once, also in a dry run.
+#[test]
+fn a_reader_listed_twice_is_released_once() {
+    let mut v = full_channel();
+    v["references"]["channelReaders"] = json!(["g1", "g1"]);
+    let s = carrier(Some(v.clone()));
+    let c = caller(DEMO, true);
+    let out = release(&c, &s, json!({ "id": CH, "dryRun": true })).unwrap();
+    assert_eq!(out["readers"], 1, "{out}");
+    let s = carrier(Some(v));
+    let out = release(&c, &s, json!({ "id": CH })).unwrap();
+    assert_eq!(out["readers"], 1, "{out}");
+    let unlinks = s
+        .ops()
+        .iter()
+        .filter(|o| o["op"] == "unlink" && o["end"] == "channelReaders")
+        .count();
+    assert_eq!(unlinks, 1);
+}

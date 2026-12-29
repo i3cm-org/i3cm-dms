@@ -2169,7 +2169,12 @@ fn readers_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
     if has_type(view, crate::SCAN_SOURCE) {
         // the scan source's former list moves to the channel: linked there (unless named already),
         // then unlinked from the former end, so that a reader removed later stays removed
-        for r in all_ends(system, id, view, crate::END_READERS)? {
+        // a reader the former list names twice is linked and unlinked once (the unlink by target
+        // ends every link to it)
+        let mut former = all_ends(system, id, view, crate::END_READERS)?;
+        let mut seen = std::collections::HashSet::new();
+        former.retain(|r| seen.insert(r.clone()));
+        for r in former {
             if !named.contains(&r) && system.get(&r).is_ok() {
                 ops.push(json!({ "op": "link", "reference": crate::LINK_CHANNEL_READERS, "from": id, "to": r }));
             }

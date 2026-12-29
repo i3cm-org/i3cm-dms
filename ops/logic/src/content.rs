@@ -385,10 +385,13 @@ pub fn guard_document(caller: &dyn Host, system: &dyn Host, carriers: &[String],
 /// 2. the module's carriers (`carriers`, looked up only when 1 does not hold);
 /// 3. for an object of another module's subtype of `dms:Document` (it carries no explicit
 ///    `dms:Document`; read with `read`, as the carrier `facets`, which reads every type): a caller
-///    with `delete` on one of its explicit types outside `dms` and the task part (`tasks:Task` and
-///    its marks name no owner). Which of them counts is that module's and the kernel's rule;
-///    `dms` only keeps its own facets from counting;
-/// 4. an object `read` does not find (gone): the kernel answers.
+///    with `delete` on every one of its explicit types outside `dms` and the task part
+///    (`tasks:Task` and its marks name no owner), of which one at least is no `base:` type (since
+///    0.7.0-alpha.32; before, one of them sufficed): a folder attached to the object does not
+///    make it deletable with the right on folders;
+/// 4. an object `read` does not find (gone): the kernel answers; not for a document deleted with
+///    its whole (`deletedWith`, since 0.7.0-alpha.32), where any failed read (a hidden part, which
+///    no carrier reads) refuses.
 ///
 /// Anyone else is refused with `rights.denied` (status 404 in the module's error, as the module
 /// answers a missing right). An error of a rights question is returned.
@@ -411,8 +414,19 @@ pub fn guard_delete(
     if carriers()?.contains(&me) {
         return Ok(json!({}));
     }
+    let denied = || {
+        error(
+            "rights.denied",
+            "deleting a document needs the right to delete dms:Document",
+            json!({ "id": id, "hint": "use an account with the profile dms:clerk; a right on a type attached to the document does not delete it" }),
+        )
+    };
+    // deleted with its whole, the part is never the kernel's to answer: it checks the rights on
+    // the whole only, and runs the hook also for a hidden part, which no carrier reads
+    let with_whole = crate::channel::deleted_with_a_whole(params);
     let view = match read(id) {
         Ok(v) => v,
+        Err(_) if with_whole => return Err(denied()),
         Err(e) if crate::is_not_found(&e) => return Ok(json!({})),
         Err(e) => return Err(e),
     };
@@ -431,17 +445,19 @@ pub fn guard_delete(
         .copied()
         .filter(|t| !t.starts_with("dms:") && !crate::task::is_task_type(t))
         .collect();
-    let subtype = !explicit.contains(&DOCUMENT) && !own.is_empty();
+    // the subtype's module counts, not a base type (a folder) attached to the object
+    let subtype = !explicit.contains(&DOCUMENT) && own.iter().any(|t| !t.starts_with("base:"));
     if subtype {
+        let mut all = true;
         for t in &own {
-            if caller.may(id, &format!("delete@{t}"))? {
-                return Ok(json!({}));
+            if !caller.may(id, &format!("delete@{t}"))? {
+                all = false;
+                break;
             }
         }
+        if all {
+            return Ok(json!({}));
+        }
     }
-    Err(error(
-        "rights.denied",
-        "deleting a document needs the right to delete dms:Document",
-        json!({ "id": id, "hint": "use an account with the profile dms:clerk; a right on a type attached to the document does not delete it" }),
-    ))
+    Err(denied())
 }

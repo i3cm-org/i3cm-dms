@@ -497,7 +497,14 @@ pub fn release_channel(caller: &dyn Host, system: &dyn Host, params: &Value) -> 
     let found = Release {
         arrivals: ends_of_both(caller, system, id, &seen, &view, crate::source::END_ARRIVALS)?,
         released: all_ends(system, id, &view, END_CHANNEL_RELEASED)?,
-        readers: all_ends(system, id, &view, END_CHANNEL_READERS)?,
+        // a reader linked twice (an earlier version let a second link through) is unlinked once:
+        // the unlink by target ends every link to it
+        readers: {
+            let mut r = all_ends(system, id, &view, END_CHANNEL_READERS)?;
+            let mut seen = std::collections::HashSet::new();
+            r.retain(|x| seen.insert(x.clone()));
+            r
+        },
         rejected: crate::fault::rejected_of(&view).map_or_else(
             || {
                 attribute(&view, CHANNEL, "rejectedCases")

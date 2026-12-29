@@ -176,6 +176,8 @@ pub fn keep_readers(grantor: &dyn Host, system: &dyn Host, params: &Value) -> Re
         return Ok(json!({ "granted": 0, "revoked": 0 }));
     }
     let (mut granted, mut revoked) = (0, 0);
+    // after an unlink: whether a link still names the reader (read once per call)
+    let still_named = on == "unlink" && all_ends(grantor, id, &view, END_CHANNEL_READERS)?.iter().any(|r| r == other);
     match on {
         // a grant only at the channel's one room: none at a channel whose view lists two (a second
         // link standing inside an order), which `Channel::of` reads as no room
@@ -194,7 +196,7 @@ pub fn keep_readers(grantor: &dyn Host, system: &dyn Host, params: &Value) -> Re
         // a reader removed loses the module's assignments at every room the channel lists, once
         // no link names it any more (a reader linked twice by an earlier version keeps them while
         // one link stays)
-        "unlink" if all_ends(grantor, id, &view, END_CHANNEL_READERS)?.iter().any(|r| r == other) => {}
+        "unlink" if still_named => {}
         "unlink" => {
             for room in listed(&view, crate::END_CHANNEL_ROOM) {
                 revoked += revoke(grantor, &room, other, CHANNEL_READER)?;
@@ -206,7 +208,7 @@ pub fn keep_readers(grantor: &dyn Host, system: &dyn Host, params: &Value) -> Re
     // a reader removed from the channel is removed from the scan source's former list as well, so
     // that the upgrade does not name it again
     if on == "unlink"
-        && !all_ends(grantor, id, &view, END_CHANNEL_READERS)?.iter().any(|r| r == other)
+        && !still_named
         && let Ok(full) = system.get(id)
         && has_type(&full, crate::SCAN_SOURCE)
         && crate::view::all_ends(system, id, &full, crate::END_READERS)?
