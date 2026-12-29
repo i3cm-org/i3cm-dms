@@ -129,6 +129,18 @@ fn only_at_a_channel_the_module_made() {
     assert!(s.ops().is_empty());
 }
 
+/// A room that lists two channels (a second link standing inside an order) is the room of
+/// neither: nothing is seated, the answer names the end.
+#[test]
+fn a_room_with_two_channels_seats_no_one() {
+    let mut s = system();
+    s.views.get_mut(ROOM).unwrap()["references"]["channel"] = json!([CH, "ch-2"]);
+    s.views.insert("ch-2".into(), channel_view("ch-2", ROOM));
+    let e = set_channel_readers(&admin(), &s, &p("g-1", "seat")).unwrap_err();
+    assert!(e.contains("dms.channel_managed") && e.contains("\"what\":\"channel\""), "{e}");
+    assert!(s.ops().is_empty());
+}
+
 /// The caller must read the holder (asked of the kernel for the caller): an unreadable holder is
 /// answered as an unknown id, and nothing is written.
 #[test]
