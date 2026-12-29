@@ -297,40 +297,45 @@ fn the_part_hooks_are_declared() {
 }
 
 /// A document deleted with a whole of another reference (a kernel folder, say: the kernel runs
-/// its delete hooks with `deletedWith`) is held to the module's own rule for deleting a document,
-/// as when it is deleted by name: the right on the whole does not delete it, nobody is left to
-/// the kernel.
+/// its delete hooks with `deletedWith`) needs the kernel's right to delete it as a whole object
+/// (`may(id, "delete")`), as a delete by name of it would: the right on the whole, or on a type
+/// attached to the part later, does not delete it. The module's carriers pass.
 #[test]
 fn a_document_deleted_with_a_whole_needs_the_right_on_the_document() {
     let facets = facets();
     let params = json!({ "phase": "before", "on": "delete", "type": "dms:Document", "id": DOC_ID,
                          "deletedWith": WHOLE_ID, "op": { "op": "delete", "id": WHOLE_ID } });
-    let delete = |caller: &Fake| {
+    let delete = |caller: &Fake, params: &Value| {
         crate::content::guard_delete(
             caller,
             &|id: &str| crate::Host::get(&facets, id),
             &|| Ok(vec![CARRIER_ACCOUNT.to_string()]),
-            &params,
+            params,
         )
     };
-    let folder_admin = Fake {
-        me: "acct-folders".into(),
-        may: vec!["delete@base:Folder".into()],
+    let person = |may: &[&str]| Fake {
+        me: "acct-person".into(),
+        may: may.iter().map(|a| a.to_string()).collect(),
         ..Fake::default()
     };
-    let e = delete(&folder_admin).unwrap_err();
+    // only an attached folder type's right: refused
+    let e = delete(&person(&["delete@base:Folder"]), &params).unwrap_err();
     assert_eq!(error_id(&e), "rights.denied", "{e}");
-    let stranger = Fake {
-        me: "acct-stranger".into(),
-        ..Fake::default()
-    };
-    assert_eq!(error_id(&delete(&stranger).unwrap_err()), "rights.denied");
-    assert!(delete(&clerk()).is_ok());
-    assert!(delete(&carrier()).is_ok());
+    assert_eq!(error_id(&delete(&person(&[]), &params).unwrap_err()), "rights.denied");
+    // a right on one type alone is not the right on the whole object
+    assert!(delete(&person(&["delete@dms:Document"]), &params).is_err());
+    // the right on the whole object (a clerk: `delete` on an original type), the carrier
+    assert!(delete(&person(&["delete@dms:Document", "delete"]), &params).is_ok());
+    assert!(delete(&carrier(), &params).is_ok());
+    // without the part's id: refused, the operation's id (the whole) does not stand in
+    let mut no_id = params.clone();
+    no_id.as_object_mut().unwrap().remove("id");
+    assert!(delete(&person(&["delete"]), &no_id).is_err());
 }
 
-/// A hidden document deleted with a whole: no carrier reads it, the hook runs all the same, and a
-/// read that fails refuses; deleted by name, a document `facets` does not find is the kernel's.
+/// A hidden document deleted with a whole: the kernel answers `false` to a rights question on an
+/// object the caller cannot see, so the hook refuses; deleted by name, a document `facets` does
+/// not find is the kernel's.
 #[test]
 fn a_hidden_document_deleted_with_a_whole_is_refused() {
     let blind = Fake::default();
@@ -356,15 +361,19 @@ fn a_hidden_document_deleted_with_a_whole_is_refused() {
     assert!(delete(&carrier(), &with_whole).is_ok());
 }
 
-/// Another module's subtype of a document with a folder type attached: `delete` on every explicit
-/// type outside `dms` and the task part, one of them not of the base; the right on folders alone
-/// deletes nothing, in a cascade as by name.
+/// Another module's subtype of a document, deleted by name: the right on one of its own types
+/// outside `dms`, the base and the task part deletes it (the kernel then asks its own rule), also
+/// when it carries types of further modules (a campaign's recipient, a send log) and a folder;
+/// the right on the folder type alone does not. Deleted with a whole, the kernel's right on the
+/// whole object counts, never one on an attached type.
 #[test]
-fn a_subtype_with_a_folder_needs_every_right() {
+fn a_subtype_is_deleted_with_the_right_on_one_own_type() {
     let mail = Fake::default().with(
         MAIL_ID,
-        json!({ "id": MAIL_ID, "types": [{ "type": "mail:Mail" }, { "type": "base:Folder" }, { "type": "tasks:Task" }],
-                "parts": [{ "type": "mail:Mail" }, { "type": "dms:Document" }, { "type": "base:Folder" }] }),
+        json!({ "id": MAIL_ID,
+                "types": [{ "type": "mail:Mail" }, { "type": "massmail:Recipient" }, { "type": "mail:SendLog" },
+                          { "type": "base:Folder" }, { "type": "tasks:Task" }],
+                "parts": [{ "type": "mail:Mail" }, { "type": "dms:Document" }] }),
     );
     let folder = Fake::default().with(
         MAIL_ID,
@@ -375,27 +384,24 @@ fn a_subtype_with_a_folder_needs_every_right() {
         may: arts.iter().map(|a| a.to_string()).collect(),
         ..Fake::default()
     };
-    for with_whole in [true, false] {
-        let mut params = json!({ "phase": "before", "on": "delete", "type": "dms:Document", "id": MAIL_ID,
-                                 "op": { "op": "delete", "id": MAIL_ID } });
-        if with_whole {
-            params["deletedWith"] = json!(WHOLE_ID);
-        }
-        let delete = |caller: &Fake, facets: &Fake| {
-            crate::content::guard_delete(
-                caller,
-                &|id: &str| crate::Host::get(facets, id),
-                &|| Ok(vec![CARRIER_ACCOUNT.to_string()]),
-                &params,
-            )
-        };
-        assert!(delete(&deleter(&["delete@base:Folder"]), &mail).is_err(), "{with_whole}");
-        assert!(delete(&deleter(&["delete@mail:Mail"]), &mail).is_err(), "{with_whole}");
-        assert!(
-            delete(&deleter(&["delete@mail:Mail", "delete@base:Folder"]), &mail).is_ok(),
-            "{with_whole}"
-        );
-        // base types only: no subtype of a module, the right on the document is asked
-        assert!(delete(&deleter(&["delete@base:Folder"]), &folder).is_err(), "{with_whole}");
-    }
+    let by_name = json!({ "phase": "before", "on": "delete", "type": "dms:Document", "id": MAIL_ID,
+                          "op": { "op": "delete", "id": MAIL_ID } });
+    let mut with_whole = by_name.clone();
+    with_whole["deletedWith"] = json!(WHOLE_ID);
+    let delete = |caller: &Fake, facets: &Fake, params: &Value| {
+        crate::content::guard_delete(
+            caller,
+            &|id: &str| crate::Host::get(facets, id),
+            &|| Ok(vec![CARRIER_ACCOUNT.to_string()]),
+            params,
+        )
+    };
+    assert!(delete(&deleter(&["delete@mail:Mail"]), &mail, &by_name).is_ok());
+    assert!(delete(&deleter(&["delete@massmail:Recipient"]), &mail, &by_name).is_ok());
+    assert!(delete(&deleter(&["delete@base:Folder"]), &mail, &by_name).is_err());
+    assert!(delete(&deleter(&["delete@base:Folder"]), &folder, &by_name).is_err());
+    // with a whole: only the right on the whole object
+    assert!(delete(&deleter(&["delete@base:Folder"]), &mail, &with_whole).is_err());
+    assert!(delete(&deleter(&["delete@mail:Mail"]), &mail, &with_whole).is_err());
+    assert!(delete(&deleter(&["delete@mail:Mail", "delete"]), &mail, &with_whole).is_ok());
 }

@@ -881,7 +881,7 @@ fn the_guards_let_every_writing_carrier_through() {
         }
     }
     let component = include_str!("../../component/src/lib.rs");
-    assert_eq!(component.matches("let carriers = guard_carriers(conn)?;").count(), 4);
+    assert_eq!(component.matches("let carriers = guard_carriers(conn)?;").count(), 3);
     assert!(component.contains("GUARD_CARRIERS.iter().map(|c| conn.impersonate(c)"));
 }
 

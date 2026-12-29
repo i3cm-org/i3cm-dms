@@ -1758,62 +1758,39 @@ pub fn deleted_with_a_whole(params: &Value) -> bool {
 /// `guardChannel` on `delete` of a channel deleted with its whole (`deletedWith`), in the deleter's
 /// identity. The kernel checks the rights on the whole only, and runs the hook also for a part
 /// the caller cannot read (a refusal then becomes its generic `delete.part_refused`), so nothing
-/// is left to it. Passes:
-///
-/// 1. the module's carriers (`carriers`);
-/// 2. a channel without readers (read as `system`), for a caller with `delete@dms:Channel` on it,
-///    or with `delete` on every explicit type of it outside `dms`, the base and the task part, of
-///    which there is one at least: the module that owns an adopted channel (read with `read`, as
-///    the carrier `facets`, which reads every type).
+/// is left to it. Passes the module's carriers (`carriers`), and a channel without readers (read
+/// as `system`) for a caller with the kernel's right to delete it as a whole object (`may(id,
+/// "delete")`: `*` or a type it has carried since its creation, so also the module that owns an
+/// adopted channel; never a facet attached later; `false` for an object the caller cannot see).
 ///
 /// A channel with readers is refused with `dms.channel_managed` (it goes through `deleteChannel`),
-/// anyone else with `rights.denied`. A read that fails (a hidden part, which no carrier reads)
-/// refuses.
-pub fn guard_delete_with_whole(
-    caller: &dyn Host,
-    system: &dyn Host,
-    read: &dyn Fn(&str) -> Result<Value, String>,
-    carriers: &[String],
-    params: &Value,
-) -> Result<Value, String> {
+/// anyone else with `rights.denied`: also a channel the carrier does not find (a hidden part,
+/// which no carrier reads) and a hook without the part's `id`. Any other failed read is returned.
+pub fn guard_delete_with_whole(caller: &dyn Host, system: &dyn Host, carriers: &[String], params: &Value) -> Result<Value, String> {
     let me = caller.me()?;
     if carriers.contains(&me) {
         return Ok(json!({}));
     }
-    let id = params
-        .get("id")
-        .and_then(Value::as_str)
-        .or_else(|| params["op"].get("id").and_then(Value::as_str))
-        .unwrap_or("");
+    let id = params.get("id").and_then(Value::as_str).unwrap_or("");
     let denied = || {
         error(
             "rights.denied",
-            "deleting a channel with a whole needs the right to delete dms:Channel",
+            "deleting a channel with a whole needs the right to delete the channel",
             json!({ "id": id, "hint": "a channel goes with dms:deleteChannel, or with the module that owns it; end its link to the whole first" }),
         )
     };
-    let Ok(view) = system.get(id) else {
+    if id.is_empty() {
         return Err(denied());
+    }
+    let view = match system.get(id) {
+        Ok(v) => v,
+        Err(e) if crate::is_not_found(&e) => return Err(denied()),
+        Err(e) => return Err(e),
     };
     if !listed(&view, crate::END_CHANNEL_READERS).is_empty() {
         return Err(with_readers_managed());
     }
-    if caller.may(id, &format!("delete@{CHANNEL}"))? {
-        return Ok(json!({}));
-    }
-    let Ok(full) = read(id) else {
-        return Err(denied());
-    };
-    let own: Vec<String> = module_types(&full, true).into_iter().filter(|t| !t.starts_with("base:")).collect();
-    if own.is_empty() {
-        return Err(denied());
-    }
-    for t in &own {
-        if !caller.may(id, &format!("delete@{t}"))? {
-            return Err(denied());
-        }
-    }
-    Ok(json!({}))
+    if caller.may(id, "delete")? { Ok(json!({})) } else { Err(denied()) }
 }
 
 fn readers_managed(why: &str) -> String {
@@ -1985,7 +1962,7 @@ pub fn guard_channel(caller: &dyn Host, system: &dyn Host, carriers: &[String], 
         // whole only: [`guard_delete_with_whole`].
         "delete" => {
             if deleted_with_a_whole(params) {
-                return guard_delete_with_whole(caller, system, &|i: &str| system.get(i), carriers, params);
+                return guard_delete_with_whole(caller, system, carriers, params);
             }
             if for_the_kernel() {
                 return ok;

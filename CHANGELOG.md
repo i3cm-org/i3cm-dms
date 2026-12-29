@@ -18,16 +18,18 @@ Needs kernel 0.13.0-beta.3 or later (`minKernel` unchanged). No data changes, no
   the kernel only checks the rights on the whole. A channel deleted along with a whole is now
   never left to the kernel: a channel with readers is refused for everyone but the module
   (`dms.channel_managed`, 409), as a direct delete is; a channel without readers goes only for a
-  caller who may delete it (`delete@dms:Channel`), or, for a channel adopted by another module,
-  who may delete every type of that module on it (`rights.denied` otherwise). A caller who cannot
-  read the channel gets the kernel's generic refusal of a part's delete instead.
-- A document deleted along with a whole is held to the module's own rule for deleting a document
-  (`delete@dms:Document`, or for another module's subtype the rights of that module). That rule
-  is tightened: for a subtype, `delete` is now needed on every type of the object outside `dms`
-  and the task part, one of them not a kernel type; before, one of them sufficed, so a folder type
-  attached to such a document made it deletable with the right on folders.
-- A channel or document that the module's carriers cannot read at all (a hidden object) and that
-  goes along with a whole is refused, where before the module left it to the kernel.
+  caller with the right to delete it as a whole object, as the kernel decides it for a delete by
+  name (the right on `*` or on a type the channel has carried since its creation, which includes
+  the module that owns an adopted channel; never a type attached later), `rights.denied`
+  otherwise. A caller who cannot read the channel gets the kernel's generic refusal of a part's
+  delete instead.
+- A document deleted along with a whole likewise needs the right to delete it as a whole object;
+  the right on the whole, or on a type attached to the document later, does not delete it.
+- A channel or document that no one but its owner may see (a hidden object) and that goes along
+  with a whole is refused, where before the module left it to the kernel.
+- Deleting a document of another module's subtype by name still needs `delete` on one of its own
+  types outside `dms` and the task part, as before; a kernel type attached to it (a folder) no
+  longer counts as such a type.
 - This needs a kernel that runs the delete checks of the parts deleted with a whole, announced
   for the kernel's next pre-release. On earlier kernels such a delete runs no check of the module
   for the parts at all (see 0.7.0-alpha.31, "Known limit").

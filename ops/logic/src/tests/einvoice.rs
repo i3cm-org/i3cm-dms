@@ -578,18 +578,16 @@ fn deleting_a_document_needs_the_right_on_the_document() {
     assert!(guard_delete(&deleter(&[]), &Fake::default()).is_ok());
 }
 
-/// A mail that carries a third module's facet and failure type is deleted with the right on every
-/// type of it outside `dms` (since 0.7.0-alpha.32; before, its own type alone was enough).
+/// A mail that carries a third module's facet and failure type is deleted with the right on its
+/// own type alone: one of its types outside `dms` and the base is enough; which counts is the
+/// kernel's rule, checked after the hook.
 #[test]
-fn a_subtype_with_a_foreign_facet_needs_the_right_on_every_type() {
+fn a_subtype_with_a_foreign_facet_is_deleted_with_the_right_on_its_own_type() {
     let mail = json!({ "id": ID, "types": [ { "type": "mail:Mail" }, { "type": "einvoice:Data" },
                                             { "type": "einvoice:CheckFailure" }, { "type": EINVOICE_LOG } ],
                        "parts": [ { "type": "mail:Mail", "attributes": {} }, { "type": DOC, "attributes": {} } ] });
     let facets = Fake::new(mail);
-    let e = guard_delete(&deleter(&["delete@mail:Mail"]), &facets).unwrap_err();
-    assert_eq!(error_id(&e), "rights.denied");
-    let all = ["delete@mail:Mail", "delete@einvoice:Data", "delete@einvoice:CheckFailure"];
-    assert!(guard_delete(&deleter(&all), &facets).is_ok());
+    assert!(guard_delete(&deleter(&["delete@mail:Mail"]), &facets).is_ok());
     // a right on a type of `dms` attached to it alone does not count
     let e = guard_delete(&deleter(&["delete@dms:EInvoiceLog"]), &facets).unwrap_err();
     assert_eq!(error_id(&e), "rights.denied");

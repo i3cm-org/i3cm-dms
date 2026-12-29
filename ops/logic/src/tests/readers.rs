@@ -586,7 +586,8 @@ fn a_channel_with_readers_is_deleted_only_by_the_module() {
 /// hanging at the whole over a reference that is not the module's): the kernel checks the rights on
 /// the whole only, so nobody is left to it. A channel with readers is refused for a caller who
 /// cannot see it as for one who can; the module's carrier passes. Without readers it goes only with
-/// `delete@dms:Channel` on it. Deleted by name, a stranger is still left to the kernel.
+/// the kernel's right to delete it as a whole object (`may(id, "delete")`). Deleted by name, a
+/// stranger is still left to the kernel.
 #[test]
 fn a_channel_deleted_with_a_whole_is_refused() {
     let whole = "w-folder";
@@ -594,11 +595,7 @@ fn a_channel_deleted_with_a_whole_is_refused() {
                     "op": { "op": "delete", "id": whole } });
     let system = host(vec![channel(&["g1"], Some(ROOM), false)]);
     let clerk = writer("acct-clerk", &["delete@dms:Document"], &[]);
-    let admin = writer(
-        "acct-root-admin",
-        &["write@dms:Channel", "delete@dms:Channel"],
-        &[(CH, "read@dms:Channel")],
-    );
+    let admin = writer("acct-root-admin", &["write@dms:Channel", "delete"], &[(CH, "read@dms:Channel")]);
     for caller in [&clerk, &admin, &writer("acct-stranger", &[], &[])] {
         let e = guard_channel(caller, &system, &carriers(), &p).unwrap_err();
         assert!(
@@ -608,11 +605,18 @@ fn a_channel_deleted_with_a_whole_is_refused() {
         );
     }
     assert!(guard_channel(&writer("acct-dms-system", &[], &[]), &system, &carriers(), &p).is_ok());
-    // without readers: only with the right to delete the channel
+    // without readers: only with the right to delete the channel as a whole object
     let empty = host(vec![channel(&[], Some(ROOM), false)]);
     let e = guard_channel(&clerk, &empty, &carriers(), &p).unwrap_err();
     assert!(e.contains("\"rights.denied\""), "{e}");
     assert!(guard_channel(&admin, &empty, &carriers(), &p).is_ok());
+    // a right on one type of it (a facet attached later, say) is not the right on the whole
+    let facet = writer("acct-mail", &["delete@mail:Mailbox", "delete@dms:Channel"], &[]);
+    assert!(guard_channel(&facet, &empty, &carriers(), &p).is_err());
+    // without the part's id: refused, the operation's id (the whole) does not stand in
+    let mut no_id = p.clone();
+    no_id.as_object_mut().unwrap().remove("id");
+    assert!(guard_channel(&admin, &empty, &carriers(), &no_id).is_err());
     // deleted by name (no `deletedWith`, or an empty one): unchanged
     let mut named = p.clone();
     named.as_object_mut().unwrap().remove("deletedWith");
@@ -622,24 +626,21 @@ fn a_channel_deleted_with_a_whole_is_refused() {
     assert!(guard_channel(&clerk, &system, &carriers(), &named).is_ok());
 }
 
-/// A hidden channel deleted with a whole: no carrier reads it, and the hook runs all the same; a
-/// read that fails refuses, also for a caller who may delete channels. Deleted by name, a channel
-/// the carrier does not find is the kernel's, a read that fails otherwise refuses.
+/// A hidden channel deleted with a whole: no carrier reads it (`object.not_found`), and the hook
+/// runs all the same; it refuses, also for a caller who may delete it. Another failed read is
+/// returned as it is. Deleted by name, a channel the carrier does not find is the kernel's.
 #[test]
 fn a_hidden_channel_deleted_with_a_whole_is_refused() {
     let p = json!({ "phase": "before", "on": "delete", "type": "dms:Channel", "id": CH, "deletedWith": "w-folder",
                     "op": { "op": "delete", "id": "w-folder" } });
-    let admin = writer(
-        "acct-root-admin",
-        &["write@dms:Channel", "delete@dms:Channel"],
-        &[(CH, "read@dms:Channel")],
-    );
+    let admin = writer("acct-root-admin", &["write@dms:Channel", "delete"], &[(CH, "read@dms:Channel")]);
     let hidden = host(vec![]);
     let e = guard_channel(&admin, &hidden, &carriers(), &p).unwrap_err();
-    assert!(e.contains("\"rights.denied\""), "{e}");
+    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["error_id"], "rights.denied", "{e}");
     let mut failing = host(vec![channel(&[], Some(ROOM), false)]);
     failing.fail_get = vec![CH.into()];
-    assert!(guard_channel(&admin, &failing, &carriers(), &p).is_err());
+    let e = guard_channel(&admin, &failing, &carriers(), &p).unwrap_err();
+    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["error_id"], "kernel.unavailable", "{e}");
     // by name
     let direct = json!({ "phase": "before", "on": "delete", "type": "dms:Channel", "id": CH, "op": { "op": "delete", "id": CH } });
     assert!(guard_channel(&admin, &hidden, &carriers(), &direct).is_ok());
@@ -647,36 +648,17 @@ fn a_hidden_channel_deleted_with_a_whole_is_refused() {
     assert!(e.contains("kernel.unavailable"), "{e}");
 }
 
-/// An adopted channel deleted with a whole of its module: the caller needs `delete` on every type
-/// of the owning module the channel carries (read as `facets`); a folder type attached to it does
-/// not count, and `delete@base:Folder` alone deletes nothing.
+/// An adopted channel deleted with a whole of its module: the owning module's carrier holds the
+/// right to delete the object as a whole (on its original type), and passes.
 #[test]
-fn an_adopted_channel_deleted_with_a_whole_needs_its_modules_right() {
+fn an_adopted_channel_deleted_with_a_whole_passes_for_its_owner() {
     let p = json!({ "phase": "before", "on": "delete", "type": "dms:Channel", "id": CH, "deletedWith": "w-mail",
                     "op": { "op": "delete", "id": "w-mail" } });
     let system = host(vec![channel(&[], Some(ADOPTED), false)]);
-    let mut full = channel(&[], Some(ADOPTED), false);
-    full["types"] = json!([{ "type": "mail:Mailbox" }, { "type": "dms:Channel" }, { "type": "base:Folder" }, { "type": "tasks:Task" }]);
-    let facets = host(vec![full]);
-    let read = |id: &str| crate::Host::get(&facets, id);
-    let run = |caller: &Fake| crate::channel::guard_delete_with_whole(caller, &system, &read, &carriers(), &p);
-    assert!(run(&writer("acct-mail", &["delete@mail:Mailbox"], &[])).is_ok());
-    assert!(run(&writer("acct-folders", &["delete@base:Folder"], &[])).is_err());
-    assert!(run(&writer("acct-stranger", &[], &[])).is_err());
-    // a channel of base types only
-    let mut folder = channel(&[], Some(ADOPTED), false);
-    folder["types"] = json!([{ "type": "dms:Channel" }, { "type": "base:Folder" }]);
-    let facets = host(vec![folder]);
-    let read = |id: &str| crate::Host::get(&facets, id);
-    let e = crate::channel::guard_delete_with_whole(
-        &writer("acct-folders", &["delete@base:Folder"], &[]),
-        &system,
-        &read,
-        &carriers(),
-        &p,
-    )
-    .unwrap_err();
-    assert!(e.contains("\"rights.denied\""), "{e}");
+    let owner = writer("acct-mail", &["delete@mail:Mailbox", "delete"], &[]);
+    assert!(crate::channel::guard_delete_with_whole(&owner, &system, &carriers(), &p).is_ok());
+    let folders = writer("acct-folders", &["delete@base:Folder"], &[]);
+    assert!(crate::channel::guard_delete_with_whole(&folders, &system, &carriers(), &p).is_err());
 }
 
 /// A reader is named once: a second link of the same account or group is refused, also the second

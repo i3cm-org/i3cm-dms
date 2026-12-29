@@ -146,9 +146,10 @@ channel's `channelReaders`; to repair one, unlink it by target (`{"op": "unlink"
 "<channel>", "end": "channelReaders", "target": "<reader>"}`, which ends every link to it) and
 link it once again in the same order (object views do not show link ids).
 
-A channel deleted along with a whole now needs the right to delete it (`delete@dms:Channel`, or
-for an adopted channel the rights of its module on its own types), and a document of another
-module's subtype needs `delete` on every type of it outside `dms` and the task part. Images,
+A channel or document deleted along with a whole now needs the right to delete it as a whole
+object, as the kernel decides it for a delete by name (the right on `*` or on a type it has
+carried since its creation). Deleting a document of another module's subtype by name is
+unchanged, except that a folder type attached to it no longer counts as one of its own types. Images,
 records, binders, channel faults, refused items and scan sources of earlier versions have no
 delete check of the module: linked as parts of a whole over a reference that is not the module's
 (a kernel folder), they go with the whole.

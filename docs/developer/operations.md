@@ -878,14 +878,17 @@ Before a document (also of a subtype) is deleted, in the deleter's identity: the
 for deleting a document, which holds whatever the kernel's rule is. A standalone document is
 deleted with `delete@dms:Document` on it (clerks, the carrier `system`) or by the module's
 carriers; a right on a type attached to it later (a facet, a work or failure type, such as those
-the preparation responsible resolves) does not delete it. An object of another module's subtype
-of `dms:Document` (read as the carrier `facets`: it carries no explicit `dms:Document`) is deleted
-by a caller with `delete` on one of its explicit types outside `dms` and the task part (since
-0.7.0-alpha.32: on every one of them, one at least not a `base:` type); which of
-them counts is that module's and the kernel's rule (for comparison: the kernel's rule for 0.13.0-beta.1 is that deleting or freezing a whole object needs the right on `*` or on a type the object has carried since its creation, facets and failure types not counting (an interim rule until profiles without types)). An object the carrier cannot read
-is left to the kernel (since 0.7.0-alpha.32 not when it is deleted with a whole: refused). Anyone else gets `rights.denied` (status 404 in the module's error, its
-status for a missing right). An error of a rights question fails the delete. Decision of this
-version, to be confirmed.
+the preparation responsible resolves) does not delete it. An object of another module's subtype of
+`dms:Document` (read as the carrier `facets`: it carries no explicit `dms:Document`) is deleted by
+a caller with `delete` on one of its explicit types outside `dms` and the task part (since
+0.7.0-alpha.32 not a `base:` type); which of them counts is that module's and the kernel's rule
+(for comparison: the kernel's rule for 0.13.0-beta.1 is that deleting or freezing a whole object
+needs the right on `*` or on a type the object has carried since its creation, facets and failure
+types not counting (an interim rule until profiles without types)). An object the carrier cannot
+read is left to the kernel (since 0.7.0-alpha.32 not when it is deleted with a whole, where the
+kernel's right on the whole object, `may(id, "delete")`, decides). Anyone else gets
+`rights.denied` (status 404 in the module's error, its status for a missing right). An error of a
+rights question fails the delete. Decision of this version, to be confirmed.
 
 ### Scanners (since 0.7.0-alpha.3)
 
@@ -1114,25 +1117,20 @@ errors in the client contract
   (`deletedWith` set, on kernels that run the delete hooks of parts): the kernel
   checks the rights on the whole only and runs the hook also for a part the
   caller cannot read, so a channel with readers is refused for every caller but
-  the module's carriers, one without readers passes only with
-  `delete@dms:Channel` on it or with `delete` on every type outside `dms`, the
-  base and the task part that it carries (the owning module of an adopted
-  channel, read as `facets`), and a channel the carrier cannot read (hidden)
-  is refused (`rights.denied`). Deleted by name, a channel the carrier does not
-  find is the kernel's, any other failed read refuses. Since 0.7.0-alpha.32 a link of
+  the module's carriers, one without readers passes only for a caller with
+  `may(id, "delete")`, the kernel's right to delete the whole object as a
+  delete by name asks it (`*` or a type it has carried since its creation, no
+  block; `false` for an object the caller cannot see), and a channel the
+  carrier does not find (hidden) or a hook without the part's `id` is refused
+  (`rights.denied`); another failed read is returned. Deleted by name, a
+  channel the carrier does not find is the kernel's, any other failed read
+  refuses. Since 0.7.0-alpha.32 a link of
   `channelReaders` to an account or group the channel lists already is refused
   (`dms.channel_managed`, "a reader of the channel already"; read as `system`
   with the order so far, through the end when the view truncates it); the
   module's carriers are not asked (their steps read the readers first). Two
   orders at the same time may still link a reader twice; `keepReaders` ends the
   assignment only with the last link, so that does no harm.
-- **Delete of a document** (`guardDocument`, `delete`): since 0.7.0-alpha.32 a
-  subtype of another module needs `delete` on every explicit type outside `dms`
-  and the task part, one of them not a `base:` type (before: one of them); a
-  document deleted with a whole that `facets` cannot read is refused instead of
-  left to the kernel. Known limit: `dms:Image`, the records, binders, channel
-  faults, refused items and the deprecated scan source have no delete hook;
-  hung under a foreign whole they go with the rights on the whole.
   Since 0.7.0-alpha.30 the carriers' links at ends that take one target are checked too: a link
   at `channel`, `source` or `releasedFrom` of a document, at `channelRoom` of a channel, or to a
   room that is another channel's room is refused (`dms.channel_managed`, "holds one already")
@@ -1140,6 +1138,15 @@ errors in the client contract
   targets of an end only at the end of an order). An end the view names as ambiguous counts as
   taken. Everyone else is refused these links anyway, with the same answer whether the end is
   taken or not.
+- **Delete of a document** (`guardDocument`, `delete`, since 0.7.0-alpha.32):
+  by name as before, except that a `base:` type attached to another module's
+  subtype (a folder) does not count as one of its own types; deleted with a
+  whole (`deletedWith`), the module's carriers pass and anyone else needs
+  `may(id, "delete")` (the kernel's right on the whole object; a hidden part
+  gives `false`), a hook without the part's `id` refuses. Known limit:
+  `dms:Image`, the records, binders, channel faults, refused items and the
+  deprecated scan source have no delete hook; hung under a foreign whole they
+  go with the rights on the whole.
 - **Parts** (`guardDocument`, phase `before`, since 0.7.0-alpha.31): the kernel deletes a whole
   with its parts without their delete hooks, so a part is guarded when it is linked. A link at
   `container` of a document or `document` of an image passes for a part new in the order (an
