@@ -23,13 +23,35 @@ current state is:
   when the agent lacks `create@dms:Channel`) and sends no order. Seating twice or unseating a
   holder not seated writes nothing. The seat `einvoice` (accounts, profile `readsEInvoices`) is
   granted directly by an administrator (`POST /v1/rooms/{id}/seats/einvoice/holders`).
-- **`createChannel`** creates the room with `kind: "dms:channel"`; **`upgradeChannels`** (as
-  `rooms`) gives the rooms of the module's channels without a kind that kind, once (answer
-  `kinds: {set, present, skipped}`; rooms of adopted channels and rooms with another kind are
-  skipped); it seats no one.
+- **`createChannel`** creates the room with `kind: "dms:channel"`. **`upgradeChannels`** (the
+  lifecycle hook, on `activate` and `upgrade`) brings the readers of 0.7 over to the seat, in
+  sections of 100, after the phase that makes scan sources channels:
+  - phase `kinds`: the room of every channel the module made (directly under the module room, not
+    frozen) without a kind gets `dms:channel`, once, as the carrier `rooms`. Before that, the
+    channel's `channelReaders` (the links of 0.7) and, at a scan source of an earlier version
+    that is not frozen, its former list `readers` are read: once the room has its kind, the
+    kernel writes `channelReaders` from the seat's holders and ends the earlier links. Then, as
+    `system`, one order seats each of them at the seat `readers` (live accounts and groups the
+    carrier reads that are no seat groups; groups stay groups) and unlinks the former list.
+    Rooms of adopted channels, rooms with another kind and frozen rooms are skipped;
+  - phase `readers`: every assignment of `dms:channelReader` or `dms:sourceReader` (named filter
+    `upgradeReaderAssignments`, read as the carrier `readers`) made by the module (`origin`
+    `module:dms`) or by hand (no `origin`), not frozen, without `profileRooms`, at the room of a
+    channel the module made that has the kind and is not frozen, of a holder the carrier `system`
+    reads: its holder is seated (one order of `system` per page), then the assignment ends (one
+    order of `readers` per page, after the seats). Any other assignment is left and counted.
+  The answer adds `kinds: {set, present, skipped}` and `readers: {seated, present, ended,
+  left}`. No reader loses access in between: the former assignments keep their rights until the
+  holder holds the seat, and all orders of one section commit together. Safe to run again:
+  rooms with the kind and seated holders are passed over, converted assignments are gone. The
+  kernel's order operation `adopt` (feature `seat-adopt`) is not used: it turns one group whose
+  assignments are exactly the seat's profiles at the room into the seat group, while the readers
+  of 0.7 each held their own assignment of a profile the seat does not have.
 - **`deleteChannel`** answers `{id, room}`, **`releaseChannel`** without `readers`; neither ends
   readers' links. The hook `keepReaders` and its carrier work are gone. A channel the module
-  made is deleted only through `deleteChannel`.
+  made is deleted only through `deleteChannel`, also when it goes with a whole (`deletedWith`,
+  since 0.7.0-alpha.32: refused for every caller but the module's carriers); an adopted channel
+  deleted with a whole needs the kernel's right to delete it as a whole object.
 - **Binders** are folders of the kernel (`dms:Binder extends base:Folder`): their name and
   documents are the folder's `name` and `items`; a document's folders are the kernel's end
   `_folders`. The kernel does not move binders of earlier versions yet: it refuses this version in
@@ -49,7 +71,8 @@ current state is:
   input `{object, room, by, on}`.
 - **`upgradeStock`** no longer has the steps `binders`, `readers` and `sourceAssignments` nor the
   report `deprecatedProfiles`; a `next` of an earlier version that stands at one of them goes on
-  with the step after it.
+  with the step after it. The readers' steps moved to `upgradeChannels`, which runs by itself
+  with the update.
 
 The kernel interfaces this relies on, and what the kernel does not offer yet, are listed in
 [pending-kernel-api.md](pending-kernel-api.md).
@@ -1105,18 +1128,20 @@ errors in the client contract
   names a link hook's end by its bare name and refuses a hook whose end
   several references of one object share (`path.ambiguous`); a scan source,
   carried by the same object, has ends `room` and `readers`, and another
-  module's facet type may have them too. `channelReaders` has no hook: it
-  names who is meant to read and grants nothing (the right comes from an
-  assignment of `dms:channelReader`), and naming readers is what
-  `channelAdmin` and `intakeResponsible` are for. Only `channelRoom` makes a
+  module's facet type may have them too. `channelReaders` has no hook: since
+  0.8.0 the kernel derives it from the seat `readers` of the channel's room
+  (up to 0.7 it named who was meant to read, and the right came from an
+  assignment of `dms:channelReader`), and seating readers is what
+  `channelAdmin` is for. Only `channelRoom` makes a
   room a channel's room (for `file`, `import`, `adoptChannel` and the
   upgrade); a scan source's `room` and `readers` are only read and decide
   nothing.
 - The lifecycle hook `upgradeChannels` (on `activate` and `upgrade`, in
   sections of 100) attaches `dms:Channel` to every scan source and copies its
   name (the id if empty), location, description, last import, room (linked
-  at `channelRoom`, not when that room belongs to another channel) and readers
-  (at `channelReaders`). Frozen scan sources are
+  at `channelRoom`, not when that room belongs to another channel); since 0.8.0
+  its former list `readers` is seated at the seat `readers` of the room in the
+  phase `kinds` (up to 0.7 linked at `channelReaders`). Frozen scan sources are
   left: the kernel lists them as unmet requirements (`requiresUnmet`); the
   hook's own counts (`frozen`, `frozenIds`) are not shown to anyone. A refusal
   names the scan source in `params.id`. It stays while a tenant may come from a
@@ -1126,62 +1151,38 @@ errors in the client contract
 
 ### Readers, filing rule and `deleteChannel` (since 0.6.0-alpha.2)
 
-- **Hook `keepReaders`** (phase `after`, on `link` and `unlink` of `dms:Channel`
-  at `channelReaders`; `hookOnly`), as the carrier `readers` (profile
-  `readerGrantor`: `grant` and `read` on `base:Assignment`, read on documents,
-  images, channels, their faults and refused items, accounts, groups and
-  rooms): a reader linked gets an assignment of `dms:channelReader` at the
-  channel's room (since 0.7.0-alpha.3 at a scan source too; before, a scan
-  source's readers got `dms:sourceReader`), when that room lies directly under
-  the module room (a room `dms` made); one order per assignment
-  (`create` with `profile` and the holder link, under a local name of its own,
-  as local names are unique in the whole order, hooks included; `import` and
-  `createChannel` name their objects the same way, `local_ref`). A reader
-  unlinked loses the assignments of `dms:channelReader` and `dms:sourceReader`
-  at that room whose `origin` is `module:dms`, and, at a scan source, leaves
-  its former list `readers` (as `system`, which reads the deprecated type), so
-  that the upgrade does not name it again. A reader linked also ends, after its
-  `dms:channelReader` is there, every assignment of it to the deprecated
-  `dms:sourceReader` at that room, also one an administrator made: the
-  replacement of the step `sourceAssignments` of `upgradeStock`. The kernel
-  asks the carrier for every right of a profile when it ends an assignment as
-  when it makes one; `dms:sourceReader` holds the rights of
-  `dms:channelReader` only, which the carrier holds. An existing assignment
-  of the profile, holder and room (without
-  `profileRooms`) is not made twice. A channel without a room grants nothing.
-  Since 0.7.0-alpha.32 an unlink ends the assignments only once no link of
-  `channelReaders` names the reader any more (a reader linked twice by an
-  earlier version keeps them while one link stays); `deleteChannel` and the
-  step `readers` of `upgradeStock` unlink such a reader once (the unlink by
-  target ends every link to it).
-  Finding the module's assignments reads every assignment of the holder: the
-  kernel's filters cannot name a holder or a room by id.
-- **Guards** (`guardChannel`, phase `before`): links of `channelReaders` only
-  by a channel admin (`create@dms:Channel` at the module room) and only at a
-  channel whose room `dms` made; links of `dms:Document.channel` and (since 0.7.0-alpha.4)
-  `dms:Channel.channelReleased`, at both its ends, and (since 0.7.0-alpha.30) the deprecated
-  `dms:Document.source` only by the module's carriers; a delete of a channel with readers only by the module's
-  carriers (`deleteChannel`), since a hook cannot write when
-  an object is deleted. A caller who can neither read nor write the object nor
-  create such objects where it lies is left to the kernel's own answer, except
-  (since 0.7.0-alpha.32) on the delete of a channel deleted with a whole
-  (`deletedWith` set, on kernels that run the delete hooks of parts): the kernel
-  checks the rights on the whole only and runs the hook also for a part the
-  caller cannot read, so a channel with readers is refused for every caller but
-  the module's carriers, one without readers passes only for a caller with
-  `may(id, "delete")`, the kernel's right to delete the whole object as a
-  delete by name asks it (`*` or a type it has carried since its creation, no
-  block; `false` for an object the caller cannot see), and a channel the
-  carrier does not find (hidden) or a hook without the part's `id` is refused
-  (`rights.denied`); another failed read is returned. Deleted by name, a
-  channel the carrier does not find is the kernel's, any other failed read
-  refuses. Since 0.7.0-alpha.32 a link of
-  `channelReaders` to an account or group the channel lists already is refused
-  (`dms.channel_managed`, "a reader of the channel already"; read as `system`
-  with the order so far, through the end when the view truncates it); the
-  module's carriers are not asked (their steps read the readers first). Two
-  orders at the same time may still link a reader twice; `keepReaders` ends the
-  assignment only with the last link, so that does no harm.
+- **Readers as holders of a seat** (since 0.8.0; up to 0.7 the hook `keepReaders` made an
+  assignment of `dms:channelReader` at the channel's room for every account or group linked at
+  `channelReaders`, as the carrier `readers`). A channel's readers are the holders of the seat
+  `readers` of its room (kind `dms:channel`, profile `dms:readsChannel`, `fill: "operation"`):
+  only the module seats them, through `setChannelReaders` (as `system`, after its checks; see
+  "Since 0.8.0" above). The kernel derives `channelReaders` from the seat's holders (`@seat`,
+  read only; a write is the kernel's `attribute.derived`), so there is no link hook on it and no
+  assignment the module keeps: the kernel gives the seat group the profile at the room, and a
+  holder reads through its membership. A reader is a holder once; seating it again writes
+  nothing.
+- **The readers of earlier versions** (lifecycle hook `upgradeChannels`, since 0.8.0): see the
+  hook below. Every reader of a channel the module made holds the seat after the update, and the
+  assignments of `dms:channelReader` and `dms:sourceReader` at the channel's room end, each only
+  after its holder holds the seat.
+- **Guards** (`guardChannel`, phase `before`): links of `dms:Document.channel` and (since
+  0.7.0-alpha.4) `dms:Channel.channelReleased`, at both its ends, and (since 0.7.0-alpha.30) the
+  deprecated `dms:Document.source` only by the module's carriers; a delete of a channel the
+  module made (its room lies directly under the module room, or the kernel derives readers for
+  it) only by the module's carriers (`deleteChannel`, which deletes its room with it: deleted on
+  its own, the room would stay behind with its seats held). A caller who can neither read nor
+  write the object nor create such objects where it lies is left to the kernel's own answer,
+  except (since 0.7.0-alpha.32) on the delete of a channel deleted with a whole (`deletedWith`
+  set, on kernels that run the delete hooks of parts): the kernel checks the rights on the whole
+  only and runs the hook also for a part the caller cannot read, so a channel the module made is
+  refused for every caller but the module's carriers (`dms.channel_managed`), an adopted one
+  passes only for a caller with `may(id, "delete")`, the kernel's right to delete the whole
+  object as a delete by name asks it (`*` or a type it has carried since its creation, no block;
+  `false` for an object the caller cannot see; so the module that owns an adopted channel), and
+  a channel the carrier does not find (hidden) or a hook without the part's `id` is refused
+  (`rights.denied`); another failed read is returned. Deleted by name, a channel the carrier does
+  not find is the kernel's, any other failed read refuses. `channelReaders` has no guard any more
+  (since 0.8.0): it is derived, and the kernel refuses every write of it.
   Since 0.7.0-alpha.30 the carriers' links at ends that take one target are checked too: a link
   at `channel`, `source` or `releasedFrom` of a document, at `channelRoom` of a channel, or to a
   room that is another channel's room is refused (`dms.channel_managed`, "holds one already")
@@ -1215,15 +1216,13 @@ errors in the client contract
   parts (`addParts`, `render`) create the part in the same order and run as carriers. A type that
   only brings `dms:Document` along (no subtype) runs neither hook at the attach; the link guard
   covers it.
-- **A reader deleted** (since 0.7.0-alpha.20): `channelReaders` and the
-  scan source's `readers` are weak references; the kernel ends the links to a
-  deleted account or group in the same order, runs no `unlink` hook for them
-  (`keepReaders` does not run), and ends the reader's assignments with the
-  account or group. (From 0.7.0-alpha.16 to 0.7.0-alpha.19 the hook
-  `onCarrierGone` did this for accounts and groups deleted by name.) A group
-  deleted by cascade (lying in a deleted room) is covered too.
-- **The lifecycle hook `upgradeChannels`** links no readers: linking grants,
-  and the upgrade grants in the step `readers` of `upgradeStock`.
+- **A reader deleted** (since 0.7.0-alpha.20; since 0.8.0 through the seat): an account or
+  group deleted leaves the seat (the kernel ends its membership in the seat group in the same
+  order and writes `channelReaders` again). Up to 0.7 `channelReaders` and the scan source's
+  `readers` were weak references whose links the kernel ended with the reader, together with the
+  reader's assignments.
+- **The lifecycle hook `upgradeChannels`** seats the readers of earlier versions (since 0.8.0):
+  see the hook in "Channels" above and in "Since 0.8.0".
 - **Placement rule `documentsAtChannel`** (`module.ts`, `placements`):
   `dms:Document` on `channel`, `place` at `channel.channelRoom`, `leave` `@dms`,
   `fallback` `@dms`. Applied by the kernel as the carrier `system`, which has
@@ -1556,10 +1555,12 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 clerk `rights.denied`: no profile for people has `place` and `remove`. Filing
 goes only through `dms:file`; the UI has nothing for it yet.
 
-**Invited agents and readers (kernel 0.13.0-alpha.2 and later).** An order an
-agent a person invited started may not end assignments, nor any hook or
+**Invited agents and readers (kernel 0.13.0-alpha.2 and later; up to 0.7).** Since 0.8.0
+readers are seated through `setChannelReaders`, which an agent a person invited cannot use (see
+"Since 0.8.0"), and `deleteChannel` and `releaseChannel` end no reader's assignment. Up to 0.7:
+an order an agent a person invited started may not end assignments, nor any hook or
 carrier it reaches. Unlinking a reader of a channel (the hook `keepReaders`
-then ends the reader's assignment), `deleteChannel` of a channel with readers
+then ended the reader's assignment), `deleteChannel` of a channel with readers
 and `releaseChannel` of a channel with readers therefore fail in such an order
 as a whole with 404 `grant.reserved` (`params.reason: "delegated"`); an agent's
 own unlink by REST answers 404 `rights.denied` with the same reason. Nothing
@@ -1817,8 +1818,9 @@ deleted.
 
 **What is written**, as the carrier `system`, bound to the version read:
 
-- First the links to the readers (the hook `keepReaders` ends the assignments
-  the module made, at the room that is still linked), then the links to the
+- Up to 0.7 first the links to the readers (the hook `keepReaders` ended the
+  assignments the module made, at the room that was still linked; since 0.8.0
+  the readers are the seat's and stay with the room), then the links to the
   released documents, at most 100 together per call. A call that leaves links
   ends only these and answers `released: false`, `more: true` and `next` (the
   parameters of the next call, `{id}`), with the readers and released
@@ -2185,7 +2187,8 @@ The steps, in this order:
    with a type of another module is refused by the kernel (the filing rule's
    carrier may not place it) and marked as a failure (since 0.6.0-alpha.3;
    `channels.foreignTypes` is gone).
-7. **Readers** (since 0.6.0-alpha.2). Each channel with a room `dms` made that
+7. **Readers** (from 0.6.0-alpha.2 to 0.7; since 0.8.0 the lifecycle hook
+   `upgradeChannels` seats the readers, see "Since 0.8.0" above). Each channel with a room `dms` made that
    is not frozen: the readers its scan source kept are linked at
    `channelReaders` and unlinked from `readers` (a move), and for each reader
    without its assignment at the room the link is ended and made again, in one
@@ -2199,8 +2202,9 @@ The steps, in this order:
    `dms:channelReader` too: a reader that holds only the deprecated
    `dms:sourceReader` counts as missing its assignment, and the hook on the new
    link ends the old one.
-7a. **Assignments of the deprecated profiles** (`sourceAssignments`, since
-   0.7.0-alpha.3). Each assignment of `dms:sourceReader` (named filter
+7a. **Assignments of the deprecated profiles** (`sourceAssignments`, from
+   0.7.0-alpha.3 to 0.7; since 0.8.0 `upgradeChannels` seats the holders of
+   `dms:sourceReader` at a channel's room and ends the assignments). Each assignment of `dms:sourceReader` (named filter
    `dms:upgradeSourceAssignments`, on `base:Assignment`) at the room of a
    channel `dms` made that is not frozen: its holder is linked at the channel's
    `channelReaders` (unlinked and linked again when it is named already), and
@@ -2782,7 +2786,7 @@ The answer is `{cloned: false}` for a create that is no clone, else `{cloned: tr
 "set" | "cleared", content}` with `content` the answer of the content work. What a clone takes over
 and leaves out, type by type, and who may clone, is in
 [types.md](types.md#cloning-since-070-alpha16). No other hook counts a clone twice: `onContent`,
-`onText` and the link hooks (`guardChannel`, `keepReaders`) do not run for what a clone takes over
+`onText` and the link hooks (`guardChannel`; up to 0.7 `keepReaders`) do not run for what a clone takes over
 on kernel 0.13.0-beta.4.1 (`onText` runs once for the `md` the hook ends); later kernels fire link
 hooks for a clone's links, and `guardDocument` passes the links of a clone's parts (their `op` is
 the clone's `create`), while `channel` and `source` are not cloned (`@noClone`) and `releasedFrom` is held by the

@@ -134,6 +134,27 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
+## Upgrading to 0.8.0-alpha.1 (unreleased)
+
+Needs a kernel with the features `room-kinds`, `seats` and `folders` (the package is refused
+otherwise); there is no way back after the update, so back up the tenant first. A tenant with
+binders cannot take this version yet (the kernel does not move binders into folders yet); the
+step `binders` of `upgradeStock` must have run through under 0.7.
+
+The readers of channels move from assignments to the seat `readers` of each channel's room by
+themselves, in the lifecycle hook `upgradeChannels` (no call of `upgradeStock` needed for them):
+the room of every channel the module made gets the kind `dms:channel`, every account or group
+`channelReaders` linked and every holder of an assignment of `dms:channelReader` or
+`dms:sourceReader` at the room (made by the module or by hand) is seated, and those assignments
+end after the seat is held. Readers keep reading throughout; groups stay groups. The hook's
+counts are `kinds: {set, present, skipped}` and `readers: {seated, present, ended, left}`.
+Assignments it leaves (another origin, `profileRooms`, frozen, at a room that is no channel room
+of the module, of a holder the module cannot read) keep the rights of the deprecated profile; list
+them with `GET /v1/types/base:Assignment/objects?where=profile in ('dms:channelReader',
+'dms:sourceReader')`, seat each holder where it belongs (`dms:setChannelReaders`) and end the
+assignment. If the kernel refuses to seat a holder, the update stops; the error names the room
+or the holder. End that holder's former assignment there, then sync the module again.
+
 ## Upgrading to 0.7.0-alpha.32
 
 No data changes, no change of profiles. A channel with readers is no longer deleted along with a

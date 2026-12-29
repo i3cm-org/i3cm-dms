@@ -47,9 +47,11 @@ records of rendering and unpacking and the failure marks of `upgradeStock` (a se
 kernel has no room paths yet); and `dms-nobody`, an empty placeholder room (see
 [Profiles](#profiles)). Each channel the module makes (a scanner, a watched
 folder, an upload) has its own room directly below `dms`. Rights act at rooms:
-the readers of a channel read what lies in the channel's room, through an
-assignment of `dms:channelReader` at that room, which the module makes from the
-channel's readers.
+the readers of a channel read what lies in the channel's room as holders of the
+seat `readers` of that room (since 0.8.0; the room has the kind `dms:channel`, and
+the seat gives `dms:readsChannel` there). Up to 0.7 they held an assignment of
+`dms:channelReader` at that room, which the module made from the channel's readers;
+the update to 0.8 seats them and ends those assignments.
 
 The reference documentation is in [docs/](docs/README.md):
 
@@ -143,14 +145,16 @@ or above. The full table is in
 | `unpacker` | reads documents everywhere, reads and writes unpacking records, `derive` on documents; parts only through `addParts` and `finishUnpack` |
 | `importer` | creates documents in the module room and so in the rooms of the module's channels (documents come into those rooms only through `channel` in `import`); reads nothing |
 | `sourceAdmin` | deprecated since 0.7.0-alpha.3, do not assign: no rights since 0.7.0-alpha.12 (before, those of `channelAdmin`); replace its assignments by `channelAdmin` by hand |
-| `channelReader` | reads the documents and images of one channel and the channel itself, when assigned at the channel's room (since 0.6.0-alpha.1) |
+| `channelReader` | deprecated since 0.8.0 (replaced by the seat `readers` and its profile `readsChannel`): reads the documents and images of one channel and the channel itself, when assigned at the channel's room (since 0.6.0-alpha.1) |
 | `channelAdmin` | manages channels, scanners included, and names their readers (since 0.6.0-alpha.1) |
 | `intakeResponsible`, `preparationResponsible`, `stockResponsible` | read what the tasks of their process will need (since 0.6.0-alpha.1; no tasks yet) |
 
-**Readers are named at the channel.** A channel admin links each account or
-group at the channel's `channelReaders`, and the module assigns
-`dms:channelReader` at the channel's room and ends it when the reader is
-removed. Up to 0.7.0-alpha.2 the readers of a scan source held
+**Readers hold the seat of the channel's room** (since 0.8.0). A channel admin
+seats each account or group with `setChannelReaders`; `channelReaders` shows the
+seat's holders and is read only. Up to 0.7 a channel admin linked readers at
+`channelReaders`, and the module assigned `dms:channelReader` at the channel's
+room and ended it when the reader was removed; the update to 0.8 seats those
+readers by itself. Up to 0.7.0-alpha.2 the readers of a scan source held
 `dms:sourceReader` there; `upgradeStock` replaces those assignments (see
 [docs/operator/](docs/operator/README.md#upgrading-to-070-alpha3)).
 

@@ -13,7 +13,7 @@ module relies on as the kernel offers it, and what the kernel does not offer yet
 
 | Function | Shape | Used by |
 |---|---|---|
-| `seat-holders` | `seat-holders(room, seat?)` → JSON `{"seats": [{"name", "holders": [{"id", "type"}]}]}`, `type` `account` or `group`; with `seat` only that seat (`seat.unknown` otherwise); a room the handle's identity cannot read is `object.not_found`; the holders are named whether or not the handle reads them; a room without a kind has no seats | `setChannelReaders` (current holders, idempotence, answer) |
+| `seat-holders` | `seat-holders(room, seat?)` → JSON `{"seats": [{"name", "holders": [{"id", "type"}]}]}`, `type` `account` or `group`; with `seat` only that seat (`seat.unknown` otherwise); a room the handle's identity cannot read is `object.not_found`; the holders are named whether or not the handle reads them; a room without a kind has no seats | `setChannelReaders` (current holders, idempotence, answer), `upgradeChannels` (holders seated already) |
 | `may-caller` | `may-caller(id, art)` → `may` for the person whose request started the operation, asked only of objects the handle's identity reads; `false` for others and in a frame no person's request started (hooks, schedules, calls from another module) | `setChannelReaders` (`read` of the holder), `intoBinder` |
 | `seats-of` | the seats a carrier holds | not used |
 
@@ -21,10 +21,11 @@ module relies on as the kernel offers it, and what the kernel does not offer yet
 
 | Operation | Shape | Used by |
 |---|---|---|
-| `seat` | `{"op": "seat", "room", "seat", "holder"}`; seating again changes nothing | `setChannelReaders` (as `system`) |
+| `seat` | `{"op": "seat", "room", "seat", "holder"}`; seating again changes nothing | `setChannelReaders`, `upgradeChannels` (as `system`) |
 | `unseat` | `{"op": "unseat", "room", "seat", "holder"}`; `seat.not_holder` for a holder not seated | `setChannelReaders` (as `system`) |
 | create a room with a kind | `{"op": "create", "room": <parent>, "types": {"base:Room": {"name", "kind": "dms:channel"}}}`, by a carrier of the module (`room.kind_foreign` otherwise) | `createChannel` (as `rooms`) |
 | give an existing room its kind | `{"op": "update", "id": <room>, "types": {"base:Room": {"kind": "dms:channel"}}}`, only in the module's lifecycle hooks; naming the kind a room has writes nothing | `upgradeChannels` (as `rooms`) |
+| end a former reader assignment | `{"op": "delete", "id": <assignment>}` of `dms:channelReader` or `dms:sourceReader`, after its holder is seated in an earlier order of the same section | `upgradeChannels` (as `readers`) |
 | file into a folder | `{"op": "link", "reference": "base:Folder.items", "from": <folder>, "to": <object>}` | `intoBinder` (as `system`) |
 
 Who seats: `grant` on `base:GroupMembership` at the room and the limits of granting over the
@@ -55,6 +56,31 @@ seat `readers` takes persons and groups: `readsChannel` keeps the default `assig
   (`seat.profile_fixed_room` otherwise).
 - `grant` on `base:GroupMembership` at the module room for the carrier `system`, to seat.
 
+## Readers of 0.7 and `adopt` (feature `seat-adopt`)
+
+The update seats the readers of 0.7 with `seat` and ends their former assignments, in the hook
+`upgradeChannels` (see the CHANGELOG, "Update from 0.7"). The kernel's `{"op": "adopt", "room",
+"seat", "group"}` does not fit that stock, so the module does not name `seat-adopt`:
+
+- `adopt` turns one group lying in the room into the seat group; its members become the holders.
+  A reader of 0.7 is an account or a group holding its own assignment of `dms:channelReader` at
+  the room; there is no group whose members are the readers. Adopting a reader group would make
+  that tenant group the kernel's seat group (renamed, its memberships the kernel's), and its
+  members, not the group, the holders.
+- `adopt` wants the group's assignments to be exactly the seat's profiles at the room
+  (`seat.adopt_mismatch`, reason `assignments`): `dms:readsChannel`, while the stock holds
+  `dms:channelReader` (or `dms:sourceReader`); a reader group usually holds further assignments
+  and lies elsewhere (reasons `room`, `member`).
+- Building a group to adopt (create it in the room, give it `dms:readsChannel` there, add every
+  reader as a member, adopt) would need `create` on `base:Group` and `grant` on `base:Assignment`
+  for the carrier, and gives nothing over seating each reader, which the carrier may already.
+
+What would make `adopt` fit: a form that takes the holders of a profile's assignments at the room
+(`{"op": "adopt", "room", "seat", "profile": "dms:channelReader"}`), seats each holder and ends
+those assignments in one step, with the seat's profiles replacing the former profile (or a seat
+declaration that names the profiles it replaces). Seating before ending, in one section, already
+leaves no step without the right, so the module needs no such form.
+
 ## Not offered by the kernel yet
 
 | What | Effect on the module |
@@ -71,6 +97,6 @@ seat `readers` takes persons and groups: `readsChannel` keeps the default `assig
 impersonates a carrier whose profiles carry `grant` and that is neither `humanOnly` nor
 `hookOnly`. Since 0.8.0 the carrier `system` holds `grant` on `base:GroupMembership` at the module
 room (profile `keeper`), which the kernel asks for `seat` and `unseat`. So every such operation
-that impersonates `system` is warned about. Only `setChannelReaders` uses the right; no other
+that impersonates `system` is warned about. Only `setChannelReaders` and the lifecycle hook `upgradeChannels` (`hookOnly`, not warned about) use the right; no other
 operation seats, assigns, adds members or creates accounts or tokens. A carrier of its own for
 seating (holding only the `grant`) would leave the warning on `setChannelReaders` alone.

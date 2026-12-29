@@ -2112,31 +2112,45 @@ impl Kinds {
     }
 }
 
-/// The lifecycle hook `upgradeChannels` (`activate` and `upgrade`), in two phases.
+/// The lifecycle hook `upgradeChannels` (`activate` and `upgrade`), in three phases.
 ///
 /// 1. As the carrier `system`: every scan source becomes a channel of kind `scanner` with the same
 ///    id, its name, location, description and room copied; frozen scan sources are left and
 ///    reported. Idempotent: a scan source that is a channel already is passed over.
-/// 2. As the carrier `rooms` (since 0.8.0): the room of every channel the module made (directly
-///    under the module room, linked at `channelRoom`) gets the kind `dms:channel`, once; the kernel
-///    lets only the module's carrier set it, and only in this hook. Rooms with a kind are passed
-///    over, and so are the rooms of adopted channels (another module's) and those of frozen scan
-///    sources, which never became channels. The hook seats no one and ends no assignment: the
-///    readers of a channel keep their earlier assignments until an administrator seats them.
+/// 2. `kinds` (since 0.8.0): the room of every channel the module made (directly under the module
+///    room, linked at `channelRoom`, not frozen) gets the kind `dms:channel`, once, as the carrier
+///    `rooms`; the kernel lets only the module's carrier set it, and only in this hook. Rooms with
+///    a kind are passed over, and so are the rooms of adopted channels (another module's), frozen
+///    rooms and those of frozen scan sources, which never became channels. The readers the
+///    channel's `channelReaders` named up to 0.7 (read before the kind is set: the kernel then
+///    writes the reference from the seat and ends the earlier links), and the former list
+///    `readers` of a scan source of an earlier version, are seated at the seat `readers` as the
+///    carrier `system`, which unlinks that former list in the same order.
+/// 3. `readers` (since 0.8.0): every assignment of `dms:channelReader` or `dms:sourceReader` at the
+///    room of a channel the module made: its holder is seated, then the assignment ends
+///    ([`crate::seats::former_assignments`]); the holder holds the seat before its former
+///    assignment ends, so no reader loses access in between.
 ///
 /// Works in sections of [`PAGE`] objects: `{more, state}` hands on to the next order, `state`
-/// carries the phase, the position and the counts.
-pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, params: &Value) -> Result<Value, String> {
+/// carries the phase, the position and the counts. Safe to run again: rooms with the kind are
+/// passed over in phase 2, converted assignments are gone in phase 3, and seating a holder seated
+/// already writes nothing.
+pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host, params: &Value) -> Result<Value, String> {
     let state = params.get("state").filter(|v| v.is_object());
     let mut done = state.and_then(|s| s.get("channels")).map(Adopted::from_json).unwrap_or_default();
     let mut kinds = state.and_then(|s| s.get("kinds")).map(Kinds::from_json).unwrap_or_default();
+    let mut former = state
+        .and_then(|s| s.get("readers"))
+        .map(crate::seats::Former::from_json)
+        .unwrap_or_default();
     let after = state.and_then(|s| s.get("after")).and_then(Value::as_str);
-    let phase_kinds = state.and_then(|s| s.get("phase")).and_then(Value::as_str) == Some("kinds");
+    let phase = state.and_then(|s| s.get("phase")).and_then(Value::as_str).unwrap_or("");
+    let counts = |done: &Adopted, kinds: &Kinds, former: &crate::seats::Former| json!({ "channels": done.to_json(), "kinds": kinds.to_json(), "readers": former.to_json() });
     let mut q = json!({ "limit": PAGE });
     if let Some(a) = after {
         q["after"] = json!(a);
     }
-    if !phase_kinds {
+    if phase.is_empty() {
         let page = system.query(SCAN_SOURCE, &q)?;
         for id in &page_ids(&page) {
             let Ok(view) = system.get(id) else { continue };
@@ -2159,40 +2173,107 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, params: &Value) -> 
             }
         }
         if let Some(n) = page.get("next").and_then(Value::as_str) {
-            return Ok(json!({
-                "channels": done.to_json(), "kinds": kinds.to_json(), "more": true,
-                "state": { "after": n, "channels": done.to_json() },
-            }));
+            let mut out = counts(&done, &kinds, &former);
+            out["more"] = json!(true);
+            out["state"] = json!({ "after": n, "channels": done.to_json() });
+            return Ok(out);
         }
         q = json!({ "limit": PAGE });
     }
-    let page = system.query(CHANNEL, &q)?;
-    for id in &page_ids(&page) {
-        let Some(room) = system.get(id).ok().and_then(|v| Channel::of(&v)).and_then(|c| c.room) else {
-            continue;
-        };
-        if !is_dms_room(rooms, &room) {
-            kinds.skipped += 1;
-            continue;
-        }
-        let rv = rooms.get(&room)?;
-        match attribute(&rv, ROOM, "kind").and_then(Value::as_str).filter(|k| !k.is_empty()) {
-            Some(KIND_CHANNEL) => kinds.present += 1,
-            Some(_) => kinds.skipped += 1,
-            None => {
-                rooms
-                    .order(&json!([{ "op": "update", "id": room, "types": { ROOM: { "kind": KIND_CHANNEL } } }]))
-                    .map_err(|e| naming_room(e, &room))?;
-                kinds.set += 1;
+    if phase.is_empty() || phase == "kinds" {
+        let page = system.query(CHANNEL, &q)?;
+        for id in &page_ids(&page) {
+            let Ok(view) = system.get(id) else { continue };
+            let Some(room) = Channel::of(&view).and_then(|c| c.room) else {
+                continue;
+            };
+            if !is_dms_room(rooms, &room) {
+                kinds.skipped += 1;
+                continue;
+            }
+            let rv = rooms.get(&room)?;
+            match attribute(&rv, ROOM, "kind").and_then(Value::as_str).filter(|k| !k.is_empty()) {
+                Some(KIND_CHANNEL) => {
+                    kinds.present += 1;
+                    // a former list of a scan source left from an earlier run: seated and unlinked
+                    let list = crate::seats::former_list(system, id, &view)?;
+                    seat_named(system, id, &room, &list, &list, &mut former)?;
+                }
+                Some(_) => kinds.skipped += 1,
+                // a frozen room keeps its data: no kind, so no seat either
+                None if is_frozen(&rv) => kinds.skipped += 1,
+                None => {
+                    // read before the kind is set: the kernel then writes `channelReaders` from the
+                    // seat
+                    let list = crate::seats::former_list(system, id, &view)?;
+                    let named = crate::seats::named_readers(system, id, &view, &list)?;
+                    rooms
+                        .order(&json!([{ "op": "update", "id": room, "types": { ROOM: { "kind": KIND_CHANNEL } } }]))
+                        .map_err(|e| naming_room(e, &room))?;
+                    kinds.set += 1;
+                    seat_named(system, id, &room, &named, &list, &mut former)?;
+                }
             }
         }
+        if let Some(n) = page.get("next").and_then(Value::as_str) {
+            let mut out = counts(&done, &kinds, &former);
+            out["more"] = json!(true);
+            out["state"] =
+                json!({ "phase": "kinds", "after": n, "channels": done.to_json(), "kinds": kinds.to_json(), "readers": former.to_json() });
+            return Ok(out);
+        }
     }
-    let mut out = json!({ "channels": done.to_json(), "kinds": kinds.to_json() });
-    if let Some(n) = page.get("next").and_then(Value::as_str) {
+    let after = if phase == "readers" { after } else { None };
+    let next = crate::seats::former_assignments(system, readers, after, PAGE, &mut former)?;
+    let mut out = counts(&done, &kinds, &former);
+    if let Some(n) = next {
         out["more"] = json!(true);
-        out["state"] = json!({ "phase": "kinds", "after": n, "channels": done.to_json(), "kinds": kinds.to_json() });
+        out["state"] =
+            json!({ "phase": "readers", "after": n, "channels": done.to_json(), "kinds": kinds.to_json(), "readers": former.to_json() });
     }
     Ok(out)
+}
+
+/// Seats `named` at the seat `readers` of `room` (the room of channel `id`) and unlinks the former
+/// list `list` of a scan source of an earlier version, in one order of the carrier `system`; a
+/// refusal names the room.
+fn seat_named(
+    system: &dyn Host,
+    id: &str,
+    room: &str,
+    named: &[String],
+    list: &[String],
+    former: &mut crate::seats::Former,
+) -> Result<(), String> {
+    if named.is_empty() && list.is_empty() {
+        return Ok(());
+    }
+    let mut seated = crate::holders_of(system, room, crate::SEAT_READERS)?;
+    let mut ops = crate::seats::seat_ops(system, room, named, &mut seated, former);
+    ops.extend(
+        list.iter()
+            .map(|r| json!({ "op": "unlink", "id": id, "end": crate::END_READERS, "target": r })),
+    );
+    if ops.is_empty() {
+        return Ok(());
+    }
+    system.order(&Value::Array(ops)).map_err(|e| naming_seat(e, room))?;
+    Ok(())
+}
+
+/// A refusal of the kernel while seating the readers of a channel's room, with the room named.
+fn naming_seat(e: String, room: &str) -> String {
+    let mut v: Value = serde_json::from_str(&e).unwrap_or_else(|_| json!({ "error_id": "dms.upgrade_object_failed", "description": e }));
+    let hint = "the readers of earlier versions could not be seated at the seat readers of the channel's room; an administrator ends the assignment of dms:channelReader of the holder the kernel names (or seats the holders with dms:setChannelReaders), then the module is updated again";
+    if !v["params"].is_object() {
+        v["params"] = json!({});
+    }
+    if let Some(p) = v["params"].as_object_mut() {
+        p.insert("room".into(), json!(room));
+        p.insert("hint".into(), json!(hint));
+    }
+    v["hint"] = json!(hint);
+    v.to_string()
 }
 
 /// The ids of a page of a query.

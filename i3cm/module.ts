@@ -84,7 +84,9 @@ export const profiles: ProfileDef[] = [
   /**
    * Deprecated since 0.8.0, do not assign: replaced by `readsChannel`, the profile of the seat
    * `readers`. It keeps its rights until it is retired, so that the assignments of earlier versions
-   * read on until the readers are seated (an administrator's step at the update). Read the
+   * read on until the upgrade hook `upgradeChannels` has seated their holders at the seat `readers`
+   * of the channel's room and ended them (an assignment it cannot convert is left for an
+   * administrator). Read the
    * documents (with their images) of one inbound channel and the channel itself, assigned at the
    * room of the channel; an assignment without a room acts at the empty placeholder room
    * `dms-nobody` and reads nothing.
@@ -329,11 +331,14 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" } ] },
   /**
    * Deprecated since 0.8.0: the profile of the module's carrier `readers`, which made and ended the
-   * assignments of `channelReader` up to 0.7 (hook `keepReaders`, gone). No code of the module acts
-   * as that carrier any more; both stay declared until they are retired with `channelReader`.
+   * assignments of `channelReader` up to 0.7 (hook `keepReaders`, gone). Since 0.8.0 only the
+   * upgrade hook `upgradeChannels` acts as that carrier: it reads the assignments of
+   * `channelReader` and `sourceReader` (named filter `upgradeReaderAssignments`) and ends each one
+   * once its holder holds the seat `readers` of the channel's room. Both stay declared until they
+   * are retired with `channelReader`.
    */
   { name: "readerGrantor", assign: "account",
-    selfService: "held only by the module's carrier, which grants only the reader profiles of a channel to the readers the channel names",
+    selfService: "held only by the module's carrier, which ends the reader assignments of earlier versions in the upgrade hook once their holders hold the seat readers",
     rights: [
     { sign: "+", art: ["grant", "read"], types: ["base:Assignment"], room: "root" },
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"], room: "root" },
@@ -388,7 +393,9 @@ export const profiles: ProfileDef[] = [
  * - `einvoice`: accounts of drones that read e-invoices (`readsEInvoices`), seated by whoever may
  *   grant at the room.
  * The upgrade hook `upgradeChannels` gives the rooms of the channels of earlier versions the kind,
- * once; rooms of adopted channels belong to their module and get none.
+ * once, and seats their readers of earlier versions (`channelReaders` up to 0.7, the assignments
+ * of `channelReader` and `sourceReader` at the room), ending those assignments after the seat is
+ * held; rooms of adopted channels belong to their module and get none.
  */
 export const roomKinds: RoomKindDef[] = [{
   name: "channel",
@@ -418,7 +425,7 @@ export const folderTypes: FolderTypeDef[] = [
 export const carriers: CarrierDef[] = [
   { name: "system", profiles: ["keeper"] },
   { name: "rooms", profiles: ["roomMaker"] },
-  /** deprecated since 0.8.0: no code acts as it; retired with `channelReader` */
+  /** deprecated since 0.8.0: only the upgrade hook acts as it, ending the reader assignments of earlier versions; retired with `channelReader` */
   { name: "readers", profiles: ["readerGrantor"] },
   { name: "facets", profiles: ["facetKeeper"] },
 ];
@@ -592,8 +599,12 @@ export const operations: OperationDef[] = [
   { name: "onUnpackDetached", impersonates: ["system"], hookOnly: true },
   { name: "upgradeStock", impersonates: ["system", "facets"] },
   { name: "acceptFailure", impersonates: ["system"] },
-  /** lifecycle hook: runs as the first carrier, `system`; sets the kind of the channels' rooms as `rooms`; seats no one */
-  { name: "upgradeChannels", hookOnly: true, impersonates: ["rooms"] },
+  /**
+   * lifecycle hook: runs as the first carrier, `system`, which seats the readers of earlier
+   * versions; sets the kind of the channels' rooms as `rooms`; reads and ends the former reader
+   * assignments as `readers`
+   */
+  { name: "upgradeChannels", hookOnly: true, impersonates: ["rooms", "readers"] },
   { name: "deleteChannel", impersonates: ["system"] },
   /** the operation of the seat `readers` of a channel's room: seats and unseats as `system` */
   { name: "setChannelReaders", impersonates: ["system"] },
@@ -920,6 +931,12 @@ export const filters: Record<string, FilterDef> = {
    * is counted as unmigratable.
    */
   upgradeArchiveHashes: { type: "dms:Document", where: "archiveId.exists() and archiveSha256.empty() and not(_frozen = true)" },
+  /**
+   * the assignments of the former reader profiles (since 0.8.0): the upgrade hook `upgradeChannels`
+   * reads them as the carrier `readers`, seats each holder at the seat `readers` of the channel's
+   * room and ends the assignment
+   */
+  upgradeReaderAssignments: { type: "base:Assignment", where: "profile in ('dms:channelReader', 'dms:sourceReader')" },
   upgradeOpenRuns: { type: "dms:UnpackRecord", where: "unpackOutcome = 'partial' or unpackState in ('waiting', 'stale')" },
   upgradeUnpackPending: { type: "dms:UnpackRecord", where: "unpackState.empty() and not(unpackOutcome in ('partial', 'ok', 'empty', 'skipped'))" },
   upgradeUnpackLogs: { type: "dms:UnpackRecord", where: "unpackState.empty() and unpackOutcome in ('ok', 'empty', 'skipped')" },

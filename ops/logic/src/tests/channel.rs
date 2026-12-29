@@ -1331,6 +1331,7 @@ fn every_scan_source_becomes_a_channel_frozen_ones_are_reported() {
     let out = upgrade_channels(
         &system,
         &system,
+        &system,
         &json!({ "on": "upgrade", "module": "dms", "from": "0.5.4", "to": "0.6.0-alpha.1" }),
     )
     .unwrap();
@@ -1374,6 +1375,7 @@ fn the_hook_goes_on_in_sections_with_the_carriers_rights() {
         upgrade_channels(
             &system,
             &system,
+            &system,
             &json!({ "on": "activate", "module": "dms", "version": "0.6.0-alpha.1" }),
         )
     })
@@ -1382,16 +1384,16 @@ fn the_hook_goes_on_in_sections_with_the_carriers_rights() {
     assert_eq!(first["state"]["after"], "s099");
     assert_eq!(first["state"]["channels"]["attached"], 100);
     let p = json!({ "on": "activate", "module": "dms", "state": first["state"], "section": 1 });
-    let second = atomically(&[&system], || upgrade_channels(&system, &system, &p)).unwrap();
+    let second = atomically(&[&system], || upgrade_channels(&system, &system, &system, &p)).unwrap();
     assert_eq!(second["channels"]["attached"], 150);
     // then the kinds, again in sections of the channels
     let mut out = second;
     while out["more"] == true {
         let p = json!({ "on": "activate", "module": "dms", "state": out["state"] });
-        out = atomically(&[&system], || upgrade_channels(&system, &system, &p)).unwrap();
+        out = atomically(&[&system], || upgrade_channels(&system, &system, &system, &p)).unwrap();
     }
     assert_eq!(out["channels"]["attached"], 150);
-    // the hook links and seats no readers: the lifecycle hook grants nothing
+    // the rooms lie outside the module room: the hook links and seats no readers there
     assert!(
         !system
             .ops()
@@ -1427,7 +1429,7 @@ fn the_hook_gives_the_rooms_of_the_channels_their_kind() {
     ] {
         system.views.insert(v["id"].as_str().unwrap().into(), v);
     }
-    let out = upgrade_channels(&system, &system, &json!({ "on": "upgrade", "module": "dms" })).unwrap();
+    let out = upgrade_channels(&system, &system, &system, &json!({ "on": "upgrade", "module": "dms" })).unwrap();
     assert_eq!(out["kinds"], json!({ "set": 1, "present": 1, "skipped": 2 }), "{out}");
     assert_eq!(
         system.ops(),
@@ -1438,7 +1440,7 @@ fn the_hook_gives_the_rooms_of_the_channels_their_kind() {
         .views
         .insert("room-1".into(), room("room-1", "room-dms", Some("dms:channel")));
     system.orders.borrow_mut().clear();
-    let out = upgrade_channels(&system, &system, &json!({ "on": "upgrade", "module": "dms" })).unwrap();
+    let out = upgrade_channels(&system, &system, &system, &json!({ "on": "upgrade", "module": "dms" })).unwrap();
     assert_eq!(out["kinds"], json!({ "set": 0, "present": 2, "skipped": 2 }), "{out}");
     assert!(system.ops().is_empty());
 }
@@ -1455,7 +1457,7 @@ fn a_frozen_source_room_gets_no_kind_and_a_refusal_names_the_room() {
         "room-1".into(),
         json!({ "id": "room-1", "types": [{ "type": "base:Room" }], "references": { "parent": ["room-dms"] } }),
     );
-    let out = upgrade_channels(&system, &system, &json!({})).unwrap();
+    let out = upgrade_channels(&system, &system, &system, &json!({})).unwrap();
     assert_eq!(out["kinds"], json!({ "set": 0, "present": 0, "skipped": 0 }), "{out}");
     assert!(system.ops().is_empty());
 
@@ -1466,7 +1468,7 @@ fn a_frozen_source_room_gets_no_kind_and_a_refusal_names_the_room() {
         json!({ "id": "room-1", "types": [{ "type": "base:Room" }], "references": { "parent": ["room-dms"] } }),
     );
     failing.fail_at = Some(("room-1".into(), crate::error("rights.denied", "denied", json!({ "id": "room-1" }))));
-    let e = upgrade_channels(&failing, &failing, &json!({})).unwrap_err();
+    let e = upgrade_channels(&failing, &failing, &failing, &json!({})).unwrap_err();
     assert!(
         e.contains("rights.denied") && e.contains("\"room\":\"room-1\"") && e.contains("kind"),
         "{e}"
@@ -1500,7 +1502,7 @@ fn module_declares_channels() {
         let entry = &flat[at..at + flat[at..].find('}').unwrap()];
         assert!(!entry.contains(flag), "{flag}");
     }
-    assert!(flat.contains(r#"{ name: "upgradeChannels", hookOnly: true, impersonates: ["rooms"] },"#));
+    assert!(flat.contains(r#"{ name: "upgradeChannels", hookOnly: true, impersonates: ["rooms", "readers"] },"#));
     assert!(flat.contains(r#"{ type: "dms:Channel", on: "delete", phase: "before", op: "guardChannel" },"#));
     assert!(flat.contains(r#"{ name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms", "facets"] },"#));
     for on in [r#"on: "create", phase: "before""#, r#"on: "update", phase: "before""#] {
@@ -1702,7 +1704,7 @@ fn the_hook_checks_before_it_writes_and_names_what_fails() {
     system
         .views
         .insert("other".into(), channel("other", "Other", "folder", "active", Some("room-2")));
-    let out = upgrade_channels(&system, &system, &json!({})).unwrap();
+    let out = upgrade_channels(&system, &system, &system, &json!({})).unwrap();
     assert_eq!(out["channels"]["attached"], 2);
     assert_eq!(out["channels"]["withoutRoom"], 1);
     let orders = system.orders.borrow();
@@ -1715,7 +1717,7 @@ fn the_hook_checks_before_it_writes_and_names_what_fails() {
         fail_at: Some(("s2".into(), crate::error("lock.held", "held", json!({ "id": "s2" })))),
         ..system_with(vec![old_source("s1", Some("room-1"), &[]), old_source("s2", Some("room-2"), &[])])
     };
-    let e = upgrade_channels(&failing, &failing, &json!({})).unwrap_err();
+    let e = upgrade_channels(&failing, &failing, &failing, &json!({})).unwrap_err();
     assert!(
         e.contains("\"lock.held\"") && e.contains("\"id\":\"s2\"") && e.contains("createChannel"),
         "{e}"
@@ -1724,7 +1726,7 @@ fn the_hook_checks_before_it_writes_and_names_what_fails() {
     let mut s1 = old_source("s1", Some("room-1"), &[]);
     s1["types"].as_array_mut().unwrap().push(json!({ "type": "dms:Channel" }));
     let again = system_with(vec![s1, old_source("s2", Some("room-2"), &[])]);
-    let out = upgrade_channels(&again, &again, &json!({})).unwrap();
+    let out = upgrade_channels(&again, &again, &again, &json!({})).unwrap();
     assert_eq!(
         (out["channels"]["attached"].clone(), out["channels"]["present"].clone()),
         (json!(1), json!(1))

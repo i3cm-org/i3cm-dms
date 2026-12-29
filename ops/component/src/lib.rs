@@ -3,7 +3,7 @@
 
 wit_bindgen::generate!({ path: "../wit", world: "module" });
 
-use dms_logic::{CARRIER_FACETS, CARRIER_ROOMS, CARRIER_SYSTEM, GUARD_CARRIERS};
+use dms_logic::{CARRIER_FACETS, CARRIER_READERS, CARRIER_ROOMS, CARRIER_SYSTEM, GUARD_CARRIERS};
 use serde_json::{Value, json};
 
 struct Dms;
@@ -246,11 +246,14 @@ impl Guest for Dms {
                     let carriers = guard_carriers(conn)?;
                     dms_logic::guard_document(&caller, &Kernel(&system), &carriers, &params)
                 }
-                // the lifecycle hook runs as the module's first carrier, `system`, already; the kinds
-                // of the channels' rooms are set as `rooms`, which may create rooms under `dms`
+                // the lifecycle hook runs as the module's first carrier, `system`, already, which
+                // seats the readers; the kinds of the channels' rooms are set as `rooms`, which may
+                // create rooms under `dms`; the assignments of the former reader profiles are read
+                // and ended as `readers`, which may grant assignments
                 "upgradeChannels" => {
                     let rooms = conn.impersonate(CARRIER_ROOMS)?;
-                    dms_logic::upgrade_channels(&caller, &Kernel(&rooms), &params)
+                    let readers = conn.impersonate(CARRIER_READERS)?;
+                    dms_logic::upgrade_channels(&caller, &Kernel(&rooms), &Kernel(&readers), &params)
                 }
                 // the transaction hook runs as the module's first carrier, `system`, already, and only
                 // reads

@@ -49,7 +49,9 @@ Known limits of this pre-release (the kernel does not offer these yet):
 - **Answers without readers:** `deleteChannel` answers `{id, room}` (no `readers`);
   `releaseChannel` answers without `readers`, also in its dry run.
 - **`upgradeStock` without the steps `binders`, `readers` and `sourceAssignments`** and without
-  the report `deprecatedProfiles`: they must have run through under 0.7 before the update.
+  the report `deprecatedProfiles`: the step `binders` must have run through under 0.7 before the
+  update; what the steps `readers` and `sourceAssignments` did for the readers, the lifecycle
+  hook `upgradeChannels` now does by itself (see "Update from 0.7").
 
 ### Added
 
@@ -67,14 +69,21 @@ Known limits of this pre-release (the kernel does not offer these yet):
 
 ### Changed
 
-- Contains the security changes of 0.7.0-alpha.30 and 0.7.0-alpha.31 (below). The reader
+- Contains the security changes of 0.7.0-alpha.30, 0.7.0-alpha.31 and 0.7.0-alpha.32 (below).
+  The delete check of 0.7.0-alpha.32 holds in the seat model: a channel the module made (its room
+  lies directly under the module room, or the kernel derives readers for it) deleted along with a
+  whole is refused for everyone but the module (`dms.channel_managed`, 409), as a direct delete
+  is; any other channel deleted along with a whole needs the right to delete it as a whole object
+  (`rights.denied` otherwise), a hidden one and a hook without the part's id are refused. The
+  reader parts of 0.7.0-alpha.32 (a reader named once, its assignment ending with the last link)
+  do not apply: `channelReaders` cannot be linked, and a holder holds the seat once. The reader
   decision of 0.7.0-alpha.30 (no grant at a channel that lists two rooms) holds for the seat:
   `setChannelReaders` seats or unseats only at the room of exactly one channel; a room that lists
   two answers `dms.channel_managed` (`params.what` `channel`) and nothing is written.
 - `createChannel` creates the channel's room with the kind `dms:channel`. The upgrade hook
   `upgradeChannels` gives the rooms of the module's channels of earlier versions the kind, as the
-  carrier `rooms`; it seats no one and ends no assignment. Rooms of adopted channels and of frozen
-  scan sources get no kind.
+  carrier `rooms`, and seats their readers (see "Update from 0.7"). Rooms of adopted channels,
+  frozen rooms and the rooms of frozen scan sources get no kind.
 - A channel the module made is deleted only through `deleteChannel` (its room goes with it); the
   hook no longer looks at readers. `deleteChannel` and `releaseChannel` no longer end readers'
   links.
@@ -85,9 +94,45 @@ Known limits of this pre-release (the kernel does not offer these yet):
 ### Deprecated
 
 - `channelReader`, `einvoiceReader`, the carrier `readers` with `readerGrantor`, and the room
-  `dms-nobody`: kept with their rights until an administrator has seated the readers (the hook
-  `keepReaders` is gone); they are retired in a later version, together with `sourceReader` and
+  `dms-nobody`: kept with their rights for the assignments the update cannot convert (the hook
+  `keepReaders` is gone; the carrier `readers` acts only in the upgrade hook, to read and end the
+  former assignments); they are retired in a later version, together with `sourceReader` and
   `sourceAdmin`.
+
+### Update from 0.7
+
+The update brings the readers of 0.7 over to the seat by itself, in the lifecycle hook
+`upgradeChannels`, before any operation of the new version is answered (in sections; until it is
+done the module answers `module.upgrade_pending`). No administrator's step is needed, and no
+reader loses access in between: a former assignment ends only after its holder holds the seat,
+and the orders of a section commit together.
+
+1. For each channel the module made (its room directly under the module room, not frozen) whose
+   room has no kind yet: the accounts and groups its `channelReaders` linked, and the former list
+   `readers` of a scan source of an earlier version, are read; then the room gets the kind
+   `dms:channel` (as the carrier `rooms`), and they are seated at the seat `readers` (as the
+   carrier `system`), the former list unlinked in the same order. Groups stay groups: a group
+   holds the seat, its members read through it.
+2. Every assignment of `dms:channelReader` or `dms:sourceReader` (named filter
+   `upgradeReaderAssignments`, read as the carrier `readers`) made by the module or by hand (no
+   `origin`), not frozen and without `profileRooms`, at the room of a channel the module made that
+   has the kind and is not frozen: its holder is seated (unless it holds the seat), then the
+   assignment ends.
+3. Left as they are, and counted: such assignments of another origin (the copy of an invited
+   agent, a rule), with `profileRooms`, frozen, at a frozen room or a room that is no channel room
+   the module made, and of a holder the module's carrier cannot read (the account of an invited
+   agent, which lies where nobody reads it) or that is a seat group. They keep the rights of the
+   deprecated profile; an administrator seats the holder where it belongs (`setChannelReaders`)
+   and ends the assignment.
+
+The hook's answer adds `readers: {seated, present, ended, left}`. Running it again writes nothing
+for stock already converted and refuses nothing. A refusal of the kernel while seating (a holder
+the seat does not take) fails the update and names the room (from the links) or the kernel names
+the holder (from the assignments); an administrator ends that holder's former assignment, then the
+module is updated again. The kernel's `adopt` (feature
+`seat-adopt`) is not used: it turns one group whose assignments are exactly the seat's profiles at
+the room into the seat group, while each reader of 0.7 held its own assignment of a profile the
+seat does not have.
 
 ## 0.7.0-alpha.32 (2026-12-29)
 

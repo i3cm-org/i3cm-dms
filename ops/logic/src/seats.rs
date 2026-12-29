@@ -36,6 +36,7 @@
 use serde_json::{Value, json};
 
 use crate::channel::{channels_at, is_dms_room};
+use crate::view::{attribute, listed};
 use crate::{CHANNEL, Host, SEAT_READERS, bad_param, error, holders_of, module_room, not_found, read_as_caller, required};
 
 pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
@@ -103,4 +104,204 @@ fn managed(why: &str) -> String {
         "the readers of a channel are set by a channel admin through the module",
         json!({ "what": "channelReaders", "hint": why }),
     )
+}
+
+// ---------------------------------------------------------------------------------------------
+// The readers of earlier versions become holders of the seat (upgrade hook `upgradeChannels`)
+
+/// The kernel's assignment type.
+pub const ASSIGNMENT: &str = "base:Assignment";
+/// The `origin` the kernel gives assignments made by the module's code.
+pub const ORIGIN: &str = "module:dms";
+/// The profile of a channel's readers up to 0.7 (deprecated since 0.8.0): one assignment per
+/// reader at the channel's room, made by the module from `channelReaders`.
+pub const CHANNEL_READER: &str = "dms:channelReader";
+/// The profile of a scan source's readers before 0.7.0-alpha.3 (deprecated, without rights since
+/// 0.7.0-alpha.12); up to 0.7 `upgradeStock` replaced its assignments by [`CHANNEL_READER`].
+pub const SOURCE_READER: &str = "dms:sourceReader";
+/// The named filter over the assignments of both former reader profiles.
+pub const FILTER_READER_ASSIGNMENTS: &str = "@dms:upgradeReaderAssignments";
+
+/// What the upgrade hook did with the readers of earlier versions.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Former {
+    /// Holders seated at the seat `readers` (each once per room).
+    pub seated: u64,
+    /// Former readers that held the seat already.
+    pub present: u64,
+    /// Assignments of the former profiles ended, each after its holder was seated.
+    pub ended: u64,
+    /// Assignments of the former profiles left as they are (see [`former_assignments`]).
+    pub left: u64,
+}
+
+impl Former {
+    pub fn to_json(&self) -> Value {
+        json!({ "seated": self.seated, "present": self.present, "ended": self.ended, "left": self.left })
+    }
+    pub fn from_json(v: &Value) -> Former {
+        let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+        Former {
+            seated: n("seated"),
+            present: n("present"),
+            ended: n("ended"),
+            left: n("left"),
+        }
+    }
+}
+
+/// Whether `holder`, read as `system`, can hold the seat: a carrier the module reads (an account or
+/// group; the account of an agent a person invited lies in a park room no one reads) that is no
+/// seat group of the kernel's.
+fn seatable(system: &dyn Host, holder: &str) -> bool {
+    system.get(holder).is_ok_and(|v| {
+        attribute(&v, "base:Group", "seat")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+    })
+}
+
+/// The seat operations that seat `holders` at the seat `readers` of `room`, as the carrier
+/// `system` (seated: the holders the seat had before, extended with those planned): holders the
+/// carrier cannot seat are passed over, holders seated already are counted.
+pub fn seat_ops(system: &dyn Host, room: &str, holders: &[String], seated: &mut Vec<String>, former: &mut Former) -> Vec<Value> {
+    let mut ops = vec![];
+    for h in holders {
+        if seated.contains(h) {
+            former.present += 1;
+            continue;
+        }
+        if !seatable(system, h) {
+            continue;
+        }
+        ops.push(json!({ "op": "seat", "room": room, "seat": SEAT_READERS, "holder": h }));
+        seated.push(h.clone());
+        former.seated += 1;
+    }
+    ops
+}
+
+/// The former list `readers` of a scan source of an earlier version that is not frozen (`view`, the
+/// channel `id`), each reader once; empty for any other channel.
+pub fn former_list(system: &dyn Host, id: &str, view: &Value) -> Result<Vec<String>, String> {
+    if !crate::view::has_type(view, crate::SCAN_SOURCE) || crate::view::is_frozen(view) {
+        return Ok(vec![]);
+    }
+    let mut list = crate::view::all_ends(system, id, view, crate::END_READERS)?;
+    let mut seen = std::collections::HashSet::new();
+    list.retain(|r| seen.insert(r.clone()));
+    Ok(list)
+}
+
+/// The readers of the channel `id` (its `view`, read before its room got the kind) that are to
+/// hold the seat: the accounts and groups `channelReaders` linked up to 0.7 and the former list
+/// ([`former_list`]); each once. The view must be read before the room gets its kind: the kernel
+/// then writes `channelReaders` from the seat's holders (none yet) and ends the links of earlier
+/// versions.
+pub fn named_readers(system: &dyn Host, id: &str, view: &Value, list: &[String]) -> Result<Vec<String>, String> {
+    let mut named = crate::view::all_ends(system, id, view, crate::END_CHANNEL_READERS)?;
+    named.extend(list.iter().cloned());
+    let mut seen = std::collections::HashSet::new();
+    named.retain(|r| seen.insert(r.clone()));
+    Ok(named)
+}
+
+/// A section of the readers phase of `upgradeChannels`: the assignments of `dms:channelReader` and
+/// `dms:sourceReader` (named filter [`FILTER_READER_ASSIGNMENTS`], read as the carrier `readers`,
+/// which reads and ends assignments) after `after`, one page. An assignment is converted when
+///
+/// - the module made it (`origin` `module:dms`) or a person did (no `origin`): one of another
+///   origin (the copy of an invited agent, a rule) only its person, a tenant administrator or the
+///   kernel may end;
+/// - it is not frozen and has no `profileRooms`;
+/// - its room is the room of a channel the module made (directly under the module room), with the
+///   kind `dms:channel` and not frozen;
+/// - its holder can hold the seat (read as `system`: live, an account or group, no seat group).
+///
+/// Then its holder is seated at the seat `readers` of that room (unless it holds it already), in
+/// one order of the carrier `system` for the whole page, and only after that order the
+/// assignments end, in one order of the carrier `readers`: a reader holds the seat before its
+/// former assignment ends, so it never loses access in between. Any other assignment is left and
+/// counted (`left`) for an administrator. Converted assignments are gone, so a later run passes
+/// over them: the phase is safe to run again. Returns the cursor of the next page.
+pub fn former_assignments(
+    system: &dyn Host,
+    readers: &dyn Host,
+    after: Option<&str>,
+    limit: u32,
+    former: &mut Former,
+) -> Result<Option<String>, String> {
+    let mut q = json!({ "where": FILTER_READER_ASSIGNMENTS, "limit": limit });
+    if let Some(a) = after {
+        q["after"] = json!(a);
+    }
+    let page = readers.query(ASSIGNMENT, &q)?;
+    let ids: Vec<String> = page
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.get("id").and_then(Value::as_str).map(String::from))
+        .collect();
+    if ids.is_empty() {
+        return Ok(page.get("next").and_then(Value::as_str).map(String::from));
+    }
+    let module = module_room(system)?;
+    // per room: whether it takes seats, and its holders as planned so far
+    let mut rooms: std::collections::HashMap<String, Option<Vec<String>>> = std::collections::HashMap::new();
+    let (mut seats, mut ends) = (vec![], vec![]);
+    for id in &ids {
+        let Ok(v) = readers.get(id) else { continue };
+        let profile = attribute(&v, ASSIGNMENT, "profile").and_then(Value::as_str).unwrap_or("");
+        if profile != CHANNEL_READER && profile != SOURCE_READER {
+            continue;
+        }
+        let origin = attribute(&v, ASSIGNMENT, "origin").and_then(Value::as_str).unwrap_or("");
+        let profile_rooms = attribute(&v, ASSIGNMENT, "profileRooms").and_then(Value::as_bool).unwrap_or(false);
+        let room = crate::view::rooms_of(&v).into_iter().next();
+        let holder = listed(&v, "holder").into_iter().next();
+        let (Some(room), Some(holder)) = (room, holder) else {
+            former.left += 1;
+            continue;
+        };
+        if !(origin.is_empty() || origin == ORIGIN) || profile_rooms || crate::view::is_frozen(&v) {
+            former.left += 1;
+            continue;
+        }
+        if !rooms.contains_key(&room) {
+            let takes = match system.get(&room) {
+                Ok(rv) => {
+                    !crate::view::is_frozen(&rv)
+                        && crate::view::room_parent(&rv).contains(&module)
+                        && attribute(&rv, crate::ROOM, "kind").and_then(Value::as_str) == Some(crate::KIND_CHANNEL)
+                }
+                Err(e) if crate::is_not_found(&e) => false,
+                Err(e) => return Err(e),
+            };
+            let holders = if takes {
+                Some(holders_of(system, &room, SEAT_READERS)?)
+            } else {
+                None
+            };
+            rooms.insert(room.clone(), holders);
+        }
+        let Some(Some(seated)) = rooms.get_mut(&room) else {
+            former.left += 1;
+            continue;
+        };
+        if !seated.contains(&holder) && !seatable(system, &holder) {
+            former.left += 1;
+            continue;
+        }
+        seats.extend(seat_ops(system, &room, std::slice::from_ref(&holder), seated, former));
+        ends.push(json!({ "op": "delete", "id": id }));
+        former.ended += 1;
+    }
+    if !seats.is_empty() {
+        system.order(&Value::Array(seats))?;
+    }
+    if !ends.is_empty() {
+        readers.order(&Value::Array(ends))?;
+    }
+    Ok(page.get("next").and_then(Value::as_str).map(String::from))
 }

@@ -113,7 +113,7 @@ below it. Profiles are assigned by a tenant administrator
 | `dms:reader` | reading | read documents, images and binders, and the deprecated scan sources |
 | `dms:sourceReader` | reading | **deprecated since 0.7.0-alpha.3**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelReader`); `upgradeStock` replaces its assignments at the rooms of channels by `channelReader`. Up to 0.7.0-alpha.2 it was assigned at a scan source's room and read the scan source too |
 | `dms:channelAdmin` (since 0.6.0-alpha.1) | admin | replaces `sourceAdmin`: read, write and create channels in the module room (scanners too); needed for `createChannel` and `setChannelState`. Since 0.6.0-alpha.2 it is the profile that names a channel's readers (which grants them) and deletes channels, through `deleteChannel` only; it is recognised by `create@dms:Channel` at the module room. Since 0.8.0 it seats a channel's readers through `setChannelReaders` instead and reads the rooms in the module room (the channels' rooms with their seats). Up to 0.7.0-alpha.2 it also created and deleted scan sources (`createScanSource`, `deleteScanSource`, both gone). |
-| `dms:channelReader` (since 0.6.0-alpha.1) | reading | replaces `sourceReader`: read documents, images and the channel, assigned at a channel's room (since 0.7.0-alpha.3 at a scanner's room too). `dms:reader` does not read channels (they carry the ingesters' error texts and refused items). |
+| `dms:channelReader` (since 0.6.0-alpha.1) | reading | **deprecated since 0.8.0** (replaced by the seat `readers` and its profile `readsChannel`; the update to 0.8 seats its holders and ends the assignments at channels' rooms): read documents, images and the channel, assigned at a channel's room (since 0.7.0-alpha.3 at a scanner's room too). `dms:reader` does not read channels (they carry the ingesters' error texts and refused items). |
 | `dms:intakeResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the inbound channels (section 3.3): reads channels wherever they lie (also adopted channels outside the module room) and the accounts and groups named as readers; writes a channel's name, description, location and `state` (directly, or through `setChannelState`, which also ends the run of errors): it reports, pauses and retires channels. Since 0.6.0-alpha.2 it does not name readers: naming a reader grants it the reader profile, which is for channel admins (`dms.channel_managed`). Room, `kind`, `ingestTypes` and `ingestRooms` are written by the module only: writing them is refused with `dms.channel_managed`. |
 | `dms:preparationResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of rendering and unpacking: reads the records in the work room (with their earlier versions) and the documents and images they belong to. Since 0.6.0-alpha.2 it calls `retry` for any document that has a record of that kind, without being a clerk. |
 | `dms:stockResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the stock upgrade: reads the failure marks of the upgrade. Since 0.6.0-alpha.2 it calls `upgradeStock` (also with `retryFailed`) without being a clerk. The module recognises it by `create` on the failure marks in the work room, a right no other profile shipped carries: granting that right grants `upgradeStock`. Its holders may also create failure marks themselves, and the upgrade passes over every object that has a mark (until `retryFailed`). |
@@ -142,8 +142,15 @@ otherwise; the account of an agent a person invited is never readable, so such a
 a reader). An agent a person invited as the caller gets `object.not_found` for the holder (the
 operation asks the kernel whether the caller reads the holder, and the kernel answers no for such
 a caller), or `dms.channel_managed` without `dms:channelAdmin`; nothing is written. Seating twice
-or unseating a holder not seated writes nothing. The module no longer makes or ends assignments;
-the paragraphs below describe versions up to 0.7.
+or unseating a holder not seated writes nothing. The module no longer makes or ends assignments
+in its operations; the paragraphs below describe versions up to 0.7. The update to 0.8 (lifecycle
+hook `upgradeChannels`) seats the readers of 0.7 by itself: every account or group linked at
+`channelReaders`, and every holder of an assignment of `dms:channelReader` or `dms:sourceReader`
+at the channel's room made by the module or by hand, holds the seat afterwards; those assignments
+end once the seat is held, so no reader loses access in between. A channel the module made is
+deleted only through `deleteChannel` (`dms.channel_managed`, 409, for a direct delete, and since
+0.7.0-alpha.32 also when it would go with a whole it hangs at as a part); an adopted channel that
+goes with a whole needs the right to delete it as a whole object (`rights.denied` otherwise).
 
 **Since 0.6.0-alpha.2:** the module makes the assignments of the reader profiles itself: each
 account or group named in a channel's `channelReaders` gets `dms:channelReader` at the channel's
@@ -161,17 +168,17 @@ type of another module: a tenant administrator detaches that type, then the call
 admin names readers, and `channelReaders` is set only on channels with a room made by `dms`
 (`createChannel`); who reads an adopted channel is answered by the module that owns the object.
 `dms:channelAdmin` no longer deletes channels directly: it calls `deleteChannel`.
-Since 0.7.0-alpha.32 a reader is named once: a link of an account or group the channel's
-`channelReaders` lists already answers `dms.channel_managed` (409, "a reader of the channel
-already"), also the second of two such links in one order (two orders at the same time may still
-both pass; the assignment ends only with the last link, so that does no harm). A channel deleted
-along with a whole (linked as its part through a reference that is not the module's, on a kernel
-that runs the delete checks of such parts) is refused the same way when it has readers, whoever
-deletes the whole; without readers it needs the right to delete it as a whole object, as the
-kernel decides it for a delete by name (the right on `*` or on a type the channel has carried
-since its creation; for an adopted channel, its module's), else `rights.denied`. A document
-deleted along with a whole needs that right on the document as well. A caller who cannot read the
-part gets the kernel's generic refusal of a part's delete.
+Since 0.7.0-alpha.32 (in 0.7) a reader was named once: a second link of an account or group the
+channel's `channelReaders` listed already answered `dms.channel_managed` (409, "a reader of the
+channel already"); since 0.8.0 `channelReaders` cannot be linked at all and a holder holds the seat
+once. A channel deleted along with a whole (linked as its part through a reference that is not the
+module's, on a kernel that runs the delete checks of such parts) is refused with
+`dms.channel_managed` (409) when the module made it (in 0.7: when it had readers), whoever deletes
+the whole; any other channel needs the right to delete it as a whole object, as the kernel decides
+it for a delete by name (the right on `*` or on a type the channel has carried since its creation;
+for an adopted channel, its module's), else `rights.denied`. A document deleted along with a whole
+needs that right on the document as well. A caller who cannot read the part gets the kernel's
+generic refusal of a part's delete.
 
 The profiles of drones (`dms:renderer`, `dms:unpacker`) are in the drone contract.
 
@@ -346,7 +353,7 @@ below). Channels are never frozen.
 | `einvoiceDetection?` | since 0.7.0-alpha.15 (first form): when `true`, documents of the channel (linked at `channel`, or lying in its `channelRoom`) with content of the media type `application/xml`, `text/xml` or `application/pdf` get the work type `dms:EInvoicePending` with each new content, for a drone that reads e-invoices (drone contract, section 10). Off when absent. Set with `createChannel`; changed by a channel admin (`create@dms:Channel` at the module room) at a channel whose room `dms` made, or by the carrier of the module that owns an adopted channel; anyone else, the intake responsible included, gets `dms.channel_managed` (409), and an update that repeats the current value passes. The switch decides that the content of the channel's documents is read into another module's data, so it is a decision of the channel's administrator, not of whoever may write the channel (decision of this version, first form). Turning it on gives documents already stored no work (`retry` with `what: "einvoice"` does, per document); turning it off takes no work off: work attached stays until it is finished or started again; new content after that gets none. |
 | `formerRooms?` | since 0.7.0-alpha.6: the rooms an adopted channel lay in before `adoptChannel` moved it, while its documents may still lie there by a placement of their own; emptied once they are through. Written by the module only (`dms.channel_managed` for anyone else) |
 | (managed) | `channelRoom`, `kind`, `ingestTypes` and `ingestRooms` decide who may deliver into the channel: only the module's carriers set them (in `createChannel`, `adoptChannel` and the upgrade; up to 0.7.0-alpha.2 also `createScanSource`). Any other change of them (an update that repeats the current value passes), a link or unlink of `channelRoom` (also for a channel the same order creates: a channel a writer creates directly has no room and takes nothing), attaching `dms:Channel` to an existing object, and a create of a channel together with other types (since 0.7.0-alpha.3 `dms:ScanSource` included), with ingest lists, or of the kind `mailbox` answer `dms.channel_managed` (409, `stop`). |
-| `channelReaders` | the accounts and groups that read the channel's documents: since 0.6.0-alpha.2 the module gives each of them an assignment of `dms:channelReader` at the channel's room (up to 0.7.0-alpha.2 `dms:sourceReader` at a scan source), and ends it when the reader is removed or the channel is deleted through `deleteChannel`. Set only on channels with a room made by `dms` (directly under the module room), and only by a channel admin (`create@dms:Channel` at the module room); any other link answers `dms.channel_managed` (409), a caller who cannot see the channel gets the kernel's answer for an unknown object. A reader is named once (since 0.7.0-alpha.32): a link of an account or group listed already answers `dms.channel_managed` (409). An adopted channel has no readers here: who reads it is answered by the module that owns the object. An invited agent cannot name readers (the kernel refuses module code to create rights for it). |
+| `channelReaders` | the accounts and groups that read the channel's documents. **Since 0.8.0** derived by the kernel from the holders of the seat `readers` of the channel's room and read only (a link or unlink answers `attribute.derived`; seat readers with `setChannelReaders`); the update to 0.8 seats the readers of 0.7. Up to 0.7: since 0.6.0-alpha.2 the module gives each of them an assignment of `dms:channelReader` at the channel's room (up to 0.7.0-alpha.2 `dms:sourceReader` at a scan source), and ends it when the reader is removed or the channel is deleted through `deleteChannel`. Set only on channels with a room made by `dms` (directly under the module room), and only by a channel admin (`create@dms:Channel` at the module room); any other link answers `dms.channel_managed` (409), a caller who cannot see the channel gets the kernel's answer for an unknown object. A reader is named once (since 0.7.0-alpha.32): a link of an account or group listed already answers `dms.channel_managed` (409). An adopted channel has no readers here: who reads it is answered by the module that owns the object. An invited agent cannot name readers (the kernel refuses module code to create rights for it). |
 | `state` | `active`, `paused` or `retired`; searchable. `failing` was a state up to 0.6.0-alpha.5 and is deprecated: the module no longer sets it, and `upgradeStock` turns it into `active` with a fault |
 | (no times) | since 0.7.0-alpha.1 a channel keeps no times of its own: `lastImportAt` and `lastSeenAt` (the last import and the last report up to 0.6.0-alpha.5) are no longer declared, so the kernel neither returns nor accepts them. The last delivery is the newest document at the channel's end `arrivals` (`_createdAt`; the column `arrived` of the view `dms:channels`) |
 | `failingSince?`, `lastErrorAt?`, `lastError?`, `lastErrorText?`, `lastErrorBy?`, `errorRun?`, `rejectedCases?`, `rejectedOpen?`, `lastRejectedAt?` | deprecated since 0.7.0-alpha.1: where versions up to 0.6.0-alpha.5 kept the last error and the refused items. No longer written; `upgradeStock` moves them into the two types below and empties them. Read `dms:ChannelFault` and `dms:RejectedCases` instead |
