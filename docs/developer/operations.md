@@ -2199,7 +2199,7 @@ more calls.
 > versions up to 0.7. Binders are moved by the kernel's module sync, the readers by the lifecycle
 > hook `upgradeChannels` (see "Since 0.8.0" above).
 
-`{next?, retryFailed?, skipMdplain?, only?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders (up to 0.7), channels, readers (up to 0.7), sourceAssignments (up to 0.7), rooms, movedChannels,
+`{next?, retryFailed?, skipMdplain?, skip?, only?, stepOver?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders (up to 0.7), channels, readers (up to 0.7), sourceAssignments (up to 0.7), rooms, movedChannels,
 frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, unmigratable?,
 unmigratableIds?, passes?, referenced?, more?, next?}` (`referenced` since 0.7.0-alpha.16: what this
 call left in place for live references, see
@@ -2457,7 +2457,7 @@ over drops out of it:
 |---|---|---|
 | 1 | `dms:upgradeRendition` | documents with an attached `dms:Rendition` (`mdStage.exists()`), a frozen one only while it has no rendering record (`renderRecord.exists()`) |
 | 2 | `dms:upgradeUnpackAttempt`, `dms:upgradeUnpackState` | documents with an attached `dms:UnpackAttempt` (`unpackOutcome.exists()`) or with `unpackState`, a frozen one only while it has no unpacking record |
-| 3 | `dms:upgradeMissingRecord` | documents with content without the rendering record their media type needs (with `md`: only PDFs and images), or archives without an unpacking record |
+| 3 | `dms:upgradeMissingRecord` | since 0.8.0-alpha.2 every document with content (`_content.exists()`); the step decides per document whether it lacks the rendering record its media type needs (with `md`: only PDFs and images) or is an archive without an unpacking state, asking for records only then. Up to 0.8.0-alpha.1 the filter itself said so (an OR of record ends, media types, `_texts` and `_freezable`); the kernel read every document of the type to find the few that match, longer than a call may take on large stocks. Pages of up to 500 documents, bounded by the time budget; nothing here is unmigratable |
 | 4 | `dms:upgradeMdplain` | documents with `md` (`_texts.md.exists()`): whether `mdplain` differs is no filter, so this step compares |
 | 5 (up to 0.7) | `dms:upgradeBinder` | binders still linked by `concerns` (`documents.exists()`) |
 | 6 | `dms:upgradeChannel` | documents with `source`, without `channel`, not frozen |
@@ -2474,11 +2474,32 @@ these are named filters, not expressions of the operation. Frozen
 binders and documents left at a binder because they are frozen are still
 found and counted; nothing is written for them.
 
-**Options.** `skipMdplain: true` leaves the step for `mdplain` out of the
-run, in every pass (`next.skipMdplain`). `only: "mdplain"` runs that step alone
-(after `clearFailures` with `retryFailed`) and ends with the usual report
-(`next.only`); no other value is taken yet. A boolean and a string, else
-`dms.bad_params`; both together are `dms.bad_params`. Both are carried in
+**Options.** `skip` leaves steps out of the run, in every pass; `only` runs
+steps alone (after `clearFailures` with `retryFailed`) and ends with the usual
+report. Each takes a step name or a non-empty list of them, also the groups
+`inputSha256`, `tasks` and `unpackRecords`, not `clearFailures` or `report`
+(since 0.8.0-alpha.2; before, `only` took `"mdplain"` alone). `skipMdplain:
+true` is `skip: "mdplain"`. Anything else is `dms.bad_params`, and so is a
+step in both. `next` carries them (`skipMdplain` for `mdplain`, `skip` for the
+others, `only` as a name or a list). `stepOver: true`, only with `next`, passes
+the first object of the step after the position over (named in `steppedOver`,
+reported as unmigratable): for a call the kernel ended with `module.timeout`
+on that object, which the module cannot note itself because the kernel takes
+back such a call. A query of a step that itself exceeds the limit is avoided
+with `skip` of that step.
+
+**Orders.** The steps `channels` and `rooms` queue the link or placement of
+each document of a page and write them in one order before the call ends or
+the next step searches; each channel is read once per call. A refusal is the
+failure of the document whose operation the kernel names (`op_index`; without
+it, the first queued), handled as a failed write of that document alone.
+
+**Time.** A call ends after 4 s (where the host has a clock) once it has
+handled an object or read a page, also when the pages found nothing to do. The
+step `rooms` places a document with more than 100 parts (`partCount`) in a
+call of its own and leaves one with more than 2,000 (`rooms.tooManyParts`,
+unmigratable): the kernel moves the parts along, outside the module's clock;
+`adoptChannel` or `file` places it. Both are carried in
 `next`; given together with `next` they are added to it, and where the run
 then leaves out the step `next` stands at, it goes on at the start of the next
 step it takes (a paused run switched to `skipMdplain` goes on at the binders;

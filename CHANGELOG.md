@@ -4,6 +4,45 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## 0.8.0-alpha.2 (2026-12-30)
+
+Needs kernel 0.13.0-beta.5 or later, as 0.8.0-alpha.1 (`minKernel` and kernel features unchanged).
+No data changes, no change of the calls beyond the new options of `upgradeStock`. Fixes runs of
+`upgradeStock` on stocks updated from 0.5 that ended every call with `module.timeout`.
+
+### Fixed
+
+- **`upgradeStock`, step `missingRecords`: no search the kernel cannot finish in time.** Its
+  named filter `dms:upgradeMissingRecord` asked for what is missing (an OR of record ends, media
+  types, `_texts` and `_freezable`, which walks the parts of every document). Such a filter finds
+  few documents in a large stock, and the kernel reads every document of the type to find a page
+  of them: on 4,000 documents a page took longer than a call may (`module.timeout` on every call,
+  no `next`), on 155,000 more than ten minutes. The filter is now `_content.exists()`, which finds
+  a page at once; the step decides per document from its view and asks for its records only
+  where the view leaves the question open. Up to 500 documents per call, bounded by the 4 s
+  budget; a document that needs nothing is no longer counted as unmigratable.
+- **The time budget also between pages that find nothing to do.** A call that has read a page
+  ends after 4 s, also when no object was handled yet (a run over many empty steps or pages).
+- **`channels` and `rooms` write a page in one order.** Each document got an order of its own
+  (and its channel was read again for each): a dry run brought about four documents over per
+  call. The links, and the placements, of a page now go in one order at the end of the page, and
+  a call reads each channel once; a refused write is still the failure of the document whose
+  operation the kernel names (`op_index`).
+- **`rooms` takes a document with many parts alone.** The kernel moves the parts along with the
+  document, outside the module's clock: a document with more than 100 parts is placed in a call
+  of its own, one with more than 2,000 is left (`rooms.tooManyParts`, unmigratable) for
+  `adoptChannel` or `file`.
+
+### Added
+
+- **`upgradeStock {skip, only}` for every step.** Each takes a step name or a list (also the
+  groups `inputSha256`, `tasks` and `unpackRecords`; not `clearFailures` or `report`);
+  `skipMdplain: true` is `skip: "mdplain"`, as before. Carried in `next`.
+- **`upgradeStock {next, stepOver: true}`** passes the next object of the step over, names it in
+  `steppedOver` and reports it as unmigratable: the way past an object on which the kernel ended a
+  call with `module.timeout` (such a call is taken back whole, so the module cannot note the
+  object itself).
+
 ## 0.8.0-alpha.1 (2026-12-29)
 
 Built on the kernel's rooms with kinds, seats and folders: **needs kernel 0.13.0-beta.5 or

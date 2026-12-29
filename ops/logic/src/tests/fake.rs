@@ -320,7 +320,6 @@ impl Fake {
     /// attached types, frozen, content and its media type, `md`, and the reverse ends
     /// `renderRecord` and `unpackRecord` (a record linking the document by `document`).
     pub fn upgrade_filter(&self, name: &str, v: &Value) -> bool {
-        use crate::records::{record_media_type, renderable, unpackable};
         let id = v["id"].as_str().unwrap_or("");
         let linked = |t: &str| {
             self.views
@@ -328,7 +327,6 @@ impl Fake {
                 .any(|r| crate::view::has_type(r, t) && r["references"]["document"].as_array().is_some_and(|a| a.iter().any(|x| x == id)))
         };
         let frozen = crate::view::is_frozen(v);
-        let media = record_media_type(v);
         let content = v.get("content").is_some_and(Value::is_object);
         match name {
             "Rendition" => crate::view::has_type(v, crate::RENDITION) && !(frozen && linked(crate::RENDER_RECORD)),
@@ -337,19 +335,8 @@ impl Fake {
                 crate::view::attribute(v, crate::DOCUMENT, "unpackState").is_some_and(|x| !x.is_null())
                     && !(frozen && linked(crate::UNPACK_RECORD))
             }
-            "MissingRecord" => {
-                content
-                    && ((!linked(crate::RENDER_RECORD)
-                        && renderable(media.as_deref())
-                        && (!crate::view::has_text(v, crate::TEXT_MD)
-                            || media.as_deref().is_some_and(|m| crate::docling::DOCLING_AFTER_TYPES.contains(&m))))
-                        || (!linked(crate::UNPACK_RECORD)
-                            && unpackable(media.as_deref())
-                            && !frozen
-                            && !crate::view::has_type(v, crate::UNPACK_PENDING)
-                            && !crate::view::has_type(v, crate::UNPACK_FAILURE)
-                            && !crate::view::has_type(v, crate::UNPACK_LOG)))
-            }
+            // since 0.8.0-alpha.2 every document with content: the step decides per document
+            "MissingRecord" => content,
             // `archiveId.exists() and archiveSha256.empty() and not(_frozen = true)`
             "ArchiveHashes" => {
                 !frozen
@@ -935,12 +922,19 @@ impl Host for Fake {
         }
         for (at, e) in self.fail_at.iter().chain(self.fail_on.iter()) {
             let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();
-            if list
+            if let Some(i) = list
                 .iter()
-                .any(|op| ["id", "from", "ref"].iter().any(|k| op[*k].as_str() == Some(at.as_str())))
+                .position(|op| ["id", "from", "ref"].iter().any(|k| op[*k].as_str() == Some(at.as_str())))
             {
                 self.poisoned.set(true);
-                return Err(e.clone());
+                // as the kernel: the refusal names the operation that failed
+                let mut err: Value = serde_json::from_str(e).unwrap_or(Value::Null);
+                if let Some(p) = err.get_mut("params").and_then(Value::as_object_mut) {
+                    p.entry("op_index").or_insert(json!(i));
+                } else if err.is_object() && err.get("params").is_none() {
+                    err["params"] = json!({ "op_index": i });
+                }
+                return Err(if err.is_object() { err.to_string() } else { e.clone() });
             }
         }
         // a frozen object refuses link and unlink at an end it holds (`object.frozen`)

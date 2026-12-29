@@ -456,7 +456,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "unpackTypes": { "hashesSet": 0, "hashesUnknown": 0, "records": 0, "pending": 2, "logs": 1, "partsDeleted": 0, "deleted": 0, "frozen": 0 },
             "mdplain": { "checked": 7, "written": 7 },
             "channels": { "linked": 1, "sourceNotChannel": 0, "withoutRoom": 0 },
-            "rooms": { "placed": 1, "withoutRoom": 0 },
+            "rooms": { "placed": 1, "withoutRoom": 0, "tooManyParts": 0 },
             "movedChannels": { "documents": 0, "skipped": 0, "looseLeft": 0, "channels": 0 },
             "contentHash": { "cleared": 1, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
@@ -588,7 +588,7 @@ fn the_stock_comes_over_and_a_second_run_writes_nothing() {
             "unpackTypes": { "hashesSet": 0, "hashesUnknown": 0, "records": 1, "pending": 0, "logs": 0, "partsDeleted": 0, "deleted": 0, "frozen": 1 },
             "mdplain": { "checked": 7, "written": 0 },
             "channels": { "linked": 0, "sourceNotChannel": 0, "withoutRoom": 0 },
-            "rooms": { "placed": 0, "withoutRoom": 0 },
+            "rooms": { "placed": 0, "withoutRoom": 0, "tooManyParts": 0 },
             "movedChannels": { "documents": 0, "skipped": 0, "looseLeft": 0, "channels": 0 },
             "contentHash": { "cleared": 0, "otherMethod": 1 },
             "inputSha256": { "renderRecords": 0, "unpackRecords": 0, "filled": 0, "replaced": 0, "withoutContent": 0 },
@@ -1468,21 +1468,7 @@ fn a_next_at_a_step_that_is_gone_goes_on_with_the_next_step() {
 #[test]
 fn the_steps_find_their_work_through_named_filters() {
     let flat = super::module_flat();
-    let q = |l: &[&str]| l.iter().map(|m| format!("'{m}'")).collect::<Vec<_>>().join(", ");
-    let mut render: Vec<&str> = vec![];
-    for (_, types) in crate::render::FAMILIES {
-        for t in types {
-            if !render.contains(t) {
-                render.push(t);
-            }
-        }
-    }
-    let missing = format!(
-        "_content.exists() and ((renderRecord.empty() and _content.mediaType in ({}) and (_texts.md.empty() or _content.mediaType in ({}))) or (unpackRecord.empty() and partCount.empty() and _freezable = true and not(_frozen = true) and _content.mediaType in ({})))",
-        q(&render),
-        q(&crate::docling::DOCLING_AFTER_TYPES),
-        q(&crate::unpack::ARCHIVES)
-    );
+    let missing = "_content.exists()".to_string();
     for (name, type_, filter) in [
         (
             "upgradeRendition",
@@ -1876,6 +1862,10 @@ fn the_options_are_carried_in_next_and_checked() {
         json!({ "step": "mdplain", "after": "d1", "pass": 1, "only": "mdplain" }),
         json!({ "step": "report", "after": null, "pass": 1, "only": "mdplain" }),
         json!({ "step": "clearFailures", "after": null, "pass": 1, "only": "mdplain" }),
+        json!({ "step": "channels", "after": null, "pass": 1, "only": "channels" }),
+        json!({ "step": "rooms", "after": null, "pass": 1, "only": ["channels", "rooms"] }),
+        json!({ "step": "channels", "after": null, "pass": 1, "skipMdplain": true, "skip": ["missingRecords"] }),
+        json!({ "step": "renderRecords", "after": null, "pass": 1, "skip": ["missingRecords", "rooms"] }),
     ] {
         assert_eq!(Cursor::from_state(&good).map(|c| c.to_state()), Some(good.clone()));
     }
@@ -1883,6 +1873,9 @@ fn the_options_are_carried_in_next_and_checked() {
         json!({ "step": "mdplain", "after": null, "pass": 1, "skipMdplain": true }),
         json!({ "step": "channels", "after": null, "pass": 1, "only": "mdplain" }),
         json!({ "step": "mdplain", "after": null, "pass": 1, "only": "channels" }),
+        json!({ "step": "missingRecords", "after": null, "pass": 1, "skip": ["missingRecords"] }),
+        json!({ "step": "channels", "after": null, "pass": 1, "skip": [] }),
+        json!({ "step": "channels", "after": null, "pass": 1, "only": "report" }),
         json!({ "step": "channels", "after": null, "pass": 1, "skipMdplain": "yes" }),
         json!({ "step": "mdplain", "after": null, "pass": 1, "only": "mdplain", "skipMdplain": true }),
     ] {
@@ -1892,10 +1885,16 @@ fn the_options_are_carried_in_next_and_checked() {
     for bad in [
         json!({ "skipMdplain": "yes" }),
         json!({ "skipMdplain": 1 }),
-        json!({ "only": "channels" }),
+        json!({ "only": "report" }),
+        json!({ "only": "clearFailures" }),
         json!({ "only": 1 }),
-        json!({ "only": ["mdplain"] }),
+        json!({ "only": [] }),
+        json!({ "skip": "nope" }),
+        json!({ "skip": ["rooms", 1] }),
+        json!({ "stepOver": true }),
+        json!({ "stepOver": "yes" }),
         json!({ "only": "mdplain", "skipMdplain": true }),
+        json!({ "only": "rooms", "skip": "rooms" }),
     ] {
         let e = upgrade_stock(&clerk(), &f, &bad).unwrap_err();
         assert!(e.contains("dms.bad_params"), "{bad}: {e}");
@@ -2976,15 +2975,14 @@ fn a_stale_record_with_many_parts_takes_several_calls() {
     assert!(!f.views.contains_key("ua"));
 }
 
-/// The steps of 0.7.0 run out of the order of their numbers, after the tasks of records; `only`
-/// runs no step but `mdplain` (and refuses them), so a run of `only: "mdplain"` leaves the
-/// unpacking records as they are.
+/// The steps of 0.7.0 run out of the order of their numbers, after the tasks of records; since
+/// 0.8.0-alpha.2 `only` takes each of them, and a run of `only: "mdplain"` leaves the unpacking
+/// records as they are.
 #[test]
 fn only_runs_no_step_of_the_unpacking() {
     for step in ["archiveHashes", "openRuns", "unpackPending", "unpackLogs"] {
         let f = types_stock();
-        let e = upgrade_stock(&clerk(), &f, &json!({ "only": step })).unwrap_err();
-        assert!(e.contains("dms.bad_params"), "{step}: {e}");
+        upgrade_stock(&clerk(), &f, &json!({ "only": step })).unwrap();
     }
     let mut f = types_stock();
     drive(&mut f, json!({ "only": "mdplain" }), |_| {});
@@ -3513,4 +3511,152 @@ fn a_released_document_and_two_sources_are_not_linked() {
     assert_eq!(channel("r03"), json!(["s1"]));
     assert!(channel("r01").as_array().is_none_or(|a| a.is_empty()), "{}", channel("r01"));
     assert!(channel("r02").as_array().is_none_or(|a| a.is_empty()), "{}", channel("r02"));
+}
+
+/// `skip` leaves the named steps out of the run, in every call; `only` runs the named steps alone.
+/// Both take each step name and the groups `inputSha256`, `tasks` and `unpackRecords`.
+#[test]
+fn skip_and_only_take_every_step() {
+    let objects = vec![
+        doc("d1", Some(PDF)),
+        with_room(channel_with("c1", "r-c1", &[]), "r-c1"),
+        of_channel(doc("d2", None), "c1"),
+    ];
+    // skip missingRecords: d1 keeps no record, d2 is still placed in its channel's room
+    let mut f = tenant(objects.clone(), &[]);
+    let d = drive(&mut f, json!({ "skip": "missingRecords" }), |_| {});
+    assert_eq!(records_of(&f, "d1"), 0);
+    assert!(f.views["d2"]["rooms"].as_array().unwrap().iter().any(|r| r == "r-c1"));
+    assert_eq!(d.last["open"], 0);
+    // only rooms: the same placement, still no record
+    let mut f = tenant(objects.clone(), &[]);
+    drive(&mut f, json!({ "only": ["rooms"] }), |_| {});
+    assert_eq!(records_of(&f, "d1"), 0);
+    assert!(f.views["d2"]["rooms"].as_array().unwrap().iter().any(|r| r == "r-c1"));
+    // only missingRecords: the record, no placement
+    let mut f = tenant(objects, &[]);
+    drive(&mut f, json!({ "only": "missingRecords" }), |_| {});
+    assert_eq!(records_of(&f, "d1"), 1);
+    assert!(!f.views["d2"]["rooms"].as_array().unwrap().iter().any(|r| r == "r-c1"));
+    // the groups stand for their steps, the skip is carried in next
+    assert_eq!(crate::upgrade::option_steps(&json!("tasks")).unwrap().len(), 4);
+    let f = tenant((0..60).map(|i| doc(&format!("e{i:02}"), Some(PDF))).collect(), &[]);
+    let out = upgrade_stock(&clerk(), &f, &json!({ "skip": ["rooms", "tasks"], "skipMdplain": true })).unwrap();
+    assert_eq!(
+        out["next"]["skip"],
+        json!(["rooms", "taskChannels", "taskRenderRecords", "taskUnpackRecords", "taskMarks"])
+    );
+    assert_eq!(out["next"]["skipMdplain"], true);
+}
+
+/// The step `missingRecords` goes through every document with content and decides per document:
+/// one that needs nothing (a text document with `md`, an archive with parts) asks the kernel no
+/// query for its records.
+#[test]
+fn missing_records_asks_no_query_for_a_document_that_needs_nothing() {
+    let mut zip = doc("z1", Some("application/zip"));
+    zip["parts"][0]["attributes"]["partCount"] = json!(3);
+    let f = tenant(vec![doc("t1", Some("text/plain")), zip, doc("p1", Some(PDF))], &["t1"]);
+    let out = upgrade_stock(&clerk(), &f, &json!({ "only": "missingRecords" })).unwrap();
+    assert_eq!(out["missingRecords"]["render"], 1, "{out}");
+    let asked: Vec<String> = f
+        .queries
+        .borrow()
+        .iter()
+        .filter_map(|q| q.get("where").and_then(Value::as_str).map(String::from))
+        .filter(|w| w.starts_with("documentId"))
+        .collect();
+    assert_eq!(asked, vec!["documentId = 'p1'".to_string()], "{asked:?}");
+}
+
+/// A call that has read a page ends once its time is up, also when the pages found nothing to
+/// do; the run still ends with the report.
+#[test]
+fn a_call_ends_with_its_time_also_between_empty_pages() {
+    let mut f = tenant(vec![doc("d1", None)], &[]);
+    f.clock.set(Some(0));
+    f.tick_ms = 5000;
+    let out = upgrade_stock(&clerk(), &f, &json!({ "skipMdplain": true })).unwrap();
+    assert_eq!(out["more"], true, "{out}");
+    let d = drive(&mut f, json!({ "skipMdplain": true }), |_| {});
+    assert_eq!(d.last["open"], 0);
+}
+
+/// `stepOver` with `next`: the first object of the step after the position is passed over (for a
+/// call that the kernel ended with `module.timeout` on it), named in `steppedOver` and reported as
+/// unmigratable at the end.
+#[test]
+fn step_over_passes_one_object_over() {
+    let mut f = tenant(vec![doc("d1", Some(PDF)), doc("d2", Some(PDF))], &[]);
+    let next = json!({ "step": "missingRecords", "after": null, "pass": 1, "skipMdplain": true });
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": next, "stepOver": true })).unwrap();
+    assert_eq!(out["steppedOver"], "d1", "{out}");
+    apply(&mut f);
+    assert_eq!(records_of(&f, "d1"), 0);
+    assert_eq!(records_of(&f, "d2"), 1);
+    let d = drive(&mut f, json!({ "next": out["next"] }), |_| {});
+    assert_eq!(d.last["unmigratableIds"], json!(["d1"]), "{}", d.last);
+}
+
+/// The step `rooms` places a document with many parts in a call of its own, and leaves one with
+/// very many (`rooms.tooManyParts`, unmigratable): the kernel moves the parts along.
+#[test]
+fn rooms_takes_documents_with_many_parts_alone() {
+    let parts = |v: Value, n: u64| {
+        let mut v = v;
+        v["parts"][0]["attributes"]["partCount"] = json!(n);
+        v
+    };
+    let objects = vec![
+        with_room(channel_with("c1", "r-c1", &[]), "r-c1"),
+        of_channel(doc("d1", None), "c1"),
+        parts(of_channel(doc("d2", None), "c1"), crate::upgrade::PARTS_ALONE + 1),
+        parts(of_channel(doc("d3", None), "c1"), crate::upgrade::MAX_PARTS_PLACED + 1),
+    ];
+    let mut f = tenant(objects, &[]);
+    let next = json!({ "step": "rooms", "after": null, "pass": 1, "only": "rooms" });
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap();
+    assert_eq!(out["rooms"]["placed"], 1, "{out}");
+    assert_eq!(out["next"]["after"], "d1", "{out}");
+    apply(&mut f);
+    let d = drive(&mut f, json!({ "next": out["next"] }), |_| {});
+    let placed = |id: &str| f.views[id]["rooms"].as_array().unwrap().iter().any(|r| r == "r-c1");
+    assert!(placed("d1") && placed("d2"));
+    assert!(!placed("d3"));
+    assert_eq!(d.total["rooms"]["tooManyParts"], 1, "{}", d.total);
+    assert_eq!(d.last["unmigratableIds"], json!(["d3"]), "{}", d.last);
+}
+
+/// The steps `channels` and `rooms` write a page in one order: the links of all its documents in
+/// one, the placements in one, and the channel is read once per call.
+#[test]
+fn channels_and_rooms_write_a_page_in_one_order() {
+    let mut objects: Vec<Value> = (0..30).map(|i| sourced(doc(&format!("d{i:02}"), None), "s1")).collect();
+    objects.push(with_room(scan_source("s1", true), "r-s1"));
+    objects.push(json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }));
+    let f = tenant(objects, &[]);
+    let next = json!({ "step": "channels", "after": null, "pass": 1, "only": "channels" });
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap();
+    assert_eq!(out["channels"]["linked"], 30, "{out}");
+    let orders = f.orders.borrow().clone();
+    assert_eq!(orders.len(), 1, "{orders:?}");
+    assert_eq!(orders[0].as_array().unwrap().len(), 30);
+    let reads = f.trace.borrow().iter().filter(|r| r.as_str() == "get s1").count();
+    assert_eq!(reads, 1, "the channel is read once");
+}
+
+/// A refused write in a page's order is the failure of the object whose operation the kernel
+/// names: the redo stops before it, and the others come over.
+#[test]
+fn a_refusal_in_a_pages_order_names_its_object() {
+    let mut objects: Vec<Value> = (0..5).map(|i| sourced(doc(&format!("d{i}"), None), "s1")).collect();
+    objects.push(with_room(scan_source("s1", true), "r-s1"));
+    objects.push(json!({ "id": "r-s1", "types": [{ "type": "base:Room" }], "references": { "parent": ["r-dms"] } }));
+    let mut f = tenant(objects, &[]);
+    f.fail_at = Some(("d3".into(), r#"{"error_id":"type.invalid","status":409,"params":{}}"#.into()));
+    let next = json!({ "step": "channels", "after": null, "pass": 1, "only": "channels" });
+    let e = upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap_err();
+    let err: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(err["params"]["id"], "d3", "{err}");
+    assert_eq!(err["params"]["step"], "channels", "{err}");
 }

@@ -31,7 +31,10 @@
 //!    state at all (no record, no `dms:UnpackPending`, no `dms:UnpackLog`) gets `dms:UnpackPending`
 //!    (since 0.7.0; earlier versions created an unpacking record). A PDF
 //!    or image with `md` but without a record gets one with `hasMd = true`, `mdNote = "stage
-//!    unknown"` and `doclingBacklog = true`. Other documents with `md` get none.
+//!    unknown"` and `doclingBacklog = true`. Other documents with `md` get none. Since
+//!    0.8.0-alpha.2 the step's search finds every document with content and the step decides per
+//!    document, asking for records only where the view leaves the question open: a search for what
+//!    is missing finds few documents, and the kernel reads the whole type to find them.
 //! 4. **`mdplain`** ([`Step::Mdplain`]): each document with `md` gets `mdplain` cut again and
 //!    written where it differs or is missing (also at frozen documents: a derived text).
 //! 5. **Channels** ([`Step::Channels`], since 0.6.0): each document with `source` and without
@@ -144,16 +147,23 @@
 //! good, and no work list reads them.
 //!
 //! **Budget.** A call handles at most [`DOCUMENTS_PER_SECTION`] objects (documents, records,
-//! channels, marks), in the step for `mdplain` at most [`MDPLAIN_DOCUMENTS_PER_SECTION`]
+//! channels, marks), in the step `missingRecords` [`SCAN_DOCUMENTS_PER_SECTION`], in the step for
+//! `mdplain` at most [`MDPLAIN_DOCUMENTS_PER_SECTION`]
 //! documents and [`MDPLAIN_BYTES_PER_SECTION`] of `md` and `mdplain` (it stops before reading the
-//! next document); and where the host has a clock, a call that has handled an object ends after
-//! [`SECTION_MILLIS`]. A [`Cursor`] says where the next call goes on. The object view names the
+//! next document); and where the host has a clock, a call that has handled an object or read a
+//! page ends after [`SECTION_MILLIS`] (also when its pages found nothing to do). The step `rooms`
+//! places a document with more than [`PARTS_ALONE`] parts in a call of its own and leaves one with
+//! more than [`MAX_PARTS_PLACED`]. The steps `channels` and `rooms` write the documents of a page
+//! in one order ([`flush`]), and read each channel once per call. A [`Cursor`] says where the next call goes on. The object view names the
 //! texts of a document but gives neither their size nor a hash, so the step for `mdplain` reads
 //! `md` and the stored `mdplain` (each once) to compare.
 //!
-//! **Options.** `skipMdplain` leaves the step for `mdplain` out of the run, in every pass; `only:
-//! "mdplain"` runs that step alone (after `clearFailures` with `retryFailed`), ending with the
-//! usual report. Both are carried in `next`.
+//! **Options.** `skip` leaves steps out of the run, in every pass; `only` runs steps alone (after
+//! `clearFailures` with `retryFailed`), ending with the usual report: a step name or a list, also
+//! a group ([`option_steps`]); `skipMdplain` is `skip: "mdplain"`. They are carried in `next`.
+//! `stepOver` with `next` passes the next object of the step over (counted as unmigratable): the
+//! way past an object on which the kernel ended a call with `module.timeout`, which takes back the
+//! whole call, so the module cannot note the object itself.
 //!
 //! **Passes.** A run goes through the steps in passes. When a pass reaches the end of its last
 //! step, another one starts if the pass left objects open and made progress (below), and fewer
@@ -230,6 +240,18 @@ use crate::{
 
 /// Objects handled per section.
 pub const DOCUMENTS_PER_SECTION: usize = 50;
+
+/// Documents read per section in the step `missingRecords`, which goes through every document
+/// with content (most of them need nothing and write nothing); the time budget ends it earlier.
+pub const SCAN_DOCUMENTS_PER_SECTION: usize = 500;
+
+/// A document with more parts than this is not placed by the step `rooms` (the kernel moves its
+/// parts along, outside the module's clock): it is left and counted (`rooms.tooManyParts`, and as
+/// unmigratable); `adoptChannel` or a clerk's `file` moves it.
+pub const MAX_PARTS_PLACED: u64 = 2000;
+
+/// A document with more parts than this is placed by the step `rooms` in a call of its own.
+pub const PARTS_ALONE: u64 = 100;
 
 /// Texts read per section in the other steps, in bytes (8 MiB); a section handles at least one
 /// document.
@@ -454,10 +476,10 @@ pub struct Cursor {
     pub steps: Option<Vec<Step>>,
     pub open_steps: Vec<Step>,
     pub unmigratable: Tally,
-    /// The run leaves out the step for `mdplain`, in every pass (`skipMdplain`).
-    pub skip_mdplain: bool,
-    /// The run is of this step alone (`only`; only [`Step::Mdplain`] so far).
-    pub only: Option<Step>,
+    /// The steps the run leaves out, in every pass (`skip`; `skipMdplain` is `skip: ["mdplain"]`).
+    pub skip: Vec<Step>,
+    /// The steps the run is of alone (`only`; empty: every step).
+    pub only: Vec<Step>,
 }
 
 /// The object a failed call failed on: the next call handles again what lies before it (the
@@ -528,7 +550,7 @@ impl Tally {
 /// The keys a position may have; anything else (such as `skip` of 0.5.1) is refused.
 /// `binder` and `at` (the position within a binder) and `deprecated` (the count of the
 /// assignments of the deprecated profiles) are accepted from earlier versions and passed over.
-const CURSOR_KEYS: [&str; 16] = [
+const CURSOR_KEYS: [&str; 17] = [
     "step",
     "after",
     "binder",
@@ -543,6 +565,7 @@ const CURSOR_KEYS: [&str; 16] = [
     "openSteps",
     "unmigratable",
     "skipMdplain",
+    "skip",
     "only",
     "deprecated",
 ];
@@ -590,16 +613,16 @@ impl Cursor {
             steps: None,
             open_steps: vec![],
             unmigratable: Tally::default(),
-            skip_mdplain: false,
-            only: None,
+            skip: vec![],
+            only: vec![],
         }
     }
 
-    /// The start of a run with its options: `retryFailed` (deleting the marks first), `skipMdplain`
-    /// and `only`.
-    pub fn begin(retry_failed: bool, skip_mdplain: bool, only: Option<Step>) -> Cursor {
+    /// The start of a run with its options: `retryFailed` (deleting the marks first), `skip`
+    /// (`skipMdplain`) and `only`.
+    pub fn begin(retry_failed: bool, skip: Vec<Step>, only: Vec<Step>) -> Cursor {
         let mut c = Cursor {
-            skip_mdplain,
+            skip,
             only,
             ..Cursor::start(Step::ClearFailures)
         };
@@ -615,9 +638,13 @@ impl Cursor {
         step == Step::Report || (self.takes(step) && self.steps.as_ref().is_none_or(|s| s.contains(&step)))
     }
 
-    /// Whether the run's options take `step` at all (`skipMdplain`, `only`).
+    /// Whether the run's options take `step` at all (`skip`, `only`); deleting the marks
+    /// (`retryFailed`) and the report always run.
     fn takes(&self, step: Step) -> bool {
-        !(self.only.is_some_and(|o| o != step && step != Step::ClearFailures) || (self.skip_mdplain && step == Step::Mdplain))
+        if step == Step::ClearFailures || step == Step::Report {
+            return true;
+        }
+        (self.only.is_empty() || self.only.contains(&step)) && !self.skip.contains(&step)
     }
 
     /// The steps of the next pass: those that left objects open in this one and the run takes.
@@ -652,8 +679,8 @@ impl Cursor {
             steps: Some(steps.clone()),
             until: self.until.clone().filter(|u| u.pass > pass),
             unmigratable: self.unmigratable.clone(),
-            skip_mdplain: self.skip_mdplain,
-            only: self.only,
+            skip: self.skip.clone(),
+            only: self.only.clone(),
             ..Cursor::start(steps[0])
         }
     }
@@ -699,11 +726,18 @@ impl Cursor {
         if self.unmigratable.count > 0 {
             v["unmigratable"] = self.unmigratable.to_json();
         }
-        if self.skip_mdplain {
+        // `skipMdplain` as before for the step for `mdplain`, `skip` for the others
+        if self.skip.contains(&Step::Mdplain) {
             v["skipMdplain"] = json!(true);
         }
-        if let Some(o) = self.only {
-            v["only"] = json!(o.name());
+        let others: Vec<Step> = self.skip.iter().copied().filter(|s| *s != Step::Mdplain).collect();
+        if !others.is_empty() {
+            v["skip"] = step_names(&others);
+        }
+        match self.only.as_slice() {
+            [] => {}
+            [one] => v["only"] = json!(one.name()),
+            many => v["only"] = step_names(many),
         }
         v
     }
@@ -720,8 +754,8 @@ impl Cursor {
             steps: self.steps.clone().filter(|_| !report),
             open_steps: if report { vec![] } else { self.open_steps.clone() },
             unmigratable: self.unmigratable.clone(),
-            skip_mdplain: self.skip_mdplain,
-            only: self.only,
+            skip: self.skip.clone(),
+            only: self.only.clone(),
             ..Cursor::start(next)
         }
     }
@@ -854,12 +888,19 @@ impl Cursor {
             None => false,
             Some(b) => b.as_bool()?,
         };
-        let only = match o.get("only") {
-            None => None,
-            Some(v) => Some(only_step(v.as_str()?)?),
+        let mut skip = match o.get("skip") {
+            None => vec![],
+            Some(v) => option_steps(v)?,
         };
-        // the options are not both given, and the step is one the run takes
-        if skip_mdplain && only.is_some() {
+        if skip_mdplain && !skip.contains(&Step::Mdplain) {
+            skip.insert(0, Step::Mdplain);
+        }
+        let only = match o.get("only") {
+            None => vec![],
+            Some(v) => option_steps(v)?,
+        };
+        // no step both left out and run alone, and the step is one the run takes (below)
+        if only.iter().any(|s| skip.contains(s)) {
             return None;
         }
         // the count of the assignments of the deprecated profiles (gone): passed over
@@ -880,7 +921,7 @@ impl Cursor {
             steps,
             open_steps,
             unmigratable,
-            skip_mdplain,
+            skip,
             only,
         };
         if removed.is_some() {
@@ -903,20 +944,20 @@ impl Cursor {
     }
 }
 
-/// `skipMdplain` or `only` given together with `next` (a run of an earlier version paused, for
-/// example): added to what `next` carries. Where the run does not take the step of `next`, it goes
-/// on at the start of the next step it takes.
-fn with_options(mut c: Cursor, skip_mdplain: bool, only: Option<Step>) -> Result<Cursor, String> {
-    c.skip_mdplain |= skip_mdplain;
-    if only.is_some() {
+/// `skip` (`skipMdplain`) or `only` given together with `next` (a run of an earlier version
+/// paused, for example): added to what `next` carries (`only` replaces it). Where the run does not
+/// take the step of `next`, it goes on at the start of the next step it takes.
+fn with_options(mut c: Cursor, skip: Vec<Step>, only: Vec<Step>) -> Result<Cursor, String> {
+    for s in skip {
+        if !c.skip.contains(&s) {
+            c.skip.push(s);
+        }
+    }
+    if !only.is_empty() {
         c.only = only;
     }
-    if c.skip_mdplain && c.only.is_some() {
-        return Err(bad_param(
-            "skipMdplain",
-            "skipMdplain and only together",
-            "give one of them: skipMdplain to leave the step for mdplain out, only to run it alone",
-        ));
+    if c.only.iter().any(|s| c.skip.contains(s)) {
+        return Err(both_options());
     }
     // the steps of this pass and those that left objects open, as far as the run takes them; a
     // pass left without steps goes to the report
@@ -940,9 +981,57 @@ fn with_options(mut c: Cursor, skip_mdplain: bool, only: Option<Step>) -> Result
     Ok(c)
 }
 
-/// The step of `only`: so far only `mdplain`.
-pub fn only_step(name: &str) -> Option<Step> {
-    (name == Step::Mdplain.name()).then_some(Step::Mdplain)
+fn both_options() -> String {
+    bad_param(
+        "skip",
+        "a step both left out and run alone",
+        "give a step either in skip (skipMdplain for mdplain) or in only",
+    )
+}
+
+/// The groups of steps an option may name by the name the report and the documentation use.
+const STEP_GROUPS: [(&str, &[Step]); 3] = [
+    ("inputSha256", &[Step::InputRenderRecords, Step::InputUnpackRecords]),
+    (
+        "tasks",
+        &[
+            Step::TaskChannels,
+            Step::TaskRenderRecords,
+            Step::TaskUnpackRecords,
+            Step::TaskMarks,
+        ],
+    ),
+    ("unpackRecords", &[Step::UnpackAttempts, Step::UnpackStates]),
+];
+
+/// The steps one name of `skip` or `only` stands for: a step (not `clearFailures`, which
+/// `retryFailed` asks for, nor `report`) or a group ([`STEP_GROUPS`]).
+pub fn option_step(name: &str) -> Option<Vec<Step>> {
+    if let Some((_, g)) = STEP_GROUPS.iter().find(|(n, _)| *n == name) {
+        return Some(g.to_vec());
+    }
+    Step::from_name(name)
+        .filter(|s| *s != Step::ClearFailures && *s != Step::Report)
+        .map(|s| vec![s])
+}
+
+/// The steps of `skip` or `only`: one name or a list of names, each step once, in the order of
+/// the run; `None` for anything else (an empty list included).
+pub fn option_steps(v: &Value) -> Option<Vec<Step>> {
+    let names: Vec<&str> = match v {
+        Value::String(s) => vec![s.as_str()],
+        Value::Array(a) if !a.is_empty() => a.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?,
+        _ => return None,
+    };
+    let mut got: Vec<Step> = vec![];
+    for n in names {
+        for s in option_step(n)? {
+            if !got.contains(&s) {
+                got.push(s);
+            }
+        }
+    }
+    Some(Step::ALL.into_iter().filter(|s| got.contains(s)).collect())
 }
 
 /// What the steps did and what they left.
@@ -1016,6 +1105,8 @@ pub struct Report {
     pub rooms_placed: u64,
     /// Documents whose channel has no room: left where they are.
     pub rooms_without_room: u64,
+    /// Documents the step `rooms` left because they have more than [`MAX_PARTS_PLACED`] parts.
+    pub rooms_too_many_parts: u64,
     /// Documents brought out of the rooms of their channel's earlier moves (step `movedDocuments`),
     /// each once its followers are through.
     pub moved_documents: u64,
@@ -1132,7 +1223,7 @@ impl Report {
             },
             "mdplain": { "checked": self.mdplain_checked, "written": self.mdplain_written },
             "channels": { "linked": self.channels_linked, "sourceNotChannel": self.channels_source_not_channel, "withoutRoom": self.channels_without_room },
-            "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room },
+            "rooms": { "placed": self.rooms_placed, "withoutRoom": self.rooms_without_room, "tooManyParts": self.rooms_too_many_parts },
             "movedChannels": { "documents": self.moved_documents, "skipped": self.moved_skipped, "looseLeft": self.moved_loose_left, "channels": self.moved_channels },
             "contentHash": { "cleared": self.content_hash_cleared, "otherMethod": self.content_hash_other_method },
             "inputSha256": { "renderRecords": self.input_render_records, "unpackRecords": self.input_unpack_records,
@@ -1188,6 +1279,88 @@ pub struct Run {
     /// step `movedDocuments`: a document left, or followers not all brought over in the call);
     /// the section takes it after each object.
     left_open: bool,
+    /// Objects the current section handled before the one in hand.
+    section_used: usize,
+    /// The object in hand is to be taken up by a call of its own ([`room_step`]: a document with
+    /// many parts); the section ends before it.
+    defer: bool,
+    /// The object in hand goes alone or last: the section ends after it.
+    close: bool,
+    /// The step and the real failures counted at the mark of the object in hand.
+    current: Option<(Step, u64)>,
+    /// Writes of the steps `channels` and `rooms` queued for one order ([`flush`]).
+    batch: Vec<Batched>,
+    /// Channels read in this call, by id: whether the object is a channel, and its room.
+    channels: HashMap<String, (bool, Option<String>)>,
+}
+
+/// The writes of one object queued for the order of a page.
+#[derive(Debug, Clone)]
+struct Batched {
+    id: String,
+    pass: u32,
+    step: Step,
+    tries: u64,
+    ops: Vec<Value>,
+}
+
+/// Queues the writes of the object in hand for one order with the others of the page (steps
+/// `channels` and `rooms`: the kernel moves each document, and an order per document took most
+/// of a call). Counts as moved at once: the order goes through with the call, or the call fails.
+fn queue(run: &mut Run, id: &str, ops: Vec<Value>) {
+    if ops.is_empty() {
+        return;
+    }
+    let (step, tries) = run.current.unwrap_or((Step::Channels, 0));
+    run.batch.push(Batched {
+        id: id.to_string(),
+        pass: run.pass,
+        step,
+        tries,
+        ops,
+    });
+    run.moved += 1;
+}
+
+/// Writes the queued writes in one order as `system`. A refusal is the failure of the object whose
+/// operation the kernel names (`op_index`; without it, the first object queued), as a failed
+/// write of that object alone would be.
+fn flush(system: &dyn Host, run: &mut Run, start: &Cursor) -> Result<(), String> {
+    let batch = std::mem::take(&mut run.batch);
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let mut ops = vec![];
+    let mut owner = vec![];
+    for (i, b) in batch.iter().enumerate() {
+        for op in &b.ops {
+            ops.push(op.clone());
+            owner.push(i);
+        }
+    }
+    system.order(&Value::Array(ops)).map_err(|e| {
+        let at = serde_json::from_str::<Value>(&e)
+            .ok()
+            .and_then(|v| v.get("params").and_then(|p| p.get("op_index")).and_then(Value::as_u64))
+            .and_then(|i| owner.get(i as usize).copied())
+            .unwrap_or(0);
+        let b = &batch[at];
+        object_failed(start, b.pass, b.step, &b.id, b.tries, e)
+    })?;
+    Ok(())
+}
+
+/// A channel as read once per call: whether `id` is a channel, and its room.
+fn channel_read(system: &dyn Host, run: &mut Run, id: &str) -> (bool, Option<String>) {
+    if let Some(c) = run.channels.get(id) {
+        return c.clone();
+    }
+    let c = match system.get(id) {
+        Ok(v) if has_type(&v, CHANNEL) => (true, crate::channel::Channel::of(&v).and_then(|c| c.room)),
+        _ => (false, None),
+    };
+    run.channels.insert(id.to_string(), c.clone());
+    c
 }
 
 /// What the last answer of a run reports: the final marks counted, what the last pass left open,
@@ -1200,11 +1373,11 @@ struct End {
     passes: u32,
 }
 
-/// `upgradeStock {next?, retryFailed?, skipMdplain?, only?} -> {renderRecords, unpackRecords,
+/// `upgradeStock {next?, retryFailed?, skipMdplain?, skip?, only?, stepOver?} -> {renderRecords, unpackRecords,
 /// missingRecords, mdplain, channels, rooms, ..., frozenSkipped, doclingBacklog, failed, failedIds?, failures,
-/// unmarkedIds?, open?, openIds?, unmigratable?, unmigratableIds?, passes?, more?: true, next?}`:
-/// one budgeted section of the steps (`retryFailed`, `skipMdplain` and `only` count only without
-/// `next`, which carries them), from the start or from `next` of the previous answer, as the carrier `system`.
+/// unmarkedIds?, open?, openIds?, unmigratable?, unmigratableIds?, passes?, steppedOver?, more?: true, next?}`:
+/// one budgeted section of the steps (`retryFailed` counts only without `next`; `skip`,
+/// `skipMdplain` and `only` are carried in `next` and added to it), from the start or from `next` of the previous answer, as the carrier `system`.
 /// For a clerk in the module room (or above): the work covers the whole tenant, as
 /// `sweepRecords`. The counters are those of this call. Call it again with `next` while the answer
 /// says `more`.
@@ -1313,32 +1486,23 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
             ));
         }
     };
-    let only = match params.get("only") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => Some(only_step(s).ok_or_else(|| {
-            bad_param(
-                "only",
-                "not a step that runs alone",
-                "give \"mdplain\" to run the step for mdplain alone, or leave it out",
-            )
-        })?),
-        Some(_) => {
-            return Err(bad_param(
-                "only",
-                "not a string",
-                "give \"mdplain\" to run the step for mdplain alone, or leave it out",
-            ));
-        }
+    let steps_hint = "give a step name or a list of them (renderRecords, unpackRecords, missingRecords, mdplain, channels, rooms, movedDocuments, movedChannels, inputSha256, contentHash, contentPending, channelFaults, tasks, archiveHashes, openRuns, unpackPending, unpackLogs, or a single step of a group), or leave it out";
+    let mut skip = match params.get("skip") {
+        None | Some(Value::Null) => vec![],
+        Some(v) => option_steps(v).ok_or_else(|| bad_param("skip", "not a step or a list of steps", steps_hint))?,
     };
-    if skip_mdplain && only.is_some() {
-        return Err(bad_param(
-            "skipMdplain",
-            "skipMdplain and only together",
-            "give one of them: skipMdplain to leave the step for mdplain out, only to run it alone",
-        ));
+    if skip_mdplain && !skip.contains(&Step::Mdplain) {
+        skip.push(Step::Mdplain);
+    }
+    let only = match params.get("only") {
+        None | Some(Value::Null) => vec![],
+        Some(v) => option_steps(v).ok_or_else(|| bad_param("only", "not a step or a list of steps", steps_hint))?,
+    };
+    if only.iter().any(|s| skip.contains(s)) {
+        return Err(both_options());
     }
     let cursor = match params.get("next") {
-        None | Some(Value::Null) => Cursor::begin(retry_failed, skip_mdplain, only),
+        None | Some(Value::Null) => Cursor::begin(retry_failed, skip, only),
         Some(v) => {
             let c = Cursor::from_state(v).ok_or_else(|| {
                 bad_param(
@@ -1347,15 +1511,61 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
                     "pass next of the previous answer unchanged, or leave it out to start from the beginning",
                 )
             })?;
-            with_options(c, skip_mdplain, only)?
+            with_options(c, skip, only)?
         }
     };
+    // `stepOver` with `next`: the first object of the step after the position is passed over,
+    // for a call that ends with `module.timeout` on it (the kernel takes back the whole call, so
+    // the module cannot note the object itself); it counts as unmigratable and is named
+    let step_over = match params.get("stepOver") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(bad_param(
+                "stepOver",
+                "not a boolean",
+                "give true to pass over the next object of the step, or leave it out",
+            ));
+        }
+    };
+    let mut cursor = cursor;
+    let mut stepped: Option<String> = None;
+    if step_over {
+        if params.get("next").is_none_or(Value::is_null) {
+            return Err(bad_param(
+                "stepOver",
+                "stepOver needs next",
+                "pass next of the last answer that came back, together with stepOver",
+            ));
+        }
+        if let (type_, Some(filter)) = cursor.step.query() {
+            let mut q = json!({ "where": filter, "limit": 1 });
+            if let Some(a) = &cursor.after {
+                q["after"] = json!(a);
+            }
+            let page = system.query(type_, &q)?;
+            if let Some(id) = page
+                .get("items")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(|v| v.get("id"))
+                .and_then(Value::as_str)
+            {
+                cursor.after = Some(id.to_string());
+                cursor.unmigratable.add(id);
+                stepped = Some(id.to_string());
+            }
+        }
+    }
     let mut run = Run {
         now: now.map(String::from),
         ..Run::default()
     };
     let next = section(system, &mut run, cursor)?;
     let mut out = run.report.to_json();
+    if let Some(id) = &stepped {
+        out["steppedOver"] = json!(id);
+    }
     match next {
         Some(c) => {
             out["more"] = json!(true);
@@ -1603,6 +1813,14 @@ fn mark_failed(cursor: &Cursor, f: &Failure, cause: String) -> String {
 /// after pass, stopping before the next document once [`MD_BYTES_PER_SECTION`] of texts are read.
 /// Returns where the next section goes on, `None` when the run is done.
 pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Option<Cursor>, String> {
+    let mut start = cursor.clone();
+    start.failure = None;
+    let next = section_inner(system, run, cursor)?;
+    flush(system, run, &start)?;
+    Ok(next)
+}
+
+fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Option<Cursor>, String> {
     let mut cursor = cursor;
     if let Some(f) = cursor.failure.take() {
         write_mark(system, run, &mut cursor, &f)?;
@@ -1626,14 +1844,18 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
         };
         began.is_some_and(|b| system.millis().is_some_and(|n| n.saturating_sub(b) >= limit))
     };
+    // pages read in this call: a call that read a page ends once its time is up, also when the
+    // pages found nothing to do (a step whose search passes over many objects, or empty steps)
+    let mut pages = 0usize;
     loop {
         if cursor.step == Step::Report {
             return report(system, run, cursor);
         }
         let (docs, bytes) = budget(cursor.step);
-        if used >= docs || md_bytes >= bytes || (used > 0 && late(cursor.step)) {
+        if used >= docs || md_bytes >= bytes || ((used > 0 || pages > 0) && late(cursor.step)) {
             return Ok(Some(cursor));
         }
+        pages += 1;
         let (type_, filter) = cursor.step.query();
         let mut q = json!({ "limit": docs - used });
         if let Some(w) = filter {
@@ -1688,8 +1910,14 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
             } else {
                 let moved = run.moved;
                 run.pass = cursor.pass;
+                run.section_used = used;
+                run.current = Some((cursor.step, mark.map_or(0, |m| m.tries)));
                 let (bytes, stuck) = handle(system, run, cursor.step, id)
                     .map_err(|e| failed(cursor.pass, cursor.step, id, mark.map_or(0, |m| m.tries), e))?;
+                // to be taken up by a call of its own: the section ends before it
+                if std::mem::take(&mut run.defer) {
+                    return Ok(Some(cursor));
+                }
                 md_bytes += bytes;
                 if run.moved > moved {
                     cursor.progress = true;
@@ -1713,11 +1941,15 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
             }
             used += 1;
             cursor.after = Some(id.clone());
+            if std::mem::take(&mut run.close) {
+                return Ok(Some(cursor));
+            }
         }
         match next {
             Some(n) if ids.is_empty() => cursor.after = Some(n),
             Some(_) => {}
-            None => match cursor.next_step() {
+            // the step's writes go before the next step searches
+            None => match flush(system, run, &start).and(Ok(cursor.next_step()))? {
                 // the end of a pass: another one, over the steps that left objects open, when this
                 // one left objects open and moved something over (or counted a real failure below
                 // the final count), up to [`MAX_PASSES`]; else the report, which reads in a call of
@@ -1738,10 +1970,10 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
 
 /// The objects and bytes of texts a section handles in `step`.
 fn budget(step: Step) -> (usize, usize) {
-    if step == Step::Mdplain {
-        (MDPLAIN_DOCUMENTS_PER_SECTION, MDPLAIN_BYTES_PER_SECTION)
-    } else {
-        (DOCUMENTS_PER_SECTION, MD_BYTES_PER_SECTION)
+    match step {
+        Step::Mdplain => (MDPLAIN_DOCUMENTS_PER_SECTION, MDPLAIN_BYTES_PER_SECTION),
+        Step::MissingRecords => (SCAN_DOCUMENTS_PER_SECTION, MD_BYTES_PER_SECTION),
+        _ => (DOCUMENTS_PER_SECTION, MD_BYTES_PER_SECTION),
     }
 }
 
@@ -1900,21 +2132,22 @@ fn channel_link(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Res
     // only the module's own types); since 0.7.0-alpha.17 the carrier may place every type, so it
     // is linked and the filing rule places it like any document of the channel (the rule is the
     // kernel's and may move such documents)
-    let Some(channel) = system.get(&source).ok().filter(|v| has_type(v, CHANNEL)) else {
+    let (is_channel, room) = channel_read(system, run, &source);
+    if !is_channel {
         run.report.channels_source_not_channel += 1;
         return Ok(true);
-    };
+    }
     // the filing rule places a document of a channel into the channel's room and refuses the
     // order when the channel has none (`placement.no_target`): such a document keeps only `source`
-    if crate::channel::Channel::of(&channel).and_then(|c| c.room).is_none() {
+    if room.is_none() {
         run.report.channels_without_room += 1;
         return Ok(true);
     }
-    order(
-        system,
+    queue(
         run,
+        id,
         vec![json!({ "op": "link", "reference": LINK_CHANNEL, "from": id, "to": source })],
-    )?;
+    );
     run.report.channels_linked += 1;
     Ok(false)
 }
@@ -1931,10 +2164,7 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
     let Some(channel) = crate::view::sole(view, END_CHANNEL) else {
         return Ok(false);
     };
-    let room = system
-        .get(&channel)
-        .ok()
-        .and_then(|c| crate::channel::Channel::of(&c).and_then(|c| c.room));
+    let (_, room) = channel_read(system, run, &channel);
     // a channel without a room keeps its documents in the module room: nothing to bring over
     let Some(room) = room else {
         run.report.rooms_without_room += 1;
@@ -1943,8 +2173,21 @@ fn room_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result
     if crate::view::rooms_of(view).contains(&room) {
         return Ok(false);
     }
-    order(system, run, vec![json!({ "op": "place", "id": id, "room": room })])?;
+    // the kernel moves the parts along with the document, outside the module's clock: a document
+    // with many parts goes in a call of its own, one with very many is left for `adoptChannel` or
+    // `file`
+    let parts = attribute(view, DOCUMENT, "partCount").and_then(Value::as_u64).unwrap_or(0);
+    if parts > MAX_PARTS_PLACED {
+        run.report.rooms_too_many_parts += 1;
+        return Ok(true);
+    }
+    if parts > PARTS_ALONE && run.section_used > 0 {
+        run.defer = true;
+        return Ok(false);
+    }
+    queue(run, id, vec![json!({ "op": "place", "id": id, "room": room })]);
     run.report.rooms_placed += 1;
+    run.close = parts > PARTS_ALONE;
     Ok(false)
 }
 
@@ -2419,11 +2662,23 @@ fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> 
     if run.rendered.contains(id) || run.unpacked.contains(id) {
         return Ok(false);
     }
+    // what the view says first, so that a document that needs nothing asks no query: a rendering
+    // record only for a renderable type without `md` (or a PDF or image), unpacking work only for
+    // an archive that is not frozen and has neither parts nor a state of 0.7.0
+    let wants_render = renderable(Some(media.as_str())) && (!has_text(view, TEXT_MD) || DOCLING_AFTER_TYPES.contains(&media.as_str()));
+    let wants_unpack = unpackable(Some(media.as_str()))
+        && !is_frozen(view)
+        && attribute(view, DOCUMENT, "partCount").is_none_or(Value::is_null)
+        && !has_type(view, crate::UNPACK_PENDING)
+        && !has_type(view, UNPACK_LOG)
+        && !has_type(view, crate::UNPACK_FAILURE);
+    if !wants_render && !wants_unpack {
+        return Ok(false);
+    }
     let mut ops = vec![];
-    let mut earlier = false;
-    if renderable(Some(media.as_str())) && find_record_ids(system, RENDER_RECORD, id)?.is_empty() {
+    if wants_render && find_record_ids(system, RENDER_RECORD, id)?.is_empty() {
         if has_type(view, RENDITION) {
-            earlier = true;
+            // step 1 brings it over
         } else if !has_text(view, TEXT_MD) {
             ops.extend(new_render_record(id, &media, false, crate::view::content_sha(view)));
             run.rendered.insert(id.to_string());
@@ -2445,9 +2700,9 @@ fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> 
         }
     }
     // an archive without any unpacking state gets the work of 0.7.0 (a frozen one stays as it is)
-    if unpackable(Some(media.as_str())) && !is_frozen(view) && find_record_ids(system, UNPACK_RECORD, id)?.is_empty() {
+    if wants_unpack && find_record_ids(system, UNPACK_RECORD, id)?.is_empty() {
         if has_type(view, UNPACK) || attribute(view, DOCUMENT, "unpackState").is_some_and(|v| !v.is_null()) {
-            earlier = true;
+            // step 2 brings it over
         } else if let Some(sha) = crate::view::content_sha(view)
             && !has_failure(view)
             && let Some(op) = pending_for(id, view, sha)
@@ -2457,7 +2712,10 @@ fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> 
             run.report.missing_unpack += 1;
         }
     }
-    Ok(order(system, run, ops)? && !earlier)
+    // since 0.8.0-alpha.2 the step's search finds every document with content, so a document
+    // that needs nothing (or waits for steps 1 and 2) stays in it: not unmigratable
+    order(system, run, ops)?;
+    Ok(false)
 }
 
 /// Step `archiveHashes` (since 0.7.0) for one part (or loose part) without `archiveSha256` that is not

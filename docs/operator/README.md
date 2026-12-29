@@ -56,6 +56,7 @@ render and unpack documents.
 | 0.7.0-alpha.31 (pre-release) | **0.13.0-beta.3 or later** (`minKernel` 0.13.0-beta.3 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.7.0-alpha.32 (pre-release) | **0.13.0-beta.3 or later** (`minKernel` 0.13.0-beta.3 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.8.0-alpha.1 (pre-release) | **0.13.0-beta.5 or later** (`minKernel` 0.13.0-beta.5 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype` and `query-room`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.8.0-alpha.2 (pre-release) | **0.13.0-beta.5 or later** (`minKernel` 0.13.0-beta.5 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype` and `query-room`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -134,6 +135,32 @@ room.
 4. Frozen channels and frozen documents are left as they are.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
+
+## Upgrading to 0.8.0-alpha.2
+
+From 0.8.0-alpha.1: install the new version; no data changes. It brings `upgradeStock` over large
+stocks of earlier versions. If a run under 0.8.0-alpha.1 ended every call with
+`module.timeout` (no `next`), start it again under this version with `{"skipMdplain": true}`; the
+step `missingRecords` no longer searches what the kernel cannot find in time.
+
+**When a call still ends with `module.timeout`** (the kernel ends the call and takes back
+everything it wrote, so no `next` comes back):
+
+1. Leave the step out: start the run with `skip` naming it, e.g.
+   `{"skipMdplain": true, "skip": ["missingRecords"]}`, and run it later on its own
+   (`{"only": "missingRecords"}`). Step names are in the developer documentation
+   (`operations.md`, `upgradeStock`); `skip` and `only` take a name or a list.
+2. Or pass the object over: call again with the last `next` that came back and
+   `"stepOver": true`. The call names the object in `steppedOver`, and the run reports it as
+   unmigratable at the end; repeat if the next object times out as well. A clerk brings such an
+   object over by hand (`retry`, `file`).
+3. A run that never returned a `next` can start at a later step by hand, e.g.
+   `{"skipMdplain": true, "next": {"step": "channels", "after": null, "pass": 1, "skipMdplain": true}}`
+   (it leaves out every step before it).
+
+What a skipped step leaves undone: `missingRecords` leaves documents without the rendering record
+or the unpacking work their media type needs (they are in no work list until `retry` or a later
+run), `channels` documents without `channel`, `rooms` documents outside their channel's room.
 
 ## Upgrading to 0.8.0-alpha.1
 

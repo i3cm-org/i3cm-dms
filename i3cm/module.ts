@@ -41,7 +41,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef, RoomKind
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.8.0-alpha.1", minKernel: "0.13.0-beta.5", kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.8.0-alpha.2", minKernel: "0.13.0-beta.5", kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -555,7 +555,7 @@ export const carriers: CarrierDef[] = [
  *   in `unpackKept` of the log, pass);
  *   `onUnpackDetached`, after a detach, writes `dms:UnpackLog` (note `discarded`) when the work type
  *   leaves an archive without `finishUnpack`, as at a discard in the kernel's failure list;
- * - `upgradeStock {next?, retryFailed?, skipMdplain?, only?}` brings the stock of versions before
+ * - `upgradeStock {next?, retryFailed?, skipMdplain?, skip?, only?, stepOver?}` brings the stock of versions before
  *   0.5 over (records as objects of their own, the backlog of docling, `mdplain`), and sets `channel`
  *   from `source` on the documents of scan sources stored before 0.6.0 that are not frozen (the
  *   steps for binders, readers and the assignments of the deprecated profiles are gone since 0.8.0:
@@ -566,14 +566,18 @@ export const carriers: CarrierDef[] = [
  *   stock, with `more` and `next` to go on. Each step finds its
  *   work through a named filter below (`upgrade…`); a run goes in passes, a later pass only over
  *   the steps that left objects open, and ends at a pass without progress or after ten passes. A
- *   call handles at most 50 objects (in the step for `mdplain` 10 documents and 2 MiB of texts)
- *   and ends after 4 s once it has handled one. A lock leaves the object open for the next pass,
+ *   call handles at most 50 objects (in the step for `mdplain` 10 documents and 2 MiB of texts, in
+ *   the step `missingRecords`, which reads every document with content, 500) and ends after 4 s
+ *   once it has handled one or read a page. A lock leaves the object open for the next pass,
  *   unmarked; any other failed write counts at the object's mark (`dms:UpgradeFailure`, `tries`),
  *   final after three, until a run with `retryFailed` clears the marks and tries again.
  *   `acceptFailure {id}`, for the same callers, accepts a final mark without trying again
  *   (`acceptedAt`): the object stays passed over, and the mark's task comes off.
- *   `skipMdplain: true` leaves the step for `mdplain` out, `only: "mdplain"` runs it alone; both
- *   travel in `next`, may switch a paused run, and a `next` of 0.5.2 is taken. A stored `mdplain`
+ *   `skip` leaves steps out, `only` runs steps alone (a step name or a list; also the groups
+ *   `inputSha256`, `tasks` and `unpackRecords`; `skipMdplain: true` is `skip: "mdplain"`); they
+ *   travel in `next`, may switch a paused run, and a `next` of 0.5.2 is taken. `stepOver: true`
+ *   with `next` passes the next object of the step over (after a call the kernel ended with
+ *   `module.timeout` on it) and reports it as unmigratable. A stored `mdplain`
  *   that differs from the new cut only in white space, line endings or a byte order mark is not
  *   written again. Repeatable: it writes nothing where the stock is in step and leaves what is
  *   frozen as it is. Not a lifecycle hook: the kernel runs those in one order under its time
@@ -921,7 +925,14 @@ export const filters: Record<string, FilterDef> = {
   upgradeRendition: { type: "dms:Document", where: "mdStage.exists() and not(_frozen = true and renderRecord.exists())" },
   upgradeUnpackAttempt: { type: "dms:Document", where: "unpackOutcome.exists() and not(_frozen = true and unpackRecord.exists())" },
   upgradeUnpackState: { type: "dms:Document", where: "unpackState.exists() and not(_frozen = true and unpackRecord.exists())" },
-  upgradeMissingRecord: { type: "dms:Document", where: "_content.exists() and ((renderRecord.empty() and _content.mediaType in ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif', 'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/rtf', 'text/rtf', 'text/plain', 'text/html', 'text/csv', 'text/markdown', 'message/delivery-status', 'text/rfc822-headers', 'text/calendar', 'application/ics', 'text/x-amp-html') and (_texts.md.empty() or _content.mediaType in ('application/pdf', 'image/tiff', 'image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/gif'))) or (unpackRecord.empty() and partCount.empty() and _freezable = true and not(_frozen = true) and _content.mediaType in ('application/zip', 'application/x-zip-compressed', 'application/x-tar', 'application/gzip', 'application/x-gzip', 'application/x-gtar', 'application/x-compressed-tar', 'application/x-7z-compressed')))" },
+  /**
+   * Step 3 (`missingRecords`) since 0.8.0-alpha.2: every document with content, the module decides
+   * per document what it needs. A filter of what is missing (an OR of record ends, media types,
+   * `_texts` and `_freezable`, which walks the parts) finds few documents in a large stock, and the
+   * kernel reads every document of the type to find them: on 150,000 documents one page took
+   * longer than any call may. This filter finds a page at once, and the time budget bounds a call.
+   */
+  upgradeMissingRecord: { type: "dms:Document", where: "_content.exists()" },
   upgradeMdplain: { type: "dms:Document", where: "_texts.md.exists()" },
   upgradeChannel: { type: "dms:Document", where: "source.exists() and channel.empty() and not(_frozen = true)" },
   /** Documents of a channel that lie in no channel's room, not frozen (step 6). */
