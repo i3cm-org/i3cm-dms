@@ -24,6 +24,10 @@ impl dms_logic::Host for Kernel<'_> {
         parse(self.0.get(id)?)
     }
 
+    fn get_with_view(&self, id: &str, ends: &[&str]) -> Result<Value, String> {
+        parse(self.0.get_with(id, &serde_json::json!({ "ends": ends }).to_string())?)
+    }
+
     fn me(&self) -> Result<String, String> {
         Ok(self.0.me())
     }

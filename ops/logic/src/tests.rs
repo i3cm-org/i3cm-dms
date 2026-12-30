@@ -756,7 +756,7 @@ fn the_kernel_versions_agree() {
     );
     // the features the module relies on
     assert!(module.contains(
-        r#"kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room"]"#
+        r#"kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room", "get-with"]"#
     ));
 }
 

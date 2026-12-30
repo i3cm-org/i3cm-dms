@@ -1495,6 +1495,8 @@ pub struct Run {
     /// Unpacking records the steps `openRuns`, `unpackPending` and `unpackLogs` deleted in this
     /// call: the step `taskUnpackRecords` after them passes them over.
     deleted: HashSet<String>,
+    /// The id of the module room, once read in this call (`Some(None)`: the module has none).
+    module_room: Option<Option<String>>,
 }
 
 /// The writes of one object queued for the order of a page.
@@ -1630,7 +1632,11 @@ fn fits(system: &dyn Host, run: &mut Run, id: &str, view: &Value, room: &str) ->
         run.defer = true;
         return Ok(None);
     }
-    let module = system.rooms()?.get(crate::MODULE_ROOM).and_then(Value::as_str).map(String::from);
+    // the module room, read once per call
+    if run.module_room.is_none() {
+        run.module_room = Some(system.rooms()?.get(crate::MODULE_ROOM).and_then(Value::as_str).map(String::from));
+    }
+    let module = run.module_room.clone().flatten();
     let mut ops = vec![];
     if let Some(module) = module.filter(|m| crate::follow::has_followers(view) && crate::view::rooms_of(view).contains(m)) {
         let began = system.millis();
@@ -2449,6 +2455,18 @@ fn object_failed(start: &Cursor, pass: u32, step: Step, id: &str, tries: u64, ca
     )
 }
 
+/// The reference ends the steps `channels` and `rooms` read of a document: its channel, source and
+/// release, and the ends its followers are at.
+const PLACE_ENDS: [&str; 7] = [
+    END_CHANNEL,
+    END_SOURCE,
+    crate::END_RELEASED_FROM,
+    crate::END_PARTS,
+    crate::END_IMAGES,
+    crate::END_LOOSE_IMAGES,
+    crate::END_LOOSE_PARTS,
+];
+
 /// One document of a step (its view as the step's page brought it, if it did); returns the bytes of
 /// texts read and whether the step found the object but cannot bring it over (it wrote nothing,
 /// and the object stays in the step's search).
@@ -2461,10 +2479,15 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str, read: Option<&
         }
         return Ok((0, false));
     }
-    // the view as the step's page brought it, else read now
+    // the view as the step's page brought it, else read now: for the steps `channels` and `rooms`
+    // with the ends they look at only (a mail has many more, each costs its targets' read checks)
     let view = match read {
         Some(v) => v.clone(),
-        None => match system.get(id) {
+        None => match if matches!(step, Step::Channels | Step::Rooms) {
+            system.get_with(id, &PLACE_ENDS)
+        } else {
+            system.get(id)
+        } {
             Ok(v) => v,
             Err(e) if is_not_found(&e) => return Ok((0, false)),
             Err(e) => return Err(e),

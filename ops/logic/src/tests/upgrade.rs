@@ -4016,6 +4016,54 @@ fn channels_and_rooms_take_the_parts_own_placements_out_of_the_module_room() {
     }
 }
 
+/// A stock of mails with attachments: `channels` reads each document with the ends it looks at
+/// only (not the many other references of a mail) and each part with the ends of the walk only;
+/// one read per document and per part, and the parts' own placements leave the module room.
+#[test]
+fn channels_reads_mails_and_their_parts_with_the_ends_needed_only() {
+    let mut objects = vec![with_room(channel_with("c1", "r-c1", &[]), "r-c1")];
+    for i in 0..20 {
+        let id = format!("m{i:02}");
+        let mut v = sourced(doc(&id, Some(MAIL)), "c1");
+        v["references"]["parts"] = json!([format!("{id}-a1"), format!("{id}-a2"), format!("{id}-a3")]);
+        v["references"]["recipients"] = json!((0..80).map(|r| format!("x{r}")).collect::<Vec<_>>());
+        v["placements"] = json!([{ "room": "r-dms", "origin": "own" }]);
+        objects.push(v);
+        for a in 1..=3 {
+            let mut p = part_of(&format!("{id}-a{a}"), &id);
+            p["references"]["mentions"] = json!(["x1", "x2"]);
+            objects.push(p);
+        }
+    }
+    let mut f = tenant(objects, &[]);
+    f.trace.borrow_mut().clear();
+    let d = drive(&mut f, json!({ "only": ["channels"] }), |_| {});
+    assert_eq!(d.total["channels"]["linked"], 20, "{}", d.total);
+    for i in 0..20 {
+        for a in 1..=3 {
+            let p = format!("m{i:02}-a{a}");
+            assert_eq!(f.views[&p]["placements"], json!([{ "room": "r-c1", "origin": "own" }]), "{p}");
+        }
+    }
+    let withs = f.withs.borrow().clone();
+    let read = |id: &str| withs.iter().filter(|(o, _)| o == id).map(|(_, e)| e.clone()).collect::<Vec<_>>();
+    let docs = read("m03");
+    assert_eq!(docs.len(), 1, "{docs:?}");
+    assert!(
+        !docs[0].contains(&"recipients".to_string()) && docs[0].contains(&"parts".to_string()),
+        "{docs:?}"
+    );
+    let parts = read("m03-a2");
+    assert_eq!(parts.len(), 1, "{parts:?}");
+    assert!(
+        !parts[0].contains(&"mentions".to_string()) && parts[0].contains(&"container".to_string()),
+        "{parts:?}"
+    );
+    // no plain read of a mail or a part: each is read once, with get-with
+    let gets = f.trace.borrow().iter().filter(|t| t.starts_with("get m")).count();
+    assert_eq!(gets, 20 * 4, "{gets}");
+}
+
 /// The questions about references are budgeted per call: an unpacking record the budget does not
 /// reach waits for the next call, and is not counted as referenced or unmigratable.
 #[test]

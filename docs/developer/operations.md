@@ -2461,7 +2461,7 @@ over drops out of it:
 |---|---|---|
 | 1 | `dms:upgradeRendition` | documents with an attached `dms:Rendition` (`mdStage.exists()`), a frozen one only while it has no rendering record (`renderRecord.exists()`) |
 | 2 | `dms:upgradeUnpackAttempt`, `dms:upgradeUnpackState` | documents with an attached `dms:UnpackAttempt` (`unpackOutcome.exists()`) or with `unpackState`, a frozen one only while it has no unpacking record |
-| 3 | `dms:upgradeMissingRecord` | since 0.8.0-alpha.2 every document with content (`_content.exists()`), the page with views and references (`references: true`, no read per document); the step decides per document whether it lacks the rendering record its media type needs (with `md`: only PDFs and images) or is an archive without an unpacking state, from the view (a record at the end `renderRecord` or `unpackRecord` included), and asks for records by `documentId` only where the end is empty. Up to 0.8.0-alpha.1 the filter itself said so (an OR of record ends, media types, `_texts` and `_freezable`); the kernel read every document of the type to find the few that match, longer than a call may take on large stocks. Pages of up to 500 documents, bounded by the time budget; nothing here is unmigratable. Each run reads every document with content once here |
+| 3 | `dms:upgradeMissingRecord` | since 0.8.0-alpha.2 every document with content (`_content.exists()`), the page with views (no read per document; since 0.8.0-alpha.3 without references, which the kernel read at every end of every document of the page); the step decides per document from the view whether it may lack the rendering record its media type needs (with `md`: only PDFs and images) or is an archive without an unpacking state, asks for the records of those documents of the page by `documentId` in a few queries (`documentId in (...)`, 200 documents each), and looks at the end `renderRecord` or `unpackRecord` only of a document still without one (up to 0.8.0-alpha.2: the ends from the page's references, then two queries per document). Up to 0.8.0-alpha.1 the filter itself said so (an OR of record ends, media types, `_texts` and `_freezable`); the kernel read every document of the type to find the few that match, longer than a call may take on large stocks. Pages of up to 500 documents, bounded by the time budget; nothing here is unmigratable. Each run reads every document with content once here |
 | 4 | `dms:upgradeMdplain` | documents with `md` (`_texts.md.exists()`): whether `mdplain` differs is no filter, so this step compares |
 | 5 (up to 0.7) | `dms:upgradeBinder` | binders still linked by `concerns` (`documents.exists()`) |
 | 6 | `dms:upgradeChannel` | documents with `source`, without `channel`, not frozen |
@@ -2546,7 +2546,13 @@ time is checked before each object, so also between the orders of `channels`
 and `rooms`, and the report reads its marks on in the next call once the time
 is up. The steps `channels`, `inputSha256`, `contentHash` and `archiveHashes` go on page after
 page of 50 until the time is used, up to 500 objects per call; `missingRecords`
-reads pages of 500. The questions about live references are budgeted per call
+reads pages of 500 and, since 0.8.0-alpha.3, gets through every document of a
+page that writes nothing whatever the time (a mail, a document with its record),
+so that a call whose page took its time still moves on by a page; the time
+check applies to the documents that write. The steps `channels` and `rooms`
+read each document, and the walk each follower, with the reference ends they
+look at only (`get-with`, since 0.8.0-alpha.3; a mail has many more), and the
+module room once per call. The questions about live references are budgeted per call
 (16): an unpacking record of `openRuns`, `unpackPending` or `unpackLogs` the
 budget no longer reaches ends the call before it and comes first in the next
 one, instead of counting as referenced. The kernel moves a document's parts

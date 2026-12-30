@@ -6,6 +6,22 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 ## Unreleased
 
+### 0.8.0-alpha.3: stock upgrade on large mail stocks
+
+- **`missingRecords` gets through a page per call.** Since 0.8.0-alpha.2 the step read its page
+  of up to 500 documents with references, so the kernel read every end of every document (with
+  read checks of their targets); on a stock of mails with many references that, and two queries
+  per document, used the call's time, and each call got through about one document. The page now
+  comes without references; the records of the page's documents that may lack one are asked for
+  by `documentId` in a few queries; documents that write nothing are handled whatever the time.
+- **`channels` and `rooms` read less per document.** Each document is read with the reference
+  ends the steps look at only, each follower (part, image, loose object) with the ends of the walk
+  only (kernel `get-with`; the module now names the kernel feature `get-with`), and the module
+  room once per call instead of once per document.
+- **`taskUnpackRecords` runs after `openRuns`, `unpackPending` and `unpackLogs`** and passes over
+  the unpacking records they delete in the same call; before, a record given up got a task and
+  was deleted right after. Its report counts only records that stay.
+
 ### Docs
 
 - **Contract headers brought to 0.8.** The client and drone contracts, the tenant-admin guide and

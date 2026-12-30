@@ -131,6 +131,8 @@ pub struct Fake {
     pub live: bool,
     /// What this identity did, in order: `get <id>`, `ends <id> <end>`, `order <first op>`.
     pub trace: RefCell<Vec<String>>,
+    /// The objects read with `get-with` and the ends named (each also in `trace` as `get <id>`).
+    pub withs: RefCell<Vec<(String, Vec<String>)>>,
     /// When set, a query answers `next` for every full page, also the last one, as the kernel may:
     /// the page after it is then empty.
     pub next_on_full_page: bool,
@@ -477,6 +479,20 @@ impl Host for Fake {
         } else {
             self.me.clone()
         })
+    }
+    fn get_with_view(&self, id: &str, ends: &[&str]) -> Result<Value, String> {
+        self.withs
+            .borrow_mut()
+            .push((id.to_string(), ends.iter().map(|e| e.to_string()).collect()));
+        let mut v = self.get_view(id)?;
+        // only the named ends, as the kernel reports them
+        if let Some(r) = v.get_mut("references").and_then(Value::as_object_mut) {
+            r.retain(|k, _| ends.contains(&k.as_str()));
+        }
+        if let Some(t) = v.get_mut("referencesTruncated").and_then(Value::as_array_mut) {
+            t.retain(|e| e.as_str().is_some_and(|e| ends.contains(&e)));
+        }
+        Ok(v)
     }
     fn get_view(&self, id: &str) -> Result<Value, String> {
         self.trace.borrow_mut().push(format!("get {id}"));

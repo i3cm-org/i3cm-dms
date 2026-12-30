@@ -95,6 +95,20 @@ pub const ENDS: [(&str, bool); 4] = [
     (END_LOOSE_PARTS, true),
 ];
 
+/// The reference ends a walk reads of a follower: those it follows, and those that tell how a loose
+/// object is bound to its whole ([`crate::loose::check_binding`]); read with
+/// [`Host::get_with`], so that the other references of a follower cost nothing.
+pub const WALK_ENDS: [&str; 8] = [
+    END_PARTS,
+    END_IMAGES,
+    END_LOOSE_IMAGES,
+    END_LOOSE_PARTS,
+    crate::END_DOCUMENT,
+    crate::END_OF,
+    crate::END_CONTAINER,
+    crate::END_CONTAINER_OF,
+];
+
 /// What one call may spend: reads, movements (operations of the call's order) and time.
 pub struct Budget<'a> {
     clock: &'a dyn Host,
@@ -321,7 +335,7 @@ pub fn follow(
             continue;
         }
         budget.reads += 1;
-        let v = match system.get(&o) {
+        let v = match system.get_with(&o, &WALK_ENDS) {
             Ok(v) => v,
             // listed but not read: gone (deleted since the list was read) is passed over; one that
             // is there and the carrier does not read is not moved blindly
@@ -441,7 +455,7 @@ fn resumed(
             return Ok(None);
         }
         budget.reads += 1;
-        let v = match system.get(&f.id) {
+        let v = match system.get_with(&f.id, &WALK_ENDS) {
             Ok(v) => v,
             Err(e) if is_not_found(&e) => return Ok(None),
             Err(e) => return Err(e),

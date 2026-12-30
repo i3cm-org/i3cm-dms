@@ -252,6 +252,25 @@ pub trait Host {
     /// level ([`is_deleted_view`]) and its references as its links are now. Read it only where the
     /// state before the delete is wanted; everything else reads [`Host::get`].
     fn get_view(&self, id: &str) -> Result<Value, String>;
+    /// [`Host::get`] with the references of the named `ends` only (the kernel's `get-with`): an
+    /// object with many references at other ends is read for a fraction of the cost, as each end
+    /// costs its targets' read checks. Ends the view does not report read as empty.
+    fn get_with(&self, id: &str, ends: &[&str]) -> Result<Value, String> {
+        let v = self.get_with_view(id, ends)?;
+        if is_deleted_view(&v) {
+            return Err(error(
+                "object.not_found",
+                "the object was deleted in this order",
+                json!({ "id": id }),
+            ));
+        }
+        Ok(v)
+    }
+    /// The kernel's answer to `get-with` as it is ([`Host::get_view`] with the references of
+    /// `ends` only); a host without it answers the whole view.
+    fn get_with_view(&self, id: &str, _ends: &[&str]) -> Result<Value, String> {
+        self.get_view(id)
+    }
     /// The account this identity acts as; objects it creates carry it as `created_by`. Empty
     /// when unknown: then no object counts as created by it.
     fn me(&self) -> Result<String, String> {
