@@ -153,13 +153,15 @@
 //! **Budget.** A call handles at most [`DOCUMENTS_PER_SECTION`] objects (documents, records,
 //! channels, marks), in the step `missingRecords` [`SCAN_DOCUMENTS_PER_SECTION`], in the steps
 //! `channels`, `inputSha256`, `contentHash` and `archiveHashes` [`TIMED_OBJECTS_PER_SECTION`] in
-//! pages of [`DOCUMENTS_PER_SECTION`] ([`TIMED_STEPS`]), in the step for
+//! pages of [`TIMED_OBJECTS_PER_SECTION`] ([`TIMED_STEPS`]; up to 0.8.0-alpha.2 of
+//! [`DOCUMENTS_PER_SECTION`]), in the step for
 //! `mdplain` at most [`MDPLAIN_DOCUMENTS_PER_SECTION`]
 //! documents and [`MDPLAIN_BYTES_PER_SECTION`] of `md` and `mdplain` (it stops before reading the
 //! next document), and never more than the caller's `limit`; and where the host has a clock, a
 //! call that has handled an object or read a page ends after [`SECTION_MILLIS`] (in the steps that
-//! page on with the time and `missingRecords` after [`PAGING_MILLIS`]; also when its
-//! pages found nothing to do, and before the report reads on). The steps `channels` and `rooms`
+//! page on with the time and `missingRecords` after [`PAGING_MILLIS`] of time after their pages
+//! arrived, and after [`CALL_MILLIS`] in all, pages included; also when its pages found nothing
+//! to do, and before the report reads on). The steps `channels` and `rooms`
 //! move a document with its parts and images ([`followers`]): one with more than [`PARTS_ALONE`]
 //! goes in a call of its own, one with more than [`MAX_PARTS_PLACED`] is left; the followers' own
 //! placements in the module room end in the same order ([`fits`]). They write a page
@@ -317,6 +319,13 @@ pub const SECTION_MILLIS: u64 = 4000;
 /// object in hand, and the kernel's own work on the order (the filing rule after `channels`) comes
 /// after the module's clock.
 pub const PAGING_MILLIS: u64 = 3000;
+
+/// Wall time a call of the steps that page on with the time may take in all, page reads included,
+/// in milliseconds: no write starts after it, and no further page is read when the last one would
+/// take it past this. [`PAGING_MILLIS`] counts the time after the pages arrived (since
+/// 0.8.0-alpha.3): on a large stock a page of a step's search alone may take 3 s, which used to
+/// leave a call a handful of objects.
+pub const CALL_MILLIS: u64 = 6500;
 
 /// Failure marks read per call in the step that reports them ([`Step::Report`]).
 pub const MARKS_PER_REPORT_CALL: usize = 1000;
@@ -2207,15 +2216,33 @@ fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Opt
     run.section_began = began;
     // the step `movedDocuments` stops earlier: its orders move wholes, whose parts the kernel moves
     // along outside the module's clock
+    // the time the pages took to read (the query, the marks, the records of `missingRecords`), and
+    // the last page's: in the steps that page on with the time it does not count against
+    // [`PAGING_MILLIS`], only against [`CALL_MILLIS`]
+    let reading = std::cell::Cell::new(0u64);
+    let last_page = std::cell::Cell::new(0u64);
+    let paging = |step: Step| step == Step::MissingRecords || TIMED_STEPS.contains(&step);
     let late = |step: Step| {
-        let limit = if step == Step::MovedDocuments {
-            crate::follow::FOLLOW_MILLIS
-        } else if step == Step::MissingRecords || TIMED_STEPS.contains(&step) {
-            PAGING_MILLIS
-        } else {
-            SECTION_MILLIS
+        let Some(elapsed) = began.and_then(|b| system.millis().map(|n| n.saturating_sub(b))) else {
+            return false;
         };
-        began.is_some_and(|b| system.millis().is_some_and(|n| n.saturating_sub(b) >= limit))
+        if step == Step::MovedDocuments {
+            elapsed >= crate::follow::FOLLOW_MILLIS
+        } else if paging(step) {
+            elapsed.saturating_sub(reading.get()) >= PAGING_MILLIS || elapsed >= CALL_MILLIS
+        } else {
+            elapsed >= SECTION_MILLIS
+        }
+    };
+    // before a further page of a paging step: one that would take the call past [`CALL_MILLIS`],
+    // as long as the last one took, is left to the next call
+    let no_room = |step: Step| {
+        paging(step)
+            && began.is_some_and(|b| {
+                system
+                    .millis()
+                    .is_some_and(|n| n.saturating_sub(b) + last_page.get() >= CALL_MILLIS)
+            })
     };
     // pages read in this call: a call that read a page ends once its time is up, also when the
     // pages found nothing to do (a step whose search passes over many objects, or empty steps)
@@ -2230,10 +2257,12 @@ fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Opt
         }
         let (docs, bytes) = budget(cursor.step);
         let docs = run.limit.map_or(docs, |l| docs.min(l));
-        if used >= docs || md_bytes >= bytes || ((used > 0 || pages > 0) && late(cursor.step)) {
+        if used >= docs || md_bytes >= bytes || ((used > 0 || pages > 0) && (late(cursor.step) || no_room(cursor.step))) {
             return Ok(Some(cursor));
         }
         pages += 1;
+        // the clock only where the reading counts apart
+        let page_began = if paging(cursor.step) { system.millis() } else { None };
         let (type_, filter) = cursor.step.query();
         let mut q = json!({ "limit": (docs - used).min(page_size(cursor.step)) });
         if let Some(w) = filter {
@@ -2284,6 +2313,13 @@ fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Opt
                 .filter(|(i, _)| !run.cleared.contains(i))
                 .collect()
         };
+        if let Some(a) = page_began
+            && let Some(b) = system.millis()
+        {
+            let took = b.saturating_sub(a);
+            reading.set(reading.get() + took);
+            last_page.set(took);
+        }
         for id in &ids {
             if used >= docs || (used > 0 && (md_bytes >= bytes || (!free.contains(id) && late(cursor.step)))) {
                 return Ok(Some(cursor));
@@ -2379,14 +2415,12 @@ fn budget(step: Step) -> (usize, usize) {
     }
 }
 
-/// The objects one query of `step` asks for: a page of [`DOCUMENTS_PER_SECTION`] in the steps that
-/// page on with the time ([`TIMED_STEPS`]), a call's whole budget in the others.
+/// The objects one query of `step` asks for: a call's whole budget (since 0.8.0-alpha.3 also in
+/// the steps that page on with the time, [`TIMED_STEPS`], up to 0.8.0-alpha.2 pages of
+/// [`DOCUMENTS_PER_SECTION`]): on a large stock a query costs about as much for 500 objects as for
+/// 50, and a call goes on after the last object it handled.
 fn page_size(step: Step) -> usize {
-    if TIMED_STEPS.contains(&step) {
-        DOCUMENTS_PER_SECTION
-    } else {
-        budget(step).0
-    }
+    budget(step).0
 }
 
 /// Deletes a mark whose object came through in the step the mark names, read first: its task part

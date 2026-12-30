@@ -3900,7 +3900,8 @@ fn channels_and_rooms_write_in_orders_of_25() {
 }
 
 /// The calls of the steps `channels` and `rooms` end with their time between their orders, and
-/// the step `channels` goes on page after page while its time allows (up to 500 documents).
+/// the step `channels` reads its search in one page of 500 (since 0.8.0-alpha.3; pages of 50
+/// before) and goes on while its time allows.
 #[test]
 fn channels_pages_on_while_the_time_allows() {
     let mut objects: Vec<Value> = (0..120).map(|i| sourced(doc(&format!("d{i:03}"), None), "s1")).collect();
@@ -3912,15 +3913,15 @@ fn channels_pages_on_while_the_time_allows() {
     let next = json!({ "step": "channels", "after": null, "pass": 1, "only": "channels" });
     let out = upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap();
     assert_eq!(out["channels"]["linked"], 120, "{out}");
-    let pages = f.queries.borrow().iter().filter(|q| q["where"] == "@dms:upgradeChannel").count();
-    assert!(pages >= 3, "pages of 50: {pages}");
-    assert!(
-        f.queries
-            .borrow()
-            .iter()
-            .filter(|q| q["where"] == "@dms:upgradeChannel")
-            .all(|q| q["limit"] == 50)
-    );
+    let pages: Vec<Value> = f
+        .queries
+        .borrow()
+        .iter()
+        .filter(|q| q["where"] == "@dms:upgradeChannel")
+        .cloned()
+        .collect();
+    assert_eq!(pages.len(), 1, "{pages:?}");
+    assert_eq!(pages[0]["limit"], 500, "{pages:?}");
 }
 
 /// The calls of the steps `channels` and `rooms` end with their time between their orders.
@@ -4175,4 +4176,38 @@ fn missing_records_asks_for_200_documents_per_query() {
         .map(|w| w.matches(", ").count() + 1)
         .collect();
     assert_eq!(sizes, vec![200, 50]);
+}
+
+/// A search that takes 3 s (a large stock) does not use up a call of `channels`: the write time
+/// counts from when the page arrived, so the call links many documents of its page of 500, stops
+/// within its total time, and the next call goes on right after the last document it handled.
+#[test]
+fn a_slow_search_still_leaves_a_call_its_writes() {
+    let mut objects = vec![with_room(channel_with("c1", "r-c1", &[]), "r-c1")];
+    for i in 0..400 {
+        objects.push(sourced(doc(&format!("d{i:03}"), Some(PDF)), "c1"));
+    }
+    let mut f = tenant(objects, &[]);
+    f.clock.set(Some(0));
+    f.tick_ms = 20;
+    f.query_ms = 3000;
+    let out = upgrade_stock(&clerk(), &f, &json!({ "only": "channels" })).unwrap();
+    let linked = out["channels"]["linked"].as_u64().unwrap();
+    assert!((50..400).contains(&linked), "{out}");
+    assert_eq!(out["next"]["after"], format!("d{:03}", linked - 1), "{out}");
+    // one page of the search, of 500
+    let pages: Vec<Value> = f
+        .queries
+        .borrow()
+        .iter()
+        .filter(|q| q["where"] == "@dms:upgradeChannel")
+        .cloned()
+        .collect();
+    assert_eq!(pages.len(), 1, "{pages:?}");
+    assert_eq!(pages[0]["limit"], 500);
+    // the call stays within its total time
+    assert!(f.clock.get().unwrap() < 9000, "{:?}", f.clock.get());
+    apply(&mut f);
+    let again = upgrade_stock(&clerk(), &f, &json!({ "next": out["next"] })).unwrap();
+    assert!(again["channels"]["linked"].as_u64().unwrap() >= 50, "{again}");
 }

@@ -2558,13 +2558,19 @@ the failure of the document in hand and is not kept). A refusal is the failure
 of the document whose operation the kernel names (`op_index`; without it, the
 first queued), handled as a failed write of that document alone.
 
-**Time.** A call ends after 4 s (3 s in the steps that page on with the time and
-in `missingRecords`; where the host has a clock) once it has
+**Time.** A call ends after 4 s (in the steps that page on with the time and in
+`missingRecords`: 3 s counted from when their pages arrived, since 0.8.0-alpha.3,
+and 6.5 s in all, pages included, no further page read when the last one would
+take the call past that; up to 0.8.0-alpha.2 3 s from the start, so a search
+that took 3 s on a large stock left a call a handful of documents; where the
+host has a clock) once it has
 handled an object or read a page, also when the pages found nothing to do; the
 time is checked before each object, so also between the orders of `channels`
 and `rooms`, and the report reads its marks on in the next call once the time
-is up. The steps `channels`, `inputSha256`, `contentHash` and `archiveHashes` go on page after
-page of 50 until the time is used, up to 500 objects per call; `missingRecords`
+is up. The steps `channels`, `inputSha256`, `contentHash` and `archiveHashes` read pages of
+500 (of 50 up to 0.8.0-alpha.2: on a large stock a page costs about as much as a page of 50)
+and go on until the time is used, up to 500 objects per call, the next call right after the
+last object handled; `missingRecords`
 reads pages of 500 and, since 0.8.0-alpha.3, gets through every document of a
 page that writes nothing whatever the time (a mail, a document with its record),
 so that a call whose page took its time still moves on by a page; the time

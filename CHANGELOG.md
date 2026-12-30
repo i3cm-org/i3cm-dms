@@ -38,6 +38,12 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   holder holds there already, made by the module or by hand, is not made twice. The carrier
   `readers` now reads scan sources and binders at the root, so that it may grant `dms:reader`.
   Assignments at a channel's room still go to the seat.
+- **A slow search no longer uses up a call.** In the steps that page on with the time
+  (`channels`, `inputSha256`, `contentHash`, `archiveHashes`) and in `missingRecords` the 3 s of
+  a call count from when its page arrived, with 6.5 s in all, pages included (no further page is
+  read when the last one would take the call past that); up to 0.8.0-alpha.2 they counted from
+  the call's start, so a search of 3 s on a large stock (the filter of `channels` on a stock of
+  mails) left a call a handful of documents. These steps read pages of 500 instead of 50.
 - **A `next` of 0.8.0-alpha.2 or earlier at `taskUnpackRecords`** goes on at the start of
   `archiveHashes`, so that the four steps that now come before `taskUnpackRecords` are not passed
   over; a position of this version there carries `unpackTasksLast`.

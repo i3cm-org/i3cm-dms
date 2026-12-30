@@ -34,6 +34,9 @@ pub struct Fake {
     /// reading advances it by `tick_ms`.
     pub clock: Cell<Option<u64>>,
     pub tick_ms: u64,
+    /// What a query by a named filter (`@ns:name`) costs on the clock, in ms (a large stock's
+    /// search).
+    pub query_ms: u64,
     /// For each reading of the clock, the length of `trace` at that time.
     pub clock_reads: RefCell<Vec<usize>>,
     pub views: HashMap<String, Value>,
@@ -663,6 +666,11 @@ impl Host for Fake {
     /// every item that is not a record is an answer (the tests give the hits).
     fn query(&self, type_: &str, filter: &Value) -> Result<Value, String> {
         self.queries.borrow_mut().push(filter.clone());
+        if let Some(t) = self.clock.get()
+            && filter.get("where").and_then(Value::as_str).is_some_and(|w| w.starts_with('@'))
+        {
+            self.clock.set(Some(t + self.query_ms));
+        }
         if self.unknown_types.iter().any(|t| t == type_) {
             return Err(error("type.unknown", "no such type", json!({ "type": type_ })));
         }
