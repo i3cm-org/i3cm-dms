@@ -1,12 +1,12 @@
 # HTTP client contract of `dms`
 
-> **Status: Draft.** This page is a proposal for review. It describes module 0.6.0-alpha.2, a
-> pre-release on kernel 0.12.7 or later; entries without a version mark hold since 0.5.3. Until it
-> is accepted, the operations reference ([../developer/operations.md](../developer/operations.md))
-> remains the authority, and where the two differ, the code of 0.6.0-alpha.2 decides. Sections and
-> entries marked **since 0.6.0-alpha.1** describe inbound channels (section 3.3), **since
-> 0.6.0-alpha.2** their readers, filing rule and deletion; what is still
-> marked **planned** is not built yet.
+> **Status: Draft.** This page is a proposal for review. It describes module 0.8.0-alpha.2, a
+> pre-release on kernel 0.13.0-beta.5 or later that requires the module `tasks` 0.7.0-alpha.11 or
+> later; entries without a version mark hold since 0.5.3. Until it is accepted, the operations
+> reference ([../developer/operations.md](../developer/operations.md)) remains the authority, and
+> where the two differ, the code of 0.8.0-alpha.2 decides. Entries marked **since** a version
+> describe what that version added (inbound channels since 0.6.0-alpha.1, section 3.3; the seats of
+> a channel's room since 0.8.0); what is still marked **planned** is not built yet.
 
 This contract says what a client of the module `dms` sends and how it reads each answer. It is
 the middle of three layers:
@@ -36,9 +36,10 @@ as it does, follow the links to the operations reference.
 
 | | |
 |---|---|
-| Contract version | **0.5.3**, the version of the module it describes |
-| Kernel required | 0.12.4 or later |
-| Module interface | `i3cm:module@0.11.0` (a property of the build; clients do not see it) |
+| Contract version | **0.8.0-alpha.2**, the version of the module it describes |
+| Kernel required | 0.13.0-beta.5 or later, with the kernel features the module declares (an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`) |
+| Modules required | `base`, and `tasks` 0.7.0-alpha.11 or later |
+| Module interface | `i3cm:module@0.13.0` (a property of the build; clients do not see it) |
 | Call shape | `POST /v1/modules/dms/ops/<operation>` with a JSON object of parameters |
 | Answers | a JSON object; errors in the kernel's error envelope (`error_id`, `description`, `params`, `hint`) with the HTTP status of the table below |
 
@@ -77,18 +78,19 @@ module that declares none.
 
 | | |
 |---|---|
-| Module `dms` | entry `name = "dms"`, `loaded` and `active` in the tenant, `version` 0.5.3 or a later 0.5.x (a pre-release of 0.5.0 does not qualify; `dms` always declares its version, so a null `version` fails the check) |
-| Kernel | `GET /v1/version`: 0.12.4 or later |
+| Module `dms` | entry `name = "dms"`, `loaded` and `active` in the tenant, `version` of the 0.8 line the client was built for, in SemVer order (this page: 0.8.0-alpha.2 or later, below 0.9.0; `dms` always declares its version, so a null `version` fails the check) |
+| Kernel | `GET /v1/version`: 0.13.0-beta.5 or later |
 
 A failing check is `stop`: the client names the version it found and the one it needs.
 `module.upgrade_pending` (409) on any call is `wait` (the tenant is syncing the module).
 
 **What may change within 0.x.**
 
-- **Patch versions (0.5.x)** only add: new optional parameters, new fields in answers, new error
+- **Patch versions (0.8.x)** only add: new optional parameters, new fields in answers, new error
   ids for cases that were not reachable before, new conformance cases. A client ignores fields it
   does not know.
-- **Minor versions (0.6, …)** may change operations. For 0.6
+- **Minor versions (0.9, …)** may change operations, as 0.6, 0.7 and 0.8 did (section
+  [8](#8-contract-history)). For 0.6, for example
   ([../planned.md](../planned.md)): documents lie in their channel's room by a filing rule
   (since 0.6.0-alpha.2); readers of channels and scan sources become assignments (since
   0.6.0-alpha.2); a new operation `deleteScanSource` (since 0.6.0-alpha.2); inbound channels replace scan sources (section
@@ -522,17 +524,17 @@ must be `paused` or `retired` (`dms.channel_active`, 409), no document may be li
 `releaseFromChannel` or delete them first, since the filing rule stops with the channel), and the
 module's task part on it must be one `tasks` lets go (`dms.foreign_task`, 409, for one with a
 parent, subtasks or a recurrence). Documents released from the channel do not refuse it; their
-link back ends. The carrier of `dms` ends the readers' links (their assignments end with them) and
-the links to released documents, at most 100 per call: a call that leaves links writes only these
+link back ends. The carrier of `dms` ends the links to released documents (up to 0.7 also the
+readers' links), at most 100 per call: a call that leaves links writes only these
 unlinks and answers `released: false`, `more: true` and `next` (call again with it; a repeat is
 safe). The last call also takes off the fault with its task, the refused items and the room link,
 and detaches `dms:Channel`; the object, its own types and its room stay. Answer:
-`{id, released: true, rejectedCases, readers, releasedDocuments, task?}` (`task`: `detached`, or
+`{id, released: true, rejectedCases, releasedDocuments, task?}` (up to 0.7 also `readers`; `task`: `detached`, or
 `denied` when the carrier may not take the module's task off and leaves it); an object that is no
 channel (any more) answers `released: false` and writes nothing. `dryRun: true` writes nothing
 and answers the counts of all calls for a delete dialog: `{id, dryRun: true, released: false,
-state, fault, rejectedCases, readers, releasedDocuments, documents, blockedBy}`, `blockedBy`
-naming the error ids a real call would answer.
+state, fault, rejectedCases, releasedDocuments, documents, blockedBy}` (up to 0.7 also `readers`),
+`blockedBy` naming the error ids a real call would answer.
 
 The module calls `releaseChannel` before it touches its facet type. A module whose facet type is
 its only type on the object (a mailbox) calls `releaseChannel`, then deletes the object in the same
@@ -584,8 +586,8 @@ answers with the same error ids, `dms.channel_paused` and `dms.channel_retired`,
 reads the same classes whichever operation stores into the channel. Retiring is not deleting:
 removing a channel with its room stays a separate, planned step ([../planned.md](../planned.md)).
 
-**Tasks** (since 0.6.0-alpha.3, which requires the module `tasks` 0.7.0-alpha.9 or later;
-0.6.0-alpha.4 requires 0.7.0-alpha.11 or later; the table below is the design, the paragraph after it what is built). `dms` creates no task objects of
+**Tasks** (since 0.6.0-alpha.3, which required the module `tasks` 0.7.0-alpha.9 or later;
+since 0.6.0-alpha.4, and in the current version, `tasks` 0.7.0-alpha.11 or later is required; the table below is the design, the paragraph after it what is built). `dms` creates no task objects of
 its own:
 an object that needs a person gets the task module's facet and so appears in the central task
 list; its state is kept once, on the object. A task goes to the role responsible for its process;
@@ -997,12 +999,17 @@ source of an earlier version, one object with its channel) and its room, in one 
 {"id": "<channel id>"}
 ```
 
-Answer: `{"id", "room", "readers"}` (`readers`: the readers whose links ended, with their
-assignments). Needs the right to write the channel and `dms:channelAdmin` (recognised by
+Answer: `{"id", "room"}` (`room`: the channel's room, deleted with it; up to 0.7 the answer also
+carried `readers`, the readers whose links ended). Since 0.8.0 the readers are the holders of the
+room's seats and go with the room; the assignments of `dms:channelReader` and `dms:sourceReader`
+that the update to 0.8 kept at the room end in the same order.
+
+Needs the right to write the channel and `dms:channelAdmin` (recognised by
 `create@dms:Channel` at the module room). A channel through which documents arrived (`channel`),
 or a scan source from which they came (`source`), is refused: file or delete those documents
-first. Anything else left in the room (an assignment an administrator made, an object filed there)
-makes the kernel refuse the deletion of the room, and nothing is deleted. An adopted channel (its
+first. An object left in the room (one filed there) makes the kernel refuse the deletion of the
+room, and nothing is deleted; since 0.8.0 assignments, groups and memberships at the room do not
+count as objects left there and end with the room. An adopted channel (its
 module deletes it) and a channel that carries a type of another module answer `dms.bad_params`.
 Up to 0.7.0-alpha.2 a scan source answered `dms.bad_params` here too (it went with
 `deleteScanSource`).
@@ -1012,7 +1019,7 @@ after a lost answer means done.
 
 | Status | Error id or answer | Class | Attempt |
 |---|---|---|---|
-| 200 | `{id, room, readers}` | `done` | — |
+| 200 | `{id, room}` (up to 0.7 also `readers`) | `done` | — |
 | 409 | `dms.source_in_use` (`params.documents`) | `stop` | — |
 | 409 | `dms.foreign_task` (since 0.6.0-alpha.3: a task part that is not the module's; whoever attached it takes it off) | `stop` | — |
 | 409 | `dms.referenced` (since 0.7.0-alpha.16: live objects still point at the channel or its room, `params.count` of them that the caller may read, `params.moreHidden` for others, none named; whoever holds such a reference ends it) | `stop` | — |

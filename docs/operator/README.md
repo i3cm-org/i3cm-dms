@@ -1,7 +1,8 @@
 # Running the module
 
-> Describes module 0.5.4 (requires kernel 0.12.4 or later). What
-> is still to come for kernel 0.12 is in [../planned.md](../planned.md); the changes are in
+> Describes module 0.8.0-alpha.2 (requires kernel 0.13.0-beta.5 or later and the module `tasks`
+> 0.7.0-alpha.11 or later; see the table below). What is still to come is in
+> [../planned.md](../planned.md); the changes are in
 > [../../CHANGELOG.md](../../CHANGELOG.md).
 
 `dms` is a mandatory module of i3cm. Every tenant has it active from its creation. An operator

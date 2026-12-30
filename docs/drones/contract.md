@@ -1,9 +1,10 @@
 # Drone contract of `dms`
 
-> **Status: Draft.** This page is a proposal for review. It describes module 0.5.3 as released;
-> nothing here changes the module's behaviour. Until it is accepted, the operations reference
+> **Status: Draft.** This page is a proposal for review. It describes module 0.8.0-alpha.2, a
+> pre-release on kernel 0.13.0-beta.5 or later; nothing here changes the module's behaviour.
+> Until it is accepted, the operations reference
 > ([../developer/operations.md](../developer/operations.md)) remains the authority, and where the
-> two differ, the code of 0.5.3 decides.
+> two differ, the code of 0.8.0-alpha.2 decides.
 
 This contract says what a drone of the module `dms` sends and how it reads each answer. A drone
 finds the gaps in the named work lists of `dms`, does the work itself (rendering, unpacking) and
@@ -17,8 +18,8 @@ page.
 ## 1. Scope and versioning
 
 This contract has the same version, call shape, answers and preflight as the client contract
-([section 1](../clients/contract.md#1-scope-and-versioning)): contract version **0.5.3**, kernel
-0.12.4 or later, `POST /v1/modules/dms/ops/<operation>`, errors in the kernel's error envelope.
+([section 1](../clients/contract.md#1-scope-and-versioning)): contract version **0.8.0-alpha.2**, kernel
+0.13.0-beta.5 or later, `POST /v1/modules/dms/ops/<operation>`, errors in the kernel's error envelope.
 What may change within 0.x is the same as well, with one addition for drones:
 
 - **Unknown answers.** An unknown `done` value is read as `done`: nothing stored, release the
@@ -47,7 +48,8 @@ room below it.
 | Profile | Use | Rights in plain words |
 |---|---|---|
 | `dms:renderer` | drone | read documents and images everywhere, `derive` on documents (write their derived texts), read and write rendering records in the work room |
-| `dms:einvoiceReader` | drone | since 0.7.0-alpha.15: read documents, read and write the work type `dms:EInvoicePending` (lock it, report failures to the kernel), read `dms:EInvoiceLog`; writes no document (section 10). Declared at the empty placeholder room `dms-nobody`: an administrator assigns it at the room of each channel it is to read (or at the root room on purpose). The invoice data goes into another module with the rights the drone has there. |
+| `dms:readsEInvoices` | drone | since 0.8.0: the profile of the seat `einvoice` of a channel's room (accounts only). Seated at the room of each channel the drone is to read by whoever may grant at that room (a tenant administrator), or assigned directly (at the root room for every channel). Reads documents, reads and writes the work type `dms:EInvoicePending` (lock it, report failures to the kernel), reads `dms:EInvoiceLog`; writes no document (section 10). The invoice data goes into another module with the rights the drone has there. Replaces `dms:einvoiceReader`. |
+| `dms:einvoiceReader` | drone | **deprecated since 0.8.0, do not assign**: replaced by `dms:readsEInvoices`; existing assignments keep their rights until the profile is retired. Since 0.7.0-alpha.15: read documents, read and write the work type `dms:EInvoicePending` (lock it, report failures to the kernel), read `dms:EInvoiceLog`; writes no document (section 10). Declared at the empty placeholder room `dms-nobody`: an administrator assigns it at the room of each channel it is to read (or at the root room on purpose). The invoice data goes into another module with the rights the drone has there. |
 | `dms:unpacker` | drone | read documents everywhere, `derive` on documents; since 0.7.0 read and write the work type `dms:UnpackPending` (lock it, report failures to the kernel) and read `dms:UnpackLog` (before 0.7.0: read and write unpacking records in the work room). Places as many parts as an archive holds: give it to trusted agents only. |
 
 ## 3. Feature set drone
@@ -607,7 +609,7 @@ The other cases, in short:
 | 0.7.0-alpha.30 (2026-12-29) | No change of the calls. Hardening of the links that take one target (client contract, section 3.3, "Links that take one target"); no drone links them. |
 | 0.7.0-alpha.31 (2026-12-29) | No change of the calls. Parts of documents and images are guarded when they are linked (client contract, section 3.3, "Parts of documents and images"); the parts and images `addParts` and `render` store are created in the same order as their link and pass. |
 | 0.7.0-alpha.32 (2026-12-29) | No change of the calls. Channels with readers deleted along with a whole and readers named twice (client contract, section 2); no drone touches them. |
-| 0.8.0-alpha.1 (2026-12-29) | Needs kernel 0.13.0-beta.5. No change of the calls. Binders became folders of the kernel and channel readers a seat of the channel's room (client contract); no drone touches them. |
+| 0.8.0-alpha.1 (2026-12-29) | Needs kernel 0.13.0-beta.5. No change of the calls. Binders became folders of the kernel and channel readers a seat of the channel's room (client contract); no drone touches them. Section 2 and 10.2: an e-invoice drone holds the new profile `dms:readsEInvoices`, through the seat `einvoice` of a channel's room or assigned directly (at the root room for every channel); `dms:einvoiceReader` is deprecated and keeps its rights for existing assignments (documented after the release). |
 | 0.8.0-alpha.2 (2026-12-29) | No change of the calls. |
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
@@ -1075,8 +1077,10 @@ off: what is attached stays until it is finished or started again.
 
 ### 10.2 Taking work
 
-The drone reads only the rooms it is assigned at (`dms:einvoiceReader` acts at the room of its
-assignment). A document in the list that lies in no room the drone reads (work a clerk started with
+The drone reads only the rooms where it holds its profile: since 0.8.0 the rooms of the channels
+where it holds the seat `einvoice` (`dms:readsEInvoices`), or the room of a direct assignment of
+that profile (the root room for every channel); an existing assignment of the deprecated
+`dms:einvoiceReader` acts at the room of its assignment. A document in the list that lies in no room the drone reads (work a clerk started with
 `retry` outside those rooms) cannot be locked or read by it; a clerk takes such work off with
 `dismiss` (10.4), or the administrator assigns the profile there too.
 
@@ -1133,7 +1137,7 @@ Answer: `{"id", "outcome"}`, or `{"id", "done": "no_content"}`.
 | `dms.einvoice_closed` | 409 | done, final: the reading was closed (also a repeat after a lost answer) or the document is not up for reading; release the lock, report nothing |
 | `dms.content_changed` | 409 | the content changed outside the lock; release the lock, report nothing: the document comes back with the new hash |
 | `dms.failure_open` | 409 | the kernel's failure stands; release the lock, report nothing |
-| `rights.denied` | 404 | stop: the account reads the document but lacks `write` on `dms:EInvoicePending`. Rare with profiles: an account without `dms:einvoiceReader` usually cannot read the document either and gets `object.not_found` first (and `filter.unknown` on the list `einvoice`), which a drone also takes as a reason to stop when it repeats for every document |
+| `rights.denied` | 404 | stop: the account reads the document but lacks `write` on `dms:EInvoicePending`. Rare with profiles: an account without `dms:readsEInvoices` (or the deprecated `dms:einvoiceReader`) usually cannot read the document either and gets `object.not_found` first (and `filter.unknown` on the list `einvoice`), which a drone also takes as a reason to stop when it repeats for every document |
 | `dms.bad_params` | 400 | stop: the drone's own error (`outcome`, `contentHash`, `notes`) |
 | `lock.held` | 409 | another holder's lock: release the own lock, report nothing, wait until `params.expires` |
 

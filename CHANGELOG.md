@@ -4,6 +4,21 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## Unreleased
+
+### Docs
+
+- **Contract headers brought to 0.8.** The client and drone contracts, the tenant-admin guide and
+  the operator guide describe module 0.8.0-alpha.2 on kernel 0.13.0-beta.5 or later with the module
+  `tasks` 0.7.0-alpha.11 or later (module interface `i3cm:module@0.13.0`); they named 0.5.x or
+  0.6.0-alpha.2, kernel 0.12.4 and `i3cm:module@0.11.0`. The preflight checks the 0.8 line.
+- **`deleteChannel` and `releaseChannel` answers.** Documented as built since 0.8.0:
+  `deleteChannel` answers `{id, room}`, `releaseChannel` (and its `dryRun`) without `readers`.
+- **E-invoice seat documented.** The drone contract and the tenant-admin guide name the seat
+  `einvoice` of a channel's room with the profile `dms:readsEInvoices` (since 0.8.0; or assigned
+  directly, at the root room for every channel) and mark `dms:einvoiceReader` as deprecated since
+  0.8.0, still effective for existing assignments.
+
 ## 0.8.0-alpha.2 (2026-12-29)
 
 Needs kernel 0.13.0-beta.5 or later, as 0.8.0-alpha.1 (`minKernel` and kernel features unchanged).
