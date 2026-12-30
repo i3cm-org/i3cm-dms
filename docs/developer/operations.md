@@ -1,7 +1,9 @@
 # Operations, hooks and errors
 
-> Describes module 0.5.4 (requires kernel 0.12.4 or later). What
-> is still to come for kernel 0.12 is in [../planned.md](../planned.md).
+> Describes module 0.5.4 (requires kernel 0.12.4 or later); changes since are marked "since"
+> with their version and listed in [../../CHANGELOG.md](../../CHANGELOG.md). The current version is
+> 0.8.0-alpha.2 (requires kernel 0.13.0-beta.5 or later); where this page and its code differ, the
+> code decides. What is still to come is in [../planned.md](../planned.md).
 
 ## Since 0.8.0: rooms with kinds, seats and folders
 
@@ -1493,7 +1495,7 @@ errors in the client contract
   while a page is read and moved. What a caller leaves is caught up by the steps
   `movedDocuments` and `movedChannels` of `upgradeStock`, which page by
   document id through a named filter.
-- **`deleteChannel`** `{id}` → `{id, room, readers}` (since 0.7.0-alpha.16 refused with
+- **`deleteChannel`** `{id}` → `{id, room}` (up to 0.7 also `readers`; since 0.7.0-alpha.16 refused with
   `dms.referenced`, 409, `params.count` and `params.moreHidden?`, when live references point at
   the channel or its room; since 0.7.0-alpha.20 a document that concerns the channel is no such
   reference: `concerns` is weak and the kernel ends the link silently, while a task that concerns

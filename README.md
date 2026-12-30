@@ -36,9 +36,10 @@ the storage, full-text search and file-system functions of the i3cm core.
 pre-release that **requires kernel 0.13.0-beta.5 or later** (`minKernel` 0.13.0-beta.5 and the
 kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype` and `query-room`; an
 earlier kernel refuses the package with `module.kernel_too_old`) and the module interface
-`i3cm:module@0.13.0` (see [docs/operator/README.md](docs/operator/README.md)); the released
-version 0.5.4 requires kernel 0.12.4 or later. The released version 0.4.3 runs on kernel 0.11.3
-only, and 0.4.3 does not load on kernel 0.12. What is planned for 0.6.0 is listed in [docs/planned.md](docs/planned.md),
+`i3cm:module@0.13.0` (see [docs/operator/README.md](docs/operator/README.md)); the latest
+release that is not a pre-release is 0.5.4, which requires kernel 0.12.4 or later (the versions
+since, up to 0.8.0-alpha.2, are pre-releases). The release 0.4.3 runs on kernel 0.11.3
+only, and 0.4.3 does not load on kernel 0.12. What is still planned is listed in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).
 
 The module requires `base`, is mandatory (every tenant has it) and owns three

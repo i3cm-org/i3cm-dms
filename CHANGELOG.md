@@ -18,6 +18,16 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   `einvoice` of a channel's room with the profile `dms:readsEInvoices` (since 0.8.0; or assigned
   directly, at the root room for every channel) and mark `dms:einvoiceReader` as deprecated since
   0.8.0, still effective for existing assignments.
+- **Further current-state text brought to 0.8 in the client contract.** `createChannel` seats
+  readers through `setChannelReaders` (not by linking `channelReaders`); tasks are built (since
+  0.6.0-alpha.3), adopted channels are given up with `releaseChannel` (since 0.7.0-alpha.8),
+  channels are removed with `deleteChannel`; invited agents and readers, and moving a channel, as
+  of 0.8 (the step `readers` of `upgradeStock` is gone), with the earlier behaviour marked "up to
+  0.7".
+- **Version claims elsewhere.** `README.md` and `docs/README.md` name 0.8.0-alpha.2 as the current
+  pre-release and 0.5.4 as the latest release that is not a pre-release; the headers of the
+  operations, types, renderer and architecture pages say which version they describe and where the
+  later changes are listed. The operations reference gives `deleteChannel` as `{id, room}`.
 
 ## 0.8.0-alpha.2 (2026-12-29)
 

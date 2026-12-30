@@ -336,7 +336,8 @@ In the tables "attempt" says whether the outcome consumes an attempt; `—` wher
 > module 0.5.x. The decision is recorded in
 > [../decisions/0019-inbound-channels.md](../decisions/0019-inbound-channels.md). Operations and
 > changes marked "since 0.6.0-alpha.1" in section 4 belong to it. Since 0.6.0-alpha.2: the readers
-> as assignments, the filing rule and `deleteScanSource`. Still planned: the tasks and the setup
+> as assignments, the filing rule and `deleteScanSource`. Since 0.6.0-alpha.3: the tasks (below).
+> Since 0.8.0: the readers as the seat `readers` of the channel's room. Still planned: the setup
 > page for channels.
 
 **What a channel is.** An inbound channel (`dms:Channel`) is one stream through which documents
@@ -363,10 +364,12 @@ below). Channels are never frozen.
 
 Since 0.7.0-alpha.1 two types of their own, attached to the channel and written by the module
 only, carry what goes wrong. Both require `dms:Channel` (the kernel answers `integrity.violated`).
-`dms` has no operation to give up an adopted channel. While a fault or refused items are attached,
-the kernel refuses to detach `dms:Channel`. Someone with `dms:intakeResponsible` (or a channel
-admin) first stops the ingester, resolves the fault (`resolveChannel`) and removes the refused
-items; then the owning module detaches `dms:Channel` or deletes its object. The ingester is
+While a fault or refused items are attached, the kernel refuses to detach `dms:Channel`. Since
+0.7.0-alpha.8 the owning module gives an adopted channel up with `releaseChannel` (section 3.3,
+"Giving a channel up"), which takes the fault and the refused items off. Up to 0.7.0-alpha.7 `dms`
+had no such operation: someone with `dms:intakeResponsible` (or a channel admin) first stopped the
+ingester, resolved the fault (`resolveChannel`) and removed the refused items; then the owning
+module detached `dms:Channel` or deleted its object. The ingester is
 stopped first because `reportChannel` still attaches a fault or refused items on a paused or
 retired channel. Deleting the object needs `delete` on `*` in its rooms, or else `delete` on every type it carries, so a module that holds `delete` only on its own types cannot delete it either while a fault or refused items are attached.
 
@@ -506,12 +509,15 @@ removed, left?, skipped?, skippedCount?, moreHidden?, recover?}`, and `next` may
 `more`. That works for the rooms of the channel (the `next` of `releaseFromChannel`); the `next` of
 `returnToChannel` leaves `from`, which is not the channel's, and goes on only for a clerk there. `returnToChannel` moves the followers only after the caller's own `remove` went through.
 
-**Readers and invited agents (kernel 0.13.0-alpha.2 and later).** An order started by an agent a
-person invited may not end assignments. Unlinking a reader of a channel, `deleteChannel` of a channel
-with readers and `releaseChannel` of a channel with readers fail in such an order as a whole with
-404 `grant.reserved` (`params.reason: "delegated"`; an agent's own unlink by REST: 404
-`rights.denied` with the same reason); linking a reader fails the same way. Class `stop`: a person
-does these steps.
+**Readers and invited agents.** Since 0.8.0 the readers are the holders of the seat `readers` of
+the channel's room, seated and unseated only through `setChannelReaders`: an agent a person invited
+seats and unseats no one (`object.not_found` for the holder, or `dms.channel_managed`), and the
+account of such an agent cannot hold the seat. Class `stop`: a person does these steps. Up to 0.7,
+with kernel 0.13.0-alpha.2 and later, an order started by such an agent could not end assignments:
+unlinking a reader of a channel, `deleteChannel` of a channel with readers and `releaseChannel` of
+a channel with readers failed in such an order as a whole with 404 `grant.reserved`
+(`params.reason: "delegated"`; an agent's own unlink by REST: 404 `rights.denied` with the same
+reason), and linking a reader failed the same way.
 
 **Giving a channel up (since 0.7.0-alpha.8).** Before that module deletes its object, or when the
 object is to stop being a channel, it calls `releaseChannel` `{id, dryRun?}` from its own operation,
@@ -584,7 +590,8 @@ channel**, whatever the source: it is configured with the id of its channel and 
 import operation (the mail module's import, for example) checks `paused` and `retired` itself and
 answers with the same error ids, `dms.channel_paused` and `dms.channel_retired`, so that a client
 reads the same classes whichever operation stores into the channel. Retiring is not deleting:
-removing a channel with its room stays a separate, planned step ([../planned.md](../planned.md)).
+removing a channel with its room is a separate step, `deleteChannel` (since 0.6.0-alpha.2,
+section 4.3).
 
 **Tasks** (since 0.6.0-alpha.3, which required the module `tasks` 0.7.0-alpha.9 or later;
 since 0.6.0-alpha.4, and in the current version, `tasks` 0.7.0-alpha.11 or later is required; the table below is the design, the paragraph after it what is built). `dms` creates no task objects of
@@ -1001,7 +1008,7 @@ source of an earlier version, one object with its channel) and its room, in one 
 
 Answer: `{"id", "room"}` (`room`: the channel's room, deleted with it; up to 0.7 the answer also
 carried `readers`, the readers whose links ended). Since 0.8.0 the readers are the holders of the
-room's seats and go with the room; the assignments of `dms:channelReader` and `dms:sourceReader`
+room's seat `readers` and go with the room; the assignments of `dms:channelReader` and `dms:sourceReader`
 that the update to 0.8 kept at the room end in the same order.
 
 Needs the right to write the channel and `dms:channelAdmin` (recognised by
@@ -1045,8 +1052,10 @@ except `mailbox` (the mail module's), whose channels carry a type of their own; 
 since 0.7.0-alpha.3 (before, it was refused in favour of `createScanSource`);
 `location` must not hold credentials. `einvoiceDetection` (since 0.7.0-alpha.15) switches the
 reading of e-invoices on for the channel's documents; absent or `false` leaves it off (anything but
-a boolean is `dms.bad_params`). Readers are named afterwards by linking the channel's
-`channelReaders`; a channel without readers opens a task (planned, section 3.3). Another module calls
+a boolean is `dms.bad_params`). Readers are seated afterwards at the seat `readers` of the
+channel's room with `setChannelReaders` (since 0.8.0; `channelReaders` is derived from the seat and
+read only, up to 0.7 readers were named by linking it). A channel without readers opens no task
+(section 3.3, Tasks). Another module calls
 `createChannel` from its own operation and attaches its facet type in the same order.
 
 **Repeat behaviour.** Not idempotent by itself; a repeat without the stored
@@ -1180,9 +1189,9 @@ one such document blocks moving the channel until it is resolved (released from 
 `releaseFromChannel`, its own placement in the old room removed, or the facet removed by its
 module). The check reads every document
 of the channel when none is of another module's type, so moving a channel with many documents
-costs one read per document; accepted, as moves are rare. A channel that still has readers from
-an earlier version refuses the move (`dms.bad_params`): run `upgradeStock` first, whose step
-`readers` removes them. A channel
+costs one read per document; accepted, as moves are rare. Up to 0.7 a channel that still had readers from
+an earlier version refused the move (`dms.bad_params`) until the step `readers` of `upgradeStock`
+removed them; since 0.8.0 that step is gone (the update converts the readers) and so is the check. A channel
 made by `dms` keeps its room: another `room` answers `dms.bad_params`.
 
 **Documents of other modules' types.** Facet modules record where their objects arrived

@@ -7,8 +7,10 @@ module is built and how a document travels from import to search. The why is in
 lock, named filter, view) are explained in the
 [kernel's documentation](https://github.com/i3cm-org/i3cm-base/tree/main/docs).
 
-> Describes module 0.5.4 (requires kernel 0.12.4 or later). What
-> is still to come for kernel 0.12 is in [planned.md](planned.md).
+> Describes module 0.5.4 (requires kernel 0.12.4 or later); changes since are marked "since"
+> with their version and listed in [../CHANGELOG.md](../CHANGELOG.md). The current version is
+> 0.8.0-alpha.2 (requires kernel 0.13.0-beta.5 or later); where this page and its code differ, the
+> code decides. What is still to come is in [planned.md](planned.md).
 
 ```mermaid
 flowchart LR

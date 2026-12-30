@@ -1,9 +1,11 @@
 # Documentation
 
-Where to start, by what you want to do. These pages describe module 0.6.0-alpha.1, a pre-release
-that requires kernel 0.12.7 or later (what is marked "since 0.6.0-alpha.1" is not in the released
-0.5.4, which requires kernel 0.12.4 or later). Module 0.4.3 for kernel 0.11.3 is described at the tag `v0.4.3`.
-What is still to come for kernel 0.12 is listed in [planned.md](planned.md), the changes per version
+Where to start, by what you want to do. The current module version is 0.8.0-alpha.2, a pre-release
+that requires kernel 0.13.0-beta.5 or later and the module `tasks` 0.7.0-alpha.11 or later; the
+latest release that is not a pre-release is 0.5.4, which requires kernel 0.12.4 or later. Each page
+names in its header the version it describes; what came later is marked "since" with its version. Module
+0.4.3 for kernel 0.11.3 is described at the tag `v0.4.3`.
+What is still to come is listed in [planned.md](planned.md), the changes per version
 in [../CHANGELOG.md](../CHANGELOG.md).
 
 | You want to | Read |
