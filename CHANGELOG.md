@@ -25,9 +25,22 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   of the same holder at the same room, in an order of its own, and then ends the old one;
   counted in `readers` as `converted` with `convertedAssignments`. Up to 0.8.0-alpha.2 these were
   left and granted nothing under 0.8: a holder at the root lost reading of every document.
-  `dms:reader` also reads binders at that room. A deactivated holder is converted too. The
-  carrier `readers` now reads scan sources and binders at the root, so that it may grant
-  `dms:reader`. Assignments at a channel's room still go to the seat.
+  What the holder reads at that room changes with the version it came from: `dms:reader` reads
+  documents, images, scan sources and binders. Under 0.5 and 0.6 `dms:sourceReader` read
+  documents, images and scan sources (binders are new); from 0.7.0-alpha.3 to 0.7.0-alpha.11 it
+  read documents, images, channels, channel faults and refused cases (scan sources and binders
+  are new; channels, channel faults and refused cases are no longer read through it: an
+  administrator assigns what the holder needs). Not converted, kept with the reason
+  (`kept`, `keptHolders`, `keptAssignments`): a holder the module cannot read (`unreadable`), an
+  invited agent's account (`invited`), another module's agent or drone account (`moduleAgent`) and
+  a seat group (`seatGroup`): the kernel would refuse the assignment, and a refused order aborts
+  the hook. A deactivated account is converted (it held the old assignment). A `dms:reader` the
+  holder holds there already, made by the module or by hand, is not made twice. The carrier
+  `readers` now reads scan sources and binders at the root, so that it may grant `dms:reader`.
+  Assignments at a channel's room still go to the seat.
+- **A `next` of 0.8.0-alpha.2 or earlier at `taskUnpackRecords`** goes on at the start of
+  `archiveHashes`, so that the four steps that now come before `taskUnpackRecords` are not passed
+  over; a position of this version there carries `unpackTasksLast`.
 - **`taskUnpackRecords` runs after `openRuns`, `unpackPending` and `unpackLogs`** and passes over
   the unpacking records they delete in the same call; before, a record given up got a task and
   was deleted right after. Its report counts only records that stay.
@@ -50,7 +63,7 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   channels are removed with `deleteChannel`; invited agents and readers, and moving a channel, as
   of 0.8 (the step `readers` of `upgradeStock` is gone), with the earlier behaviour marked "up to
   0.7".
-- **Version claims elsewhere.** `README.md` and `docs/README.md` name 0.8.0-alpha.2 as the current
+- **Version claims elsewhere.** `README.md` and `docs/README.md` name 0.8.0-alpha.3 as the current
   pre-release and 0.5.4 as the latest release that is not a pre-release; the headers of the
   operations, types, renderer and architecture pages say which version they describe and where the
   later changes are listed. The operations reference gives `deleteChannel` as `{id, room}`.

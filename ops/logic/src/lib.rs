@@ -397,6 +397,9 @@ impl Host for Mover<'_> {
     fn get_view(&self, id: &str) -> Result<Value, String> {
         self.system.get_view(id)
     }
+    fn get_with_view(&self, id: &str, ends: &[&str]) -> Result<Value, String> {
+        self.system.get_with_view(id, ends)
+    }
     fn me(&self) -> Result<String, String> {
         self.system.me()
     }

@@ -2144,7 +2144,10 @@ impl Kinds {
 ///    ([`crate::seats::former_assignments`]); the holder holds the seat before its former
 ///    assignment ends, so no reader loses access in between.
 ///
-/// The update keeps exactly who reads: nobody loses reading, nobody gains it. A live
+/// The update keeps who reads: nobody loses reading through the seat, nobody gains it there. A
+/// `dms:sourceReader` outside a channel's room (on an update from before 0.7.0-alpha.12) becomes
+/// a `dms:reader` at its room, whose rights differ from those the old profile had in the version
+/// the update comes from ([`crate::seats::former_assignments`]). A live
 /// `dms:channelReader` at a channel's room keeps its rights, so converting it keeps who reads
 /// whenever the hook runs: on every activation and on every update to a higher version (also one
 /// that follows an update that stopped before it was done; the kernel does not run the hook for a

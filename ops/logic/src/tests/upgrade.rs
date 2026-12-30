@@ -4133,3 +4133,46 @@ fn a_refusal_in_a_pages_order_names_its_object() {
     assert_eq!(err["params"]["id"], "d3", "{err}");
     assert_eq!(err["params"]["step"], "channels", "{err}");
 }
+
+/// A position of 0.8.0-alpha.2 or earlier at `taskUnpackRecords` lay before `archiveHashes`,
+/// `openRuns`, `unpackPending` and `unpackLogs`, which follow it since 0.8.0-alpha.3: it goes on
+/// at the start of `archiveHashes` (or the next step the pass runs). A position of this version
+/// there says so and stays where it is.
+#[test]
+fn a_position_of_alpha_2_at_task_unpack_records_goes_on_at_archive_hashes() {
+    let c = Cursor::from_state(&json!({ "step": "taskUnpackRecords", "after": "u1", "pass": 1 })).unwrap();
+    let s = c.to_state();
+    assert_eq!((&s["step"], &s["after"]), (&json!("archiveHashes"), &Value::Null), "{s}");
+    let now = json!({ "step": "taskUnpackRecords", "after": "u1", "pass": 1, "unpackTasksLast": true });
+    assert_eq!(Cursor::from_state(&now).unwrap().to_state(), now);
+    // a later pass that runs none of the four steps goes on at the next one it runs
+    let c = Cursor::from_state(&json!({ "step": "taskUnpackRecords", "after": "u1", "pass": 2,
+                                        "steps": ["taskUnpackRecords", "taskMarks"] }))
+    .unwrap();
+    let s = c.to_state();
+    assert_eq!((&s["step"], &s["after"]), (&json!("taskUnpackRecords"), &Value::Null), "{s}");
+    // the mark belongs to taskUnpackRecords alone
+    for bad in [
+        json!({ "step": "mdplain", "after": null, "pass": 1, "unpackTasksLast": true }),
+        json!({ "step": "taskUnpackRecords", "after": null, "pass": 1, "unpackTasksLast": false }),
+    ] {
+        assert_eq!(Cursor::from_state(&bad), None, "{bad}");
+    }
+}
+
+/// The records of more than 200 documents of a page are asked for in queries of 200 documents.
+#[test]
+fn missing_records_asks_for_200_documents_per_query() {
+    let objects: Vec<Value> = (0..250).map(|i| doc(&format!("p{i:03}"), Some(PDF))).collect();
+    let f = tenant(objects, &[]);
+    upgrade_stock(&clerk(), &f, &json!({ "only": "missingRecords" })).unwrap();
+    let sizes: Vec<usize> = f
+        .queries
+        .borrow()
+        .iter()
+        .filter_map(|q| q.get("where").and_then(Value::as_str).map(String::from))
+        .filter(|w| w.starts_with("documentId in ("))
+        .map(|w| w.matches(", ").count() + 1)
+        .collect();
+    assert_eq!(sizes, vec![200, 50]);
+}

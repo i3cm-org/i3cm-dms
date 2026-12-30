@@ -1002,3 +1002,51 @@ fn a_reader_already_there_is_not_made_twice() {
     assert_eq!(out["readers"]["converted"], 1, "{out}");
     assert_eq!(f.ops(), vec![json!({ "op": "delete", "id": "asg-1" })]);
 }
+
+/// Holders the kernel would refuse a `dms:reader` (an invited agent's account, another module's
+/// agent or drone account, a seat group) or that the module cannot read get none: no order is
+/// sent for them (a refused order would abort the hook on every attempt), their source readers
+/// are kept with the reason; a `dms:reader` of a rule does not count as there already.
+#[test]
+fn a_source_reader_whose_holder_the_kernel_refuses_is_kept() {
+    let root = json!({ "id": "room-root", "types": [{ "type": "base:Room" }], "parts": [{ "type": "base:Room", "attributes": {} }], "references": {} });
+    let mut invited = carrier("a-inv", "base:AgentAccount");
+    invited["references"]["delegation"] = json!(["del-1"]);
+    let mut module_agent = carrier("a-mod", "base:AgentAccount");
+    module_agent["parts"] = json!([{ "type": "base:AgentAccount", "attributes": { "origin": "module:mail" } }]);
+    let mut seat_group = carrier("g-seat", "base:Group");
+    seat_group["parts"] = json!([{ "type": "base:Group", "attributes": { "seat": "readers" } }]);
+    let f = tenant(vec![
+        root,
+        invited,
+        module_agent,
+        seat_group,
+        carrier("a-ok", "base:Account"),
+        assignment("asg-1", "dms:sourceReader", "a-inv", "room-root", None),
+        assignment("asg-2", "dms:sourceReader", "a-mod", "room-root", None),
+        assignment("asg-3", "dms:sourceReader", "g-seat", "room-root", None),
+        assignment("asg-4", "dms:sourceReader", "a-ghost", "room-root", None),
+        assignment("asg-5", "dms:sourceReader", "a-ok", "room-root", None),
+        assignment("asg-r", "dms:reader", "a-ok", "room-root", Some("rule:dms:x")),
+    ]);
+    let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.5.3" }));
+    let r = &out["readers"];
+    assert_eq!(r["converted"], 1, "{out}");
+    assert_eq!(
+        r["kept"],
+        json!({ "invited": 1, "moduleAgent": 1, "seatGroup": 1, "unreadable": 1 }),
+        "{out}"
+    );
+    assert_eq!(r["keptAssignments"], json!(["asg-1", "asg-2", "asg-3", "asg-4"]), "{out}");
+    let ops = f.ops();
+    let creates: Vec<&Value> = ops.iter().filter(|o| o["op"] == "create").collect();
+    assert_eq!(creates.len(), 1, "{ops:?}");
+    let links: Vec<&str> = ops.iter().filter(|o| o["op"] == "link").filter_map(|o| o["to"].as_str()).collect();
+    assert_eq!(links, vec!["a-ok"], "a reader of a rule is not the module's: {ops:?}");
+    let deleted: Vec<&str> = ops
+        .iter()
+        .filter(|o| o["op"] == "delete")
+        .filter_map(|o| o["id"].as_str())
+        .collect();
+    assert_eq!(deleted, vec!["asg-5"], "{ops:?}");
+}

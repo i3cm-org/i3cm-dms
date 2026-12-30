@@ -599,7 +599,7 @@ impl Tally {
 /// objects to stop at, not of steps).
 /// `binder` and `at` (the position within a binder) and `deprecated` (the count of the
 /// assignments of the deprecated profiles) are accepted from earlier versions and passed over.
-const CURSOR_KEYS: [&str; 17] = [
+const CURSOR_KEYS: [&str; 18] = [
     "step",
     "after",
     "binder",
@@ -617,6 +617,7 @@ const CURSOR_KEYS: [&str; 17] = [
     "skip",
     "only",
     "deprecated",
+    "unpackTasksLast",
 ];
 
 /// Step names as JSON.
@@ -768,6 +769,11 @@ impl Cursor {
         }
         if let Some(st) = &self.steps {
             v["steps"] = step_names(st);
+        }
+        // since 0.8.0-alpha.3 `taskUnpackRecords` follows `unpackLogs`: a position there says so,
+        // so that one of an earlier version (before `archiveHashes`) is told apart
+        if self.step == Step::TaskUnpackRecords {
+            v["unpackTasksLast"] = json!(true);
         }
         if !self.open_steps.is_empty() {
             v["openSteps"] = step_names(&self.open_steps);
@@ -973,6 +979,26 @@ impl Cursor {
             skip,
             only,
         };
+        // a position of 0.8.0-alpha.2 or earlier at `taskUnpackRecords` lies before `archiveHashes`,
+        // `openRuns`, `unpackPending` and `unpackLogs`, which follow it since 0.8.0-alpha.3: the run
+        // goes on at the start of `archiveHashes` (or the next step after it the pass runs), so
+        // that none of them is passed over; `taskUnpackRecords` comes after them
+        match o.get("unpackTasksLast") {
+            None if c.step == Step::TaskUnpackRecords && removed.is_none() => {
+                c.step = Step::ArchiveHashes;
+                c.after = None;
+                if !c.runs(c.step) {
+                    let failure = c.failure.take();
+                    let next = c.next_step().unwrap_or(Step::Report);
+                    c = c.advance(next);
+                    c.failure = failure.filter(|f| c.until.as_ref().is_some_and(|u| u.id == f.id));
+                }
+                return Some(c);
+            }
+            None => {}
+            Some(Value::Bool(true)) if c.step == Step::TaskUnpackRecords => {}
+            Some(_) => return None,
+        }
         if removed.is_some() {
             // a pass left without steps goes to the report; a step the pass does not run to the
             // next one it runs, with the mark of a real failure still to write while the object
@@ -3108,8 +3134,8 @@ const RECORDS_PER_QUERY: usize = 200;
 fn with_records(system: &dyn Host, type_: &str, ids: &[&String]) -> Result<HashSet<String>, String> {
     let mut out = HashSet::new();
     for chunk in ids.chunks(RECORDS_PER_QUERY) {
-        // object ids are UUIDs; anything with a quote is asked for alone, by the step
-        let quoted: Vec<String> = chunk.iter().filter(|i| !i.contains('\'')).map(|i| crate::quote(i)).collect();
+        // object ids are UUIDs; the literal is escaped all the same
+        let quoted: Vec<String> = chunk.iter().map(|i| crate::quote(i)).collect();
         if quoted.is_empty() {
             continue;
         }
@@ -3186,19 +3212,14 @@ fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> 
     };
     // a record found for the page by `documentId`, else one linked at the document's end (a
     // record of an earlier version may lack `documentId`): asked only where the step would write
-    let has = |found: &HashSet<String>, end: &str| -> Result<bool, String> {
-        if found.contains(id) {
-            return Ok(true);
-        }
-        Ok(system.ends(id, end, 0, 1)?.as_array().is_some_and(|a| !a.is_empty()))
-    };
+    let has = |end: &str| -> Result<bool, String> { Ok(system.ends(id, end, 0, 1)?.as_array().is_some_and(|a| !a.is_empty())) };
     let wants_render = render && !run.with_render.contains(id);
     let wants_unpack = unpack && !run.with_unpack.contains(id);
     if !wants_render && !wants_unpack {
         return Ok(false);
     }
     let mut ops = vec![];
-    if wants_render && !has(&run.with_render, END_RENDER_RECORD)? {
+    if wants_render && !has(END_RENDER_RECORD)? {
         if has_type(view, RENDITION) {
             // step 1 brings it over
         } else if !has_text(view, TEXT_MD) {
@@ -3222,7 +3243,7 @@ fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> 
         }
     }
     // an archive without any unpacking state gets the work of 0.7.0 (a frozen one stays as it is)
-    if wants_unpack && !has(&run.with_unpack, END_UNPACK_RECORD)? {
+    if wants_unpack && !has(END_UNPACK_RECORD)? {
         if has_type(view, UNPACK) || attribute(view, DOCUMENT, "unpackState").is_some_and(|v| !v.is_null()) {
             // step 2 brings it over
         } else if let Some(sha) = crate::view::content_sha(view)

@@ -182,6 +182,9 @@ pub enum Unfit {
     /// The seat order went through, but the seat's holders, read again after it, do not name the
     /// holder: its assignment is not ended.
     NotSeated,
+    /// The account of another module's agent or drone (`origin` set): the kernel refuses a grant to
+    /// it (`grant.agent_reserved`), so a source reader it holds is not converted.
+    ModuleAgent,
 }
 
 /// What the upgrade hook did with the readers of earlier versions.
@@ -228,6 +231,7 @@ impl Unfit {
             Unfit::Invited => "invited",
             Unfit::SeatGroup => "seatGroup",
             Unfit::NotSeated => "notSeated",
+            Unfit::ModuleAgent => "moduleAgent",
         }
     }
 }
@@ -337,6 +341,40 @@ pub fn fit(system: &dyn Host, accounts: &dyn Host, holder: &str) -> Result<Resul
     let invited = !listed(&v, "delegation").is_empty()
         || (agent && !listed(&v, "sponsor").is_empty() && any_attribute(&v, "origin").and_then(Value::as_str).is_none_or(str::is_empty));
     Ok(if invited { Err(Unfit::Invited) } else { Ok(()) })
+}
+
+/// Whether the carrier `readers` may give `holder` an assignment of [`READER`] in the upgrade hook
+/// (a refused order aborts the whole hook, on every attempt, so the kernel's refusals are
+/// foreseen): a holder the carrier `system` reads that is a group that is no seat group or an
+/// account that is neither an invited agent's (`grant.reserved`, reason `delegated`; its old
+/// assignment cannot be ended either) nor the agent or drone account of a module
+/// (`grant.agent_reserved`). A deactivated account may hold it (an assignment is no seat): it held
+/// the old one.
+pub fn assignable(system: &dyn Host, holder: &str) -> Result<Result<(), Unfit>, String> {
+    let v = match system.get(holder) {
+        Ok(v) => v,
+        Err(e) if crate::is_not_found(&e) => return Ok(Err(Unfit::Unreadable)),
+        Err(e) => return Err(e),
+    };
+    let types = crate::view::type_names(&v);
+    let group = types.iter().any(|t| t == "base:Group");
+    let account = types.iter().any(|t| t.starts_with("base:") && t.ends_with("Account"));
+    if !group && !account {
+        return Ok(Err(Unfit::NoCarrier));
+    }
+    if group {
+        let seat = any_attribute(&v, "seat").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+        return Ok(if seat { Err(Unfit::SeatGroup) } else { Ok(()) });
+    }
+    let agent = types.iter().any(|t| t == "base:AgentAccount" || t == "base:DroneAccount");
+    let origin = any_attribute(&v, "origin").and_then(Value::as_str).unwrap_or("");
+    if !listed(&v, "delegation").is_empty() || (agent && !listed(&v, "sponsor").is_empty() && origin.is_empty()) {
+        return Ok(Err(Unfit::Invited));
+    }
+    if !origin.is_empty() {
+        return Ok(Err(Unfit::ModuleAgent));
+    }
+    Ok(Ok(()))
 }
 
 /// Whether account `holder` is deactivated, as `accounts` reads its part `base:Account` (an
@@ -564,7 +602,12 @@ pub fn former_assignments(
             // root: every document of the tenant); it becomes a reader at the same room, whatever
             // its holder (an assignment makes no seat, so nothing refuses a holder)
             if profile == SOURCE_READER && plain.contains(&room) {
-                convert.push((id.clone(), room, holder));
+                match assignable(system, &holder)? {
+                    Ok(()) => convert.push((id.clone(), room, holder)),
+                    // the kernel would refuse the reader assignment (and with it the hook): kept,
+                    // with its reason, for an administrator
+                    Err(why) => former.keep(&holder, why, Some(id)),
+                }
             } else {
                 former.left += 1;
             }
@@ -633,8 +676,8 @@ pub fn former_assignments(
     Ok(stopped.or_else(|| page.get("next").and_then(Value::as_str).map(String::from)))
 }
 
-/// Whether `holder` holds an assignment of [`READER`] at `room` (not frozen, that room alone, no
-/// `profileRooms`), read as the carrier `readers` at the holder's end `assignments`; a holder
+/// Whether `holder` holds an assignment of [`READER`] at `room` made by the module or by a person
+/// (not frozen, that room alone, no `profileRooms`), read as the carrier `readers` at the holder's end `assignments`; a holder
 /// the carrier does not read holds none it knows of.
 fn holds_reader(readers: &dyn Host, holder: &str, room: &str) -> Result<bool, String> {
     let v = match readers.get(holder) {
@@ -644,7 +687,11 @@ fn holds_reader(readers: &dyn Host, holder: &str, room: &str) -> Result<bool, St
     };
     for a in crate::view::all_ends(readers, holder, &v, END_ASSIGNMENTS)? {
         let Ok(av) = readers.get(&a) else { continue };
+        let origin = attribute(&av, ASSIGNMENT, "origin").and_then(Value::as_str).unwrap_or("");
+        // made by the module or by a person: one of a rule or an invited agent's copy may end
+        // without the module
         if attribute(&av, ASSIGNMENT, "profile").and_then(Value::as_str) == Some(READER)
+            && (origin.is_empty() || origin == ORIGIN)
             && !attribute(&av, ASSIGNMENT, "profileRooms").and_then(Value::as_bool).unwrap_or(false)
             && !crate::view::is_frozen(&av)
             && crate::view::rooms_of(&av) == [room.to_string()]

@@ -38,8 +38,9 @@ current state is:
   granted directly by an administrator (`POST /v1/rooms/{id}/seats/einvoice/holders`).
 - **`createChannel`** creates the room with `kind: "dms:channel"`. **`upgradeChannels`** (the
   lifecycle hook, on `activate` and `upgrade`) brings the readers of 0.7 over to the seat after
-  the phase that makes scan sources channels. Its rule: **the update keeps exactly who reads,
-  nobody loses reading, nobody gains it.** Under 0.7 only an assignment made a reader read; a
+  the phase that makes scan sources channels. Its rule: **the update keeps exactly who reads at
+  a channel's room, nobody loses reading, nobody gains it**; a `dms:sourceReader` elsewhere
+  becomes a `dms:reader`, whose rights differ by the version it comes from (below). Under 0.7 only an assignment made a reader read; a
   link at `channelReaders` or an entry of a former list granted nothing. A live
   `dms:channelReader` keeps its rights, so the hook converts it whenever it runs: on `activate`
   and on every `upgrade` (the kernel runs `upgrade` only for a higher version, not for a sync of
@@ -73,9 +74,16 @@ current state is:
     one there already), and the old one ends afterwards in the page's order of `readers`; counted
     as `converted`, the first 50 old ids as `convertedAssignments`. Up to 0.7.0-alpha.11 such an
     assignment read documents, images and scan sources at its room (at the root: every one in the
-    tenant); `dms:reader` reads the same and binders there as well. The holder is not checked as
-    for the seat (an assignment is no seat): a deactivated account gets it too, as it held the old
-    one. Up to 0.8.0-alpha.2 these were left and read nothing under 0.8. Any other assignment is
+    tenant). `dms:reader` reads documents, images, scan sources and binders; the old profile read
+    documents, images and scan sources under 0.5 and 0.6 (binders are new), and documents,
+    images, channels, channel faults and refused cases from 0.7.0-alpha.3 to 0.7.0-alpha.11 (scan
+    sources and binders are new; channels, channel faults and refused cases are no longer read
+    through it). The holder is checked for what the kernel would refuse (a refused order aborts
+    the hook on every attempt), not as for the seat: one the carrier `system` cannot read, an
+    invited agent's account, another module's agent or drone account (`origin` set) and a seat
+    group are kept with the reason (`unreadable`, `invited`, `moduleAgent`, `seatGroup`); a
+    deactivated account gets it, as it held the old one. A `dms:reader` of the holder at the room
+    made by the module or by hand counts as there already. Up to 0.8.0-alpha.2 these were left and read nothing under 0.8. Any other assignment is
     left and counted: one of another origin, with more than one room, at a frozen room, a
     `dms:channelReader` outside a channel's room, and every `dms:sourceReader` on an activation or
     an update from 0.7.0-alpha.12 on (the profile has had no rights since).

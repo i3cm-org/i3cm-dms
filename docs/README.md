@@ -1,6 +1,6 @@
 # Documentation
 
-Where to start, by what you want to do. The current module version is 0.8.0-alpha.2, a pre-release
+Where to start, by what you want to do. The current module version is 0.8.0-alpha.3, a pre-release
 that requires kernel 0.13.0-beta.5 or later and the module `tasks` 0.7.0-alpha.11 or later; the
 latest release that is not a pre-release is 0.5.4, which requires kernel 0.12.4 or later. Each page
 names in its header the version it describes; what came later is marked "since" with its version. Module

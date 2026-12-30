@@ -206,7 +206,8 @@ readers and documents stay as they are.
    invited seats no one. `channelReaders` shows the seat's holders and cannot be linked any more.
    Up to 0.7 readers were linked at `channelReaders` and the module's carrier `readers` made
    assignments of `dms:channelReader`. The update to 0.8 seats them by itself (lifecycle hook
-   `upgradeChannels`) and keeps exactly who reads: nobody loses reading, nobody gains it. Every
+   `upgradeChannels`) and keeps exactly who reads at a channel's room: nobody loses reading,
+   nobody gains it (a `dms:sourceReader` elsewhere becomes a `dms:reader`, see below). Every
    holder of an assignment of `dms:channelReader` (made by the module or by hand) at the
    channel's room holds the seat afterwards (on an update from a version before 0.7.0-alpha.12
    also of `dms:sourceReader` made by the module or by hand, which granted reading to every
@@ -237,9 +238,15 @@ readers and documents stay as they are.
    room, made by the module or by hand, for example by hand at the root under 0.5, where it read
    every document of the tenant) becomes, on an update from a version before 0.7.0-alpha.12 (since
    0.8.0-alpha.3), an assignment of `dms:reader` of the same holder at the same room, then the old
-   one ends: the holder reads what it read before (documents, images and scan sources there),
-   and binders there as well. A deactivated account gets it too, as it held the old one. A frozen
-   assignment, one of another origin and one at a frozen room are left. Up to 0.8.0-alpha.2 these
+   one ends. `dms:reader` reads documents, images, scan sources and binders there. Coming from 0.5
+   or 0.6 (the old profile read documents, images and scan sources) the holder gains binders;
+   coming from 0.7.0-alpha.3 to 0.7.0-alpha.11 (it read documents, images, channels, channel faults
+   and refused cases) it gains scan sources and binders and no longer reads channels, channel
+   faults and refused cases through it: assign what it needs. A deactivated account gets it too,
+   as it held the old one. Kept with the reason, for you: a holder the module cannot read, an
+   invited agent's account, another module's agent or drone account and a seat group (the kernel
+   would refuse them the assignment). A frozen assignment, one of another origin and one at a
+   frozen room are left. Up to 0.8.0-alpha.2 these
    assignments were left and granted nothing under 0.8: after such an update, check for
    `dms:sourceReader` still there and assign `dms:reader` (or seat the holder) by hand.
 3. The importer agent gets `dms:importer` and calls `import` with `channel` set to the id of the

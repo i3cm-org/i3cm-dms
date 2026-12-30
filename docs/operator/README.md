@@ -208,7 +208,8 @@ compartments (none are declared; the kernel adds compartment backfill in 0.13.0-
 
 The readers of channels move from assignments to the seat `readers` of each channel's room by
 themselves, in the lifecycle hook `upgradeChannels` (no call of `upgradeStock` needed for them).
-**The rule: the update keeps exactly who reads; nobody loses reading, nobody gains it.** The room
+**The rule: the update keeps exactly who reads at a channel's room; nobody loses reading, nobody
+gains it** (a `dms:sourceReader` elsewhere becomes a `dms:reader`, below). The room
 of every channel the module made gets the kind `dms:channel`; every holder of an assignment of
 `dms:channelReader` (made by the module or by hand) at the room is seated, and those assignments
 end after the seat is held. A `dms:sourceReader` (made by the module or by hand) is converted the
@@ -216,8 +217,15 @@ same way only on an update from a version before 0.7.0-alpha.12; since that vers
 has no rights, so its holders do not read through it and are left as they are. On such an update
 (since 0.8.0-alpha.3) a `dms:sourceReader` outside a channel's room (the root, the module room,
 another room; under 0.5 one at the root read every document) becomes a `dms:reader` of the same
-holder at the same room before it ends, so its holder keeps reading there (binders included);
-up to 0.8.0-alpha.2 such assignments were left and granted nothing under 0.8. Readers keep reading
+holder at the same room before it ends, so its holder keeps reading documents and images there;
+`dms:reader` also reads scan sources and binders, and no channels, channel faults or refused
+cases (which the old profile read from 0.7.0-alpha.3 to 0.7.0-alpha.11). Holders the kernel would
+refuse the assignment (an invited agent's or another module's agent account, a seat group, one
+the module cannot read) keep the old one, counted by reason. Up to 0.8.0-alpha.2 such
+assignments were left and granted nothing under 0.8.
+
+**A `next` saved by 0.8.0-alpha.2 or earlier at `taskUnpackRecords`** goes on at
+`archiveHashes` under 0.8.0-alpha.3, so that the steps that now come before it run. Readers keep reading
 throughout; groups stay groups. Under 0.7 a link at `channelReaders`, or an entry of a scan
 source's former list, granted nothing by itself: a reader named only so is not seated. **Before
 the update, review the channels' readers:** a reader linked at a channel without a reader
