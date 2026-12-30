@@ -39,7 +39,7 @@ earlier kernel refuses the package with `module.kernel_too_old`) and the module 
 `i3cm:module@0.13.0` (see [docs/operator/README.md](docs/operator/README.md)); the latest
 release that is not a pre-release is 0.5.4, which requires kernel 0.12.4 or later (the versions
 since, up to 0.8.0-alpha.2, are pre-releases). The release 0.4.3 runs on kernel 0.11.3
-only, and 0.4.3 does not load on kernel 0.12. What is still planned is listed in [docs/planned.md](docs/planned.md),
+only, and 0.4.3 does not load on kernel 0.12. The plan for 0.5 and 0.6 (historical, see the CHANGELOG for what was built) is in [docs/planned.md](docs/planned.md),
 the changes in [CHANGELOG.md](CHANGELOG.md).
 
 The module requires `base`, is mandatory (every tenant has it) and owns three
@@ -65,7 +65,7 @@ The reference documentation is in [docs/](docs/README.md):
 | [operator/README.md](docs/operator/README.md) | versions, installing, running |
 | [tenant-admin/README.md](docs/tenant-admin/README.md) | profiles, channels and scanners, rooms |
 | [decisions/](docs/decisions/README.md) | why the module is built this way |
-| [planned.md](docs/planned.md) | what is still to come for kernel 0.12 |
+| [planned.md](docs/planned.md) | the plan for 0.5 and 0.6 (historical) |
 | [CHANGELOG.md](CHANGELOG.md) | changes per version |
 
 ## At a glance

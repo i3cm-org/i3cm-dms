@@ -28,6 +28,9 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   pre-release and 0.5.4 as the latest release that is not a pre-release; the headers of the
   operations, types, renderer and architecture pages say which version they describe and where the
   later changes are listed. The operations reference gives `deleteChannel` as `{id, room}`.
+- `planned.md` is marked as the historical plan for 0.5 and 0.6; the CHANGELOG says what each
+  version brings. `deleteChannel` is documented to still end the reader assignments the update
+  kept at a channel's room.
 
 ## 0.8.0-alpha.2 (2026-12-29)
 

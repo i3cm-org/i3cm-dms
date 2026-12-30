@@ -1,8 +1,9 @@
 # Planned: the module on kernel 0.12
 
-> **Status: in progress.** Except the rows marked done below, nothing on this page is built yet.
-> The released module is 0.5.4 for kernel 0.12.4 or later, which the
-> other pages describe (0.4.3 for kernel 0.11.3 is the tag `v0.4.3`). **Version 0.5 holds the steps marked done below;** the steps marked for
+> **Status: historical plan for 0.5 and 0.6; not kept up to date since.** Much of what it lists as
+> planned has since been built; the CHANGELOG is authoritative for what each version brings (the
+> current version is 0.8.0-alpha.2 for kernel 0.13.0-beta.5 or later). At the time of writing the
+> released module was 0.5.4 for kernel 0.12.4 or later (0.4.3 for kernel 0.11.3 is the tag `v0.4.3`). **Version 0.5 holds the steps marked done below;** the steps marked for
 > 0.6.0 are planned for that version. Version 0.5 runs on kernel 0.12.4 or later only, and a tenant
 > moves to it in one step. Open questions are marked and collected at the end.
 

@@ -1,9 +1,9 @@
 # Types, named filters and views
 
-> Describes module 0.5.4 (requires kernel 0.12.4 or later); changes since are marked "since"
-> with their version and listed in [../../CHANGELOG.md](../../CHANGELOG.md). The current version is
+> Describes module 0.5.4 (requires kernel 0.12.4 or later); not every later change is worked
+> in (some are marked "since" with their version); all are listed in [../../CHANGELOG.md](../../CHANGELOG.md). The current version is
 > 0.8.0-alpha.2 (requires kernel 0.13.0-beta.5 or later); where this page and its code differ, the
-> code decides. What is still to come is in [../planned.md](../planned.md).
+> code decides. The plan for 0.5 and 0.6 (historical) is in [../planned.md](../planned.md).
 
 The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documents.ts`, profiles, filters, operations and hooks in `i3cm/module.ts`, views in `i3cm/aspects/documents.ts`, texts in `i3cm/i18n/`, the UI template in `i3cm/ui/dms.html`.
 
