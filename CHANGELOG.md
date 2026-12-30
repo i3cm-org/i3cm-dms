@@ -43,7 +43,11 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   a call count from when its page arrived, with 6.5 s in all, pages included (no further page is
   read when the last one would take the call past that); up to 0.8.0-alpha.2 they counted from
   the call's start, so a search of 3 s on a large stock (the filter of `channels` on a stock of
-  mails) left a call a handful of documents. These steps read pages of 500 instead of 50.
+  mails) left a call a handful of documents. These steps read pages of 500 instead of 50. The
+  write window shrinks as the read time grows (`min(3 s, (8 s - read time) / 2)`), so that the
+  kernel keeps time for the filing rule and its hooks after the module returns; the first page of
+  another step is read only within 3 s of the call's start; `channels` and `rooms` start at most
+  500 movements per call, and `channels` links at most 75 documents after a search of 2 s or more.
 - **A `next` of 0.8.0-alpha.2 or earlier at `taskUnpackRecords`** goes on at the start of
   `archiveHashes`, so that the four steps that now come before `taskUnpackRecords` are not passed
   over; a position of this version there carries `unpackTasksLast`.

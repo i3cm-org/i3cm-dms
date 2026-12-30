@@ -2559,9 +2559,16 @@ of the document whose operation the kernel names (`op_index`; without it, the
 first queued), handled as a failed write of that document alone.
 
 **Time.** A call ends after 4 s (in the steps that page on with the time and in
-`missingRecords`: 3 s counted from when their pages arrived, since 0.8.0-alpha.3,
-and 6.5 s in all, pages included, no further page read when the last one would
-take the call past that; up to 0.8.0-alpha.2 3 s from the start, so a search
+`missingRecords`: since 0.8.0-alpha.3 the writes get 3 s counted from when their
+pages arrived, less when the pages were slow (`min(3 s, (8 s - read time) / 2)`,
+at least 0.5 s, so that the kernel keeps time within its 10 s for the filing
+rule and the transaction hooks after the module returns), and 6.5 s in all,
+pages included; the first page of another step is read only within 3 s of the
+call's start, a further page of the same step only when the last one, as long
+again, would not take the call past 6.5 s; `channels` and `rooms` start at most
+500 movements per call (a document and each part and image moved along; a
+document that would pass it waits for the next call), and `channels` links at
+most 75 documents in a call whose search took 2 s or more; up to 0.8.0-alpha.2 3 s from the start, so a search
 that took 3 s on a large stock left a call a handful of documents; where the
 host has a clock) once it has
 handled an object or read a page, also when the pages found nothing to do; the

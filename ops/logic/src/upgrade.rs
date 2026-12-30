@@ -327,6 +327,32 @@ pub const PAGING_MILLIS: u64 = 3000;
 /// leave a call a handful of objects.
 pub const CALL_MILLIS: u64 = 6500;
 
+/// The span, in milliseconds, that the module's reading and writing of a call of a paging step
+/// share with the kernel's work after the module returns, within the kernel's deadline of 10 s for
+/// the call: the filing rule places each linked document (and the kernel its parts and images),
+/// and the transaction hooks (`checkArchives`) run over the order. The write window is
+/// `min(PAGING_MILLIS, (AFTER_WORK_SPAN - read time) / 2)`: the slower the pages were to read,
+/// the shorter the writes, so that about as much time as the writes took is left for the kernel's
+/// work on them. With a search of 3 s: writes up to 2.5 s, the module returns at about 5.5 s, and
+/// some 4.5 s remain for the kernel.
+pub const AFTER_WORK_SPAN: u64 = 8000;
+
+/// The shortest write window of a paging step, in milliseconds, however slow its pages were.
+pub const MIN_WRITE_MILLIS: u64 = 500;
+
+/// Movements (a document placed or linked, and each part or image moved along) the steps
+/// `channels` and `rooms` start per call: the kernel carries them out after the module returns,
+/// beside the filing rule. A document whose followers would pass it waits for the next call (one
+/// alone always goes, up to [`MAX_PARTS_PLACED`]).
+pub const MOVES_PER_CALL: u64 = 500;
+
+/// Documents the step `channels` links per call once its search took [`SLOW_READ_MILLIS`] or more:
+/// each link starts the filing rule after the module returns.
+pub const LINKS_PER_SLOW_CALL: u64 = 75;
+
+/// The read time from which a call of `channels` counts as slow ([`LINKS_PER_SLOW_CALL`]).
+pub const SLOW_READ_MILLIS: u64 = 2000;
+
 /// Failure marks read per call in the step that reports them ([`Step::Report`]).
 pub const MARKS_PER_REPORT_CALL: usize = 1000;
 
@@ -1532,6 +1558,8 @@ pub struct Run {
     deleted: HashSet<String>,
     /// The id of the module room, once read in this call (`Some(None)`: the module has none).
     module_room: Option<Option<String>>,
+    /// Movements the steps `channels` and `rooms` started in this call ([`MOVES_PER_CALL`]).
+    call_moves: u64,
 }
 
 /// The writes of one object queued for the order of a page.
@@ -1667,6 +1695,11 @@ fn fits(system: &dyn Host, run: &mut Run, id: &str, view: &Value, room: &str) ->
         run.defer = true;
         return Ok(None);
     }
+    // the movements of the call: one that would pass [`MOVES_PER_CALL`] waits for the next call
+    if run.call_moves + 1 + n > MOVES_PER_CALL && run.section_used > 0 {
+        run.defer = true;
+        return Ok(None);
+    }
     // the module room, read once per call
     if run.module_room.is_none() {
         run.module_room = Some(system.rooms()?.get(crate::MODULE_ROOM).and_then(Value::as_str).map(String::from));
@@ -1718,7 +1751,9 @@ fn fits(system: &dyn Host, run: &mut Run, id: &str, view: &Value, room: &str) ->
         }
     }
     run.close = n > PARTS_ALONE;
-    Ok(Some((n.max(ops.len() as u64 / 2), ops)))
+    let n = n.max(ops.len() as u64 / 2);
+    run.call_moves += 1 + n;
+    Ok(Some((n, ops)))
 }
 
 /// What the last answer of a run reports: the final marks counted, what the last pass left open,
@@ -2229,19 +2264,31 @@ fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Opt
         if step == Step::MovedDocuments {
             elapsed >= crate::follow::FOLLOW_MILLIS
         } else if paging(step) {
-            elapsed.saturating_sub(reading.get()) >= PAGING_MILLIS || elapsed >= CALL_MILLIS
+            let window = PAGING_MILLIS
+                .min(AFTER_WORK_SPAN.saturating_sub(reading.get()) / 2)
+                .max(MIN_WRITE_MILLIS);
+            elapsed.saturating_sub(reading.get()) >= window || elapsed >= CALL_MILLIS
         } else {
             elapsed >= SECTION_MILLIS
         }
     };
-    // before a further page of a paging step: one that would take the call past [`CALL_MILLIS`],
-    // as long as the last one took, is left to the next call
+    // the step of the last page read: the read time of a page says nothing about another step's
+    let page_step: std::cell::Cell<Option<Step>> = std::cell::Cell::new(None);
+    // before a page of a paging step: the first page of a step is read only while the call is
+    // within [`PAGING_MILLIS`] (its search may take seconds, whatever the last step's took); a
+    // further page of the same step only when it would not take the call past [`CALL_MILLIS`],
+    // as long as the last one took
     let no_room = |step: Step| {
         paging(step)
             && began.is_some_and(|b| {
-                system
-                    .millis()
-                    .is_some_and(|n| n.saturating_sub(b) + last_page.get() >= CALL_MILLIS)
+                system.millis().is_some_and(|n| {
+                    let elapsed = n.saturating_sub(b);
+                    if page_step.get() == Some(step) {
+                        elapsed + last_page.get() >= CALL_MILLIS
+                    } else {
+                        elapsed >= PAGING_MILLIS
+                    }
+                })
             })
     };
     // pages read in this call: a call that read a page ends once its time is up, also when the
@@ -2320,8 +2367,13 @@ fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Opt
             reading.set(reading.get() + took);
             last_page.set(took);
         }
+        page_step.set(Some(cursor.step));
         for id in &ids {
             if used >= docs || (used > 0 && (md_bytes >= bytes || (!free.contains(id) && late(cursor.step)))) {
+                return Ok(Some(cursor));
+            }
+            // a slow search leaves the kernel less time for the filing rule of the links
+            if cursor.step == Step::Channels && reading.get() >= SLOW_READ_MILLIS && run.report.channels_linked >= LINKS_PER_SLOW_CALL {
                 return Ok(Some(cursor));
             }
             let mark = marks.get(id);

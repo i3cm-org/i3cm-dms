@@ -3894,9 +3894,12 @@ fn channels_and_rooms_write_in_orders_of_25() {
         *v = many_parts(v.clone(), 40, None);
     }
     let f = tenant(objects, &[]);
-    upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap();
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap();
     let sizes: Vec<usize> = f.orders.borrow().iter().map(|o| o.as_array().unwrap().len()).collect();
-    assert_eq!(sizes, vec![3; 10], "{sizes:?}");
+    // and a call starts at most 500 movements: 12 documents of 41 (the 13th would pass it)
+    assert_eq!(sizes, vec![3; 4], "{sizes:?}");
+    assert_eq!(out["channels"]["linked"], 12, "{out}");
+    assert_eq!(out["next"]["after"], "d11", "{out}");
 }
 
 /// The calls of the steps `channels` and `rooms` end with their time between their orders, and
@@ -4193,7 +4196,8 @@ fn a_slow_search_still_leaves_a_call_its_writes() {
     f.query_ms = 3000;
     let out = upgrade_stock(&clerk(), &f, &json!({ "only": "channels" })).unwrap();
     let linked = out["channels"]["linked"].as_u64().unwrap();
-    assert!((50..400).contains(&linked), "{out}");
+    // a slow search: at most 75 links, for the filing rule after the module returns
+    assert_eq!(linked, 75, "{out}");
     assert_eq!(out["next"]["after"], format!("d{:03}", linked - 1), "{out}");
     // one page of the search, of 500
     let pages: Vec<Value> = f
@@ -4209,5 +4213,41 @@ fn a_slow_search_still_leaves_a_call_its_writes() {
     assert!(f.clock.get().unwrap() < 9000, "{:?}", f.clock.get());
     apply(&mut f);
     let again = upgrade_stock(&clerk(), &f, &json!({ "next": out["next"] })).unwrap();
-    assert!(again["channels"]["linked"].as_u64().unwrap() >= 50, "{again}");
+    assert_eq!(again["channels"]["linked"], 75, "{again}");
+}
+
+/// A call that is past 3 s when a step ends does not start the search of the next paging step:
+/// that search may take seconds whatever the last step's pages took.
+#[test]
+fn a_call_past_its_time_starts_no_search_of_another_step() {
+    let mut objects = vec![];
+    for i in 0..10 {
+        objects.push(doc(&format!("d{i}"), Some(PDF)));
+        objects.push(record(
+            &format!("rr{i}"),
+            "dms:RenderRecord",
+            json!({ "documentId": format!("d{i}"), "mediaType": PDF, "hasMd": false, "mdTries": 0 }),
+        ));
+    }
+    objects.push(doc("z1", Some(ZIP)));
+    objects.push(record(
+        "ur1",
+        "dms:UnpackRecord",
+        json!({ "documentId": "z1", "unpackParts": 0, "unpackBytes": 0, "unpackTries": 0 }),
+    ));
+    let mut f = tenant(objects, &[]);
+    f.clock.set(Some(0));
+    f.tick_ms = 150;
+    f.query_ms_for = vec![("@dms:upgradeInputRender".into(), 2000), ("@dms:upgradeInputUnpack".into(), 3000)];
+    let out = upgrade_stock(&clerk(), &f, &json!({ "only": "inputSha256" })).unwrap();
+    assert_eq!(out["inputSha256"]["renderRecords"], 10, "{out}");
+    assert_eq!(out["next"]["step"], "inputUnpackRecords", "{out}");
+    let unpack = f
+        .queries
+        .borrow()
+        .iter()
+        .filter(|q| q["where"] == "@dms:upgradeInputUnpack")
+        .count();
+    assert_eq!(unpack, 0, "no search of the next step past 3 s");
+    assert!(f.clock.get().unwrap() < 6500, "{:?}", f.clock.get());
 }
