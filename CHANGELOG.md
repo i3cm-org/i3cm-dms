@@ -4,9 +4,11 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
-## Unreleased
+## 0.8.0-alpha.3 (2026-12-30)
 
-### 0.8.0-alpha.3: stock upgrade on large mail stocks, readers from 0.5
+Stock upgrade on large mail stocks, readers from 0.5.
+
+### Fixed
 
 - **`missingRecords` gets through a page per call.** Since 0.8.0-alpha.2 the step read its page
   of up to 500 documents with references, so the kernel read every end of every document (with
