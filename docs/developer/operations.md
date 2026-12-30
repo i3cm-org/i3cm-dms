@@ -2407,7 +2407,7 @@ The steps, in this order:
    0.6.0-alpha.3 it was left and counted as `leftClosed`). Marks accepted with
    `acceptFailure` are not in the step. Adopted
    channels are looked at and get none. The lifecycle hook writes no tasks.
-12a. **Archive hashes** (since 0.7.0, between `taskUnpackRecords` and `taskMarks`, `dms:upgradeArchiveHashes`). Each part
+12a. **Archive hashes** (since 0.7.0, between `taskRenderRecords` and `taskUnpackRecords`; up to 0.8.0-alpha.2 between `taskUnpackRecords` and `taskMarks`, so that records 12b to 12d deleted got a task first; `dms:upgradeArchiveHashes`). Each part
    that is not frozen and has no `archiveSha256` gets the hash of its archive's
    current content where the archive's unpacking record tells that the part
    belongs to it (the record's work on the current content, and the part made

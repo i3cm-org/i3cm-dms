@@ -2352,8 +2352,8 @@ fn the_step_tasks_gives_open_objects_their_task_once() {
     let (out, _, _) = upgrade_all(&mut f);
     assert_eq!(
         out["tasks"],
-        json!({ "channels": 4, "renderRecords": 1, "unpackRecords": 1, "marks": 1,
-                "attached": 4, "updated": 1, "detached": 0, "foreign": 1, "blocked": 0, "denied": 0 })
+        json!({ "channels": 4, "renderRecords": 1, "unpackRecords": 0, "marks": 1,
+                "attached": 3, "updated": 1, "detached": 0, "foreign": 1, "blocked": 0, "denied": 0 })
     );
     let task = |id: &str| {
         f.views[id]["parts"]
@@ -2386,8 +2386,8 @@ fn the_step_tasks_gives_open_objects_their_task_once() {
         )
     );
     assert_eq!(task("rr2"), None, "a PDF's text layer hands on to docling");
-    // the unpacking record given up got its task, and went (its document is gone) in the steps of
-    // 0.7.0, the task part with it
+    // the unpacking record given up went (its document is gone) in the steps of 0.7.0, before the
+    // step that would give it a task
     assert!(!f.views.contains_key("ur1"));
     assert_eq!(
         task("uf1"),
@@ -2999,7 +2999,9 @@ fn only_runs_no_step_of_the_unpacking() {
     let steps: Vec<&str> = crate::upgrade::Step::ALL.iter().map(|s| s.name()).collect();
     let at = |n: &str| steps.iter().position(|s| *s == n).unwrap();
     assert!(
-        at("taskUnpackRecords") < at("archiveHashes") && at("unpackLogs") < at("taskMarks"),
+        at("taskRenderRecords") < at("archiveHashes")
+            && at("unpackLogs") < at("taskUnpackRecords")
+            && at("taskUnpackRecords") < at("taskMarks"),
         "{steps:?}"
     );
 }
@@ -3557,15 +3559,31 @@ fn skip_and_only_take_every_step() {
 }
 
 /// The step `missingRecords` goes through every document with content and decides per document,
-/// from the views its page brings (no read per document): one that needs nothing (a text
-/// document with `md`, an archive with its log, a PDF with a record at its end) asks the kernel
-/// no query for its records.
+/// from the views its page brings (without references, no read per document): one that needs
+/// nothing (a text document with `md`, an archive with its log) is in no query; the records of the
+/// others are asked for by `documentId` for the whole page at once, and a document still without
+/// one at its end only (a record of an earlier version may lack `documentId`).
 #[test]
-fn missing_records_asks_no_query_for_a_document_that_needs_nothing() {
+fn missing_records_asks_for_the_records_of_a_page_at_once() {
     let zip = attached(doc("z1", Some(ZIP)), "dms:UnpackLog", json!({ "sha256": "sha-z1", "partCount": 3 }));
     let mut linked = doc("p0", Some(PDF));
     linked["references"]["renderRecord"] = json!(["rr-p0"]);
-    let f = tenant(vec![doc("t1", Some("text/plain")), zip, linked, doc("p1", Some(PDF))], &["t1"]);
+    let with_record = record(
+        "rr-p2",
+        "dms:RenderRecord",
+        json!({ "documentId": "p2", "mediaType": PDF, "hasMd": false, "mdTries": 0 }),
+    );
+    let mut f = tenant(
+        vec![
+            doc("t1", Some("text/plain")),
+            zip,
+            linked,
+            doc("p1", Some(PDF)),
+            doc("p2", Some(PDF)),
+            with_record,
+        ],
+        &["t1"],
+    );
     let out = upgrade_stock(&clerk(), &f, &json!({ "only": "missingRecords" })).unwrap();
     assert_eq!(out["missingRecords"]["render"], 1, "{out}");
     let asked: Vec<String> = f
@@ -3575,9 +3593,13 @@ fn missing_records_asks_no_query_for_a_document_that_needs_nothing() {
         .filter_map(|q| q.get("where").and_then(Value::as_str).map(String::from))
         .filter(|w| w.starts_with("documentId"))
         .collect();
-    assert_eq!(asked, vec!["documentId = 'p1'".to_string()], "{asked:?}");
-    let gets = f.trace.borrow().iter().filter(|r| r.starts_with("get ")).count();
-    assert_eq!(gets, 0, "the page brings the views: {:?}", f.trace.borrow());
+    assert_eq!(asked, vec!["documentId in ('p0', 'p1', 'p2')".to_string()], "{asked:?}");
+    let trace = f.trace.borrow().clone();
+    // the page brings the views; the host reads only a document whose end lists a record
+    let gets: Vec<&String> = trace.iter().filter(|r| r.starts_with("get ")).collect();
+    assert_eq!(gets, vec!["get p0"], "{trace:?}");
+    let ends: Vec<&String> = trace.iter().filter(|r| r.starts_with("ends ")).collect();
+    assert_eq!(ends, vec!["ends p0 renderRecord", "ends p1 renderRecord"], "{trace:?}");
     let page = f
         .queries
         .borrow()
@@ -3585,7 +3607,41 @@ fn missing_records_asks_no_query_for_a_document_that_needs_nothing() {
         .find(|q| q["where"] == "@dms:upgradeMissingRecord")
         .cloned()
         .unwrap();
-    assert_eq!(page["references"], true, "{page}");
+    assert!(page.get("references").is_none(), "no references for the page: {page}");
+    apply(&mut f);
+    assert_eq!(records_of(&f, "p1"), 1);
+}
+
+/// A call whose page took its time still gets through the documents of the page that need
+/// nothing (a stock of mails): it does not end after the first one.
+#[test]
+fn missing_records_gets_through_a_slow_page() {
+    let mut objects: Vec<Value> = (0..300).map(|i| doc(&format!("m{i:03}"), Some(MAIL))).collect();
+    objects.push(doc("p1", Some(PDF)));
+    let mut f = tenant(objects, &[]);
+    f.clock.set(Some(0));
+    // every reading of the clock is past the call's time
+    f.tick_ms = 5000;
+    let next = json!({ "step": "missingRecords", "after": null, "pass": 1, "only": "missingRecords" });
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": next })).unwrap();
+    // the mails of the page are through; the PDF, which writes, waits for the next call
+    assert_eq!(out["next"]["after"], "m299", "{out}");
+    assert_eq!(out["missingRecords"]["render"], 0, "{out}");
+    let out = upgrade_stock(&clerk(), &f, &json!({ "next": out["next"] })).unwrap();
+    assert_eq!(out["missingRecords"]["render"], 1, "{out}");
+}
+
+/// The unpacking records that `openRuns`, `unpackPending` and `unpackLogs` delete get no task
+/// first: the step `taskUnpackRecords` runs after them.
+#[test]
+fn records_the_run_deletes_get_no_task_first() {
+    let mut f = types_stock();
+    f.views.get_mut("u3").unwrap()["parts"][0]["attributes"]["unpackTries"] = json!(3);
+    sync(&mut f);
+    let (out, _, _) = upgrade_all(&mut f);
+    assert_eq!(out["tasks"]["unpackRecords"], 0, "{out}");
+    assert_eq!(out["tasks"]["attached"], 0, "{out}");
+    assert!(!f.views.contains_key("u3"));
 }
 
 /// A call that has read a page ends once its time is up, also when the pages found nothing to

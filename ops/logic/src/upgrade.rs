@@ -108,8 +108,10 @@
 //!     (`denied`) are left and counted. A task of the module closed under an earlier version of
 //!     `tasks` is opened again (`updated`). Objects stay in the step's search while they are open; those whose task is in step write nothing.
 //!
-//! 11a.–11d. run between [`Step::TaskUnpackRecords`] and [`Step::TaskMarks`], after every step
-//!     that reads unpacking records.
+//! 11a.–11d. run between [`Step::TaskRenderRecords`] and [`Step::TaskUnpackRecords`], after every
+//!     step that reads unpacking records; since 0.8.0-alpha.3 [`Step::TaskUnpackRecords`] follows
+//!     them, so that only the unpacking records they leave (of frozen documents, or referenced) get
+//!     a task (before, records the next steps deleted got one first).
 //! 11a. **Archive hashes** ([`Step::ArchiveHashes`], since 0.7.0): each part that is not frozen gets
 //!     `archiveSha256`, the hash of the archive's content it belongs to, where the archive's
 //!     record tells it (see [`archive_hash`]); `archiveRun` is ended.
@@ -386,11 +388,11 @@ pub enum Step {
     ChannelFaults,
     TaskChannels,
     TaskRenderRecords,
-    TaskUnpackRecords,
     ArchiveHashes,
     OpenRuns,
     UnpackPending,
     UnpackLogs,
+    TaskUnpackRecords,
     TaskMarks,
     Report,
 }
@@ -414,11 +416,11 @@ impl Step {
         Step::ChannelFaults,
         Step::TaskChannels,
         Step::TaskRenderRecords,
-        Step::TaskUnpackRecords,
         Step::ArchiveHashes,
         Step::OpenRuns,
         Step::UnpackPending,
         Step::UnpackLogs,
+        Step::TaskUnpackRecords,
         Step::TaskMarks,
         Step::Report,
     ];
@@ -1486,6 +1488,13 @@ pub struct Run {
     channels: HashMap<String, (bool, Option<String>)>,
     /// The most objects the caller lets this call handle (`limit`).
     limit: Option<usize>,
+    /// Documents of the pages of the step `missingRecords` with a rendering record, and with an
+    /// unpacking record, found by `documentId` for the whole page ([`missing_page`]).
+    with_render: HashSet<String>,
+    with_unpack: HashSet<String>,
+    /// Unpacking records the steps `openRuns`, `unpackPending` and `unpackLogs` deleted in this
+    /// call: the step `taskUnpackRecords` after them passes them over.
+    deleted: HashSet<String>,
 }
 
 /// The writes of one object queued for the order of a page.
@@ -2201,12 +2210,11 @@ fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Opt
         if let Some(a) = &cursor.after {
             q["after"] = json!(a);
         }
-        // the step `missingRecords` reads the documents of its page from the page itself (with
-        // their references), not one by one
+        // the step `missingRecords` reads the documents of its page from the page itself, not one
+        // by one, and without their references: the kernel reads every end of every document for
+        // them (with read checks of their targets), which on documents with many references took
+        // longer than the call's time for one page
         let views = cursor.step == Step::MissingRecords;
-        if views {
-            q["references"] = json!(true);
-        }
         let page = system.query(type_, &q)?;
         let ids: Vec<String> = page
             .get("items")
@@ -2226,6 +2234,9 @@ fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Opt
             HashMap::new()
         };
         let next = page.get("next").and_then(Value::as_str).map(String::from);
+        // objects of the page the step knows to write nothing: handled whatever the time, so that
+        // a call that took its time to read the page still gets through the page
+        let free: HashSet<String> = if views { missing_page(system, run, &read)? } else { HashSet::new() };
         // the marks: a final one passes its object over in every step, a lower one counts the
         // real failures so far; a mark deleted in this call counts no more
         let marks: HashMap<String, Mark> = if cursor.step == Step::ClearFailures {
@@ -2242,7 +2253,7 @@ fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Opt
                 .collect()
         };
         for id in &ids {
-            if used >= docs || (used > 0 && (md_bytes >= bytes || late(cursor.step))) {
+            if used >= docs || (used > 0 && (md_bytes >= bytes || (!free.contains(id) && late(cursor.step)))) {
                 return Ok(Some(cursor));
             }
             let mark = marks.get(id);
@@ -2819,6 +2830,9 @@ fn count_task(run: &mut Run, outcome: task::Outcome) {
 /// part of someone else is left and counted (`foreign`). Returns whether the step cannot bring the
 /// object over (never: an object without a task of its own is no failure).
 fn task_step(system: &dyn Host, run: &mut Run, step: Step, id: &str, view: &Value) -> Result<bool, String> {
+    if run.deleted.contains(id) {
+        return Ok(false);
+    }
     let kind = match step {
         Step::TaskChannels => {
             run.report.tasks_channels += 1;
@@ -3036,42 +3050,132 @@ fn unpack_record(system: &dyn Host, run: &mut Run, id: &str, view: &Value, attem
 const END_RENDER_RECORD: &str = "renderRecord";
 const END_UNPACK_RECORD: &str = "unpackRecord";
 
-/// Step 3 for one document, from its view as the step's page brought it (with its references).
-/// The step's search finds every document with content since 0.8.0-alpha.2, so most documents
-/// need nothing: the view decides first (media type, `md`, frozen, the types of the unpacking
-/// state, a record at the ends `renderRecord` and `unpackRecord`), and only a document whose end
-/// is empty is asked for by `documentId` (a record of an earlier version may exist without the
-/// link). A document whose old record or state is still attached gets its record from step 1 or 2
-/// (it was left open there), not a fresh one here. Returns `false`: a document that needs nothing
-/// stays in the search, and is no unmigratable object.
-fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
+/// What step 3 may want for a document by its view: its media type, whether a rendering record
+/// (a renderable type without `md`, or a PDF or image) and whether unpacking work (an archive that
+/// is not frozen and has no state of 0.7.0); `None` for a document that needs nothing (a mail, no
+/// content, no media type a tool family handles, a record made in this call).
+struct Wants {
+    media: String,
+    render: bool,
+    unpack: bool,
+}
+
+fn record_wants(run: &Run, id: &str, view: &Value) -> Option<Wants> {
     if is_mail(view) || !view.get("content").is_some_and(Value::is_object) {
-        return Ok(false);
+        return None;
     }
-    let Some(media) = record_media_type(view) else {
-        return Ok(false);
-    };
+    let media = record_media_type(view)?;
     if run.rendered.contains(id) || run.unpacked.contains(id) {
-        return Ok(false);
+        return None;
     }
-    // what the view says first, so that a document that needs nothing asks no query: a rendering
-    // record only for a renderable type without `md` (or a PDF or image) and without a record at
-    // its end, unpacking work only for an archive that is not frozen and has no state of 0.7.0
-    // and no record at its end
-    let wants_render = renderable(Some(media.as_str()))
-        && (!has_text(view, TEXT_MD) || DOCLING_AFTER_TYPES.contains(&media.as_str()))
-        && listed(view, END_RENDER_RECORD).is_empty();
-    let wants_unpack = unpackable(Some(media.as_str()))
+    let render = renderable(Some(media.as_str())) && (!has_text(view, TEXT_MD) || DOCLING_AFTER_TYPES.contains(&media.as_str()));
+    let unpack = unpackable(Some(media.as_str()))
         && !is_frozen(view)
         && !has_type(view, crate::UNPACK_PENDING)
         && !has_type(view, UNPACK_LOG)
-        && !has_type(view, crate::UNPACK_FAILURE)
-        && listed(view, END_UNPACK_RECORD).is_empty();
+        && !has_type(view, crate::UNPACK_FAILURE);
+    (render || unpack).then_some(Wants { media, render, unpack })
+}
+
+/// Documents of the step's search a query asks for by `documentId` at once.
+const RECORDS_PER_QUERY: usize = 200;
+
+/// The documents among `ids` that have a record of `type_`, found by `documentId` in queries of
+/// [`RECORDS_PER_QUERY`] documents (each paged to its end).
+fn with_records(system: &dyn Host, type_: &str, ids: &[&String]) -> Result<HashSet<String>, String> {
+    let mut out = HashSet::new();
+    for chunk in ids.chunks(RECORDS_PER_QUERY) {
+        // object ids are UUIDs; anything with a quote is asked for alone, by the step
+        let quoted: Vec<String> = chunk.iter().filter(|i| !i.contains('\'')).map(|i| crate::quote(i)).collect();
+        if quoted.is_empty() {
+            continue;
+        }
+        let mut after: Option<String> = None;
+        loop {
+            let mut q = json!({ "where": format!("documentId in ({})", quoted.join(", ")), "limit": 500 });
+            if let Some(a) = &after {
+                q["after"] = json!(a);
+            }
+            let page = system.query(type_, &q)?;
+            for v in page.get("items").and_then(Value::as_array).into_iter().flatten() {
+                if let Some(d) = attribute(v, type_, "documentId").and_then(Value::as_str) {
+                    out.insert(d.to_string());
+                }
+            }
+            match page.get("next").and_then(Value::as_str) {
+                Some(n) => after = Some(n.to_string()),
+                None => break,
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Step 3 for a page: the records of its documents that may want one, in a few queries by
+/// `documentId` ([`with_records`]) instead of two per document; returns the documents that need
+/// nothing (no time check before them: they write nothing and read nothing more).
+fn missing_page(system: &dyn Host, run: &mut Run, read: &HashMap<String, Value>) -> Result<HashSet<String>, String> {
+    let mut free = HashSet::new();
+    let (mut render, mut unpack) = (vec![], vec![]);
+    let wants: HashMap<&String, Wants> = read
+        .iter()
+        .filter_map(|(id, v)| record_wants(run, id, v).map(|w| (id, w)))
+        .collect();
+    for id in read.keys() {
+        match wants.get(id) {
+            None => {
+                free.insert(id.clone());
+            }
+            Some(w) => {
+                if w.render {
+                    render.push(id);
+                }
+                if w.unpack {
+                    unpack.push(id);
+                }
+            }
+        }
+    }
+    render.sort();
+    unpack.sort();
+    run.with_render.extend(with_records(system, RENDER_RECORD, &render)?);
+    run.with_unpack.extend(with_records(system, UNPACK_RECORD, &unpack)?);
+    for (id, w) in &wants {
+        if !(w.render && !run.with_render.contains(*id)) && !(w.unpack && !run.with_unpack.contains(*id)) {
+            free.insert((*id).clone());
+        }
+    }
+    Ok(free)
+}
+
+/// Step 3 for one document, from its view as the step's page brought it (without references).
+/// The step's search finds every document with content since 0.8.0-alpha.2, so most documents
+/// need nothing: the view decides first (media type, `md`, frozen, the types of the unpacking
+/// state; [`record_wants`]), then the records of the page found by `documentId`
+/// ([`missing_page`]); only a document still without a record is asked for at its end
+/// `renderRecord` or `unpackRecord` (a record of an earlier version may lack `documentId`). A
+/// document whose old record or state is still attached gets its record from step 1 or 2 (it was
+/// left open there), not a fresh one here. Returns `false`: a document that needs nothing stays in
+/// the search, and is no unmigratable object.
+fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
+    let Some(Wants { media, render, unpack }) = record_wants(run, id, view) else {
+        return Ok(false);
+    };
+    // a record found for the page by `documentId`, else one linked at the document's end (a
+    // record of an earlier version may lack `documentId`): asked only where the step would write
+    let has = |found: &HashSet<String>, end: &str| -> Result<bool, String> {
+        if found.contains(id) {
+            return Ok(true);
+        }
+        Ok(system.ends(id, end, 0, 1)?.as_array().is_some_and(|a| !a.is_empty()))
+    };
+    let wants_render = render && !run.with_render.contains(id);
+    let wants_unpack = unpack && !run.with_unpack.contains(id);
     if !wants_render && !wants_unpack {
         return Ok(false);
     }
     let mut ops = vec![];
-    if wants_render && find_record_ids(system, RENDER_RECORD, id)?.is_empty() {
+    if wants_render && !has(&run.with_render, END_RENDER_RECORD)? {
         if has_type(view, RENDITION) {
             // step 1 brings it over
         } else if !has_text(view, TEXT_MD) {
@@ -3095,7 +3199,7 @@ fn missing_records(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> 
         }
     }
     // an archive without any unpacking state gets the work of 0.7.0 (a frozen one stays as it is)
-    if wants_unpack && find_record_ids(system, UNPACK_RECORD, id)?.is_empty() {
+    if wants_unpack && !has(&run.with_unpack, END_UNPACK_RECORD)? {
         if has_type(view, UNPACK) || attribute(view, DOCUMENT, "unpackState").is_some_and(|v| !v.is_null()) {
             // step 2 brings it over
         } else if let Some(sha) = crate::view::content_sha(view)
@@ -3235,6 +3339,7 @@ fn unpack_types(system: &dyn Host, run: &mut Run, step: Step, record: &str, rv: 
             system.order(&json!({ "ops": delete, "expectVersions": versions }))?;
             run.moved += 1;
             run.report.types_deleted += 1;
+            run.deleted.insert(record.to_string());
             return Ok(false);
         }
         Err(e) => return Err(e),
@@ -3306,6 +3411,7 @@ fn unpack_types(system: &dyn Host, run: &mut Run, step: Step, record: &str, rv: 
     run.report.types_deleted += 1;
     system.order(&json!({ "ops": ops, "expectVersions": versions }))?;
     run.moved += 1;
+    run.deleted.insert(record.to_string());
     Ok(false)
 }
 
