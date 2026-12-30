@@ -340,14 +340,19 @@ export const profiles: ProfileDef[] = [
    * once its holder holds the seat `readers` of the channel's room; `deleteChannel` ends the
    * module's own ones the update kept at the channel's room. It also reads the part
    * `base:Account` of the holders (`deactivated`): a deactivated account is not seated, its
-   * assignment stays. Both stay declared until they are retired with `channelReader`.
+   * assignment stays. On an update from before 0.7.0-alpha.12 it also turns an assignment of
+   * `sourceReader` outside a channel's room (the root, the module room, another room) into one of
+   * `dms:reader` of the same holder at the same room, then ends the old one; it holds every right
+   * of `dms:reader` (`read` on documents, images, scan sources and binders at the root) because
+   * nobody grants more than they hold. Both stay declared until they are retired with `channelReader`.
    */
   { name: "readerGrantor", assign: "account",
     selfService: "held only by the module's carrier, which ends the reader assignments of earlier versions in the upgrade hook once their holders hold the seat readers, and with their channel in deleteChannel",
     rights: [
     { sign: "+", art: ["grant", "read"], types: ["base:Assignment"], room: "root" },
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"], room: "root" },
-    { sign: "+", art: ["read"], types: ["base:Carrier", "base:Account", "base:Room"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["base:Carrier", "base:Account", "base:Room"], room: "root" },
+    { sign: "+", art: ["read"], types: ["dms:ScanSource", "dms:Binder"], room: "root" } ] },
   /**
    * Only for the module's carrier `facets`: attaches `dms:Channel` to an object of another module
    * (`adoptChannel`, after its checks). The kernel lets only a reader of an object change its

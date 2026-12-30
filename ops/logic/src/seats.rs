@@ -153,6 +153,10 @@ pub const CHANNEL_READER: &str = "dms:channelReader";
 /// The profile of a scan source's readers before 0.7.0-alpha.3 (deprecated, without rights since
 /// 0.7.0-alpha.12); up to 0.7 `upgradeStock` replaced its assignments by [`CHANNEL_READER`].
 pub const SOURCE_READER: &str = "dms:sourceReader";
+/// The profile that reads documents, images, scan sources and binders at the room of its
+/// assignment: what an assignment of [`SOURCE_READER`] outside a channel's room becomes on an
+/// update from before 0.7.0-alpha.12 ([`former_assignments`]).
+pub const READER: &str = "dms:reader";
 /// The query over the assignments of both former reader profiles (`profile` is an indexed
 /// attribute of `base:Assignment`).
 pub const WHERE_READER_ASSIGNMENTS: &str = "profile in ('dms:channelReader', 'dms:sourceReader')";
@@ -207,6 +211,12 @@ pub struct Former {
     pub named: u64,
     /// The first [`MAX_KEPT_IDS`] of them, each once.
     pub named_holders: Vec<String>,
+    /// Assignments of `dms:sourceReader` outside a channel's room (the root, the module room, any
+    /// other room) ended after an assignment of `dms:reader` of the same holder at the same room was
+    /// made (or was there): on an update from before 0.7.0-alpha.12 only.
+    pub converted: u64,
+    /// The first [`MAX_KEPT_IDS`] of them (the ended assignments).
+    pub converted_assignments: Vec<String>,
 }
 
 impl Unfit {
@@ -226,7 +236,8 @@ impl Former {
     pub fn to_json(&self) -> Value {
         json!({ "seated": self.seated, "present": self.present, "ended": self.ended, "left": self.left,
                 "kept": self.kept, "keptHolders": self.kept_holders, "keptAssignments": self.kept_assignments,
-                "named": self.named, "namedHolders": self.named_holders })
+                "named": self.named, "namedHolders": self.named_holders,
+                "converted": self.converted, "convertedAssignments": self.converted_assignments })
     }
     pub fn from_json(v: &Value) -> Former {
         let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
@@ -254,6 +265,8 @@ impl Former {
             kept_assignments: ids("keptAssignments"),
             named: n("named"),
             named_holders: ids("namedHolders"),
+            converted: n("converted"),
+            converted_assignments: ids("convertedAssignments"),
         }
     }
 
@@ -488,6 +501,10 @@ pub fn former_assignments(
     let mut module: Option<String> = None;
     // per room: whether it takes seats, and its holders as planned so far
     let mut rooms: std::collections::HashMap<String, Option<Vec<String>>> = std::collections::HashMap::new();
+    // the rooms that are no channel's, readable and not frozen: where a source reader becomes a reader
+    let mut plain: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // the source readers to convert: assignment, room, holder
+    let mut convert: Vec<(String, String, String)> = vec![];
     let (mut seats, mut ends) = (vec![], vec![]);
     // the holders this page seats, by room, and the assignments to end with their room and holder
     let mut newly: Vec<(String, String)> = vec![];
@@ -522,15 +539,19 @@ pub fn former_assignments(
             let module = module.as_deref().unwrap_or_default();
             // a channel the module made ([`crate::channel::is_dms_room`]) whose room has the kind:
             // only such a room has the seat
-            let takes = room != module
-                && match system.get(&room) {
-                    Ok(rv) => {
-                        !crate::view::is_frozen(&rv)
-                            && attribute(&rv, crate::ROOM, "kind").and_then(Value::as_str) == Some(crate::KIND_CHANNEL)
-                    }
-                    Err(e) if crate::is_not_found(&e) => false,
-                    Err(e) => return Err(e),
-                };
+            let (takes, other) = match system.get(&room) {
+                Ok(rv) => {
+                    let channel =
+                        room != module && attribute(&rv, crate::ROOM, "kind").and_then(Value::as_str) == Some(crate::KIND_CHANNEL);
+                    let open = !crate::view::is_frozen(&rv);
+                    (open && channel, open && !channel)
+                }
+                Err(e) if crate::is_not_found(&e) => (false, false),
+                Err(e) => return Err(e),
+            };
+            if other {
+                plain.insert(room.clone());
+            }
             let holders = if takes {
                 Some(holders_of(system, &room, SEAT_READERS)?)
             } else {
@@ -539,7 +560,14 @@ pub fn former_assignments(
             rooms.insert(room.clone(), holders);
         }
         let Some(Some(seated)) = rooms.get_mut(&room) else {
-            former.left += 1;
+            // a source reader outside a channel's room read there up to 0.7.0-alpha.11 (at the
+            // root: every document of the tenant); it becomes a reader at the same room, whatever
+            // its holder (an assignment makes no seat, so nothing refuses a holder)
+            if profile == SOURCE_READER && plain.contains(&room) {
+                convert.push((id.clone(), room, holder));
+            } else {
+                former.left += 1;
+            }
             continue;
         };
         if !seated.contains(&holder)
@@ -572,6 +600,25 @@ pub fn former_assignments(
         }
     }
     let mut end_ops = vec![];
+    // each reader assignment in an order of its own (the kernel's rule for assignments), before
+    // the source reader ends, so that its holder never loses access in between; one the holder
+    // holds already at the room is not made twice
+    let mut made: Vec<(String, String)> = vec![];
+    for (id, room, holder) in &convert {
+        if !made.iter().any(|(r, h)| r == room && h == holder) && !holds_reader(readers, holder, room)? {
+            let local = crate::local_ref(readers, "dms-reader", &[id]);
+            readers.order(&json!([
+                { "op": "create", "ref": local, "room": room, "types": { "base:Assignment": { "profile": READER } } },
+                { "op": "link", "reference": "base:Assignment.holder", "from": local, "to": holder },
+            ]))?;
+        }
+        made.push((room.clone(), holder.clone()));
+        end_ops.push(json!({ "op": "delete", "id": id }));
+        former.converted += 1;
+        if former.converted_assignments.len() < MAX_KEPT_IDS {
+            former.converted_assignments.push(id.clone());
+        }
+    }
     for (id, room, holder) in &ends {
         if holds(room, holder) {
             end_ops.push(json!({ "op": "delete", "id": id }));
@@ -584,6 +631,28 @@ pub fn former_assignments(
         readers.order(&Value::Array(end_ops))?;
     }
     Ok(stopped.or_else(|| page.get("next").and_then(Value::as_str).map(String::from)))
+}
+
+/// Whether `holder` holds an assignment of [`READER`] at `room` (not frozen, that room alone, no
+/// `profileRooms`), read as the carrier `readers` at the holder's end `assignments`; a holder
+/// the carrier does not read holds none it knows of.
+fn holds_reader(readers: &dyn Host, holder: &str, room: &str) -> Result<bool, String> {
+    let v = match readers.get(holder) {
+        Ok(v) => v,
+        Err(e) if crate::is_not_found(&e) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    for a in crate::view::all_ends(readers, holder, &v, END_ASSIGNMENTS)? {
+        let Ok(av) = readers.get(&a) else { continue };
+        if attribute(&av, ASSIGNMENT, "profile").and_then(Value::as_str) == Some(READER)
+            && !attribute(&av, ASSIGNMENT, "profileRooms").and_then(Value::as_bool).unwrap_or(false)
+            && !crate::view::is_frozen(&av)
+            && crate::view::rooms_of(&av) == [room.to_string()]
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// At most this many assignments at a room [`module_assignments_at`] reads (one page of the kernel).

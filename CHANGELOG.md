@@ -6,7 +6,7 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
 ## Unreleased
 
-### 0.8.0-alpha.3: stock upgrade on large mail stocks
+### 0.8.0-alpha.3: stock upgrade on large mail stocks, readers from 0.5
 
 - **`missingRecords` gets through a page per call.** Since 0.8.0-alpha.2 the step read its page
   of up to 500 documents with references, so the kernel read every end of every document (with
@@ -18,6 +18,16 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   ends the steps look at only, each follower (part, image, loose object) with the ends of the walk
   only (kernel `get-with`; the module now names the kernel feature `get-with`), and the module
   room once per call instead of once per document.
+- **A `dms:sourceReader` outside a channel's room keeps its reading.** On an update from before
+  0.7.0-alpha.12 (for example straight from 0.5) the hook `upgradeChannels` turns an assignment of
+  `dms:sourceReader` (made by the module or by hand, not frozen, one room, no `profileRooms`) at
+  a room that is no channel's (the root, the module room, another room) into one of `dms:reader`
+  of the same holder at the same room, in an order of its own, and then ends the old one;
+  counted in `readers` as `converted` with `convertedAssignments`. Up to 0.8.0-alpha.2 these were
+  left and granted nothing under 0.8: a holder at the root lost reading of every document.
+  `dms:reader` also reads binders at that room. A deactivated holder is converted too. The
+  carrier `readers` now reads scan sources and binders at the root, so that it may grant
+  `dms:reader`. Assignments at a channel's room still go to the seat.
 - **`taskUnpackRecords` runs after `openRuns`, `unpackPending` and `unpackLogs`** and passes over
   the unpacking records they delete in the same call; before, a record given up got a task and
   was deleted right after. Its report counts only records that stay.

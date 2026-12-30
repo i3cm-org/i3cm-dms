@@ -65,8 +65,19 @@ current state is:
     kind `dms:channel` and not frozen, of a holder that fits the seat: its holder is seated (one
     order of `system` per page); the seat's holders are read again after that order, and the
     assignments of holders the seat names end (one order of `readers` per page); one whose holder
-    the seat does not name is kept (`notSeated`). Any other assignment is left and counted: one
-    of another origin, with more than one room, and every `dms:sourceReader` on an activation or
+    the seat does not name is kept (`notSeated`). Since 0.8.0-alpha.3, on an update from a version
+    before 0.7.0-alpha.12, an assignment of `dms:sourceReader` made so (not frozen, no
+    `profileRooms`, one room) at a room that is readable, not frozen and no channel's (the root,
+    the module room, any other room) becomes a `dms:reader` of the same holder at the same room:
+    the carrier `readers` makes the new assignment in an order of its own (unless the holder holds
+    one there already), and the old one ends afterwards in the page's order of `readers`; counted
+    as `converted`, the first 50 old ids as `convertedAssignments`. Up to 0.7.0-alpha.11 such an
+    assignment read documents, images and scan sources at its room (at the root: every one in the
+    tenant); `dms:reader` reads the same and binders there as well. The holder is not checked as
+    for the seat (an assignment is no seat): a deactivated account gets it too, as it held the old
+    one. Up to 0.8.0-alpha.2 these were left and read nothing under 0.8. Any other assignment is
+    left and counted: one of another origin, with more than one room, at a frozen room, a
+    `dms:channelReader` outside a channel's room, and every `dms:sourceReader` on an activation or
     an update from 0.7.0-alpha.12 on (the profile has had no rights since).
   Where the host has a clock, a section of either phase also ends once 4 s
   (`SECTION_MILLIS`) have passed, after the channel or assignment it handled last, which it

@@ -218,7 +218,8 @@ readers and documents stay as they are.
    assignments of another origin (the copy of an invited agent, a rule), every
    `dms:sourceReader` on an update from 0.7.0-alpha.12 on (it grants nothing), with the
    profile's own rooms, with more than one room, at a frozen room, at a room that is no channel room
-   the module made, or of a holder that does not fit the seat (one the module cannot read, a
+   the module made (except a `dms:sourceReader` on an update from before 0.7.0-alpha.12, see
+   below), or of a holder that does not fit the seat (one the module cannot read, a
    deactivated account, an invited agent's account, a seat group, or one the seat did not take).
    Such a holder keeps reading
    through its assignment until an administrator ends it (unseating does not end it;
@@ -232,6 +233,15 @@ readers and documents stay as they are.
    in ('dms:channelReader', 'dms:sourceReader')`); seat their holders by hand where they belong,
    then end the assignment. A field `report` of the hook, shown in the sync report, is announced
    for kernel 0.13.0-beta.6.
+   **A `dms:sourceReader` outside a channel's room** (at the root, the module room or another
+   room, made by the module or by hand, for example by hand at the root under 0.5, where it read
+   every document of the tenant) becomes, on an update from a version before 0.7.0-alpha.12 (since
+   0.8.0-alpha.3), an assignment of `dms:reader` of the same holder at the same room, then the old
+   one ends: the holder reads what it read before (documents, images and scan sources there),
+   and binders there as well. A deactivated account gets it too, as it held the old one. A frozen
+   assignment, one of another origin and one at a frozen room are left. Up to 0.8.0-alpha.2 these
+   assignments were left and granted nothing under 0.8: after such an update, check for
+   `dms:sourceReader` still there and assign `dms:reader` (or seat the holder) by hand.
 3. The importer agent gets `dms:importer` and calls `import` with `channel` set to the id of the
    channel (for a scan source of an earlier version: its id, the same object). The document is
    created in the channel's room. Imports into one channel run one after the other. A file

@@ -213,7 +213,11 @@ of every channel the module made gets the kind `dms:channel`; every holder of an
 `dms:channelReader` (made by the module or by hand) at the room is seated, and those assignments
 end after the seat is held. A `dms:sourceReader` (made by the module or by hand) is converted the
 same way only on an update from a version before 0.7.0-alpha.12; since that version the profile
-has no rights, so its holders do not read through it and are left as they are. Readers keep reading
+has no rights, so its holders do not read through it and are left as they are. On such an update
+(since 0.8.0-alpha.3) a `dms:sourceReader` outside a channel's room (the root, the module room,
+another room; under 0.5 one at the root read every document) becomes a `dms:reader` of the same
+holder at the same room before it ends, so its holder keeps reading there (binders included);
+up to 0.8.0-alpha.2 such assignments were left and granted nothing under 0.8. Readers keep reading
 throughout; groups stay groups. Under 0.7 a link at `channelReaders`, or an entry of a scan
 source's former list, granted nothing by itself: a reader named only so is not seated. **Before
 the update, review the channels' readers:** a reader linked at a channel without a reader

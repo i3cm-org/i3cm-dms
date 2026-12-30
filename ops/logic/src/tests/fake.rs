@@ -1805,7 +1805,9 @@ pub fn unique_prefix(s: &str) -> Option<&'static str> {
     if tail.len() != 16 || !tail.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
-    ["dms-import", "dms-source", "dms-source-room"].into_iter().find(|p| *p == head)
+    ["dms-import", "dms-source", "dms-source-room", "dms-reader"]
+        .into_iter()
+        .find(|p| *p == head)
 }
 
 /// The order with the module's unique local names replaced by their prefixes.
