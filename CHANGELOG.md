@@ -23,8 +23,13 @@ versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
   `dms:sourceReader` (made by the module or by hand, not frozen, one room, no `profileRooms`) at
   a room that is no channel's (the root, the module room, another room) into one of `dms:reader`
   of the same holder at the same room, in an order of its own, and then ends the old one;
-  counted in `readers` as `converted` with `convertedAssignments`. Up to 0.8.0-alpha.2 these were
-  left and granted nothing under 0.8: a holder at the root lost reading of every document.
+  counted in `readers` as `converted` with `convertedAssignments` (in the hook's answer, which the
+  kernel does not show: look at the assignments). Up to 0.8.0-alpha.2 these were left and granted
+  nothing under 0.8: a holder of such an assignment at the root (one without `profileRooms`) lost
+  reading of every document. An assignment of `dms:sourceReader` with `profileRooms` (what
+  `POST /v1/assignments` makes at the root without a room) acted at the profile's room
+  `dms-nobody` and read nothing: it stays, a dead assignment, until a later version retires the
+  profile.
   What the holder reads at that room changes with the version it came from: `dms:reader` reads
   documents, images, scan sources and binders. Under 0.5 and 0.6 `dms:sourceReader` read
   documents, images and scan sources (binders are new); from 0.7.0-alpha.3 to 0.7.0-alpha.11 it

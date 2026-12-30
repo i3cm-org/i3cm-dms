@@ -72,9 +72,14 @@ current state is:
     the module room, any other room) becomes a `dms:reader` of the same holder at the same room:
     the carrier `readers` makes the new assignment in an order of its own (unless the holder holds
     one there already), and the old one ends afterwards in the page's order of `readers`; counted
-    as `converted`, the first 50 old ids as `convertedAssignments`. Up to 0.7.0-alpha.11 such an
-    assignment read documents, images and scan sources at its room (at the root: every one in the
-    tenant). `dms:reader` reads documents, images, scan sources and binders; the old profile read
+    as `converted`, the first 50 old ids as `convertedAssignments` (in the hook's answer; the
+    kernel keeps only `more` and `state` of it and shows none of its counts, so an operator finds
+    what is left as the assignments of `dms:sourceReader` still there). Up to 0.7.0-alpha.11 such an
+    assignment read documents, images and scan sources at its room (at the root, without
+    `profileRooms`: every one in the tenant). One with `profileRooms` (what
+    `POST /v1/assignments` makes at the root without a room) acted at the profile's room
+    `dms-nobody` and read nothing: it is left, a dead assignment, until a later version retires
+    the profile. `dms:reader` reads documents, images, scan sources and binders; the old profile read
     documents, images and scan sources under 0.5 and 0.6 (binders are new), and documents,
     images, channels, channel faults and refused cases from 0.7.0-alpha.3 to 0.7.0-alpha.11 (scan
     sources and binders are new; channels, channel faults and refused cases are no longer read

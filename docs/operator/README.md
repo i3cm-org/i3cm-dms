@@ -215,8 +215,10 @@ of every channel the module made gets the kind `dms:channel`; every holder of an
 end after the seat is held. A `dms:sourceReader` (made by the module or by hand) is converted the
 same way only on an update from a version before 0.7.0-alpha.12; since that version the profile
 has no rights, so its holders do not read through it and are left as they are. On such an update
-(since 0.8.0-alpha.3) a `dms:sourceReader` outside a channel's room (the root, the module room,
-another room; under 0.5 one at the root read every document) becomes a `dms:reader` of the same
+(since 0.8.0-alpha.3) a `dms:sourceReader` without `profileRooms` outside a channel's room (the
+root, the module room, another room; under 0.5 one at the root read every document; one with
+`profileRooms`, as `POST /v1/assignments` makes at the root without a room, read nothing and stays
+as a dead assignment) becomes a `dms:reader` of the same
 holder at the same room before it ends, so its holder keeps reading documents and images there;
 `dms:reader` also reads scan sources and binders, and no channels, channel faults or refused
 cases (which the old profile read from 0.7.0-alpha.3 to 0.7.0-alpha.11). Holders the kernel would
