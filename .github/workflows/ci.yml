@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   ci:
-    uses: i3cm-org/.github/.github/workflows/push.yml@b52aea1ae3a13e04781df6f322322d20a4ed99de
+    uses: i3cm-org/.github/.github/workflows/push.yml@fc33d99b1bb1b0bdc4be16c7c1a18efa057a2d04
     with:
       kind: module
       public: true                       # public repository: never the self-hosted runners
@@ -78,7 +78,7 @@ jobs:
   release:
     needs: [ci, kernel-model]
     if: github.ref_type == 'tag' && github.event_name == 'push'
-    uses: i3cm-org/.github/.github/workflows/release.yml@b52aea1ae3a13e04781df6f322322d20a4ed99de
+    uses: i3cm-org/.github/.github/workflows/release.yml@fc33d99b1bb1b0bdc4be16c7c1a18efa057a2d04
     permissions:
       contents: write
       packages: write                  # requested by the image jobs of the shared release workflow
