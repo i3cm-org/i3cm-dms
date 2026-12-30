@@ -225,7 +225,9 @@ the module cannot read) keep the old one, counted by reason. Up to 0.8.0-alpha.2
 assignments were left and granted nothing under 0.8.
 
 **A `next` saved by 0.8.0-alpha.2 or earlier at `taskUnpackRecords`** goes on at
-`archiveHashes` under 0.8.0-alpha.3, so that the steps that now come before it run. Readers keep reading
+`archiveHashes` under 0.8.0-alpha.3, so that the steps that now come before it run.
+
+Readers keep reading
 throughout; groups stay groups. Under 0.7 a link at `channelReaders`, or an entry of a scan
 source's former list, granted nothing by itself: a reader named only so is not seated. **Before
 the update, review the channels' readers:** a reader linked at a channel without a reader

@@ -1050,3 +1050,25 @@ fn a_source_reader_whose_holder_the_kernel_refuses_is_kept() {
         .collect();
     assert_eq!(deleted, vec!["asg-5"], "{ops:?}");
 }
+
+/// The invited agent as the carrier reads it in practice: an agent account with a sponsor and
+/// no `origin`, its `delegation` end not visible. Its source reader is kept as `invited`; no
+/// order is sent for it.
+#[test]
+fn a_source_reader_of_an_invited_agent_without_a_visible_delegation_is_kept() {
+    let root = json!({ "id": "room-root", "types": [{ "type": "base:Room" }], "parts": [{ "type": "base:Room", "attributes": {} }], "references": {} });
+    let mut agent = carrier("a-agent", "base:AgentAccount");
+    agent["references"]["sponsor"] = json!(["a-person"]);
+    let f = tenant(vec![
+        root,
+        agent,
+        carrier("a-person", "base:Account"),
+        assignment("asg-1", "dms:sourceReader", "a-agent", "room-root", None),
+    ]);
+    let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.5.3" }));
+    let r = &out["readers"];
+    assert_eq!(r["converted"], 0, "{out}");
+    assert_eq!(r["kept"], json!({ "invited": 1 }), "{out}");
+    assert_eq!(r["keptAssignments"], json!(["asg-1"]), "{out}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+}

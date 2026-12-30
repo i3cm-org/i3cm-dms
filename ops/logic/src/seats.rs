@@ -599,8 +599,9 @@ pub fn former_assignments(
         }
         let Some(Some(seated)) = rooms.get_mut(&room) else {
             // a source reader outside a channel's room read there up to 0.7.0-alpha.11 (at the
-            // root: every document of the tenant); it becomes a reader at the same room, whatever
-            // its holder (an assignment makes no seat, so nothing refuses a holder)
+            // root: every document of the tenant); it becomes a reader at the same room when the
+            // kernel would grant its holder the assignment ([`assignable`]; a deactivated account
+            // too, as no seat is involved), else it is kept with the reason
             if profile == SOURCE_READER && plain.contains(&room) {
                 match assignable(system, &holder)? {
                     Ok(()) => convert.push((id.clone(), room, holder)),
