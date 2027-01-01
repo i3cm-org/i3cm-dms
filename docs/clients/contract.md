@@ -817,6 +817,19 @@ source (its reference `source`) meant the import would answer `dms.duplicate`.
 | 404 | `dms.bad_channel` | `stop` (the configured channel does not exist, is not visible, or has no room; replaces `dms.bad_source`, up to 0.7.0-alpha.2 also for the alias `source`; also a channel whose `ingestTypes` lack `dms:Document`: it takes its documents through its own module's import) | — |
 | 404 | `rights.denied` | `stop` (the caller may not deliver into the channel: checked before the channel's state, so an import never tells someone without the right whether a channel is paused. A create right that holds only under a condition counts as not given, as in `myChannels`. Since 0.7.0-alpha.10 only for a channel the caller reads; a channel it neither delivers into nor reads answers `dms.bad_channel`, as an id that names no channel) | — |
 
+**Protected rooms (since 0.8.0-alpha.4, kernel 0.13.0-beta.6).** An import into a channel whose
+room the kernel protects is refused with the kernel's `room.protected` (`params.room`,
+`params.art: create`; class `stop` until an administrator lifts the protection), where the caller
+reads the channel. A caller who does not read the channel gets `room.protected` only when it may
+create the channel's types in the module room; otherwise it still gets `dms.bad_channel`, which
+names no channel to someone who may not see it. The kernel answers the right for the protected
+state, so this second case misses two kinds of importers, who keep getting `dms.bad_channel`: every
+importer when the protection lies on the module room or above it, and an importer whose
+assignment lies at the channel's room itself. Either answer is a refusal, and nothing is stored.
+The module raises `room.protected` itself with status 400 on kernels up to 0.13.0-beta.6; read the
+error id, not the status. A coming kernel counts a channel with running intake as open work, and
+such a channel cannot be protected then.
+
 A channel with a fault takes imports as usual, and so did a `failing` one up to 0.6.0-alpha.5.
 Since 0.7.0-alpha.1 an import that stores its document takes the channel's fault off (and its task with
 it, in an order of its own); refused items stay. A duplicate is stored as well, so it takes the

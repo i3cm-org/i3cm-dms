@@ -193,12 +193,22 @@ of an object only when every room it lies in is protected. The rooms asked about
 |---|---|---|
 | `file` | `room`; `from` (each only when the caller reads it); every room of the document (its write) | `place`; `remove`; `write` |
 | `alignRooms` with `from` | each room of `from` the caller reads | `remove` |
-| `import` into a channel | the rooms of the channel (for a caller who reads no channel: only with the right to create the channel's types in the module room) | `create` |
+| `import` into a channel | the rooms of the channel (for a caller who reads no channel: only with the right to create the channel's types in the module room; see below) | `create` |
 | `setChannelReaders` | the channel's room (for a caller who reads it); every room of the channel (its write) | `grant`; `write` |
 | `deleteChannel` | the channel's room; every room of the channel (its delete) | `delete` |
 | `render` | every room of the record | `write` |
 | `addParts`, `finishUnpack` | every room of the archive (the work type's write) | `write` |
 | `finishEInvoice` | every room of the document | `write` |
+
+**Known limit of `import`.** A caller who does not read the channel gets `room.protected` only
+when `may(module room, create@T)` holds for the channel's types; otherwise the answer stays
+`dms.bad_channel`, so that an id names no channel to someone who may not see it. The kernel
+answers `may` for the protected state, so two kinds of importers still get `dms.bad_channel` for
+an import into a protected channel they do not read: every importer when the protection lies on
+the module room or above it (the right is false for everyone then), and an importer whose
+assignment lies at the channel's room itself (never recognised by this check). The answer is a
+refusal either way and nothing is written. With the coming kernel that counts a channel with
+running intake as open work, such a channel cannot be protected at all.
 
 A refusal with no protection behind it stays as it was, and a call that passes its checks asks
 nothing. A refused `derive` (`render`, `addParts`, `finishUnpack`) stays `rights.denied`: the
@@ -218,18 +228,29 @@ lifecycle hook, also when the module catches the error, and keeps the module in
 over what lies in a protected room (counted as `protected` in `channels`, `kinds` and
 `readers`; any protected room of an object counts, the conservative choice). A channel's room
 without its kind waits for the next activation or update (`waitingForKind`): it is neither a
-seat's room nor a plain room, so no source reader there becomes a reader of the room. The steps
+seat's room nor a plain room, so no source reader there becomes a reader of the room. So does a
+room that a scan source which is no channel yet (not frozen) lies in or links as its `room`: it
+becomes a channel's room. The steps
 `catchUpChannels` and `catchUpReaders` of `upgradeStock` (before `channels`) catch up what the hook
 passed over once the protection is lifted, as the carriers `system` and `readers`: positions in
 `next`, the call's budget, and a failing object marked like in every step; `caughtUp {channels,
-protected, readers}` answers counts without ids. `catchUpReaders` converts every reader assignment
+protected, readers, marks}` answers counts without ids, in a call where the steps changed
+something. `catchUpReaders` needs `catchUpChannels` in the same run (`dms.bad_params`). `stepOver`
+walks through both steps: `catchUpChannels` has no named filter (it searches every scan source),
+`catchUpReaders` searches the reader assignments as `readers`; `steppedOver` is `null` for an
+object the caller cannot read. `catchUpReaders` converts every reader assignment
 the hook would, also a `dms:channelReader` made by hand since the update. Only the assignments of
 `dms:sourceReader` the update would convert need a record (the version the update came from is
 known only to the hook): a mark `dms:UpgradeFailure {objectId: <assignment>, step:
 "upgradeChannels", cause: "room.protected"}` in the work room, without `tries`. Only a mark the
 carrier made (`created_by`) with that cause counts, since the role responsible for the stock may
-create marks too; `retryFailed` leaves such marks, `acceptFailure` refuses them, and the catch-up
-deletes them once the assignment is converted or gone (not while the work room is protected).
+create marks too; `retryFailed` leaves such marks (and deletes one that only looks like one),
+`acceptFailure` refuses them, and the catch-up deletes them once the assignment is converted, and
+at the end of the step once it is gone (at most 10 pages of 100 marks looked through per run;
+not while the work room is protected). The marks are read per page of assignments, by their ids,
+so that an error reading them fails the call and not an assignment. A failure of a marked
+assignment gets a failure mark of its own (step `catchUpReaders`): the update's mark is never
+written over, and the failure mark goes when the assignment comes through.
 Everything else follows from the state (a scan source without `dms:Channel`, a live reader
 assignment).
 
@@ -2607,6 +2628,11 @@ following object and step over the same one again. It is for a call the
 kernel ended with `module.timeout` on that object, which the module cannot
 note itself because the kernel takes back such a call; `limit: 1` finds the
 object (the call that times out started from the `next` to step over with).
+The walk takes every step with a search, also `catchUpChannels` (no named
+filter: every scan source) and `catchUpReaders` (the reader assignments, searched
+as the carrier `readers`); `steppedOver` is `null` for an object the caller
+cannot read (a reader assignment), so that the answer is not taken for a walk
+that used its time.
 `stepOver` is `dms.bad_params` at `clearFailures` and `report` (no search), with
 a failure mark still to write in `next` (call once without it), before the
 object a failed call stops at (`until`), and when no step after the position

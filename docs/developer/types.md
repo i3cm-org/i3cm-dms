@@ -198,7 +198,7 @@ The declarative part of the module lies in `i3cm/`: types in `i3cm/types/documen
   the record's version list (`history`).
 - `dms:UpgradeFailure`: the mark of an object whose writing failed in
   `upgradeStock` for a reason other than a lock or a version conflict, in the
-  work room (`objectId`, `step`, `cause`, the kernel's `error_id`, and `tries`,
+  work room (`objectId`, `step` (indexed since 0.8.0-alpha.4), `cause`, the kernel's `error_id`, and `tries`,
   the real failures counted); written and deleted by the module's carrier, read
   by clerks. Below 3 the object is tried again in the next pass and the mark
   goes when it comes through; at 3 the mark is final, and every step passes the

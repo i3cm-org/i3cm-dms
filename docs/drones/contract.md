@@ -468,6 +468,17 @@ the adapter overrides of `dms` for drone operations and why they keep to the bas
   drone repeats the same call under the same lock without consuming an attempt. As nothing of the
   failed call was stored, the same key is free and the parts are not created twice.
 
+**Protected rooms (since 0.8.0-alpha.4, kernel 0.13.0-beta.6).** A write into a document or
+archive whose every room is protected is refused with the kernel's `room.protected`
+(`params.room`, `params.art: write`): `render`, `addParts`, `finishUnpack` and `finishEInvoice`.
+Nothing of the call is stored: the drone releases its lock, and the record stays in its work
+list until an administrator lifts the protection. A refused `derive` stays `rights.denied`, as the kernel grants
+`derive` in protected rooms. The module raises `room.protected` itself with status 400 on kernels up
+to 0.13.0-beta.6; read the error id, not the status. An ingester's `import` into a protected
+channel is described in the client contract: it may still answer `dms.bad_channel` to an importer
+that does not read the channel
+([client contract, `import`](../clients/contract.md#import)).
+
 A drone refreshes its lock during long work and keeps its locks few: deleting a document fails
 with `lock.held` while a drone holds the lock on one of its records.
 

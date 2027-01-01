@@ -593,8 +593,8 @@ export const carriers: CarrierDef[] = [
  *   `inputSha256`, `tasks` and `unpackRecords`; `skipMdplain: true` is `skip: "mdplain"`); they
  *   travel in `next`, may switch a paused run, and a `next` of 0.5.2 is taken. A run takes
  *   `movedChannels` only with `movedDocuments`, `contentHash` and `archiveHashes` only with
- *   `inputSha256`, and `openRuns`, `unpackPending` and `unpackLogs` only with `archiveHashes`
- *   (`dms.bad_params` otherwise). `stepOver: true` with `next` passes the next object of the step
+ *   `inputSha256`, `openRuns`, `unpackPending` and `unpackLogs` only with `archiveHashes`, and
+ *   `catchUpReaders` only with `catchUpChannels` (`dms.bad_params` otherwise). `stepOver: true` with `next` passes the next object of the step
  *   (at a step's end, of the steps after it) over and does nothing else (after a call the kernel ended with `module.timeout` on it; `limit:
  *   1` finds that object), and reports it as unmigratable (in `movedDocuments` as open). A stored `mdplain`
  *   that differs from the new cut only in white space, line endings or a byte order mark is not
@@ -605,7 +605,8 @@ export const carriers: CarrierDef[] = [
  *   over in protected rooms once the protection is lifted: scan sources that are no channels yet,
  *   and the reader assignments of earlier versions at channels' rooms with the kind, as `readers`
  *   (as every run of the hook, also a `channelReader` made by hand since); answered in `caughtUp`
- *   as counts.
+ *   as counts when they changed something. `stepOver` walks through both steps (a scan source, a
+ *   reader assignment; `steppedOver` is `null` for an object the caller cannot read).
  */
 export const operations: OperationDef[] = [
   { name: "import", impersonates: ["system"] },

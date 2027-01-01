@@ -142,8 +142,9 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 ## Upgrading to 0.8.0-alpha.4
 
 From 0.8.0-alpha.3: upgrade the kernel to 0.13.0-beta.6 or later first (the package names the
-kernel feature `host-room-protection` and is refused by older kernels), then the module. No schema
-change. `upgradeStock` has two new steps, `catchUpChannels` and `catchUpReaders`, and acts as the
+kernel feature `host-room-protection` and is refused by older kernels), then the module. One
+schema change: the attribute `step` of `dms:UpgradeFailure` gets an index, which the kernel adds
+when it syncs the module (no data changes). `upgradeStock` has two new steps, `catchUpChannels` and `catchUpReaders`, and acts as the
 carrier `readers` as well.
 
 **Protected rooms.** The kernel refuses every write in a protected room, and a write the kernel
@@ -162,15 +163,20 @@ What was passed over is caught up after the protection is lifted:
    are no channels yet channels. Its step `catchUpReaders` goes through the reader assignments of
    earlier versions as the hook does: at a channel's room that has the kind `dms:channel` the
    holder takes the seat `readers` (checked first), then the assignment ends. The answer counts
-   what the steps did in `caughtUp` (`channels`, `protected`, `readers`: counts only, no ids). Both
-   steps keep their position in `next`, work within the call's budget and fail an object as every
-   step does (its mark, three tries). Safe to run again: what is done is passed over. `skip` and
-   `only` take the two step names.
+   what the steps did in `caughtUp` (`channels`, `protected`, `readers`, `marks`: counts only, no
+   ids), and only in a call where they changed something. Both steps keep their position in
+   `next`, work within the call's budget and fail an object as every step does (its mark, three
+   tries; a marked assignment that fails gets a mark of its own, and the update's mark stays).
+   Safe to run again: what is done is passed over. `skip` and `only` take the two step names;
+   `catchUpReaders` runs only together with `catchUpChannels`. `stepOver` works at both steps
+   (it passes over a scan source or a reader assignment; `steppedOver` is `null` when you cannot
+   read the assignment) and walks through them from an earlier step.
 3. **A channel room that got no kind** because it, or the channel, was protected during the
    update gets its kind only at the module's next activation or update (the kernel lets a module
    set the kind of a room in a lifecycle hook only). Until then its readers keep their former
    assignments (`waitingForKind` in the counts), and no assignment there becomes one of
-   `dms:reader`; the next update seats them.
+   `dms:reader`; the next update seats them. The same holds for the room of a scan source that is
+   no channel yet (still protected, or its conversion failed): its source readers wait.
 
 **Scope of the step `catchUpReaders`.** Like every run of the update hook, it converts every
 assignment of `dms:channelReader` made by the module or by hand at a channel's room with the kind,
@@ -183,8 +189,10 @@ assignments of `dms:channelReader` made by hand since the update.
 `upgradeChannels` and the cause `room.protected` in the work room, because a later run cannot tell
 the version the update came from. Only marks the module's carrier made count (the role
 responsible for the stock may create marks, too). The step `catchUpReaders` (or the next update)
-converts the assignment and deletes the mark; `retryFailed` leaves such marks, and
-`acceptFailure` refuses them (`dms.not_final`). When the work room itself is protected, nothing
+converts the assignment and deletes the mark; at its end it deletes the marks of assignments gone
+(up to 1,000 marks looked through per run). `retryFailed` leaves such marks (it deletes a mark
+that only looks like one, not made by the carrier), and `acceptFailure` refuses them
+(`dms.not_final`). When the work room itself is protected, nothing
 can be recorded: the answer of the hook counts such assignments (`readers.protectedUnrecorded`),
 and an administrator converts them by hand; a mark is not deleted while the work room is
 protected.
@@ -233,7 +241,7 @@ everything it wrote, so no `next` comes back):
 **Steps that need others.** A run takes a step only with the steps it needs (`dms.bad_params`
 names `step` and `needs` otherwise): `movedChannels` with `movedDocuments`, `contentHash` and
 `archiveHashes` with `inputSha256`, `openRuns`, `unpackPending` and `unpackLogs` with
-`archiveHashes`. Skip them together, or run them together with `only`.
+`archiveHashes`, `catchUpReaders` with `catchUpChannels`. Skip them together, or run them together with `only`.
 
 **What a skipped step leaves undone**, until a later run takes it:
 
