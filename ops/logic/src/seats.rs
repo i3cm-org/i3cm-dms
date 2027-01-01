@@ -56,12 +56,6 @@ use crate::{
 };
 
 pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
-    set_channel_readers_with(caller, system, system, params)
-}
-
-/// [`set_channel_readers`], reading whether an account is deactivated as `accounts` (the carrier
-/// `readers`, which reads `base:Account`).
-pub fn set_channel_readers_with(caller: &dyn Host, system: &dyn Host, accounts: &dyn Host, params: &Value) -> Result<Value, String> {
     let room = required(params, "room", "give the id of the channel's room")?;
     let seat = required(params, "seat", "give the seat: recipients")?;
     let holder = required(params, "holder", "give the id of the account or group")?;
@@ -149,11 +143,14 @@ pub fn set_channel_readers_with(caller: &dyn Host, system: &dyn Host, accounts: 
     let mut former = holders_of(system, room, SEAT_READERS)?;
     let seated = recipients.iter().any(|h| h == holder);
     let formerly = former.iter().any(|h| h == holder);
-    // a holder still on the former seat whom the kernel would not seat at the new one (a
-    // deactivated account, a seat group, ...): seating it would be refused (`seat.holder_invalid`),
-    // where up to 0.8.0-alpha.4 seating a holder already seated wrote nothing. It reads on through
-    // the former seat: nothing is written, the answer is as for a holder seated already
-    if add && !seated && formerly && fit(system, accounts, holder)?.is_err() {
+    // a holder still on the former seat whom the kernel would not seat at the new one, as far as
+    // `system` sees it (a seat group, a holder it cannot read, an invited agent's account):
+    // seating it would be refused (`seat.holder_invalid`), where up to 0.8.0-alpha.4 seating a
+    // holder already seated wrote nothing. It reads on through the former seat: nothing is
+    // written, the answer is as for a holder seated already. `system` does not read the part
+    // `base:Account`, so a deactivated account is not seen here: it gets the kernel's refusal and
+    // stays on the former seat (least privilege: the operation acts as `system` only)
+    if add && !seated && formerly && fit(system, system, holder)?.is_err() {
         return answer(caller, &channel, recipients, former);
     }
     let mut ops = vec![];

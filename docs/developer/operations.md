@@ -20,8 +20,10 @@ current state is:
   "recipients", holder, change: "seat" | "unseat"}` → `{channel, seat, recipients,
   recipientCount}` (as `system`; since 0.8.0-alpha.5 `seat: "readers"` is an alias, a holder on
   the former seat is taken off it in the same order (one the kernel would not seat at the new
-  seat, such as a deactivated account, read as the carrier `readers`, is left there and nothing is
-  written), and the answer repeats the holders as
+  seat that `system` can tell, a seat group, a holder it cannot read or an invited agent's account,
+  is left there and nothing is written; a deactivated account there gets the kernel's
+  `seat.holder_invalid`, since `system` does not read `base:Account`, and stays on the former seat,
+  still reading, so nothing is lost), and the answer repeats the holders as
   `readers` and `readerCount`, deprecated): the caller
   holds `create@dms:Channel` at the module room (`dms.channel_managed` otherwise); the caller
   reads the room, the room is the room of exactly one channel and the caller reads that channel

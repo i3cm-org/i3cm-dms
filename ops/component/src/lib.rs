@@ -280,12 +280,10 @@ impl Guest for Dms {
                     let readers = conn.impersonate(CARRIER_READERS)?;
                     dms_logic::delete_channel(&caller, &Kernel(&system), &Kernel(&readers), &params)
                 }
-                // the operation of the seat `recipients` of a channel's room: seats and unseats as
-                // `system`; reads whether a holder on the former seat is deactivated as `readers`
+                // the operation of the seat `recipients` of a channel's room: seats and unseats as `system`
                 "setChannelReaders" => {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
-                    let readers = conn.impersonate(CARRIER_READERS)?;
-                    dms_logic::set_channel_readers_with(&caller, &Kernel(&system), &Kernel(&readers), &params)
+                    dms_logic::set_channel_readers(&caller, &Kernel(&system), &params)
                 }
                 // the upload into a binder, called by the kernel only (`kernelOnly`): the caller's
                 // rights through `may-caller` on the call's handle; creates, places and files as

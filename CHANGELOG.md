@@ -23,9 +23,10 @@ converted.
   an alias in this version, and a holder still on the former seat is taken off it in the same
   order. The answer is `{channel, seat, recipients, recipientCount}` plus `readers` and
   `readerCount`, the former names (deprecated). A holder on the former seat whom the kernel would
-  not seat at the new one (a deactivated account, a seat group, ...) is left there and nothing is
-  written, as for a holder seated already; to tell a deactivated account, the operation now also
-  acts as the carrier `readers` (`impersonates: ["system", "readers"]`).
+  not seat at the new one, as far as the operation sees it (a seat group, a holder it cannot read,
+  an invited agent's account), is left there and nothing is written, as for a holder seated
+  already. A deactivated account there gets the kernel's refusal (`seat.holder_invalid`) and stays
+  on the former seat, reading on.
 - **Deprecated profiles converted by the update.** Assignments of `dms:einvoiceReader` made by
   hand or by the module (one room, no mask): at a channel's room the account takes the seat
   `einvoiceProcessor`, at any other room it gets `dms:readsEInvoices` at the same room, made

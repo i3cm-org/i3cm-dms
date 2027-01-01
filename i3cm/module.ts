@@ -683,7 +683,7 @@ export const operations: OperationDef[] = [
   { name: "upgradeChannels", hookOnly: true, impersonates: ["rooms", "readers"] },
   { name: "deleteChannel", impersonates: ["system", "readers"] },
   /** the operation of the seat `recipients` of a channel's room: seats and unseats as `system` */
-  { name: "setChannelReaders", impersonates: ["system", "readers"] },
+  { name: "setChannelReaders", impersonates: ["system"] },
   /** the upload into a binder: called by the kernel only, with the caller in the context */
   { name: "intoBinder", impersonates: ["system"], kernelOnly: true },
   { name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms", "facets"] },

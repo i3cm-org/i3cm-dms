@@ -64,29 +64,28 @@ fn answer(shown: Value, count: u64) -> Value {
     json!({ "channel": CH, "seat": "recipients", "recipients": shown, "recipientCount": count, "readers": shown, "readerCount": count })
 }
 
-/// A holder still on the former seat whom the kernel would not seat at the new one (here a
-/// deactivated account, read as the carrier `readers`): seating it writes nothing, as seating a
-/// holder seated already did up to 0.8.0-alpha.4, and the answer shows it; it reads on through the
+/// A holder still on the former seat whom the kernel would not seat at the new one, as the
+/// carrier `system` sees it (here a seat group): seating it writes nothing, as seating a holder
+/// seated already did up to 0.8.0-alpha.4, and the answer shows it; it reads on through the
 /// former seat. Unseating it still takes it off.
 #[test]
 fn a_holder_on_the_former_seat_the_kernel_would_not_seat_is_left_as_it_is() {
     let (mut c, mut s) = (admin(), system());
-    let off = json!({ "id": "a-off", "types": [{ "type": "base:PersonAccount" }], "references": {} });
-    s.views.insert("a-off".into(), off.clone());
-    let mut accounts = Fake::default();
-    let mut full = off;
-    full["parts"] = json!([{ "type": "base:Account", "attributes": { "deactivated": true } }]);
-    accounts.views.insert("a-off".into(), full);
-    c.may_caller_on.push(("a-off".into(), "read".into()));
-    s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["a-off".into()]);
-    let out = crate::set_channel_readers_with(&c, &s, &accounts, &p("a-off", "seat")).unwrap();
-    assert_eq!(out, answer(json!(["a-off"]), 1));
+    s.views.insert(
+        "g-seat".into(),
+        json!({ "id": "g-seat", "types": [{ "type": "base:Group" }],
+                "parts": [{ "type": "base:Group", "attributes": { "seat": "seat:room-x:readers" } }], "references": {} }),
+    );
+    c.may_caller_on.push(("g-seat".into(), "read".into()));
+    s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["g-seat".into()]);
+    let out = set_channel_readers(&c, &s, &p("g-seat", "seat")).unwrap();
+    assert_eq!(out, answer(json!(["g-seat"]), 1));
     assert!(s.ops().is_empty(), "{:?}", s.ops());
-    let out = crate::set_channel_readers_with(&c, &s, &accounts, &p("a-off", "unseat")).unwrap();
+    let out = set_channel_readers(&c, &s, &p("g-seat", "unseat")).unwrap();
     assert_eq!(out, answer(json!([]), 0));
     assert_eq!(
         s.ops(),
-        vec![json!({ "op": "unseat", "room": ROOM, "seat": "readers", "holder": "a-off" })]
+        vec![json!({ "op": "unseat", "room": ROOM, "seat": "readers", "holder": "g-seat" })]
     );
 }
 
