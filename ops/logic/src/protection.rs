@@ -95,6 +95,47 @@ pub fn all_protected(hosts: &[&dyn Host], rooms: &[String]) -> Result<Option<Str
     Ok(first)
 }
 
+/// The rooms of a whole to create a part in (`rooms`, the kernel's order, which follows the rooms'
+/// ids), with the room the part is created in first: the first room that is not protected, so that
+/// a whole that lies in a protected and a free room takes its parts through the free one (the
+/// kernel lists a part in every room of its whole). `every`: the part must lie in every room (a
+/// loose part the module places in the others, [`crate::loose::place_in_rest`]), so one protected
+/// room refuses it (`room.protected`, art `place`). Every room protected: `room.protected`, art
+/// `create`. A single room is not asked about: the kernel's own refusal answers then. The
+/// protection is asked of `hosts` in turn ([`protected_by`]).
+pub fn creation_rooms(hosts: &[&dyn Host], rooms: &[String], every: bool) -> Result<Vec<String>, String> {
+    if rooms.len() < 2 {
+        return Ok(rooms.to_vec());
+    }
+    let mut free: Option<usize> = None;
+    let mut first_protector: Option<String> = None;
+    for (i, r) in rooms.iter().enumerate() {
+        match protected_by(hosts, r)? {
+            Some(p) => {
+                if every {
+                    return Err(protected_error(&p, "place"));
+                }
+                first_protector.get_or_insert(p);
+            }
+            None => {
+                if free.is_none() {
+                    free = Some(i);
+                }
+                if !every {
+                    break;
+                }
+            }
+        }
+    }
+    let Some(i) = free else {
+        return Err(protected_error(first_protector.as_deref().unwrap_or(&rooms[0]), "create"));
+    };
+    let mut out = rooms.to_vec();
+    let room = out.remove(i);
+    out.insert(0, room);
+    Ok(out)
+}
+
 /// The kernel's refusal of a write in a protected room: `room.protected` with the protecting room
 /// and the art, as the kernel answers it (403; a module error with that status goes out as 400 on
 /// kernels up to 0.13.0-beta.6).

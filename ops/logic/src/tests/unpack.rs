@@ -2973,3 +2973,38 @@ fn unpacking_in_a_protected_room_answers_room_protected() {
         assert_eq!(err_id(&e), "rights.denied", "{e}");
     }
 }
+
+/// An archive in a protected and a free room: the parts are created in the free room (the kernel
+/// lists them in every room of the archive), whichever comes first in the kernel's order of its
+/// rooms (which follows the rooms' ids). Up to 0.8.0-alpha.5 they were created in the first room,
+/// and the kernel refused the create there with `room.protected`. A frozen archive's loose parts
+/// must lie in every room: one protected room refuses them (`room.protected`, art `place`), before
+/// anything is written.
+#[test]
+fn parts_go_into_the_free_room_of_an_archive_in_a_protected_and_a_free_room() {
+    let mut view = archive("application/zip", &[]);
+    view["rooms"] = json!(["room-a", "room-b"]);
+    let (caller, mut system) = hosts(view, vec![]);
+    system.protected = vec![("room-a".into(), "room-top".into())];
+    add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap();
+    let creates: Vec<Value> = system.ops().into_iter().filter(|o| o["op"] == "create").collect();
+    assert_eq!(creates.len(), 1, "{creates:?}");
+    assert_eq!(creates[0]["room"], "room-b", "{creates:?}");
+    // every room protected: the kernel's answer, the art `create`, nothing written
+    let mut view = archive("application/zip", &[]);
+    view["rooms"] = json!(["room-a", "room-b"]);
+    let (caller, mut system) = hosts(view, vec![]);
+    system.protected = vec![("room-a".into(), "room-top".into()), ("room-b".into(), "room-b".into())];
+    assert_eq!(
+        crate::protection::creation_rooms(&[&system], &["room-a".into(), "room-b".into()], false).unwrap_err(),
+        crate::protection::protected_error("room-top", "create")
+    );
+    // a loose part needs every room free
+    let e = crate::protection::creation_rooms(&[&system], &["room-c".into(), "room-b".into()], true).unwrap_err();
+    assert_eq!(e, crate::protection::protected_error("room-b", "place"));
+    assert_eq!(
+        crate::protection::creation_rooms(&[&system], &["room-c".into(), "room-d".into()], true).unwrap(),
+        vec!["room-c".to_string(), "room-d".to_string()]
+    );
+    let _ = caller;
+}

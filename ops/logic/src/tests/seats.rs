@@ -89,6 +89,37 @@ fn a_holder_on_the_former_seat_the_kernel_would_not_seat_is_left_as_it_is() {
     );
 }
 
+/// A holder whose kind the carrier cannot establish is never seated: a group whose part
+/// `base:Group` it does not read (a right on `base:Carrier` shows the group, not that part, where
+/// the kernel marks a seat group), and an agent account whose part `base:AgentAccount` it does not
+/// read. Both stay on the former seat (`kept.unknownKind`); the hook succeeds. A seat group whose
+/// part is read (`seat` set) is kept as `seatGroup`. So is `setChannelReaders`: nothing written.
+#[test]
+fn a_holder_of_unknown_kind_stays_on_the_former_seat() {
+    let f = tenant(vec![
+        channel_room("room-1", "c1", Some("dms:channel")),
+        old_channel("c1", "room-1", &[]),
+        json!({ "id": "g-blind", "types": [{ "type": "base:Group" }], "parts": [{ "type": "base:Carrier", "attributes": {} }], "references": {} }),
+        json!({ "id": "a-blind", "types": [{ "type": "base:AgentAccount" }], "parts": [{ "type": "base:Carrier", "attributes": {} }], "references": {} }),
+        json!({ "id": "g-seat", "types": [{ "type": "base:Group" }],
+                "parts": [{ "type": "base:Group", "attributes": { "name": "seat:room-9:readers", "seat": "dms:channel/readers" } }], "references": {} }),
+        carrier("g-1", "base:Group"),
+    ]);
+    f.seats.borrow_mut().insert(
+        ("room-1".into(), "readers".into()),
+        vec!["g-blind".into(), "a-blind".into(), "g-seat".into(), "g-1".into()],
+    );
+    let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.8.0-alpha.5" }));
+    assert_eq!(
+        out["seats"],
+        json!({ "moved": 1, "kept": { "unknownKind": 2, "seatGroup": 1 }, "protected": 0 }),
+        "{out}"
+    );
+    assert_eq!(holders_at(&f, "room-1", "recipients"), vec!["g-1"]);
+    assert_eq!(holders_at(&f, "room-1", "readers"), vec!["g-blind", "a-blind", "g-seat"]);
+    assert!(!f.ops().iter().any(|o| o["op"] == "seat" && o["holder"] != "g-1"), "{:?}", f.ops());
+}
+
 /// A holder whose type is a subtype of `base:Group` (the kernel lists the part `base:Group`) counts
 /// as a group: it stays on the former seat `einvoice`, which the new one refuses for groups.
 #[test]
@@ -114,7 +145,7 @@ fn the_former_seat_name_is_an_alias_and_moves_the_holder() {
     let (c, mut s) = (admin(), system());
     for g in ["g-1", "g-2"] {
         s.views
-            .insert(g.into(), json!({ "id": g, "types": [{ "type": "base:Group" }], "references": {} }));
+            .insert(g.into(), json!({ "id": g, "types": [{ "type": "base:Group" }], "parts": [{ "type": "base:Group", "attributes": {} }], "references": {} }));
     }
     s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["g-1".into()]);
     let params = json!({ "room": ROOM, "seat": "readers", "holder": "g-1", "change": "seat" });
@@ -436,8 +467,15 @@ fn old_channel(id: &str, room: &str, readers: &[&str]) -> Value {
             "references": { "channelRoom": [room], "channelReaders": readers } })
 }
 
+/// A carrier of type `t` as the module's carriers read it: its own part (readable, empty), and for
+/// an agent or drone account also the part `base:AgentAccount`, as the kernel shows supertype
+/// parts.
 fn carrier(id: &str, t: &str) -> Value {
-    json!({ "id": id, "types": [{ "type": t }], "references": {} })
+    let mut parts = vec![json!({ "type": t, "attributes": {} })];
+    if t == "base:DroneAccount" {
+        parts.push(json!({ "type": "base:AgentAccount", "attributes": {} }));
+    }
+    json!({ "id": id, "types": [{ "type": t }], "parts": parts, "references": {} })
 }
 
 /// An assignment of `profile` to `holder` at `room`, made by `origin` (`None`: by hand).

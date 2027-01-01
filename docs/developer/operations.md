@@ -209,6 +209,16 @@ of an object only when every room it lies in is protected. The rooms asked about
 | `addParts`, `finishUnpack` | every room of the archive (the work type's write) | `write` |
 | `finishEInvoice` | every room of the document | `write` |
 
+**Parts and images of a whole in several rooms** (since 0.8.0-alpha.6). `addParts` creates the
+parts of an archive, and `render` the images of a document, in one room of the whole; the kernel
+lists them in all its rooms. That room is the first of the whole's rooms that is not protected.
+Up to 0.8.0-alpha.5 it was the first room in the kernel's order, which follows the rooms' ids, so
+an archive in a protected and a free room got `room.protected` (art `create`, the protected room)
+whenever the protected room came first. When every room is protected the answer stays
+`room.protected` (art `create`). Loose parts and images (of a frozen whole, or below the fourth
+level) are placed in every room of the whole, so one protected room among them answers
+`room.protected` (art `place`), before anything is written.
+
 **Known limit of `import`.** A caller who does not read the channel gets `room.protected` only
 when `may(module room, create@T)` holds for the channel's types; otherwise the answer stays
 `dms.bad_channel`, so that an id names no channel to someone who may not see it. The kernel
@@ -277,7 +287,13 @@ deprecated, and the module moves their holders:
   per room (one seated at both only leaves). A holder the kernel would not seat (an invited
   agent, a deactivated account, a seat group, one the carrier does not read, a group at
   `einvoiceProcessor`, which takes accounts only) stays on the former seat and reads on through
-  it. A protected room is passed over. Answered in `seats {moved, kept, protected}`. A room that
+  it. Since 0.8.0-alpha.6 so does a holder whose kind the carrier cannot establish (`kept.unknownKind`):
+  a group whose part `base:Group` it does not read (the kernel marks a seat group there, in
+  `base:Group.seat`; a right on `base:Carrier` shows the object as a group without that part), or
+  an agent account whose part `base:AgentAccount` it does not read. It is never seated, as a
+  refused seat takes back the whole order (in the hook: the whole hook). The carrier `system`
+  reads `base:Group` at the root for this since 0.8.0-alpha.6; `setChannelReaders` and the
+  readers phase use the same check. A protected room is passed over. Answered in `seats {moved, kept, protected}`. A room that
   gets its kind in this run has no former seat yet.
 - **`upgradeStock`, step `catchUpSeats`** (after `catchUpChannels`, before `catchUpReaders`, with
   the carrier `readers`): the same per channel, for the rooms the hook passed over; answered in

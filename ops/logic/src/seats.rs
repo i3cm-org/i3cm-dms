@@ -260,6 +260,12 @@ pub enum Unfit {
     /// A group at a seat for accounts only (`einvoiceProcessor`): the kernel refuses it
     /// (`seat.holder_invalid`, reason `assign`).
     Group,
+    /// A holder whose kind the carrier cannot establish: a group whose part `base:Group` (which
+    /// tells a seat group, `seat`) it does not read, or an agent account whose part
+    /// `base:AgentAccount` (`sponsor`, `origin`: an invited agent's) it does not read. Never
+    /// seated or given an assignment: the kernel might refuse it, and a refusal takes back the
+    /// whole order (in the upgrade hook: the whole hook).
+    UnknownKind,
 }
 
 /// What the upgrade hook did with the readers of earlier versions.
@@ -354,6 +360,7 @@ impl Unfit {
             Unfit::NotSeated => "notSeated",
             Unfit::ModuleAgent => "moduleAgent",
             Unfit::Group => "group",
+            Unfit::UnknownKind => "unknownKind",
         }
     }
 }
@@ -479,8 +486,10 @@ pub fn fit(system: &dyn Host, accounts: &dyn Host, holder: &str) -> Result<Resul
         return Ok(Err(Unfit::NoCarrier));
     }
     if group {
-        let seat = any_attribute(&v, "seat").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
-        return Ok(if seat { Err(Unfit::SeatGroup) } else { Ok(()) });
+        return Ok(group_kind(&v));
+    }
+    if !agent_part_read(&v, &types) {
+        return Ok(Err(Unfit::UnknownKind));
     }
     if deactivated(accounts, holder)? {
         return Ok(Err(Unfit::Inactive));
@@ -511,8 +520,10 @@ pub fn assignable(system: &dyn Host, holder: &str) -> Result<Result<(), Unfit>, 
         return Ok(Err(Unfit::NoCarrier));
     }
     if group {
-        let seat = any_attribute(&v, "seat").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
-        return Ok(if seat { Err(Unfit::SeatGroup) } else { Ok(()) });
+        return Ok(group_kind(&v));
+    }
+    if !agent_part_read(&v, &types) {
+        return Ok(Err(Unfit::UnknownKind));
     }
     let agent = types.iter().any(|t| t == "base:AgentAccount" || t == "base:DroneAccount");
     let origin = any_attribute(&v, "origin").and_then(Value::as_str).unwrap_or("");
@@ -939,6 +950,38 @@ fn converts_einvoice(v: &Value) -> bool {
     let origin = attribute(v, ASSIGNMENT, "origin").and_then(Value::as_str).unwrap_or("");
     let mask = attribute(v, ASSIGNMENT, "mask").and_then(Value::as_str).unwrap_or("");
     (origin.is_empty() || origin == ORIGIN) && mask.is_empty()
+}
+
+/// Whether a group (its view `v`) may hold a seat or an assignment: not a seat group (its part
+/// `base:Group` names a seat, `seat`). The kernel marks a seat group only there, so a group whose
+/// part `base:Group` the carrier does not read is of unknown kind: a right on `base:Carrier`, the
+/// supertype, shows the object as a group but not that part (`types` names `base:Group`, `parts`
+/// lacks it).
+fn group_kind(v: &Value) -> Result<(), Unfit> {
+    let Some(part) = v
+        .get("parts")
+        .and_then(Value::as_array)
+        .and_then(|p| p.iter().find(|x| x.get("type").and_then(Value::as_str) == Some("base:Group")))
+    else {
+        return Err(Unfit::UnknownKind);
+    };
+    let seat = part
+        .get("attributes")
+        .and_then(|a| a.get("seat"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty());
+    if seat { Err(Unfit::SeatGroup) } else { Ok(()) }
+}
+
+/// Whether the part `base:AgentAccount` of an agent or drone account (`types` of its view `v`) is
+/// read, where `sponsor` and `origin` tell an invited agent's account; an account of another kind
+/// needs no such part.
+fn agent_part_read(v: &Value, types: &[String]) -> bool {
+    let agent = types.iter().any(|t| t == "base:AgentAccount" || t == "base:DroneAccount");
+    !agent
+        || v.get("parts")
+            .and_then(Value::as_array)
+            .is_some_and(|p| p.iter().any(|x| x.get("type").and_then(Value::as_str) == Some("base:AgentAccount")))
 }
 
 /// Whether the view `v` is of a group: it carries `base:Group` or a subtype of it (the kernel then

@@ -61,6 +61,7 @@ render and unpack documents.
 | 0.8.0-alpha.3 (pre-release) | **0.13.0-beta.5 or later** (`minKernel` 0.13.0-beta.5 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype`, `query-room` and `get-with`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.8.0-alpha.4 (pre-release) | **0.13.0-beta.6 or later** (`minKernel` 0.13.0-beta.6 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype`, `query-room`, `get-with` and `host-room-protection`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.8.0-alpha.5 (pre-release) | **0.13.0-beta.6 or later** (`minKernel` 0.13.0-beta.6 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype`, `query-room`, `get-with` and `host-room-protection`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.8.0-alpha.6 (pre-release) | **0.13.0-beta.6 or later** (`minKernel` 0.13.0-beta.6 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype`, `query-room`, `get-with` and `host-room-protection`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -139,6 +140,15 @@ room.
 4. Frozen channels and frozen documents are left as they are.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
+
+## Upgrading to 0.8.0-alpha.6
+
+From 0.8.0-alpha.5: same kernel (0.13.0-beta.6 or later), upgrade the module. No schema change.
+The module's carrier `system` reads `base:Group` (read only, at the root), so that the update,
+`setChannelReaders` and the conversions tell a seat group from a plain group; a holder whose kind
+the carrier still cannot establish stays on the former seat (`seats.kept.unknownKind` in the
+hook's answer, `caughtUp.seats.kept` in `upgradeStock`) and reads on through it. `addParts` and
+`render` create parts and images in the first room of the whole that is not protected.
 
 ## Upgrading to 0.8.0-alpha.5
 

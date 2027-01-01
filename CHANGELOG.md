@@ -4,6 +4,27 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## Unreleased
+
+Version 0.8.0-alpha.6 (kernel 0.13.0-beta.6, unchanged).
+
+### Fixed
+
+- **A seat group on a former seat no longer stops the update.** The module told a seat group by
+  the attribute `seat` of `base:Group`, which its carriers did not read (their right on
+  `base:Carrier`, the supertype, shows a group without that part), so such a group counted as a
+  plain group and was seated: the kernel refused it (`seat.holder_invalid`, reason `seat`), which
+  took back the whole upgrade hook, and `setChannelReaders` answered the same instead of writing
+  nothing. The carrier `system` now reads `base:Group` (read only, at the root). A holder whose
+  kind the carrier cannot establish (a group whose part `base:Group` it does not read, an agent
+  account whose part `base:AgentAccount` it does not read) is never seated or given an
+  assignment: it stays on the former seat, counted as `kept.unknownKind`.
+- **`addParts` and `render` in a whole with a protected and a free room.** Parts and images were
+  created in the whole's first room in the kernel's order (by room id); when that room was
+  protected, the kernel refused the create with `room.protected`. They are now created in the
+  first room that is not protected. Loose parts and images, which must lie in every room, answer
+  `room.protected` (art `place`) before anything is written when one room is protected.
+
 ## 0.8.0-alpha.5 (2027-01-02)
 
 Version 0.8.0-alpha.5 (kernel 0.13.0-beta.6, unchanged): seats renamed, deprecated profiles

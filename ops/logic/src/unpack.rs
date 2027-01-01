@@ -48,7 +48,7 @@
 //!    written; the same call again goes on. `sha256` is the unpacker's word.
 //!
 //! Then, as the carrier `system`, in one order: the confirmations and the new parts (documents in
-//! the archive's first room, with `archivePath`, `archiveId` and `archiveSha256`, linked to the
+//! the archive's first room that is not protected (since 0.8.0-alpha.6), with `archivePath`, `archiveId` and `archiveSha256`, linked to the
 //! archive before their content from the caller's tickets). The content hook gives an archive
 //! among them its own `dms:UnpackPending` at once, unless its content is that of the archive or of
 //! an archive above it (an archive that contains itself is not unpacked again; `finishUnpack`
@@ -309,7 +309,7 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     }
     content_check(&a, params)?;
     let chain = chain(system, id, &a.view)?;
-    // parts are created in the archive's first room and listed by the kernel in all of its rooms;
+    // parts are created in the archive's first free room and listed by the kernel in all of its rooms;
     // loose parts of a frozen archive are placed in the others by the module, loose parts below
     // the fourth level in all rooms of the outermost archive
     let form = part_form(is_frozen(&a.view), chain.level);
@@ -318,6 +318,9 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     } else {
         rooms_of(&a.view)
     };
+    // the part is created in the first room that is not protected (a part of the whole, not
+    // loose, lies in every room of it through the kernel; a loose part needs every room free)
+    let rooms = crate::protection::creation_rooms(&[system], &rooms, form.loose)?;
     let room = rooms.first().cloned().ok_or_else(|| {
         error(
             "dms.order_result",

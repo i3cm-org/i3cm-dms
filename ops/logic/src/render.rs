@@ -36,7 +36,7 @@
 //! the attempt (tries counted per tool family), `hasMd` as it will be and the copies corrected,
 //! bound to the record's version read at the start (`version.changed` if someone wrote it since).
 //! After that, as the carrier `system`, with texts: deleting the images the document still has,
-//! the new images (created in the document's first room, the kernel lists them in all its rooms;
+//! the new images (created in the document's first room that is not protected, the kernel lists them in all its rooms;
 //! linked to the document, which renderers may not write), and `md`; the text hook cuts `mdplain`
 //! from it. A frozen image of the earlier `md` is kept, not deleted, and counted in `imagesKept`.
 //! An image of the earlier `md` that a live reference points at (a task that concerns it) stays as
@@ -279,6 +279,14 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             json!({ "id": id }),
         ));
     }
+
+    // the images are created in the first room that is not protected (a loose image needs every
+    // room free), asked before anything is written
+    let rooms = if stores && !images.is_empty() {
+        crate::protection::creation_rooms(&[system], &rooms, form.loose)?
+    } else {
+        rooms
+    };
 
     // docling after an earlier stage: its tries are counted apart from those of the earlier stage
     let docling_tries = state.attribute("doclingTries").and_then(Value::as_i64).unwrap_or(0) + 1;

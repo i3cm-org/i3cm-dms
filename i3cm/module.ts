@@ -48,7 +48,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef, RoomKind
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.8.0-alpha.5", minKernel: "0.13.0-beta.6", kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room", "get-with", "host-room-protection"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.8.0-alpha.6", minKernel: "0.13.0-beta.6", kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room", "get-with", "host-room-protection"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -319,6 +319,14 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
     /** the holders of the seats `recipients` and `readers` (`setChannelReaders`) and the module carriers `adoptChannel` takes */
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" },
+    /**
+     * since 0.8.0-alpha.6: the part `base:Group` of groups, where the kernel marks a seat group
+     * (`seat`); the right on `base:Carrier` shows a group as a group but not that part. Seating,
+     * assigning and the update tell a seat group by it (a seat group holds no seat or assignment,
+     * and the kernel's refusal would take back the whole order); read only, at the root, as groups
+     * lie anywhere
+     */
+    { sign: "+", art: ["read"], types: ["base:Group"], room: "root" },
     /** `deleteChannel`, after its checks: the channel (with the scan source of an earlier version on it) and its room */
     { sign: "+", art: ["delete"], types: ["dms:Channel", "dms:ScanSource"], room: "root" },
     { sign: "+", art: ["delete"], types: ["base:Room"], room: "dms" },

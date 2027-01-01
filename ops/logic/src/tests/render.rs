@@ -1539,3 +1539,35 @@ fn render_in_a_protected_room_answers_room_protected() {
         assert!(e.contains("rights.denied"), "{drop}: {e}");
     }
 }
+
+/// A document in a protected and a free room: its new images are created in the free room, also
+/// when the protected one comes first (up to 0.8.0-alpha.5 in the first room, which the kernel
+/// refused with `room.protected`). A frozen document's loose images need every room free: one
+/// protected room answers `room.protected` (art `place`) before anything is written.
+#[test]
+fn images_go_into_the_free_room_of_a_document_in_a_protected_and_a_free_room() {
+    let _off = super::fake::without_read_model();
+    let mut view = doc("application/pdf", &[], None, &[]);
+    view["rooms"] = json!(["room-d", "room-e"]);
+    let (caller, mut system) = hosts(view);
+    system.images = vec!["i1".into()];
+    system.protected = vec![("room-d".into(), "room-d".into())];
+    render(&caller, &system, &ok_params(), NOW).unwrap();
+    let creates: Vec<Value> = system.ops().into_iter().filter(|o| o["op"] == "create").collect();
+    assert!(!creates.is_empty());
+    assert!(creates.iter().all(|c| c["room"] == "room-e"), "{creates:?}");
+    let mut view = doc("application/pdf", &[], None, &["i1"]);
+    view["frozen"] = json!(true);
+    view["rooms"] = json!(["room-d", "room-e"]);
+    let (caller, mut system) = hosts(view);
+    system.images = vec!["i1".into()];
+    system.protected = vec![("room-e".into(), "room-e".into())];
+    let e = render(&caller, &system, &ok_params(), NOW).unwrap_err();
+    assert_eq!(e, crate::protection::protected_error("room-e", "place"));
+    assert!(
+        system.ops().is_empty() && caller.ops().is_empty(),
+        "{:?} {:?}",
+        system.ops(),
+        caller.ops()
+    );
+}
