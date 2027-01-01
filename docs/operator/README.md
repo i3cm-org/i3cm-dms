@@ -138,6 +138,45 @@ room.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
 
+## Upgrading to 0.8.0-alpha.4
+
+From 0.8.0-alpha.3: upgrade the kernel to 0.13.0-beta.6 or later first (the package names the
+kernel feature `host-room-protection` and is refused by older kernels), then the module. No schema
+change and no new `upgradeStock` step.
+
+**Protected rooms.** The kernel refuses every write in a protected room, and a lifecycle hook that
+fails keeps the module in `module.upgrade_pending`. The update hook `upgradeChannels` now asks,
+before each write, whether the room is protected, and passes over channel rooms (and scan sources
+and reader assignments) that lie in a protected room instead of failing. Its answer counts them
+(`channels.protected`, `kinds.protected`, `readers.protected`). It does not lift a protection.
+
+What was passed over is caught up after the protection is lifted:
+
+1. **Lift the protection** of the rooms concerned (only where that is wanted).
+2. **Run `upgradeStock`** (a clerk in the module room or the role responsible for the stock). The
+   first call of a run catches up first: scan sources that are no channels yet become channels,
+   and the readers of channels whose rooms have the kind `dms:channel` take the seat `readers`
+   before their former assignments end, each seat checked first. The answer names what it did in
+   `caughtUp`; a call that wrote there ends with `more`, go on with `next` as usual. The catch-up
+   is safe to run again: what is done is passed over.
+3. **A channel room that got no kind** because it was protected during the update gets it only
+   at the module's next activation or update (the kernel lets a module set the kind of a room in
+   a lifecycle hook only); its readers keep their former assignments until then, and
+   `upgradeStock` converts them after that.
+
+An assignment of `dms:sourceReader` that the update would have converted (an update from before
+0.7.0-alpha.12) is recorded as a mark `dms:UpgradeFailure` with the step `upgradeChannels` in the
+work room, because a later run cannot tell the version the update came from. The catch-up
+converts it and deletes the mark; `retryFailed` and `acceptFailure` leave such marks alone. When
+the work room itself is protected, nothing can be recorded: the answer counts such assignments
+(`readers.protectedUnrecorded`), and an administrator converts them by hand.
+
+**Errors.** Operations that are refused because a room is protected now answer the kernel's
+`room.protected` (`params.room`: the protecting room; `params.art`) instead of `rights.denied`,
+`dms.channel_managed` or `dms.bad_channel`. The kernel answers `room.protected` with status 403;
+an error the module raises itself goes out as 400 on kernels up to 0.13.0-beta.6. Check the
+error id, not the status.
+
 ## Upgrading to 0.8.0-alpha.2
 
 From 0.8.0-alpha.1: install the new version; no data changes. It brings `upgradeStock` over large

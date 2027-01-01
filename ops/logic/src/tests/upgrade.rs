@@ -769,7 +769,7 @@ fn a_section_reads_at_most_2_mib_of_md() {
 #[test]
 fn the_operation_is_declared() {
     let flat = super::module_flat();
-    assert!(flat.contains(r#"{ name: "upgradeStock", impersonates: ["system", "facets"] }"#));
+    assert!(flat.contains(r#"{ name: "upgradeStock", impersonates: ["system", "facets", "readers"] }"#));
     assert_eq!(flat.matches(r#"on: "upgrade""#).count(), 1);
     assert_eq!(flat.matches(r#"on: "activate""#).count(), 1);
     assert!(
@@ -781,7 +781,7 @@ fn the_operation_is_declared() {
         keeper.contains(r#"{ sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" }"#)
     );
     let component = include_str!("../../../component/src/lib.rs");
-    assert!(component.contains("dms_logic::upgrade_stock_at(&caller, &mover, &params, Some(&now()))"));
+    assert!(component.contains("dms_logic::upgrade_stock_with(&caller, &mover, Some(&Kernel(&readers)), &params, Some(&now()))"));
 }
 
 /// Only a clerk in the module room calls it; `next` must be one of its positions.
@@ -4291,4 +4291,39 @@ fn retry_failed_clears_every_mark_of_a_page_over_several_calls() {
     assert_eq!(cleared, n as u64);
     assert!(calls >= 3, "the budget of questions ended a call: {calls}");
     assert!((0..n).all(|i| !f.views.contains_key(&format!("uf{i:02}"))), "every mark is gone");
+}
+
+/// The mark of a reader assignment the update passed over in a protected room is no failure:
+/// `retryFailed` leaves it (the catch-up at the start of a run deletes it once the assignment is
+/// converted), and clears the other marks.
+#[test]
+fn retry_failed_leaves_the_marks_of_the_update() {
+    let mut f = tenant(
+        vec![
+            record(
+                "uf1",
+                "dms:UpgradeFailure",
+                json!({ "objectId": "x1", "step": "channels", "tries": 3 }),
+            ),
+            record(
+                "uf2",
+                "dms:UpgradeFailure",
+                json!({ "objectId": "asg-1", "step": "upgradeChannels", "cause": "room.protected" }),
+            ),
+        ],
+        &[],
+    );
+    f.live = true;
+    let mut params = json!({ "retryFailed": true });
+    loop {
+        let out = crate::blocked::per_call(|| upgrade_stock(&clerk(), &f, &params)).unwrap();
+        apply(&mut f);
+        sync(&mut f);
+        match out.get("next") {
+            Some(next) => params = json!({ "next": next }),
+            None => break,
+        }
+    }
+    assert!(!f.views.contains_key("uf1"), "the failure is cleared");
+    assert!(f.views.contains_key("uf2"), "the mark of the update stays");
 }

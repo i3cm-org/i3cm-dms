@@ -65,12 +65,17 @@ fn module_declares_carriers_operations_and_hook() {
         );
     }
     // the operations that move documents read their types as `facets` (every type)
-    for op in ["file", "releaseFromChannel", "returnToChannel", "upgradeStock", "alignRooms"] {
+    for op in ["file", "releaseFromChannel", "returnToChannel", "alignRooms"] {
         assert!(
             flat.contains(&format!(r#"{{ name: "{op}", impersonates: ["{name}", "facets"] }}"#)),
             "operation {op}"
         );
     }
+    // upgradeStock also catches up the reader assignments the update passed over in protected
+    // rooms, as `readers`
+    assert!(flat.contains(&format!(
+        r#"{{ name: "upgradeStock", impersonates: ["{name}", "facets", "readers"] }}"#
+    )));
     // hook handlers run only as hooks
     for op in ["onContent", "onText", "onGone", "onCloned"] {
         assert!(

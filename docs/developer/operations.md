@@ -206,6 +206,18 @@ are refused by the kernel itself with `room.protected`, which passes through unc
 and clients should rely on the error id: the kernel answers `room.protected` with status 403,
 but a module error with status 403 goes out as 400 on kernels up to 0.13.0-beta.6.
 
+The lifecycle hook `upgradeChannels` asks before it writes and passes over what lies in a
+protected room (counted as `protected` in `channels`, `kinds` and `readers`); it never fails for a
+protection. The first call of an `upgradeStock` run (no `next`, the step `channels` taken) catches
+up what it passed over once the protection is lifted, as the carriers `system` and `readers`, and
+answers `caughtUp {channels, protected, readers, more?}`; a call that wrote there ends with `more`
+and the unchanged position. Only the assignments of `dms:sourceReader` the update would convert
+need a record (the version the update came from is known only to the hook): a mark
+`dms:UpgradeFailure {objectId: <assignment>, step: "upgradeChannels", cause: "room.protected"}` in
+the work room, without `tries`, which `retryFailed` and `acceptFailure` leave alone and the
+catch-up deletes once the assignment is converted or gone. Everything else follows from the state
+(a scan source without `dms:Channel`, a live reader assignment).
+
 ## Operations
 
 `ops/` holds the module's code as a WebAssembly component (`wasm32-wasip2`): the

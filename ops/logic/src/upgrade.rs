@@ -1850,6 +1850,19 @@ pub fn upgrade_stock(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
 /// content was replaced before this version writes a log (of an archive that is not unpacked) at
 /// that time, else at the document's creation.
 pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, now: Option<&str>) -> Result<Value, String> {
+    upgrade_stock_with(caller, system, None, params, now)
+}
+
+/// [`upgrade_stock_at`] with the carrier `readers`, which reads and ends the reader assignments of
+/// earlier versions: the start of a run catches up what the lifecycle hook passed over because a
+/// protection stood in the way ([`crate::channel::catch_up`]); without it, only the scan sources.
+pub fn upgrade_stock_with(
+    caller: &dyn Host,
+    system: &dyn Host,
+    readers: Option<&dyn Host>,
+    params: &Value,
+    now: Option<&str>,
+) -> Result<Value, String> {
     let room = module_room(caller)?;
     if !is_clerk_in(caller, &room)? && !is_stock_responsible(caller) {
         return Err(error(
@@ -1975,8 +1988,29 @@ pub fn upgrade_stock_at(caller: &dyn Host, system: &dyn Host, params: &Value, no
         list_readable(caller, &mut out);
         return Ok(out);
     }
+    // the start of a run that takes the step `channels` (which needs the channels of scan
+    // sources): what the update passed over in protected rooms, once the protection is lifted. A
+    // call that caught up something ends there, so that the steps get a call of their own
+    let mut caught = None;
+    if params.get("next").is_none_or(Value::is_null) && cursor.takes(Step::Channels) {
+        let began = system.millis();
+        let late = || began.is_some_and(|b| system.millis().is_some_and(|n| n.saturating_sub(b) >= SECTION_MILLIS));
+        let c = crate::channel::catch_up(system, readers, &late)?;
+        if c.wrote() || c.more {
+            let mut out = run.report.to_json();
+            out["caughtUp"] = c.to_json();
+            out["more"] = json!(true);
+            out["next"] = cursor.to_state();
+            list_readable(caller, &mut out);
+            return Ok(out);
+        }
+        caught = Some(c).filter(|c| !c.is_empty());
+    }
     let next = section(system, &mut run, cursor)?;
     let mut out = run.report.to_json();
+    if let Some(c) = caught {
+        out["caughtUp"] = c.to_json();
+    }
     match next {
         Some(c) => {
             out["more"] = json!(true);
@@ -2347,8 +2381,15 @@ fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Opt
         let free: HashSet<String> = if views { missing_page(system, run, &read)? } else { HashSet::new() };
         // the marks: a final one passes its object over in every step, a lower one counts the
         // real failures so far; a mark deleted in this call counts no more
+        // the marks of reader assignments the update passed over in a protected room are no
+        // failures: `retryFailed` leaves them, the catch-up at the start of a run deletes them
+        let mut deferred: HashSet<String> = HashSet::new();
         let marks: HashMap<String, Mark> = if cursor.step == Step::ClearFailures {
             for v in page.get("items").and_then(Value::as_array).into_iter().flatten() {
+                if attribute(v, UPGRADE_FAILURE, "step").and_then(Value::as_str) == Some(crate::seats::DEFERRED_STEP) {
+                    deferred.extend(v.get("id").and_then(Value::as_str).map(String::from));
+                    continue;
+                }
                 if let Some(o) = attribute(v, UPGRADE_FAILURE, "objectId").and_then(Value::as_str) {
                     run.cleared.insert(o.to_string());
                 }
@@ -2375,6 +2416,10 @@ fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Opt
             // a slow search leaves the kernel less time for the filing rule of the links
             if cursor.step == Step::Channels && reading.get() >= SLOW_READ_MILLIS && run.report.channels_linked >= LINKS_PER_SLOW_CALL {
                 return Ok(Some(cursor));
+            }
+            if deferred.contains(id) {
+                cursor.after = Some(id.clone());
+                continue;
             }
             let mark = marks.get(id);
             let step = cursor.step;

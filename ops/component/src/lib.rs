@@ -313,14 +313,17 @@ impl Guest for Dms {
                     dms_logic::on_gone(&Kernel(&system), &params)
                 }
                 "upgradeStock" => {
-                    // the step that moves documents reads their types as `facets` (every type)
+                    // the step that moves documents reads their types as `facets` (every type); the
+                    // reader assignments the update passed over in protected rooms are caught up
+                    // as `readers`, which reads and ends them
                     let system = conn.impersonate(CARRIER_SYSTEM)?;
                     let facets = conn.impersonate(CARRIER_FACETS)?;
+                    let readers = conn.impersonate(CARRIER_READERS)?;
                     let mover = dms_logic::Mover {
                         system: &Kernel(&system),
                         facets: &Kernel(&facets),
                     };
-                    dms_logic::upgrade_stock_at(&caller, &mover, &params, Some(&now()))
+                    dms_logic::upgrade_stock_with(&caller, &mover, Some(&Kernel(&readers)), &params, Some(&now()))
                 }
                 "acceptFailure" => {
                     let system = conn.impersonate(CARRIER_SYSTEM)?;

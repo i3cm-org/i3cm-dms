@@ -102,7 +102,7 @@ pub use seats::set_channel_readers;
 pub use source::{create_channel, delete_channel};
 pub use text::on_text;
 pub use unpack::{add_parts, finish_unpack};
-pub use upgrade::{accept_failure, upgrade_stock, upgrade_stock_at};
+pub use upgrade::{accept_failure, upgrade_stock, upgrade_stock_at, upgrade_stock_with};
 
 /// The module's carriers as the catalog names them (qualified with the module).
 pub const CARRIER_SYSTEM: &str = "dms:system";

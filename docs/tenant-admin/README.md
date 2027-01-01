@@ -472,6 +472,18 @@ Documents may lie in several rooms, also in the rooms of other modules: a mail a
 where its mail lies. `file` refuses `dms-nobody`, `dms-work` and the rooms of channels as targets: a
 document comes into a channel's room only through `import` with `channel`.
 
+## Protected rooms (since 0.8.0-alpha.4)
+
+The kernel can protect a room against writing. In a protected room the module only reads: filing,
+importing, rendering, unpacking, setting a channel's readers or deleting a channel there is
+refused with `room.protected`, which names the protecting room (`params.room`).
+
+An update of the module passes over channel rooms that are protected, instead of failing: their
+readers are not moved to the seat `readers`, and a protected room gets no kind. After the
+protection is lifted, run `upgradeStock` (see
+[../operator/README.md](../operator/README.md#upgrading-to-080-alpha4)): it catches up what the
+update passed over. A room that got no kind gets it at the module's next activation or update.
+
 ## Deleting a scan source or channel (since 0.6.0-alpha.2)
 
 `channelAdmin` calls `deleteChannel` with `{id}` for a channel the module made, also a scan source

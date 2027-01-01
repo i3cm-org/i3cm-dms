@@ -2070,14 +2070,21 @@ pub struct Adopted {
     pub frozen_ids: Vec<String>,
     /// Scan sources without a room: channels without a room, which take no documents.
     pub without_room: u64,
+    /// Scan sources in a protected room, passed over (since 0.8.0-alpha.4): `upgradeStock` makes
+    /// them channels once the protection is lifted.
+    pub protected: u64,
 }
 
 impl Adopted {
     fn to_json(&self) -> Value {
-        json!({
+        let mut out = json!({
             "attached": self.attached, "present": self.present, "frozen": self.frozen,
             "frozenIds": self.frozen_ids, "withoutRoom": self.without_room,
-        })
+        });
+        if self.protected > 0 {
+            out["protected"] = json!(self.protected);
+        }
+        out
     }
     fn from_json(v: &Value) -> Adopted {
         let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
@@ -2091,6 +2098,7 @@ impl Adopted {
                 .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
                 .unwrap_or_default(),
             without_room: n("withoutRoom"),
+            protected: n("protected"),
         }
     }
 }
@@ -2105,11 +2113,19 @@ pub struct Kinds {
     /// Rooms of channels left without it: a room of another module (an adopted channel) or one
     /// with another kind.
     pub skipped: u64,
+    /// Rooms of channels passed over because a protection stands in the way (since
+    /// 0.8.0-alpha.4): the room, or the channel, lies in a protected room. Only a lifecycle hook
+    /// gives a room its kind, so such a room gets it at the module's next activation or update.
+    pub protected: u64,
 }
 
 impl Kinds {
     fn to_json(&self) -> Value {
-        json!({ "set": self.set, "present": self.present, "skipped": self.skipped })
+        let mut out = json!({ "set": self.set, "present": self.present, "skipped": self.skipped });
+        if self.protected > 0 {
+            out["protected"] = json!(self.protected);
+        }
+        out
     }
     fn from_json(v: &Value) -> Kinds {
         let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
@@ -2117,6 +2133,7 @@ impl Kinds {
             set: n("set"),
             present: n("present"),
             skipped: n("skipped"),
+            protected: n("protected"),
         }
     }
 }
@@ -2160,6 +2177,16 @@ impl Kinds {
 /// last. `{more, state}` hands on to the next order, `state` carries the phase, the position and
 /// the counts. Safe to run again: rooms with the kind are passed over in phase 2, converted
 /// assignments are gone in phase 3, and seating a holder seated already writes nothing.
+///
+/// Protected rooms (since 0.8.0-alpha.4): before each write the hook asks whether the room it
+/// writes in is protected ([`crate::protection`]), and passes over what lies in one, counting it
+/// (`channels.protected`, `kinds.protected`, `readers.protected`). It never fails for a
+/// protection: a failed lifecycle hook leaves the module waiting for its update, and the kernel
+/// refuses every such write until an administrator lifts the protection. What it passed over is
+/// caught up by `upgradeStock` once the protection is lifted ([`catch_up`]); the kind of a room,
+/// which only a lifecycle hook may set, at the next activation or update. The hook does not lift
+/// a protection itself: the kernel advises that only for protections the module set, and the
+/// module sets none.
 pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host, params: &Value) -> Result<Value, String> {
     let state = params.get("state").filter(|v| v.is_object());
     let mut done = state.and_then(|s| s.get("channels")).map(Adopted::from_json).unwrap_or_default();
@@ -2201,6 +2228,13 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
                 }
                 continue;
             }
+            // a scan source in a protected room takes no new type: passed over, never failing the
+            // hook (which would hold the module back); `upgradeStock` makes it a channel once the
+            // protection is lifted
+            if crate::protection::first_protected(&[system, rooms], &crate::view::rooms_of(&view))?.is_some() {
+                done.protected += 1;
+                continue;
+            }
             let (ops, linked_room) = scan_source_ops(system, id, &view)?;
             system.order(&json!(ops)).map_err(|e| naming(e, id))?;
             done.attached += 1;
@@ -2240,14 +2274,27 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
             match attribute(&rv, ROOM, "kind").and_then(Value::as_str).filter(|k| !k.is_empty()) {
                 Some(KIND_CHANNEL) => {
                     kinds.present += 1;
-                    // a former list of a scan source left from an earlier run: noted and unlinked
+                    // a former list of a scan source left from an earlier run: noted and unlinked,
+                    // unless the channel lies in a protected room (the list grants nothing; the
+                    // next run unlinks it)
                     let list = crate::seats::former_list(system, id, &view)?;
                     crate::seats::note_named(readers, &room, &list, sources, &mut former)?;
+                    if !list.is_empty() && crate::protection::first_protected(&[system, rooms], &crate::view::rooms_of(&view))?.is_some() {
+                        kinds.protected += 1;
+                        continue;
+                    }
                     unlink_former_list(system, id, &room, &list)?;
                 }
                 Some(_) => kinds.skipped += 1,
                 // a frozen room keeps its data: no kind, so no seat either
                 None if is_frozen(&rv) => kinds.skipped += 1,
+                // the room or the channel protected: no kind now (only a lifecycle hook gives
+                // one), never a failed hook; the readers of the channel keep their assignments
+                None if crate::protection::protected_by(&[rooms, system], &room)?.is_some()
+                    || crate::protection::first_protected(&[system, rooms], &crate::view::rooms_of(&view))?.is_some() =>
+                {
+                    kinds.protected += 1
+                }
                 None => {
                     // read before the kind is set: the kernel then writes `channelReaders` from the
                     // seat
@@ -2273,7 +2320,7 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
         }
     }
     let after = if phase == "readers" { after } else { None };
-    let next = crate::seats::former_assignments(system, readers, after, UPGRADE_PAGE, &late, sources, &mut former)?;
+    let next = crate::seats::former_section(system, readers, after, UPGRADE_PAGE, &late, sources, true, &mut former)?;
     let mut out = counts(&done, &kinds, &former);
     if let Some(n) = next {
         out["more"] = json!(true);
@@ -2281,6 +2328,134 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
             json!({ "phase": "readers", "after": n, "channels": done.to_json(), "kinds": kinds.to_json(), "readers": former.to_json() });
     }
     Ok(out)
+}
+
+/// What `upgradeStock` caught up of the update ([`catch_up`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CatchUp {
+    /// Scan sources made channels.
+    pub channels: u64,
+    /// Scan sources still in a protected room.
+    pub protected: u64,
+    /// The readers phase.
+    pub readers: crate::seats::Former,
+    /// The time ran out before the end: the next run goes on.
+    pub more: bool,
+}
+
+impl CatchUp {
+    /// Whether it wrote anything.
+    pub fn wrote(&self) -> bool {
+        let r = &self.readers;
+        self.channels > 0 || r.seated > 0 || r.ended > 0 || r.converted > 0
+    }
+    /// Whether there is anything to say.
+    pub fn is_empty(&self) -> bool {
+        !self.wrote() && self.protected == 0 && self.readers.protected == 0 && !self.more
+    }
+    pub fn to_json(&self) -> Value {
+        let mut out = json!({ "channels": self.channels, "protected": self.protected, "readers": self.readers.to_json() });
+        if self.more {
+            out["more"] = json!(true);
+        }
+        out
+    }
+}
+
+/// What the lifecycle hook passed over because a protection stood in the way, caught up in a run
+/// of `upgradeStock` (at its start) once the protection is lifted; idempotent, as the hook.
+///
+/// * Scan sources that are no channels yet become channels (phase 1 of [`upgrade_channels`]), as
+///   the carrier `system`; one still in a protected room is counted (`protected`).
+/// * The readers phase runs as in the hook ([`crate::seats::former_section`]), with the carrier
+///   `readers`: the assignments of `dms:channelReader` at a channel's room with the kind are
+///   seated and end, and the assignments of `dms:sourceReader` the hook recorded are converted;
+///   the marks of recorded assignments that are gone go. Without `readers` this part is left out.
+/// * The kind of a channel's room is not caught up: only a lifecycle hook gives a room its kind,
+///   so such a room gets it at the module's next activation or update.
+///
+/// No record is needed for the first two: the state tells what is left (a scan source without
+/// `dms:Channel`, a live reader assignment); only the decision to convert `dms:sourceReader`
+/// depends on the version the update came from, and the hook records it (see
+/// [`crate::seats::Deferred`]). Stops after the page in hand once `late` says the time is up
+/// (`more`); the next run starts over and passes over what is done.
+pub fn catch_up(system: &dyn Host, readers: Option<&dyn Host>, late: &dyn Fn() -> bool) -> Result<CatchUp, String> {
+    let mut out = CatchUp::default();
+    let mut after: Option<String> = None;
+    loop {
+        let mut q = json!({ "limit": PAGE });
+        if let Some(a) = &after {
+            q["after"] = json!(a);
+        }
+        let page = system.query(SCAN_SOURCE, &q)?;
+        for item in page.get("items").and_then(Value::as_array).into_iter().flatten() {
+            let Some(id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            // a page that shows the types spares the read of every channel
+            if item.get("types").is_some() && (has_type(item, CHANNEL) || is_frozen(item)) {
+                continue;
+            }
+            let view = match system.get(id) {
+                Ok(v) => v,
+                Err(e) if crate::is_not_found(&e) => continue,
+                Err(e) => return Err(e),
+            };
+            if has_type(&view, CHANNEL) || is_frozen(&view) {
+                continue;
+            }
+            if crate::protection::first_protected(&[system], &crate::view::rooms_of(&view))?.is_some() {
+                out.protected += 1;
+                continue;
+            }
+            let (ops, _) = scan_source_ops(system, id, &view)?;
+            system.order(&json!(ops)).map_err(|e| naming(e, id))?;
+            out.channels += 1;
+        }
+        match page.get("next").and_then(Value::as_str) {
+            Some(_) if late() => {
+                out.more = true;
+                return Ok(out);
+            }
+            Some(n) => after = Some(n.to_string()),
+            None => break,
+        }
+    }
+    let Some(readers) = readers else {
+        return Ok(out);
+    };
+    // the marks of assignments gone since: nothing left to convert
+    let marks = crate::seats::deferred_marks(system)?;
+    let mut gone = vec![];
+    for a in marks.keys() {
+        match readers.get(a) {
+            Ok(_) => {}
+            Err(e) if crate::is_not_found(&e) => gone.push(a.clone()),
+            Err(e) => return Err(e),
+        }
+    }
+    crate::seats::settle_deferred(system, &marks, &gone)?;
+    let mut after: Option<String> = None;
+    loop {
+        let next = crate::seats::former_section(
+            system,
+            readers,
+            after.as_deref(),
+            UPGRADE_PAGE,
+            late,
+            false,
+            false,
+            &mut out.readers,
+        )?;
+        match next {
+            Some(_) if late() => {
+                out.more = true;
+                return Ok(out);
+            }
+            Some(n) => after = Some(n),
+            None => return Ok(out),
+        }
+    }
 }
 
 /// Unlinks the former list `list` of a scan source of an earlier version (channel `id`), in one

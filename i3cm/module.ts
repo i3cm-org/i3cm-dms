@@ -339,7 +339,8 @@ export const profiles: ProfileDef[] = [
   /**
    * Deprecated since 0.8.0: the profile of the module's carrier `readers`, which made and ended the
    * assignments of `channelReader` up to 0.7 (hook `keepReaders`, gone). Since 0.8.0 only the
-   * upgrade hook `upgradeChannels` and `deleteChannel` act as that carrier: the hook reads the
+   * upgrade hook `upgradeChannels`, `deleteChannel` and (since 0.8.0-alpha.4, for what the hook
+   * passed over in protected rooms) `upgradeStock` act as that carrier: the hook reads the
    * assignments of `channelReader` and `sourceReader` (a query on `profile`) and ends each one
    * once its holder holds the seat `readers` of the channel's room; `deleteChannel` ends the
    * module's own ones the update kept at the channel's room. It also reads the part
@@ -444,7 +445,7 @@ export const folderTypes: FolderTypeDef[] = [
 export const carriers: CarrierDef[] = [
   { name: "system", profiles: ["keeper"] },
   { name: "rooms", profiles: ["roomMaker"] },
-  /** deprecated since 0.8.0: only the upgrade hook acts as it, ending the reader assignments of earlier versions; retired with `channelReader` */
+  /** deprecated since 0.8.0: only the upgrade hook (and `upgradeStock` for what the hook passed over in protected rooms) acts as it, ending the reader assignments of earlier versions; retired with `channelReader` */
   { name: "readers", profiles: ["readerGrantor"] },
   { name: "facets", profiles: ["facetKeeper"] },
 ];
@@ -599,7 +600,11 @@ export const carriers: CarrierDef[] = [
  *   that differs from the new cut only in white space, line endings or a byte order mark is not
  *   written again. Repeatable: it writes nothing where the stock is in step and leaves what is
  *   frozen as it is. Not a lifecycle hook: the kernel runs those in one order under its time
- *   limit, and a large tenant would never get through.
+ *   limit, and a large tenant would never get through. Since 0.8.0-alpha.4 the first call of a
+ *   run (without `next`, with the step `channels`) also catches up what the update hook passed
+ *   over in protected rooms once the protection is lifted (scan sources that are no channels yet,
+ *   the reader assignments at channels' rooms, as `readers`), answered in `caughtUp`; a call that
+ *   wrote there ends with `more`.
  */
 export const operations: OperationDef[] = [
   { name: "import", impersonates: ["system"] },
@@ -629,7 +634,8 @@ export const operations: OperationDef[] = [
   /** transaction hook: runs as the first carrier, `system`, and only reads */
   { name: "checkArchives", hookOnly: true },
   { name: "onUnpackDetached", impersonates: ["system"], hookOnly: true },
-  { name: "upgradeStock", impersonates: ["system", "facets"] },
+  /** as `readers` it catches up the reader assignments the update passed over in protected rooms */
+  { name: "upgradeStock", impersonates: ["system", "facets", "readers"] },
   { name: "acceptFailure", impersonates: ["system"] },
   /**
    * lifecycle hook: runs as the first carrier, `system`, which seats the readers of earlier

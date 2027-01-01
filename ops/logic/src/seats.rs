@@ -231,7 +231,41 @@ pub struct Former {
     pub converted: u64,
     /// The first [`MAX_KEPT_IDS`] of them (the ended assignments).
     pub converted_assignments: Vec<String>,
+    /// Assignments the update would convert that lie in a protected room (the kernel keeps
+    /// assignments and seats there as they are): passed over, and caught up by `upgradeStock`
+    /// once the protection is lifted (see [`Deferred`]).
+    pub protected: u64,
+    /// Of those, assignments of `dms:sourceReader` that could not be recorded for the catch-up
+    /// (the work room is protected as well, or missing): they stay as they are, for an
+    /// administrator.
+    pub protected_unrecorded: u64,
 }
+
+/// The assignments of the readers phase that a protection stands in the way of (see
+/// [`crate::channel::upgrade_channels`]).
+///
+/// What the phase converts follows from the state alone, with one exception: an assignment of
+/// `dms:sourceReader` is converted only on an update from a version before 0.7.0-alpha.12
+/// (`sources`), which no later run can tell. Such an assignment in a protected room is recorded as
+/// a mark of its own ([`DEFERRED_STEP`]); a run of `upgradeStock` converts it once the protection
+/// is lifted and deletes the mark. Every other assignment passed over needs no record: the next
+/// run finds it as before.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Deferred {
+    /// Assignments with such a mark: converted as on an update from before 0.7.0-alpha.12.
+    pub marked: std::collections::HashSet<String>,
+    /// Whether to record the assignments of `dms:sourceReader` passed over (the hook) or not (the
+    /// catch-up in `upgradeStock`, which keeps their marks).
+    pub record: bool,
+    /// The assignments passed over in this section that are to be marked.
+    pub new: Vec<String>,
+    /// Marked assignments converted, or found gone, in this section: their marks go.
+    pub settled: Vec<String>,
+}
+
+/// The `step` of the mark (`dms:UpgradeFailure`, in the work room) of an assignment of
+/// `dms:sourceReader` the update passed over in a protected room ([`Deferred`]).
+pub const DEFERRED_STEP: &str = "upgradeChannels";
 
 impl Unfit {
     fn key(self) -> &'static str {
@@ -249,10 +283,18 @@ impl Unfit {
 
 impl Former {
     pub fn to_json(&self) -> Value {
-        json!({ "seated": self.seated, "present": self.present, "ended": self.ended, "left": self.left,
+        let mut out = json!({ "seated": self.seated, "present": self.present, "ended": self.ended, "left": self.left,
                 "kept": self.kept, "keptHolders": self.kept_holders, "keptAssignments": self.kept_assignments,
                 "named": self.named, "namedHolders": self.named_holders,
-                "converted": self.converted, "convertedAssignments": self.converted_assignments })
+                "converted": self.converted, "convertedAssignments": self.converted_assignments });
+        // named only when a protection stood in the way (since 0.8.0-alpha.4)
+        if self.protected > 0 {
+            out["protected"] = json!(self.protected);
+        }
+        if self.protected_unrecorded > 0 {
+            out["protectedUnrecorded"] = json!(self.protected_unrecorded);
+        }
+        out
     }
     pub fn from_json(v: &Value) -> Former {
         let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
@@ -282,6 +324,8 @@ impl Former {
             named_holders: ids("namedHolders"),
             converted: n("converted"),
             converted_assignments: ids("convertedAssignments"),
+            protected: n("protected"),
+            protected_unrecorded: n("protectedUnrecorded"),
         }
     }
 
@@ -522,6 +566,11 @@ pub fn note_named(readers: &dyn Host, room: &str, named: &[String], sources: boo
 /// over them: the phase is safe to run again. Returns the cursor of the next page; when `late`
 /// says the section's time is up after an assignment, the page stops there and the cursor is
 /// that assignment.
+///
+/// An assignment it would convert whose room is protected (asked as `system`, then as `readers`)
+/// is passed over and counted (`protected`); see [`Deferred`] for what is recorded of it. An
+/// assignment in `deferred.marked` is converted as when `sources` is set.
+#[allow(clippy::too_many_arguments)]
 pub fn former_assignments(
     system: &dyn Host,
     readers: &dyn Host,
@@ -530,6 +579,7 @@ pub fn former_assignments(
     late: &dyn Fn() -> bool,
     sources: bool,
     former: &mut Former,
+    deferred: &mut Deferred,
 ) -> Result<Option<String>, String> {
     let mut q = json!({ "where": WHERE_READER_ASSIGNMENTS, "limit": limit });
     if let Some(a) = after {
@@ -548,6 +598,8 @@ pub fn former_assignments(
     }
     // the module room, read once an assignment asks for it
     let mut module: Option<String> = None;
+    // per room: whether it is protected, asked once
+    let mut protection: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
     // per room: whether it takes seats, and its holders as planned so far
     let mut rooms: std::collections::HashMap<String, Option<Vec<String>>> = std::collections::HashMap::new();
     // the rooms that are no channel's, readable and not frozen: where a source reader becomes a reader
@@ -577,8 +629,22 @@ pub fn former_assignments(
             former.left += 1;
             continue;
         };
-        if !converts_profile(&v, sources) || profile_rooms || crate::view::is_frozen(&v) {
+        let marked = deferred.marked.contains(id);
+        if !converts_profile(&v, sources || marked) || profile_rooms || crate::view::is_frozen(&v) {
             former.left += 1;
+            continue;
+        }
+        // the kernel keeps assignments and seats in a protected room as they are: passed over,
+        // the hook never fails on it (see [`Deferred`])
+        if !protection.contains_key(&room) {
+            let p = crate::protection::protected_by(&[system, readers], &room)?.is_some();
+            protection.insert(room.clone(), p);
+        }
+        if protection.get(&room) == Some(&true) {
+            former.protected += 1;
+            if deferred.record && !marked && profile == SOURCE_READER {
+                deferred.new.push(id.clone());
+            }
             continue;
         }
         if !rooms.contains_key(&room) {
@@ -614,6 +680,11 @@ pub fn former_assignments(
             // kernel would grant its holder the assignment ([`assignable`]; a deactivated account
             // too, as no seat is involved), else it is kept with the reason
             if profile == SOURCE_READER && plain.contains(&room) {
+                // handled now: a mark it has goes (one left for another reason, such as a room
+                // still without its kind, keeps it)
+                if marked {
+                    deferred.settled.push(id.clone());
+                }
                 match assignable(system, &holder)? {
                     Ok(()) => convert.push((id.clone(), room, holder)),
                     // the kernel would refuse the reader assignment (and with it the hook): kept,
@@ -625,6 +696,9 @@ pub fn former_assignments(
             }
             continue;
         };
+        if marked {
+            deferred.settled.push(id.clone());
+        }
         if !seated.contains(&holder)
             && let Err(why) = fit(system, readers, &holder)?
         {
@@ -740,4 +814,107 @@ pub fn module_assignments_at(readers: &dyn Host, room: &str) -> Result<Vec<Strin
         }
     }
     Ok(out)
+}
+
+/// The marks of assignments of `dms:sourceReader` the update passed over in a protected room
+/// ([`Deferred`]): assignment id → mark id, read as the carrier `system` (at most a few: one per
+/// such assignment).
+pub fn deferred_marks(system: &dyn Host) -> Result<std::collections::HashMap<String, String>, String> {
+    let mut out = std::collections::HashMap::new();
+    let mut after: Option<String> = None;
+    loop {
+        let mut q = json!({ "where": format!("step = {}", crate::quote(DEFERRED_STEP)), "limit": 500 });
+        if let Some(a) = &after {
+            q["after"] = json!(a);
+        }
+        let page = system.query(crate::UPGRADE_FAILURE, &q)?;
+        for v in page.get("items").and_then(Value::as_array).into_iter().flatten() {
+            if attribute(v, crate::UPGRADE_FAILURE, "step").and_then(Value::as_str) != Some(DEFERRED_STEP) {
+                continue;
+            }
+            if let (Some(a), Some(m)) = (
+                attribute(v, crate::UPGRADE_FAILURE, "objectId").and_then(Value::as_str),
+                v.get("id").and_then(Value::as_str),
+            ) {
+                out.insert(a.to_string(), m.to_string());
+            }
+        }
+        match page.get("next").and_then(Value::as_str) {
+            Some(n) => after = Some(n.to_string()),
+            None => return Ok(out),
+        }
+    }
+}
+
+/// Records the assignments `ids` passed over in a protected room ([`Deferred`]) as marks in the
+/// work room, as the carrier `system`, one each (an assignment marked already is passed over).
+/// When the work room itself is protected, or the tenant has none, nothing can be recorded: the
+/// number of assignments left unrecorded is returned, and the hook goes on (it never fails for a
+/// protection).
+pub fn mark_deferred(system: &dyn Host, ids: &[String]) -> Result<u64, String> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let work = system.rooms()?.get(crate::WORK_ROOM).and_then(Value::as_str).map(String::from);
+    let Some(work) = work else {
+        return Ok(ids.len() as u64);
+    };
+    if crate::protection::protected_by(&[system], &work)?.is_some() {
+        return Ok(ids.len() as u64);
+    }
+    let known = deferred_marks(system)?;
+    let mut ops = vec![];
+    for id in ids.iter().filter(|i| !known.contains_key(*i)) {
+        let local = crate::local_ref(system, "dms-deferred", &[id]);
+        ops.push(
+            json!({ "op": "create", "ref": local, "room": work, "types": { crate::UPGRADE_FAILURE: {
+            "objectId": id, "step": DEFERRED_STEP, "cause": crate::protection::PROTECTED } } }),
+        );
+    }
+    if !ops.is_empty() {
+        system.order(&Value::Array(ops))?;
+    }
+    Ok(0)
+}
+
+/// Deletes the marks of the assignments in `settled` (converted, kept for their holder, or gone),
+/// as the carrier `system`; `marks` maps an assignment to its mark ([`deferred_marks`]).
+pub fn settle_deferred(system: &dyn Host, marks: &std::collections::HashMap<String, String>, settled: &[String]) -> Result<(), String> {
+    let ops: Vec<Value> = settled
+        .iter()
+        .filter_map(|a| marks.get(a))
+        .map(|m| json!({ "op": "delete", "id": m }))
+        .collect();
+    if !ops.is_empty() {
+        system.order(&Value::Array(ops))?;
+    }
+    Ok(())
+}
+
+/// One section of the readers phase with its protection handled ([`former_assignments`],
+/// [`Deferred`]): the marked assignments are converted as on an update from before
+/// 0.7.0-alpha.12, the marks of those settled go, and (when `record`) the assignments of
+/// `dms:sourceReader` passed over in a protected room are marked. Returns the cursor of the next
+/// page.
+#[allow(clippy::too_many_arguments)]
+pub fn former_section(
+    system: &dyn Host,
+    readers: &dyn Host,
+    after: Option<&str>,
+    limit: u32,
+    late: &dyn Fn() -> bool,
+    sources: bool,
+    record: bool,
+    former: &mut Former,
+) -> Result<Option<String>, String> {
+    let marks = deferred_marks(system)?;
+    let mut deferred = Deferred {
+        marked: marks.keys().cloned().collect(),
+        record,
+        ..Deferred::default()
+    };
+    let next = former_assignments(system, readers, after, limit, late, sources, former, &mut deferred)?;
+    settle_deferred(system, &marks, &deferred.settled)?;
+    former.protected_unrecorded += mark_deferred(system, &deferred.new)?;
+    Ok(next)
 }
