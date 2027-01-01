@@ -1537,11 +1537,14 @@ impl Report {
             "failed": self.failed,
             "failures": { "marked": self.failures_marked, "cleared": self.failures_cleared, "unmarked": self.failures_unmarked },
         });
-        // named only when the steps that catch up the update changed something (since
-        // 0.8.0-alpha.4): a tenant with assignments left for good, or a scan source still in a
-        // protected room, does not get it on every run
+        // named when the steps that catch up the update changed something or found work still
+        // pending (a protection, a room waiting for its kind, a mark that stays; since
+        // 0.8.0-alpha.4), as counts: a tenant whose assignments are only left for good does not
+        // get it on every run
         let r = &self.caught_readers;
-        if self.caught_channels + self.caught_marks + r.seated + r.ended + r.converted > 0 {
+        let changed = self.caught_channels + self.caught_marks + r.seated + r.ended + r.converted;
+        let pending = self.caught_protected + r.protected + r.protected_unrecorded + r.waiting + r.marks_referenced;
+        if changed + pending > 0 {
             v["caughtUp"] = json!({
                 "channels": self.caught_channels, "protected": self.caught_protected,
                 "readers": r.counts_json(), "marks": self.caught_marks,
@@ -2467,15 +2470,15 @@ fn section_inner(system: &dyn Host, readers: Option<&dyn Host>, run: &mut Run, c
         // real failures so far; a mark deleted in this call counts no more
         // the marks of reader assignments the update passed over in a protected room are no
         // failures: `retryFailed` leaves them, the catch-up at the start of a run deletes them
-        // (one only the carrier made: a mark that merely looks like one is no record of the update,
-        // and `retryFailed` deletes it as any other)
+        // (every mark with the update's step and cause, whoever made it: a mark that only converts
+        // when the carrier made it stays too, safe rather than tidy; one with another cause is no
+        // record of the update, and `retryFailed` deletes it as any other)
         let mut deferred: HashSet<String> = HashSet::new();
         let marks: HashMap<String, Mark> = if cursor.step == Step::ClearFailures {
-            let me = system.me()?;
             for v in page.get("items").and_then(Value::as_array).into_iter().flatten() {
                 if attribute(v, UPGRADE_FAILURE, "step").and_then(Value::as_str) == Some(crate::seats::DEFERRED_STEP)
+                    && attribute(v, UPGRADE_FAILURE, "cause").and_then(Value::as_str) == Some(crate::protection::PROTECTED)
                     && let Some(m) = v.get("id").and_then(Value::as_str)
-                    && crate::seats::carriers_deferred(system, &me, m)?.is_some()
                 {
                     deferred.insert(m.to_string());
                     continue;
@@ -2495,6 +2498,10 @@ fn section_inner(system: &dyn Host, readers: Option<&dyn Host>, run: &mut Run, c
         // fails the call as itself, not one of the assignments
         if cursor.step == Step::CatchUpReaders {
             run.deferred_marks = crate::seats::deferred_marks_among(system, &ids)?;
+            // likewise the rooms of scan sources that are no channels yet, once per call
+            if run.source_rooms.is_none() && !ids.is_empty() {
+                run.source_rooms = Some(crate::seats::pending_source_rooms(system)?);
+            }
         }
         if let Some(a) = page_began
             && let Some(b) = system.millis()
@@ -2814,7 +2821,8 @@ fn handle(
 /// The step `catchUpChannels` (since 0.8.0-alpha.4): a scan source the update hook passed over
 /// (it lay in a protected room) becomes a channel, as the hook makes one; a scan source that is a
 /// channel already, a frozen one and one still in a protected room are passed over (the last
-/// counted in `caughtUp.protected`; any protected room counts, as in the hook). A write that fails
+/// counted as `protected` in `caughtUp`, which shows it as work still pending; any protected room
+/// counts, as in the hook). A write that fails
 /// anyway fails the object as in every step (its mark, three tries).
 fn catch_up_channel(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<(), String> {
     if !has_type(view, crate::SCAN_SOURCE) || has_type(view, CHANNEL) || is_frozen(view) {
@@ -2863,8 +2871,10 @@ fn catch_up_reader(system: &dyn Host, readers: &dyn Host, run: &mut Run, id: &st
     if (r.seated, r.ended, r.converted) != before {
         run.moved += 1;
     }
-    if crate::seats::settle_deferred(system, &marks, &deferred.settled)? {
-        run.report.caught_marks += 1;
+    let settled = crate::seats::settle_deferred(system, &marks, &deferred.settled)?;
+    run.report.caught_marks += settled.deleted;
+    run.report.caught_readers.marks_referenced += settled.left;
+    if settled.deleted > 0 {
         run.deferred_marks.remove(id);
     }
     Ok(())
@@ -2877,7 +2887,11 @@ fn settle_gone(system: &dyn Host, readers: Option<&dyn Host>, run: &mut Run, ste
         return Ok(());
     }
     let Some(readers) = readers else { return Ok(()) };
-    run.report.caught_marks += crate::seats::settle_gone_deferred(system, readers)?;
+    let began = run.section_began;
+    let late = || began.is_some_and(|b| system.millis().is_some_and(|n| n.saturating_sub(b) >= SECTION_MILLIS));
+    let settled = crate::seats::settle_gone_deferred(system, readers, &late)?;
+    run.report.caught_marks += settled.deleted;
+    run.report.caught_readers.marks_referenced += settled.left;
     Ok(())
 }
 

@@ -248,6 +248,9 @@ pub struct Former {
     /// kind yet (the update passed it over for a protection): left until the room gets its kind
     /// at the next activation or update (since 0.8.0-alpha.4).
     pub waiting: u64,
+    /// Marks of the update ([`Deferred`]) that were due to go but stay, because live references
+    /// point at them or they could not be proven free ([`crate::blocked::guard`]).
+    pub marks_referenced: u64,
 }
 
 /// The assignments of the readers phase that a protection stands in the way of (see
@@ -311,6 +314,9 @@ impl Former {
         if self.waiting > 0 {
             out["waitingForKind"] = json!(self.waiting);
         }
+        if self.marks_referenced > 0 {
+            out["marksReferenced"] = json!(self.marks_referenced);
+        }
         out
     }
     /// The counts of [`Former::to_json`] without the ids of accounts and assignments.
@@ -352,6 +358,7 @@ impl Former {
             protected: n("protected"),
             protected_unrecorded: n("protectedUnrecorded"),
             waiting: n("waitingForKind"),
+            marks_referenced: n("marksReferenced"),
         }
     }
 
@@ -911,6 +918,10 @@ pub fn pending_source_rooms(system: &dyn Host) -> Result<std::collections::HashS
         let page = system.query(crate::SCAN_SOURCE, &q)?;
         for v in page.get("items").and_then(Value::as_array).into_iter().flatten() {
             let Some(id) = v.get("id").and_then(Value::as_str) else { continue };
+            // a channel already, as the page shows it: no read needed
+            if crate::view::has_type(v, crate::CHANNEL) {
+                continue;
+            }
             let view = match system.get(id) {
                 Ok(v) => v,
                 Err(e) if crate::is_not_found(&e) => continue,
@@ -1003,16 +1014,20 @@ pub fn carriers_deferred(system: &dyn Host, me: &str, mark: &str) -> Result<Opti
 /// `system`; `readers` tells whether an assignment is still there. Bounded: at most
 /// [`DEFERRED_SWEEP_PAGES`] pages of [`DEFERRED_PAGE`] marks per call (a mark beyond them goes in
 /// a later run, once those before it went; an assignment still there keeps its mark). Returns the
-/// number of marks deleted. When the work room is protected, the marks stay ([`settle_deferred`]).
-pub fn settle_gone_deferred(system: &dyn Host, readers: &dyn Host) -> Result<u64, String> {
+/// marks deleted and left ([`settle_deferred`]). When `late` says the call's time is used, no
+/// further page is read: the marks found so far go, the rest in a later call or run.
+pub fn settle_gone_deferred(system: &dyn Host, readers: &dyn Host, late: &dyn Fn() -> bool) -> Result<Settled, String> {
     let me = system.me()?;
     if me.is_empty() {
-        return Ok(0);
+        return Ok(Settled::default());
     }
     let mut marks = std::collections::HashMap::new();
     let mut gone = vec![];
     let mut after: Option<String> = None;
-    for _ in 0..DEFERRED_SWEEP_PAGES {
+    for i in 0..DEFERRED_SWEEP_PAGES {
+        if i > 0 && late() {
+            break;
+        }
         let mut q = json!({ "where": format!("step = {}", crate::quote(DEFERRED_STEP)), "limit": DEFERRED_PAGE });
         if let Some(a) = &after {
             q["after"] = json!(a);
@@ -1035,14 +1050,7 @@ pub fn settle_gone_deferred(system: &dyn Host, readers: &dyn Host) -> Result<u64
             None => break,
         }
     }
-    if gone.is_empty() {
-        return Ok(0);
-    }
-    Ok(if settle_deferred(system, &marks, &gone)? {
-        gone.len() as u64
-    } else {
-        0
-    })
+    settle_deferred(system, &marks, &gone)
 }
 
 /// Records the assignments `ids` passed over in a protected room ([`Deferred`]) as marks in the
@@ -1077,28 +1085,48 @@ pub fn mark_deferred(system: &dyn Host, ids: &[String]) -> Result<u64, String> {
 }
 
 /// Deletes the marks of the assignments in `settled` (converted, kept for their holder, or gone),
-/// as the carrier `system`; `marks` maps an assignment to its mark ([`deferred_marks_among`]); returns whether it deleted them. When the
-/// work room is protected the marks stay (a refused delete would take back the whole call): a mark
-/// of an assignment converted or gone converts nothing later, and a later run deletes it.
-pub fn settle_deferred(system: &dyn Host, marks: &std::collections::HashMap<String, String>, settled: &[String]) -> Result<bool, String> {
-    if !settled.iter().any(|a| marks.contains_key(a)) {
-        return Ok(false);
-    }
-    let work = system.rooms()?.get(crate::WORK_ROOM).and_then(Value::as_str).map(String::from);
-    if let Some(w) = work
-        && crate::protection::protected_by(&[system], &w)?.is_some()
-    {
-        return Ok(false);
-    }
+/// as the carrier `system`; `marks` maps an assignment to its mark ([`deferred_marks_among`]).
+/// When the work room is protected the marks stay (a refused delete would take back the whole
+/// call): a mark of an assignment converted or gone converts nothing later, and a later run
+/// deletes it. A mark that live references point at, or that cannot be proven free, stays too
+/// ([`crate::blocked::guard`]; counted as `left`): the kernel would refuse its delete and with it
+/// the whole order, and the hook or the run would stop at the same place every time.
+pub fn settle_deferred(
+    system: &dyn Host,
+    marks: &std::collections::HashMap<String, String>,
+    settled: &[String],
+) -> Result<Settled, String> {
     let ops: Vec<Value> = settled
         .iter()
         .filter_map(|a| marks.get(a))
         .map(|m| json!({ "op": "delete", "id": m }))
         .collect();
+    if ops.is_empty() {
+        return Ok(Settled::default());
+    }
+    let work = system.rooms()?.get(crate::WORK_ROOM).and_then(Value::as_str).map(String::from);
+    if let Some(w) = work
+        && crate::protection::protected_by(&[system], &w)?.is_some()
+    {
+        return Ok(Settled::default());
+    }
+    let asked = ops.len() as u64;
+    let (ops, _) = crate::blocked::guard(system, ops)?;
+    let deleted = ops.iter().filter(|o| o["op"] == "delete").count() as u64;
     if !ops.is_empty() {
         system.order(&Value::Array(ops))?;
     }
-    Ok(true)
+    Ok(Settled {
+        deleted,
+        left: asked - deleted,
+    })
+}
+
+/// What [`settle_deferred`] did: marks deleted, and marks left because references stand in the way.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Settled {
+    pub deleted: u64,
+    pub left: u64,
 }
 
 /// One section of the readers phase with its protection handled ([`former_assignments`],
@@ -1122,7 +1150,7 @@ pub fn former_section(
         ..Deferred::default()
     };
     let next = former_assignments(system, readers, after, limit, late, sources, former, &mut deferred)?;
-    settle_deferred(system, &deferred.marks, &deferred.settled)?;
+    former.marks_referenced += settle_deferred(system, &deferred.marks, &deferred.settled)?.left;
     former.protected_unrecorded += mark_deferred(system, &deferred.new)?;
     Ok(next)
 }

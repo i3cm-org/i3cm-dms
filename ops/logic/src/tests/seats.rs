@@ -1253,8 +1253,8 @@ fn a_protected_channel_room_without_its_kind_waits_for_the_next_update() {
     f.protected.clear();
     f.orders.borrow_mut().clear();
     let answers = stock_run(&f, json!({ "only": ["catchUpChannels", "catchUpReaders"] }));
-    // nothing changed: no `caughtUp`
-    assert!(answers.iter().all(|a| a.get("caughtUp").is_none()), "{answers:?}");
+    // nothing changed, but the work still pending is shown
+    assert_eq!(caught(&answers, "waitingForKind"), 2, "{answers:?}");
     assert!(f.ops().is_empty(), "{:?}", f.ops());
     // the next update gives the room its kind and seats the readers
     let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.8.0-alpha.4" }));
@@ -1399,9 +1399,13 @@ fn a_scan_source_in_a_protected_room_becomes_a_channel_in_upgrade_stock() {
     assert_eq!(out["channels"]["protected"], 1, "{out}");
     assert_eq!(out["channels"]["attached"], 0, "{out}");
     assert!(f.ops().is_empty(), "{:?}", f.ops());
-    // still protected: passed over; nothing changed, so no `caughtUp`
+    // still protected: passed over, shown as work still pending
     let answers = stock_run(&f, json!({ "only": "catchUpChannels" }));
-    assert!(answers.iter().all(|a| a.get("caughtUp").is_none()), "{answers:?}");
+    assert_eq!(
+        answers.iter().filter_map(|a| a["caughtUp"]["protected"].as_u64()).sum::<u64>(),
+        1,
+        "{answers:?}"
+    );
     assert!(f.ops().is_empty(), "{:?}", f.ops());
     f.protected.clear();
     let answers = stock_run(&f, json!({ "only": "catchUpChannels" }));
@@ -1583,8 +1587,9 @@ fn caught_up_is_answered_only_when_something_changed() {
     assert!(f.ops().is_empty(), "{:?}", f.ops());
 }
 
-/// A mark that looks like one of the update but was not made by the carrier is no record of the
-/// update: `retryFailed` deletes it as any other mark; the carrier's own stays.
+/// `retryFailed` leaves every mark with the update's step and cause, whoever made it (safe rather
+/// than tidy: it converts nothing unless the carrier made it); one with the update's step but
+/// another cause is no record of the update and goes as any other mark.
 #[test]
 fn retry_failed_deletes_a_mark_that_only_looks_like_the_updates() {
     let mut f = Fake {
@@ -1602,10 +1607,11 @@ fn retry_failed_deletes_a_mark_that_only_looks_like_the_updates() {
     // the carrier's mark is of an assignment still there (the end of the catch-up would delete
     // the mark of one gone)
     add(&mut f, assignment("asg-2", "dms:sourceReader", "a-2", "room-2", None));
+    add(&mut f, assignment("asg-1", "dms:sourceReader", "a-1", "room-2", None));
     let clerk = stock_clerk();
     crate::upgrade_stock_with(&clerk, &f, Some(&f), &json!({ "retryFailed": true, "limit": 50 }), None).unwrap();
     let ops = f.ops();
-    assert!(ops.contains(&json!({ "op": "delete", "id": "m-1" })), "{ops:?}");
+    assert!(!ops.iter().any(|o| o["id"] == "m-1"), "{ops:?}");
     assert!(ops.contains(&json!({ "op": "delete", "id": "m-3" })), "{ops:?}");
     assert!(!ops.iter().any(|o| o["id"] == "m-2"), "{ops:?}");
 }
@@ -1762,4 +1768,23 @@ fn step_over_walks_on_to_the_reader_assignments() {
     assert!(out.get("steppedOver").is_some_and(Value::is_null), "{out}");
     assert_eq!(out["next"]["step"], "catchUpReaders", "{out}");
     assert!(f.ops().is_empty(), "{:?}", f.ops());
+}
+
+/// A mark of the update that a live reference points at stays: its delete would take back the
+/// whole order (the hook would stay in `module.upgrade_pending`, the run would stop at the same
+/// place every call). The assignment is still converted; the mark is counted as left.
+#[test]
+fn a_referenced_mark_of_the_update_stays_and_the_catch_up_goes_on() {
+    let f = passed_over(super::fake::CARRIER_ACCOUNT, "room.protected");
+    f.referrers
+        .borrow_mut()
+        .push(("x-1".into(), "dms:Note".into(), "mark".into(), "m-3".into()));
+    let answers = stock_run(&f, json!({ "only": ["catchUpChannels", "catchUpReaders"] }));
+    assert_eq!(seated(&f, "room-2"), vec!["a-2", "a-3"]);
+    assert!(f.ops().contains(&json!({ "op": "delete", "id": "asg-3" })), "{:?}", f.ops());
+    assert!(!f.ops().contains(&json!({ "op": "delete", "id": "m-3" })), "{:?}", f.ops());
+    assert!(caught(&answers, "marksReferenced") >= 1, "{answers:?}");
+    // the hook leaves it in place as well, and succeeds
+    let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.8.0-alpha.4" }));
+    assert!(out.get("more").is_none(), "{out}");
 }
