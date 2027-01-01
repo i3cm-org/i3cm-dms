@@ -318,9 +318,6 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
     } else {
         rooms_of(&a.view)
     };
-    // the part is created in the first room that is not protected (a part of the whole, not
-    // loose, lies in every room of it through the kernel; a loose part needs every room free)
-    let rooms = crate::protection::creation_rooms(&[system], &rooms, form.loose)?;
     let room = rooms.first().cloned().ok_or_else(|| {
         error(
             "dms.order_result",
@@ -391,6 +388,18 @@ pub fn add_parts(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str
             return Ok(out);
         }
         p
+    };
+
+    // a part to create is created in the first room that is not protected (a part of the whole,
+    // not loose, lies in every room of it through the kernel; a loose part needs every room free).
+    // Asked only when a part is created: queries, kept parts and the deleting step answer as
+    // before in a protected room
+    let creates = parts.iter().any(|p| p.ticket.is_some() && !kept.contains_key(p.path));
+    let (room, rooms) = if creates {
+        let rooms = crate::protection::creation_rooms(&[system], &rooms, form.loose)?;
+        (rooms.first().cloned().unwrap_or(room), rooms)
+    } else {
+        (room, rooms)
     };
 
     // the parts, as the carrier; the link before the content, so that the content hook finds an

@@ -1,6 +1,6 @@
 # Setting up documents in a tenant
 
-> Describes module 0.8.0-alpha.5 (requires kernel 0.13.0-beta.6 or later and the module `tasks`
+> Describes module 0.8.0-alpha.6 (requires kernel 0.13.0-beta.6 or later and the module `tasks`
 > 0.7.0-alpha.11 or later); what later versions added is marked "since". What is still to come is
 > in [../planned.md](../planned.md). In 0.5 the readers of scan sources were assigned by hand (see
 > below); from 0.6.0-alpha.2 to 0.7 the module made these assignments from a channel's readers;

@@ -1,10 +1,10 @@
 # Drone contract of `dms`
 
-> **Status: Draft.** This page is a proposal for review. It describes module 0.8.0-alpha.5, a
+> **Status: Draft.** This page is a proposal for review. It describes module 0.8.0-alpha.6, a
 > pre-release on kernel 0.13.0-beta.6 or later; nothing here changes the module's behaviour.
 > Until it is accepted, the operations reference
 > ([../developer/operations.md](../developer/operations.md)) remains the authority, and where the
-> two differ, the code of 0.8.0-alpha.5 decides.
+> two differ, the code of 0.8.0-alpha.6 decides.
 
 This contract says what a drone of the module `dms` sends and how it reads each answer. A drone
 finds the gaps in the named work lists of `dms`, does the work itself (rendering, unpacking) and

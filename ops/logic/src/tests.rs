@@ -466,6 +466,12 @@ fn rooms_seats_and_folders_are_declared() {
     assert!(!flat.contains(r#"op: "keepReaders""#) && !flat.contains(r#"name: "keepReaders""#));
     let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
     assert!(keeper.contains(r#"{ sign: "+", art: ["grant"], types: ["base:GroupMembership"], room: "dms" }"#));
+    // the part `base:Group`, where the kernel marks a seat group (`seat`): the right on
+    // `base:Carrier` does not read it, so without this right no group's kind is known
+    assert!(
+        keeper.contains(r#"{ sign: "+", art: ["read"], types: ["base:Group"], room: "root" }"#),
+        "keeper reads groups"
+    );
     let types = flat_of(include_str!("../../../i3cm/types/documents.ts"));
     assert!(types.contains(r#"@seat("channel", ["recipients", "readers"]) @weak channelReaders!: Ref<Carrier, "readableChannels">[];"#));
     assert!(

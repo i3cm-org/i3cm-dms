@@ -150,6 +150,19 @@ the carrier still cannot establish stays on the former seat (`seats.kept.unknown
 hook's answer, `caughtUp.seats.kept` in `upgradeStock`) and reads on through it. `addParts` and
 `render` create parts and images in the first room of the whole that is not protected.
 
+**Holders of unknown kind.** A holder counted as `unknownKind` keeps what it had: on a former
+seat it reads on through that seat, and an assignment of a retired profile it holds stays with its
+rights. The module only refuses to guess. The hook's answer is not kept by the kernel, so find
+them in the state: holders still on the seats `readers` or `einvoice` of a channel room
+(`GET /v1/rooms/{id}/seats`), and assignments of the retired profiles still there
+(`GET /v1/types/base:Assignment/objects?where=profile in ('dms:channelReader', 'dms:sourceReader',
+'dms:einvoiceReader')`). Where the hook's answer is at hand (a test run), `readers.keptHolders`
+names the first holders kept with a retired assignment. An administrator looks at each: a plain
+group or an account is seated at `recipients` (`setChannelReaders`) or `einvoiceProcessor`, or
+given the new profile, by hand, then unseated from the former seat or its old assignment ended;
+a seat group cannot hold another seat and is only unseated from the former one, if it should not
+read there.
+
 ## Upgrading to 0.8.0-alpha.5
 
 From 0.8.0-alpha.4: same kernel (0.13.0-beta.6 or later), upgrade the module. No schema change.

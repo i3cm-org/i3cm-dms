@@ -93,7 +93,8 @@ fn a_holder_on_the_former_seat_the_kernel_would_not_seat_is_left_as_it_is() {
 /// `base:Group` it does not read (a right on `base:Carrier` shows the group, not that part, where
 /// the kernel marks a seat group), and an agent account whose part `base:AgentAccount` it does not
 /// read. Both stay on the former seat (`kept.unknownKind`); the hook succeeds. A seat group whose
-/// part is read (`seat` set) is kept as `seatGroup`. So is `setChannelReaders`: nothing written.
+/// part is read (`seat` set) is kept as `seatGroup`. Neither is given an assignment either
+/// ([`crate::seats::assignable`]).
 #[test]
 fn a_holder_of_unknown_kind_stays_on_the_former_seat() {
     let f = tenant(vec![
@@ -118,6 +119,33 @@ fn a_holder_of_unknown_kind_stays_on_the_former_seat() {
     assert_eq!(holders_at(&f, "room-1", "recipients"), vec!["g-1"]);
     assert_eq!(holders_at(&f, "room-1", "readers"), vec!["g-blind", "a-blind", "g-seat"]);
     assert!(!f.ops().iter().any(|o| o["op"] == "seat" && o["holder"] != "g-1"), "{:?}", f.ops());
+    use crate::seats::{Unfit, assignable};
+    assert_eq!(assignable(&f, "g-blind").unwrap(), Err(Unfit::UnknownKind));
+    assert_eq!(assignable(&f, "a-blind").unwrap(), Err(Unfit::UnknownKind));
+    assert_eq!(assignable(&f, "g-seat").unwrap(), Err(Unfit::SeatGroup));
+    assert_eq!(assignable(&f, "g-1").unwrap(), Ok(()));
+}
+
+/// `setChannelReaders` with a holder of unknown kind on the former seat (a group whose part
+/// `base:Group` the carrier does not read): nothing is written, the answer shows the holder, as
+/// for one seated already; unseating takes it off.
+#[test]
+fn set_channel_readers_leaves_a_holder_of_unknown_kind_on_the_former_seat() {
+    let (mut c, mut s) = (admin(), system());
+    s.views.insert(
+        "g-blind".into(),
+        json!({ "id": "g-blind", "types": [{ "type": "base:Group" }], "parts": [{ "type": "base:Carrier", "attributes": {} }], "references": {} }),
+    );
+    c.may_caller_on.push(("g-blind".into(), "read".into()));
+    s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["g-blind".into()]);
+    let out = set_channel_readers(&c, &s, &p("g-blind", "seat")).unwrap();
+    assert_eq!(out, answer(json!(["g-blind"]), 1));
+    assert!(s.ops().is_empty(), "{:?}", s.ops());
+    set_channel_readers(&c, &s, &p("g-blind", "unseat")).unwrap();
+    assert_eq!(
+        s.ops(),
+        vec![json!({ "op": "unseat", "room": ROOM, "seat": "readers", "holder": "g-blind" })]
+    );
 }
 
 /// A holder whose type is a subtype of `base:Group` (the kernel lists the part `base:Group`) counts

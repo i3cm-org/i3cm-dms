@@ -214,10 +214,14 @@ parts of an archive, and `render` the images of a document, in one room of the w
 lists them in all its rooms. That room is the first of the whole's rooms that is not protected.
 Up to 0.8.0-alpha.5 it was the first room in the kernel's order, which follows the rooms' ids, so
 an archive in a protected and a free room got `room.protected` (art `create`, the protected room)
-whenever the protected room came first. When every room is protected the answer stays
-`room.protected` (art `create`). Loose parts and images (of a frozen whole, or below the fourth
-level) are placed in every room of the whole, so one protected room among them answers
-`room.protected` (art `place`), before anything is written.
+whenever the protected room came first. When every room is protected, `addParts` answers
+`room.protected` with art `write` already at its first check (the write of the work type on the
+archive, as since 0.8.0-alpha.4), and `render` answers `room.protected` with art `create`. Loose
+parts and images (of a frozen whole, or below the fourth level) are placed in every room of the
+whole, so one protected room among them answers `room.protected` (art `place`) before anything is
+written; `addParts` asks only when it will create a part (not for a call with queries only, with
+every part kept, or for a step that only deletes parts of earlier content), so such a call
+answers `kept` and `needsUpload` as before.
 
 **Known limit of `import`.** A caller who does not read the channel gets `room.protected` only
 when `may(module room, create@T)` holds for the channel's types; otherwise the answer stays
