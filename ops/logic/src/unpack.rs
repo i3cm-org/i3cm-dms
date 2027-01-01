@@ -198,30 +198,32 @@ enum Start {
 /// object that does not carry it, so it is not asked of a closed archive).
 fn start(caller: &dyn Host, system: &dyn Host, id: &str) -> Result<Start, String> {
     crate::read_as_caller(caller, id)?;
-    // a refusal that a protected room of the archive stands behind is the kernel's
-    // `room.protected` ([`crate::protection`]), so that an unpacker lays the archive aside instead
-    // of giving up for want of a right it holds
-    let denied = |art: &str| {
-        let denied = error(
+    let denied = || {
+        error(
             "rights.denied",
             "unpacking needs the right to write dms:UnpackPending and derive on the archive",
             json!({ "id": id, "hint": "use the account of a drone with the profile dms:unpacker" }),
-        );
-        match system.get(id) {
-            Ok(v) => crate::protection::or_protected(&[caller, system], &rooms_of(&v), art, denied),
-            Err(_) => denied,
-        }
+        )
     };
+    // `derive` stays granted in a protected room: a refusal is a real one
     if !caller.may(id, "derive")? {
-        return Err(denied("derive"));
+        return Err(denied());
     }
     let view = match system.get(id) {
         Ok(v) => v,
         Err(e) if is_not_found(&e) => return Err(crate::not_found(id)),
         Err(e) => return Err(e),
     };
+    // a refused write of the work type when every room of the archive is protected is the
+    // kernel's `room.protected` ([`crate::protection`]), so that an unpacker lays the archive
+    // aside instead of giving up for want of a right it holds
     if is_pending(&view) && !caller.may(id, &format!("write@{UNPACK_PENDING}"))? {
-        return Err(denied("write"));
+        return Err(crate::protection::or_all_protected(
+            &[caller, system],
+            &rooms_of(&view),
+            "write",
+            denied(),
+        ));
     }
     let Some(sha) = content_sha(&view).map(String::from) else {
         // content removed since the work was attached: nothing to unpack

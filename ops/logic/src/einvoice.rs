@@ -230,8 +230,9 @@ pub fn finish_einvoice(caller: &dyn Host, system: &dyn Host, params: &Value, now
     // the right on the work type, asked while the document carries it (the kernel answers a right
     // on one type `false` for an object without it)
     if is_pending(&view) && !caller.may(id, &format!("write@{EINVOICE_PENDING}"))? {
-        // a protected room of the document: the kernel's `room.protected` ([`crate::protection`])
-        return Err(crate::protection::or_protected(
+        // every room of the document protected: the kernel's `room.protected`
+        // ([`crate::protection`]); one unprotected room would grant the write
+        return Err(crate::protection::or_all_protected(
             &[caller, system],
             &crate::view::rooms_of(&view),
             "write",

@@ -107,7 +107,13 @@ fn checked_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<
         if !is_clerk_in(caller, r)? {
             let art = if r == room { "place" } else { "remove" };
             let denied = denied(id, "filing needs the profile dms:clerk in the room", r);
-            return Err(crate::protection::or_protected(&[caller, system], &[r.to_string()], art, denied));
+            // asked about only when the caller reads the room it named: an id tells nobody else
+            // whether a room exists or is protected
+            return Err(match caller.get(r) {
+                Ok(_) => crate::protection::or_protected(&[caller, system], &[r.to_string()], art, denied),
+                Err(e) if crate::protection::unseen(&e) => denied,
+                Err(e) => e,
+            });
         }
         let rv = match system.get(r) {
             Ok(v) if has_type(&v, ROOM) => v,
@@ -135,7 +141,9 @@ fn checked_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<
     // plain `write` would ask for every explicit type of the object
     if !is_frozen(&view) && !caller.may(id, &format!("write@{DOCUMENT}"))? {
         let denied = denied(id, "filing a document that is not frozen needs the right to write it", id);
-        return Err(crate::protection::or_protected(
+        // written through any unprotected room of the document: only every room protected is
+        // the protection's refusal
+        return Err(crate::protection::or_all_protected(
             &[caller, system],
             &rooms_of(&view),
             "write",

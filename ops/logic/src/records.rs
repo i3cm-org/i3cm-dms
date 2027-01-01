@@ -732,9 +732,10 @@ pub fn unwanted(system: &dyn Host, type_: &str, record: &Value) -> bool {
 /// not write, does not refuse the work) and has the right `derive` on the document. A gone document
 /// without a record leaves nothing to do for anyone: `object.not_found`.
 ///
-/// A refusal that a protected room stands behind (a room of the record, or of the document) is the
-/// kernel's `room.protected` ([`crate::protection`]), asked as the caller, then as `system`: a
-/// drone lays the work aside instead of giving up for want of a right it holds.
+/// A refused write of a record whose every room is protected is the kernel's `room.protected`
+/// ([`crate::protection`]), asked as the caller, then as `system`: a drone lays the work aside
+/// instead of giving up for want of a right it holds. `derive` stays granted in a protected room,
+/// so a refused `derive` is a real `rights.denied`.
 pub fn guard(caller: &dyn Host, system: &dyn Host, state: &RecordState) -> Result<(), String> {
     if state.gone() && state.records.is_empty() {
         return Err(crate::not_found(&state.id));
@@ -742,7 +743,6 @@ pub fn guard(caller: &dyn Host, system: &dyn Host, state: &RecordState) -> Resul
     if !state.gone() {
         crate::read_as_caller(caller, &state.id)?;
     }
-    let document_rooms = || state.document.as_ref().map(crate::view::rooms_of).unwrap_or_default();
     for (r, rv) in &state.records {
         if !caller.may(r, &format!("write@{}", state.type_))? {
             let denied = error(
@@ -750,22 +750,19 @@ pub fn guard(caller: &dyn Host, system: &dyn Host, state: &RecordState) -> Resul
                 "the work needs the right to write the document's record",
                 json!({ "id": state.id, "record": r, "hint": "use the account of a drone with the profile for this work" }),
             );
-            let mut rooms = crate::view::rooms_of(rv);
-            rooms.extend(document_rooms());
-            return Err(crate::protection::or_protected(&[caller, system], &rooms, "write", denied));
+            return Err(crate::protection::or_all_protected(
+                &[caller, system],
+                &crate::view::rooms_of(rv),
+                "write",
+                denied,
+            ));
         }
     }
     if !state.gone() && !caller.may(&state.id, "derive")? {
-        let denied = error(
+        return Err(error(
             "rights.denied",
             "the work needs the right derive on the document",
             json!({ "id": state.id, "hint": "use the account of a drone with the profile dms:renderer or dms:unpacker" }),
-        );
-        return Err(crate::protection::or_protected(
-            &[caller, system],
-            &document_rooms(),
-            "derive",
-            denied,
         ));
     }
     Ok(())

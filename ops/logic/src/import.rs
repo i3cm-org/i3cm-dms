@@ -62,6 +62,24 @@ pub const MAX_CONCERNS: usize = 100;
 /// made unique (`local_ref`).
 const DOC_REF_PREFIX: &str = "dms-import";
 
+/// Whether the caller may create every type the channel takes in the module room: the right of an
+/// importer there, which reaches the channels' rooms below it unless a protection takes it away.
+/// The kernel answers `may` for the protected state, so an importer whose assignment lies at a
+/// protected channel's room itself is not recognised (it gets `dms.bad_channel`, as before).
+fn delivers_into_module_room(caller: &dyn Host, system: &dyn Host, ch: &crate::channel::Channel) -> Result<bool, String> {
+    let module = match module_room(system) {
+        Ok(m) => m,
+        Err(e) if crate::error_id(&e).as_deref() == Some("dms.no_module_room") => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    for t in ch.types() {
+        if !caller.may(&module, &format!("create@{t}"))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The refusal of an import into channel `c` the caller may not deliver into: `rights.denied`, or
 /// the kernel's `room.protected` when a room of the channel is protected ([`crate::protection`]).
 fn not_delivering(caller: &dyn Host, system: &dyn Host, c: &str, ch: &crate::channel::Channel) -> String {
@@ -131,11 +149,15 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             let (_, ch) = read_channel(system, c).ok_or_else(|| bad_channel(c))?;
             let room = ch.room.clone().ok_or_else(|| bad_channel(c))?;
             // a channel the caller neither delivers into nor reads is answered as an unknown id:
-            // nothing below tells it that the channel exists; unless a room of the channel is
-            // protected: then the kernel's `room.protected` ([`crate::protection`]), so that an
-            // importer (a drone that reads no channel) keeps the file and tries again later
-            // instead of taking the channel for gone
+            // nothing below tells it that the channel exists. An importer with the right to
+            // deliver into the module room (a drone that reads no channel) gets the kernel's
+            // `room.protected` when a room of the channel is protected ([`crate::protection`]), so
+            // that it keeps the file and tries again later instead of taking the channel for
+            // gone; whoever holds no such right learns nothing from the id
             if !may_deliver(caller, &ch) && caller.get(c).is_err() {
+                if !delivers_into_module_room(caller, system, &ch)? {
+                    return Err(bad_channel(c));
+                }
                 return Err(crate::protection::or_protected(
                     &[caller, system],
                     &ch.rooms(),

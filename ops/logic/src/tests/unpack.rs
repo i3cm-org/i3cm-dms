@@ -2955,10 +2955,15 @@ fn unpacking_in_a_protected_room_answers_room_protected() {
         system.protected = vec![("room-a".into(), "room-top".into())];
         caller.protected = system.protected.clone();
         let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+        if keep == 1 {
+            // without `derive`: it stays granted in a protected room, so the refusal is real
+            assert_eq!(err_id(&e), "rights.denied", "{e}");
+            continue;
+        }
         assert_eq!(err_id(&e), "room.protected", "{e}");
         let v: Value = serde_json::from_str(&e).unwrap();
         assert_eq!(v["params"]["room"], "room-top", "{e}");
-        assert_eq!(v["params"]["art"], if keep == 0 { "write" } else { "derive" }, "{e}");
+        assert_eq!(v["params"]["art"], "write", "{e}");
         let e = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap_err();
         assert_eq!(err_id(&e), "room.protected", "{e}");
         assert!(system.ops().is_empty() && caller.ops().is_empty());

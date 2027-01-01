@@ -1510,18 +1510,29 @@ fn an_image_of_the_earlier_md_with_an_open_task_stays() {
 /// document aside; nothing is written. Without the protection the refusal stays.
 #[test]
 fn render_in_a_protected_room_answers_room_protected() {
-    for (drop, art) in [("derive", "derive"), ("write", "write")] {
+    for drop in ["derive", "write"] {
         let (mut caller, mut system) = hosts(doc("application/pdf", &[], None, &[]));
         caller.may_on.retain(|(_, a)| a != drop);
+        // the record lies with its document
+        for v in system.views.values_mut().chain(system.query_items.iter_mut()) {
+            if v["id"] == REC {
+                v["rooms"] = json!(["room-d"]);
+            }
+        }
         system.protected = vec![("room-d".into(), "room-d".into())];
         caller.protection_unknown = true;
         let e = render(&caller, &system, &ok_params(), NOW).unwrap_err();
         let v: Value = serde_json::from_str(&e).unwrap();
-        assert_eq!(
-            (v["error_id"].as_str(), v["params"]["room"].as_str(), v["params"]["art"].as_str()),
-            (Some("room.protected"), Some("room-d"), Some(art)),
-            "{drop}: {e}"
-        );
+        if drop == "derive" {
+            // `derive` stays granted in a protected room: a refusal is a real one
+            assert_eq!(v["error_id"], "rights.denied", "{e}");
+        } else {
+            assert_eq!(
+                (v["error_id"].as_str(), v["params"]["room"].as_str(), v["params"]["art"].as_str()),
+                (Some("room.protected"), Some("room-d"), Some("write")),
+                "{drop}: {e}"
+            );
+        }
         assert!(caller.ops().is_empty() && system.ops().is_empty());
         system.protected.clear();
         let e = render(&caller, &system, &ok_params(), NOW).unwrap_err();

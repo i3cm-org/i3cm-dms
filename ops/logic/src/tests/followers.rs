@@ -975,6 +975,9 @@ fn align_rooms_out_of_a_protected_room_answers_room_protected() {
     under.may_on.retain(|(r, _)| r != "r-a");
     system.protected = vec![("r-a".into(), "r-a".into())];
     under.protected = system.protected.clone();
+    under
+        .views
+        .insert("r-a".into(), json!({ "id": "r-a", "types": [{ "type": "base:Room" }] }));
     let e = align_rooms(&under, &system, &json!({ "id": ID, "from": ["r-a"], "room": "r-c" })).unwrap_err();
     let v: Value = serde_json::from_str(&e).unwrap();
     assert_eq!(

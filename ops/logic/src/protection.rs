@@ -7,18 +7,26 @@
 //! protection the caller would get `rights.denied`, `dms.channel_managed` or `dms.bad_channel`,
 //! naming a profile it holds already.
 //!
-//! * **Operations.** Where a check of the module refuses a write, the module asks whether a room
-//!   the write concerns is protected ([`or_protected`]) and then answers the kernel's
-//!   `room.protected` instead, with the protecting room and the art; a refusal with no protected
-//!   room among them stays what it was. The question comes only after a refusal, so a call that
-//!   passes its checks costs no question, and a protection never lets anything through that the
-//!   checks refuse. The module cannot tell whether the caller would hold the right without the
-//!   protection (`may` answers for the protected state): a caller without the right in a protected
-//!   room also gets `room.protected`, as drones and clients handle both alike.
+//! * **Operations.** Where a check of the module refuses a write, the module asks whether the
+//!   rooms the write concerns are protected and then answers the kernel's `room.protected`
+//!   instead, with the protecting room and the art; a refusal without a protection behind it stays
+//!   what it was. A write at a room (placing in it, taking out of it, creating or seating there)
+//!   is refused when that room is protected ([`or_protected`]). A write of an object goes through
+//!   any unprotected room it lies in (the kernel checks per placement), so only an object whose
+//!   every room is protected is refused for the protection ([`or_all_protected`]); otherwise the
+//!   module's own refusal is the real one. `derive` stays granted in a protected room, so a
+//!   refused `derive` is never answered with `room.protected`. The question comes only after a
+//!   refusal, so a call that passes its checks costs no question, and a protection never lets
+//!   anything through that the checks refuse. The module cannot tell whether the caller would
+//!   hold the right without the protection (`may` answers for the protected state): a caller
+//!   without the right in a protected room also gets `room.protected`, as drones and clients
+//!   handle both alike.
 //! * **Who asks.** The caller first, then the module's carrier: the kernel answers only an identity
 //!   that reads the room or may protect it (`room.unknown` otherwise), and a drone may write
-//!   documents in a room whose room object it does not read. Only ids the caller named or reads
-//!   through the object it works on are asked about.
+//!   documents in a room whose room object it does not read. Only rooms of an object the caller
+//!   reads, and rooms the caller named and reads, are asked about as the carrier; an importer that
+//!   reads no channel is asked about only when it may deliver into the module room, so that an id
+//!   tells nobody else that a channel exists.
 //! * **Hooks.** The lifecycle hook asks before it writes and passes over what a protection stands
 //!   in the way of (see [`crate::channel::upgrade_channels`]): a refused write in a lifecycle hook
 //!   would fail the whole update and hold the module back.
@@ -71,6 +79,22 @@ pub fn first_protected(hosts: &[&dyn Host], rooms: &[String]) -> Result<Option<S
     Ok(None)
 }
 
+/// The protecting room of the first of `rooms` when every one of them is protected
+/// ([`protected_by`]); `None` when one of them is not, when none is given, or when no identity in
+/// `hosts` knows one of them (it may grant the write).
+pub fn all_protected(hosts: &[&dyn Host], rooms: &[String]) -> Result<Option<String>, String> {
+    let mut first = None;
+    for r in rooms {
+        match protected_by(hosts, r)? {
+            Some(p) => {
+                first.get_or_insert(p);
+            }
+            None => return Ok(None),
+        }
+    }
+    Ok(first)
+}
+
 /// The kernel's refusal of a write in a protected room: `room.protected` with the protecting room
 /// and the art, as the kernel answers it (403; a module error with that status goes out as 400 on
 /// kernels up to 0.13.0-beta.6).
@@ -92,4 +116,22 @@ pub fn or_protected(hosts: &[&dyn Host], rooms: &[String], art: &str, denied: St
         Ok(None) => denied,
         Err(e) => e,
     }
+}
+
+/// The refusal for a write of an object that a check of the module refused, the object lying in
+/// `rooms`: `room.protected` when every one of them is protected ([`all_protected`]; the kernel
+/// writes an object through any unprotected room it lies in), else `denied` as it is. A question
+/// that fails for another reason than an unknown room is answered with its own error.
+pub fn or_all_protected(hosts: &[&dyn Host], rooms: &[String], art: &str, denied: String) -> String {
+    match all_protected(hosts, rooms) {
+        Ok(Some(r)) => protected_error(&r, art),
+        Ok(None) => denied,
+        Err(e) => e,
+    }
+}
+
+/// Whether an error of a read says only that the identity does not see the object (`object.not_found`,
+/// `room.unknown`): the caller is then answered as before; any other failure is passed on.
+pub fn unseen(e: &str) -> bool {
+    crate::is_not_found(e) || matches!(error_id(e).as_deref(), Some("room.unknown"))
 }

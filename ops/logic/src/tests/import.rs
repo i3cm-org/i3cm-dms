@@ -999,19 +999,28 @@ fn two_imports_into_one_channel_see_each_other() {
 #[test]
 fn an_import_into_a_protected_channel_room_answers_room_protected() {
     let (mut caller, mut system) = hosts(vec![]);
+    system.rooms = json!({ "dms": "room-dms" });
+    // an importer at the module room: the protection of the channel's room takes its right there
     caller.may.clear();
+    caller.may_on = vec![("room-dms".into(), "create@dms:Document".into())];
     // the importer does not know the channel's room: the carrier answers
     caller.protection_unknown = true;
-    system.protected = vec![(ROOM.into(), "room-dms".into())];
+    system.protected = vec![(ROOM.into(), ROOM.into())];
     let mut p = params();
     p.as_object_mut().unwrap().remove("concerns");
     let e = in_order(&caller, &system, &p).unwrap_err();
     let v: Value = serde_json::from_str(&e).unwrap();
     assert_eq!(
         (v["error_id"].as_str(), v["params"]["room"].as_str(), v["params"]["art"].as_str()),
-        (Some("room.protected"), Some("room-dms"), Some("create")),
+        (Some("room.protected"), Some(ROOM), Some("create")),
         "{e}"
     );
+    // a caller without the right to deliver there learns nothing from the id
+    let (mut stranger, _) = hosts(vec![]);
+    stranger.may.clear();
+    stranger.protection_unknown = true;
+    let e = in_order(&stranger, &system, &p).unwrap_err();
+    assert!(e.contains("dms.bad_channel"), "{e}");
     assert!(caller.ops().is_empty() && system.ops().is_empty());
     // a caller that reads the channel
     let reader = caller.with(SRC, json!({ "id": SRC }));

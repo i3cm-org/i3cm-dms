@@ -612,16 +612,16 @@ fn check_leaving(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value, f
                 "taking the parts and images of a document out of a room needs the profile dms:clerk in that room, or the module that owns the document's type or channel",
                 json!({ "id": id, "at": r, "hint": "use an account with the profile dms:clerk in the rooms of from; the module whose subtype of dms:Document the document is may name any room, the module that owns the document's channel only its room and former rooms" }),
             );
-            // a protected room of `from` is the kernel's `room.protected` ([`crate::protection`])
+            // a protected room of `from` is the kernel's `room.protected` ([`crate::protection`]),
+            // for a caller who reads the room it named
             if !room {
                 return Err(denied);
             }
-            return Err(crate::protection::or_protected(
-                &[caller, system],
-                std::slice::from_ref(r),
-                "remove",
-                denied,
-            ));
+            return Err(match caller.get(r) {
+                Ok(_) => crate::protection::or_protected(&[caller, system], std::slice::from_ref(r), "remove", denied),
+                Err(e) if crate::protection::unseen(&e) => denied,
+                Err(e) => e,
+            });
         }
     }
     match owner {
