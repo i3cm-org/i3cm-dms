@@ -19,7 +19,7 @@
 //! refuses `unseat` at a seat the kind no longer declares, and only the kernel ends a seat group, so
 //! dropping them would leave their holders reading for good. The update moves their holders
 //! ([`move_seats`]); `setChannelReaders` takes `readers` as an alias of `recipients` and takes a
-//! holder it seats or unseats off the former seat in the same order. They go in a later version.
+//! holder it seats or unseats off the former seat in the same order.
 //!
 //! `setChannelReaders` seats or unseats one holder at the seat `recipients`, as the carrier `system`
 //! (it holds `grant` on `base:GroupMembership` at the module room and the rights of the seat's
@@ -45,7 +45,7 @@
 //! nothing. The answer is `{channel, seat, recipients, recipientCount}`: the channel, the seat
 //! (`recipients`), the holders of both seats after the change that the caller may read
 //! (`may-caller(holder, read)`), and the number of all their holders; `readers` and `readerCount`
-//! repeat the last two under their names up to 0.8.0-alpha.4 (deprecated, for one version).
+//! repeat the last two under their names up to 0.8.0-alpha.4 (deprecated).
 
 use serde_json::{Value, json};
 
@@ -56,11 +56,17 @@ use crate::{
 };
 
 pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
+    set_channel_readers_with(caller, system, system, params)
+}
+
+/// [`set_channel_readers`], reading whether an account is deactivated as `accounts` (the carrier
+/// `readers`, which reads `base:Account`).
+pub fn set_channel_readers_with(caller: &dyn Host, system: &dyn Host, accounts: &dyn Host, params: &Value) -> Result<Value, String> {
     let room = required(params, "room", "give the id of the channel's room")?;
     let seat = required(params, "seat", "give the seat: recipients")?;
     let holder = required(params, "holder", "give the id of the account or group")?;
     let change = required(params, "change", "give seat or unseat")?;
-    // `readers`, the former name of the seat (up to 0.8.0-alpha.4), is accepted for one version
+    // `readers`, the former name of the seat (up to 0.8.0-alpha.4), is accepted as an alias
     if seat != SEAT_RECIPIENTS && seat != SEAT_READERS {
         return Err(bad_param(
             "seat",
@@ -143,6 +149,13 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
     let mut former = holders_of(system, room, SEAT_READERS)?;
     let seated = recipients.iter().any(|h| h == holder);
     let formerly = former.iter().any(|h| h == holder);
+    // a holder still on the former seat whom the kernel would not seat at the new one (a
+    // deactivated account, a seat group, ...): seating it would be refused (`seat.holder_invalid`),
+    // where up to 0.8.0-alpha.4 seating a holder already seated wrote nothing. It reads on through
+    // the former seat: nothing is written, the answer is as for a holder seated already
+    if add && !seated && formerly && fit(system, accounts, holder)?.is_err() {
+        return answer(caller, &channel, recipients, former);
+    }
     let mut ops = vec![];
     if add && !seated {
         ops.push(json!({ "op": "seat", "room": room, "seat": SEAT_RECIPIENTS, "holder": holder }));
@@ -160,6 +173,12 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
     if !ops.is_empty() {
         system.order(&Value::Array(ops))?;
     }
+    answer(caller, &channel, recipients, former)
+}
+
+/// The answer of `setChannelReaders`: the holders of both seats the caller may read, and how many
+/// hold them in all.
+fn answer(caller: &dyn Host, channel: &str, mut recipients: Vec<String>, former: Vec<String>) -> Result<Value, String> {
     for h in former {
         if !recipients.contains(&h) {
             recipients.push(h);
@@ -173,8 +192,8 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
             shown.push(h);
         }
     }
-    // `readers` and `readerCount`: the former names of `recipients` and `recipientCount`, kept for
-    // one version
+    // `readers` and `readerCount`: the former names of `recipients` and `recipientCount`
+    // (deprecated)
     Ok(
         json!({ "channel": channel, "seat": SEAT_RECIPIENTS, "recipients": shown, "recipientCount": total, "readers": shown, "readerCount": total }),
     )
@@ -457,7 +476,7 @@ pub fn fit(system: &dyn Host, accounts: &dyn Host, holder: &str) -> Result<Resul
         Err(e) => return Err(e),
     };
     let types = crate::view::type_names(&v);
-    let group = types.iter().any(|t| t == "base:Group");
+    let group = group_view(&v);
     let account = types.iter().any(|t| t.starts_with("base:") && t.ends_with("Account"));
     if !group && !account {
         return Ok(Err(Unfit::NoCarrier));
@@ -489,7 +508,7 @@ pub fn assignable(system: &dyn Host, holder: &str) -> Result<Result<(), Unfit>, 
         Err(e) => return Err(e),
     };
     let types = crate::view::type_names(&v);
-    let group = types.iter().any(|t| t == "base:Group");
+    let group = group_view(&v);
     let account = types.iter().any(|t| t.starts_with("base:") && t.ends_with("Account"));
     if !group && !account {
         return Ok(Err(Unfit::NoCarrier));
@@ -925,11 +944,21 @@ fn converts_einvoice(v: &Value) -> bool {
     (origin.is_empty() || origin == ORIGIN) && mask.is_empty()
 }
 
+/// Whether the view `v` is of a group: it carries `base:Group` or a subtype of it (the kernel then
+/// lists the supertype's part `base:Group` in `parts`), as the kernel tells a group holder from an
+/// account.
+fn group_view(v: &Value) -> bool {
+    crate::view::has_type(v, "base:Group")
+        || v.get("parts")
+            .and_then(Value::as_array)
+            .is_some_and(|p| p.iter().any(|x| x.get("type").and_then(Value::as_str) == Some("base:Group")))
+}
+
 /// Whether `holder`, read as `system`, is a group (the seat `einvoiceProcessor` takes accounts
 /// only: the kernel refuses a group there, `seat.holder_invalid` with reason `assign`).
 fn is_group(system: &dyn Host, holder: &str) -> Result<bool, String> {
     match system.get(holder) {
-        Ok(v) => Ok(crate::view::type_names(&v).iter().any(|t| t == "base:Group")),
+        Ok(v) => Ok(group_view(&v)),
         Err(e) if crate::is_not_found(&e) => Ok(false),
         Err(e) => Err(e),
     }

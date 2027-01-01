@@ -19,7 +19,9 @@ current state is:
   room unseats, and every holder may leave on its own. `setChannelReaders` `{room, seat:
   "recipients", holder, change: "seat" | "unseat"}` → `{channel, seat, recipients,
   recipientCount}` (as `system`; since 0.8.0-alpha.5 `seat: "readers"` is an alias, a holder on
-  the former seat is taken off it in the same order, and the answer repeats the holders as
+  the former seat is taken off it in the same order (one the kernel would not seat at the new
+  seat, such as a deactivated account, read as the carrier `readers`, is left there and nothing is
+  written), and the answer repeats the holders as
   `readers` and `readerCount`, deprecated): the caller
   holds `create@dms:Channel` at the module room (`dms.channel_managed` otherwise); the caller
   reads the room, the room is the room of exactly one channel and the caller reads that channel
@@ -35,11 +37,12 @@ current state is:
   invited as the caller is refused by the operation itself: `may-caller` is always false for such
   a caller, so it answers `object.not_found` for the holder (`dms.channel_managed` before that
   when the agent lacks `create@dms:Channel`) and sends no order. Seating twice or unseating a
-  holder not seated writes nothing. The answer is `{channel, readers, readerCount}`: the seat's
+  holder not seated writes nothing. The answer is `{channel, seat, recipients, recipientCount}`
+  (plus `readers` and `readerCount`, deprecated): the seat's
   holders after the change that the caller may read (`may-caller(holder, read)`), and the number
   of all of them. The filter matters only for a caller who may write the channel without the
-  profile `dms:channelAdmin` (that profile reads `base:Carrier` at the root, so all holders). The seat `einvoice` (accounts, profile `readsEInvoices`) is
-  granted directly by an administrator (`POST /v1/rooms/{id}/seats/einvoice/holders`).
+  profile `dms:channelAdmin` (that profile reads `base:Carrier` at the root, so all holders). The seat `einvoiceProcessor` (accounts, profile `readsEInvoices`) is
+  granted directly by an administrator (`POST /v1/rooms/{id}/seats/einvoiceProcessor/holders`).
 - **`createChannel`** creates the room with `kind: "dms:channel"`. **`upgradeChannels`** (the
   lifecycle hook, on `activate` and `upgrade`) brings the readers of 0.7 over to the seat after
   the phase that makes scan sources channels. Its rule: **the update keeps exactly who reads at
@@ -264,8 +267,8 @@ assignment).
 **Seats renamed, profiles converted (since 0.8.0-alpha.5).** The seats of a channel's room are
 `recipients` (was `readers`) and `einvoiceProcessor` (was `einvoice`). The kernel moves no seat
 on a module update, lets nobody but itself end a seat group, and answers `seat.unknown` for
-`unseat` at a seat the kind no longer declares; so the former seats stay declared, deprecated,
-for one version, and the module moves their holders:
+`unseat` at a seat the kind no longer declares; so this version still declares the former seats,
+deprecated, and the module moves their holders:
 
 - **Hook `upgradeChannels`, phase `kinds`:** at each channel's room that has the kind, every
   holder of a former seat is seated at the new seat and unseated from the former one in one order
@@ -298,10 +301,13 @@ for one version, and the module moves their holders:
 - **Assignment-move** (kernel, for moving a module's assignments between its rooms) does not
   apply: it moves the same profile for the same holder, whereas these conversions change the
   profile or turn an assignment into a seat, and seating is a membership the kernel writes.
-- The profiles `dms:einvoiceReader`, `dms:channelReader`, `dms:sourceReader`, `dms:sourceAdmin`
-  and the room `dms-nobody` stay declared with their rights in 0.8.0-alpha.5, so that no holder
-  loses reading before its assignment is converted; their declarations and the former seats go in
-  a later version, once nothing references them.
+- This version still declares the profiles `dms:einvoiceReader`, `dms:channelReader`,
+  `dms:sourceReader`, `dms:sourceAdmin` and the room `dms-nobody`, deprecated, with their rights,
+  so that no holder loses reading before its assignment is converted. Do not assign them.
+- **Holders kept on a former seat** (counted in `seats.kept`) read on through it. An
+  administrator sees them as the holders of the seat `readers` or `einvoice` of the room
+  (`GET /v1/rooms/{id}/seats`) and moves them by hand: seat them at the new seat where the kernel
+  takes them, then unseat them from the former one.
 - **Time.** Both phases of the hook work in sections of at most 4 s each (a section is its own
   order; the kernel's limit for a hook call is 10 s), pages of 20; `upgradeStock` uses the
   call's budget. A tenant with many channels or assignments takes more sections, not a longer one.
@@ -1150,7 +1156,8 @@ log itself (see above), so the number of calls stays the same.
 `{id, done: "no_content"}`
 
 Closes the reading of an e-invoice at a document that carries `dms:EInvoicePending`, for a drone
-with `dms:einvoiceReader` (list `einvoice`). `outcome` is `found`, `none` or `failed` (an invoice
+on the seat `einvoiceProcessor` of the channel's room or with `dms:readsEInvoices` assigned at a
+room above the document (list `einvoice`). `outcome` is `found`, `none` or `failed` (an invoice
 that cannot be read; a failed attempt goes to the kernel, `POST /v1/objects/{id}/fail` with
 `type: "dms:EInvoicePending"`). `notes` as in `finishUnpack`. Checked in this order: the
 parameters (`dms.bad_params`); the document read as the caller (`object.not_found`); while it
@@ -1358,7 +1365,7 @@ errors in the client contract
   several references of one object share (`path.ambiguous`); a scan source,
   carried by the same object, has ends `room` and `readers`, and another
   module's facet type may have them too. `channelReaders` has no hook: since
-  0.8.0 the kernel derives it from the seat `readers` of the channel's room
+  0.8.0 the kernel derives it from the seat `recipients` of the channel's room
   (up to 0.7 it named who was meant to read, and the right came from an
   assignment of `dms:channelReader`), and seating readers is what
   `channelAdmin` is for. Only `channelRoom` makes a
@@ -1369,7 +1376,7 @@ errors in the client contract
   sections of 100) attaches `dms:Channel` to every scan source and copies its
   name (the id if empty), location, description, last import, room (linked
   at `channelRoom`, not when that room belongs to another channel); since 0.8.0
-  its former list `readers` is seated at the seat `readers` of the room in the
+  its former list `readers` is seated at the seat `recipients` of the room in the
   phase `kinds` (up to 0.7 linked at `channelReaders`). Frozen scan sources are
   left: the kernel lists them as unmet requirements (`requiresUnmet`); the
   hook's own counts (`frozen`, `frozenIds`) are not shown to anyone. A refusal

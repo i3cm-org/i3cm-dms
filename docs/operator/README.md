@@ -157,7 +157,14 @@ A protected channel room is passed over (`seats.protected`); after the protectio
 step `catchUpSeats` of `upgradeStock` moves its holders (`caughtUp.seats`). `setChannelReaders`
 accepts the former name `readers` in this version and answers with `recipients` and
 `recipientCount` (plus `readers` and `readerCount`, deprecated): update clients to the new names.
-The former seats go in a later version.
+This version still declares the former seats, deprecated.
+
+**Holders kept on a former seat.** A holder the update could not move (counted in `seats.kept`,
+by reason) still reads through the former seat `readers` or `einvoice`. You see them as the
+holders of those seats at the channel's room (`GET /v1/rooms/{id}/seats`) and move them by hand:
+seat them at `recipients` (with `setChannelReaders`) or `einvoiceProcessor` where the kernel takes
+them, then unseat them from the former seat; a group on `einvoice` is replaced by its member
+accounts.
 
 **Retired profiles converted.** The update converts the assignments of the deprecated profiles
 made by hand or by the module (one room, no mask), as it did for `dms:channelReader` since 0.8.0:
@@ -172,8 +179,8 @@ made by hand or by the module (one room, no mask), as it did for `dms:channelRea
 The new assignment or seat comes first, the old assignment ends after. Assignments in protected
 rooms are passed over and converted by the step `catchUpReaders` once the protection is lifted.
 An assignment of `dms:einvoiceReader` without a room given (it acts at the empty room
-`dms-nobody`) reads nothing and is left. The profiles and the room `dms-nobody` stay declared,
-with their rights, until a later version; do not assign them.
+`dms-nobody`) reads nothing and is left. This version still declares the profiles and the room
+`dms-nobody`, deprecated, with their rights; do not assign them.
 
 **Invited agents.** The copy of an assignment a person gave to an agent they invited is never
 converted: only that person, a tenant administrator or the kernel may change it. In particular an

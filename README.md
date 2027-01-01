@@ -32,7 +32,7 @@ profiles, named filters, views, translations in German and English, UI
 templates) and its operations as a WebAssembly component (`ops/`). It builds on
 the storage, full-text search and file-system functions of the i3cm core.
 
-**Version and kernel.** This branch holds module version `0.8.0-alpha.4`, a
+**Version and kernel.** This branch holds module version `0.8.0-alpha.5`, a
 pre-release that **requires kernel 0.13.0-beta.6 or later** (`minKernel` 0.13.0-beta.6 and the
 kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype`, `query-room`, `get-with` and `host-room-protection`; an
 earlier kernel refuses the package with `module.kernel_too_old`) and the module interface
@@ -49,7 +49,7 @@ kernel has no room paths yet); and `dms-nobody`, an empty placeholder room (see
 [Profiles](#profiles)). Each channel the module makes (a scanner, a watched
 folder, an upload) has its own room directly below `dms`. Rights act at rooms:
 the readers of a channel read what lies in the channel's room as holders of the
-seat `readers` of that room (since 0.8.0; the room has the kind `dms:channel`, and
+seat `recipients` of that room (since 0.8.0, named `readers` up to 0.8.0-alpha.4; the room has the kind `dms:channel`, and
 the seat gives `dms:readsChannel` there). Up to 0.7 they held an assignment of
 `dms:channelReader` at that room, which the module made from the channel's readers;
 the update to 0.8 seats them and ends those assignments.
@@ -150,7 +150,7 @@ or above. The full table is in
 | `unpacker` | reads documents everywhere, reads and writes unpacking records, `derive` on documents; parts only through `addParts` and `finishUnpack` |
 | `importer` | creates documents in the module room and so in the rooms of the module's channels (documents come into those rooms only through `channel` in `import`); reads nothing |
 | `sourceAdmin` | deprecated since 0.7.0-alpha.3, do not assign: no rights since 0.7.0-alpha.12 (before, those of `channelAdmin`); replace its assignments by `channelAdmin` by hand |
-| `channelReader` | deprecated since 0.8.0 (replaced by the seat `readers` and its profile `readsChannel`): reads the documents and images of one channel and the channel itself, when assigned at the channel's room (since 0.6.0-alpha.1) |
+| `channelReader` | deprecated since 0.8.0 (replaced by the seat `recipients` and its profile `readsChannel`): reads the documents and images of one channel and the channel itself, when assigned at the channel's room (since 0.6.0-alpha.1) |
 | `channelAdmin` | manages channels, scanners included, and names their readers (since 0.6.0-alpha.1) |
 | `intakeResponsible`, `preparationResponsible`, `stockResponsible` | read what the tasks of their process will need (since 0.6.0-alpha.1; no tasks yet) |
 

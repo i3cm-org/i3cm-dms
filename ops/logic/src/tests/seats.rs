@@ -64,12 +64,59 @@ fn answer(shown: Value, count: u64) -> Value {
     json!({ "channel": CH, "seat": "recipients", "recipients": shown, "recipientCount": count, "readers": shown, "readerCount": count })
 }
 
-/// The former name of the seat, `readers`, is an alias for one version: it seats `recipients`, and
+/// A holder still on the former seat whom the kernel would not seat at the new one (here a
+/// deactivated account, read as the carrier `readers`): seating it writes nothing, as seating a
+/// holder seated already did up to 0.8.0-alpha.4, and the answer shows it; it reads on through the
+/// former seat. Unseating it still takes it off.
+#[test]
+fn a_holder_on_the_former_seat_the_kernel_would_not_seat_is_left_as_it_is() {
+    let (mut c, mut s) = (admin(), system());
+    let off = json!({ "id": "a-off", "types": [{ "type": "base:PersonAccount" }], "references": {} });
+    s.views.insert("a-off".into(), off.clone());
+    let mut accounts = Fake::default();
+    let mut full = off;
+    full["parts"] = json!([{ "type": "base:Account", "attributes": { "deactivated": true } }]);
+    accounts.views.insert("a-off".into(), full);
+    c.may_caller_on.push(("a-off".into(), "read".into()));
+    s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["a-off".into()]);
+    let out = crate::set_channel_readers_with(&c, &s, &accounts, &p("a-off", "seat")).unwrap();
+    assert_eq!(out, answer(json!(["a-off"]), 1));
+    assert!(s.ops().is_empty(), "{:?}", s.ops());
+    let out = crate::set_channel_readers_with(&c, &s, &accounts, &p("a-off", "unseat")).unwrap();
+    assert_eq!(out, answer(json!([]), 0));
+    assert_eq!(
+        s.ops(),
+        vec![json!({ "op": "unseat", "room": ROOM, "seat": "readers", "holder": "a-off" })]
+    );
+}
+
+/// A holder whose type is a subtype of `base:Group` (the kernel lists the part `base:Group`) counts
+/// as a group: it stays on the former seat `einvoice`, which the new one refuses for groups.
+#[test]
+fn a_subtype_of_group_counts_as_a_group() {
+    let f = tenant(vec![
+        channel_room("room-1", "c1", Some("dms:channel")),
+        old_channel("c1", "room-1", &[]),
+        json!({ "id": "g-team", "types": [{ "type": "x:Team" }], "parts": [{ "type": "base:Group", "attributes": {} }], "references": {} }),
+    ]);
+    f.seats
+        .borrow_mut()
+        .insert(("room-1".into(), "einvoice".into()), vec!["g-team".into()]);
+    let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.8.0-alpha.4" }));
+    assert_eq!(out["seats"], json!({ "moved": 0, "kept": { "group": 1 }, "protected": 0 }), "{out}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+}
+
+/// The former name of the seat, `readers`, is an alias: it seats `recipients`, and
 /// a holder still on the former seat moves over (seated at the new one, unseated from the old one
 /// in the same order); unseating takes a holder off both.
 #[test]
 fn the_former_seat_name_is_an_alias_and_moves_the_holder() {
-    let (c, s) = (admin(), system());
+    let (c, mut s) = (admin(), system());
+    for g in ["g-1", "g-2"] {
+        s.views
+            .insert(g.into(), json!({ "id": g, "types": [{ "type": "base:Group" }], "references": {} }));
+    }
     s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["g-1".into()]);
     let params = json!({ "room": ROOM, "seat": "readers", "holder": "g-1", "change": "seat" });
     let out = set_channel_readers(&c, &s, &params).unwrap();

@@ -96,8 +96,8 @@ export const profiles: ProfileDef[] = [
    * `recipients`. It keeps its rights until it is retired, so that the assignments of earlier versions
    * read on until the upgrade hook `upgradeChannels` has seated their holders at the seat `recipients`
    * of the channel's room and ended them (an assignment it cannot convert is left for an
-   * administrator). Its declaration goes in a later version, once no assignment is left (the
-   * profiles `sourceReader`, `sourceAdmin`, `einvoiceReader` and the room `dms-nobody` with it). Read the
+   * administrator). This version still declares it, deprecated, as it does the profiles
+   * `sourceReader`, `sourceAdmin`, `einvoiceReader` and the room `dms-nobody`. Read the
    * documents (with their images) of one inbound channel and the channel itself, assigned at the
    * room of the channel; an assignment without a room acts at the empty placeholder room
    * `dms-nobody` and reads nothing.
@@ -152,8 +152,9 @@ export const profiles: ProfileDef[] = [
    * (`dms:EInvoiceLog`). Writes no document; the reading is closed through `finishEInvoice`. The
    * data read is written into another module's type with the drone's rights in that module.
    * Declared at the empty placeholder room `dms-nobody`: an administrator assigns it at the room
-   * of each channel whose switch is on (an adopted channel's room lies in its module), or at the
-   * root room on purpose; an assignment without a room reads nothing.
+   * of each channel whose switch is on (an adopted channel's room lies in its module) or at the
+   * module room, with the room given; an assignment without a room given (what
+   * `POST /v1/assignments` makes at the root room, also with the root's id) reads nothing.
    */
   { name: "einvoiceReader", assign: "account", rights: [
     { sign: "+", art: ["read"], types: ["dms:Document"], room: "dms-nobody" },
@@ -433,7 +434,7 @@ export const profiles: ProfileDef[] = [
  *   leave); `channelReaders` of the channel shows them;
  * - `einvoiceProcessor` (up to 0.8.0-alpha.4 `einvoice`): accounts of drones that read e-invoices
  *   (`readsEInvoices`), seated by whoever may grant at the room.
- * The former seats `readers` and `einvoice` stay declared, deprecated, for one version: the
+ * This version still declares the former seats `readers` and `einvoice`, deprecated: the
  * upgrade hook moves their holders to the new seats (and `upgradeStock`, step `catchUpSeats`, in
  * rooms that were protected during the update); a holder the kernel would not seat stays and
  * reads on through the former seat.
@@ -453,7 +454,7 @@ export const roomKinds: RoomKindDef[] = [{
       operationTitle: { de: "Empfänger setzen", en: "Set recipients" } },
     { name: "einvoiceProcessor", title: { de: "E-Rechnungs-Verarbeiter", en: "E-invoice processors" },
       profiles: ["readsEInvoices"], fill: "grant" },
-    /** deprecated since 0.8.0-alpha.5, the former name of `recipients`: kept declared so that the update can move its holders (only the kernel ends a seat group, and a seat no longer declared cannot be unseated); `setChannelReaders` takes its name as an alias and seats `recipients`; goes in a later version */
+    /** deprecated since 0.8.0-alpha.5, the former name of `recipients`: kept declared so that the update can move its holders (only the kernel ends a seat group, and a seat no longer declared cannot be unseated); `setChannelReaders` takes its name as an alias and seats `recipients` */
     { name: "readers", title: { de: "Leser (veraltet)", en: "Readers (deprecated)" },
       profiles: ["readsChannel"], fill: "operation", operation: "dms:setChannelReaders",
       operationTitle: { de: "Empfänger setzen", en: "Set recipients" } },
@@ -682,7 +683,7 @@ export const operations: OperationDef[] = [
   { name: "upgradeChannels", hookOnly: true, impersonates: ["rooms", "readers"] },
   { name: "deleteChannel", impersonates: ["system", "readers"] },
   /** the operation of the seat `recipients` of a channel's room: seats and unseats as `system` */
-  { name: "setChannelReaders", impersonates: ["system"] },
+  { name: "setChannelReaders", impersonates: ["system", "readers"] },
   /** the upload into a binder: called by the kernel only, with the caller in the context */
   { name: "intoBinder", impersonates: ["system"], kernelOnly: true },
   { name: "guardChannel", hookOnly: true, impersonates: ["system", "rooms", "facets"] },

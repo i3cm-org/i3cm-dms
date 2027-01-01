@@ -442,7 +442,7 @@ fn rooms_seats_and_folders_are_declared() {
         )
     );
     assert!(flat.contains(r#"{ name: "intoBinder", impersonates: ["system"], kernelOnly: true }"#));
-    assert!(flat.contains(r#"{ name: "setChannelReaders", impersonates: ["system"] }"#));
+    assert!(flat.contains(r#"{ name: "setChannelReaders", impersonates: ["system", "readers"] }"#));
     assert!(flat.contains(r#"{ name: "upgradeChannels", hookOnly: true, impersonates: ["rooms", "readers"] }"#));
     // the former reader assignments, read and ended by the upgrade hook as `readers` with a plain
     // query on the indexed attribute `profile`, no named filter

@@ -40,8 +40,8 @@ seating identity cannot read is `object.not_found` (the kernel checks reading fi
 leaks); the account of an invited agent lies in a park room nobody reads, so such an agent never
 holds a seat. `seat.holder_invalid` with reason `delegated` is only for a readable account an
 agent acts for. A group cannot hold a seat whose profiles are for
-accounts (`seat.holder_invalid`, reason `assign`): the seat `einvoice` takes accounts only. The
-seat `readers` takes persons and groups: `readsChannel` keeps the default `assign: "person"`
+accounts (`seat.holder_invalid`, reason `assign`): the seat `einvoiceProcessor` (up to 0.8.0-alpha.4 `einvoice`) takes accounts only. The
+seat `recipients` (up to 0.8.0-alpha.4 `readers`) takes persons and groups: `readsChannel` keeps the default `assign: "person"`
 (`assign` knows `person`, `account` and `data`, no value for groups).
 
 ## Declarations (`i3cm/module.ts`, `i3cm/types/documents.ts`)

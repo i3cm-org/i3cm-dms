@@ -98,7 +98,7 @@ pub use placement::guard_placement;
 pub use release::{release_channel, release_from_channel, return_to_channel};
 pub use render::render;
 pub use retry::{dismiss, retry, sweep_records};
-pub use seats::set_channel_readers;
+pub use seats::{set_channel_readers, set_channel_readers_with};
 pub use source::{create_channel, delete_channel};
 pub use text::on_text;
 pub use unpack::{add_parts, finish_unpack};
