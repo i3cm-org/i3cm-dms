@@ -617,3 +617,24 @@ fn dismiss_einvoice_takes_the_work_off() {
     let e = crate::dismiss(&clerk(), &carrier(logged, Some(true)), &json!({ "id": ID, "what": "einvoice" })).unwrap_err();
     assert_eq!(error_id(&e), "dms.einvoice_closed");
 }
+
+/// A document in a protected room: the e-invoice drone's question answers no under the
+/// protection, and `finishEInvoice` answers the kernel's `room.protected` instead of
+/// `rights.denied`; nothing is written. Without the protection the refusal stays.
+#[test]
+fn finish_einvoice_in_a_protected_room_answers_room_protected() {
+    let view = pending_doc();
+    let p = json!({ "id": ID, "outcome": "found", "contentHash": "sha256:bbbb" });
+    let mut system = Fake::new(view.clone());
+    system.protected = vec![(ROOM.into(), ROOM.into())];
+    // the drone does not read the room: the carrier answers
+    let mut drone = Fake::new(view.clone());
+    drone.protection_unknown = true;
+    let e = finish(&drone, &system, p.clone()).unwrap_err();
+    assert_eq!(error_id(&e), "room.protected", "{e}");
+    assert_eq!(status_of("room.protected"), 403);
+    assert!(system.orders.borrow().is_empty());
+    system.protected.clear();
+    let e = finish(&Fake::new(view), &system, p).unwrap_err();
+    assert_eq!(error_id(&e), "rights.denied");
+}

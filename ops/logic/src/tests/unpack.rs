@@ -2942,3 +2942,29 @@ fn a_part_with_images_cut_short_passes() {
     let (_, system) = hosts(logged, vec![part]);
     assert_eq!(check_archives(&system, &changed(&[ID])).unwrap(), json!({ "checked": 1 }));
 }
+
+/// An archive in a protected room: the unpacker's questions answer no under the protection, and
+/// `addParts` and `finishUnpack` answer the kernel's `room.protected` (the protecting room) instead
+/// of `rights.denied`, so that the unpacker lays the archive aside; nothing is written. Without the
+/// protection the refusal stays `rights.denied`.
+#[test]
+fn unpacking_in_a_protected_room_answers_room_protected() {
+    for keep in [0, 1] {
+        let (mut caller, mut system) = hosts(archive("application/zip", &[]), vec![]);
+        caller.may_on.remove(keep);
+        system.protected = vec![("room-a".into(), "room-top".into())];
+        caller.protected = system.protected.clone();
+        let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+        assert_eq!(err_id(&e), "room.protected", "{e}");
+        let v: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(v["params"]["room"], "room-top", "{e}");
+        assert_eq!(v["params"]["art"], if keep == 0 { "write" } else { "derive" }, "{e}");
+        let e = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap_err();
+        assert_eq!(err_id(&e), "room.protected", "{e}");
+        assert!(system.ops().is_empty() && caller.ops().is_empty());
+        system.protected.clear();
+        caller.protected.clear();
+        let e = finish_unpack(&caller, &system, &finish("ok"), NOW).unwrap_err();
+        assert_eq!(err_id(&e), "rights.denied", "{e}");
+    }
+}

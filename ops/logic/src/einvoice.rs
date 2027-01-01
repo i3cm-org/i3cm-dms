@@ -230,7 +230,13 @@ pub fn finish_einvoice(caller: &dyn Host, system: &dyn Host, params: &Value, now
     // the right on the work type, asked while the document carries it (the kernel answers a right
     // on one type `false` for an object without it)
     if is_pending(&view) && !caller.may(id, &format!("write@{EINVOICE_PENDING}"))? {
-        return Err(denied());
+        // a protected room of the document: the kernel's `room.protected` ([`crate::protection`])
+        return Err(crate::protection::or_protected(
+            &[caller, system],
+            &crate::view::rooms_of(&view),
+            "write",
+            denied(),
+        ));
     }
     let Some(sha) = content_sha(&view).map(String::from) else {
         // content removed since the work was attached: nothing to read

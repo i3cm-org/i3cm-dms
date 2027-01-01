@@ -590,3 +590,58 @@ fn a_document_with_an_attached_task_moves_by_its_own_type_only() {
         assert!(s.poisoned.get(), "{:?}", s.ops());
     }
 }
+
+/// A protected room: the caller's clerk question answers no there, and `file` answers the kernel's
+/// `room.protected` (naming the protecting room and the art) instead of `rights.denied`, for the
+/// target room (`place`), for `from` (`remove`) and for a document whose rooms are protected
+/// (`write`). The question is asked as the caller, then as the carrier; a refusal with no protected
+/// room behind it stays `rights.denied`, and nothing is written.
+#[test]
+fn file_answers_room_protected_for_a_protected_room() {
+    let mut s = carrier(doc(json!({})));
+    s.protected = vec![("r-c".into(), "r-c".into()), ("r-a".into(), "r-top".into())];
+    // the caller does not know the rooms: the carrier answers
+    let mut c = caller(&[(ID, "write")]);
+    c.protection_unknown = true;
+    let e = file(&c, &s, json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error_id"], "room.protected", "{e}");
+    assert_eq!(v["params"]["room"], "r-c");
+    assert_eq!(v["params"]["art"], "place");
+    assert_eq!(v["status"], 403);
+    assert_eq!(*c.protection_asked.borrow(), vec!["r-c".to_string()]);
+    assert_eq!(*s.protection_asked.borrow(), vec!["r-c".to_string()]);
+    // `from` protected through a room above it
+    let c = caller(&[("r-d", WRITE_DOCS), (ID, "write")]);
+    let mut s2 = carrier(doc(json!({})));
+    s2.views
+        .insert("r-d".into(), json!({ "id": "r-d", "types": [{ "type": "base:Room" }] }));
+    let mut c2 = c;
+    c2.protected = vec![("r-a".into(), "r-top".into())];
+    let e = file(&c2, &s2, json!({ "id": ID, "room": "r-d", "from": "r-a" })).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(
+        (v["error_id"].as_str(), v["params"]["room"].as_str(), v["params"]["art"].as_str()),
+        (Some("room.protected"), Some("r-top"), Some("remove")),
+        "{e}"
+    );
+    // the document's rooms protected: its write is refused
+    let mut c3 = caller(&[("r-c", WRITE_DOCS)]);
+    c3.protected = vec![("r-b".into(), "r-b".into())];
+    let e = file(&c3, &carrier(doc(json!({}))), json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(
+        (v["error_id"].as_str(), v["params"]["art"].as_str()),
+        (Some("room.protected"), Some("write")),
+        "{e}"
+    );
+    // nothing protected: the refusal stays
+    let e = file(
+        &caller(&[(ID, "write")]),
+        &carrier(doc(json!({}))),
+        json!({ "id": ID, "room": "r-c" }),
+    )
+    .unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+    assert!(s.ops().is_empty() && s2.ops().is_empty());
+}

@@ -261,6 +261,46 @@ fn a_frozen_channel_or_a_caller_who_may_not_write_it_seats_no_one() {
     assert!(s.ops().is_empty());
 }
 
+/// A protected channel room: the channel admin's questions answer no under the protection (the
+/// module room's `create@dms:Channel` when the protection lies above, the channel's write when it
+/// lies on the channel). The answer is the kernel's `room.protected` instead of
+/// `dms.channel_managed`, naming the protecting room; a caller who does not read the room still
+/// gets `dms.channel_managed`, and without the protection the answers stay. Nobody is seated.
+#[test]
+fn a_protected_channel_room_answers_room_protected() {
+    // the protection above the module room: create@dms:Channel answers no
+    let mut s = system();
+    s.protected = vec![(ROOM.into(), "room-dms".into())];
+    let mut under = admin();
+    under.may_on.clear();
+    under.protected = s.protected.clone();
+    let e = set_channel_readers(&under, &s, &p("g-1", "seat")).unwrap_err();
+    assert_eq!(
+        (error_of(&e)["error_id"].as_str(), error_of(&e)["params"]["room"].as_str()),
+        (Some("room.protected"), Some("room-dms")),
+        "{e}"
+    );
+    // a caller who does not read the room learns nothing of it
+    let mut blind = admin();
+    blind.may_on.clear();
+    blind.views.remove(ROOM);
+    let e = set_channel_readers(&blind, &s, &p("g-1", "seat")).unwrap_err();
+    assert!(e.contains("dms.channel_managed"), "{e}");
+    // the channel's room protected: the channel's write answers no
+    let mut s = system();
+    s.protected = vec![(ROOM.into(), ROOM.into())];
+    let mut under = admin();
+    under.may_on.retain(|(i, _)| i != CH);
+    under.protection_unknown = true;
+    let e = set_channel_readers(&under, &s, &p("g-1", "unseat")).unwrap_err();
+    assert_eq!(error_of(&e)["error_id"], "room.protected", "{e}");
+    assert_eq!(error_of(&e)["params"]["art"], "write", "{e}");
+    assert!(s.ops().is_empty());
+    s.protected.clear();
+    let e = set_channel_readers(&under, &s, &p("g-1", "unseat")).unwrap_err();
+    assert!(e.contains("dms.channel_managed"), "{e}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // The upgrade hook `upgradeChannels`: the readers of earlier versions become holders of the seat
 
@@ -1071,4 +1111,33 @@ fn a_source_reader_of_an_invited_agent_without_a_visible_delegation_is_kept() {
     assert_eq!(r["kept"], json!({ "invited": 1 }), "{out}");
     assert_eq!(r["keptAssignments"], json!(["asg-1"]), "{out}");
     assert!(f.ops().is_empty(), "{:?}", f.ops());
+}
+
+/// `deleteChannel` at a protected channel room: the admin's questions answer no under the
+/// protection, and the answer is the kernel's `room.protected` (art `delete`) instead of
+/// `rights.denied`; nothing is deleted. Without the protection it stays `rights.denied`.
+#[test]
+fn delete_channel_in_a_protected_room_answers_room_protected() {
+    let mut f = tenant(vec![
+        room("room-1", "room-dms", Some("dms:channel")),
+        old_channel("c1", "room-1", &[]),
+    ]);
+    f.protected = vec![("room-1".into(), "room-1".into())];
+    let mut caller = Fake::default().with("c1", f.views["c1"].clone());
+    caller.may_on = vec![("room-dms".into(), "create@dms:Channel".into())];
+    caller.protection_unknown = true;
+    let e = crate::delete_channel(&caller, &f, &f, &json!({ "id": "c1" })).unwrap_err();
+    let v = error_of(&e);
+    assert_eq!(
+        (v["error_id"].as_str(), v["params"]["room"].as_str(), v["params"]["art"].as_str()),
+        (Some("room.protected"), Some("room-1"), Some("delete")),
+        "{e}"
+    );
+    assert!(f.orders.borrow().is_empty());
+    caller.may_on.clear();
+    let e = crate::delete_channel(&caller, &f, &f, &json!({ "id": "c1" })).unwrap_err();
+    assert!(e.contains("room.protected"), "{e}");
+    f.protected.clear();
+    let e = crate::delete_channel(&caller, &f, &f, &json!({ "id": "c1" })).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
 }

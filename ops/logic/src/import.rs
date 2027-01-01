@@ -62,6 +62,17 @@ pub const MAX_CONCERNS: usize = 100;
 /// made unique (`local_ref`).
 const DOC_REF_PREFIX: &str = "dms-import";
 
+/// The refusal of an import into channel `c` the caller may not deliver into: `rights.denied`, or
+/// the kernel's `room.protected` when a room of the channel is protected ([`crate::protection`]).
+fn not_delivering(caller: &dyn Host, system: &dyn Host, c: &str, ch: &crate::channel::Channel) -> String {
+    let denied = error(
+        "rights.denied",
+        "importing into the channel needs the right to deliver into it",
+        json!({ "channel": c, "hint": "use the importing account: dms:importer at the channel's room; dms:myChannels lists the channels you may deliver into" }),
+    );
+    crate::protection::or_protected(&[caller, system], &ch.rooms(), "create", denied)
+}
+
 pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -> Result<Value, String> {
     // documents of other modules' types never come through a channel: the module's filing rule
     // could not place them; their module imports them and puts them where they belong
@@ -120,9 +131,17 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             let (_, ch) = read_channel(system, c).ok_or_else(|| bad_channel(c))?;
             let room = ch.room.clone().ok_or_else(|| bad_channel(c))?;
             // a channel the caller neither delivers into nor reads is answered as an unknown id:
-            // nothing below tells it that the channel exists
+            // nothing below tells it that the channel exists; unless a room of the channel is
+            // protected: then the kernel's `room.protected` ([`crate::protection`]), so that an
+            // importer (a drone that reads no channel) keeps the file and tries again later
+            // instead of taking the channel for gone
             if !may_deliver(caller, &ch) && caller.get(c).is_err() {
-                return Err(bad_channel(c));
+                return Err(crate::protection::or_protected(
+                    &[caller, system],
+                    &ch.rooms(),
+                    "create",
+                    bad_channel(c),
+                ));
             }
             // a channel of another module whose import creates other types takes no documents
             // of `dms:import` (mayIngest and myChannels would not offer it for them either)
@@ -132,11 +151,7 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
             // the caller's right before the channel's state: who may not deliver learns nothing
             // more than the import itself would tell
             if !may_deliver(caller, &ch) {
-                return Err(error(
-                    "rights.denied",
-                    "importing into the channel needs the right to deliver into it",
-                    json!({ "channel": c, "hint": "use the importing account: dms:importer at the channel's room; dms:myChannels lists the channels you may deliver into" }),
-                ));
+                return Err(not_delivering(caller, system, c, &ch));
             }
             if let Some(e) = closed(&ch) {
                 return Err(e);
@@ -175,11 +190,7 @@ pub fn import(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
                 return Err(not_for_documents(c));
             }
             if !may_deliver(caller, &ch) {
-                return Err(error(
-                    "rights.denied",
-                    "importing into the channel needs the right to deliver into it",
-                    json!({ "channel": c, "hint": "use the importing account: dms:importer at the channel's room; dms:myChannels lists the channels you may deliver into" }),
-                ));
+                return Err(not_delivering(caller, system, c, &ch));
             }
             if let Some(e) = closed(&ch) {
                 return Err(e);

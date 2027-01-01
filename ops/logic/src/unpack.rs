@@ -198,15 +198,22 @@ enum Start {
 /// object that does not carry it, so it is not asked of a closed archive).
 fn start(caller: &dyn Host, system: &dyn Host, id: &str) -> Result<Start, String> {
     crate::read_as_caller(caller, id)?;
-    let denied = || {
-        error(
+    // a refusal that a protected room of the archive stands behind is the kernel's
+    // `room.protected` ([`crate::protection`]), so that an unpacker lays the archive aside instead
+    // of giving up for want of a right it holds
+    let denied = |art: &str| {
+        let denied = error(
             "rights.denied",
             "unpacking needs the right to write dms:UnpackPending and derive on the archive",
             json!({ "id": id, "hint": "use the account of a drone with the profile dms:unpacker" }),
-        )
+        );
+        match system.get(id) {
+            Ok(v) => crate::protection::or_protected(&[caller, system], &rooms_of(&v), art, denied),
+            Err(_) => denied,
+        }
     };
     if !caller.may(id, "derive")? {
-        return Err(denied());
+        return Err(denied("derive"));
     }
     let view = match system.get(id) {
         Ok(v) => v,
@@ -214,7 +221,7 @@ fn start(caller: &dyn Host, system: &dyn Host, id: &str) -> Result<Start, String
         Err(e) => return Err(e),
     };
     if is_pending(&view) && !caller.may(id, &format!("write@{UNPACK_PENDING}"))? {
-        return Err(denied());
+        return Err(denied("write"));
     }
     let Some(sha) = content_sha(&view).map(String::from) else {
         // content removed since the work was attached: nothing to unpack

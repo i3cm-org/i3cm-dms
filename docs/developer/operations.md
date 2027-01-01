@@ -172,6 +172,40 @@ current state is:
 The kernel interfaces this relies on, and what the kernel does not offer yet, are listed in
 [pending-kernel-api.md](pending-kernel-api.md).
 
+## Since 0.8.0-alpha.4: protected rooms
+
+Kernel 0.13.0-beta.6 protects rooms against writing: where a protected room lies on the path of
+a placement, the placement grants only `read`, `history` and `derive`, and every other write is
+refused with `room.protected` (`params.room` the protecting room, `params.art`). The module's
+own checks ask the kernel's rights first, and under a protection they say no. Up to
+0.8.0-alpha.3 the caller then got `rights.denied` (404), `dms.channel_managed` (409) or, for
+an importer that reads no channel, `dms.bad_channel` (404), naming a profile it already held.
+
+Since 0.8.0-alpha.4, when one of these checks refuses a write, the module asks the kernel
+whether a room the write concerns is protected (host function `room-protection`, as the caller,
+then as the carrier `system`) and then answers the kernel's error instead:
+`room.protected` with `params.room` (the protecting room), `params.art` and a `hint`. The rooms
+asked about:
+
+| Operation | Rooms | `art` |
+|---|---|---|
+| `file` | `room`; `from`; the document's rooms (its write) | `place`; `remove`; `write` |
+| `alignRooms` with `from` | each room of `from` | `remove` |
+| `import` into a channel | the rooms of the channel | `create` |
+| `setChannelReaders` | the channel's room (for a caller who reads it), the channel's rooms | `write` |
+| `deleteChannel` | the channel's room and the channel's rooms | `delete` |
+| `render` | the record's rooms and the document's rooms; the document's rooms for `derive` | `write`; `derive` |
+| `addParts`, `finishUnpack` | the archive's rooms | `derive`; `write` |
+| `finishEInvoice` | the document's rooms | `write` |
+
+A refusal with no protected room behind it stays as it was, and a call that passes its checks
+asks nothing. The module cannot tell whether the caller would hold the right without the
+protection (`may` answers for the protected state), so a caller without the right in a protected
+room gets `room.protected` as well. Writes the module makes as its carriers after the checks pass
+are refused by the kernel itself with `room.protected`, which passes through unchanged. Drones
+and clients should rely on the error id: the kernel answers `room.protected` with status 403,
+but a module error with status 403 goes out as 400 on kernels up to 0.13.0-beta.6.
+
 ## Operations
 
 `ops/` holds the module's code as a WebAssembly component (`wasm32-wasip2`): the

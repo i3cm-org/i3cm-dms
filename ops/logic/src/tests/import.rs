@@ -990,3 +990,39 @@ fn two_imports_into_one_channel_see_each_other() {
         &json!({ "op": "link", "reference": "dms:Document.duplicateOf", "from": SECOND, "to": DOC })
     );
 }
+
+/// An import into a channel whose room is protected: the importer's `create` question answers no
+/// under the protection. The answer is the kernel's `room.protected` (art `create`, the protecting
+/// room) instead of `dms.bad_channel` for an importer that reads no channel, and instead of
+/// `rights.denied` for one that reads it, so that a scanner keeps its file and tries again later.
+/// Nothing is written. Without the protection the answers stay.
+#[test]
+fn an_import_into_a_protected_channel_room_answers_room_protected() {
+    let (mut caller, mut system) = hosts(vec![]);
+    caller.may.clear();
+    // the importer does not know the channel's room: the carrier answers
+    caller.protection_unknown = true;
+    system.protected = vec![(ROOM.into(), "room-dms".into())];
+    let mut p = params();
+    p.as_object_mut().unwrap().remove("concerns");
+    let e = in_order(&caller, &system, &p).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(
+        (v["error_id"].as_str(), v["params"]["room"].as_str(), v["params"]["art"].as_str()),
+        (Some("room.protected"), Some("room-dms"), Some("create")),
+        "{e}"
+    );
+    assert!(caller.ops().is_empty() && system.ops().is_empty());
+    // a caller that reads the channel
+    let reader = caller.with(SRC, json!({ "id": SRC }));
+    let e = in_order(&reader, &system, &p).unwrap_err();
+    assert!(e.contains("room.protected"), "{e}");
+    // no protection: the answers of old
+    system.protected.clear();
+    let e = in_order(&reader, &system, &p).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+    let (mut caller, system) = hosts(vec![]);
+    caller.may.clear();
+    let e = in_order(&caller, &system, &p).unwrap_err();
+    assert!(e.contains("dms.bad_channel"), "{e}");
+}

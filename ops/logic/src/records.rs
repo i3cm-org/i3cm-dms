@@ -731,27 +731,41 @@ pub fn unwanted(system: &dyn Host, type_: &str, record: &Value) -> bool {
 /// every record found (`write@<record type>`: a task part on a given-up record, which a drone may
 /// not write, does not refuse the work) and has the right `derive` on the document. A gone document
 /// without a record leaves nothing to do for anyone: `object.not_found`.
-pub fn guard(caller: &dyn Host, state: &RecordState) -> Result<(), String> {
+///
+/// A refusal that a protected room stands behind (a room of the record, or of the document) is the
+/// kernel's `room.protected` ([`crate::protection`]), asked as the caller, then as `system`: a
+/// drone lays the work aside instead of giving up for want of a right it holds.
+pub fn guard(caller: &dyn Host, system: &dyn Host, state: &RecordState) -> Result<(), String> {
     if state.gone() && state.records.is_empty() {
         return Err(crate::not_found(&state.id));
     }
     if !state.gone() {
         crate::read_as_caller(caller, &state.id)?;
     }
-    for (r, _) in &state.records {
+    let document_rooms = || state.document.as_ref().map(crate::view::rooms_of).unwrap_or_default();
+    for (r, rv) in &state.records {
         if !caller.may(r, &format!("write@{}", state.type_))? {
-            return Err(error(
+            let denied = error(
                 "rights.denied",
                 "the work needs the right to write the document's record",
                 json!({ "id": state.id, "record": r, "hint": "use the account of a drone with the profile for this work" }),
-            ));
+            );
+            let mut rooms = crate::view::rooms_of(rv);
+            rooms.extend(document_rooms());
+            return Err(crate::protection::or_protected(&[caller, system], &rooms, "write", denied));
         }
     }
     if !state.gone() && !caller.may(&state.id, "derive")? {
-        return Err(error(
+        let denied = error(
             "rights.denied",
             "the work needs the right derive on the document",
             json!({ "id": state.id, "hint": "use the account of a drone with the profile dms:renderer or dms:unpacker" }),
+        );
+        return Err(crate::protection::or_protected(
+            &[caller, system],
+            &document_rooms(),
+            "derive",
+            denied,
         ));
     }
     Ok(())
@@ -903,7 +917,7 @@ pub fn start_render(caller: &dyn Host, system: &dyn Host, id: &str, docling: boo
     if let Some(answer) = unseen(caller, system, &state)? {
         return Ok(Start::Answer(answer));
     }
-    guard(caller, &state)?;
+    guard(caller, system, &state)?;
     let decision = render_start(&state, docling)?;
     finish(system, state, decision)
 }
@@ -916,7 +930,7 @@ pub fn start_render_on(caller: &dyn Host, system: &dyn Host, id: &str, docling: 
     if let Some(answer) = unseen(caller, system, &state)? {
         return Ok(Start::Answer(answer));
     }
-    guard(caller, &state)?;
+    guard(caller, system, &state)?;
     if let Some(d) = state.document.as_ref().filter(|d| d.get("content").is_some_and(Value::is_object)) {
         check_content(d, id, content_hash)?;
     }

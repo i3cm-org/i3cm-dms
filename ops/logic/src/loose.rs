@@ -607,10 +607,20 @@ fn check_leaving(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value, f
         }
         let room = matches!(system.get(r), Ok(v) if has_type(&v, crate::ROOM));
         if !room || (owner.is_none() && !crate::is_clerk_in(caller, r)?) {
-            return Err(error(
+            let denied = error(
                 "rights.denied",
                 "taking the parts and images of a document out of a room needs the profile dms:clerk in that room, or the module that owns the document's type or channel",
                 json!({ "id": id, "at": r, "hint": "use an account with the profile dms:clerk in the rooms of from; the module whose subtype of dms:Document the document is may name any room, the module that owns the document's channel only its room and former rooms" }),
+            );
+            // a protected room of `from` is the kernel's `room.protected` ([`crate::protection`])
+            if !room {
+                return Err(denied);
+            }
+            return Err(crate::protection::or_protected(
+                &[caller, system],
+                std::slice::from_ref(r),
+                "remove",
+                denied,
             ));
         }
     }

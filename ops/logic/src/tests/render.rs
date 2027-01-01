@@ -1503,3 +1503,28 @@ fn an_image_of_the_earlier_md_with_an_open_task_stays() {
     assert!(!ops.iter().any(|o| o["id"] == "i1"), "{ops:?}");
     assert!(!system.poisoned.get());
 }
+
+/// A document or record in a protected room: the renderer's questions answer no under the
+/// protection, and `render` answers the kernel's `room.protected` instead of `rights.denied`
+/// (art `derive` for the document, `write` for the record), so that the renderer lays the
+/// document aside; nothing is written. Without the protection the refusal stays.
+#[test]
+fn render_in_a_protected_room_answers_room_protected() {
+    for (drop, art) in [("derive", "derive"), ("write", "write")] {
+        let (mut caller, mut system) = hosts(doc("application/pdf", &[], None, &[]));
+        caller.may_on.retain(|(_, a)| a != drop);
+        system.protected = vec![("room-d".into(), "room-d".into())];
+        caller.protection_unknown = true;
+        let e = render(&caller, &system, &ok_params(), NOW).unwrap_err();
+        let v: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(
+            (v["error_id"].as_str(), v["params"]["room"].as_str(), v["params"]["art"].as_str()),
+            (Some("room.protected"), Some("room-d"), Some(art)),
+            "{drop}: {e}"
+        );
+        assert!(caller.ops().is_empty() && system.ops().is_empty());
+        system.protected.clear();
+        let e = render(&caller, &system, &ok_params(), NOW).unwrap_err();
+        assert!(e.contains("rights.denied"), "{drop}: {e}");
+    }
+}

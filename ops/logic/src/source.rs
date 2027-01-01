@@ -187,8 +187,15 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, readers: &dyn Host, 
             json!({ "id": id, "hint": "use an account with the profile dms:channelAdmin" }),
         )
     };
+    // a refusal that a protected room stands behind (the channel's room, or a room the channel
+    // lies in) is the kernel's `room.protected` ([`crate::protection`])
+    let protected = |denied: String| {
+        let mut rooms: Vec<String> = crate::channel::Channel::of(&view).and_then(|c| c.room).into_iter().collect();
+        rooms.extend(crate::view::rooms_of(&view));
+        crate::protection::or_protected(&[caller, system], &rooms, "delete", denied)
+    };
     if !admin {
-        return Err(denied());
+        return Err(protected(denied()));
     }
     // `write@dms:Channel` only of an object that carries the type: the kernel answers `false` for
     // any other, so an object that is no channel is said so first (the caller reads it)
@@ -196,7 +203,7 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, readers: &dyn Host, 
         return Err(bad_param("id", "not a channel", "give the id of a channel"));
     };
     if !caller.may(id, &format!("write@{CHANNEL}"))? {
-        return Err(denied());
+        return Err(protected(denied()));
     }
     // a scan source of an earlier version whose room another channel took has no `channelRoom`:
     // its own `room`, when that room names it and no channel links it

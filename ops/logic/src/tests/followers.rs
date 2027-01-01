@@ -964,3 +964,27 @@ fn a_follower_of_the_owners_type_is_passed_over_for_others() {
     below_skipped(&out);
     assert_eq!(movements(&system), moved("i1", "r-c", "r-a"));
 }
+
+/// `alignRooms` out of a protected room of `from`: the clerk's question answers no under the
+/// protection, and the answer is the kernel's `room.protected` (art `remove`) instead of
+/// `rights.denied`; nothing moves. Without the protection the refusal stays `rights.denied`.
+#[test]
+fn align_rooms_out_of_a_protected_room_answers_room_protected() {
+    let mut system = carrier(tree("r-c", json!({})));
+    let mut under = clerk();
+    under.may_on.retain(|(r, _)| r != "r-a");
+    system.protected = vec![("r-a".into(), "r-a".into())];
+    under.protected = system.protected.clone();
+    let e = align_rooms(&under, &system, &json!({ "id": ID, "from": ["r-a"], "room": "r-c" })).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(
+        (v["error_id"].as_str(), v["params"]["room"].as_str(), v["params"]["art"].as_str()),
+        (Some("room.protected"), Some("r-a"), Some("remove")),
+        "{e}"
+    );
+    assert!(system.orders.borrow().is_empty());
+    system.protected.clear();
+    under.protected.clear();
+    let e = align_rooms(&under, &system, &json!({ "id": ID, "from": ["r-a"], "room": "r-c" })).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+}

@@ -64,7 +64,14 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
     };
     let module = module_room(system)?;
     if !caller.may(&module, &format!("create@{CHANNEL}"))? {
-        return Err(managed("naming the readers of a channel needs dms:channelAdmin"));
+        // a protected room answers `create@…` with no as well: the kernel's `room.protected` when
+        // the channel's room is protected, for a caller who reads that room
+        // ([`crate::protection`])
+        let denied = managed("naming the readers of a channel needs dms:channelAdmin");
+        return Err(match caller.get(room) {
+            Ok(_) => crate::protection::or_protected(&[caller, system], &[room.to_string()], "write", denied),
+            Err(_) => denied,
+        });
     }
     // one answer for an unknown id, a room that is no channel's and a channel the caller cannot
     // read: the room is not found; the caller reads the room first
@@ -104,7 +111,11 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
     }
     // naming readers changes the channel: the caller writes it, as up to 0.7
     if !caller.may(&channel, &format!("write@{CHANNEL}"))? {
-        return Err(managed("naming the readers of a channel needs the right to write the channel"));
+        // the channel's room, or every room of the channel, protected: `room.protected`
+        let denied = managed("naming the readers of a channel needs the right to write the channel");
+        let mut rooms = vec![room.to_string()];
+        rooms.extend(crate::view::rooms_of(&system.get(&channel).unwrap_or_default()));
+        return Err(crate::protection::or_protected(&[caller, system], &rooms, "write", denied));
     }
     // false for every holder when the caller is an agent a person invited
     if !caller.may_caller(holder, "read")? {

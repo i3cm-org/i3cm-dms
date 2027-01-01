@@ -100,11 +100,14 @@ fn checked_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<
     if !crate::view::is_document(&view) {
         return Err(not_a_document(id));
     }
-    // 2: the rooms, rights first
+    // 2: the rooms, rights first; a refusal that a protected room stands behind is the kernel's
+    // `room.protected` ([`crate::protection`])
     let mut rooms_read = vec![];
     for r in std::iter::once(room).chain(from) {
         if !is_clerk_in(caller, r)? {
-            return Err(denied(id, "filing needs the profile dms:clerk in the room", r));
+            let art = if r == room { "place" } else { "remove" };
+            let denied = denied(id, "filing needs the profile dms:clerk in the room", r);
+            return Err(crate::protection::or_protected(&[caller, system], &[r.to_string()], art, denied));
         }
         let rv = match system.get(r) {
             Ok(v) if has_type(&v, ROOM) => v,
@@ -131,7 +134,13 @@ fn checked_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<
     // attached record type (rendition, unpacking attempt) until `upgradeStock` detaches it, and a
     // plain `write` would ask for every explicit type of the object
     if !is_frozen(&view) && !caller.may(id, &format!("write@{DOCUMENT}"))? {
-        return Err(denied(id, "filing a document that is not frozen needs the right to write it", id));
+        let denied = denied(id, "filing a document that is not frozen needs the right to write it", id);
+        return Err(crate::protection::or_protected(
+            &[caller, system],
+            &rooms_of(&view),
+            "write",
+            denied,
+        ));
     }
     // 4: what is never filed
     check_movable(system, &view, id)?;
