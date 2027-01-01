@@ -60,6 +60,7 @@ render and unpack documents.
 | 0.8.0-alpha.2 (pre-release) | **0.13.0-beta.5 or later** (`minKernel` 0.13.0-beta.5 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype` and `query-room`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.8.0-alpha.3 (pre-release) | **0.13.0-beta.5 or later** (`minKernel` 0.13.0-beta.5 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype`, `query-room` and `get-with`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.8.0-alpha.4 (pre-release) | **0.13.0-beta.6 or later** (`minKernel` 0.13.0-beta.6 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype`, `query-room`, `get-with` and `host-room-protection`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.8.0-alpha.5 (pre-release) | **0.13.0-beta.6 or later** (`minKernel` 0.13.0-beta.6 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype`, `query-room`, `get-with` and `host-room-protection`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
 later (its component is built against `i3cm:module@0.11.0`); it loads there because no profile carries a condition any more. Version 0.4.3 no longer loads on kernel 0.12: its `sourceReader` profile uses conditions in
@@ -138,6 +139,63 @@ room.
 4. Frozen channels and frozen documents are left as they are.
 
 Tenants that still hold the texts `plain` and `ocr` from the first releases keep them as read-only leftovers; the module does not migrate them.
+
+## Upgrading to 0.8.0-alpha.5
+
+From 0.8.0-alpha.4: same kernel (0.13.0-beta.6 or later), upgrade the module. No schema change.
+The update renames the seats of channel rooms and converts the assignments of the retired
+profiles itself; `upgradeStock` has one new step, `catchUpSeats`.
+
+**Seats renamed.** The seat `readers` of a channel's room is now `recipients`, the seat
+`einvoice` is now `einvoiceProcessor`. The kernel does not move seats on a module update, so the
+former seats stay declared (marked deprecated) in this version and the update hook moves their
+holders: each is seated at the new seat and unseated from the former one in the same order, so it
+never loses reading. A holder the kernel would not seat stays on the former seat and reads on
+through it (the answer of the hook counts them in `seats.kept` by reason; a group on `einvoice`
+is one, since `einvoiceProcessor` takes accounts only: give its members the seat one by one).
+A protected channel room is passed over (`seats.protected`); after the protection is lifted, the
+step `catchUpSeats` of `upgradeStock` moves its holders (`caughtUp.seats`). `setChannelReaders`
+accepts the former name `readers` in this version and answers with `recipients` and
+`recipientCount` (plus `readers` and `readerCount`, deprecated): update clients to the new names.
+The former seats go in a later version.
+
+**Retired profiles converted.** The update converts the assignments of the deprecated profiles
+made by hand or by the module (one room, no mask), as it did for `dms:channelReader` since 0.8.0:
+
+| Profile | Becomes |
+|---|---|
+| `dms:channelReader` | the seat `recipients` of the channel's room |
+| `dms:einvoiceReader` | at a channel's room: the seat `einvoiceProcessor` (accounts only); at any other room (the root, the module room, an adopted channel's room): `dms:readsEInvoices` at the same room |
+| `dms:sourceReader` | on an update from before 0.7.0-alpha.12 only, as before: the seat `recipients` at a channel's room, `dms:reader` at any other room |
+| `dms:sourceAdmin` | left: it has granted nothing since 0.7.0-alpha.12; replace it by `dms:channelAdmin` where needed |
+
+The new assignment or seat comes first, the old assignment ends after. Assignments in protected
+rooms are passed over and converted by the step `catchUpReaders` once the protection is lifted.
+An assignment of `dms:einvoiceReader` without a room given (it acts at the empty room
+`dms-nobody`) reads nothing and is left. The profiles and the room `dms-nobody` stay declared,
+with their rights, until a later version; do not assign them.
+
+**Invited agents.** The copy of an assignment a person gave to an agent they invited is never
+converted: only that person, a tenant administrator or the kernel may change it. In particular an
+invited agent that held `dms:sourceReader` outside a channel's room has read nothing there since
+0.7.0-alpha.12 and keeps reading nothing after the update (the answer of the hook counts it, in
+`readers.kept.invited`, or in `readers.left` when the copy carries the invitation as its origin). The
+inviting person gives the agent what it needs again with
+`POST /v1/agent-invitations/{id}/assignments`: `dms:reader` at the room, or `dms:readsChannel`
+at a channel's room.
+
+**E-invoice drones.** A direct assignment of `dms:readsEInvoices` at the root room made with
+`POST /v1/assignments` (with or without the root's id as `room`), and the profiles given when a
+drone is created with `POST /v1/drones`, read nothing: the kernel makes such assignments "each
+right at the room the profile names", and the rights of `dms:readsEInvoices` name no room (it is
+the profile of a seat). Give an e-invoice drone the seat `einvoiceProcessor` at each channel room,
+or assign `dms:readsEInvoices` with `room` set to the module room `dms` (every channel `dms` made)
+or to a channel's room. See [../tenant-admin/README.md](../tenant-admin/README.md).
+
+**Deleting converted scan sources.** `dms:ScanSource` no longer requires `dms:Channel`, so it
+counts as the type a channel made from a scan source of 0.5 carried since its creation:
+`deleteChannel` deletes such a channel again (up to 0.8.0-alpha.4 it answered `rights.denied`
+naming `dms:Channel`). No data changes.
 
 ## Upgrading to 0.8.0-alpha.4
 

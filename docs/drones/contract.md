@@ -1,10 +1,10 @@
 # Drone contract of `dms`
 
-> **Status: Draft.** This page is a proposal for review. It describes module 0.8.0-alpha.2, a
-> pre-release on kernel 0.13.0-beta.5 or later; nothing here changes the module's behaviour.
+> **Status: Draft.** This page is a proposal for review. It describes module 0.8.0-alpha.5, a
+> pre-release on kernel 0.13.0-beta.6 or later; nothing here changes the module's behaviour.
 > Until it is accepted, the operations reference
 > ([../developer/operations.md](../developer/operations.md)) remains the authority, and where the
-> two differ, the code of 0.8.0-alpha.2 decides.
+> two differ, the code of 0.8.0-alpha.5 decides.
 
 This contract says what a drone of the module `dms` sends and how it reads each answer. A drone
 finds the gaps in the named work lists of `dms`, does the work itself (rendering, unpacking) and
@@ -48,8 +48,8 @@ room below it.
 | Profile | Use | Rights in plain words |
 |---|---|---|
 | `dms:renderer` | drone | read documents and images everywhere, `derive` on documents (write their derived texts), read and write rendering records in the work room |
-| `dms:readsEInvoices` | drone | since 0.8.0: the profile of the seat `einvoice` of a channel's room (accounts only). Seated at the room of each channel the drone is to read by whoever may grant at that room (a tenant administrator), or assigned directly (at the root room for every channel). Reads documents, reads and writes the work type `dms:EInvoicePending` (lock it, report failures to the kernel), reads `dms:EInvoiceLog`; writes no document (section 10). The invoice data goes into another module with the rights the drone has there. Replaces `dms:einvoiceReader`. |
-| `dms:einvoiceReader` | drone | **deprecated since 0.8.0, do not assign**: replaced by `dms:readsEInvoices`; existing assignments keep their rights until the profile is retired. Since 0.7.0-alpha.15: read documents, read and write the work type `dms:EInvoicePending` (lock it, report failures to the kernel), read `dms:EInvoiceLog`; writes no document (section 10). Declared at the empty placeholder room `dms-nobody`: an administrator assigns it at the room of each channel it is to read (or at the root room on purpose). The invoice data goes into another module with the rights the drone has there. |
+| `dms:readsEInvoices` | drone | since 0.8.0: the profile of the seat `einvoiceProcessor` of a channel's room (accounts only; up to 0.8.0-alpha.4 named `einvoice`). Seated at the room of each channel the drone is to read by whoever may grant at that room (a tenant administrator), or assigned directly at a room with that room given: at the module room `dms` it reads every channel `dms` made (not adopted channels, whose rooms lie elsewhere). Its rights name no room, so an assignment without a room given acts nowhere and reads nothing: an assignment at the root room made by `POST /v1/assignments` (with or without the root's id as `room`) and the profiles given with `POST /v1/drones` are such assignments (the kernel treats them as "each right at the room the profile names"). Give an e-invoice drone the seat, or a direct assignment at the module room or a channel's room, after creating it. Reads documents, reads and writes the work type `dms:EInvoicePending` (lock it, report failures to the kernel), reads `dms:EInvoiceLog`; writes no document (section 10). The invoice data goes into another module with the rights the drone has there. Replaces `dms:einvoiceReader`. |
+| `dms:einvoiceReader` | drone | **deprecated since 0.8.0, do not assign**: replaced by `dms:readsEInvoices`; existing assignments keep their rights until they are converted. Since 0.8.0-alpha.5 the update converts each assignment made by a person (one room, no mask): at a channel's room the account takes the seat `einvoiceProcessor`, elsewhere it gets `dms:readsEInvoices` at the same room; the declaration goes in a later version. Since 0.7.0-alpha.15: read documents, read and write the work type `dms:EInvoicePending` (lock it, report failures to the kernel), read `dms:EInvoiceLog`; writes no document (section 10). Declared at the empty placeholder room `dms-nobody`: an administrator assigns it at the room of each channel it is to read (or at the root room on purpose). The invoice data goes into another module with the rights the drone has there. |
 | `dms:unpacker` | drone | read documents everywhere, `derive` on documents; since 0.7.0 read and write the work type `dms:UnpackPending` (lock it, report failures to the kernel) and read `dms:UnpackLog` (before 0.7.0: read and write unpacking records in the work room). Places as many parts as an archive holds: give it to trusted agents only. |
 
 ## 3. Feature set drone
@@ -622,6 +622,7 @@ The other cases, in short:
 | 0.7.0-alpha.32 (2026-12-29) | No change of the calls. Channels with readers deleted along with a whole and readers named twice (client contract, section 2); no drone touches them. |
 | 0.8.0-alpha.1 (2026-12-29) | Needs kernel 0.13.0-beta.5. No change of the calls. Binders became folders of the kernel and channel readers a seat of the channel's room (client contract); no drone touches them. Section 2 and 10.2: an e-invoice drone holds the new profile `dms:readsEInvoices`, through the seat `einvoice` of a channel's room or assigned directly (at the root room for every channel); `dms:einvoiceReader` is deprecated and keeps its rights for existing assignments (documented after the release). |
 | 0.8.0-alpha.2 (2026-12-29) | No change of the calls. |
+| 0.8.0-alpha.5 | Needs kernel 0.13.0-beta.6. No change of the calls. Section 2 and 10.2: the seat `einvoice` is now `einvoiceProcessor` (the update moves its holders); a direct assignment of `dms:readsEInvoices` reads only with the room given, at the module room for every channel `dms` made; an assignment at the root room without a room given (`POST /v1/assignments` at the root, the profiles of `POST /v1/drones`) reads nothing, which the text up to 0.8.0-alpha.4 stated wrongly. The update converts the assignments of `dms:einvoiceReader`. The hint of `rights.denied` in `finishEInvoice` names the seat and `dms:readsEInvoices`. |
 | 0.5.4 draft | Split out of the client contract, content unchanged: the profiles `dms:renderer` and `dms:unpacker`, the feature drone, taking work, the `done` answers, `render`, `addParts` and `finishUnpack`, the skip reasons and the adapter overrides of drone operations, and their conformance cases. For the history before the split see the client contract ([section 8](../clients/contract.md#8-contract-history)). |
 | 0.6.0-alpha.4 | Known limit documented in section 6: new content of a document fails with `lock.held` while a drone holds the lock on its record; drones keep locks short and release them on `dms.content_changed`. |
 | 0.6.0-alpha.5 | Section 4, `addParts`: an entry without `ticket` is a query (`path`, `sha256`, `size`, `mediaType`, `filename`?), answered `kept: true` (confirmed for the current run) or `needsUpload: true`; nothing created or deleted for it; uploads and queries mix in one call of at most 50 entries; an older `dms` refuses a query with `dms.bad_params`, `param` `ticket`. Section 6: new content no longer waits for a drone's lock (the known limit of 0.6.0-alpha.4 is gone): the record is stale, the drone on the earlier content gets `dms.content_changed`, the work lists offer the record by the document's mark `contentPending`, and the next call with the current content resets it. The mark is set and emptied by the module only (`dms.document_managed`). A record taken by the mark for a tool family that does not handle the current media type is answered `done: "content_changed"` (reset, nothing stored), a stale archive inside an unfinished one `done: "archive_waiting"`. Answers of `addParts` keep the order of `parts`; a query's `size` and `mediaType` are checked but not compared, a confirmed part counts with its stored size; a call of queries only resets a stale record and opens an attempt (a new version of the record), one that changes nothing writes nothing; `finishUnpack` `ok` only after every `needsUpload` entry is uploaded. |
@@ -1089,9 +1090,12 @@ off: what is attached stays until it is finished or started again.
 ### 10.2 Taking work
 
 The drone reads only the rooms where it holds its profile: since 0.8.0 the rooms of the channels
-where it holds the seat `einvoice` (`dms:readsEInvoices`), or the room of a direct assignment of
-that profile (the root room for every channel); an existing assignment of the deprecated
-`dms:einvoiceReader` acts at the room of its assignment. A document in the list that lies in no room the drone reads (work a clerk started with
+where it holds the seat `einvoiceProcessor` (`dms:readsEInvoices`; up to 0.8.0-alpha.4 the seat
+`einvoice`), or the room of a direct assignment of that profile made with the room given (at the
+module room `dms`: every channel `dms` made). An assignment without a room given, which is what
+`POST /v1/assignments` at the root room and `POST /v1/drones` make, reads nothing (section 2). An
+existing assignment of the deprecated `dms:einvoiceReader` acts at the room of its assignment
+until the update converts it. A document in the list that lies in no room the drone reads (work a clerk started with
 `retry` outside those rooms) cannot be locked or read by it; a clerk takes such work off with
 `dismiss` (10.4), or the administrator assigns the profile there too.
 

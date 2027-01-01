@@ -4,6 +4,60 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## Unreleased
+
+Version 0.8.0-alpha.5 (kernel 0.13.0-beta.6, unchanged): seats renamed, deprecated profiles
+converted.
+
+### Changed
+
+- **Seats renamed.** The seats of a channel's room are `recipients` (was `readers`) and
+  `einvoiceProcessor` (was `einvoice`). The former seats stay declared, deprecated, for one
+  version: the kernel moves no seat on an update, only it ends a seat group, and `unseat` at a
+  seat no longer declared is refused, so dropping them would leave their holders reading for
+  good. The update hook moves each holder to the new seat (seated there first, unseated from the
+  former seat in the same order; answered in `seats {moved, kept, protected}`). A holder the
+  kernel would not seat stays and reads on through the former seat; a group on `einvoice` is one
+  (`einvoiceProcessor` takes accounts only). `channelReaders` is derived from both seats.
+- **`setChannelReaders`** takes `seat: "recipients"`; the former name `readers` is accepted as
+  an alias in this version, and a holder still on the former seat is taken off it in the same
+  order. The answer is `{channel, seat, recipients, recipientCount}` plus `readers` and
+  `readerCount`, the former names (deprecated).
+- **Deprecated profiles converted by the update.** Assignments of `dms:einvoiceReader` made by
+  hand or by the module (one room, no mask): at a channel's room the account takes the seat
+  `einvoiceProcessor`, at any other room it gets `dms:readsEInvoices` at the same room, made
+  before the old assignment ends. `dms:channelReader` goes to the seat `recipients` and
+  `dms:sourceReader` as before. `dms:sourceAdmin` (no rights since 0.7.0-alpha.12) is left. The
+  copies of invited agents are never converted (only the inviting person may change them; they
+  give the agent what it needs with `POST /v1/agent-invitations/{id}/assignments`). The
+  profiles, the former seats and the room `dms-nobody` stay declared with their rights until a
+  later version, so that nobody loses reading before the conversion.
+- **`upgradeStock`** has a new step `catchUpSeats` (after `catchUpChannels`): it moves the
+  holders of the former seats in channel rooms the update passed over because they were
+  protected, answered in `caughtUp.seats`.
+- The hint of `rights.denied` in `finishEInvoice` names the seat `einvoiceProcessor` and
+  `dms:readsEInvoices` instead of the retired profile.
+
+### Fixed
+
+- **`deleteChannel` of a channel made from a scan source of 0.5.** `dms:ScanSource` required
+  `dms:Channel` and so was a facet, and the channel type was attached later: the object had no
+  type that counts for deleting a whole (the kernel counts only types carried since creation that
+  are no facets), and the delete was refused with `rights.denied` naming `dms:Channel`.
+  `dms:ScanSource` no longer requires `dms:Channel`; every scan source that is not frozen carries
+  it since the update to 0.6.
+- **Direct assignments of `dms:readsEInvoices` documented correctly.** The drone contract, the
+  client contract and the tenant-admin guide said that an assignment at the root room reads every
+  channel. The profile is a seat's profile and its rights name no room, so an assignment without
+  a room given (what `POST /v1/assignments` makes at the root, and `POST /v1/drones` makes for
+  the profiles it is given) acts nowhere. The documents now name what works: the seat
+  `einvoiceProcessor` at each channel room, or an assignment with `room` set to the module room
+  (every channel the module made) or a channel's room.
+- **Documents.** The client contract says what the update does with `dms:sourceReader` outside
+  channel rooms (it becomes `dms:reader` at the same room on an update from before
+  0.7.0-alpha.12); the headers of both contracts name this version; the operator and tenant-admin
+  guides describe the invited agents left with `dms:sourceReader` and their remedy.
+
 ## 0.8.0-alpha.4 (2027-01-01)
 
 Version 0.8.0-alpha.4: protected rooms (kernel 0.13.0-beta.6).

@@ -12,11 +12,15 @@ seats and folders. Where the sections below still describe readers as links, the
 `readers` or `sourceAssignments` of `upgradeStock`, or `Binder.items`, they describe 0.7; the
 current state is:
 
-- **Readers of a channel** are the holders of the seat `readers` of the channel's room (kind
-  `dms:channel`); `channelReaders` is derived and read only. The seat's `fill: "operation"` governs
+- **Readers of a channel** are the holders of the seat `recipients` of the channel's room (kind
+  `dms:channel`; named `readers` up to 0.8.0-alpha.4, see "Seats renamed" below);
+  `channelReaders` is derived and read only (from both seats in 0.8.0-alpha.5). The seat's `fill: "operation"` governs
   seating only: only the module seats, while an administrator who may grant memberships at the
   room unseats, and every holder may leave on its own. `setChannelReaders` `{room, seat:
-  "readers", holder, change: "seat" | "unseat"}` → `{channel, readers}` (as `system`): the caller
+  "recipients", holder, change: "seat" | "unseat"}` → `{channel, seat, recipients,
+  recipientCount}` (as `system`; since 0.8.0-alpha.5 `seat: "readers"` is an alias, a holder on
+  the former seat is taken off it in the same order, and the answer repeats the holders as
+  `readers` and `readerCount`, deprecated): the caller
   holds `create@dms:Channel` at the module room (`dms.channel_managed` otherwise); the caller
   reads the room, the room is the room of exactly one channel and the caller reads that channel
   (otherwise `object.not_found` naming the room: one answer for an unknown id, a room that is no
@@ -256,6 +260,51 @@ assignment gets a failure mark of its own (step `catchUpReaders`): the update's 
 written over, and the failure mark goes when the assignment comes through.
 Everything else follows from the state (a scan source without `dms:Channel`, a live reader
 assignment).
+
+**Seats renamed, profiles converted (since 0.8.0-alpha.5).** The seats of a channel's room are
+`recipients` (was `readers`) and `einvoiceProcessor` (was `einvoice`). The kernel moves no seat
+on a module update, lets nobody but itself end a seat group, and answers `seat.unknown` for
+`unseat` at a seat the kind no longer declares; so the former seats stay declared, deprecated,
+for one version, and the module moves their holders:
+
+- **Hook `upgradeChannels`, phase `kinds`:** at each channel's room that has the kind, every
+  holder of a former seat is seated at the new seat and unseated from the former one in one order
+  per room (one seated at both only leaves). A holder the kernel would not seat (an invited
+  agent, a deactivated account, a seat group, one the carrier does not read, a group at
+  `einvoiceProcessor`, which takes accounts only) stays on the former seat and reads on through
+  it. A protected room is passed over. Answered in `seats {moved, kept, protected}`. A room that
+  gets its kind in this run has no former seat yet.
+- **`upgradeStock`, step `catchUpSeats`** (after `catchUpChannels`, before `catchUpReaders`, with
+  the carrier `readers`): the same per channel, for the rooms the hook passed over; answered in
+  `caughtUp.seats`. It searches every channel (no named filter) and needs no other step.
+- **Readers phase and `catchUpReaders`:** the assignments of `dms:einvoiceReader` join those of
+  `dms:channelReader` and `dms:sourceReader` (same query, same checks). One made by the module or
+  by hand, with one room, no `profileRooms` and no mask: at a channel's room with the kind its
+  account takes the seat `einvoiceProcessor` (the assignment ends once the seat names it); at any
+  other room (the root, the module room, an adopted channel's room) the holder gets
+  `dms:readsEInvoices` at the same room through the carrier `readers`, in an order before the one
+  that ends the old assignment (counted `converted`). One with `profileRooms` acts at
+  `dms-nobody` and reads nothing: left. Protected rooms and channel rooms still waiting for their
+  kind are passed over as for the other profiles; no mark is needed, the state tells.
+- `dms:channelReader` goes to the seat `recipients`, `dms:sourceReader` as before (only on an
+  update from before 0.7.0-alpha.12). `dms:sourceAdmin` has granted nothing since 0.7.0-alpha.12;
+  its assignments are left (their holders replace them by `dms:channelAdmin` where needed).
+- **Invited agents** (the copy of an assignment a person gave to an agent they invited, origin of
+  the invitation) are never converted: the kernel lets only the inviting person, a tenant
+  administrator or the kernel change such a copy. A copy of `dms:sourceReader` outside a channel's
+  room read nothing since 0.7.0-alpha.12; the inviting person gives the agent what it needs with
+  `POST /v1/agent-invitations/{id}/assignments` (`dms:reader` at the room, or
+  `dms:readsChannel` at a channel's room).
+- **Assignment-move** (kernel, for moving a module's assignments between its rooms) does not
+  apply: it moves the same profile for the same holder, whereas these conversions change the
+  profile or turn an assignment into a seat, and seating is a membership the kernel writes.
+- The profiles `dms:einvoiceReader`, `dms:channelReader`, `dms:sourceReader`, `dms:sourceAdmin`
+  and the room `dms-nobody` stay declared with their rights in 0.8.0-alpha.5, so that no holder
+  loses reading before its assignment is converted; their declarations and the former seats go in
+  a later version, once nothing references them.
+- **Time.** Both phases of the hook work in sections of at most 4 s each (a section is its own
+  order; the kernel's limit for a hook call is 10 s), pages of 20; `upgradeStock` uses the
+  call's budget. A tenant with many channels or assignments takes more sections, not a longer one.
 
 ## Operations
 
@@ -1334,7 +1383,7 @@ errors in the client contract
 - **Readers as holders of a seat** (since 0.8.0; up to 0.7 the hook `keepReaders` made an
   assignment of `dms:channelReader` at the channel's room for every account or group linked at
   `channelReaders`, as the carrier `readers`). A channel's readers are the holders of the seat
-  `readers` of its room (kind `dms:channel`, profile `dms:readsChannel`, `fill: "operation"`):
+  `recipients` (up to 0.8.0-alpha.4 `readers`) of its room (kind `dms:channel`, profile `dms:readsChannel`, `fill: "operation"`):
   only the module seats them, through `setChannelReaders` (as `system`, after its checks; see
   "Since 0.8.0" above); `fill` governs seating only, so an administrator who may grant
   memberships at the room unseats, and a holder may leave on its own. The kernel derives `channelReaders` from the seat's holders (`@seat`,

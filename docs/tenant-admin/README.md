@@ -1,10 +1,11 @@
 # Setting up documents in a tenant
 
-> Describes module 0.8.0-alpha.2 (requires kernel 0.13.0-beta.5 or later and the module `tasks`
+> Describes module 0.8.0-alpha.5 (requires kernel 0.13.0-beta.6 or later and the module `tasks`
 > 0.7.0-alpha.11 or later); what later versions added is marked "since". What is still to come is
 > in [../planned.md](../planned.md). In 0.5 the readers of scan sources were assigned by hand (see
 > below); from 0.6.0-alpha.2 to 0.7 the module made these assignments from a channel's readers;
-> since 0.8.0 readers hold the seat `readers` of the channel's room.
+> since 0.8.0 readers hold a seat of the channel's room (since 0.8.0-alpha.5 named `recipients`,
+> before `readers`).
 
 The module is mandatory: it is active in every tenant from its creation, with its rooms `dms`,
 `dms-work` and `dms-nobody` under the root room. A tenant administrator decides who may do what by assigning the
@@ -31,10 +32,10 @@ A typical tenant uses:
 |---|---|
 | everyone who works with documents | `dms:clerk` |
 | people who only look documents up | `dms:reader` |
-| people who read the documents of one scanner or folder | seated at the seat `readers` of its channel's room (`setChannelReaders`; the seat gives `dms:readsChannel` at the room; up to 0.7 the module assigned `dms:channelReader` there) |
+| people who read the documents of one scanner or folder | seated at the seat `recipients` (up to 0.8.0-alpha.4 `readers`) of its channel's room (`setChannelReaders`; the seat gives `dms:readsChannel` at the room; up to 0.7 the module assigned `dms:channelReader` there) |
 | a renderer agent (text layer, docling, conversion, plain text) | `dms:renderer` |
 | an unpacker agent for archives | `dms:unpacker` |
-| an agent that reads e-invoices (since 0.7.0-alpha.15) | since 0.8.0 seated at the seat `einvoice` of the room of each channel it reads (the seat gives `dms:readsEInvoices` at the room), or `dms:readsEInvoices` assigned directly (at the root room for every channel); up to 0.7 `dms:einvoiceReader` at those rooms, deprecated since 0.8.0 but still effective where assigned; plus the rights it needs in the module that keeps the invoice data |
+| an agent that reads e-invoices (since 0.7.0-alpha.15) | since 0.8.0 seated at the seat `einvoiceProcessor` (up to 0.8.0-alpha.4 `einvoice`) of the room of each channel it reads (the seat gives `dms:readsEInvoices` at the room), or `dms:readsEInvoices` assigned directly **with the room given**: at the module room `dms` for every channel `dms` made, or at a channel's room (see "Direct assignments of `readsEInvoices`" below: not at the root room, and not through `POST /v1/drones`); up to 0.7 `dms:einvoiceReader` at those rooms, deprecated since 0.8.0, converted by the update since 0.8.0-alpha.5; plus the rights it needs in the module that keeps the invoice data |
 | a scan importer (an agent that watches a scanner or a folder) | `dms:importer` |
 | the person who manages scanners and folders | `dms:channelAdmin` |
 
@@ -61,8 +62,8 @@ assignment names, and in the rooms below it.
 | `sourceReader` | `dms-nobody` (empty) | **deprecated since 0.7.0-alpha.3, do not assign**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelReader`, up to 0.7.0-alpha.2 also scan sources). Up to 0.7 `upgradeStock` replaced its assignments at the rooms of channels by `channelReader` and counted what was left (`deprecatedProfiles`); only on an update from a version before 0.7.0-alpha.12 the update seats the holders of its assignments at channel rooms, made by the module or by hand, and otherwise leaves them (see "Seat the readers at the channel's room" below); it goes in a later version |
 | `renderer` | root; records in `dms-work` | reads documents and images; `derive` on documents (the derived texts `md` and `mdplain`, also of frozen documents); reads and writes rendering records, its work items. Cannot change a document's attributes, content or other texts and creates no images (results go through `render`) |
 | `unpacker` | root; records in `dms-work` | reads documents; `derive` on documents; reads and writes unpacking records. Cannot create or change documents (parts go through `addParts`); it writes unpacking records, the counts of the limits included, so give it only to trusted unpackers |
-| `readsEInvoices` | none (the room of the seat or assignment) | since 0.8.0: the profile of the seat `einvoice` of a channel's room, for accounts only; seated by whoever may grant at the room, or assigned directly (at the root room for every channel). Reads documents; reads and writes the work type `dms:EInvoicePending` (locks it, reports failed attempts to the kernel); reads `dms:EInvoiceLog`. Writes no document; closes the reading through `finishEInvoice`. Replaces `einvoiceReader` |
-| `einvoiceReader` | `dms-nobody` (empty) | **deprecated since 0.8.0, do not assign**: replaced by `readsEInvoices`; existing assignments keep their rights until it is retired. Since 0.7.0-alpha.15 (first form): meant to be assigned at the room of each channel whose switch is on (an adopted channel's room, such as a mailbox's, lies in its module), or at the root room on purpose to read every document; without a room it reads nothing. Reads documents; reads and writes the work type `dms:EInvoicePending` (locks it, reports failed attempts to the kernel); reads `dms:EInvoiceLog`. Writes no document; closes the reading through `finishEInvoice`. The invoice data it reads goes into another module, with the rights it holds there |
+| `readsEInvoices` | none (the room of the seat or assignment) | since 0.8.0: the profile of the seat `einvoiceProcessor` (up to 0.8.0-alpha.4 `einvoice`) of a channel's room, for accounts only; seated by whoever may grant at the room, or assigned directly at a room with the room given (at the module room for every channel `dms` made). Reads documents; reads and writes the work type `dms:EInvoicePending` (locks it, reports failed attempts to the kernel); reads `dms:EInvoiceLog`. Writes no document; closes the reading through `finishEInvoice`. Replaces `einvoiceReader` |
+| `einvoiceReader` | `dms-nobody` (empty) | **deprecated since 0.8.0, do not assign**: replaced by `readsEInvoices`; existing assignments keep their rights until the update converts them (since 0.8.0-alpha.5: the seat `einvoiceProcessor` at a channel's room, `readsEInvoices` at the same room elsewhere; see the operator guide); the declaration goes in a later version. Since 0.7.0-alpha.15 (first form): meant to be assigned at the room of each channel whose switch is on (an adopted channel's room, such as a mailbox's, lies in its module), or at the root room on purpose to read every document; without a room it reads nothing. Reads documents; reads and writes the work type `dms:EInvoicePending` (locks it, reports failed attempts to the kernel); reads `dms:EInvoiceLog`. Writes no document; closes the reading through `finishEInvoice`. The invoice data it reads goes into another module, with the rights it holds there |
 | `importer` | `dms` | creates documents in the module room and so in the rooms of channels and scan sources (there only through `channel` in `import`); reads nothing |
 | `sourceAdmin` | `dms` | **deprecated since 0.7.0-alpha.3, do not assign**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelAdmin`). Replace its assignments by `channelAdmin` by hand (up to 0.7 `upgradeStock` listed them; since 0.8.0 find them with `GET /v1/types/base:Assignment/objects?where=profile = 'dms:sourceAdmin'`); it goes in a later version |
 | `channelAdmin` | `dms` | reads, writes and creates channels (scanners too) and names their readers (which grants them, since 0.6.0-alpha.2); deletes them through `deleteChannel` only; reads accounts and groups, and since 0.8.0 the rooms in `dms` (the channels' rooms with their seats); needed for `createChannel`, `setChannelState` and `resolveChannel` (since 0.7.0-alpha.1; channel admins read faults and read, clear and remove refused items in `dms`). No right on the deprecated scan sources since 0.7.0-alpha.3 |
@@ -123,11 +124,31 @@ relinked and come up in every sweep; `retry` on the document deletes the second,
 sweep relinks the one left. Details:
 [../developer/operations.md](../developer/operations.md#retry).
 
+**Direct assignments of `readsEInvoices`.** The profile's rights name no room, because it is the
+profile of a seat (the kernel refuses a fixed room there). So only an assignment with a room
+given reads: at the module room `dms` it covers every channel `dms` made (their rooms lie below
+it; an adopted channel's room lies in its module and needs the seat or an assignment there), at a
+channel's room that channel. The kernel treats an assignment at the root room without a room
+given as "each right at the room the profile names", which for this profile is nowhere: that is
+what `POST /v1/assignments` makes at the root (with `room` left out or set to the root's id) and
+what the `profiles` of `POST /v1/drones` make. Such an assignment reads nothing. For a new drone,
+create it without this profile (or with it, to no effect), then seat it at `einvoiceProcessor` of
+each channel room, or assign `dms:readsEInvoices` with `room` set to the module room.
+
+**After the update to 0.8.0-alpha.5: invited agents.** The update converts the retired profiles
+itself (see [../operator/README.md](../operator/README.md#upgrading-to-080-alpha5)), except the
+copies of invited agents, which only the inviting person (or a tenant administrator, or the
+kernel) may change. An invited agent that held `dms:sourceReader` outside a channel's room has
+read nothing there since 0.7.0-alpha.12, and keeps reading nothing. The inviting person gives it
+what it needs with `POST /v1/agent-invitations/{id}/assignments`: `dms:reader` at the room, or
+`dms:readsChannel` at a channel's room (an invited agent cannot hold a seat).
+
 **Reading e-invoices** (since 0.7.0-alpha.15, first form). A channel whose `einvoiceDetection` is
 `true` (set with `createChannel`, or changed at the channel by a channel admin; at an adopted
 channel by its module) has the e-invoices in its documents read by an agent that holds the seat
-`einvoice` of the channel's room (`dms:readsEInvoices`, since 0.8.0; or that profile assigned
-directly, or the deprecated `dms:einvoiceReader` where it is still assigned): each new content of the media type `application/xml`, `text/xml` or
+`einvoiceProcessor` of the channel's room (`dms:readsEInvoices`, since 0.8.0; up to 0.8.0-alpha.4
+the seat `einvoice`; or that profile assigned directly with the room given, or the deprecated
+`dms:einvoiceReader` where it is still assigned): each new content of the media type `application/xml`, `text/xml` or
 `application/pdf` gets the work. It is off by default. **Turn it on only with an e-invoice agent
 running** and seated or assigned at the channel's room: otherwise the work waits at every such document, and
 a document cannot be frozen while it waits. Work the agent cannot reach (a document a clerk started
@@ -197,12 +218,14 @@ readers and documents stay as they are.
    belong there, they stay in the importer's configuration. The former operation
    `createScanSource` is gone.
 2. **Seat the readers at the channel's room** (since 0.8.0): the channel's room has the kind
-   `dms:channel` with the seats `readers` and `einvoice`. A channel admin seats each account or
-   group with `setChannelReaders {room, seat: "readers", holder, change: "seat"}` (and unseats it
+   `dms:channel` with the seats `recipients` and `einvoiceProcessor` (up to 0.8.0-alpha.4
+   `readers` and `einvoice`; the update moves their holders, and `setChannelReaders` accepts
+   `readers` as an alias in 0.8.0-alpha.5). A channel admin seats each account or
+   group with `setChannelReaders {room, seat: "recipients", holder, change: "seat"}` (and unseats it
    with `change: "unseat"`); the holder gets the profile `dms:readsChannel` at the room. Only the
    module seats; an administrator who may grant memberships at the room can also unseat, and a
    holder may leave on its own. The seat
-   `einvoice` (profile `dms:readsEInvoices`, accounts only) is granted directly. An agent a person
+   `einvoiceProcessor` (profile `dms:readsEInvoices`, accounts only) is granted directly. An agent a person
    invited seats no one. `channelReaders` shows the seat's holders and cannot be linked any more.
    Up to 0.7 readers were linked at `channelReaders` and the module's carrier `readers` made
    assignments of `dms:channelReader`. The update to 0.8 seats them by itself (lifecycle hook
@@ -483,10 +506,11 @@ writing a document, record or work type whose every room is protected (one that 
 unprotected room is written through that one).
 
 An update of the module passes over protected channel rooms, instead of failing: their readers
-are not moved to the seat `readers`, and a protected room gets no kind. After the protection is
+are not moved to the seat `recipients`, holders of the former seats are not moved to the new
+ones, and a protected room gets no kind. After the protection is
 lifted, run `upgradeStock` (see
 [../operator/README.md](../operator/README.md#upgrading-to-080-alpha4)): its steps
-`catchUpChannels` and `catchUpReaders` catch up what the update passed over, and, as every update
+`catchUpChannels`, `catchUpSeats` (since 0.8.0-alpha.5) and `catchUpReaders` catch up what the update passed over, and, as every update
 does, seat the holders of hand-made `dms:channelReader` assignments at channels' rooms and end
 those assignments. A room that got no kind gets it at the module's next activation or update; its
 readers keep their former assignments until then.

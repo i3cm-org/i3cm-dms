@@ -1,10 +1,10 @@
 # HTTP client contract of `dms`
 
-> **Status: Draft.** This page is a proposal for review. It describes module 0.8.0-alpha.2, a
-> pre-release on kernel 0.13.0-beta.5 or later that requires the module `tasks` 0.7.0-alpha.11 or
+> **Status: Draft.** This page is a proposal for review. It describes module 0.8.0-alpha.5, a
+> pre-release on kernel 0.13.0-beta.6 or later that requires the module `tasks` 0.7.0-alpha.11 or
 > later; entries without a version mark hold since 0.5.3. Until it is accepted, the operations
 > reference ([../developer/operations.md](../developer/operations.md)) remains the authority, and
-> where the two differ, the code of 0.8.0-alpha.2 decides. Entries marked **since** a version
+> where the two differ, the code of 0.8.0-alpha.5 decides. Entries marked **since** a version
 > describe what that version added (inbound channels since 0.6.0-alpha.1, section 3.3; the seats of
 > a channel's room since 0.8.0); what is still marked **planned** is not built yet.
 
@@ -113,14 +113,14 @@ below it. Profiles are assigned by a tenant administrator
 | `dms:clerk` | admin, and ingest with `file` | read, write, create and delete documents and binders; edit and delete images; read rooms; read the records the module keeps for later processing and the failure marks of the upgrade. Calls `file`, `retry`, `alignRooms`; in the module room also `sweepRecords` and `upgradeStock`. |
 | `dms:sourceAdmin` | admin | **deprecated since 0.7.0-alpha.3**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelAdmin`); not to be assigned, replace its assignments by `channelAdmin`. Up to 0.7.0-alpha.2 it read, wrote and created scan sources (`createScanSource`) |
 | `dms:reader` | reading | read documents, images and binders, and the deprecated scan sources |
-| `dms:sourceReader` | reading | **deprecated since 0.7.0-alpha.3**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelReader`); up to 0.7 `upgradeStock` replaced its assignments at the rooms of channels by `channelReader`, since 0.8.0 only on an update from a version before 0.7.0-alpha.12 the update seats the holders of its assignments at channel rooms, made by the module or by hand, and otherwise leaves them. Up to 0.7.0-alpha.2 it was assigned at a scan source's room and read the scan source too |
+| `dms:sourceReader` | reading | **deprecated since 0.7.0-alpha.3**: no rights since 0.7.0-alpha.12 (up to 0.7.0-alpha.11 those of `channelReader`); up to 0.7 `upgradeStock` replaced its assignments at the rooms of channels by `channelReader`, since 0.8.0 only on an update from a version before 0.7.0-alpha.12 the update converts its assignments made by the module or by hand: at a channel's room it seats the holder (at the seat `recipients` since 0.8.0-alpha.5), at any other room (the root, the module room, an adopted channel's room) the holder gets `dms:reader` at the same room, what the profile read there up to 0.7.0-alpha.11; an update from a later version leaves them. An invited agent's copy is left (the kernel lets only the inviting person change it; it reads nothing then). Up to 0.7.0-alpha.2 it was assigned at a scan source's room and read the scan source too |
 | `dms:channelAdmin` (since 0.6.0-alpha.1) | admin | replaces `sourceAdmin`: read, write and create channels in the module room (scanners too); needed for `createChannel` and `setChannelState`. Since 0.6.0-alpha.2 it is the profile that names a channel's readers (which grants them) and deletes channels, through `deleteChannel` only; it is recognised by `create@dms:Channel` at the module room. Since 0.8.0 it seats a channel's readers through `setChannelReaders` instead and reads the rooms in the module room (the channels' rooms with their seats). Up to 0.7.0-alpha.2 it also created and deleted scan sources (`createScanSource`, `deleteScanSource`, both gone). |
-| `dms:channelReader` (since 0.6.0-alpha.1) | reading | **deprecated since 0.8.0** (replaced by the seat `readers` and its profile `readsChannel`; the update to 0.8 seats its holders and ends the assignments at channels' rooms): read documents, images and the channel, assigned at a channel's room (since 0.7.0-alpha.3 at a scanner's room too). `dms:reader` does not read channels (they carry the ingesters' error texts and refused items). |
+| `dms:channelReader` (since 0.6.0-alpha.1) | reading | **deprecated since 0.8.0** (replaced by the seat `recipients`, named `readers` up to 0.8.0-alpha.4, and its profile `readsChannel`; the update to 0.8 seats its holders and ends the assignments at channels' rooms; the declaration goes in a later version): read documents, images and the channel, assigned at a channel's room (since 0.7.0-alpha.3 at a scanner's room too). `dms:reader` does not read channels (they carry the ingesters' error texts and refused items). |
 | `dms:intakeResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the inbound channels (section 3.3): reads channels wherever they lie (also adopted channels outside the module room) and the accounts and groups named as readers; writes a channel's name, description, location and `state` (directly, or through `setChannelState`, which also ends the run of errors): it reports, pauses and retires channels. Since 0.6.0-alpha.2 it does not name readers: naming a reader grants it the reader profile, which is for channel admins (`dms.channel_managed`). Room, `kind`, `ingestTypes` and `ingestRooms` are written by the module only: writing them is refused with `dms.channel_managed`. |
 | `dms:preparationResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of rendering and unpacking: reads the records in the work room (with their earlier versions) and the documents and images they belong to. Since 0.6.0-alpha.2 it calls `retry` for any document that has a record of that kind, without being a clerk. |
 | `dms:stockResponsible` (since 0.6.0-alpha.1) | tasks | meant to receive the tasks of the stock upgrade: reads the failure marks of the upgrade. Since 0.6.0-alpha.2 it calls `upgradeStock` (also with `retryFailed`) without being a clerk. The module recognises it by `create` on the failure marks in the work room, a right no other profile shipped carries: granting that right grants `upgradeStock`. Its holders may also create failure marks themselves, and the upgrade passes over every object that has a mark (until `retryFailed`). |
-| `dms:readsChannel` (since 0.8.0) | reading | the profile of the seat `readers` of a channel's room: read the channel's documents, images, the channel, its fault and refused items. Seated by a channel admin through `setChannelReaders`; may also be assigned directly at a room (same rights, but the holder is no reader of the channel). Replaces `dms:channelReader`, which keeps its rights until it is retired. |
-| `dms:readsEInvoices` (since 0.8.0) | e-invoice drones | the profile of the seat `einvoice` of a channel's room (accounts only), or assigned directly (at the root room for every channel): read documents, their work type `dms:EInvoicePending` (and write it, to lock and fail) and the log. Replaces `dms:einvoiceReader`. |
+| `dms:readsChannel` (since 0.8.0) | reading | the profile of the seat `recipients` of a channel's room (named `readers` up to 0.8.0-alpha.4): read the channel's documents, images, the channel, its fault and refused items. Seated by a channel admin through `setChannelReaders`; may also be assigned directly at a room (same rights, but the holder is no reader of the channel). Replaces `dms:channelReader`, which keeps its rights until it is retired. |
+| `dms:readsEInvoices` (since 0.8.0) | e-invoice drones | the profile of the seat `einvoiceProcessor` of a channel's room (accounts only; named `einvoice` up to 0.8.0-alpha.4), or assigned directly at a room with the room given (at the module room `dms` for every channel `dms` made; an assignment without a room given, such as one at the root room through `POST /v1/assignments` or the profiles of `POST /v1/drones`, reads nothing, see the drone contract, section 2): read documents, their work type `dms:EInvoicePending` (and write it, to lock and fail) and the log. Replaces `dms:einvoiceReader`. |
 | `dms:keeper` | none | held only by the module's own carrier, which writes inside the module's operations and hooks. **No client account holds it.** |
 
 **Since 0.6.0-alpha.1:** `dms:importer` is unchanged. `reportChannel` needs the right to deliver into the channel (`mayIngest`) or to create documents in the channel's room, which `dms:importer` gives there, and so does an importer profile of another module whose documents are documents of `dms` (the mail module's importer at a mailbox's room).
@@ -134,12 +134,20 @@ document's record of that kind, which no other profile shipped carries) and `upg
 takes `dms:stockResponsible` (the right `create` on `dms:UpgradeFailure` in the work room). A
 profile that carries these rights is granted these operations.
 
-**Since 0.8.0:** the readers of a channel are the holders of the seat `readers` of the channel's
+**Since 0.8.0:** the readers of a channel are the holders of the seat `recipients` (named
+`readers` up to 0.8.0-alpha.4) of the channel's
 room (kind `dms:channel`). `channelReaders` is derived from the seat and read only: a link or
 unlink answers the kernel's `attribute.derived`. A channel admin seats and unseats a reader with
-`setChannelReaders {room, seat: "readers", holder, change: "seat" | "unseat"}` -> `{channel,
-readers, readerCount}` (`readers`: the seat's holders after the change that the caller may read;
-`readerCount`: all of them): only at a channel the module made (`dms.channel_managed` otherwise, and without
+`setChannelReaders {room, seat: "recipients", holder, change: "seat" | "unseat"}` -> `{channel,
+seat, recipients, recipientCount}` (`seat`: `recipients`; `recipients`: the seat's holders after
+the change that the caller may read; `recipientCount`: all of them). **Since 0.8.0-alpha.5** the
+seat `readers` is the deprecated former name, still declared for one version: `seat: "readers"`
+is accepted as an alias and seats `recipients`; a holder still on the former seat is taken off it
+in the same order (seating moves it over, unseating takes it off both), the answer shows the
+holders of both seats and repeats the last two fields as `readers` and `readerCount`, the names
+up to 0.8.0-alpha.4 (deprecated). The update moves the holders of the former seat by itself.
+Any other seat is `dms.bad_params` (`param` `seat`; the seat `einvoiceProcessor` is seated by an
+administrator directly). Only at a channel the module made (`dms.channel_managed` otherwise, and without
 `dms:channelAdmin`), only a holder the caller reads (`object.not_found` naming the holder
 otherwise; the account of an agent a person invited is never readable, so such an agent is never
 a reader). An agent a person invited as the caller gets `object.not_found` for the holder (the
@@ -150,7 +158,10 @@ in its operations; the paragraphs below describe versions up to 0.7. The update 
 hook `upgradeChannels`) seats the readers of 0.7 by itself: every account or group linked at
 `channelReaders`, and every holder of an assignment of `dms:channelReader` or `dms:sourceReader`
 at the channel's room made by the module or by hand, holds the seat afterwards; those assignments
-end once the seat is held, so no reader loses access in between. A channel the module made is
+end once the seat is held, so no reader loses access in between. Since 0.8.0-alpha.5 the same
+goes for assignments of `dms:einvoiceReader` made by hand (one room, no mask): at a channel's room
+the account takes the seat `einvoiceProcessor`, at any other room it gets `dms:readsEInvoices` at
+that room. A channel the module made is
 deleted only through `deleteChannel` (`dms.channel_managed`, 409, for a direct delete, and since
 0.7.0-alpha.32 also when it would go with a whole it hangs at as a part); an adopted channel that
 goes with a whole needs the right to delete it as a whole object (`rights.denied` otherwise).
