@@ -1532,7 +1532,10 @@ fn the_steps_find_their_work_through_named_filters() {
             Step::CatchUpSeats => assert_eq!((type_, filter), ("dms:Channel", None)),
             Step::CatchUpReaders => assert_eq!(
                 (type_, filter),
-                ("base:Assignment", Some("profile in ('dms:channelReader', 'dms:sourceReader', 'dms:einvoiceReader')"))
+                (
+                    "base:Assignment",
+                    Some("profile in ('dms:channelReader', 'dms:sourceReader', 'dms:einvoiceReader')")
+                )
             ),
             _ => assert!(
                 filter.is_some_and(|w| w.starts_with("@dms:upgrade") && !w.contains(' ')),
