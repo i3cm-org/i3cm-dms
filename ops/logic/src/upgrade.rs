@@ -2486,6 +2486,35 @@ fn clear_mark(system: &dyn Host, run: &mut Run, mark: &str) -> Result<(), String
     Ok(())
 }
 
+/// The step `clearFailures` (`retryFailed`) at one mark: a final mark carries the task of its
+/// role, detached first, in the same order; a mark a live reference points at stays.
+///
+/// The questions about references are budgeted per call ([`crate::blocked::QUESTIONS`]), one or
+/// more per mark. A mark the budget does not reach, or leaves not proven free, waits for the next
+/// call: the section ends before it (`defer`), so the position stays in front of it and the next
+/// call of the same run clears it. Up to 0.8.0-alpha.3 such a mark stayed while the position moved
+/// past the whole page, and only a new run with `retryFailed` found it again.
+fn clear_failure(system: &dyn Host, run: &mut Run, id: &str) -> Result<(), String> {
+    if crate::blocked::left() == Some(0) && run.section_used > 0 {
+        run.defer = true;
+        return Ok(());
+    }
+    let (ops, referenced) = crate::blocked::guard(system, task::read_delete_ops(system, id)?)?;
+    if referenced.items.is_empty() && !referenced.unsure.is_empty() && run.section_used > 0 {
+        run.defer = true;
+        return Ok(());
+    }
+    run.report.referenced.extend(referenced);
+    let deletes = task::deletions(&ops) > 0;
+    if !ops.is_empty() {
+        system.order(&Value::Array(ops))?;
+    }
+    if deletes {
+        run.report.failures_cleared += 1;
+    }
+    Ok(())
+}
+
 /// `ops` in one order as `system`, without the deletions live references stand in the way of
 /// ([`crate::blocked::guard`]; counted in `referenced`); whether anything was deleted.
 fn delete_unreferenced(system: &dyn Host, run: &mut Run, ops: Vec<Value>) -> Result<bool, String> {
@@ -2584,12 +2613,7 @@ const PLACE_ENDS: [&str; 7] = [
 /// and the object stays in the step's search).
 fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str, read: Option<&Value>) -> Result<(usize, bool), String> {
     if step == Step::ClearFailures {
-        // a final mark carries the task of its role: detached first, in the same order; a mark a
-        // live reference points at stays
-        if delete_unreferenced(system, run, task::read_delete_ops(system, id)?)? {
-            run.report.failures_cleared += 1;
-        }
-        return Ok((0, false));
+        return clear_failure(system, run, id).map(|_| (0, false));
     }
     // the view as the step's page brought it, else read now: for the steps `channels` and `rooms`
     // with the ends they look at only (a mail has many more, each costs its targets' read checks)

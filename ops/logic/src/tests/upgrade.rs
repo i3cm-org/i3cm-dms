@@ -4251,3 +4251,44 @@ fn a_call_past_its_time_starts_no_search_of_another_step() {
     assert_eq!(unpack, 0, "no search of the next step past 3 s");
     assert!(f.clock.get().unwrap() < 6500, "{:?}", f.clock.get());
 }
+
+/// `retryFailed` with more marks on a page than questions about references per call
+/// ([`crate::blocked::QUESTIONS`]): a call ends before the first mark it cannot ask about, with the
+/// position in front of it, and the same run clears every mark over several calls. Up to
+/// 0.8.0-alpha.3 the position moved past the whole page and the rest stayed until a new run.
+#[test]
+fn retry_failed_clears_every_mark_of_a_page_over_several_calls() {
+    let n = 40;
+    let mut objects = vec![];
+    for i in 0..n {
+        objects.push(record(
+            &format!("uf{i:02}"),
+            "dms:UpgradeFailure",
+            json!({ "objectId": format!("x{i:02}"), "step": "channels", "tries": 3, "cause": "room.protected" }),
+        ));
+    }
+    let mut f = tenant(objects, &[]);
+    // the reads of a call see what it deleted, as the kernel's do
+    f.live = true;
+    let mut params = json!({ "retryFailed": true });
+    let mut calls = 0;
+    let mut cleared = 0;
+    loop {
+        let out = crate::blocked::per_call(|| upgrade_stock(&clerk(), &f, &params)).unwrap();
+        calls += 1;
+        let now = out["failures"]["cleared"].as_u64().unwrap_or(0);
+        assert!(now <= crate::blocked::QUESTIONS as u64, "{out}");
+        assert!(out.get("referenced").is_none(), "nothing is referenced: {out}");
+        cleared += now;
+        apply(&mut f);
+        sync(&mut f);
+        match out.get("next") {
+            Some(next) => params = json!({ "next": next }),
+            None => break,
+        }
+        assert!(calls < 40, "no end");
+    }
+    assert_eq!(cleared, n as u64);
+    assert!(calls >= 3, "the budget of questions ended a call: {calls}");
+    assert!((0..n).all(|i| !f.views.contains_key(&format!("uf{i:02}"))), "every mark is gone");
+}
