@@ -176,47 +176,62 @@ The kernel interfaces this relies on, and what the kernel does not offer yet, ar
 
 Kernel 0.13.0-beta.6 protects rooms against writing: where a protected room lies on the path of
 a placement, the placement grants only `read`, `history` and `derive`, and every other write is
-refused with `room.protected` (`params.room` the protecting room, `params.art`). The module's
-own checks ask the kernel's rights first, and under a protection they say no. Up to
-0.8.0-alpha.3 the caller then got `rights.denied` (404), `dms.channel_managed` (409) or, for
-an importer that reads no channel, `dms.bad_channel` (404), naming a profile it already held.
+refused with `room.protected` (`params.room` the protecting room, `params.art`). An object that
+also lies in an unprotected room is written through that room. The module's own checks ask the
+kernel's rights first, and under a protection they say no. Up to 0.8.0-alpha.3 the caller then got
+`rights.denied` (404), `dms.channel_managed` (409) or, for an importer that reads no channel,
+`dms.bad_channel` (404), naming a profile it already held.
 
-Since 0.8.0-alpha.4, when one of these checks refuses a write, the module asks the kernel
-whether a room the write concerns is protected (host function `room-protection`, as the caller,
-then as the carrier `system`) and then answers the kernel's error instead:
-`room.protected` with `params.room` (the protecting room), `params.art` and a `hint`. The rooms
-asked about:
+Since 0.8.0-alpha.4, when one of these checks refuses a write, the module asks the kernel whether
+the rooms the write concerns are protected (host function `room-protection`, as the caller, then
+as the carrier `system`) and then answers the kernel's error instead: `room.protected` with
+`params.room` (the protecting room), `params.art` and a `hint`. A write at a room (placing,
+taking out, creating, seating) is refused for the protection when that room is protected; a write
+of an object only when every room it lies in is protected. The rooms asked about:
 
 | Operation | Rooms | `art` |
 |---|---|---|
-| `file` | `room`; `from`; the document's rooms (its write) | `place`; `remove`; `write` |
-| `alignRooms` with `from` | each room of `from` | `remove` |
-| `import` into a channel | the rooms of the channel | `create` |
-| `setChannelReaders` | the channel's room (for a caller who reads it), the channel's rooms | `write` |
-| `deleteChannel` | the channel's room and the channel's rooms | `delete` |
-| `render` | the record's rooms and the document's rooms; the document's rooms for `derive` | `write`; `derive` |
-| `addParts`, `finishUnpack` | the archive's rooms | `derive`; `write` |
-| `finishEInvoice` | the document's rooms | `write` |
+| `file` | `room`; `from` (each only when the caller reads it); every room of the document (its write) | `place`; `remove`; `write` |
+| `alignRooms` with `from` | each room of `from` the caller reads | `remove` |
+| `import` into a channel | the rooms of the channel (for a caller who reads no channel: only with the right to create the channel's types in the module room) | `create` |
+| `setChannelReaders` | the channel's room (for a caller who reads it); every room of the channel (its write) | `grant`; `write` |
+| `deleteChannel` | the channel's room; every room of the channel (its delete) | `delete` |
+| `render` | every room of the record | `write` |
+| `addParts`, `finishUnpack` | every room of the archive (the work type's write) | `write` |
+| `finishEInvoice` | every room of the document | `write` |
 
-A refusal with no protected room behind it stays as it was, and a call that passes its checks
-asks nothing. The module cannot tell whether the caller would hold the right without the
-protection (`may` answers for the protected state), so a caller without the right in a protected
-room gets `room.protected` as well. Writes the module makes as its carriers after the checks pass
-are refused by the kernel itself with `room.protected`, which passes through unchanged. Drones
-and clients should rely on the error id: the kernel answers `room.protected` with status 403,
-but a module error with status 403 goes out as 400 on kernels up to 0.13.0-beta.6.
+A refusal with no protection behind it stays as it was, and a call that passes its checks asks
+nothing. A refused `derive` (`render`, `addParts`, `finishUnpack`) stays `rights.denied`: the
+kernel grants `derive` in protected rooms. The module cannot tell whether the caller would hold
+the right without the protection (`may` answers for the protected state), so a caller without the
+right gets `room.protected` as well where it reads the room concerned (or, for an object, reads
+the object). That is the trade-off: such a caller learns that the room is protected, which it
+could read from the room anyway; a caller who reads neither learns nothing new. Writes the module
+makes as its carriers after the checks pass are refused by the kernel itself with
+`room.protected`, which passes through unchanged. Drones and clients should rely on the error id:
+the kernel answers `room.protected` with status 403, but a module error with status 403 goes out
+as 400 on kernels up to 0.13.0-beta.6.
 
-The lifecycle hook `upgradeChannels` asks before it writes and passes over what lies in a
-protected room (counted as `protected` in `channels`, `kinds` and `readers`); it never fails for a
-protection. The first call of an `upgradeStock` run (no `next`, the step `channels` taken) catches
-up what it passed over once the protection is lifted, as the carriers `system` and `readers`, and
-answers `caughtUp {channels, protected, readers, more?}`; a call that wrote there ends with `more`
-and the unchanged position. Only the assignments of `dms:sourceReader` the update would convert
-need a record (the version the update came from is known only to the hook): a mark
-`dms:UpgradeFailure {objectId: <assignment>, step: "upgradeChannels", cause: "room.protected"}` in
-the work room, without `tries`, which `retryFailed` and `acceptFailure` leave alone and the
-catch-up deletes once the assignment is converted or gone. Everything else follows from the state
-(a scan source without `dms:Channel`, a live reader assignment).
+**The update and `upgradeStock`.** A write the kernel refuses takes back the whole order of a
+lifecycle hook, also when the module catches the error, and keeps the module in
+`module.upgrade_pending`. The hook `upgradeChannels` therefore asks before it writes and passes
+over what lies in a protected room (counted as `protected` in `channels`, `kinds` and
+`readers`; any protected room of an object counts, the conservative choice). A channel's room
+without its kind waits for the next activation or update (`waitingForKind`): it is neither a
+seat's room nor a plain room, so no source reader there becomes a reader of the room. The steps
+`catchUpChannels` and `catchUpReaders` of `upgradeStock` (before `channels`) catch up what the hook
+passed over once the protection is lifted, as the carriers `system` and `readers`: positions in
+`next`, the call's budget, and a failing object marked like in every step; `caughtUp {channels,
+protected, readers}` answers counts without ids. `catchUpReaders` converts every reader assignment
+the hook would, also a `dms:channelReader` made by hand since the update. Only the assignments of
+`dms:sourceReader` the update would convert need a record (the version the update came from is
+known only to the hook): a mark `dms:UpgradeFailure {objectId: <assignment>, step:
+"upgradeChannels", cause: "room.protected"}` in the work room, without `tries`. Only a mark the
+carrier made (`created_by`) with that cause counts, since the role responsible for the stock may
+create marks too; `retryFailed` leaves such marks, `acceptFailure` refuses them, and the catch-up
+deletes them once the assignment is converted or gone (not while the work room is protected).
+Everything else follows from the state (a scan source without `dms:Channel`, a live reader
+assignment).
 
 ## Operations
 

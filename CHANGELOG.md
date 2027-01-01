@@ -21,23 +21,35 @@ Version 0.8.0-alpha.4: protected rooms (kernel 0.13.0-beta.6).
 - **`room.protected` instead of misleading refusals.** `file`, `alignRooms`, `import`,
   `setChannelReaders`, `deleteChannel`, `render`, `addParts`, `finishUnpack` and
   `finishEInvoice` answered `rights.denied`, `dms.channel_managed` or `dms.bad_channel` when a
-  protected room refused the write. When such a check refuses, the module now asks whether a room
-  concerned is protected and answers `room.protected` with `params.room` (the protecting room)
-  and `params.art`. A refusal without a protected room stays as it was.
+  protected room refused the write. When such a check refuses, the module now asks whether the
+  rooms concerned are protected and answers `room.protected` with `params.room` (the protecting
+  room) and `params.art`: for a write at a room when that room is protected, for a write of an
+  object only when every room it lies in is protected. A refused `derive` and a refusal without a
+  protection stay as they were; rooms the caller does not read are not asked about for it.
 - **The update no longer fails on protected channel rooms.** The lifecycle hook
   `upgradeChannels` asks before each write and passes over scan sources, channel rooms and reader
   assignments in protected rooms (counted as `protected`) instead of failing and leaving the
-  module in `module.upgrade_pending`. The first call of an `upgradeStock` run catches them up
-  after the protection is lifted (`caughtUp`); the kind of a channel room waits for the next
-  activation or update. An assignment of `dms:sourceReader` the update would convert is recorded
-  as a mark with the step `upgradeChannels` in the work room.
+  module in `module.upgrade_pending`. A channel's room left without its kind keeps its readers'
+  assignments until the next activation or update (`waitingForKind`). An assignment of
+  `dms:sourceReader` the update would convert is recorded as a mark with the step
+  `upgradeChannels` in the work room; only marks the module's carrier made count.
+
+### Added
+
+- **`upgradeStock` catches up the update.** New steps `catchUpChannels` and `catchUpReaders`
+  (before `channels`) make the scan sources the update passed over channels and convert the
+  reader assignments of earlier versions at channels' rooms with the kind, once a protection is
+  lifted, with their position in `next` and a failing object marked as in every step; answered
+  in `caughtUp` as counts. Like every run of the update hook, `catchUpReaders` also converts a
+  `dms:channelReader` made by hand since the update (its holder takes the seat first).
 
 ### Changed
 
 - Requires kernel 0.13.0-beta.6 or later and names the kernel feature `host-room-protection`
   (the kernel's answer whether a room is protected).
-- `upgradeStock` also acts as the carrier `readers`, to catch up the reader assignments the update
-  passed over.
+- `upgradeStock` also acts as the carrier `readers`, for the step `catchUpReaders`.
+- `acceptFailure` refuses the marks of the update (`dms.not_final`, with a hint to lift the
+  protection and run `upgradeStock`).
 - The module interface copy (`ops/wit/module.wit`) follows kernel 0.13.0-beta.6.
 
 ## 0.8.0-alpha.3 (2026-12-30)

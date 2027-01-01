@@ -474,15 +474,22 @@ document comes into a channel's room only through `import` with `channel`.
 
 ## Protected rooms (since 0.8.0-alpha.4)
 
-The kernel can protect a room against writing. In a protected room the module only reads: filing,
-importing, rendering, unpacking, setting a channel's readers or deleting a channel there is
-refused with `room.protected`, which names the protecting room (`params.room`).
+The kernel can protect a room against writing. Reading, earlier versions and `derive` stay
+possible there: renderers and unpackers still read documents and derive texts from them, and a
+render whose record lies in an unprotected room still comes through. What writes in the room is
+refused with `room.protected`, which names the protecting room (`params.room`): filing into or out
+of it, importing into a channel there, setting a channel's readers, deleting a channel, and
+writing a document, record or work type whose every room is protected (one that also lies in an
+unprotected room is written through that one).
 
-An update of the module passes over channel rooms that are protected, instead of failing: their
-readers are not moved to the seat `readers`, and a protected room gets no kind. After the
-protection is lifted, run `upgradeStock` (see
-[../operator/README.md](../operator/README.md#upgrading-to-080-alpha4)): it catches up what the
-update passed over. A room that got no kind gets it at the module's next activation or update.
+An update of the module passes over protected channel rooms, instead of failing: their readers
+are not moved to the seat `readers`, and a protected room gets no kind. After the protection is
+lifted, run `upgradeStock` (see
+[../operator/README.md](../operator/README.md#upgrading-to-080-alpha4)): its steps
+`catchUpChannels` and `catchUpReaders` catch up what the update passed over, and, as every update
+does, seat the holders of hand-made `dms:channelReader` assignments at channels' rooms and end
+those assignments. A room that got no kind gets it at the module's next activation or update; its
+readers keep their former assignments until then.
 
 ## Deleting a scan source or channel (since 0.6.0-alpha.2)
 

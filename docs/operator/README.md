@@ -58,6 +58,7 @@ render and unpack documents.
 | 0.7.0-alpha.32 (pre-release) | **0.13.0-beta.3 or later** (`minKernel` 0.13.0-beta.3 and the kernel feature `weak-references`: an earlier kernel refuses the package with `module.kernel_too_old`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.8.0-alpha.1 (pre-release) | **0.13.0-beta.5 or later** (`minKernel` 0.13.0-beta.5 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype` and `query-room`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.8.0-alpha.2 (pre-release) | **0.13.0-beta.5 or later** (`minKernel` 0.13.0-beta.5 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype` and `query-room`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
+| 0.8.0-alpha.3 (pre-release) | **0.13.0-beta.5 or later** (`minKernel` 0.13.0-beta.5 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype`, `query-room` and `get-with`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 | 0.8.0-alpha.4 (pre-release) | **0.13.0-beta.6 or later** (`minKernel` 0.13.0-beta.6 and the kernel features `weak-references`, `room-kinds`, `seats`, `folders`, `folder-supertype`, `query-room`, `get-with` and `host-room-protection`: an earlier kernel refuses the package with `module.kernel_too_old`, one without the features with `module.kernel_feature_missing`); requires the module `tasks` 0.7.0-alpha.11 or later | `i3cm:module@0.13.0` |
 
 A module version runs only on the kernel it names. Version 0.5.4 needs kernel 0.12.4 or
@@ -142,40 +143,61 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 
 From 0.8.0-alpha.3: upgrade the kernel to 0.13.0-beta.6 or later first (the package names the
 kernel feature `host-room-protection` and is refused by older kernels), then the module. No schema
-change and no new `upgradeStock` step.
+change. `upgradeStock` has two new steps, `catchUpChannels` and `catchUpReaders`, and acts as the
+carrier `readers` as well.
 
-**Protected rooms.** The kernel refuses every write in a protected room, and a lifecycle hook that
-fails keeps the module in `module.upgrade_pending`. The update hook `upgradeChannels` now asks,
-before each write, whether the room is protected, and passes over channel rooms (and scan sources
-and reader assignments) that lie in a protected room instead of failing. Its answer counts them
-(`channels.protected`, `kinds.protected`, `readers.protected`). It does not lift a protection.
+**Protected rooms.** The kernel refuses every write in a protected room, and a write the kernel
+refuses takes back the whole lifecycle hook, which keeps the module in `module.upgrade_pending`.
+The update hook `upgradeChannels` therefore asks, before each write, whether a room concerned is
+protected, and passes over what lies in one instead of failing: scan sources (`channels.protected`),
+channel rooms (`kinds.protected`: the room gets no kind) and reader assignments
+(`readers.protected`). Any protected room of an object counts, also when the object lies in an
+unprotected room as well. The hook does not lift a protection.
 
 What was passed over is caught up after the protection is lifted:
 
 1. **Lift the protection** of the rooms concerned (only where that is wanted).
-2. **Run `upgradeStock`** (a clerk in the module room or the role responsible for the stock). The
-   first call of a run catches up first: scan sources that are no channels yet become channels,
-   and the readers of channels whose rooms have the kind `dms:channel` take the seat `readers`
-   before their former assignments end, each seat checked first. The answer names what it did in
-   `caughtUp`; a call that wrote there ends with `more`, go on with `next` as usual. The catch-up
-   is safe to run again: what is done is passed over.
-3. **A channel room that got no kind** because it was protected during the update gets it only
-   at the module's next activation or update (the kernel lets a module set the kind of a room in
-   a lifecycle hook only); its readers keep their former assignments until then, and
-   `upgradeStock` converts them after that.
+2. **Run `upgradeStock`** (a clerk in the module room or the role responsible for the stock),
+   call after call with `next` as usual. Its step `catchUpChannels` makes the scan sources that
+   are no channels yet channels. Its step `catchUpReaders` goes through the reader assignments of
+   earlier versions as the hook does: at a channel's room that has the kind `dms:channel` the
+   holder takes the seat `readers` (checked first), then the assignment ends. The answer counts
+   what the steps did in `caughtUp` (`channels`, `protected`, `readers`: counts only, no ids). Both
+   steps keep their position in `next`, work within the call's budget and fail an object as every
+   step does (its mark, three tries). Safe to run again: what is done is passed over. `skip` and
+   `only` take the two step names.
+3. **A channel room that got no kind** because it, or the channel, was protected during the
+   update gets its kind only at the module's next activation or update (the kernel lets a module
+   set the kind of a room in a lifecycle hook only). Until then its readers keep their former
+   assignments (`waitingForKind` in the counts), and no assignment there becomes one of
+   `dms:reader`; the next update seats them.
 
-An assignment of `dms:sourceReader` that the update would have converted (an update from before
-0.7.0-alpha.12) is recorded as a mark `dms:UpgradeFailure` with the step `upgradeChannels` in the
-work room, because a later run cannot tell the version the update came from. The catch-up
-converts it and deletes the mark; `retryFailed` and `acceptFailure` leave such marks alone. When
-the work room itself is protected, nothing can be recorded: the answer counts such assignments
-(`readers.protectedUnrecorded`), and an administrator converts them by hand.
+**Scope of the step `catchUpReaders`.** Like every run of the update hook, it converts every
+assignment of `dms:channelReader` made by the module or by hand at a channel's room with the kind,
+not only those the update passed over: such an assignment keeps its rights, and its holder holds
+the seat before it ends, so who reads stays the same. Leave the step out (`skip`) to keep
+assignments of `dms:channelReader` made by hand since the update.
+
+**Marks of the update.** An assignment of `dms:sourceReader` that the update would have converted
+(an update from before 0.7.0-alpha.12) is recorded as a mark `dms:UpgradeFailure` with the step
+`upgradeChannels` and the cause `room.protected` in the work room, because a later run cannot tell
+the version the update came from. Only marks the module's carrier made count (the role
+responsible for the stock may create marks, too). The step `catchUpReaders` (or the next update)
+converts the assignment and deletes the mark; `retryFailed` leaves such marks, and
+`acceptFailure` refuses them (`dms.not_final`). When the work room itself is protected, nothing
+can be recorded: the answer of the hook counts such assignments (`readers.protectedUnrecorded`),
+and an administrator converts them by hand; a mark is not deleted while the work room is
+protected.
 
 **Errors.** Operations that are refused because a room is protected now answer the kernel's
 `room.protected` (`params.room`: the protecting room; `params.art`) instead of `rights.denied`,
-`dms.channel_managed` or `dms.bad_channel`. The kernel answers `room.protected` with status 403;
-an error the module raises itself goes out as 400 on kernels up to 0.13.0-beta.6. Check the
-error id, not the status.
+`dms.channel_managed` or `dms.bad_channel`: where a room is written at (placing, taking out,
+creating, seating) when that room is protected, where an object is written only when every room
+it lies in is protected (the kernel writes it through any unprotected one). `derive` stays
+granted in protected rooms, so a refused `derive` stays `rights.denied`. The kernel answers
+`room.protected` with status 403; an error the module raises itself goes out as 400 on kernels up
+to 0.13.0-beta.6. Check the error id, not the status. See
+[../developer/operations.md](../developer/operations.md#since-080-alpha4-protected-rooms).
 
 ## Upgrading to 0.8.0-alpha.2
 
