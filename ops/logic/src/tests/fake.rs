@@ -204,6 +204,14 @@ pub struct Fake {
     /// Holders a `seat` operation passes over without an error (a seat the kernel did not take,
     /// for whatever reason): the order goes through, the holder is not seated.
     pub seat_ignored: Vec<String>,
+    /// Kernel feature `host-room-protection`: rooms protected against writing, each with the room
+    /// that protects it (itself or one above it); `room_protection` answers them as protected.
+    pub protected: Vec<(String, String)>,
+    /// `room_protection` answers `room.unknown` for every room (an identity that neither reads
+    /// the room nor may protect it).
+    pub protection_unknown: bool,
+    /// The rooms `room_protection` was asked about, in order.
+    pub protection_asked: RefCell<Vec<String>>,
 }
 
 /// Ends of the types of the fake's objects that carry the names of ends of `tasks:Task`:
@@ -932,6 +940,14 @@ impl Host for Fake {
     fn may_caller(&self, id: &str, art: &str) -> Result<bool, String> {
         Ok(self.may_caller_on.iter().any(|(i, a)| i == id && a == art))
     }
+    fn room_protection(&self, room: &str) -> Result<Value, String> {
+        self.protection_asked.borrow_mut().push(room.to_string());
+        if self.protection_unknown {
+            return Err(error("room.unknown", "no such room", json!({ "room": room })));
+        }
+        let by = self.protected.iter().find(|(r, _)| r == room).map(|(_, p)| p.clone());
+        Ok(json!({ "id": room, "protected": by.is_some(), "protectedBy": by }))
+    }
     fn order(&self, real: &Value) -> Result<Value, String> {
         let first = real.get("ops").unwrap_or(real).get(0).cloned().unwrap_or(Value::Null);
         self.trace.borrow_mut().push(format!(
@@ -963,6 +979,35 @@ impl Host for Fake {
                     err["params"] = json!({ "op_index": i });
                 }
                 return Err(if err.is_object() { err.to_string() } else { e.clone() });
+            }
+        }
+        // a protected room refuses every write in it (`room.protected`): a write at the room itself
+        // (its update, a seat, a create or place in it) and at an object whose every room is
+        // protected (one that also lies in an unprotected room is written through that one)
+        if !self.protected.is_empty() {
+            let list = ops.get("ops").unwrap_or(ops).as_array().cloned().unwrap_or_default();
+            for (i, op) in list.iter().enumerate() {
+                let by = |r: &str| self.protected.iter().find(|(p, _)| p == r).map(|(_, b)| b.clone());
+                let mut hit = op["room"].as_str().and_then(by);
+                for k in ["id", "from"] {
+                    let Some(at) = op[k].as_str() else { continue };
+                    hit = hit.or_else(|| by(at)).or_else(|| {
+                        let rooms = self
+                            .current(at)
+                            .or_else(|| self.views.get(at).cloned())
+                            .map(|v| crate::view::rooms_of(&v))?;
+                        let all: Option<Vec<String>> = rooms.iter().map(|r| by(r)).collect();
+                        all.filter(|a| !a.is_empty()).and_then(|a| a.into_iter().next())
+                    });
+                }
+                if let Some(room) = hit {
+                    self.poisoned.set(true);
+                    return Err(error(
+                        "room.protected",
+                        "the room is protected against writing",
+                        json!({ "room": room, "art": op["op"], "op_index": i }),
+                    ));
+                }
             }
         }
         // a frozen object refuses link and unlink at an end it holds (`object.frozen`)

@@ -70,6 +70,11 @@ impl dms_logic::Host for Kernel<'_> {
         self.0.may_caller(id, art)
     }
 
+    // kernel feature `host-room-protection` (WIT i3cm:module@0.13.0, kernel 0.13.0-beta.6)
+    fn room_protection(&self, room: &str) -> Result<Value, String> {
+        parse(self.0.room_protection(room)?)
+    }
+
     fn millis(&self) -> Option<u64> {
         // WASI monotonic clock, counted from the first reading in this instance
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

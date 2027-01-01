@@ -2,10 +2,11 @@
 
 Version 0.8.0 of `dms` uses the kernel's rooms with kinds, seats and folders, which kernel
 0.13.0-beta.5 offers (features `folders`, `room-kinds` and `seats` in `GET /v1/version`; the move
-of existing binders under `folder-supertype`; the query key `room` under `query-room`). The
-package names the five features in
+of existing binders under `folder-supertype`; the query key `room` under `query-room`), and since
+0.8.0-alpha.4 the question whether a room is protected against writing, which kernel 0.13.0-beta.6
+offers (feature `host-room-protection`). The package names these features in
 `kernelFeatures`; a kernel without them refuses it (`module.kernel_feature_missing`), and
-`minKernel` is 0.13.0-beta.5. This page lists every interface the
+`minKernel` is 0.13.0-beta.6. This page lists every interface the
 module relies on as the kernel offers it, and what the kernel does not offer yet.
 
 ## Host functions (WIT `i3cm:module@0.13.0`, feature `seats`)
@@ -17,6 +18,7 @@ module relies on as the kernel offers it, and what the kernel does not offer yet
 | `seat-holders` | `seat-holders(room, seat?)` → JSON `{"seats": [{"name", "holders": [{"id", "type"}]}]}`, `type` `account` or `group`; with `seat` only that seat (`seat.unknown` otherwise); a room the handle's identity cannot read is `object.not_found`; the holders are named whether or not the handle reads them; a room without a kind has no seats | `setChannelReaders` (current holders, idempotence, answer), `upgradeChannels` (holders seated already) |
 | `may-caller` | `may-caller(id, art)` → `may` for the person whose request started the operation, asked only of objects the handle's identity reads; `false` for others and in a frame no person's request started (hooks, schedules, calls from another module) | `setChannelReaders` (`read` of the holder), `intoBinder` |
 | `seats-of` | the seats a carrier holds | not used |
+| `room-protection` (feature `host-room-protection`, kernel 0.13.0-beta.6) | `room-protection(room)` → JSON `{"id", "protected", "protectedAt", "protectedBy", "_may": {"protect"}}` as `GET /v1/rooms/{id}` answers it for the handle's identity, read in the open order; `protectedBy` the nearest protected room on the path; `room.unknown` for a room the identity neither reads nor may protect | the operations that write, after one of their own checks refused (they answer `room.protected` then: `file`, `alignRooms`, `import`, `setChannelReaders`, `deleteChannel`, `render`, `addParts`, `finishUnpack`, `finishEInvoice`), asked as the caller, then as the carrier; `upgradeChannels` before each write, to pass over protected channel rooms; `upgradeStock` when it catches up what the update passed over |
 
 ## Orders
 

@@ -383,9 +383,9 @@ fn profiles_have_no_conditions() {
         crate::PLACEHOLDER_ROOM
     )));
     // placeholder until the kernel tag with room kinds exists (see the comment in module.ts)
-    assert!(flat.contains(r#"version: "0.8.0-alpha.3", minKernel: "0.13.0-beta.5""#));
+    assert!(flat.contains(r#"version: "0.8.0-alpha.4", minKernel: "0.13.0-beta.6""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.8.0-alpha.3""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.8.0-alpha.4""#), "workspace version");
     // the profiles of seats name no fixed room and are no data profiles (the kernel refuses both
     // at a seat); the e-invoice seat takes accounts only
     let seat = &code[code.find(r#"name: "readsChannel""#).unwrap()..];
@@ -757,7 +757,7 @@ fn the_kernel_versions_agree() {
     );
     // the features the module relies on
     assert!(module.contains(
-        r#"kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room", "get-with"]"#
+        r#"kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room", "get-with", "host-room-protection"]"#
     ));
 }
 

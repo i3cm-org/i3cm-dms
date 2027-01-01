@@ -29,8 +29,12 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef, RoomKind
  * `seats` and `folders` gate this, and `folder-supertype` the move of existing binders (the
  * module sync adds `base:Folder` over `dms:Binder` and moves their name and items), and
  * `query-room` the query of a room's assignments in `deleteChannel`: a kernel
- * without them refuses the package. `minKernel` names 0.13.0-beta.5, the first kernel release
- * with these features (it also answers `may` for folder types right). Not used yet, because the kernel does
+ * without them refuses the package. Since 0.8.0-alpha.4 the module asks whether a room is
+ * protected against writing (host function `room-protection`, kernel feature
+ * `host-room-protection`): it answers the kernel's `room.protected` where its own checks would
+ * refuse a write in a protected room, and the update passes over protected channel rooms.
+ * `minKernel` names 0.13.0-beta.6, the first kernel release with that function (and the first with
+ * every feature above). Not used yet, because the kernel does
  * not offer it: hooks on `place` and `remove` (the guard `guardPlacement` is written but not
  * declared; moves past `file` follow the kernel's rights alone, as up to 0.7) and uploads into
  * folders (`intoBinder` is declared, the kernel does not call it yet).
@@ -41,7 +45,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef, RoomKind
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.8.0-alpha.3", minKernel: "0.13.0-beta.5", kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room", "get-with"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.8.0-alpha.4", minKernel: "0.13.0-beta.6", kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room", "get-with", "host-room-protection"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the

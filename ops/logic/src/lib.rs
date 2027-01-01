@@ -67,6 +67,7 @@ pub mod loose;
 pub mod mdplain;
 pub mod parts;
 pub mod placement;
+pub mod protection;
 pub mod records;
 pub mod release;
 pub mod render;
@@ -368,6 +369,19 @@ pub trait Host {
     fn may_caller(&self, _id: &str, _art: &str) -> Result<bool, String> {
         Ok(false)
     }
+
+    // ---- kernel feature `host-room-protection` (WIT `i3cm:module@0.13.0`, kernel 0.13.0-beta.6) --
+
+    /// Whether `room` is protected against writing (`room-protection(room)`), as `GET
+    /// /v1/rooms/{id}` answers it for this identity: `{"id", "protected", "protectedAt",
+    /// "protectedBy", "_may": {"protect"}}`, `protectedBy` the nearest protected room on its path
+    /// (the room itself first), `null` when it is not protected. Read in the open order. A room
+    /// this identity neither reads nor may protect is `room.unknown` (a carrier of the module holds
+    /// `protect` on the module's own rooms). The default answers as a kernel without protection
+    /// would leave the module: nothing is protected (see [`protection`]).
+    fn room_protection(&self, room: &str) -> Result<Value, String> {
+        Ok(json!({ "id": room, "protected": false, "protectedBy": null }))
+    }
 }
 
 /// The ids of the holders (accounts and groups) of `seat` at `room` as `host` reads them
@@ -436,6 +450,9 @@ impl Host for Mover<'_> {
     }
     fn may_caller(&self, id: &str, art: &str) -> Result<bool, String> {
         self.system.may_caller(id, art)
+    }
+    fn room_protection(&self, room: &str) -> Result<Value, String> {
+        self.system.room_protection(room)
     }
 }
 
@@ -616,6 +633,8 @@ pub fn status_of(error_id: &str) -> u16 {
         | "dms.not_einvoice_media"
         | "dms.too_deep"
         | "dms.bad_parent" => 422,
+        // the kernel's answer for a write a protected room refuses ([`protection`])
+        "room.protected" => 403,
         _ => 400,
     }
 }
