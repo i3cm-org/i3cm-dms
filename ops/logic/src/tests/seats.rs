@@ -286,8 +286,9 @@ fn a_protected_channel_room_answers_room_protected() {
     blind.views.remove(ROOM);
     let e = set_channel_readers(&blind, &s, &p("g-1", "seat")).unwrap_err();
     assert!(e.contains("dms.channel_managed"), "{e}");
-    // the channel's room protected: the channel's write answers no
+    // the channel's room protected, and the channel lies there only: the channel's write answers no
     let mut s = system();
+    s.views.get_mut(CH).unwrap()["rooms"] = json!([ROOM]);
     s.protected = vec![(ROOM.into(), ROOM.into())];
     let mut under = admin();
     under.may_on.retain(|(i, _)| i != CH);
@@ -1122,6 +1123,8 @@ fn delete_channel_in_a_protected_room_answers_room_protected() {
         room("room-1", "room-dms", Some("dms:channel")),
         old_channel("c1", "room-1", &[]),
     ]);
+    // the channel lies in its room only
+    f.views.get_mut("c1").unwrap()["rooms"] = json!(["room-1"]);
     f.protected = vec![("room-1".into(), "room-1".into())];
     let mut caller = Fake::default().with("c1", f.views["c1"].clone());
     caller.may_on = vec![("room-dms".into(), "create@dms:Channel".into())];
@@ -1142,80 +1145,225 @@ fn delete_channel_in_a_protected_room_answers_room_protected() {
     assert!(e.contains("rights.denied"), "{e}");
 }
 
-/// A protected channel room: the update hook writes nothing there and still succeeds (a failed
-/// lifecycle hook would hold the module back). The room gets no kind, its readers keep their
-/// assignments; at a room with the kind the assignments are passed over and counted, and an
-/// assignment of `dms:sourceReader` the update would convert (from before 0.7.0-alpha.12) gets a
-/// mark in the work room. Once the protection is lifted, the catch-up of `upgradeStock` seats the
-/// readers, ends their assignments, converts the marked one and deletes its mark; a second run
-/// does nothing.
+/// A failure mark of the update (`dms:UpgradeFailure`, step `upgradeChannels`) for assignment
+/// `object`, created by `by`, in the work room.
+fn deferred_mark(id: &str, object: &str, by: &str, cause: &str) -> Value {
+    json!({ "id": id, "types": [{ "type": "dms:UpgradeFailure" }],
+            "parts": [{ "type": "dms:UpgradeFailure", "attributes": { "objectId": object, "step": "upgradeChannels", "cause": cause } }],
+            "rooms": ["room-work"], "references": {}, "created_by": by })
+}
+
+fn add(f: &mut Fake, v: Value) {
+    f.views.insert(v["id"].as_str().unwrap().into(), v.clone());
+    f.query_items.push(v);
+}
+
+/// A clerk in the module room `room-dms`.
+fn stock_clerk() -> Fake {
+    Fake {
+        rooms: json!({ "dms": "room-dms", "dms-work": "room-work" }),
+        room_ids: vec!["room-dms".into()],
+        may_on: vec![("room-dms".into(), "create@dms:Binder".into())],
+        reads_all_ids: true,
+        ..Fake::default()
+    }
+}
+
+/// A whole run of `upgradeStock` with the carrier `readers` (`f` for every carrier), call after
+/// call; the answers.
+fn stock_run(f: &Fake, params: Value) -> Vec<Value> {
+    let clerk = stock_clerk();
+    let mut out = vec![];
+    let mut p = params.clone();
+    loop {
+        let a = crate::upgrade_stock_with(&clerk, f, Some(f), &p, None).unwrap();
+        let next = a.get("next").cloned();
+        out.push(a);
+        match next {
+            // `next` carries the run's options
+            Some(n) => {
+                p = json!({ "next": n });
+                if let Some(l) = params.get("limit") {
+                    p["limit"] = l.clone();
+                }
+            }
+            None => return out,
+        }
+        assert!(out.len() < 40, "no end");
+    }
+}
+
+/// The sum of `caughtUp.readers.<key>` over the answers of a run.
+fn caught(answers: &[Value], key: &str) -> u64 {
+    answers.iter().filter_map(|a| a["caughtUp"]["readers"][key].as_u64()).sum()
+}
+
+/// A channel room of the module (under `room-dms`, linked by `channel`), with or without its kind.
+fn channel_room(id: &str, channel: &str, kind: Option<&str>) -> Value {
+    let mut r = room(id, "room-dms", kind);
+    r["references"]["channel"] = json!([channel]);
+    r
+}
+
+fn reader_creates(f: &Fake) -> Vec<Value> {
+    f.ops()
+        .into_iter()
+        .filter(|o| o["op"] == "create" && o["types"]["base:Assignment"].is_object())
+        .collect()
+}
+
+/// An update from before 0.7.0-alpha.12 while the channel's room is protected: the room gets no
+/// kind, the hook writes nothing there and still succeeds, and the source reader it would convert
+/// gets a mark. Once the protection is lifted, `upgradeStock` does not take the room, which still
+/// has no kind, for a plain room: the source reader does not become a reader of the whole room,
+/// and its mark stays. The next update gives the room its kind and seats both readers, the marked
+/// one as the update it was passed over in would have; the mark goes.
 #[test]
-fn the_update_passes_over_protected_channel_rooms_and_upgrade_stock_catches_up() {
+fn a_protected_channel_room_without_its_kind_waits_for_the_next_update() {
     let mut f = tenant(vec![
-        room("room-1", "room-dms", None),
-        room("room-2", "room-dms", Some("dms:channel")),
+        channel_room("room-1", "c1", None),
         old_channel("c1", "room-1", &[]),
-        old_channel("c2", "room-2", &[]),
         carrier("a-1", "base:Account"),
-        carrier("a-2", "base:Account"),
         carrier("a-3", "base:Account"),
         assignment("asg-1", "dms:channelReader", "a-1", "room-1", Some("module:dms")),
-        assignment("asg-2", "dms:channelReader", "a-2", "room-2", Some("module:dms")),
-        assignment("asg-3", "dms:sourceReader", "a-3", "room-2", None),
+        assignment("asg-3", "dms:sourceReader", "a-3", "room-1", None),
     ]);
     f.rooms = json!({ "dms": "room-dms", "dms-work": "room-work" });
-    f.protected = vec![("room-1".into(), "room-1".into()), ("room-2".into(), "room-dms".into())];
+    f.protected = vec![("room-1".into(), "room-1".into())];
     let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.7.0-alpha.11" }));
     assert!(out.get("more").is_none(), "{out}");
     assert_eq!(
         out["kinds"],
-        json!({ "set": 0, "present": 1, "skipped": 0, "protected": 1 }),
+        json!({ "set": 0, "present": 0, "skipped": 0, "protected": 1 }),
         "{out}"
     );
-    // asg-1 as well: its room is protected (and has no kind yet)
-    assert_eq!(out["readers"]["protected"], 3, "{out}");
-    assert_eq!(out["readers"]["left"], 0, "{out}");
-    assert!(out["readers"].get("protectedUnrecorded").is_none(), "{out}");
-    assert!(seated(&f, "room-1").is_empty() && seated(&f, "room-2").is_empty());
+    assert_eq!(out["readers"]["protected"], 2, "{out}");
     let ops = f.ops();
     assert_eq!(ops.len(), 1, "{ops:?}");
-    assert_eq!(ops[0]["op"], "create");
     assert_eq!(ops[0]["room"], "room-work");
     assert_eq!(
         ops[0]["types"]["dms:UpgradeFailure"],
         json!({ "objectId": "asg-3", "step": "upgradeChannels", "cause": "room.protected" })
     );
-    // the hook again: the mark is there, no second one
-    let mark = json!({ "id": "mark-1", "types": [{ "type": "dms:UpgradeFailure" }],
-        "parts": [{ "type": "dms:UpgradeFailure", "attributes": ops[0]["types"]["dms:UpgradeFailure"].clone() }],
-        "rooms": ["room-work"], "references": {} });
-    f.views.insert("mark-1".into(), mark.clone());
-    f.query_items.push(mark);
-    f.orders.borrow_mut().clear();
-    let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.7.0-alpha.11" }));
-    assert_eq!(out["readers"]["protected"], 3, "{out}");
-    assert!(f.ops().is_empty(), "{:?}", f.ops());
-    // still protected: the catch-up writes nothing either
-    f.orders.borrow_mut().clear();
-    let c = crate::channel::catch_up(&f, Some(&f), &|| false).unwrap();
-    assert!(!c.wrote(), "{c:?}");
-    assert_eq!(c.readers.protected, 3);
-    assert!(f.ops().is_empty(), "{:?}", f.ops());
-    // lifted: room-2's readers take the seat, the marked source reader too (as an update from
-    // before 0.7.0-alpha.12 would); room-1 waits for its kind (the next update)
+    add(
+        &mut f,
+        deferred_mark("m-3", "asg-3", super::fake::CARRIER_ACCOUNT, "room.protected"),
+    );
+    // lifted: the room has no kind, so no seat and no plain room either
     f.protected.clear();
-    let c = crate::channel::catch_up(&f, Some(&f), &|| false).unwrap();
-    assert!(c.wrote(), "{c:?}");
-    assert_eq!(c.readers.seated, 2, "{c:?}");
-    assert_eq!(c.readers.ended, 2, "{c:?}");
-    assert_eq!(seated(&f, "room-2"), vec!["a-2", "a-3"]);
-    assert!(seated(&f, "room-1").is_empty());
-    assert!(f.ops().contains(&json!({ "op": "delete", "id": "mark-1" })), "{:?}", f.ops());
-    // again: nothing
     f.orders.borrow_mut().clear();
-    let c = crate::channel::catch_up(&f, Some(&f), &|| false).unwrap();
-    assert!(!c.wrote(), "{c:?}");
+    let answers = stock_run(&f, json!({ "only": ["catchUpChannels", "catchUpReaders"] }));
+    assert_eq!(caught(&answers, "waitingForKind"), 2, "{answers:?}");
     assert!(f.ops().is_empty(), "{:?}", f.ops());
+    // the next update gives the room its kind and seats the readers
+    let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.8.0-alpha.4" }));
+    assert_eq!(out["kinds"]["set"], 1, "{out}");
+    assert_eq!(out["readers"]["seated"], 2, "{out}");
+    assert_eq!(out["readers"]["ended"], 2, "{out}");
+    assert_eq!(seated(&f, "room-1"), vec!["a-1", "a-3"]);
+    assert!(reader_creates(&f).is_empty(), "{:?}", f.ops());
+    assert!(f.ops().contains(&json!({ "op": "delete", "id": "m-3" })), "{:?}", f.ops());
+}
+
+/// The channel lies in a protected room, its own room does not: the room gets no kind (the hook
+/// would unlink from the channel), and the readers phase leaves its readers as they are, with the
+/// mark of the source reader; none becomes a reader of the whole room.
+#[test]
+fn a_channel_in_a_protected_room_keeps_its_readers_until_its_room_has_the_kind() {
+    let mut channel = old_channel("c1", "room-1", &[]);
+    channel["rooms"] = json!(["room-x"]);
+    let mut f = tenant(vec![
+        channel_room("room-1", "c1", None),
+        channel,
+        carrier("a-1", "base:Account"),
+        carrier("a-3", "base:Account"),
+        assignment("asg-1", "dms:channelReader", "a-1", "room-1", Some("module:dms")),
+        assignment("asg-3", "dms:sourceReader", "a-3", "room-1", None),
+    ]);
+    f.rooms = json!({ "dms": "room-dms", "dms-work": "room-work" });
+    f.protected = vec![("room-x".into(), "room-x".into())];
+    let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.7.0-alpha.11" }));
+    assert_eq!(out["kinds"]["protected"], 1, "{out}");
+    assert_eq!(out["readers"]["waitingForKind"], 2, "{out}");
+    assert!(out["readers"].get("protected").is_none(), "{out}");
+    assert!(reader_creates(&f).is_empty(), "{:?}", f.ops());
+    let ops = f.ops();
+    assert_eq!(ops.len(), 1, "the mark only: {ops:?}");
+    assert_eq!(ops[0]["types"]["dms:UpgradeFailure"]["objectId"], "asg-3");
+}
+
+/// The tenant of the next tests: a channel's room with the kind, protected during the update,
+/// with a reader and a source reader; the hook (an update from before 0.7.0-alpha.12) passed both
+/// over and marked the source reader (the mark `m-3`, made by `by`). The protection is lifted.
+fn passed_over(by: &str, cause: &str) -> Fake {
+    let mut f = tenant(vec![
+        channel_room("room-2", "c2", Some("dms:channel")),
+        old_channel("c2", "room-2", &[]),
+        carrier("a-2", "base:Account"),
+        carrier("a-3", "base:Account"),
+        assignment("asg-2", "dms:channelReader", "a-2", "room-2", Some("module:dms")),
+        assignment("asg-3", "dms:sourceReader", "a-3", "room-2", None),
+    ]);
+    f.rooms = json!({ "dms": "room-dms", "dms-work": "room-work" });
+    f.protected = vec![("room-2".into(), "room-dms".into())];
+    let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.7.0-alpha.11" }));
+    assert_eq!(out["readers"]["protected"], 2, "{out}");
+    assert!(seated(&f, "room-2").is_empty());
+    add(&mut f, deferred_mark("m-3", "asg-3", by, cause));
+    f.protected.clear();
+    f.orders.borrow_mut().clear();
+    f
+}
+
+/// `upgradeStock` catches up what the update passed over in a protected room once the protection
+/// is lifted, in its steps `catchUpChannels` and `catchUpReaders`, which keep their position from
+/// call to call (`next`): the readers take the seat before their assignments end, the marked
+/// source reader too, and its mark goes. `caughtUp` answers counts, no ids. A run without the
+/// steps changes nothing; a second run finds nothing to do.
+#[test]
+fn upgrade_stock_catches_up_the_readers_call_by_call() {
+    let f = passed_over(super::fake::CARRIER_ACCOUNT, "room.protected");
+    // without the steps that catch up: nothing
+    let answers = stock_run(&f, json!({ "only": "catchUpChannels" }));
+    assert!(answers.iter().all(|a| a.get("caughtUp").is_none()), "{answers:?}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+    // one assignment per call: the position goes on from call to call
+    let answers = stock_run(&f, json!({ "only": ["catchUpChannels", "catchUpReaders"], "limit": 1 }));
+    assert!(answers.len() >= 2, "{answers:?}");
+    assert_eq!(answers[0]["next"]["step"], "catchUpReaders", "{answers:?}");
+    assert_eq!(answers[0]["caughtUp"]["readers"]["seated"], 1, "{answers:?}");
+    assert_eq!(caught(&answers, "seated"), 2, "{answers:?}");
+    assert_eq!(caught(&answers, "ended"), 2, "{answers:?}");
+    for a in &answers {
+        let r = &a["caughtUp"]["readers"];
+        for k in ["keptHolders", "keptAssignments", "namedHolders", "convertedAssignments"] {
+            assert!(r.get(k).is_none(), "{k} in {a}");
+        }
+    }
+    assert_eq!(seated(&f, "room-2"), vec!["a-2", "a-3"]);
+    assert!(f.ops().contains(&json!({ "op": "delete", "id": "m-3" })), "{:?}", f.ops());
+    assert!(reader_creates(&f).is_empty(), "{:?}", f.ops());
+    // again: nothing to do
+    f.orders.borrow_mut().clear();
+    let answers = stock_run(&f, json!({ "only": ["catchUpChannels", "catchUpReaders"] }));
+    assert_eq!(caught(&answers, "seated") + caught(&answers, "ended"), 0, "{answers:?}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+}
+
+/// A mark the carrier did not make (the role responsible for the stock may create marks), or one
+/// with another cause, converts nothing: the source reader stays as the update left it, and the
+/// mark stays.
+#[test]
+fn a_mark_the_carrier_did_not_make_converts_nothing() {
+    for (by, cause) in [("acct-stock", "room.protected"), (super::fake::CARRIER_ACCOUNT, "internal")] {
+        let f = passed_over(by, cause);
+        let answers = stock_run(&f, json!({ "only": ["catchUpChannels", "catchUpReaders"] }));
+        // the channel reader is seated, the source reader is left
+        assert_eq!(caught(&answers, "seated"), 1, "{by}: {answers:?}");
+        assert_eq!(seated(&f, "room-2"), vec!["a-2"], "{by}");
+        assert!(!f.ops().contains(&json!({ "op": "delete", "id": "asg-3" })), "{by}: {:?}", f.ops());
+        assert!(!f.ops().contains(&json!({ "op": "delete", "id": "m-3" })), "{by}: {:?}", f.ops());
+    }
 }
 
 /// A protected work room as well: the mark cannot be written, the hook still succeeds and counts
@@ -1223,7 +1371,7 @@ fn the_update_passes_over_protected_channel_rooms_and_upgrade_stock_catches_up()
 #[test]
 fn a_protected_work_room_leaves_the_source_reader_unrecorded() {
     let mut f = tenant(vec![
-        room("room-2", "room-dms", Some("dms:channel")),
+        channel_room("room-2", "c2", Some("dms:channel")),
         old_channel("c2", "room-2", &[]),
         carrier("a-3", "base:Account"),
         assignment("asg-3", "dms:sourceReader", "a-3", "room-2", None),
@@ -1234,4 +1382,111 @@ fn a_protected_work_room_leaves_the_source_reader_unrecorded() {
     assert_eq!(out["readers"]["protected"], 1, "{out}");
     assert_eq!(out["readers"]["protectedUnrecorded"], 1, "{out}");
     assert!(f.ops().is_empty(), "{:?}", f.ops());
+}
+
+/// A scan source in a protected room: the hook passes it over (`channels.protected`) and
+/// succeeds; once the protection is lifted, `upgradeStock` makes it a channel.
+#[test]
+fn a_scan_source_in_a_protected_room_becomes_a_channel_in_upgrade_stock() {
+    let source = json!({ "id": "s1", "types": [{ "type": "dms:ScanSource" }],
+        "parts": [{ "type": "dms:ScanSource", "attributes": { "name": "Scanner", "location": "/srv/scans" } }],
+        "rooms": ["room-s"], "references": { "room": ["room-s"] } });
+    let mut f = tenant(vec![room("room-s", "room-dms", None), source]);
+    f.rooms = json!({ "dms": "room-dms", "dms-work": "room-work" });
+    f.protected = vec![("room-s".into(), "room-s".into())];
+    let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.5.4" }));
+    assert_eq!(out["channels"]["protected"], 1, "{out}");
+    assert_eq!(out["channels"]["attached"], 0, "{out}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+    // still protected: passed over, counted
+    let answers = stock_run(&f, json!({ "only": "catchUpChannels" }));
+    assert_eq!(
+        answers.iter().filter_map(|a| a["caughtUp"]["protected"].as_u64()).sum::<u64>(),
+        1,
+        "{answers:?}"
+    );
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+    f.protected.clear();
+    let answers = stock_run(&f, json!({ "only": "catchUpChannels" }));
+    assert_eq!(
+        answers.iter().filter_map(|a| a["caughtUp"]["channels"].as_u64()).sum::<u64>(),
+        1,
+        "{answers:?}"
+    );
+    assert!(
+        f.ops()
+            .iter()
+            .any(|o| o["op"] == "attach" && o["id"] == "s1" && o["type"] == "dms:Channel"),
+        "{:?}",
+        f.ops()
+    );
+}
+
+/// The failure marks the calls of `upgradeStock` created, made readable as the kernel would
+/// (the fake's queries see only what the test gives them).
+fn sync_marks(f: &mut Fake) {
+    for o in f.ops() {
+        if o["op"] == "create" && o["types"]["dms:UpgradeFailure"].is_object() {
+            let id = o["ref"].as_str().unwrap().to_string();
+            if !f.views.contains_key(&id) {
+                let mark = json!({ "id": id, "types": [{ "type": "dms:UpgradeFailure" }],
+                    "parts": [{ "type": "dms:UpgradeFailure", "attributes": o["types"]["dms:UpgradeFailure"].clone() }],
+                    "rooms": ["room-work"], "references": {}, "created_by": super::fake::CARRIER_ACCOUNT });
+                add(f, mark);
+            }
+        }
+    }
+}
+
+/// Runs `upgradeStock` with `params` to its end, taking failed calls as the kernel answers them
+/// (nothing of the call kept) and going on with their `next`; the ids of the objects that failed.
+fn stock_run_failing(f: &mut Fake, params: Value) -> Vec<String> {
+    let clerk = stock_clerk();
+    let mut p = params;
+    let mut failed = vec![];
+    for _ in 0..60 {
+        let before = f.orders.borrow().len();
+        match crate::upgrade_stock_with(&clerk, &*f, Some(&*f), &p, None) {
+            Ok(a) => {
+                sync_marks(f);
+                match a.get("next") {
+                    Some(n) => p = json!({ "next": n }),
+                    None => return failed,
+                }
+            }
+            Err(e) => {
+                let v = error_of(&e);
+                assert_eq!(v["error_id"], "dms.upgrade_object_failed", "{e}");
+                assert_eq!(v["params"]["step"], "catchUpReaders", "{e}");
+                failed.push(v["params"]["id"].as_str().unwrap().to_string());
+                f.orders.borrow_mut().truncate(before);
+                p = json!({ "next": v["params"]["next"] });
+            }
+        }
+    }
+    panic!("no end");
+}
+
+/// A write of the step `catchUpReaders` that the kernel refuses fails the call as in every step:
+/// the answer `dms.upgrade_object_failed` carries a `next` that marks the assignment, and the run
+/// goes on after it; after three failures the mark is final, and a fresh run passes the
+/// assignment over instead of failing on it again. The mark of the update itself is no failure:
+/// `acceptFailure` refuses it with its own hint.
+#[test]
+fn a_refused_catch_up_is_marked_and_the_run_goes_on() {
+    let mut f = passed_over(super::fake::CARRIER_ACCOUNT, "room.protected");
+    f.fail_at = Some(("asg-2".into(), crate::error("rights.denied", "denied", json!({ "id": "asg-2" }))));
+    let failed = stock_run_failing(&mut f, json!({ "only": ["catchUpChannels", "catchUpReaders"] }));
+    assert_eq!(failed, vec!["asg-2"; 3], "three tries, then the mark is final");
+    let final_mark = f.ops().into_iter().any(|o| o["types"]["dms:UpgradeFailure"]["tries"] == 3);
+    assert!(final_mark, "{:?}", f.ops());
+    // a fresh run passes the final mark over
+    let failed = stock_run_failing(&mut f, json!({ "only": ["catchUpChannels", "catchUpReaders"] }));
+    assert!(failed.is_empty(), "{failed:?}");
+    let clerk = stock_clerk();
+    let f = passed_over(super::fake::CARRIER_ACCOUNT, "room.protected");
+    let e = crate::accept_failure(&clerk, &f, &json!({ "id": "m-3" }), "2027-01-01T00:00:00Z").unwrap_err();
+    let v = error_of(&e);
+    assert_eq!(v["error_id"], "dms.not_final", "{e}");
+    assert!(v["params"]["hint"].as_str().unwrap().contains("lift the protection"), "{e}");
 }

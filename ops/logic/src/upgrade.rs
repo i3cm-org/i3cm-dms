@@ -39,6 +39,11 @@
 //!    reads every document with content once in this step.
 //! 4. **`mdplain`** ([`Step::Mdplain`]): each document with `md` gets `mdplain` cut again and
 //!    written where it differs or is missing (also at frozen documents: a derived text).
+//! 4a. **The update caught up** ([`Step::CatchUpChannels`], [`Step::CatchUpReaders`], since
+//!    0.8.0-alpha.4, only with the carrier `readers`): what the update hook passed over in
+//!    protected rooms, once the protection is lifted: scan sources become channels, and the reader
+//!    assignments of earlier versions are converted as the hook converts them (see
+//!    [`crate::channel::upgrade_channels`]); answered in `caughtUp` as counts.
 //! 5. **Channels** ([`Step::Channels`], since 0.6.0): each document with `source` and without
 //!    `channel` that is not frozen gets `channel` set to its source, which is the same object since
 //!    the module's lifecycle hook made every scan source a channel. A source that is no channel (a
@@ -412,6 +417,8 @@ pub enum Step {
     UnpackStates,
     MissingRecords,
     Mdplain,
+    CatchUpChannels,
+    CatchUpReaders,
     Channels,
     Rooms,
     MovedDocuments,
@@ -433,13 +440,15 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 24] = [
+    pub const ALL: [Step; 26] = [
         Step::ClearFailures,
         Step::RenderRecords,
         Step::UnpackAttempts,
         Step::UnpackStates,
         Step::MissingRecords,
         Step::Mdplain,
+        Step::CatchUpChannels,
+        Step::CatchUpReaders,
         Step::Channels,
         Step::Rooms,
         Step::MovedDocuments,
@@ -472,6 +481,8 @@ impl Step {
             Step::UnpackPending => "unpackPending",
             Step::UnpackLogs => "unpackLogs",
             Step::Mdplain => "mdplain",
+            Step::CatchUpChannels => "catchUpChannels",
+            Step::CatchUpReaders => "catchUpReaders",
             Step::Channels => "channels",
             Step::Rooms => "rooms",
             Step::MovedDocuments => "movedDocuments",
@@ -521,6 +532,10 @@ impl Step {
             Step::UnpackPending => (UNPACK_RECORD, Some("@dms:upgradeUnpackPending")),
             Step::UnpackLogs => (UNPACK_RECORD, Some("@dms:upgradeUnpackLogs")),
             Step::Mdplain => (DOCUMENT, Some("@dms:upgradeMdplain")),
+            // every scan source: the step passes over those that are channels
+            Step::CatchUpChannels => (crate::SCAN_SOURCE, None),
+            // the reader assignments of earlier versions, read as the carrier `readers`
+            Step::CatchUpReaders => (crate::seats::ASSIGNMENT, Some(crate::seats::WHERE_READER_ASSIGNMENTS)),
             Step::Channels => (DOCUMENT, Some("@dms:upgradeChannel")),
             Step::Rooms => (DOCUMENT, Some("@dms:upgradeRoom")),
             Step::MovedDocuments => (DOCUMENT, Some("@dms:upgradeMovedDocuments")),
@@ -558,6 +573,10 @@ pub struct Cursor {
     pub tally: Option<Tally>,
     pub steps: Option<Vec<Step>>,
     pub open_steps: Vec<Step>,
+    /// Whether the call has the carrier `readers` (not part of `next`: each call says it; true
+    /// unless the call says otherwise, as the module's component always has it): the steps that
+    /// catch up the update ([`Step::CatchUpChannels`], [`Step::CatchUpReaders`]) run only then.
+    pub readers: bool,
     pub unmigratable: Tally,
     /// The steps the run leaves out, in every pass (`skip`; `skipMdplain` is `skip: ["mdplain"]`).
     pub skip: Vec<Step>,
@@ -700,6 +719,7 @@ impl Cursor {
             unmigratable: Tally::default(),
             skip: vec![],
             only: vec![],
+            readers: true,
         }
     }
 
@@ -728,6 +748,9 @@ impl Cursor {
     fn takes(&self, step: Step) -> bool {
         if step == Step::ClearFailures || step == Step::Report {
             return true;
+        }
+        if matches!(step, Step::CatchUpChannels | Step::CatchUpReaders) && !self.readers {
+            return false;
         }
         (self.only.is_empty() || self.only.contains(&step)) && !self.skip.contains(&step)
     }
@@ -766,6 +789,7 @@ impl Cursor {
             unmigratable: self.unmigratable.clone(),
             skip: self.skip.clone(),
             only: self.only.clone(),
+            readers: self.readers,
             ..Cursor::start(steps[0])
         }
     }
@@ -846,6 +870,7 @@ impl Cursor {
             unmigratable: self.unmigratable.clone(),
             skip: self.skip.clone(),
             only: self.only.clone(),
+            readers: self.readers,
             ..Cursor::start(next)
         }
     }
@@ -1013,6 +1038,7 @@ impl Cursor {
             unmigratable,
             skip,
             only,
+            readers: true,
         };
         // a position of 0.8.0-alpha.2 or earlier at `taskUnpackRecords` lies before `archiveHashes`,
         // `openRuns`, `unpackPending` and `unpackLogs`, which follow it since 0.8.0-alpha.3: the run
@@ -1141,7 +1167,7 @@ fn dependencies(c: &Cursor) -> Result<(), String> {
 /// passed over: at a step without a search (deleting the marks, the report), with a mark still to
 /// write (`failure`), before the object a failed call stops at (`until`) and when no step after
 /// the position has an object.
-fn step_over_next(system: &dyn Host, mut cursor: Cursor) -> Result<(Cursor, Option<String>), String> {
+fn step_over_next(system: &dyn Host, readers: Option<&dyn Host>, mut cursor: Cursor) -> Result<(Cursor, Option<String>), String> {
     let refuse = |why: &str, hint: &str| bad_param("stepOver", why, hint);
     let (type_, Some(filter)) = cursor.step.query() else {
         return Err(refuse(
@@ -1165,7 +1191,7 @@ fn step_over_next(system: &dyn Host, mut cursor: Cursor) -> Result<(Cursor, Opti
         if let Some(a) = &cursor.after {
             q["after"] = json!(a);
         }
-        let page = system.query(type_, &q)?;
+        let page = step_host(system, readers, cursor.step).query(type_, &q)?;
         if let Some(id) = page
             .get("items")
             .and_then(Value::as_array)
@@ -1425,6 +1451,13 @@ pub struct Report {
     /// Objects the steps left in place, in this call, because live references point at them
     /// (parts, records, marks; see [`crate::blocked`]): answered as `referenced`.
     pub referenced: crate::blocked::Blocked,
+    /// Scan sources the step `catchUpChannels` made channels in this call.
+    pub caught_channels: u64,
+    /// Scan sources it passed over because they still lie in a protected room.
+    pub caught_protected: u64,
+    /// What the step `catchUpReaders` did in this call (answered as counts only: the ids of
+    /// accounts and assignments are not the caller's to read).
+    pub caught_readers: crate::seats::Former,
 }
 
 impl Report {
@@ -1489,6 +1522,11 @@ impl Report {
             "failed": self.failed,
             "failures": { "marked": self.failures_marked, "cleared": self.failures_cleared, "unmarked": self.failures_unmarked },
         });
+        // named only when the steps that catch up the update did something (since 0.8.0-alpha.4)
+        let r = &self.caught_readers;
+        if self.caught_channels + self.caught_protected > 0 || *r != crate::seats::Former::default() {
+            v["caughtUp"] = json!({ "channels": self.caught_channels, "protected": self.caught_protected, "readers": r.counts_json() });
+        }
         if !self.failed_ids.is_empty() {
             v["failedIds"] = json!(self.failed_ids);
         }
@@ -1560,6 +1598,9 @@ pub struct Run {
     module_room: Option<Option<String>>,
     /// Movements the steps `channels` and `rooms` started in this call ([`MOVES_PER_CALL`]).
     call_moves: u64,
+    /// The marks of the reader assignments the update passed over, read once per call by the step
+    /// `catchUpReaders` ([`crate::seats::deferred_marks`]): assignment → mark.
+    deferred_marks: Option<HashMap<String, String>>,
 }
 
 /// The writes of one object queued for the order of a page.
@@ -1826,6 +1867,14 @@ pub fn accept_failure(caller: &dyn Host, system: &dyn Host, params: &Value, now:
         Err(e) if is_not_found(&e) => return Err(not_a_mark()),
         Err(e) => return Err(e),
     };
+    // the mark of a reader assignment the update passed over in a protected room: no failure
+    if attribute(&mark, UPGRADE_FAILURE, "step").and_then(Value::as_str) == Some(crate::seats::DEFERRED_STEP) {
+        return Err(error(
+            "dms.not_final",
+            "the mark is no failure: the update passed the assignment over because a room was protected",
+            json!({ "id": id, "hint": "lift the protection, then run upgradeStock: it converts the assignment and deletes the mark" }),
+        ));
+    }
     let tries = mark_tries(&mark);
     if tries < MAX_TRIES {
         return Err(error(
@@ -1893,7 +1942,7 @@ pub fn upgrade_stock_with(
             ));
         }
     };
-    let steps_hint = "give a step name or a list of them (renderRecords, unpackRecords, missingRecords, mdplain, channels, rooms, movedDocuments, movedChannels, inputSha256, contentHash, contentPending, channelFaults, tasks, archiveHashes, openRuns, unpackPending, unpackLogs, or a single step of a group), or leave it out";
+    let steps_hint = "give a step name or a list of them (renderRecords, unpackRecords, missingRecords, mdplain, catchUpChannels, catchUpReaders, channels, rooms, movedDocuments, movedChannels, inputSha256, contentHash, contentPending, channelFaults, tasks, archiveHashes, openRuns, unpackPending, unpackLogs, or a single step of a group), or leave it out";
     let mut skip = match params.get("skip") {
         None | Some(Value::Null) => vec![],
         Some(v) => option_steps(v).ok_or_else(|| bad_param("skip", "not a step or a list of steps", steps_hint))?,
@@ -1949,6 +1998,15 @@ pub fn upgrade_stock_with(
         }
     };
     dependencies(&cursor)?;
+    // without the carrier `readers` the steps that catch up the update are left out
+    let mut cursor = cursor;
+    cursor.readers = readers.is_some();
+    if !cursor.readers && matches!(cursor.step, Step::CatchUpChannels | Step::CatchUpReaders) {
+        // a mark still to write goes along while the object to stop at does
+        let failure = cursor.failure.take();
+        cursor = cursor.advance(cursor.next_step().unwrap_or(Step::Report));
+        cursor.failure = failure.filter(|f| cursor.until.as_ref().is_some_and(|u| u.id == f.id));
+    }
     // `stepOver` with `next`: the first object of the step after the position is passed over,
     // for a call that ends with `module.timeout` on it (the kernel takes back the whole call, so
     // the module cannot note the object itself); the call does nothing else
@@ -1976,7 +2034,7 @@ pub fn upgrade_stock_with(
                 "pass next of the last answer that came back, together with stepOver",
             ));
         }
-        let (cursor, id) = step_over_next(system, cursor)?;
+        let (cursor, id) = step_over_next(system, readers, cursor)?;
         let mut out = run.report.to_json();
         // without an object when the walk over empty steps used the call's time: stepOver again
         // with this next
@@ -1988,29 +2046,8 @@ pub fn upgrade_stock_with(
         list_readable(caller, &mut out);
         return Ok(out);
     }
-    // the start of a run that takes the step `channels` (which needs the channels of scan
-    // sources): what the update passed over in protected rooms, once the protection is lifted. A
-    // call that caught up something ends there, so that the steps get a call of their own
-    let mut caught = None;
-    if params.get("next").is_none_or(Value::is_null) && cursor.takes(Step::Channels) {
-        let began = system.millis();
-        let late = || began.is_some_and(|b| system.millis().is_some_and(|n| n.saturating_sub(b) >= SECTION_MILLIS));
-        let c = crate::channel::catch_up(system, readers, &late)?;
-        if c.wrote() || c.more {
-            let mut out = run.report.to_json();
-            out["caughtUp"] = c.to_json();
-            out["more"] = json!(true);
-            out["next"] = cursor.to_state();
-            list_readable(caller, &mut out);
-            return Ok(out);
-        }
-        caught = Some(c).filter(|c| !c.is_empty());
-    }
-    let next = section(system, &mut run, cursor)?;
+    let next = section_with(system, readers, &mut run, cursor)?;
     let mut out = run.report.to_json();
-    if let Some(c) = caught {
-        out["caughtUp"] = c.to_json();
-    }
     match next {
         Some(c) => {
             out["more"] = json!(true);
@@ -2262,14 +2299,29 @@ fn mark_failed(cursor: &Cursor, f: &Failure, cause: String) -> String {
 /// after pass, stopping before the next document once [`MD_BYTES_PER_SECTION`] of texts are read.
 /// Returns where the next section goes on, `None` when the run is done.
 pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Option<Cursor>, String> {
+    section_with(system, None, run, cursor)
+}
+
+/// [`section`] with the carrier `readers`, which reads the reader assignments in the step
+/// [`Step::CatchUpReaders`] and ends them.
+pub fn section_with(system: &dyn Host, readers: Option<&dyn Host>, run: &mut Run, cursor: Cursor) -> Result<Option<Cursor>, String> {
     let mut start = cursor.clone();
     start.failure = None;
-    let next = section_inner(system, run, cursor)?;
+    let next = section_inner(system, readers, run, cursor)?;
     flush(system, run, &start)?;
     Ok(next)
 }
 
-fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Option<Cursor>, String> {
+/// The identity that searches the objects of `step`: the carrier `readers` for the reader
+/// assignments, else `system`.
+fn step_host<'a>(system: &'a dyn Host, readers: Option<&'a dyn Host>, step: Step) -> &'a dyn Host {
+    match (step, readers) {
+        (Step::CatchUpReaders, Some(r)) => r,
+        _ => system,
+    }
+}
+
+fn section_inner(system: &dyn Host, readers: Option<&dyn Host>, run: &mut Run, cursor: Cursor) -> Result<Option<Cursor>, String> {
     let mut cursor = cursor;
     if let Some(f) = cursor.failure.take() {
         write_mark(system, run, &mut cursor, &f)?;
@@ -2357,7 +2409,7 @@ fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Opt
         // them (with read checks of their targets), which on documents with many references took
         // longer than the call's time for one page
         let views = cursor.step == Step::MissingRecords;
-        let page = system.query(type_, &q)?;
+        let page = step_host(system, readers, cursor.step).query(type_, &q)?;
         let ids: Vec<String> = page
             .get("items")
             .and_then(Value::as_array)
@@ -2441,7 +2493,7 @@ fn section_inner(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Opt
                 run.pass = cursor.pass;
                 run.section_used = used;
                 run.current = Some((cursor.step, mark.map_or(0, |m| m.tries)));
-                let (bytes, stuck) = handle(system, run, cursor.step, id, read.get(id))
+                let (bytes, stuck) = handle(system, readers, run, cursor.step, id, read.get(id))
                     .map_err(|e| failed(cursor.pass, cursor.step, id, mark.map_or(0, |m| m.tries), e))?;
                 // to be taken up by a call of its own: the section ends before it
                 if std::mem::take(&mut run.defer) {
@@ -2656,9 +2708,23 @@ const PLACE_ENDS: [&str; 7] = [
 /// One document of a step (its view as the step's page brought it, if it did); returns the bytes of
 /// texts read and whether the step found the object but cannot bring it over (it wrote nothing,
 /// and the object stays in the step's search).
-fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str, read: Option<&Value>) -> Result<(usize, bool), String> {
+fn handle(
+    system: &dyn Host,
+    readers: Option<&dyn Host>,
+    run: &mut Run,
+    step: Step,
+    id: &str,
+    read: Option<&Value>,
+) -> Result<(usize, bool), String> {
     if step == Step::ClearFailures {
         return clear_failure(system, run, id).map(|_| (0, false));
+    }
+    // the assignments are read as `readers`, not as `system`
+    if step == Step::CatchUpReaders {
+        return match readers {
+            Some(r) => catch_up_reader(system, r, run, id).map(|_| (0, false)),
+            None => Ok((0, false)),
+        };
     }
     // the view as the step's page brought it, else read now: for the steps `channels` and `rooms`
     // with the ends they look at only (a mail has many more, each costs its targets' read checks)
@@ -2682,6 +2748,7 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str, read: Option<&
         Step::ArchiveHashes => archive_hash(system, run, id, &view).map(|s| (0, s)),
         Step::OpenRuns | Step::UnpackPending | Step::UnpackLogs => unpack_types(system, run, step, id, &view).map(|s| (0, s)),
         Step::Mdplain => mdplain(system, run, id, &view).map(|b| (b, false)),
+        Step::CatchUpChannels => catch_up_channel(system, run, id, &view).map(|_| (0, false)),
         Step::Channels => channel_link(system, run, id, &view).map(|s| (0, s)),
         Step::Rooms => room_step(system, run, id, &view).map(|s| (0, s)),
         Step::MovedDocuments => moved_document_step(system, run, id, &view).map(|s| (0, s)),
@@ -2694,8 +2761,70 @@ fn handle(system: &dyn Host, run: &mut Run, step: Step, id: &str, read: Option<&
         Step::TaskChannels | Step::TaskRenderRecords | Step::TaskUnpackRecords | Step::TaskMarks => {
             task_step(system, run, step, id, &view).map(|s| (0, s))
         }
-        Step::ClearFailures | Step::Report => Ok((0, false)),
+        Step::ClearFailures | Step::CatchUpReaders | Step::Report => Ok((0, false)),
     }
+}
+
+/// The step `catchUpChannels` (since 0.8.0-alpha.4): a scan source the update hook passed over
+/// (it lay in a protected room) becomes a channel, as the hook makes one; a scan source that is a
+/// channel already, a frozen one and one still in a protected room are passed over (the last
+/// counted in `caughtUp.protected`; any protected room counts, as in the hook). A write that fails
+/// anyway fails the object as in every step (its mark, three tries).
+fn catch_up_channel(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<(), String> {
+    if !has_type(view, crate::SCAN_SOURCE) || has_type(view, CHANNEL) || is_frozen(view) {
+        return Ok(());
+    }
+    if crate::protection::first_protected(&[system], &crate::view::rooms_of(view))?.is_some() {
+        run.report.caught_protected += 1;
+        return Ok(());
+    }
+    let (ops, _) = crate::channel::scan_source_ops(system, id, view)?;
+    system.order(&json!(ops))?;
+    run.report.caught_channels += 1;
+    run.moved += 1;
+    Ok(())
+}
+
+/// The step `catchUpReaders` (since 0.8.0-alpha.4) at one reader assignment of an earlier
+/// version, as the readers phase of the update hook handles it ([`crate::seats::former_page`]): at
+/// a channel's room with the kind its holder takes the seat (checked first), then the assignment
+/// ends; an assignment of `dms:sourceReader` the hook marked ([`crate::seats::Deferred`]) is
+/// converted as on an update from before 0.7.0-alpha.12, and its mark goes. One still in a
+/// protected room, or at a channel's room without its kind, is passed over. The marks are read
+/// once per call; those of assignments gone since go then. Like every run of the hook, this also
+/// converts an assignment of `dms:channelReader` made by hand since the update: the seat keeps who
+/// reads. A write that fails fails the object as in every step.
+fn catch_up_reader(system: &dyn Host, readers: &dyn Host, run: &mut Run, id: &str) -> Result<(), String> {
+    if run.deferred_marks.is_none() {
+        let mut marks = crate::seats::deferred_marks(system)?;
+        let mut gone = vec![];
+        for a in marks.keys() {
+            match readers.get(a) {
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => gone.push(a.clone()),
+                Err(e) => return Err(e),
+            }
+        }
+        crate::seats::settle_deferred(system, &marks, &gone)?;
+        marks.retain(|a, _| !gone.contains(a));
+        run.deferred_marks = Some(marks);
+    }
+    let marks = run.deferred_marks.clone().unwrap_or_default();
+    let mut deferred = crate::seats::Deferred {
+        marked: marks.keys().cloned().collect(),
+        ..crate::seats::Deferred::default()
+    };
+    let r = &mut run.report.caught_readers;
+    let before = (r.seated, r.ended, r.converted);
+    crate::seats::former_page(system, readers, &[id.to_string()], &|| false, false, r, &mut deferred)?;
+    if (r.seated, r.ended, r.converted) != before {
+        run.moved += 1;
+    }
+    crate::seats::settle_deferred(system, &marks, &deferred.settled)?;
+    if let Some(m) = run.deferred_marks.as_mut() {
+        m.retain(|a, _| !deferred.settled.contains(a));
+    }
+    Ok(())
 }
 
 /// Step 5: `channel` from `source` at a document that is not frozen and was not released from a

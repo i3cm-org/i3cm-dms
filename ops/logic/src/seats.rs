@@ -69,8 +69,9 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
         // ([`crate::protection`])
         let denied = managed("naming the readers of a channel needs dms:channelAdmin");
         return Err(match caller.get(room) {
-            Ok(_) => crate::protection::or_protected(&[caller, system], &[room.to_string()], "write", denied),
-            Err(_) => denied,
+            Ok(_) => crate::protection::or_protected(&[caller, system], &[room.to_string()], "grant", denied),
+            Err(e) if crate::protection::unseen(&e) => denied,
+            Err(e) => e,
         });
     }
     // one answer for an unknown id, a room that is no channel's and a channel the caller cannot
@@ -111,11 +112,15 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
     }
     // naming readers changes the channel: the caller writes it, as up to 0.7
     if !caller.may(&channel, &format!("write@{CHANNEL}"))? {
-        // the channel's room, or every room of the channel, protected: `room.protected`
+        // every room of the channel protected: `room.protected` (the kernel writes the channel
+        // through any unprotected room it lies in)
         let denied = managed("naming the readers of a channel needs the right to write the channel");
-        let mut rooms = vec![room.to_string()];
-        rooms.extend(crate::view::rooms_of(&system.get(&channel).unwrap_or_default()));
-        return Err(crate::protection::or_protected(&[caller, system], &rooms, "write", denied));
+        let rooms = match system.get(&channel) {
+            Ok(v) => crate::view::rooms_of(&v),
+            Err(e) if crate::protection::unseen(&e) => return Err(denied),
+            Err(e) => return Err(e),
+        };
+        return Err(crate::protection::or_all_protected(&[caller, system], &rooms, "write", denied));
     }
     // false for every holder when the caller is an agent a person invited
     if !caller.may_caller(holder, "read")? {
@@ -239,6 +244,10 @@ pub struct Former {
     /// (the work room is protected as well, or missing): they stay as they are, for an
     /// administrator.
     pub protected_unrecorded: u64,
+    /// Assignments the update would convert at the room of a channel the module made that has no
+    /// kind yet (the update passed it over for a protection): left until the room gets its kind
+    /// at the next activation or update (since 0.8.0-alpha.4).
+    pub waiting: u64,
 }
 
 /// The assignments of the readers phase that a protection stands in the way of (see
@@ -294,6 +303,17 @@ impl Former {
         if self.protected_unrecorded > 0 {
             out["protectedUnrecorded"] = json!(self.protected_unrecorded);
         }
+        if self.waiting > 0 {
+            out["waitingForKind"] = json!(self.waiting);
+        }
+        out
+    }
+    /// The counts of [`Former::to_json`] without the ids of accounts and assignments.
+    pub fn counts_json(&self) -> Value {
+        let mut out = self.to_json();
+        if let Some(o) = out.as_object_mut() {
+            o.retain(|k, _| !k.ends_with("Holders") && !k.ends_with("Assignments"));
+        }
         out
     }
     pub fn from_json(v: &Value) -> Former {
@@ -326,6 +346,7 @@ impl Former {
             converted_assignments: ids("convertedAssignments"),
             protected: n("protected"),
             protected_unrecorded: n("protectedUnrecorded"),
+            waiting: n("waitingForKind"),
         }
     }
 
@@ -596,6 +617,21 @@ pub fn former_assignments(
     if ids.is_empty() {
         return Ok(page.get("next").and_then(Value::as_str).map(String::from));
     }
+    let stopped = former_page(system, readers, &ids, late, sources, former, deferred)?;
+    Ok(stopped.or_else(|| page.get("next").and_then(Value::as_str).map(String::from)))
+}
+
+/// The assignments `ids` of one page of [`former_assignments`] (the step `catchUpReaders` of
+/// `upgradeStock` hands them one by one); `Some(id)` when `late` stopped the page after `id`.
+pub fn former_page(
+    system: &dyn Host,
+    readers: &dyn Host,
+    ids: &[String],
+    late: &dyn Fn() -> bool,
+    sources: bool,
+    former: &mut Former,
+    deferred: &mut Deferred,
+) -> Result<Option<String>, String> {
     // the module room, read once an assignment asks for it
     let mut module: Option<String> = None;
     // per room: whether it is protected, asked once
@@ -604,6 +640,8 @@ pub fn former_assignments(
     let mut rooms: std::collections::HashMap<String, Option<Vec<String>>> = std::collections::HashMap::new();
     // the rooms that are no channel's, readable and not frozen: where a source reader becomes a reader
     let mut plain: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // the rooms of channels the module made that have no kind yet: neither of the above
+    let mut waiting: std::collections::HashSet<String> = std::collections::HashSet::new();
     // the source readers to convert: assignment, room, holder
     let mut convert: Vec<(String, String, String)> = vec![];
     let (mut seats, mut ends) = (vec![], vec![]);
@@ -654,18 +692,33 @@ pub fn former_assignments(
             let module = module.as_deref().unwrap_or_default();
             // a channel the module made ([`crate::channel::is_dms_room`]) whose room has the kind:
             // only such a room has the seat
-            let (takes, other) = match system.get(&room) {
+            let (takes, other, kindless) = match system.get(&room) {
                 Ok(rv) => {
-                    let channel =
-                        room != module && attribute(&rv, crate::ROOM, "kind").and_then(Value::as_str) == Some(crate::KIND_CHANNEL);
+                    let kind = attribute(&rv, crate::ROOM, "kind")
+                        .and_then(Value::as_str)
+                        .filter(|k| !k.is_empty());
+                    let channel = room != module && kind == Some(crate::KIND_CHANNEL);
                     let open = !crate::view::is_frozen(&rv);
-                    (open && channel, open && !channel)
+                    // the room of a channel the module made that has no kind yet: the update
+                    // passed it over (a protection stood in the way) and gives it its kind at the
+                    // next activation or update; until then it has no seat, and it is no plain
+                    // room either: a source reader there waits for the seat instead of becoming
+                    // a reader of the whole room
+                    let kindless = open
+                        && kind.is_none()
+                        && room != module
+                        && !channels_at(system, &room, &rv).is_empty()
+                        && is_dms_room(system, &room);
+                    (open && channel, open && !channel && !kindless, kindless)
                 }
-                Err(e) if crate::is_not_found(&e) => (false, false),
+                Err(e) if crate::is_not_found(&e) => (false, false, false),
                 Err(e) => return Err(e),
             };
             if other {
                 plain.insert(room.clone());
+            }
+            if kindless {
+                waiting.insert(room.clone());
             }
             let holders = if takes {
                 Some(holders_of(system, &room, SEAT_READERS)?)
@@ -675,13 +728,22 @@ pub fn former_assignments(
             rooms.insert(room.clone(), holders);
         }
         let Some(Some(seated)) = rooms.get_mut(&room) else {
+            // at a channel's room without its kind: left as it is, with its mark (a source reader
+            // the update would convert gets one: only the update knows the version it came from)
+            if waiting.contains(&room) {
+                former.waiting += 1;
+                if deferred.record && !marked && profile == SOURCE_READER {
+                    deferred.new.push(id.clone());
+                }
+                continue;
+            }
             // a source reader outside a channel's room read there up to 0.7.0-alpha.11 (at the
             // root: every document of the tenant); it becomes a reader at the same room when the
             // kernel would grant its holder the assignment ([`assignable`]; a deactivated account
             // too, as no seat is involved), else it is kept with the reason
             if profile == SOURCE_READER && plain.contains(&room) {
-                // handled now: a mark it has goes (one left for another reason, such as a room
-                // still without its kind, keeps it)
+                // handled now: a mark it has goes (one left for another reason, such as a
+                // channel's room still without its kind, above, keeps it)
                 if marked {
                     deferred.settled.push(id.clone());
                 }
@@ -759,7 +821,7 @@ pub fn former_assignments(
     if !end_ops.is_empty() {
         readers.order(&Value::Array(end_ops))?;
     }
-    Ok(stopped.or_else(|| page.get("next").and_then(Value::as_str).map(String::from)))
+    Ok(stopped)
 }
 
 /// Whether `holder` holds an assignment of [`READER`] at `room` made by the module or by a person
@@ -819,8 +881,19 @@ pub fn module_assignments_at(readers: &dyn Host, room: &str) -> Result<Vec<Strin
 /// The marks of assignments of `dms:sourceReader` the update passed over in a protected room
 /// ([`Deferred`]): assignment id → mark id, read as the carrier `system` (at most a few: one per
 /// such assignment).
+///
+/// Only a mark the carrier itself created (`created_by`, the kernel's) with the cause
+/// `room.protected` counts. A mark converts a source reader into a reader of its room (at the root:
+/// of the whole tenant), and the role responsible for the stock may create marks in the work room
+/// too: a mark it made must not convert an assignment the update left on purpose. Nobody but the
+/// carrier writes marks (the role may only create them), so the creator is the one to ask; the
+/// marks stay in the one place the operators already know, the work room.
 pub fn deferred_marks(system: &dyn Host) -> Result<std::collections::HashMap<String, String>, String> {
+    let me = system.me()?;
     let mut out = std::collections::HashMap::new();
+    if me.is_empty() {
+        return Ok(out);
+    }
     let mut after: Option<String> = None;
     loop {
         let mut q = json!({ "where": format!("step = {}", crate::quote(DEFERRED_STEP)), "limit": 500 });
@@ -832,10 +905,22 @@ pub fn deferred_marks(system: &dyn Host) -> Result<std::collections::HashMap<Str
             if attribute(v, crate::UPGRADE_FAILURE, "step").and_then(Value::as_str) != Some(DEFERRED_STEP) {
                 continue;
             }
-            if let (Some(a), Some(m)) = (
+            let (Some(a), Some(m)) = (
                 attribute(v, crate::UPGRADE_FAILURE, "objectId").and_then(Value::as_str),
                 v.get("id").and_then(Value::as_str),
-            ) {
+            ) else {
+                continue;
+            };
+            // the creator from the mark itself (a page of a query need not name it)
+            let mark = match system.get(m) {
+                Ok(mv) => mv,
+                Err(e) if crate::is_not_found(&e) => continue,
+                Err(e) => return Err(e),
+            };
+            if crate::loose::is_carriers(&mark, &me)
+                && attribute(&mark, crate::UPGRADE_FAILURE, "step").and_then(Value::as_str) == Some(DEFERRED_STEP)
+                && attribute(&mark, crate::UPGRADE_FAILURE, "cause").and_then(Value::as_str) == Some(crate::protection::PROTECTED)
+            {
                 out.insert(a.to_string(), m.to_string());
             }
         }
@@ -878,8 +963,19 @@ pub fn mark_deferred(system: &dyn Host, ids: &[String]) -> Result<u64, String> {
 }
 
 /// Deletes the marks of the assignments in `settled` (converted, kept for their holder, or gone),
-/// as the carrier `system`; `marks` maps an assignment to its mark ([`deferred_marks`]).
+/// as the carrier `system`; `marks` maps an assignment to its mark ([`deferred_marks`]). When the
+/// work room is protected the marks stay (a refused delete would take back the whole call): a mark
+/// of an assignment converted or gone converts nothing later, and a later run deletes it.
 pub fn settle_deferred(system: &dyn Host, marks: &std::collections::HashMap<String, String>, settled: &[String]) -> Result<(), String> {
+    if !settled.iter().any(|a| marks.contains_key(a)) {
+        return Ok(());
+    }
+    let work = system.rooms()?.get(crate::WORK_ROOM).and_then(Value::as_str).map(String::from);
+    if let Some(w) = work
+        && crate::protection::protected_by(&[system], &w)?.is_some()
+    {
+        return Ok(());
+    }
     let ops: Vec<Value> = settled
         .iter()
         .filter_map(|a| marks.get(a))

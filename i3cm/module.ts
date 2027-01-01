@@ -600,11 +600,12 @@ export const carriers: CarrierDef[] = [
  *   that differs from the new cut only in white space, line endings or a byte order mark is not
  *   written again. Repeatable: it writes nothing where the stock is in step and leaves what is
  *   frozen as it is. Not a lifecycle hook: the kernel runs those in one order under its time
- *   limit, and a large tenant would never get through. Since 0.8.0-alpha.4 the first call of a
- *   run (without `next`, with the step `channels`) also catches up what the update hook passed
- *   over in protected rooms once the protection is lifted (scan sources that are no channels yet,
- *   the reader assignments at channels' rooms, as `readers`), answered in `caughtUp`; a call that
- *   wrote there ends with `more`.
+ *   limit, and a large tenant would never get through. Since 0.8.0-alpha.4 the steps
+ *   `catchUpChannels` and `catchUpReaders` (before `channels`) catch up what the update hook passed
+ *   over in protected rooms once the protection is lifted: scan sources that are no channels yet,
+ *   and the reader assignments of earlier versions at channels' rooms with the kind, as `readers`
+ *   (as every run of the hook, also a `channelReader` made by hand since); answered in `caughtUp`
+ *   as counts.
  */
 export const operations: OperationDef[] = [
   { name: "import", impersonates: ["system"] },

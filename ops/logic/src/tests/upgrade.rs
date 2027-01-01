@@ -1526,6 +1526,12 @@ fn the_steps_find_their_work_through_named_filters() {
         let (type_, filter) = step.query();
         match step {
             Step::ClearFailures | Step::Report => assert_eq!((type_, filter), ("dms:UpgradeFailure", None)),
+            // every scan source; the reader assignments by their profile, as the update hook
+            Step::CatchUpChannels => assert_eq!((type_, filter), ("dms:ScanSource", None)),
+            Step::CatchUpReaders => assert_eq!(
+                (type_, filter),
+                ("base:Assignment", Some("profile in ('dms:channelReader', 'dms:sourceReader')"))
+            ),
             _ => assert!(
                 filter.is_some_and(|w| w.starts_with("@dms:upgrade") && !w.contains(' ')),
                 "{step:?}"
