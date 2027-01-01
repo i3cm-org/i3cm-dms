@@ -11,7 +11,7 @@
 //!
 //! A scanner is a channel of kind `scanner` like any other (since 0.7.0-alpha.3; the former
 //! operation `createScanSource` is gone). `createChannel` takes no readers; a channel admin seats
-//! them afterwards with `setChannelReaders` (the seat `readers` of the room).
+//! them afterwards with `setChannelReaders` (the seat `recipients` of the room).
 //!
 //! `deleteChannel {id}` -> `{id, room}` deletes a channel the module made (also a scan source of an
 //! earlier version, which is a channel with the same id) with its room in one order; the seats of

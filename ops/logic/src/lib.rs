@@ -109,7 +109,7 @@ pub const CARRIER_SYSTEM: &str = "dms:system";
 pub const CARRIER_ROOMS: &str = "dms:rooms";
 /// The carrier that made and ended the assignments of channel readers up to 0.7: still declared
 /// (with its profile) until it is retired; no code of the module acts as it any more, since the
-/// readers of a channel are the holders of the seat `readers` of its room (see [`seats`]).
+/// readers of a channel are the holders of the seat `recipients` of its room (see [`seats`]).
 pub const CARRIER_READERS: &str = "dms:readers";
 /// The carrier that attaches the module's types to objects of other modules (`adoptChannel`): it
 /// reads every object, since the kernel lets only a reader of an object change its types, and the
@@ -178,10 +178,22 @@ pub const LINK_FOLDER_ITEMS: &str = "base:Folder.items";
 pub const FOLDER: &str = "base:Folder";
 /// The kind of the rooms the module makes for its channels (`roomKinds` in `module.ts`).
 pub const KIND_CHANNEL: &str = "dms:channel";
-/// The seat of a channel room whose holders read the channel (`fill: "operation"`).
+/// The seat of a channel room whose holders read the channel (`fill: "operation"`, since
+/// 0.8.0-alpha.5; before, [`SEAT_READERS`]).
+pub const SEAT_RECIPIENTS: &str = "recipients";
+/// The seat of a channel room for the drones that read e-invoices (`fill: "grant"`, since
+/// 0.8.0-alpha.5; before, [`SEAT_EINVOICE`]).
+pub const SEAT_EINVOICE_PROCESSOR: &str = "einvoiceProcessor";
+/// The former name of [`SEAT_RECIPIENTS`] (0.8.0-alpha.1 to 0.8.0-alpha.4): still declared,
+/// deprecated, so that the update can move its holders (the kernel lets nobody but itself end a
+/// seat group, and a seat no longer declared could not be unseated); an alias of
+/// [`SEAT_RECIPIENTS`] in `setChannelReaders`.
 pub const SEAT_READERS: &str = "readers";
-/// The seat of a channel room for the drones that read e-invoices (`fill: "grant"`).
+/// The former name of [`SEAT_EINVOICE_PROCESSOR`], kept declared the same way.
 pub const SEAT_EINVOICE: &str = "einvoice";
+/// The seats renamed in 0.8.0-alpha.5: former name, new name. The update and `upgradeStock` move
+/// the holders of the former seat to the new one ([`seats::move_seats`]).
+pub const RENAMED_SEATS: [(&str, &str); 2] = [(SEAT_READERS, SEAT_RECIPIENTS), (SEAT_EINVOICE, SEAT_EINVOICE_PROCESSOR)];
 
 pub const END_IMAGES: &str = "images";
 pub const END_PARTS: &str = "parts";
@@ -201,7 +213,7 @@ pub const END_CHANNEL_RELEASED: &str = "channelReleased";
 pub const END_READERS: &str = "readers";
 /// The ends of `dms:Channel` (named apart from the ends of its facet types).
 pub const END_CHANNEL_ROOM: &str = "channelRoom";
-/// The readers of a channel: derived by the kernel from the seat `readers` of its room, read only.
+/// The readers of a channel: derived by the kernel from the seat `recipients` of its room, read only.
 pub const END_CHANNEL_READERS: &str = "channelReaders";
 /// End of a loose part at its frozen whole.
 pub const END_CONTAINER_OF: &str = "containerOf";

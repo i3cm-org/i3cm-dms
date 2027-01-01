@@ -55,33 +55,75 @@ fn admin() -> Fake {
 }
 
 fn p(holder: &str, change: &str) -> Value {
-    json!({ "room": ROOM, "seat": "readers", "holder": holder, "change": change })
+    json!({ "room": ROOM, "seat": "recipients", "holder": holder, "change": change })
+}
+
+/// The answer of `setChannelReaders`: the holders shown and their number, under the new names
+/// and, for one version, the former ones.
+fn answer(shown: Value, count: u64) -> Value {
+    json!({ "channel": CH, "seat": "recipients", "recipients": shown, "recipientCount": count, "readers": shown, "readerCount": count })
+}
+
+/// The former name of the seat, `readers`, is an alias for one version: it seats `recipients`, and
+/// a holder still on the former seat moves over (seated at the new one, unseated from the old one
+/// in the same order); unseating takes a holder off both.
+#[test]
+fn the_former_seat_name_is_an_alias_and_moves_the_holder() {
+    let (c, s) = (admin(), system());
+    s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["g-1".into()]);
+    let params = json!({ "room": ROOM, "seat": "readers", "holder": "g-1", "change": "seat" });
+    let out = set_channel_readers(&c, &s, &params).unwrap();
+    assert_eq!(out, answer(json!(["g-1"]), 1));
+    assert_eq!(
+        s.ops(),
+        vec![
+            json!({ "op": "seat", "room": ROOM, "seat": "recipients", "holder": "g-1" }),
+            json!({ "op": "unseat", "room": ROOM, "seat": "readers", "holder": "g-1" }),
+        ]
+    );
+    // a holder only on the former seat, unseated
+    s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["g-2".into()]);
+    s.orders.borrow_mut().clear();
+    let out = set_channel_readers(&c, &s, &p("g-2", "unseat")).unwrap();
+    assert_eq!(out, answer(json!(["g-1"]), 1));
+    assert_eq!(
+        s.ops(),
+        vec![json!({ "op": "unseat", "room": ROOM, "seat": "readers", "holder": "g-2" })]
+    );
+    // another seat is refused
+    let e = set_channel_readers(
+        &c,
+        &s,
+        &json!({ "room": ROOM, "seat": "einvoice", "holder": "g-1", "change": "seat" }),
+    )
+    .unwrap_err();
+    assert!(e.contains("recipients"), "{e}");
 }
 
 #[test]
 fn a_channel_admin_seats_a_reader_as_the_carrier() {
     let s = system();
     let out = set_channel_readers(&admin(), &s, &p("g-1", "seat")).unwrap();
-    assert_eq!(out, json!({ "channel": CH, "readers": ["g-1"], "readerCount": 1 }));
+    assert_eq!(out, answer(json!(["g-1"]), 1));
     assert_eq!(
         s.ops(),
-        vec![json!({ "op": "seat", "room": ROOM, "seat": "readers", "holder": "g-1" })]
+        vec![json!({ "op": "seat", "room": ROOM, "seat": "recipients", "holder": "g-1" })]
     );
     // a second reader comes beside the first (`add` is the same as `seat`)
     let out = set_channel_readers(&admin(), &s, &p("g-2", "add")).unwrap();
-    assert_eq!(out, json!({ "channel": CH, "readers": ["g-1", "g-2"], "readerCount": 2 }));
+    assert_eq!(out, answer(json!(["g-1", "g-2"]), 2));
 }
 
 /// Seating a holder already seated writes nothing, nor does unseating one not seated.
 #[test]
 fn seating_twice_writes_nothing() {
     let s = system();
-    s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["g-1".into()]);
+    s.seats.borrow_mut().insert((ROOM.into(), "recipients".into()), vec!["g-1".into()]);
     let out = set_channel_readers(&admin(), &s, &p("g-1", "seat")).unwrap();
-    assert_eq!(out, json!({ "channel": CH, "readers": ["g-1"], "readerCount": 1 }));
+    assert_eq!(out, answer(json!(["g-1"]), 1));
     assert!(s.ops().is_empty());
     let out = set_channel_readers(&admin(), &s, &p("g-2", "remove")).unwrap();
-    assert_eq!(out, json!({ "channel": CH, "readers": ["g-1"], "readerCount": 1 }));
+    assert_eq!(out, answer(json!(["g-1"]), 1));
     assert!(s.ops().is_empty());
 }
 
@@ -90,12 +132,12 @@ fn a_channel_admin_unseats_a_reader() {
     let s = system();
     s.seats
         .borrow_mut()
-        .insert((ROOM.into(), "readers".into()), vec!["g-1".into(), "g-2".into()]);
+        .insert((ROOM.into(), "recipients".into()), vec!["g-1".into(), "g-2".into()]);
     let out = set_channel_readers(&admin(), &s, &p("g-1", "unseat")).unwrap();
-    assert_eq!(out, json!({ "channel": CH, "readers": ["g-2"], "readerCount": 1 }));
+    assert_eq!(out, answer(json!(["g-2"]), 1));
     assert_eq!(
         s.ops(),
-        vec![json!({ "op": "unseat", "room": ROOM, "seat": "readers", "holder": "g-1" })]
+        vec![json!({ "op": "unseat", "room": ROOM, "seat": "recipients", "holder": "g-1" })]
     );
 }
 
@@ -118,21 +160,21 @@ fn only_at_a_channel_the_module_made() {
     let e = set_channel_readers(
         &admin(),
         &s,
-        &json!({ "room": "room-mail", "seat": "readers", "holder": "g-1", "change": "add" }),
+        &json!({ "room": "room-mail", "seat": "recipients", "holder": "g-1", "change": "add" }),
     )
     .unwrap_err();
     assert!(e.contains("dms.channel_managed") && e.contains("adopted"), "{e}");
     let e = set_channel_readers(
         &admin(),
         &s,
-        &json!({ "room": "room-plain", "seat": "readers", "holder": "g-1", "change": "add" }),
+        &json!({ "room": "room-plain", "seat": "recipients", "holder": "g-1", "change": "add" }),
     )
     .unwrap_err();
     assert_eq!(error_of(&e), error_of(&crate::not_found("room-plain")), "{e}");
     let e = set_channel_readers(
         &admin(),
         &s,
-        &json!({ "room": "room-none", "seat": "readers", "holder": "g-1", "change": "add" }),
+        &json!({ "room": "room-none", "seat": "recipients", "holder": "g-1", "change": "add" }),
     )
     .unwrap_err();
     assert!(e.contains("object.not_found"), "{e}");
@@ -170,7 +212,7 @@ fn an_invited_agent_seats_no_one() {
     let mut agent = admin();
     agent.may_caller_on.clear();
     let s = system();
-    s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["g-2".into()]);
+    s.seats.borrow_mut().insert((ROOM.into(), "recipients".into()), vec!["g-2".into()]);
     for (holder, change) in [("g-1", "add"), ("g-2", "remove")] {
         let e = set_channel_readers(&agent, &s, &p(holder, change)).unwrap_err();
         assert!(e.contains("object.not_found") && e.contains(holder), "{change}: {e}");
@@ -178,13 +220,13 @@ fn an_invited_agent_seats_no_one() {
     assert!(s.ops().is_empty());
     let mut s = system();
     s.delegated = true;
-    s.seats.borrow_mut().insert((ROOM.into(), "readers".into()), vec!["g-2".into()]);
+    s.seats.borrow_mut().insert((ROOM.into(), "recipients".into()), vec!["g-2".into()]);
     let e = set_channel_readers(&admin(), &s, &p("g-1", "add")).unwrap_err();
     assert!(e.contains("grant.reserved") && e.contains("\"reason\":\"delegated\""), "{e}");
     // nothing changed at the seat
     assert_eq!(
-        s.seat_holders(ROOM, Some("readers")).unwrap(),
-        json!({ "seats": [{ "name": "readers", "holders": [{ "id": "g-2", "type": "group" }] }] })
+        s.seat_holders(ROOM, Some("recipients")).unwrap(),
+        json!({ "seats": [{ "name": "recipients", "holders": [{ "id": "g-2", "type": "group" }] }] })
     );
 }
 
@@ -195,10 +237,10 @@ fn accounts_and_groups_are_holders() {
     let s = system();
     s.seats
         .borrow_mut()
-        .insert((ROOM.into(), "readers".into()), vec!["acct-7".into(), "g-1".into()]);
+        .insert((ROOM.into(), "recipients".into()), vec!["acct-7".into(), "g-1".into()]);
     s.seats.borrow_mut().insert((ROOM.into(), "einvoice".into()), vec!["acct-9".into()]);
     let out = set_channel_readers(&admin(), &s, &p("g-2", "add")).unwrap();
-    assert_eq!(out, json!({ "channel": CH, "readers": ["g-1", "g-2"], "readerCount": 3 }));
+    assert_eq!(out, answer(json!(["g-1", "g-2"]), 3));
 }
 
 /// The operation seats only `readers`, with `change` seat or unseat (add or remove the same).
@@ -211,11 +253,11 @@ fn only_the_seat_readers_with_add_or_remove() {
             "seat",
         ),
         (
-            json!({ "room": ROOM, "seat": "readers", "holder": "g-1", "change": "replace" }),
+            json!({ "room": ROOM, "seat": "recipients", "holder": "g-1", "change": "replace" }),
             "change",
         ),
-        (json!({ "room": ROOM, "seat": "readers", "change": "add" }), "holder"),
-        (json!({ "seat": "readers", "holder": "g-1", "change": "add" }), "room"),
+        (json!({ "room": ROOM, "seat": "recipients", "change": "add" }), "holder"),
+        (json!({ "seat": "recipients", "holder": "g-1", "change": "add" }), "room"),
     ] {
         let e = set_channel_readers(&admin(), &s, &params).unwrap_err();
         assert!(e.contains(&format!("\"param\":\"{param}\"")), "{e}");
@@ -369,7 +411,7 @@ fn upgrade(f: &Fake, params: Value) -> Value {
 fn seated(f: &Fake, room: &str) -> Vec<String> {
     f.seats
         .borrow()
-        .get(&(room.to_string(), "readers".to_string()))
+        .get(&(room.to_string(), "recipients".to_string()))
         .cloned()
         .unwrap_or_default()
 }
@@ -423,8 +465,8 @@ fn the_readers_of_earlier_versions_hold_the_seat_after_the_upgrade() {
         vec![
             json!([{ "op": "update", "id": "room-1", "types": { "base:Room": { "kind": "dms:channel" } } }]),
             json!([
-                { "op": "seat", "room": "room-1", "seat": "readers", "holder": "g-1" },
-                { "op": "seat", "room": "room-1", "seat": "readers", "holder": "a-2" },
+                { "op": "seat", "room": "room-1", "seat": "recipients", "holder": "g-1" },
+                { "op": "seat", "room": "room-1", "seat": "recipients", "holder": "a-2" },
             ]),
             json!([{ "op": "delete", "id": "asg-1" }, { "op": "delete", "id": "asg-2" }]),
         ]
@@ -455,7 +497,7 @@ fn the_readers_of_earlier_versions_hold_the_seat_after_the_upgrade() {
     assert_eq!(
         f.ops(),
         vec![
-            json!({ "op": "seat", "room": "room-1", "seat": "readers", "holder": "a-5" }),
+            json!({ "op": "seat", "room": "room-1", "seat": "recipients", "holder": "a-5" }),
             json!({ "op": "delete", "id": "asg-8" }),
         ]
     );
@@ -471,7 +513,9 @@ fn readers_seated_already_lose_only_their_former_assignment() {
         carrier("g-1", "base:Group"),
         assignment("asg-1", "dms:channelReader", "g-1", "room-1", Some("module:dms")),
     ]);
-    f.seats.borrow_mut().insert(("room-1".into(), "readers".into()), vec!["g-1".into()]);
+    f.seats
+        .borrow_mut()
+        .insert(("room-1".into(), "recipients".into()), vec!["g-1".into()]);
     let out = upgrade(&f, json!({}));
     assert_eq!(
         out["readers"],
@@ -613,7 +657,7 @@ fn a_reader_linked_and_assigned_is_seated_once() {
     let seats: Vec<Value> = f.ops().into_iter().filter(|o| o["op"] == "seat").collect();
     assert_eq!(
         seats,
-        vec![json!({ "op": "seat", "room": "room-1", "seat": "readers", "holder": "a-1" })]
+        vec![json!({ "op": "seat", "room": "room-1", "seat": "recipients", "holder": "a-1" })]
     );
 }
 
@@ -774,7 +818,7 @@ fn the_former_assignments_are_found_with_a_plain_query() {
         f.queries
             .borrow()
             .iter()
-            .any(|q| q["where"] == "profile in ('dms:channelReader', 'dms:sourceReader')"),
+            .any(|q| q["where"] == "profile in ('dms:channelReader', 'dms:sourceReader', 'dms:einvoiceReader')"),
         "{:?}",
         f.queries.borrow()
     );
@@ -1056,7 +1100,7 @@ fn a_source_reader_whose_holder_the_kernel_refuses_is_kept() {
     let mut module_agent = carrier("a-mod", "base:AgentAccount");
     module_agent["parts"] = json!([{ "type": "base:AgentAccount", "attributes": { "origin": "module:mail" } }]);
     let mut seat_group = carrier("g-seat", "base:Group");
-    seat_group["parts"] = json!([{ "type": "base:Group", "attributes": { "seat": "readers" } }]);
+    seat_group["parts"] = json!([{ "type": "base:Group", "attributes": { "seat": "recipients" } }]);
     let f = tenant(vec![
         root,
         invited,
@@ -1787,4 +1831,158 @@ fn a_referenced_mark_of_the_update_stays_and_the_catch_up_goes_on() {
     // the hook leaves it in place as well, and succeeds
     let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.8.0-alpha.4" }));
     assert!(out.get("more").is_none(), "{out}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// 0.8.0-alpha.5: the seats renamed (`readers` to `recipients`, `einvoice` to `einvoiceProcessor`)
+// and the assignments of `dms:einvoiceReader` converted
+
+fn holders_at(f: &Fake, room: &str, seat: &str) -> Vec<String> {
+    f.seats
+        .borrow()
+        .get(&(room.to_string(), seat.to_string()))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// A channel's room with the kind whose seats still carry their former names: the upgrade hook
+/// moves each holder to the new seat in one order, seated there before it leaves the former one
+/// (one seated at both only leaves). A group on the former seat `einvoice` stays there (the new
+/// seat takes accounts only) and reads on through it. A second run writes nothing.
+#[test]
+fn the_holders_of_the_renamed_seats_move_to_the_new_ones() {
+    let f = tenant(vec![
+        channel_room("room-1", "c1", Some("dms:channel")),
+        old_channel("c1", "room-1", &[]),
+        carrier("g-1", "base:Group"),
+        carrier("a-2", "base:Account"),
+        carrier("a-3", "base:Account"),
+        carrier("g-4", "base:Group"),
+    ]);
+    {
+        let mut s = f.seats.borrow_mut();
+        s.insert(("room-1".into(), "readers".into()), vec!["g-1".into(), "a-2".into()]);
+        s.insert(("room-1".into(), "recipients".into()), vec!["a-2".into()]);
+        s.insert(("room-1".into(), "einvoice".into()), vec!["a-3".into(), "g-4".into()]);
+    }
+    let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.8.0-alpha.4" }));
+    assert_eq!(out["seats"], json!({ "moved": 3, "kept": { "group": 1 }, "protected": 0 }), "{out}");
+    assert_eq!(
+        f.orders.borrow().clone(),
+        vec![json!([
+            { "op": "seat", "room": "room-1", "seat": "recipients", "holder": "g-1" },
+            { "op": "unseat", "room": "room-1", "seat": "readers", "holder": "g-1" },
+            { "op": "unseat", "room": "room-1", "seat": "readers", "holder": "a-2" },
+            { "op": "seat", "room": "room-1", "seat": "einvoiceProcessor", "holder": "a-3" },
+            { "op": "unseat", "room": "room-1", "seat": "einvoice", "holder": "a-3" },
+        ])]
+    );
+    assert_eq!(holders_at(&f, "room-1", "recipients"), vec!["a-2", "g-1"]);
+    assert!(holders_at(&f, "room-1", "readers").is_empty());
+    assert_eq!(holders_at(&f, "room-1", "einvoiceProcessor"), vec!["a-3"]);
+    assert_eq!(holders_at(&f, "room-1", "einvoice"), vec!["g-4"]);
+    f.orders.borrow_mut().clear();
+    let again = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.8.0-alpha.4" }));
+    assert_eq!(again["seats"]["moved"], 0, "{again}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+}
+
+/// A protected channel's room: the hook moves no seat there and still succeeds (counted as
+/// `protected`); once the protection is lifted, `upgradeStock` moves the holders in its step
+/// `catchUpSeats`, answered in `caughtUp.seats`; a second run finds nothing to do.
+#[test]
+fn upgrade_stock_moves_the_seats_the_hook_passed_over() {
+    let mut f = tenant(vec![
+        channel_room("room-2", "c2", Some("dms:channel")),
+        old_channel("c2", "room-2", &[]),
+        carrier("a-2", "base:Account"),
+        carrier("a-3", "base:Account"),
+    ]);
+    {
+        let mut s = f.seats.borrow_mut();
+        s.insert(("room-2".into(), "readers".into()), vec!["a-2".into()]);
+        s.insert(("room-2".into(), "einvoice".into()), vec!["a-3".into()]);
+    }
+    f.rooms = json!({ "dms": "room-dms", "dms-work": "room-work" });
+    f.protected = vec![("room-2".into(), "room-dms".into())];
+    let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.8.0-alpha.4" }));
+    assert_eq!(out["seats"], json!({ "moved": 0, "kept": {}, "protected": 1 }), "{out}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+    // still protected: the step counts the room as pending
+    let answers = stock_run(&f, json!({ "only": "catchUpSeats" }));
+    assert_eq!(
+        answers
+            .iter()
+            .filter_map(|a| a["caughtUp"]["seats"]["protected"].as_u64())
+            .sum::<u64>(),
+        1,
+        "{answers:?}"
+    );
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+    f.protected.clear();
+    let answers = stock_run(&f, json!({ "only": "catchUpSeats" }));
+    assert_eq!(
+        answers.iter().filter_map(|a| a["caughtUp"]["seats"]["moved"].as_u64()).sum::<u64>(),
+        2,
+        "{answers:?}"
+    );
+    assert_eq!(holders_at(&f, "room-2", "recipients"), vec!["a-2"]);
+    assert_eq!(holders_at(&f, "room-2", "einvoiceProcessor"), vec!["a-3"]);
+    assert!(holders_at(&f, "room-2", "readers").is_empty() && holders_at(&f, "room-2", "einvoice").is_empty());
+    f.orders.borrow_mut().clear();
+    let answers = stock_run(&f, json!({ "only": "catchUpSeats" }));
+    assert!(answers.iter().all(|a| a.get("caughtUp").is_none()), "{answers:?}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+}
+
+/// The assignments of `dms:einvoiceReader` made by a person: at a channel's room with the kind an
+/// account takes the seat `einvoiceProcessor` (a group is kept: the seat takes accounts only);
+/// outside a channel's room (here the module room) the holder gets `dms:readsEInvoices` at the
+/// same room, made before the old assignment ends. One without a room given (`profileRooms`, it
+/// acts at `dms-nobody` and reads nothing) and the copy of an invited agent are left.
+#[test]
+fn the_einvoice_readers_take_the_new_seat_or_the_new_profile() {
+    let mut rooted = assignment("asg-r", "dms:einvoiceReader", "a-4", "room-root", None);
+    rooted["parts"][0]["attributes"]["profileRooms"] = json!(true);
+    let f = tenant(vec![
+        room("room-dms", "room-root", None),
+        channel_room("room-1", "c1", Some("dms:channel")),
+        old_channel("c1", "room-1", &[]),
+        carrier("a-1", "base:Account"),
+        carrier("a-2", "base:Account"),
+        carrier("g-3", "base:Group"),
+        carrier("a-4", "base:Account"),
+        carrier("a-5", "base:Account"),
+        assignment("asg-1", "dms:einvoiceReader", "a-1", "room-1", None),
+        assignment("asg-2", "dms:einvoiceReader", "a-2", "room-dms", None),
+        assignment("asg-3", "dms:einvoiceReader", "g-3", "room-1", None),
+        rooted,
+        assignment("asg-5", "dms:einvoiceReader", "a-5", "room-1", Some("invite:agent")),
+    ]);
+    let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.8.0-alpha.4" }));
+    let r = &out["readers"];
+    assert_eq!(
+        (r["seated"].as_u64(), r["ended"].as_u64(), r["converted"].as_u64()),
+        (Some(1), Some(1), Some(1)),
+        "{out}"
+    );
+    assert_eq!(r["kept"], json!({ "group": 1 }), "{out}");
+    assert_eq!(r["left"], 2, "{out}");
+    assert_eq!(holders_at(&f, "room-1", "einvoiceProcessor"), vec!["a-1"]);
+    assert!(holders_at(&f, "room-1", "recipients").is_empty());
+    let creates = reader_creates(&f);
+    assert_eq!(creates.len(), 1, "{creates:?}");
+    assert_eq!(creates[0]["room"], "room-dms");
+    assert_eq!(creates[0]["types"]["base:Assignment"]["profile"], "dms:readsEInvoices");
+    let ops = f.ops();
+    for gone in ["asg-1", "asg-2"] {
+        assert!(ops.contains(&json!({ "op": "delete", "id": gone })), "{gone}: {ops:?}");
+    }
+    for kept in ["asg-3", "asg-r", "asg-5"] {
+        assert!(!ops.contains(&json!({ "op": "delete", "id": kept })), "{kept}: {ops:?}");
+    }
+    // the new assignment is made before the old one ends
+    let made = ops.iter().position(|o| o["op"] == "create").unwrap();
+    let ended = ops.iter().position(|o| o == &json!({ "op": "delete", "id": "asg-2" })).unwrap();
+    assert!(made < ended, "{ops:?}");
 }

@@ -1612,7 +1612,7 @@ fn module_declares_channels() {
     // the types: a scan source is a facet of a channel; a channel never freezes and is never
     // cloned (its room, its released documents and its readers' rights are the module's)
     let types = super::flat_of(include_str!("../../../../i3cm/types/documents.ts"));
-    assert!(types.contains(r#"@ns("dms") @requires(Channel) export class ScanSource {"#));
+    assert!(types.contains(r#"@ns("dms") export class ScanSource {"#));
     assert!(types.contains(
         r#"@ns("dms") @noFreeze @notClonable @defaultView({ icon: "channel.svg", views: ["dms:channels"] }) export class Channel {"#
     ));

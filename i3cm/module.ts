@@ -5,8 +5,10 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef, RoomKind
  * (`checkArchives`), work types that hold an object open for freezing (`@noFreeze` on
  * `dms:UnpackPending`) and processing types with failures counted by the kernel (`@retries`,
  * `dms:UnpackPendingFailure`).
- * Since kernel 0.12.7: a facet added to a type with objects (`dms:ScanSource` requires
- * `dms:Channel`) is checked only where an order changes the object's types.
+ * Since kernel 0.12.7: a facet added to a type with objects is checked only where an order
+ * changes the object's types (`dms:ScanSource` required `dms:Channel` from 0.6.0 to
+ * 0.8.0-alpha.4; no longer, so that it counts as the original type of a channel made from a scan
+ * source, which deleting the channel needs).
  * Since 0.7.0-alpha.16 the code asks the kernel what stands in the way of a delete (`blockers`,
  * WIT `i3cm:module@0.13.0`), which kernels from 0.13.0-beta.1 offer; since 0.7.0-alpha.20 it marks
  * references `@weak`, which kernels from 0.13.0-beta.2 honour; since 0.7.0-alpha.23 it relies on
@@ -22,7 +24,8 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef, RoomKind
  * them when the target is deleted, and they protect nothing); a kernel that lacks one refuses the
  * package with `module.kernel_feature_missing`.
  * Since 0.8.0 the module relies on the kernel's rooms with kinds, seats and folders: the rooms of
- * its channels have the kind `dms:channel` with the seats `readers` and `einvoice` (`roomKinds`),
+ * its channels have the kind `dms:channel` with the seats `recipients` and `einvoiceProcessor`
+ * (`roomKinds`; up to 0.8.0-alpha.4 `readers` and `einvoice`),
  * `dms:Binder` is a folder type (`folderTypes`, `extends base:Folder`), `channelReaders` is derived
  * from the seat (`@seat`, read with the host functions `seat-holders` and `may-caller`), and
  * `intoBinder` is called by the kernel only (`kernelOnly`). The kernel features `room-kinds`,
@@ -45,7 +48,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef, RoomKind
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.8.0-alpha.4", minKernel: "0.13.0-beta.6", kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room", "get-with", "host-room-protection"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.8.0-alpha.5", minKernel: "0.13.0-beta.6", kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room", "get-with", "host-room-protection"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -90,10 +93,11 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "history"], types: ["dms:UpgradeFailure"], room: "dms-work" } ] },
   /**
    * Deprecated since 0.8.0, do not assign: replaced by `readsChannel`, the profile of the seat
-   * `readers`. It keeps its rights until it is retired, so that the assignments of earlier versions
-   * read on until the upgrade hook `upgradeChannels` has seated their holders at the seat `readers`
+   * `recipients`. It keeps its rights until it is retired, so that the assignments of earlier versions
+   * read on until the upgrade hook `upgradeChannels` has seated their holders at the seat `recipients`
    * of the channel's room and ended them (an assignment it cannot convert is left for an
-   * administrator). Read the
+   * administrator). Its declaration goes in a later version, once no assignment is left (the
+   * profiles `sourceReader`, `sourceAdmin`, `einvoiceReader` and the room `dms-nobody` with it). Read the
    * documents (with their images) of one inbound channel and the channel itself, assigned at the
    * room of the channel; an assignment without a room acts at the empty placeholder room
    * `dms-nobody` and reads nothing.
@@ -136,7 +140,12 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["create"], types: ["dms:Document"], room: "dms" } ] },
   /**
    * Deprecated since 0.8.0, do not assign: replaced by `readsEInvoices`, the profile of the seat
-   * `einvoice` (or assigned directly). It keeps its rights until it is retired.
+   * `einvoiceProcessor` (or assigned directly). It keeps its rights until it is retired. Since
+   * 0.8.0-alpha.5 the upgrade hook converts its assignments made by a person (no mask, one room,
+   * no `profileRooms`): at a channel's room with the kind the holder takes the seat
+   * `einvoiceProcessor`, elsewhere (the root, the module room, an adopted channel's room) it gets
+   * `readsEInvoices` at the same room; then the assignment ends. One without a room given
+   * (`profileRooms`) acts at `dms-nobody`, reads nothing and is left.
    * For drones that read e-invoices (since 0.7.0-alpha.15, first form): read documents and their
    * work type `dms:EInvoicePending`, through which they lock a document (named filter `einvoice`)
    * and report a failed attempt to the kernel (`write` on the work type); read the last reading
@@ -152,7 +161,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["dms:EInvoiceLog"], room: "dms-nobody" } ] },
   /** Manages the inbound channels in the module room (also those of kind `scanner`) and seats their readers (`setChannelReaders`). */
   { name: "channelAdmin",
-    selfService: "seating the readers of a channel is the purpose of this administering profile; the readers read the channel's room through the seat readers of the room, which the module fills through dms:setChannelReaders",
+    selfService: "seating the readers of a channel is the purpose of this administering profile; the readers read the channel's room through the seat recipients of the room, which the module fills through dms:setChannelReaders",
     rights: [
     { sign: "+", art: ["read", "write", "create"], types: ["dms:Channel"], room: "dms" },
     /** the fault of a channel (resolved through `resolveChannel`) and its refused items, which a person clears */
@@ -307,7 +316,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read", "write"], types: ["dms:Binder"], room: "root" },
     /** the rooms of scan sources and channels (`get` shows their ends `room` and `channelRoom`) and every room a document lies in (`file`) */
     { sign: "+", art: ["read"], types: ["base:Room"], room: "root" },
-    /** the holders of the seat `readers` (`setChannelReaders`) and the module carriers `adoptChannel` takes */
+    /** the holders of the seats `recipients` and `readers` (`setChannelReaders`) and the module carriers `adoptChannel` takes */
     { sign: "+", art: ["read"], types: ["base:Carrier"], room: "root" },
     /** `deleteChannel`, after its checks: the channel (with the scan source of an earlier version on it) and its room */
     { sign: "+", art: ["delete"], types: ["dms:Channel", "dms:ScanSource"], room: "root" },
@@ -342,22 +351,32 @@ export const profiles: ProfileDef[] = [
    * upgrade hook `upgradeChannels`, `deleteChannel` and (since 0.8.0-alpha.4, for what the hook
    * passed over in protected rooms) `upgradeStock` act as that carrier: the hook reads the
    * assignments of `channelReader` and `sourceReader` (a query on `profile`) and ends each one
-   * once its holder holds the seat `readers` of the channel's room; `deleteChannel` ends the
+   * once its holder holds the seat `recipients` of the channel's room; `deleteChannel` ends the
    * module's own ones the update kept at the channel's room. It also reads the part
    * `base:Account` of the holders (`deactivated`): a deactivated account is not seated, its
    * assignment stays. On an update from before 0.7.0-alpha.12 it also turns an assignment of
    * `sourceReader` outside a channel's room (the root, the module room, another room) into one of
    * `dms:reader` of the same holder at the same room, then ends the old one; it holds every right
    * of `dms:reader` (`read` on documents, images, scan sources and binders at the root) because
-   * nobody grants more than they hold. Both stay declared until they are retired with `channelReader`.
+   * nobody grants more than they hold. Since 0.8.0-alpha.5 it also converts the assignments of
+   * `einvoiceReader`: at a channel's room with the kind its holder takes the seat
+   * `einvoiceProcessor` (seated by `system`), elsewhere it gets `readsEInvoices` at the same room,
+   * which needs the rights of that profile. Both stay declared until they are retired with `channelReader`.
    */
   { name: "readerGrantor", assign: "account",
-    selfService: "held only by the module's carrier, which ends the reader assignments of earlier versions in the upgrade hook once their holders hold the seat readers, and with their channel in deleteChannel",
+    selfService: "held only by the module's carrier, which ends the reader assignments of earlier versions in the upgrade hook once their holders hold the seat recipients, and with their channel in deleteChannel",
     rights: [
     { sign: "+", art: ["grant", "read"], types: ["base:Assignment"], room: "root" },
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"], room: "root" },
     { sign: "+", art: ["read"], types: ["base:Carrier", "base:Account", "base:Room"], room: "root" },
-    { sign: "+", art: ["read"], types: ["dms:ScanSource", "dms:Binder"], room: "root" } ] },
+    { sign: "+", art: ["read"], types: ["dms:ScanSource", "dms:Binder"], room: "root" },
+    /**
+     * since 0.8.0-alpha.5: the rights of `readsEInvoices`, so that the update can give the holder of
+     * an assignment of `einvoiceReader` outside a channel's room the same rights at the same room
+     * (nobody grants more than they hold); `read` on documents it holds above
+     */
+    { sign: "+", art: ["read", "write"], types: ["dms:EInvoicePending"], room: "root" },
+    { sign: "+", art: ["read"], types: ["dms:EInvoiceLog"], room: "root" } ] },
   /**
    * Only for the module's carrier `facets`: attaches `dms:Channel` to an object of another module
    * (`adoptChannel`, after its checks). The kernel lets only a reader of an object change its
@@ -374,7 +393,7 @@ export const profiles: ProfileDef[] = [
     { sign: "+", art: ["read"], types: ["*"], room: "root" },
     { sign: "+", art: ["create"], types: ["dms:Channel"], room: "root" } ] },
   /**
-   * The profile of the seat `readers` of a channel's room (kind `dms:channel`, since 0.8.0): reads
+   * The profile of the seat `recipients` of a channel's room (kind `dms:channel`, since 0.8.0): reads
    * the documents (with their images) of the channel and the channel itself, with its fault and
    * refused items, in the room of the seat. No fixed room: the seat gives it at its room. Seated
    * only by the module (`setChannelReaders`); an administrator may also assign it directly at a
@@ -386,12 +405,16 @@ export const profiles: ProfileDef[] = [
   { name: "readsChannel", rights: [
     { sign: "+", art: ["read"], types: ["dms:Document", "dms:Image", "dms:Channel", "dms:ChannelFault", "dms:RejectedCases"] } ] },
   /**
-   * The profile of the seat `einvoice` of a channel's room (since 0.8.0), for drones that read
+   * The profile of the seat `einvoiceProcessor` of a channel's room (since 0.8.0; up to
+   * 0.8.0-alpha.4 the seat `einvoice`), for drones that read
    * e-invoices: reads documents and their work type `dms:EInvoicePending`, through which they lock
    * a document (named filter `einvoice`) and report a failed attempt to the kernel (`write` on the
    * work type), and the last reading (`dms:EInvoiceLog`). Accounts only. Seated by whoever may
-   * grant at the room (a tenant administrator); also assigned directly, at the root room for every
-   * channel. Writes no document; the reading is closed through `finishEInvoice`.
+   * grant at the room (a tenant administrator). Also assigned directly at a room, with the room
+   * given: at the module room it reads the e-invoices of every channel the module made. Its rights
+   * name no room (a seat's profile may not), so an assignment without a room given
+   * (`profileRooms`, which `POST /v1/assignments` without `room` or with the root's id and
+   * `POST /v1/drones` make) acts nowhere and reads nothing.
    */
   { name: "readsEInvoices", assign: "account", rights: [
     { sign: "+", art: ["read"], types: ["dms:Document"] },
@@ -402,13 +425,18 @@ export const profiles: ProfileDef[] = [
 /**
  * The kind of the rooms the module makes for its channels (`createChannel`), since 0.8.0. Not a
  * folder: only the filing rule fills the room, and the channel's view shows its documents. Seats:
- * - `readers`: accounts and groups that read the channel (`readsChannel`), seated only by the
+ * - `recipients` (up to 0.8.0-alpha.4 `readers`): accounts and groups that read the channel
+ *   (`readsChannel`), seated only by the
  *   module through `setChannelReaders {room, seat, holder, change}`, which checks that the caller
  *   is a channel admin who may write the channel and reads the holder (`fill` governs seating
  *   only: an administrator who may grant memberships at the room unseats too, and a holder may
  *   leave); `channelReaders` of the channel shows them;
- * - `einvoice`: accounts of drones that read e-invoices (`readsEInvoices`), seated by whoever may
- *   grant at the room.
+ * - `einvoiceProcessor` (up to 0.8.0-alpha.4 `einvoice`): accounts of drones that read e-invoices
+ *   (`readsEInvoices`), seated by whoever may grant at the room.
+ * The former seats `readers` and `einvoice` stay declared, deprecated, for one version: the
+ * upgrade hook moves their holders to the new seats (and `upgradeStock`, step `catchUpSeats`, in
+ * rooms that were protected during the update); a holder the kernel would not seat stays and
+ * reads on through the former seat.
  * The upgrade hook `upgradeChannels` gives the rooms of the channels of earlier versions the kind,
  * once, and seats the readers of earlier versions (the holders of the assignments of
  * `channelReader`, and of `sourceReader` the module made, at the room; a link at `channelReaders`
@@ -420,10 +448,17 @@ export const roomKinds: RoomKindDef[] = [{
   title: { de: "Kanalraum", en: "Channel room" },
   serves: { type: "dms:Channel", via: "channelRoom" },
   seats: [
-    { name: "readers", title: { de: "Leser", en: "Readers" },
+    { name: "recipients", title: { de: "Empfänger", en: "Recipients" },
       profiles: ["readsChannel"], fill: "operation", operation: "dms:setChannelReaders",
-      operationTitle: { de: "Leser setzen", en: "Set readers" } },
-    { name: "einvoice", title: { de: "E-Rechnung", en: "E-invoices" },
+      operationTitle: { de: "Empfänger setzen", en: "Set recipients" } },
+    { name: "einvoiceProcessor", title: { de: "E-Rechnungs-Verarbeiter", en: "E-invoice processors" },
+      profiles: ["readsEInvoices"], fill: "grant" },
+    /** deprecated since 0.8.0-alpha.5, the former name of `recipients`: kept declared so that the update can move its holders (only the kernel ends a seat group, and a seat no longer declared cannot be unseated); `setChannelReaders` takes its name as an alias and seats `recipients`; goes in a later version */
+    { name: "readers", title: { de: "Leser (veraltet)", en: "Readers (deprecated)" },
+      profiles: ["readsChannel"], fill: "operation", operation: "dms:setChannelReaders",
+      operationTitle: { de: "Empfänger setzen", en: "Set recipients" } },
+    /** deprecated since 0.8.0-alpha.5, the former name of `einvoiceProcessor`, kept declared the same way: seat no one here */
+    { name: "einvoice", title: { de: "E-Rechnung (veraltet)", en: "E-invoices (deprecated)" },
       profiles: ["readsEInvoices"], fill: "grant" },
   ],
 }];
@@ -646,7 +681,7 @@ export const operations: OperationDef[] = [
    */
   { name: "upgradeChannels", hookOnly: true, impersonates: ["rooms", "readers"] },
   { name: "deleteChannel", impersonates: ["system", "readers"] },
-  /** the operation of the seat `readers` of a channel's room: seats and unseats as `system` */
+  /** the operation of the seat `recipients` of a channel's room: seats and unseats as `system` */
   { name: "setChannelReaders", impersonates: ["system"] },
   /** the upload into a binder: called by the kernel only, with the caller in the context */
   { name: "intoBinder", impersonates: ["system"], kernelOnly: true },
@@ -700,7 +735,7 @@ export const hooks: HookDef[] = [
    * carriers set them (in createChannel, adoptChannel and the upgrade), not every writer of channels.
    * The room's end is called `channelRoom`, not `room`: the kernel names a link hook's end by its
    * bare name, and a facet type carried by the same object (a scan source) has an end `room`.
-   * The readers (`channelReaders`) are derived from the seat `readers` of the room since 0.8.0;
+   * The readers (`channelReaders`) are derived from the seat `recipients` of the room since 0.8.0;
    * `setChannelReaders` holds the checks that the hooks on that end held up to 0.7.
    */
   { type: "dms:Channel", on: "create", phase: "before", op: "guardChannel" },

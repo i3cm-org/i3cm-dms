@@ -456,8 +456,9 @@ export class Image {
  * - `ingestTypes`, `ingestRooms`: what an ingester must be allowed to do to deliver into the
  *   channel: create an object of every type in `ingestTypes` (empty: `dms:Document`) in every room
  *   in `ingestRooms` (room ids; empty: `channelRoom`). No read right is needed. Set by `dms:adoptChannel`.
- * - `channelReaders` (read only since 0.8.0): the accounts and groups on the seat `readers` of the
- *   channel's room (kind `dms:channel`), derived by the kernel from the seat (`@seat`); the right
+ * - `channelReaders` (read only since 0.8.0): the accounts and groups on the seat `recipients` of
+ *   the channel's room (kind `dms:channel`; since 0.8.0-alpha.5, with those still on its former
+ *   name `readers`, which the update moves over), derived by the kernel from the seats (`@seat`); the right
  *   comes from the seat's profile `dms:readsChannel`. Seated and unseated through
  *   `dms:setChannelReaders`; a link or unlink is refused by the kernel (`attribute.derived`). At a
  *   channel whose room has no kind of `dms` (an adopted channel, a scan source of an earlier
@@ -514,7 +515,7 @@ export class Channel {
   ingestRooms?: string[];
   formerRooms?: string[];
   einvoiceDetection?: boolean;
-  @seat("channel", "readers") @weak channelReaders!: Ref<Carrier, "readableChannels">[];
+  @seat("channel", ["recipients", "readers"]) @weak channelReaders!: Ref<Carrier, "readableChannels">[];
   channelReleased!: Ref<Document, "releasedFrom", "0..1">[];
   @indexed state!: Enum<"active" | "paused" | "failing" | "retired">;
   failingSince?: DateTime;
@@ -574,8 +575,14 @@ export class RejectedCases {
  * No operation creates a scan source any more: a scanner is a channel of kind `scanner`
  * (`dms:createChannel`). The type has no default view (the view `sources` is gone); its channels
  * are found under `channels`. It goes in a later version, with `dms:Document.source`.
+ * Since 0.8.0-alpha.5 it no longer `@requires(Channel)`: a type with `@requires` is a facet, and
+ * the kernel counts neither a facet nor a type attached later (`dms:Channel`, attached by the
+ * upgrade) as an original type of an object, which deleting a whole needs (`delete` on `*` or on
+ * an original type the deleter reads). A channel made from a scan source of 0.5 had no original
+ * type then, and `deleteChannel` was refused. Every scan source that is not frozen carries
+ * `dms:Channel` since the upgrade to 0.6.
  */
-@ns("dms") @requires(Channel)
+@ns("dms")
 export class ScanSource {
   @indexed name!: string;
   location?: string;

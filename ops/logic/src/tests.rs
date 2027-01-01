@@ -388,9 +388,9 @@ fn profiles_have_no_conditions() {
         crate::PLACEHOLDER_ROOM
     )));
     // placeholder until the kernel tag with room kinds exists (see the comment in module.ts)
-    assert!(flat.contains(r#"version: "0.8.0-alpha.4", minKernel: "0.13.0-beta.6""#));
+    assert!(flat.contains(r#"version: "0.8.0-alpha.5", minKernel: "0.13.0-beta.6""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.8.0-alpha.4""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.8.0-alpha.5""#), "workspace version");
     // the profiles of seats name no fixed room and are no data profiles (the kernel refuses both
     // at a seat); the e-invoice seat takes accounts only
     let seat = &code[code.find(r#"name: "readsChannel""#).unwrap()..];
@@ -420,10 +420,18 @@ fn rooms_seats_and_folders_are_declared() {
         ),
         "{kinds}"
     );
-    assert!(kinds.contains(r#"{ name: "readers", title: { de: "Leser", en: "Readers" }, profiles: ["readsChannel"], fill: "operation", operation: "dms:setChannelReaders","#), "{kinds}");
+    assert!(kinds.contains(r#"{ name: "recipients", title: { de: "Empfänger", en: "Recipients" }, profiles: ["readsChannel"], fill: "operation", operation: "dms:setChannelReaders","#), "{kinds}");
     assert!(
         kinds.contains(
-            r#"{ name: "einvoice", title: { de: "E-Rechnung", en: "E-invoices" }, profiles: ["readsEInvoices"], fill: "grant" }"#
+            r#"{ name: "einvoiceProcessor", title: { de: "E-Rechnungs-Verarbeiter", en: "E-invoice processors" }, profiles: ["readsEInvoices"], fill: "grant" }"#
+        ),
+        "{kinds}"
+    );
+    // the former names stay declared, deprecated, for one version (the update moves their holders)
+    assert!(kinds.contains(r#"{ name: "readers", title: { de: "Leser (veraltet)", en: "Readers (deprecated)" }, profiles: ["readsChannel"], fill: "operation", operation: "dms:setChannelReaders","#), "{kinds}");
+    assert!(
+        kinds.contains(
+            r#"{ name: "einvoice", title: { de: "E-Rechnung (veraltet)", en: "E-invoices (deprecated)" }, profiles: ["readsEInvoices"], fill: "grant" }"#
         ),
         "{kinds}"
     );
@@ -441,7 +449,7 @@ fn rooms_seats_and_folders_are_declared() {
     assert!(!flat.contains("upgradeReaderAssignments"));
     assert_eq!(
         crate::seats::WHERE_READER_ASSIGNMENTS,
-        "profile in ('dms:channelReader', 'dms:sourceReader')"
+        "profile in ('dms:channelReader', 'dms:sourceReader', 'dms:einvoiceReader')"
     );
     // the kernel runs no hooks on `place` and `remove` yet (its module check refuses them): the
     // guard is written, but neither declared nor dispatched
@@ -459,7 +467,7 @@ fn rooms_seats_and_folders_are_declared() {
     let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
     assert!(keeper.contains(r#"{ sign: "+", art: ["grant"], types: ["base:GroupMembership"], room: "dms" }"#));
     let types = flat_of(include_str!("../../../i3cm/types/documents.ts"));
-    assert!(types.contains(r#"@seat("channel", "readers") @weak channelReaders!: Ref<Carrier, "readableChannels">[];"#));
+    assert!(types.contains(r#"@seat("channel", ["recipients", "readers"]) @weak channelReaders!: Ref<Carrier, "readableChannels">[];"#));
     assert!(
         types.contains("export class Binder extends Folder { description?: string; }"),
         "binder"

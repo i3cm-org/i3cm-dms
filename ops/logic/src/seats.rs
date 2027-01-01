@@ -1,9 +1,9 @@
 //! The readers of a channel as holders of a seat.
 //!
 //! The rooms the module makes for its channels have the kind `dms:channel` (`roomKinds` in
-//! `module.ts`) with two seats:
+//! `module.ts`) with two seats (named `readers` and `einvoice` up to 0.8.0-alpha.4):
 //!
-//! * `readers` (`fill: "operation"`, profile `dms:readsChannel`): accounts and groups that read the
+//! * `recipients` (`fill: "operation"`, profile `dms:readsChannel`): accounts and groups that read the
 //!   channel's documents. Only the module seats them (the kernel's `fill` governs seating; an
 //!   administrator with `grant` on `base:GroupMembership` there and a holder itself can unseat),
 //!   through
@@ -11,10 +11,17 @@
 //!   which the kernel's user interface calls the operation of a seat (`add` and `remove` are
 //!   accepted as the same). The kernel derives `dms:Channel.channelReaders` from
 //!   the holders (read only).
-//! * `einvoice` (`fill: "grant"`, profile `dms:readsEInvoices`): accounts of drones that read
-//!   e-invoices, seated by whoever may grant there (a tenant administrator); no code of the module.
+//! * `einvoiceProcessor` (`fill: "grant"`, profile `dms:readsEInvoices`): accounts of drones that
+//!   read e-invoices, seated by whoever may grant there (a tenant administrator); no code of the
+//!   module.
 //!
-//! `setChannelReaders` seats or unseats one holder at the seat `readers`, as the carrier `system`
+//! The former seats `readers` and `einvoice` stay declared, deprecated, in 0.8.0-alpha.5: the kernel
+//! refuses `unseat` at a seat the kind no longer declares, and only the kernel ends a seat group, so
+//! dropping them would leave their holders reading for good. The update moves their holders
+//! ([`move_seats`]); `setChannelReaders` takes `readers` as an alias of `recipients` and takes a
+//! holder it seats or unseats off the former seat in the same order. They go in a later version.
+//!
+//! `setChannelReaders` seats or unseats one holder at the seat `recipients`, as the carrier `system`
 //! (it holds `grant` on `base:GroupMembership` at the module room and the rights of the seat's
 //! profile), after the checks the hook on `channelReaders` made up to 0.7:
 //!
@@ -35,26 +42,30 @@
 //! always false for such a caller, so the third check answers `object.not_found` naming the holder
 //! (or the first `dms.channel_managed`, when the agent lacks `create@dms:Channel` at the module
 //! room); no order is sent. Seating a holder already seated, or unseating one not seated, writes
-//! nothing. The answer is `{channel, readers, readerCount}`: the channel, the holders of the seat
-//! after the change that the caller may read (`may-caller(holder, read)`), and the number of all
-//! its holders.
+//! nothing. The answer is `{channel, seat, recipients, recipientCount}`: the channel, the seat
+//! (`recipients`), the holders of both seats after the change that the caller may read
+//! (`may-caller(holder, read)`), and the number of all their holders; `readers` and `readerCount`
+//! repeat the last two under their names up to 0.8.0-alpha.4 (deprecated, for one version).
 
 use serde_json::{Value, json};
 
 use crate::channel::{channels_at, is_dms_room};
 use crate::view::{attribute, listed};
-use crate::{CHANNEL, Host, SEAT_READERS, bad_param, error, holders_of, module_room, not_found, required};
+use crate::{
+    CHANNEL, Host, SEAT_EINVOICE_PROCESSOR, SEAT_READERS, SEAT_RECIPIENTS, bad_param, error, holders_of, module_room, not_found, required,
+};
 
 pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<Value, String> {
     let room = required(params, "room", "give the id of the channel's room")?;
-    let seat = required(params, "seat", "give the seat: readers")?;
+    let seat = required(params, "seat", "give the seat: recipients")?;
     let holder = required(params, "holder", "give the id of the account or group")?;
     let change = required(params, "change", "give seat or unseat")?;
-    if seat != SEAT_READERS {
+    // `readers`, the former name of the seat (up to 0.8.0-alpha.4), is accepted for one version
+    if seat != SEAT_RECIPIENTS && seat != SEAT_READERS {
         return Err(bad_param(
             "seat",
-            "setChannelReaders seats only the readers",
-            "give seat readers; the seat einvoice is granted directly by an administrator",
+            "setChannelReaders seats only the recipients",
+            "give seat recipients (its former name readers is accepted in this version); the seat einvoiceProcessor is granted directly by an administrator",
         ));
     }
     let add = match change {
@@ -126,24 +137,47 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
     if !caller.may_caller(holder, "read")? {
         return Err(not_found(holder));
     }
-    let mut readers = holders_of(system, room, SEAT_READERS)?;
-    let seated = readers.iter().any(|h| h == holder);
+    // the seat `recipients` and its former name `readers`, whose holders the update moves over
+    // (one it has not moved yet, in a room protected during the update, still reads through it)
+    let mut recipients = holders_of(system, room, SEAT_RECIPIENTS)?;
+    let mut former = holders_of(system, room, SEAT_READERS)?;
+    let seated = recipients.iter().any(|h| h == holder);
+    let formerly = former.iter().any(|h| h == holder);
+    let mut ops = vec![];
     if add && !seated {
-        system.order(&json!([{ "op": "seat", "room": room, "seat": SEAT_READERS, "holder": holder }]))?;
-        readers.push(holder.to_string());
-    } else if !add && seated {
-        system.order(&json!([{ "op": "unseat", "room": room, "seat": SEAT_READERS, "holder": holder }]))?;
-        readers.retain(|h| h != holder);
+        ops.push(json!({ "op": "seat", "room": room, "seat": SEAT_RECIPIENTS, "holder": holder }));
+        recipients.push(holder.to_string());
+    }
+    if !add && seated {
+        ops.push(json!({ "op": "unseat", "room": room, "seat": SEAT_RECIPIENTS, "holder": holder }));
+        recipients.retain(|h| h != holder);
+    }
+    // seated at the new seat, or taken off: the former seat goes in the same order
+    if formerly {
+        ops.push(json!({ "op": "unseat", "room": room, "seat": SEAT_READERS, "holder": holder }));
+        former.retain(|h| h != holder);
+    }
+    if !ops.is_empty() {
+        system.order(&Value::Array(ops))?;
+    }
+    for h in former {
+        if !recipients.contains(&h) {
+            recipients.push(h);
+        }
     }
     // the holders the caller may read, and how many hold the seat in all
-    let total = readers.len();
+    let total = recipients.len();
     let mut shown = vec![];
-    for h in readers {
+    for h in recipients {
         if caller.may_caller(&h, "read")? {
             shown.push(h);
         }
     }
-    Ok(json!({ "channel": channel, "readers": shown, "readerCount": total }))
+    // `readers` and `readerCount`: the former names of `recipients` and `recipientCount`, kept for
+    // one version
+    Ok(
+        json!({ "channel": channel, "seat": SEAT_RECIPIENTS, "recipients": shown, "recipientCount": total, "readers": shown, "readerCount": total }),
+    )
 }
 
 fn managed(why: &str) -> String {
@@ -175,7 +209,13 @@ pub const SOURCE_READER: &str = "dms:sourceReader";
 pub const READER: &str = "dms:reader";
 /// The query over the assignments of both former reader profiles (`profile` is an indexed
 /// attribute of `base:Assignment`).
-pub const WHERE_READER_ASSIGNMENTS: &str = "profile in ('dms:channelReader', 'dms:sourceReader')";
+pub const WHERE_READER_ASSIGNMENTS: &str = "profile in ('dms:channelReader', 'dms:sourceReader', 'dms:einvoiceReader')";
+/// The profile of the drones that read e-invoices up to 0.8.0 (deprecated since 0.8.0, converted
+/// since 0.8.0-alpha.5): at a channel's room with the kind its holder takes the seat
+/// `einvoiceProcessor`, elsewhere it gets [`READS_EINVOICES`] at the same room.
+pub const EINVOICE_READER: &str = "dms:einvoiceReader";
+/// The profile of the seat `einvoiceProcessor`, also assigned directly.
+pub const READS_EINVOICES: &str = "dms:readsEInvoices";
 /// How many ids of kept holders and assignments the answer names at most.
 pub const MAX_KEPT_IDS: usize = 50;
 
@@ -201,12 +241,15 @@ pub enum Unfit {
     /// The account of another module's agent or drone (`origin` set): the kernel refuses a grant to
     /// it (`grant.agent_reserved`), so a source reader it holds is not converted.
     ModuleAgent,
+    /// A group at a seat for accounts only (`einvoiceProcessor`): the kernel refuses it
+    /// (`seat.holder_invalid`, reason `assign`).
+    Group,
 }
 
 /// What the upgrade hook did with the readers of earlier versions.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Former {
-    /// Holders seated at the seat `readers` (each once per room).
+    /// Holders seated at the seat `recipients` (each once per room).
     pub seated: u64,
     /// Former readers that held the seat already.
     pub present: u64,
@@ -294,6 +337,7 @@ impl Unfit {
             Unfit::SeatGroup => "seatGroup",
             Unfit::NotSeated => "notSeated",
             Unfit::ModuleAgent => "moduleAgent",
+            Unfit::Group => "group",
         }
     }
 }
@@ -393,12 +437,12 @@ fn any_attribute<'a>(view: &'a Value, name: &str) -> Option<&'a Value> {
         .find_map(|p| p.get("attributes").and_then(|a| a.get(name)).filter(|x| !x.is_null()))
 }
 
-/// Whether `holder`, read as `system`, can hold the seat `readers`, as the kernel checks a holder
+/// Whether `holder`, read as `system`, can hold the seat `recipients`, as the kernel checks a holder
 /// at a seat (`check_holder`), before the order: a carrier the module reads, an account or a group;
 /// a group no seat group; an account no delegated account (the account of an
 /// agent a person invited: an agent account that names its invitation at `delegation`, or one with
 /// a `sponsor` and no `origin`, which is how the kernel marks an invited agent; an account a module
-/// made has `origin` `module:…`). The seat `readers` is not `single` and its profile is no profile
+/// made has `origin` `module:…`). The seat `recipients` is not `single` and its profile is no profile
 /// for accounts, so groups pass. Beyond the kernel's check, an account not deactivated. A read
 /// that fails otherwise than with `object.not_found` is an error.
 ///
@@ -476,13 +520,14 @@ fn deactivated(accounts: &dyn Host, holder: &str) -> Result<bool, String> {
     Ok(attribute(&v, ACCOUNT, "deactivated").and_then(Value::as_bool) == Some(true))
 }
 
-/// The seat operations that seat `holders` at the seat `readers` of `room`, as the carrier
-/// `system` (seated: the holders the seat had before, extended with those planned): holders that
-/// do not fit ([`fit`]) are kept and noted, holders seated already are counted.
+/// The seat operations that seat `holders` at `seat` of `room`, as the carrier `system` (seated:
+/// the holders the seat had before, extended with those planned): holders that do not fit
+/// ([`fit`]) are kept and noted, holders seated already are counted.
 pub fn seat_ops(
     system: &dyn Host,
     accounts: &dyn Host,
     room: &str,
+    seat: &str,
     holders: &[String],
     seated: &mut Vec<String>,
     former: &mut Former,
@@ -497,7 +542,7 @@ pub fn seat_ops(
             former.keep(h, why, None);
             continue;
         }
-        ops.push(json!({ "op": "seat", "room": room, "seat": SEAT_READERS, "holder": h }));
+        ops.push(json!({ "op": "seat", "room": room, "seat": seat, "holder": h }));
         seated.push(h.clone());
         former.seated += 1;
     }
@@ -589,7 +634,7 @@ pub fn note_named(readers: &dyn Host, room: &str, named: &[String], sources: boo
 /// - its holder fits the seat ([`fit`]); one that does not is kept with its assignment and noted
 ///   by reason (`kept`, `keptHolders`, `keptAssignments`).
 ///
-/// Then its holder is seated at the seat `readers` of that room (unless it holds it already), in
+/// Then its holder is seated at the seat `recipients` of that room (unless it holds it already), in
 /// one order of the carrier `system` for the whole page; the seats' holders are read again after
 /// it, and only the assignments of holders the seat now names end, in one order of the carrier
 /// `readers`: a reader holds the seat before its former assignment ends, so it never loses access
@@ -651,17 +696,20 @@ pub fn former_page(
     let mut module: Option<String> = None;
     // per room: whether it is protected, asked once
     let mut protection: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
-    // per room: whether it takes seats, and its holders as planned so far
-    let mut rooms: std::collections::HashMap<String, Option<Vec<String>>> = std::collections::HashMap::new();
-    // the rooms that are no channel's, readable and not frozen: where a source reader becomes a reader
+    // per room: whether it takes seats (a channel's room with the kind)
+    let mut rooms: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    // per room and seat: its holders as planned so far
+    let mut holders: std::collections::HashMap<(String, &'static str), Vec<String>> = std::collections::HashMap::new();
+    // the rooms that are no channel's, readable and not frozen: where a source reader becomes a
+    // reader, and a former e-invoice reader holds `dms:readsEInvoices` directly
     let mut plain: std::collections::HashSet<String> = std::collections::HashSet::new();
     // the rooms of channels the module made that have no kind yet: neither of the above
     let mut waiting: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // the source readers to convert: assignment, room, holder
-    let mut convert: Vec<(String, String, String)> = vec![];
+    // the assignments to convert into a direct one: assignment, room, holder, new profile
+    let mut convert: Vec<(String, String, String, &'static str)> = vec![];
     let (mut seats, mut ends) = (vec![], vec![]);
-    // the holders this page seats, by room, and the assignments to end with their room and holder
-    let mut newly: Vec<(String, String)> = vec![];
+    // the holders this page seats, by room and seat
+    let mut newly: Vec<(String, &'static str, String)> = vec![];
     let mut stopped: Option<String> = None;
     for (i, id) in ids.iter().enumerate() {
         if i > 0 && late() {
@@ -670,9 +718,10 @@ pub fn former_page(
         }
         let Ok(v) = readers.get(id) else { continue };
         let profile = attribute(&v, ASSIGNMENT, "profile").and_then(Value::as_str).unwrap_or("");
-        if profile != CHANNEL_READER && profile != SOURCE_READER {
+        if profile != CHANNEL_READER && profile != SOURCE_READER && profile != EINVOICE_READER {
             continue;
         }
+        let einvoice = profile == EINVOICE_READER;
         let profile_rooms = attribute(&v, ASSIGNMENT, "profileRooms").and_then(Value::as_bool).unwrap_or(false);
         // exactly one room: an assignment at several rooms is left for an administrator
         let all_rooms = crate::view::rooms_of(&v);
@@ -683,7 +732,12 @@ pub fn former_page(
             continue;
         };
         let marked = deferred.marked.contains(id);
-        if !converts_profile(&v, sources || marked) || profile_rooms || crate::view::is_frozen(&v) {
+        let converts = if einvoice {
+            converts_einvoice(&v)
+        } else {
+            converts_profile(&v, sources || marked)
+        };
+        if !converts || profile_rooms || crate::view::is_frozen(&v) {
             former.left += 1;
             continue;
         }
@@ -706,7 +760,7 @@ pub fn former_page(
             }
             let module = module.as_deref().unwrap_or_default();
             // a channel the module made ([`crate::channel::is_dms_room`]) whose room has the kind:
-            // only such a room has the seat
+            // only such a room has the seats
             let (takes, other, kindless) = match system.get(&room) {
                 Ok(rv) => {
                     let kind = attribute(&rv, crate::ROOM, "kind")
@@ -745,14 +799,9 @@ pub fn former_page(
             if kindless {
                 waiting.insert(room.clone());
             }
-            let holders = if takes {
-                Some(holders_of(system, &room, SEAT_READERS)?)
-            } else {
-                None
-            };
-            rooms.insert(room.clone(), holders);
+            rooms.insert(room.clone(), takes);
         }
-        let Some(Some(seated)) = rooms.get_mut(&room) else {
+        if rooms.get(&room) != Some(&true) {
             // at a channel's room without its kind: left as it is, with its mark (a source reader
             // the update would convert gets one: only the update knows the version it came from)
             if waiting.contains(&room) {
@@ -765,78 +814,95 @@ pub fn former_page(
             // a source reader outside a channel's room read there up to 0.7.0-alpha.11 (at the
             // root: every document of the tenant); it becomes a reader at the same room when the
             // kernel would grant its holder the assignment ([`assignable`]; a deactivated account
-            // too, as no seat is involved), else it is kept with the reason
-            if profile == SOURCE_READER && plain.contains(&room) {
+            // too, as no seat is involved), else it is kept with the reason. A former e-invoice
+            // reader outside a channel's room (the root, the module room, an adopted channel's
+            // room) gets `dms:readsEInvoices` at the same room, the same rights
+            if (profile == SOURCE_READER || einvoice) && plain.contains(&room) {
                 // handled now: a mark it has goes (one left for another reason, such as a
                 // channel's room still without its kind, above, keeps it)
                 if marked {
                     deferred.settled.push(id.clone());
                 }
+                let target = if einvoice { READS_EINVOICES } else { READER };
                 match assignable(system, &holder)? {
-                    Ok(()) => convert.push((id.clone(), room, holder)),
-                    // the kernel would refuse the reader assignment (and with it the hook): kept,
-                    // with its reason, for an administrator
+                    Ok(()) => convert.push((id.clone(), room, holder, target)),
+                    // the kernel would refuse the assignment (and with it the hook): kept, with
+                    // its reason, for an administrator
                     Err(why) => former.keep(&holder, why, Some(id)),
                 }
             } else {
                 former.left += 1;
             }
             continue;
-        };
+        }
         if marked {
             deferred.settled.push(id.clone());
         }
-        if !seated.contains(&holder)
-            && let Err(why) = fit(system, readers, &holder)?
-        {
-            former.keep(&holder, why, Some(id));
-            continue;
+        // the seat of the profile: e-invoice readers at `einvoiceProcessor` (accounts only), the
+        // others at `recipients`
+        let seat = if einvoice { SEAT_EINVOICE_PROCESSOR } else { SEAT_RECIPIENTS };
+        let key = (room.clone(), seat);
+        if !holders.contains_key(&key) {
+            holders.insert(key.clone(), holders_of(system, &room, seat)?);
         }
-        let planned = seat_ops(system, readers, &room, std::slice::from_ref(&holder), seated, former)?;
+        let seated = holders.get_mut(&key).expect("read above");
+        if !seated.contains(&holder) {
+            let why = match fit(system, readers, &holder)? {
+                Ok(()) if einvoice && is_group(system, &holder)? => Err(Unfit::Group),
+                other => other,
+            };
+            if let Err(why) = why {
+                former.keep(&holder, why, Some(id));
+                continue;
+            }
+        }
+        let planned = seat_ops(system, readers, &room, seat, std::slice::from_ref(&holder), seated, former)?;
         if !planned.is_empty() {
-            newly.push((room.clone(), holder.clone()));
+            newly.push((room.clone(), seat, holder.clone()));
         }
         seats.extend(planned);
-        ends.push((id.clone(), room, holder));
+        ends.push((id.clone(), room, seat, holder));
     }
     if !seats.is_empty() {
         system.order(&Value::Array(seats))?;
     }
     // the seats' holders after the order: only an assignment whose holder the seat names ends
-    let mut now: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
-    for (room, _) in &newly {
-        if !now.contains_key(room) {
-            now.insert(room.clone(), holders_of(system, room, SEAT_READERS)?);
+    let mut now: std::collections::HashMap<(String, &'static str), Vec<String>> = std::collections::HashMap::new();
+    for (room, seat, _) in &newly {
+        let key = (room.clone(), *seat);
+        if !now.contains_key(&key) {
+            now.insert(key.clone(), holders_of(system, room, seat)?);
         }
     }
-    let holds = |room: &str, holder: &str| now.get(room).is_none_or(|h| h.iter().any(|x| x == holder));
-    for (room, holder) in &newly {
-        if !holds(room, holder) {
+    let holds =
+        |room: &str, seat: &'static str, holder: &str| now.get(&(room.to_string(), seat)).is_none_or(|h| h.iter().any(|x| x == holder));
+    for (room, seat, holder) in &newly {
+        if !holds(room, seat, holder) {
             former.seated = former.seated.saturating_sub(1);
         }
     }
     let mut end_ops = vec![];
-    // each reader assignment in an order of its own (the kernel's rule for assignments), before
-    // the source reader ends, so that its holder never loses access in between; one the holder
-    // holds already at the room is not made twice
-    let mut made: Vec<(String, String)> = vec![];
-    for (id, room, holder) in &convert {
-        if !made.iter().any(|(r, h)| r == room && h == holder) && !holds_reader(readers, holder, room)? {
+    // each new assignment in an order of its own (the kernel's rule for assignments), before the
+    // old one ends, so that its holder never loses access in between; one the holder holds
+    // already at the room is not made twice
+    let mut made: Vec<(String, String, &'static str)> = vec![];
+    for (id, room, holder, target) in &convert {
+        if !made.iter().any(|(r, h, t)| r == room && h == holder && t == target) && !holds_profile(readers, holder, room, target)? {
             let local = crate::local_ref(readers, "dms-reader", &[id]);
             readers.order(&json!([
-                { "op": "create", "ref": local, "room": room, "types": { "base:Assignment": { "profile": READER } } },
+                { "op": "create", "ref": local, "room": room, "types": { "base:Assignment": { "profile": target } } },
                 { "op": "link", "reference": "base:Assignment.holder", "from": local, "to": holder },
             ]))?;
         }
-        made.push((room.clone(), holder.clone()));
+        made.push((room.clone(), holder.clone(), target));
         end_ops.push(json!({ "op": "delete", "id": id }));
         former.converted += 1;
         if former.converted_assignments.len() < MAX_KEPT_IDS {
             former.converted_assignments.push(id.clone());
         }
     }
-    for (id, room, holder) in &ends {
-        if holds(room, holder) {
+    for (id, room, seat, holder) in &ends {
+        if holds(room, seat, holder) {
             end_ops.push(json!({ "op": "delete", "id": id }));
             former.ended += 1;
         } else {
@@ -849,10 +915,30 @@ pub fn former_page(
     Ok(stopped)
 }
 
-/// Whether `holder` holds an assignment of [`READER`] at `room` made by the module or by a person
-/// (not frozen, that room alone, no `profileRooms`), read as the carrier `readers` at the holder's end `assignments`; a holder
-/// the carrier does not read holds none it knows of.
-fn holds_reader(readers: &dyn Host, holder: &str, room: &str) -> Result<bool, String> {
+/// Whether an assignment of `dms:einvoiceReader` (its view `v`) is one the update converts: made
+/// by a person or by the module (no `origin`, or `module:dms`; the copy of an invited agent or a
+/// rule only its person, a tenant administrator or the kernel may end) and without a `mask` (a
+/// seat or a new assignment would give more than a masked one).
+fn converts_einvoice(v: &Value) -> bool {
+    let origin = attribute(v, ASSIGNMENT, "origin").and_then(Value::as_str).unwrap_or("");
+    let mask = attribute(v, ASSIGNMENT, "mask").and_then(Value::as_str).unwrap_or("");
+    (origin.is_empty() || origin == ORIGIN) && mask.is_empty()
+}
+
+/// Whether `holder`, read as `system`, is a group (the seat `einvoiceProcessor` takes accounts
+/// only: the kernel refuses a group there, `seat.holder_invalid` with reason `assign`).
+fn is_group(system: &dyn Host, holder: &str) -> Result<bool, String> {
+    match system.get(holder) {
+        Ok(v) => Ok(crate::view::type_names(&v).iter().any(|t| t == "base:Group")),
+        Err(e) if crate::is_not_found(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `holder` holds an assignment of `profile` at `room` made by the module or by a person
+/// (not frozen, that room alone, no `profileRooms`, no mask), read as the carrier `readers` at the
+/// holder's end `assignments`; a holder the carrier does not read holds none it knows of.
+fn holds_profile(readers: &dyn Host, holder: &str, room: &str, profile: &str) -> Result<bool, String> {
     let v = match readers.get(holder) {
         Ok(v) => v,
         Err(e) if crate::is_not_found(&e) => return Ok(false),
@@ -863,9 +949,10 @@ fn holds_reader(readers: &dyn Host, holder: &str, room: &str) -> Result<bool, St
         let origin = attribute(&av, ASSIGNMENT, "origin").and_then(Value::as_str).unwrap_or("");
         // made by the module or by a person: one of a rule or an invited agent's copy may end
         // without the module
-        if attribute(&av, ASSIGNMENT, "profile").and_then(Value::as_str) == Some(READER)
+        if attribute(&av, ASSIGNMENT, "profile").and_then(Value::as_str) == Some(profile)
             && (origin.is_empty() || origin == ORIGIN)
             && !attribute(&av, ASSIGNMENT, "profileRooms").and_then(Value::as_bool).unwrap_or(false)
+            && attribute(&av, ASSIGNMENT, "mask").and_then(Value::as_str).is_none_or(str::is_empty)
             && !crate::view::is_frozen(&av)
             && crate::view::rooms_of(&av) == [room.to_string()]
         {
@@ -873,6 +960,97 @@ fn holds_reader(readers: &dyn Host, holder: &str, room: &str) -> Result<bool, St
         }
     }
     Ok(false)
+}
+
+/// What moving the holders of the renamed seats did ([`move_seats`], since 0.8.0-alpha.5).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SeatMoves {
+    /// Holders moved from a former seat to its new one (seated there first, in the same order).
+    pub moved: u64,
+    /// Holders left at the former seat, by reason ([`Unfit`]): they keep reading through it.
+    pub kept: std::collections::BTreeMap<String, u64>,
+    /// Channel rooms passed over because they are protected: moved by `upgradeStock` once the
+    /// protection is lifted (step `catchUpSeats`).
+    pub protected: u64,
+}
+
+impl SeatMoves {
+    pub fn to_json(&self) -> Value {
+        json!({ "moved": self.moved, "kept": self.kept, "protected": self.protected })
+    }
+    pub fn from_json(v: &Value) -> SeatMoves {
+        SeatMoves {
+            moved: v.get("moved").and_then(Value::as_u64).unwrap_or(0),
+            kept: v
+                .get("kept")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, x)| x.as_u64().map(|x| (k.clone(), x)))
+                .collect(),
+            protected: v.get("protected").and_then(Value::as_u64).unwrap_or(0),
+        }
+    }
+    /// Whether anything was moved or is still to move.
+    pub fn is_empty(&self) -> bool {
+        *self == SeatMoves::default()
+    }
+}
+
+/// Moves the holders of the seats renamed in 0.8.0-alpha.5 ([`crate::RENAMED_SEATS`]: `readers`
+/// to `recipients`, `einvoice` to `einvoiceProcessor`) at the channel room `room` (kind
+/// `dms:channel`), as the carrier `system`, in one order: each holder is seated at the new seat
+/// and unseated from the former one in the same order, so it never loses reading; one seated at
+/// both already only leaves the former. A holder the kernel would not seat ([`fit`]; a group at
+/// `einvoiceProcessor`, which takes accounts only) stays at the former seat, which the module keeps
+/// declared, and reads on through it (counted in `kept`). A protected room is passed over
+/// (`protected`): the kernel refuses every change of seating there, and a refusal would take back
+/// the whole order. `accounts` reads whether an account is deactivated.
+///
+/// The kernel moves no seat itself and lets nobody but itself end a seat group: the module keeps
+/// the former seats declared (deprecated) so that they can still be unseated, and seats nobody
+/// there. No assignment moves: seating is a membership of the kernel's seat group, which holds
+/// the seat's profile, so `assignment-move` has nothing to do here.
+pub fn move_seats(system: &dyn Host, accounts: &dyn Host, room: &str, moves: &mut SeatMoves) -> Result<(), String> {
+    let mut plan: Vec<(&str, &str, Vec<String>)> = vec![];
+    for (old, new) in crate::RENAMED_SEATS {
+        let former = holders_of(system, room, old)?;
+        if !former.is_empty() {
+            plan.push((old, new, former));
+        }
+    }
+    if plan.is_empty() {
+        return Ok(());
+    }
+    if crate::protection::protected_by(&[system, accounts], room)?.is_some() {
+        moves.protected += 1;
+        return Ok(());
+    }
+    let mut ops = vec![];
+    let mut moved = 0;
+    for (old, new, former) in plan {
+        let current = holders_of(system, room, new)?;
+        for h in former {
+            if !current.contains(&h) {
+                let why = match fit(system, accounts, &h)? {
+                    Ok(()) if new == SEAT_EINVOICE_PROCESSOR && is_group(system, &h)? => Err(Unfit::Group),
+                    other => other,
+                };
+                if let Err(why) = why {
+                    *moves.kept.entry(why.key().to_string()).or_default() += 1;
+                    continue;
+                }
+                ops.push(json!({ "op": "seat", "room": room, "seat": new, "holder": h }));
+            }
+            ops.push(json!({ "op": "unseat", "room": room, "seat": old, "holder": h }));
+            moved += 1;
+        }
+    }
+    if !ops.is_empty() {
+        system.order(&Value::Array(ops))?;
+    }
+    moves.moved += moved;
+    Ok(())
 }
 
 /// At most this many assignments at a room [`module_assignments_at`] reads (one page of the kernel).

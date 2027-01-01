@@ -41,10 +41,12 @@
 //!    written where it differs or is missing (also at frozen documents: a derived text).
 //!
 //!    Between steps 4 and 5 (since 0.8.0-alpha.4, only with the carrier `readers`), the update is
-//!    caught up ([`Step::CatchUpChannels`], [`Step::CatchUpReaders`]): what the update hook
-//!    passed over in protected rooms, once the protection is lifted. Scan sources become
-//!    channels, and the reader assignments of earlier versions are converted as the hook converts
-//!    them (see [`crate::channel::upgrade_channels`]); answered in `caughtUp` as counts.
+//!    caught up ([`Step::CatchUpChannels`], [`Step::CatchUpSeats`], [`Step::CatchUpReaders`]):
+//!    what the update hook passed over in protected rooms, once the protection is lifted. Scan
+//!    sources become channels, the holders of the seats renamed in 0.8.0-alpha.5 move to the new
+//!    seats (since 0.8.0-alpha.5), and the reader assignments
+//!    of earlier versions are converted as the hook converts them (see
+//!    [`crate::channel::upgrade_channels`]); answered in `caughtUp` as counts.
 //! 5. **Channels** ([`Step::Channels`], since 0.6.0): each document with `source` and without
 //!    `channel` that is not frozen gets `channel` set to its source, which is the same object since
 //!    the module's lifecycle hook made every scan source a channel. A source that is no channel (a
@@ -419,6 +421,7 @@ pub enum Step {
     MissingRecords,
     Mdplain,
     CatchUpChannels,
+    CatchUpSeats,
     CatchUpReaders,
     Channels,
     Rooms,
@@ -441,7 +444,7 @@ pub enum Step {
 }
 
 impl Step {
-    pub const ALL: [Step; 26] = [
+    pub const ALL: [Step; 27] = [
         Step::ClearFailures,
         Step::RenderRecords,
         Step::UnpackAttempts,
@@ -449,6 +452,7 @@ impl Step {
         Step::MissingRecords,
         Step::Mdplain,
         Step::CatchUpChannels,
+        Step::CatchUpSeats,
         Step::CatchUpReaders,
         Step::Channels,
         Step::Rooms,
@@ -483,6 +487,7 @@ impl Step {
             Step::UnpackLogs => "unpackLogs",
             Step::Mdplain => "mdplain",
             Step::CatchUpChannels => "catchUpChannels",
+            Step::CatchUpSeats => "catchUpSeats",
             Step::CatchUpReaders => "catchUpReaders",
             Step::Channels => "channels",
             Step::Rooms => "rooms",
@@ -535,6 +540,7 @@ impl Step {
             Step::Mdplain => (DOCUMENT, Some("@dms:upgradeMdplain")),
             // every scan source: the step passes over those that are channels
             Step::CatchUpChannels => (crate::SCAN_SOURCE, None),
+            Step::CatchUpSeats => (CHANNEL, None),
             // the reader assignments of earlier versions, read as the carrier `readers`
             Step::CatchUpReaders => (crate::seats::ASSIGNMENT, Some(crate::seats::WHERE_READER_ASSIGNMENTS)),
             Step::Channels => (DOCUMENT, Some("@dms:upgradeChannel")),
@@ -750,7 +756,7 @@ impl Cursor {
         if step == Step::ClearFailures || step == Step::Report {
             return true;
         }
-        if matches!(step, Step::CatchUpChannels | Step::CatchUpReaders) && !self.readers {
+        if matches!(step, Step::CatchUpChannels | Step::CatchUpSeats | Step::CatchUpReaders) && !self.readers {
             return false;
         }
         (self.only.is_empty() || self.only.contains(&step)) && !self.skip.contains(&step)
@@ -1473,6 +1479,8 @@ pub struct Report {
     pub caught_readers: crate::seats::Former,
     /// Marks of the update it deleted: of assignments converted, kept for their holder, or gone.
     pub caught_marks: u64,
+    /// What the step `catchUpSeats` did in this call (since 0.8.0-alpha.5).
+    pub caught_seats: crate::seats::SeatMoves,
 }
 
 impl Report {
@@ -1542,12 +1550,13 @@ impl Report {
         // 0.8.0-alpha.4), as counts: a tenant whose assignments are only left for good does not
         // get it on every run
         let r = &self.caught_readers;
-        let changed = self.caught_channels + self.caught_marks + r.seated + r.ended + r.converted;
-        let pending = self.caught_protected + r.protected + r.protected_unrecorded + r.waiting + r.marks_referenced;
+        let changed = self.caught_channels + self.caught_marks + self.caught_seats.moved + r.seated + r.ended + r.converted;
+        let pending =
+            self.caught_protected + self.caught_seats.protected + r.protected + r.protected_unrecorded + r.waiting + r.marks_referenced;
         if changed + pending > 0 {
             v["caughtUp"] = json!({
                 "channels": self.caught_channels, "protected": self.caught_protected,
-                "readers": r.counts_json(), "marks": self.caught_marks,
+                "readers": r.counts_json(), "marks": self.caught_marks, "seats": self.caught_seats.to_json(),
             });
         }
         if !self.failed_ids.is_empty() {
@@ -1968,7 +1977,7 @@ pub fn upgrade_stock_with(
             ));
         }
     };
-    let steps_hint = "give a step name or a list of them (renderRecords, unpackRecords, missingRecords, mdplain, catchUpChannels, catchUpReaders, channels, rooms, movedDocuments, movedChannels, inputSha256, contentHash, contentPending, channelFaults, tasks, archiveHashes, openRuns, unpackPending, unpackLogs, or a single step of a group), or leave it out";
+    let steps_hint = "give a step name or a list of them (renderRecords, unpackRecords, missingRecords, mdplain, catchUpChannels, catchUpSeats, catchUpReaders, channels, rooms, movedDocuments, movedChannels, inputSha256, contentHash, contentPending, channelFaults, tasks, archiveHashes, openRuns, unpackPending, unpackLogs, or a single step of a group), or leave it out";
     let mut skip = match params.get("skip") {
         None | Some(Value::Null) => vec![],
         Some(v) => option_steps(v).ok_or_else(|| bad_param("skip", "not a step or a list of steps", steps_hint))?,
@@ -2027,7 +2036,7 @@ pub fn upgrade_stock_with(
     // without the carrier `readers` the steps that catch up the update are left out
     let mut cursor = cursor;
     cursor.readers = readers.is_some();
-    if !cursor.readers && matches!(cursor.step, Step::CatchUpChannels | Step::CatchUpReaders) {
+    if !cursor.readers && matches!(cursor.step, Step::CatchUpChannels | Step::CatchUpSeats | Step::CatchUpReaders) {
         // a mark still to write goes along while the object to stop at does
         let failure = cursor.failure.take();
         cursor = cursor.advance(cursor.next_step().unwrap_or(Step::Report));
@@ -2802,6 +2811,7 @@ fn handle(
         Step::OpenRuns | Step::UnpackPending | Step::UnpackLogs => unpack_types(system, run, step, id, &view).map(|s| (0, s)),
         Step::Mdplain => mdplain(system, run, id, &view).map(|b| (b, false)),
         Step::CatchUpChannels => catch_up_channel(system, run, id, &view).map(|_| (0, false)),
+        Step::CatchUpSeats => catch_up_seats(system, readers.unwrap_or(system), run, &view).map(|_| (0, false)),
         Step::Channels => channel_link(system, run, id, &view).map(|s| (0, s)),
         Step::Rooms => room_step(system, run, id, &view).map(|s| (0, s)),
         Step::MovedDocuments => moved_document_step(system, run, id, &view).map(|s| (0, s)),
@@ -2816,6 +2826,34 @@ fn handle(
         }
         Step::ClearFailures | Step::CatchUpReaders | Step::Report => Ok((0, false)),
     }
+}
+
+/// The step `catchUpSeats` (since 0.8.0-alpha.5): at the room of a channel the module made that has
+/// the kind, the holders of the renamed seats move to the new ones, as the update hook moves them
+/// ([`crate::seats::move_seats`]): what the hook passed over in a protected room, once the
+/// protection is lifted. A room still protected is counted (`caughtUp.seats.protected`). A write
+/// that fails anyway fails the channel as in every step.
+fn catch_up_seats(system: &dyn Host, accounts: &dyn Host, run: &mut Run, view: &Value) -> Result<(), String> {
+    let Some(room) = crate::channel::Channel::of(view).and_then(|c| c.room) else {
+        return Ok(());
+    };
+    if !crate::channel::is_dms_room(system, &room) {
+        return Ok(());
+    }
+    let rv = match system.get(&room) {
+        Ok(v) => v,
+        Err(e) if is_not_found(&e) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if attribute(&rv, crate::ROOM, "kind").and_then(Value::as_str) != Some(crate::KIND_CHANNEL) {
+        return Ok(());
+    }
+    let before = run.report.caught_seats.moved;
+    crate::seats::move_seats(system, accounts, &room, &mut run.report.caught_seats)?;
+    if run.report.caught_seats.moved > before {
+        run.moved += 1;
+    }
+    Ok(())
 }
 
 /// The step `catchUpChannels` (since 0.8.0-alpha.4): a scan source the update hook passed over

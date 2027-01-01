@@ -1838,7 +1838,7 @@ pub fn dms_room_checked(host: &dyn Host, room: &str) -> Result<bool, String> {
 /// `dms:Document.channel`, the deprecated `dms:Document.source` and `dms:Channel.channelReleased`
 /// (at both its ends; only the module's carriers), and the delete of a channel the module made
 /// (only through `deleteChannel`). The readers (`channelReaders`) are derived by the kernel from
-/// the seat `readers` of the channel's room since 0.8.0: writing them is the kernel's refusal
+/// the seat `recipients` of the channel's room since 0.8.0: writing them is the kernel's refusal
 /// (`attribute.derived`), and `setChannelReaders` holds the checks.
 ///
 /// A link that would give an end that takes one target a second one is refused ([`one_target`]) for
@@ -2154,12 +2154,18 @@ impl Kinds {
 ///    granted nothing under 0.7, only an assignment did. Those that hold no reader assignment of
 ///    their own at the room (as phase 3 converts it) are named in the answer (`named`,
 ///    `namedHolders`) for an administrator; the former list is unlinked as the carrier `system`.
+///    Since 0.8.0-alpha.5 the same phase moves the holders of the renamed seats at a room that has
+///    the kind already (`readers` to `recipients`, `einvoice` to `einvoiceProcessor`,
+///    [`crate::seats::move_seats`]; counted in `seats`).
 /// 3. `readers` (since 0.8.0): every live assignment of `dms:channelReader` (made by the module or
 ///    by a person) or, on an update from a version before 0.7.0-alpha.12, of `dms:sourceReader`
 ///    (made by the module or by a person; the profile has had no rights since) at the one room of
-///    a channel the module made: its holder is seated, then the assignment ends
+///    a channel the module made: its holder is seated at `recipients`, then the assignment ends
 ///    ([`crate::seats::former_assignments`]); the holder holds the seat before its former
-///    assignment ends, so no reader loses access in between.
+///    assignment ends, so no reader loses access in between. Since 0.8.0-alpha.5 also every
+///    assignment of `dms:einvoiceReader` made by a person or the module, without a mask: at a
+///    channel's room with the kind its holder takes the seat `einvoiceProcessor`, elsewhere it
+///    gets `dms:readsEInvoices` at the same room (the same rights), then it ends.
 ///
 /// The update keeps who reads: nobody loses reading through the seat, nobody gains it there. A
 /// `dms:sourceReader` outside a channel's room (on an update from before 0.7.0-alpha.12) becomes
@@ -2203,6 +2209,10 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
         .and_then(|s| s.get("readers"))
         .map(crate::seats::Former::from_json)
         .unwrap_or_default();
+    let mut seats = state
+        .and_then(|s| s.get("seats"))
+        .map(crate::seats::SeatMoves::from_json)
+        .unwrap_or_default();
     let after = state.and_then(|s| s.get("after")).and_then(Value::as_str);
     let phase = state.and_then(|s| s.get("phase")).and_then(Value::as_str).unwrap_or("");
     let sources = converts_source_readers(params);
@@ -2216,7 +2226,7 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
                 .is_some_and(|n| n.saturating_sub(b) >= crate::upgrade::SECTION_MILLIS)
         })
     };
-    let counts = |done: &Adopted, kinds: &Kinds, former: &crate::seats::Former| json!({ "channels": done.to_json(), "kinds": kinds.to_json(), "readers": former.to_json() });
+    let counts = |done: &Adopted, kinds: &Kinds, former: &crate::seats::Former, seats: &crate::seats::SeatMoves| json!({ "channels": done.to_json(), "kinds": kinds.to_json(), "seats": seats.to_json(), "readers": former.to_json() });
     let mut q = json!({ "limit": PAGE });
     if let Some(a) = after {
         q["after"] = json!(a);
@@ -2251,7 +2261,7 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
             }
         }
         if let Some(n) = page.get("next").and_then(Value::as_str) {
-            let mut out = counts(&done, &kinds, &former);
+            let mut out = counts(&done, &kinds, &former, &seats);
             out["more"] = json!(true);
             out["state"] = json!({ "after": n, "channels": done.to_json() });
             return Ok(out);
@@ -2282,6 +2292,9 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
             match attribute(&rv, ROOM, "kind").and_then(Value::as_str).filter(|k| !k.is_empty()) {
                 Some(KIND_CHANNEL) => {
                     kinds.present += 1;
+                    // the holders of the seats renamed in 0.8.0-alpha.5 move to the new seats
+                    // (a protected room is passed over and counted, never a failed hook)
+                    crate::seats::move_seats(system, readers, &room, &mut seats)?;
                     // a former list of a scan source left from an earlier run: noted and unlinked,
                     // unless a room of the channel is protected (the list grants nothing; the next
                     // run unlinks it; the room has its kind, so it counts as present only)
@@ -2319,20 +2332,18 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
             }
         }
         if let Some(n) = stopped.or_else(|| page.get("next").and_then(Value::as_str).map(String::from)) {
-            let mut out = counts(&done, &kinds, &former);
+            let mut out = counts(&done, &kinds, &former, &seats);
             out["more"] = json!(true);
-            out["state"] =
-                json!({ "phase": "kinds", "after": n, "channels": done.to_json(), "kinds": kinds.to_json(), "readers": former.to_json() });
+            out["state"] = json!({ "phase": "kinds", "after": n, "channels": done.to_json(), "kinds": kinds.to_json(), "seats": seats.to_json(), "readers": former.to_json() });
             return Ok(out);
         }
     }
     let after = if phase == "readers" { after } else { None };
     let next = crate::seats::former_section(system, readers, after, UPGRADE_PAGE, &late, sources, true, &mut former)?;
-    let mut out = counts(&done, &kinds, &former);
+    let mut out = counts(&done, &kinds, &former, &seats);
     if let Some(n) = next {
         out["more"] = json!(true);
-        out["state"] =
-            json!({ "phase": "readers", "after": n, "channels": done.to_json(), "kinds": kinds.to_json(), "readers": former.to_json() });
+        out["state"] = json!({ "phase": "readers", "after": n, "channels": done.to_json(), "kinds": kinds.to_json(), "seats": seats.to_json(), "readers": former.to_json() });
     }
     Ok(out)
 }
@@ -2388,7 +2399,7 @@ fn version_below_0_7_alpha_12(version: &str) -> bool {
 /// A refusal of the kernel while seating the readers of a channel's room, with the room named.
 fn naming_seat(e: String, room: &str) -> String {
     let mut v: Value = serde_json::from_str(&e).unwrap_or_else(|_| json!({ "error_id": "dms.upgrade_object_failed", "description": e }));
-    let hint = "the readers of earlier versions could not be seated at the seat readers of the channel's room; an administrator ends the assignment of dms:channelReader of the holder the kernel names (or seats the holders with dms:setChannelReaders), then the module is updated again";
+    let hint = "the readers of earlier versions could not be seated at the seat recipients of the channel's room; an administrator ends the former assignment of the holder the kernel names (or seats the holder with dms:setChannelReaders), then the module is updated again";
     if !v["params"].is_object() {
         v["params"] = json!({});
     }

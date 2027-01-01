@@ -224,7 +224,7 @@ pub fn finish_einvoice(caller: &dyn Host, system: &dyn Host, params: &Value, now
         error(
             "rights.denied",
             "reading e-invoices needs the right to write dms:EInvoicePending on the document",
-            json!({ "id": id, "hint": "use the account of a drone with the profile dms:einvoiceReader" }),
+            json!({ "id": id, "hint": "use the account of a drone seated at the seat einvoiceProcessor of the channel's room, or one with the profile dms:readsEInvoices assigned at a room above the document" }),
         )
     };
     // the right on the work type, asked while the document carries it (the kernel answers a right
