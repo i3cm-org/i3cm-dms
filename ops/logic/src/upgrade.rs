@@ -39,11 +39,12 @@
 //!    reads every document with content once in this step.
 //! 4. **`mdplain`** ([`Step::Mdplain`]): each document with `md` gets `mdplain` cut again and
 //!    written where it differs or is missing (also at frozen documents: a derived text).
-//! 4a. **The update caught up** ([`Step::CatchUpChannels`], [`Step::CatchUpReaders`], since
-//!    0.8.0-alpha.4, only with the carrier `readers`): what the update hook passed over in
-//!    protected rooms, once the protection is lifted: scan sources become channels, and the reader
-//!    assignments of earlier versions are converted as the hook converts them (see
-//!    [`crate::channel::upgrade_channels`]); answered in `caughtUp` as counts.
+//!
+//!    Between steps 4 and 5 (since 0.8.0-alpha.4, only with the carrier `readers`), the update is
+//!    caught up ([`Step::CatchUpChannels`], [`Step::CatchUpReaders`]): what the update hook
+//!    passed over in protected rooms, once the protection is lifted. Scan sources become
+//!    channels, and the reader assignments of earlier versions are converted as the hook converts
+//!    them (see [`crate::channel::upgrade_channels`]); answered in `caughtUp` as counts.
 //! 5. **Channels** ([`Step::Channels`], since 0.6.0): each document with `source` and without
 //!    `channel` that is not frozen gets `channel` set to its source, which is the same object since
 //!    the module's lifecycle hook made every scan source a channel. A source that is no channel (a
