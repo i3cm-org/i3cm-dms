@@ -73,7 +73,7 @@ pub fn on_gone(system: &dyn Host, params: &Value) -> Result<Value, String> {
     for m in crate::records::find_marks(system, UPGRADE_FAILURE, id)? {
         ops.extend(read_delete_ops(system, &m)?);
     }
-    let (mut ops, referenced) = guard(system, ops);
+    let (mut ops, referenced) = guard(system, ops)?;
     // a referenced object stays; its link to the deleted document is ended only where the kernel
     // did not end it already
     for o in referenced.ids() {

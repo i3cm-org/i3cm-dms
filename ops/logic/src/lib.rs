@@ -743,6 +743,29 @@ pub(crate) fn is_not_found(e: &str) -> bool {
     error_id(e).as_deref() == Some("object.not_found")
 }
 
+/// Whether a kernel error ends the order for good: a failure in the database aborts its transaction,
+/// and every further read or write of the order fails as well (`order.aborted`), so the module
+/// passes such an error on instead of going on. The kernel names them: `order.retry` (a lock wait
+/// that ran out, a deadlock), `order.aborted`, `value.not_unique`, `value.reserved`,
+/// `config.exists`, `tx.unsupported`, `module.timeout`, and `internal` (with `sqlstate`, or a
+/// connection that failed). Refusals of the kernel's checks (`object.not_found`, `rights.denied`,
+/// `room.protected`, a filter refused) abort nothing.
+pub(crate) fn aborts(e: &str) -> bool {
+    matches!(
+        error_id(e).as_deref(),
+        Some(
+            "order.retry"
+                | "order.aborted"
+                | "value.not_unique"
+                | "value.reserved"
+                | "config.exists"
+                | "tx.unsupported"
+                | "module.timeout"
+                | "internal"
+        )
+    )
+}
+
 /// Whether the caller is a clerk in `room`. At a room the kernel answers only `create@ns:Type`, and
 /// of the module's profiles only `dms:clerk` may create binders, so the question is
 /// `create@dms:Binder` (not `create@dms:Document`, which importers have as well). The one place for

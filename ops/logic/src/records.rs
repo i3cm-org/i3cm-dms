@@ -644,7 +644,7 @@ pub fn settle_ops(system: &dyn Host, id: &str, caught: &[&str]) -> Result<(Vec<V
     }
     // a record a live reference points at stays, and so does the mark
     let ids: Vec<String> = deletes.iter().map(|(r, _)| r.clone()).collect();
-    done.referenced = crate::blocked::among(system, &ids);
+    done.referenced = crate::blocked::among(system, &ids)?;
     for (r, rv) in &deletes {
         if done.referenced.contains(r) {
             in_step = false;
@@ -881,7 +881,7 @@ pub fn drop_extra_records(system: &dyn Host, state: &RecordState) -> Result<(), 
 /// `ops` in one order as `system`, without the deletions live references stand in the way of
 /// ([`crate::blocked::guard`]), which it returns.
 fn order(system: &dyn Host, ops: Vec<Value>) -> Result<crate::blocked::Blocked, String> {
-    let (ops, referenced) = crate::blocked::guard(system, ops);
+    let (ops, referenced) = crate::blocked::guard(system, ops)?;
     if !ops.is_empty() {
         system.order(&Value::Array(ops))?;
     }

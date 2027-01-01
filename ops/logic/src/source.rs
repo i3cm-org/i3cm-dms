@@ -259,7 +259,7 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, readers: &dyn Host, 
     // live references to the channel or its room would make the kernel refuse the whole order:
     // asked first, and answered as the module's error with their number
     let asked: Vec<String> = std::iter::once(id.to_string()).chain(room.clone()).collect();
-    if let Some(references) = crate::blocked::referrers(caller, system, &asked) {
+    if let Some(references) = crate::blocked::referrers(caller, system, &asked)? {
         return Err(crate::blocked::referenced_error(
             id,
             &references,

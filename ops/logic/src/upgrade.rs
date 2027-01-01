@@ -2489,7 +2489,7 @@ fn clear_mark(system: &dyn Host, run: &mut Run, mark: &str) -> Result<(), String
 /// `ops` in one order as `system`, without the deletions live references stand in the way of
 /// ([`crate::blocked::guard`]; counted in `referenced`); whether anything was deleted.
 fn delete_unreferenced(system: &dyn Host, run: &mut Run, ops: Vec<Value>) -> Result<bool, String> {
-    let (ops, referenced) = crate::blocked::guard(system, ops);
+    let (ops, referenced) = crate::blocked::guard(system, ops)?;
     run.report.referenced.extend(referenced);
     let deletes = task::deletions(&ops) > 0;
     if !ops.is_empty() {
@@ -3447,7 +3447,7 @@ fn unpack_types(system: &dyn Host, run: &mut Run, step: Step, record: &str, rv: 
         run.defer = true;
         return Ok(false);
     }
-    let held = crate::blocked::among(system, &[record.to_string()]);
+    let held = crate::blocked::among(system, &[record.to_string()])?;
     if held.items.is_empty() && !held.unsure.is_empty() && run.section_used > 0 {
         run.report.types_records -= 1;
         run.defer = true;

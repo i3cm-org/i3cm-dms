@@ -29,6 +29,11 @@
 //! * **Other refusals.** When the first question of a batch is refused for another reason
 //!   (`object.frozen`, `room.not_empty`, `object.not_found`, `blockers.unavailable`, …), nothing is
 //!   left out: the delete goes as before and the kernel decides.
+//! * **Failed reads.** A read on the way (the document a record points at, a whole above a part)
+//!   that fails with anything but `object.not_found`, and a question that fails so that the
+//!   database aborted the order ([`crate::aborts`]), end the call with that error: the order cannot
+//!   go on after such a failure (the kernel ends it with `order.aborted`), and the caller learns the
+//!   real cause instead.
 //!
 //! The answer of an operation names the objects left out as `referenced: {count, items: [{id}],
 //! moreHidden?, more?}` ([`Blocked::answer`]): `count` the referenced objects the caller may read,
@@ -165,17 +170,19 @@ impl Blocked {
 /// with content, or to one the carrier cannot read any more (it reads every live document: one
 /// deleted earlier in the same order, whose hook has yet to run), which go with their document in
 /// the same order (`onGone`). A live document without content keeps its records: they count.
-fn own(system: &dyn Host, b: &Value) -> bool {
+/// A read that fails with anything but `object.not_found` is passed on (see the module text).
+fn own(system: &dyn Host, b: &Value) -> Result<bool, String> {
     let t = b.get("type").and_then(Value::as_str);
     if !((t == Some(RENDER_RECORD) || t == Some(UNPACK_RECORD)) && b.get("field").and_then(Value::as_str) == Some(END_DOCUMENT)) {
-        return false;
+        return Ok(false);
     }
     let Some(d) = b.get("target").and_then(Value::as_str) else {
-        return false;
+        return Ok(false);
     };
     match system.get(d) {
-        Ok(v) => v.get("content").is_some_and(Value::is_object),
-        Err(e) => crate::is_not_found(&e),
+        Ok(v) => Ok(v.get("content").is_some_and(Value::is_object)),
+        Err(e) if crate::is_not_found(&e) => Ok(true),
+        Err(e) => Err(e),
     }
 }
 
@@ -192,62 +199,77 @@ enum Asked {
 }
 
 /// Asks `blockers(ids)`, unless no more than `keep` questions are left. References held by an
-/// object of `inner` do not count.
-fn ask(system: &dyn Host, ids: &[String], keep: usize, inner: Option<&HashSet<&str>>) -> Asked {
+/// object of `inner` do not count. A refusal after which the order cannot go on, and a read on the
+/// way that fails, are passed on.
+fn ask(system: &dyn Host, ids: &[String], keep: usize, inner: Option<&HashSet<&str>>) -> Result<Asked, String> {
     if !take(keep) {
-        return Asked::Spent;
+        return Ok(Asked::Spent);
     }
-    let Ok(a) = system.blockers(ids) else {
-        return Asked::Refused;
+    let a = match system.blockers(ids) {
+        Ok(a) => a,
+        Err(e) if crate::aborts(&e) => return Err(e),
+        Err(_) => return Ok(Asked::Refused),
     };
     let all: Vec<Value> = a.get("blockers").and_then(Value::as_array).cloned().unwrap_or_default();
     let total = a.get("total").and_then(Value::as_u64).unwrap_or(all.len() as u64);
     let more = a.get("more_hidden").and_then(Value::as_bool).unwrap_or(false)
         || a.get("total_capped").and_then(Value::as_bool).unwrap_or(false)
         || total > all.len() as u64;
-    let refs: Vec<Value> = all
-        .into_iter()
-        .filter(|b| !own(system, b))
-        .filter(|b| inner.is_none_or(|s| b.get("object").and_then(Value::as_str).is_none_or(|o| !s.contains(o))))
-        .collect();
+    let mut refs: Vec<Value> = vec![];
+    for b in all {
+        if own(system, &b)? {
+            continue;
+        }
+        if inner.is_none_or(|s| b.get("object").and_then(Value::as_str).is_none_or(|o| !s.contains(o))) {
+            refs.push(b);
+        }
+    }
     if refs.is_empty() && !more {
-        Asked::Free
+        Ok(Asked::Free)
     } else {
-        Asked::Refs(refs, more)
+        Ok(Asked::Refs(refs, more))
     }
 }
 
 /// The candidate `target` belongs to: itself, or the whole above it (along `container`, for an
-/// image `document`) that is a candidate.
-fn candidate_of(system: &dyn Host, target: &str, set: &HashSet<&str>) -> Option<String> {
+/// image `document`) that is a candidate. An object on the way that is not found ends the walk
+/// (`None`); any other failed read is passed on.
+fn candidate_of(system: &dyn Host, target: &str, set: &HashSet<&str>) -> Result<Option<String>, String> {
     let mut at = target.to_string();
     for _ in 0..MAX_UP {
         if set.contains(at.as_str()) {
-            return Some(at);
+            return Ok(Some(at));
         }
-        let v = system.get(&at).ok()?;
+        let v = match system.get(&at) {
+            Ok(v) => v,
+            Err(e) if crate::is_not_found(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
         let end = if has_type(&v, IMAGE) { END_DOCUMENT } else { END_CONTAINER };
-        at = listed(&v, end).into_iter().next()?;
+        let Some(up) = listed(&v, end).into_iter().next() else {
+            return Ok(None);
+        };
+        at = up;
     }
-    None
+    Ok(None)
 }
 
 /// Which of `ids` live references point at, were they deleted together now: one question, and
 /// halves of the candidates it leaves unclear (see the module text). `inner`: the candidates of the
 /// round, whose own references do not count; `None` for the first question of a round, which the
 /// kernel answers for the whole set, and whose refusal leaves nothing out.
-fn probe(system: &dyn Host, ids: &[String], keep: usize, inner: Option<&HashSet<&str>>) -> Blocked {
+fn probe(system: &dyn Host, ids: &[String], keep: usize, inner: Option<&HashSet<&str>>) -> Result<Blocked, String> {
     let mut out = Blocked::default();
     if ids.is_empty() {
-        return out;
+        return Ok(out);
     }
-    let (refs, more) = match ask(system, ids, keep, inner) {
-        Asked::Free => return out,
+    let (refs, more) = match ask(system, ids, keep, inner)? {
+        Asked::Free => return Ok(out),
         Asked::Spent => {
             out.unsure = ids.to_vec();
-            return out;
+            return Ok(out);
         }
-        Asked::Refused if inner.is_none() => return out,
+        Asked::Refused if inner.is_none() => return Ok(out),
         Asked::Refused => (vec![], true),
         Asked::Refs(r, m) => (r, m),
     };
@@ -255,7 +277,11 @@ fn probe(system: &dyn Host, ids: &[String], keep: usize, inner: Option<&HashSet<
     let mut unclear = more;
     let mut found: HashSet<String> = HashSet::new();
     for b in &refs {
-        match b.get("target").and_then(Value::as_str).and_then(|t| candidate_of(system, t, &set)) {
+        let candidate = match b.get("target").and_then(Value::as_str) {
+            Some(t) => candidate_of(system, t, &set)?,
+            None => None,
+        };
+        match candidate {
             Some(c) => {
                 found.insert(c);
             }
@@ -264,32 +290,33 @@ fn probe(system: &dyn Host, ids: &[String], keep: usize, inner: Option<&HashSet<
     }
     out.items = ids.iter().filter(|i| found.contains(*i)).cloned().collect();
     if !unclear {
-        return out;
+        return Ok(out);
     }
     let open: Vec<String> = ids.iter().filter(|i| !found.contains(*i)).cloned().collect();
     if open.is_empty() {
-        return out;
+        return Ok(out);
     }
     if open.len() == 1 && ids.len() == 1 {
         // a single object whose question stays unclear counts as referenced
         out.items = open;
-        return out;
+        return Ok(out);
     }
     let whole: HashSet<&str> = match inner {
         Some(s) => s.clone(),
         None => set.clone(),
     };
     let (a, b) = open.split_at(open.len().div_ceil(2));
-    out.extend(probe(system, a, keep, Some(&whole)));
-    out.extend(probe(system, b, keep, Some(&whole)));
-    out
+    out.extend(probe(system, a, keep, Some(&whole))?);
+    out.extend(probe(system, b, keep, Some(&whole))?);
+    Ok(out)
 }
 
 /// Which of `ids` are left out of deleting them together, with `keep` questions kept back for
 /// later: [`probe`] in up to [`ROUNDS`] rounds, each on the rest. With `checked_later` the caller
 /// asks once more about what it deletes: a round the budget leaves no question for ends the
-/// rounds, and the rest stays a candidate; without it, the rest counts as not proven free.
-pub fn among_keeping(system: &dyn Host, ids: &[String], keep: usize, checked_later: bool) -> Blocked {
+/// rounds, and the rest stays a candidate; without it, the rest counts as not proven free. A read
+/// that fails on the way is passed on (see the module text).
+pub fn among_keeping(system: &dyn Host, ids: &[String], keep: usize, checked_later: bool) -> Result<Blocked, String> {
     let mut out = Blocked::default();
     let mut rest: Vec<String> = vec![];
     for id in ids {
@@ -299,14 +326,14 @@ pub fn among_keeping(system: &dyn Host, ids: &[String], keep: usize, checked_lat
     }
     for round in 0..ROUNDS {
         if rest.is_empty() {
-            return out;
+            return Ok(out);
         }
         if round > 0 && checked_later && left().is_some_and(|n| n <= keep) {
-            return out;
+            return Ok(out);
         }
-        let found = probe(system, &rest, keep, None);
+        let found = probe(system, &rest, keep, None)?;
         if found.is_empty() {
-            return out;
+            return Ok(out);
         }
         rest.retain(|i| !found.contains(i));
         out.extend(found);
@@ -317,11 +344,11 @@ pub fn among_keeping(system: &dyn Host, ids: &[String], keep: usize, checked_lat
             out.unsure.push(id);
         }
     }
-    out
+    Ok(out)
 }
 
 /// [`among_keeping`] with the whole budget.
-pub fn among(system: &dyn Host, ids: &[String]) -> Blocked {
+pub fn among(system: &dyn Host, ids: &[String]) -> Result<Blocked, String> {
     among_keeping(system, ids, 0, false)
 }
 
@@ -354,10 +381,10 @@ pub fn without(ops: Vec<Value>, blocked: &Blocked) -> Vec<Value> {
 
 /// The operations `ops` with the deletions left out that live references stand in the way of, or
 /// that are not proven free ([`among`]), and those objects.
-pub fn guard(system: &dyn Host, ops: Vec<Value>) -> (Vec<Value>, Blocked) {
+pub fn guard(system: &dyn Host, ops: Vec<Value>) -> Result<(Vec<Value>, Blocked), String> {
     let ids = deleted_ids(&ops);
-    let blocked = among(system, &ids);
-    (without(ops, &blocked), blocked)
+    let blocked = among(system, &ids)?;
+    Ok((without(ops, &blocked), blocked))
 }
 
 /// The error for a single object the caller asked to delete that live references point at
@@ -380,17 +407,17 @@ pub struct Referrers {
 }
 
 /// What stands in the way of deleting `ids` together, as `caller` may know it; `None` when nothing
-/// does or the question is refused (the kernel decides).
-pub fn referrers(caller: &dyn Host, system: &dyn Host, ids: &[String]) -> Option<Referrers> {
-    let Asked::Refs(refs, more) = ask(system, ids, 0, None) else {
-        return None;
+/// does or the question is refused (the kernel decides). A read that fails on the way is passed on.
+pub fn referrers(caller: &dyn Host, system: &dyn Host, ids: &[String]) -> Result<Option<Referrers>, String> {
+    let Asked::Refs(refs, more) = ask(system, ids, 0, None)? else {
+        return Ok(None);
     };
     let mut holders: Vec<&str> = refs.iter().filter_map(|b| b.get("object").and_then(Value::as_str)).collect();
     holders.sort_unstable();
     holders.dedup();
     let readable = holders.iter().filter(|h| caller.get(h).is_ok()).count();
-    Some(Referrers {
+    Ok(Some(Referrers {
         readable: readable as u64,
         hidden: more || readable < holders.len(),
-    })
+    }))
 }

@@ -153,7 +153,7 @@ fn guarded(system: &dyn Host, plan: &dyn Fn(&Limits) -> Result<Parts, String>) -
             break;
         }
         // one question for the page; one kept back for the batch
-        let found = among_keeping(system, &page, 1, true);
+        let found = among_keeping(system, &page, 1, true)?;
         exclude.extend(found.ids().map(String::from));
         referenced.extend(found);
         allow.extend(page);
@@ -170,7 +170,7 @@ fn guarded(system: &dyn Host, plan: &dyn Fn(&Limits) -> Result<Parts, String>) -
         let mut p = plan(&limits)?;
         open = p.open_tasks.clone();
         let asked = deleted_ids(&p.ops);
-        let found = among(system, &asked);
+        let found = among(system, &asked)?;
         if found.is_empty() {
             // parts not asked about, or not proven free, remain: another call takes them, as
             // long as this one deletes something; else they are reported and stay

@@ -212,7 +212,7 @@ pub(crate) fn work(host: &dyn Host, id: &str, view: &Value, now: Option<&str>, c
         // an image a live reference points at stays (named in `referenced`), as a frozen one:
         // it never stops the content write
         let ids: Vec<String> = images.iter().map(|(i, _)| i.clone()).collect();
-        referenced = crate::blocked::among(host, &ids);
+        referenced = crate::blocked::among(host, &ids)?;
         // an image with an open task stays as well, named with them (since 0.7.0-alpha.21)
         referenced.extend(crate::blocked::Blocked {
             items: images

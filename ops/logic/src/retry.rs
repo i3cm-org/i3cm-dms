@@ -277,7 +277,7 @@ fn retry_render(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value) ->
     // without content there is nothing to render: the record goes, the texts stay
     if !view.get("content").is_some_and(Value::is_object) {
         let ops: Vec<Value> = records.iter().flat_map(|(r, rv)| crate::task::delete_ops(r, rv)).collect();
-        let (ops, referenced) = guard(system, ops);
+        let (ops, referenced) = guard(system, ops)?;
         if !ops.is_empty() {
             system.order(&Value::Array(ops)).map_err(locked)?;
         }
@@ -345,7 +345,7 @@ fn retry_render(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value) ->
         ops.push(json!({ "op": "detach", "id": id, "type": RENDITION }));
     }
     // an image or extra record a live reference points at stays, named in `referenced`
-    let (ops, referenced) = guard(system, ops);
+    let (ops, referenced) = guard(system, ops)?;
     system.order(&Value::Array(ops)).map_err(locked)?;
     // the record is on the current content now: new content it had not caught up with is settled
     let caught: Vec<&str> = records.first().map(|(r, _)| r.as_str()).into_iter().collect();
@@ -423,7 +423,7 @@ fn retry_unpack(caller: &dyn Host, system: &dyn Host, id: &str, view: &Value) ->
         ops.push(detach_pending(id));
     }
     // a record a live reference points at stays (the parts were asked about with their plan)
-    let (ops, records_referenced) = guard(system, ops);
+    let (ops, records_referenced) = guard(system, ops)?;
     referenced.extend(records_referenced);
     if !ops.is_empty() {
         system.order(&Value::Array(ops)).map_err(locked)?;
@@ -782,7 +782,7 @@ pub fn sweep_records(caller: &dyn Host, system: &dyn Host, params: &Value) -> Re
         page.next
     };
     // a record or loose object a live reference points at stays, named in `referenced`
-    let (ops, page_referenced) = guard(system, ops);
+    let (ops, page_referenced) = guard(system, ops)?;
     referenced.extend(page_referenced);
     let deleted = ops.iter().filter(|o| o["op"] == "delete").count() + settled_deletes;
     if !ops.is_empty() {

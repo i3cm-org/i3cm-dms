@@ -206,7 +206,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         // a second record was deleted on the way (`Start::Proceed`); the one kept goes now
         let ops: Vec<Value> = state.record().iter().flat_map(|(r, rv)| crate::task::delete_ops(r, rv)).collect();
         // a record a live reference points at stays, named in `referenced`
-        let (ops, referenced) = crate::blocked::guard(system, ops);
+        let (ops, referenced) = crate::blocked::guard(system, ops)?;
         if !ops.is_empty() {
             system
                 .order(&Value::Array(ops))
@@ -370,7 +370,7 @@ pub fn render(caller: &dyn Host, system: &dyn Host, params: &Value, now: &str) -
         ops.push(json!({ "op": "text", "id": id, "textType": TEXT_MD, "content": md }));
     }
     // an image of the earlier md that a live reference points at stays, named in `referenced`
-    let (ops, mut referenced) = crate::blocked::guard(system, ops);
+    let (ops, mut referenced) = crate::blocked::guard(system, ops)?;
     referenced.extend(crate::blocked::Blocked {
         items: open,
         ..Default::default()
