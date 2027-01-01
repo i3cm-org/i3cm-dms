@@ -42,11 +42,14 @@ Version 0.8.0-alpha.4: protected rooms (kernel 0.13.0-beta.6).
   (before `channels`) make the scan sources the update passed over channels and convert the
   reader assignments of earlier versions at channels' rooms with the kind, once a protection is
   lifted, with their position in `next` and a failing object marked as in every step; answered
-  in `caughtUp` as counts (only when the steps changed something). Like every run of the update
+  in `caughtUp` as counts (when the steps changed something or found work still pending:
+  protected, waiting, marks that stay). Like every run of the update
   hook, `catchUpReaders` also converts a `dms:channelReader` made by hand since the update (its
   holder takes the seat first). `catchUpReaders` needs `catchUpChannels` in the same run. A
   failure of a marked assignment gets a mark of its own; the update's mark stays until the
-  assignment is converted. At the end of the step the marks of assignments gone are deleted.
+  assignment is converted. At the end of the step the marks of assignments gone are deleted,
+  within the call's time. A mark that live references point at stays (`marksReferenced`), so
+  neither the hook nor the run stops on it.
   `stepOver` works at both steps and walks through them.
 
 ### Changed
@@ -55,8 +58,8 @@ Version 0.8.0-alpha.4: protected rooms (kernel 0.13.0-beta.6).
   (the kernel's answer whether a room is protected).
 - `upgradeStock` also acts as the carrier `readers`, for the step `catchUpReaders`.
 - `acceptFailure` refuses the marks of the update (`dms.not_final`, with a hint to lift the
-  protection and run `upgradeStock`). `retryFailed` leaves them, but deletes a mark that only
-  looks like one (not made by the module's carrier).
+  protection and run `upgradeStock`). `retryFailed` leaves every mark with the update's step and
+  cause, whoever made it; a mark with that step and another cause goes like any other.
 - `stepOver` names the object it passed over in `steppedOver` only when the caller reads it, else
   `steppedOver: null`.
 - The attribute `step` of `dms:UpgradeFailure` is indexed (the kernel adds the index when it

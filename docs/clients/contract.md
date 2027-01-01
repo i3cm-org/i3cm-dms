@@ -827,8 +827,7 @@ state, so this second case misses two kinds of importers, who keep getting `dms.
 importer when the protection lies on the module room or above it, and an importer whose
 assignment lies at the channel's room itself. Either answer is a refusal, and nothing is stored.
 The module raises `room.protected` itself with status 400 on kernels up to 0.13.0-beta.6; read the
-error id, not the status. A coming kernel counts a channel with running intake as open work, and
-such a channel cannot be protected then.
+error id, not the status.
 
 A channel with a fault takes imports as usual, and so did a `failing` one up to 0.6.0-alpha.5.
 Since 0.7.0-alpha.1 an import that stores its document takes the channel's fault off (and its task with

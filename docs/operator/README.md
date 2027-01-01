@@ -164,7 +164,8 @@ What was passed over is caught up after the protection is lifted:
    earlier versions as the hook does: at a channel's room that has the kind `dms:channel` the
    holder takes the seat `readers` (checked first), then the assignment ends. The answer counts
    what the steps did in `caughtUp` (`channels`, `protected`, `readers`, `marks`: counts only, no
-   ids), and only in a call where they changed something. Both steps keep their position in
+   ids), in a call where they changed something or found work still pending (`protected`,
+   `waitingForKind`, `marksReferenced`). Both steps keep their position in
    `next`, work within the call's budget and fail an object as every step does (its mark, three
    tries; a marked assignment that fails gets a mark of its own, and the update's mark stays).
    Safe to run again: what is done is passed over. `skip` and `only` take the two step names;
@@ -190,9 +191,11 @@ assignments of `dms:channelReader` made by hand since the update.
 the version the update came from. Only marks the module's carrier made count (the role
 responsible for the stock may create marks, too). The step `catchUpReaders` (or the next update)
 converts the assignment and deletes the mark; at its end it deletes the marks of assignments gone
-(up to 1,000 marks looked through per run). `retryFailed` leaves such marks (it deletes a mark
-that only looks like one, not made by the carrier), and `acceptFailure` refuses them
-(`dms.not_final`). When the work room itself is protected, nothing
+(up to 1,000 marks looked through per run, within the call's time). A mark that live references
+point at stays (`marksReferenced`): the run and the update go on without deleting it.
+`retryFailed` leaves every mark with the step `upgradeChannels` and the cause `room.protected`,
+whoever made it (an administrator deletes a stray one by hand); one with that step and another
+cause goes like any other mark. `acceptFailure` refuses them (`dms.not_final`). When the work room itself is protected, nothing
 can be recorded: the answer of the hook counts such assignments (`readers.protectedUnrecorded`),
 and an administrator converts them by hand; a mark is not deleted while the work room is
 protected.

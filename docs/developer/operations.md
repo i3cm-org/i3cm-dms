@@ -207,8 +207,7 @@ answers `may` for the protected state, so two kinds of importers still get `dms.
 an import into a protected channel they do not read: every importer when the protection lies on
 the module room or above it (the right is false for everyone then), and an importer whose
 assignment lies at the channel's room itself (never recognised by this check). The answer is a
-refusal either way and nothing is written. With the coming kernel that counts a channel with
-running intake as open work, such a channel cannot be protected at all.
+refusal either way and nothing is written.
 
 A refusal with no protection behind it stays as it was, and a call that passes its checks asks
 nothing. A refused `derive` (`render`, `addParts`, `finishUnpack`) stays `rights.denied`: the
@@ -235,7 +234,8 @@ becomes a channel's room. The steps
 passed over once the protection is lifted, as the carriers `system` and `readers`: positions in
 `next`, the call's budget, and a failing object marked like in every step; `caughtUp {channels,
 protected, readers, marks}` answers counts without ids, in a call where the steps changed
-something. `catchUpReaders` needs `catchUpChannels` in the same run (`dms.bad_params`). `stepOver`
+something or found work still pending (`protected`, `readers.waitingForKind`,
+`readers.marksReferenced`). `catchUpReaders` needs `catchUpChannels` in the same run (`dms.bad_params`). `stepOver`
 walks through both steps: `catchUpChannels` has no named filter (it searches every scan source),
 `catchUpReaders` searches the reader assignments as `readers`; `steppedOver` is `null` for an
 object the caller cannot read. `catchUpReaders` converts every reader assignment
@@ -244,10 +244,13 @@ the hook would, also a `dms:channelReader` made by hand since the update. Only t
 known only to the hook): a mark `dms:UpgradeFailure {objectId: <assignment>, step:
 "upgradeChannels", cause: "room.protected"}` in the work room, without `tries`. Only a mark the
 carrier made (`created_by`) with that cause counts, since the role responsible for the stock may
-create marks too; `retryFailed` leaves such marks (and deletes one that only looks like one),
-`acceptFailure` refuses them, and the catch-up deletes them once the assignment is converted, and
-at the end of the step once it is gone (at most 10 pages of 100 marks looked through per run;
-not while the work room is protected). The marks are read per page of assignments, by their ids,
+create marks too; `retryFailed` leaves every mark with that step and cause, whoever made it (one
+with that step and another cause goes like any other), `acceptFailure` refuses them, and the
+catch-up deletes them once the assignment is converted, and at the end of the step once it is
+gone (at most 10 pages of 100 marks looked through per run, within the call's time; not while the
+work room is protected). Every such delete goes through the reference check: a mark that live
+references point at stays (`marksReferenced`), as its refused delete would take back the whole
+hook or call. The marks are read per page of assignments, by their ids,
 so that an error reading them fails the call and not an assignment. A failure of a marked
 assignment gets a failure mark of its own (step `catchUpReaders`): the update's mark is never
 written over, and the failure mark goes when the assignment comes through.

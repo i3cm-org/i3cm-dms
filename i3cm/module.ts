@@ -605,7 +605,7 @@ export const carriers: CarrierDef[] = [
  *   over in protected rooms once the protection is lifted: scan sources that are no channels yet,
  *   and the reader assignments of earlier versions at channels' rooms with the kind, as `readers`
  *   (as every run of the hook, also a `channelReader` made by hand since); answered in `caughtUp`
- *   as counts when they changed something. `stepOver` walks through both steps (a scan source, a
+ *   as counts when they changed something or found work still pending. `stepOver` walks through both steps (a scan source, a
  *   reader assignment; `steppedOver` is `null` for an object the caller cannot read).
  */
 export const operations: OperationDef[] = [
