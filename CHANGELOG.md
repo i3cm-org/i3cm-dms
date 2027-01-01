@@ -4,6 +4,42 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## Unreleased
+
+Version 0.8.0-alpha.4: protected rooms (kernel 0.13.0-beta.6).
+
+### Fixed
+
+- **Deleting around references passes on failed reads.** When asking whether a live reference
+  stands in the way of a delete, a failed read other than "not found" used to count as "no
+  reference" or "referenced"; it now fails the call with the kernel's error, so nothing is deleted
+  on a guess.
+- **`upgradeStock` with `retryFailed` clears every mark of a page.** The step `clearFailures`
+  ends the call when the questions about references allowed per call are used up, with the
+  position at the first mark it did not handle; the next call of the same run goes on there. Up
+  to 0.8.0-alpha.3 the marks past the budget stayed until another run with `retryFailed`.
+- **`room.protected` instead of misleading refusals.** `file`, `alignRooms`, `import`,
+  `setChannelReaders`, `deleteChannel`, `render`, `addParts`, `finishUnpack` and
+  `finishEInvoice` answered `rights.denied`, `dms.channel_managed` or `dms.bad_channel` when a
+  protected room refused the write. When such a check refuses, the module now asks whether a room
+  concerned is protected and answers `room.protected` with `params.room` (the protecting room)
+  and `params.art`. A refusal without a protected room stays as it was.
+- **The update no longer fails on protected channel rooms.** The lifecycle hook
+  `upgradeChannels` asks before each write and passes over scan sources, channel rooms and reader
+  assignments in protected rooms (counted as `protected`) instead of failing and leaving the
+  module in `module.upgrade_pending`. The first call of an `upgradeStock` run catches them up
+  after the protection is lifted (`caughtUp`); the kind of a channel room waits for the next
+  activation or update. An assignment of `dms:sourceReader` the update would convert is recorded
+  as a mark with the step `upgradeChannels` in the work room.
+
+### Changed
+
+- Requires kernel 0.13.0-beta.6 or later and names the kernel feature `host-room-protection`
+  (the kernel's answer whether a room is protected).
+- `upgradeStock` also acts as the carrier `readers`, to catch up the reader assignments the update
+  passed over.
+- The module interface copy (`ops/wit/module.wit`) follows kernel 0.13.0-beta.6.
+
 ## 0.8.0-alpha.3 (2026-12-30)
 
 Stock upgrade on large mail stocks, readers from 0.5.
