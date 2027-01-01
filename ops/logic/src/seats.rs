@@ -263,6 +263,11 @@ pub struct Former {
 pub struct Deferred {
     /// Assignments with such a mark: converted as on an update from before 0.7.0-alpha.12.
     pub marked: std::collections::HashSet<String>,
+    /// Their marks: assignment → mark ([`deferred_marks_among`]).
+    pub marks: std::collections::HashMap<String, String>,
+    /// The rooms of scan sources not yet channels ([`pending_source_rooms`]), read once they are
+    /// needed and kept for the caller's next page.
+    pub source_rooms: Option<std::collections::HashSet<String>>,
     /// Whether to record the assignments of `dms:sourceReader` passed over (the hook) or not (the
     /// catch-up in `upgradeStock`, which keeps their marks).
     pub record: bool,
@@ -617,6 +622,9 @@ pub fn former_assignments(
     if ids.is_empty() {
         return Ok(page.get("next").and_then(Value::as_str).map(String::from));
     }
+    let found = deferred_marks_among(system, &ids)?;
+    deferred.marked.extend(found.keys().cloned());
+    deferred.marks.extend(found);
     let stopped = former_page(system, readers, &ids, late, sources, former, deferred)?;
     Ok(stopped.or_else(|| page.get("next").and_then(Value::as_str).map(String::from)))
 }
@@ -714,6 +722,16 @@ pub fn former_page(
                 Err(e) if crate::is_not_found(&e) => (false, false, false),
                 Err(e) => return Err(e),
             };
+            // the room of a scan source that is no channel yet (the update passed it over for a
+            // protection, or making it a channel failed): it becomes a channel's room, so a
+            // source reader there waits too, as at a channel's room without its kind
+            let pending = other && {
+                if deferred.source_rooms.is_none() {
+                    deferred.source_rooms = Some(pending_source_rooms(system)?);
+                }
+                deferred.source_rooms.as_ref().is_some_and(|r| r.contains(&room))
+            };
+            let (other, kindless) = (other && !pending, kindless || pending);
             if other {
                 plain.insert(room.clone());
             }
@@ -878,50 +896,71 @@ pub fn module_assignments_at(readers: &dyn Host, room: &str) -> Result<Vec<Strin
     Ok(out)
 }
 
-/// The marks of assignments of `dms:sourceReader` the update passed over in a protected room
-/// ([`Deferred`]): assignment id → mark id, read as the carrier `system` (at most a few: one per
-/// such assignment).
-///
-/// Only a mark the carrier itself created (`created_by`, the kernel's) with the cause
-/// `room.protected` counts. A mark converts a source reader into a reader of its room (at the root:
-/// of the whole tenant), and the role responsible for the stock may create marks in the work room
-/// too: a mark it made must not convert an assignment the update left on purpose. Nobody but the
-/// carrier writes marks (the role may only create them), so the creator is the one to ask; the
-/// marks stay in the one place the operators already know, the work room.
-pub fn deferred_marks(system: &dyn Host) -> Result<std::collections::HashMap<String, String>, String> {
-    let me = system.me()?;
-    let mut out = std::collections::HashMap::new();
-    if me.is_empty() {
-        return Ok(out);
-    }
+/// The rooms of the scan sources that are no channels yet and not frozen (the update, or the step
+/// `catchUpChannels` of `upgradeStock`, makes them channels): the rooms they lie in and the room
+/// they link (`room`), read as the carrier. A frozen scan source never becomes a channel; its
+/// room counts as any other.
+pub fn pending_source_rooms(system: &dyn Host) -> Result<std::collections::HashSet<String>, String> {
+    let mut out = std::collections::HashSet::new();
     let mut after: Option<String> = None;
     loop {
-        let mut q = json!({ "where": format!("step = {}", crate::quote(DEFERRED_STEP)), "limit": 500 });
+        let mut q = json!({ "limit": DEFERRED_PAGE });
+        if let Some(a) = &after {
+            q["after"] = json!(a);
+        }
+        let page = system.query(crate::SCAN_SOURCE, &q)?;
+        for v in page.get("items").and_then(Value::as_array).into_iter().flatten() {
+            let Some(id) = v.get("id").and_then(Value::as_str) else { continue };
+            let view = match system.get(id) {
+                Ok(v) => v,
+                Err(e) if crate::is_not_found(&e) => continue,
+                Err(e) => return Err(e),
+            };
+            if crate::view::has_type(&view, crate::CHANNEL) || crate::view::is_frozen(&view) {
+                continue;
+            }
+            out.extend(crate::view::rooms_of(&view));
+            out.extend(listed(&view, crate::END_ROOM));
+        }
+        match page.get("next").and_then(Value::as_str) {
+            Some(n) => after = Some(n.to_string()),
+            None => return Ok(out),
+        }
+    }
+}
+
+/// The marks of the assignments `ids` that the update passed over in a protected room
+/// ([`Deferred`]): assignment id → mark id, read as the carrier `system`. One search per page of
+/// assignments, for their ids only: what is read is bounded by the page.
+///
+/// Only a mark the carrier itself created (`created_by`, the kernel's) with the cause
+/// `room.protected` counts ([`carriers_deferred`]). A mark converts a source reader into a reader
+/// of its room (at the root: of the whole tenant), and the role responsible for the stock may
+/// create marks in the work room too: a mark it made must not convert an assignment the update left
+/// on purpose. Nobody but the carrier writes marks (the role may only create them), so the creator
+/// is the one to ask; the marks stay in the one place the operators already know, the work room.
+pub fn deferred_marks_among(system: &dyn Host, ids: &[String]) -> Result<std::collections::HashMap<String, String>, String> {
+    let mut out = std::collections::HashMap::new();
+    let me = system.me()?;
+    // object ids are UUIDs; anything with a quote is never marked and stays out of the filter
+    let quoted: Vec<String> = ids.iter().filter(|i| !i.contains('\'')).map(|i| format!("'{i}'")).collect();
+    if me.is_empty() || quoted.is_empty() {
+        return Ok(out);
+    }
+    let filter = format!("step = {} and objectId in ({})", crate::quote(DEFERRED_STEP), quoted.join(", "));
+    let mut after: Option<String> = None;
+    loop {
+        let mut q = json!({ "where": filter, "limit": DEFERRED_PAGE });
         if let Some(a) = &after {
             q["after"] = json!(a);
         }
         let page = system.query(crate::UPGRADE_FAILURE, &q)?;
         for v in page.get("items").and_then(Value::as_array).into_iter().flatten() {
-            if attribute(v, crate::UPGRADE_FAILURE, "step").and_then(Value::as_str) != Some(DEFERRED_STEP) {
-                continue;
-            }
-            let (Some(a), Some(m)) = (
-                attribute(v, crate::UPGRADE_FAILURE, "objectId").and_then(Value::as_str),
-                v.get("id").and_then(Value::as_str),
-            ) else {
-                continue;
-            };
-            // the creator from the mark itself (a page of a query need not name it)
-            let mark = match system.get(m) {
-                Ok(mv) => mv,
-                Err(e) if crate::is_not_found(&e) => continue,
-                Err(e) => return Err(e),
-            };
-            if crate::loose::is_carriers(&mark, &me)
-                && attribute(&mark, crate::UPGRADE_FAILURE, "step").and_then(Value::as_str) == Some(DEFERRED_STEP)
-                && attribute(&mark, crate::UPGRADE_FAILURE, "cause").and_then(Value::as_str) == Some(crate::protection::PROTECTED)
+            let Some(m) = v.get("id").and_then(Value::as_str) else { continue };
+            if let Some(a) = carriers_deferred(system, &me, m)?
+                && ids.contains(&a)
             {
-                out.insert(a.to_string(), m.to_string());
+                out.insert(a, m.to_string());
             }
         }
         match page.get("next").and_then(Value::as_str) {
@@ -929,6 +968,81 @@ pub fn deferred_marks(system: &dyn Host) -> Result<std::collections::HashMap<Str
             None => return Ok(out),
         }
     }
+}
+
+/// The page size of the searches for marks of the update ([`deferred_marks_among`],
+/// [`settle_gone_deferred`]).
+pub const DEFERRED_PAGE: u32 = 100;
+
+/// At most this many pages of marks of the update are looked through for assignments gone
+/// ([`settle_gone_deferred`]) in one call.
+pub const DEFERRED_SWEEP_PAGES: usize = 10;
+
+/// The assignment of the mark `mark` when it is a mark of the update ([`Deferred`]) the carrier
+/// `me` created itself (step, cause and creator read from the mark: a page of a search need not
+/// name the creator); `None` for any other mark and for a mark gone.
+pub fn carriers_deferred(system: &dyn Host, me: &str, mark: &str) -> Result<Option<String>, String> {
+    let v = match system.get(mark) {
+        Ok(v) => v,
+        Err(e) if crate::is_not_found(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let ok = crate::loose::is_carriers(&v, me)
+        && attribute(&v, crate::UPGRADE_FAILURE, "step").and_then(Value::as_str) == Some(DEFERRED_STEP)
+        && attribute(&v, crate::UPGRADE_FAILURE, "cause").and_then(Value::as_str) == Some(crate::protection::PROTECTED);
+    Ok(ok
+        .then(|| {
+            attribute(&v, crate::UPGRADE_FAILURE, "objectId")
+                .and_then(Value::as_str)
+                .map(String::from)
+        })
+        .flatten())
+}
+
+/// Deletes the marks of the update ([`Deferred`]) whose assignments are gone, as the carrier
+/// `system`; `readers` tells whether an assignment is still there. Bounded: at most
+/// [`DEFERRED_SWEEP_PAGES`] pages of [`DEFERRED_PAGE`] marks per call (a mark beyond them goes in
+/// a later run, once those before it went; an assignment still there keeps its mark). Returns the
+/// number of marks deleted. When the work room is protected, the marks stay ([`settle_deferred`]).
+pub fn settle_gone_deferred(system: &dyn Host, readers: &dyn Host) -> Result<u64, String> {
+    let me = system.me()?;
+    if me.is_empty() {
+        return Ok(0);
+    }
+    let mut marks = std::collections::HashMap::new();
+    let mut gone = vec![];
+    let mut after: Option<String> = None;
+    for _ in 0..DEFERRED_SWEEP_PAGES {
+        let mut q = json!({ "where": format!("step = {}", crate::quote(DEFERRED_STEP)), "limit": DEFERRED_PAGE });
+        if let Some(a) = &after {
+            q["after"] = json!(a);
+        }
+        let page = system.query(crate::UPGRADE_FAILURE, &q)?;
+        for v in page.get("items").and_then(Value::as_array).into_iter().flatten() {
+            let Some(m) = v.get("id").and_then(Value::as_str) else { continue };
+            let Some(a) = carriers_deferred(system, &me, m)? else { continue };
+            match readers.get(&a) {
+                Ok(_) => {}
+                Err(e) if crate::is_not_found(&e) => {
+                    gone.push(a.clone());
+                    marks.insert(a, m.to_string());
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        match page.get("next").and_then(Value::as_str) {
+            Some(n) => after = Some(n.to_string()),
+            None => break,
+        }
+    }
+    if gone.is_empty() {
+        return Ok(0);
+    }
+    Ok(if settle_deferred(system, &marks, &gone)? {
+        gone.len() as u64
+    } else {
+        0
+    })
 }
 
 /// Records the assignments `ids` passed over in a protected room ([`Deferred`]) as marks in the
@@ -947,7 +1061,7 @@ pub fn mark_deferred(system: &dyn Host, ids: &[String]) -> Result<u64, String> {
     if crate::protection::protected_by(&[system], &work)?.is_some() {
         return Ok(ids.len() as u64);
     }
-    let known = deferred_marks(system)?;
+    let known = deferred_marks_among(system, ids)?;
     let mut ops = vec![];
     for id in ids.iter().filter(|i| !known.contains_key(*i)) {
         let local = crate::local_ref(system, "dms-deferred", &[id]);
@@ -963,18 +1077,18 @@ pub fn mark_deferred(system: &dyn Host, ids: &[String]) -> Result<u64, String> {
 }
 
 /// Deletes the marks of the assignments in `settled` (converted, kept for their holder, or gone),
-/// as the carrier `system`; `marks` maps an assignment to its mark ([`deferred_marks`]). When the
+/// as the carrier `system`; `marks` maps an assignment to its mark ([`deferred_marks_among`]); returns whether it deleted them. When the
 /// work room is protected the marks stay (a refused delete would take back the whole call): a mark
 /// of an assignment converted or gone converts nothing later, and a later run deletes it.
-pub fn settle_deferred(system: &dyn Host, marks: &std::collections::HashMap<String, String>, settled: &[String]) -> Result<(), String> {
+pub fn settle_deferred(system: &dyn Host, marks: &std::collections::HashMap<String, String>, settled: &[String]) -> Result<bool, String> {
     if !settled.iter().any(|a| marks.contains_key(a)) {
-        return Ok(());
+        return Ok(false);
     }
     let work = system.rooms()?.get(crate::WORK_ROOM).and_then(Value::as_str).map(String::from);
     if let Some(w) = work
         && crate::protection::protected_by(&[system], &w)?.is_some()
     {
-        return Ok(());
+        return Ok(false);
     }
     let ops: Vec<Value> = settled
         .iter()
@@ -984,7 +1098,7 @@ pub fn settle_deferred(system: &dyn Host, marks: &std::collections::HashMap<Stri
     if !ops.is_empty() {
         system.order(&Value::Array(ops))?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// One section of the readers phase with its protection handled ([`former_assignments`],
@@ -1003,14 +1117,12 @@ pub fn former_section(
     record: bool,
     former: &mut Former,
 ) -> Result<Option<String>, String> {
-    let marks = deferred_marks(system)?;
     let mut deferred = Deferred {
-        marked: marks.keys().cloned().collect(),
         record,
         ..Deferred::default()
     };
     let next = former_assignments(system, readers, after, limit, late, sources, former, &mut deferred)?;
-    settle_deferred(system, &marks, &deferred.settled)?;
+    settle_deferred(system, &deferred.marks, &deferred.settled)?;
     former.protected_unrecorded += mark_deferred(system, &deferred.new)?;
     Ok(next)
 }

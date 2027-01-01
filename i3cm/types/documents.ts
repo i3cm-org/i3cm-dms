@@ -255,7 +255,7 @@ export class UnpackRecord {
 @ns("dms") @noFreeze @notClonable
 export class UpgradeFailure {
   @indexed objectId!: string;
-  step!: string;
+  @indexed step!: string;
   cause?: string;
   tries?: Int;
   acceptedAt?: DateTime;

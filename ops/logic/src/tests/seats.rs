@@ -1253,7 +1253,8 @@ fn a_protected_channel_room_without_its_kind_waits_for_the_next_update() {
     f.protected.clear();
     f.orders.borrow_mut().clear();
     let answers = stock_run(&f, json!({ "only": ["catchUpChannels", "catchUpReaders"] }));
-    assert_eq!(caught(&answers, "waitingForKind"), 2, "{answers:?}");
+    // nothing changed: no `caughtUp`
+    assert!(answers.iter().all(|a| a.get("caughtUp").is_none()), "{answers:?}");
     assert!(f.ops().is_empty(), "{:?}", f.ops());
     // the next update gives the room its kind and seats the readers
     let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.8.0-alpha.4" }));
@@ -1398,13 +1399,9 @@ fn a_scan_source_in_a_protected_room_becomes_a_channel_in_upgrade_stock() {
     assert_eq!(out["channels"]["protected"], 1, "{out}");
     assert_eq!(out["channels"]["attached"], 0, "{out}");
     assert!(f.ops().is_empty(), "{:?}", f.ops());
-    // still protected: passed over, counted
+    // still protected: passed over; nothing changed, so no `caughtUp`
     let answers = stock_run(&f, json!({ "only": "catchUpChannels" }));
-    assert_eq!(
-        answers.iter().filter_map(|a| a["caughtUp"]["protected"].as_u64()).sum::<u64>(),
-        1,
-        "{answers:?}"
-    );
+    assert!(answers.iter().all(|a| a.get("caughtUp").is_none()), "{answers:?}");
     assert!(f.ops().is_empty(), "{:?}", f.ops());
     f.protected.clear();
     let answers = stock_run(&f, json!({ "only": "catchUpChannels" }));
@@ -1441,6 +1438,11 @@ fn sync_marks(f: &mut Fake) {
 /// Runs `upgradeStock` with `params` to its end, taking failed calls as the kernel answers them
 /// (nothing of the call kept) and going on with their `next`; the ids of the objects that failed.
 fn stock_run_failing(f: &mut Fake, params: Value) -> Vec<String> {
+    stock_run_failing_in(f, params, "catchUpReaders")
+}
+
+/// [`stock_run_failing`] with the failures expected in `step`.
+fn stock_run_failing_in(f: &mut Fake, params: Value, step: &str) -> Vec<String> {
     let clerk = stock_clerk();
     let mut p = params;
     let mut failed = vec![];
@@ -1457,7 +1459,7 @@ fn stock_run_failing(f: &mut Fake, params: Value) -> Vec<String> {
             Err(e) => {
                 let v = error_of(&e);
                 assert_eq!(v["error_id"], "dms.upgrade_object_failed", "{e}");
-                assert_eq!(v["params"]["step"], "catchUpReaders", "{e}");
+                assert_eq!(v["params"]["step"], step, "{e}");
                 failed.push(v["params"]["id"].as_str().unwrap().to_string());
                 f.orders.borrow_mut().truncate(before);
                 p = json!({ "next": v["params"]["next"] });
@@ -1489,4 +1491,275 @@ fn a_refused_catch_up_is_marked_and_the_run_goes_on() {
     let v = error_of(&e);
     assert_eq!(v["error_id"], "dms.not_final", "{e}");
     assert!(v["params"]["hint"].as_str().unwrap().contains("lift the protection"), "{e}");
+}
+
+/// A marked source reader whose conversion fails once: the failure gets a mark of its own (step
+/// `catchUpReaders`), the update's mark stays as it is, and the next call converts the assignment
+/// and deletes both marks.
+#[test]
+fn a_marked_source_reader_that_failed_once_is_converted_and_both_marks_go() {
+    let mut f = passed_over(super::fake::CARRIER_ACCOUNT, "room.protected");
+    f.fail_at = Some(("asg-3".into(), crate::error("rights.denied", "denied", json!({ "id": "asg-3" }))));
+    let clerk = stock_clerk();
+    let mut p = json!({ "only": ["catchUpChannels", "catchUpReaders"] });
+    let mut failures = 0;
+    for _ in 0..40 {
+        let before = f.orders.borrow().len();
+        match crate::upgrade_stock_with(&clerk, &f, Some(&f), &p, None) {
+            Ok(a) => {
+                sync_marks(&mut f);
+                match a.get("next") {
+                    Some(n) => p = json!({ "next": n }),
+                    None => break,
+                }
+            }
+            Err(e) => {
+                let v = error_of(&e);
+                assert_eq!(v["params"]["id"], "asg-3", "{e}");
+                failures += 1;
+                f.fail_at = None;
+                f.orders.borrow_mut().truncate(before);
+                p = json!({ "next": v["params"]["next"] });
+            }
+        }
+    }
+    assert_eq!(failures, 1);
+    let ops = f.ops();
+    let failure = ops
+        .iter()
+        .find(|o| o["op"] == "create" && o["types"]["dms:UpgradeFailure"]["step"] == "catchUpReaders")
+        .unwrap_or_else(|| panic!("a mark of its own: {ops:?}"));
+    assert_eq!(failure["types"]["dms:UpgradeFailure"]["objectId"], "asg-3", "{ops:?}");
+    let failure_id = failure["ref"].as_str().unwrap();
+    assert!(
+        !ops.iter().any(|o| o["id"] == "m-3" && o["op"] != "delete"),
+        "the update's mark is not written over: {ops:?}"
+    );
+    assert_eq!(seated(&f, "room-2"), vec!["a-2", "a-3"]);
+    assert!(ops.contains(&json!({ "op": "delete", "id": "asg-3" })), "{ops:?}");
+    assert!(ops.contains(&json!({ "op": "delete", "id": "m-3" })), "{ops:?}");
+    assert!(ops.contains(&json!({ "op": "delete", "id": failure_id })), "{ops:?}");
+}
+
+/// A marked assignment that is gone: the end of the step `catchUpReaders` deletes its mark, also
+/// when the step has no assignment left to handle; `caughtUp` is answered then (it changed
+/// something), and not on a run that changes nothing.
+#[test]
+fn the_mark_of_a_gone_assignment_goes_at_the_end_of_the_catch_up() {
+    let mut f = Fake {
+        rooms: json!({ "dms": "room-dms", "dms-work": "room-work" }),
+        live: true,
+        typed_queries: true,
+        ..Fake::default()
+    };
+    add(
+        &mut f,
+        deferred_mark("m-9", "asg-9", super::fake::CARRIER_ACCOUNT, "room.protected"),
+    );
+    let answers = stock_run(&f, json!({ "only": ["catchUpChannels", "catchUpReaders"] }));
+    assert!(f.ops().contains(&json!({ "op": "delete", "id": "m-9" })), "{:?}", f.ops());
+    assert_eq!(
+        answers.iter().filter_map(|a| a["caughtUp"]["marks"].as_u64()).sum::<u64>(),
+        1,
+        "{answers:?}"
+    );
+}
+
+/// An assignment left for good (at several rooms) is counted, but a run that changes nothing
+/// answers no `caughtUp`.
+#[test]
+fn caught_up_is_answered_only_when_something_changed() {
+    let mut a = assignment("asg-7", "dms:channelReader", "a-7", "room-2", Some("module:dms"));
+    a["rooms"] = json!(["room-2", "room-dms"]);
+    let mut f = tenant(vec![
+        channel_room("room-2", "c2", Some("dms:channel")),
+        old_channel("c2", "room-2", &[]),
+        carrier("a-7", "base:Account"),
+        a,
+    ]);
+    f.rooms = json!({ "dms": "room-dms", "dms-work": "room-work" });
+    let answers = stock_run(&f, json!({ "only": ["catchUpChannels", "catchUpReaders"] }));
+    assert!(answers.iter().all(|a| a.get("caughtUp").is_none()), "{answers:?}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+}
+
+/// A mark that looks like one of the update but was not made by the carrier is no record of the
+/// update: `retryFailed` deletes it as any other mark; the carrier's own stays.
+#[test]
+fn retry_failed_deletes_a_mark_that_only_looks_like_the_updates() {
+    let mut f = Fake {
+        rooms: json!({ "dms": "room-dms", "dms-work": "room-work" }),
+        live: true,
+        typed_queries: true,
+        ..Fake::default()
+    };
+    add(&mut f, deferred_mark("m-1", "asg-1", "acct-stock", "room.protected"));
+    add(
+        &mut f,
+        deferred_mark("m-2", "asg-2", super::fake::CARRIER_ACCOUNT, "room.protected"),
+    );
+    add(&mut f, deferred_mark("m-3", "asg-3", super::fake::CARRIER_ACCOUNT, "internal"));
+    // the carrier's mark is of an assignment still there (the end of the catch-up would delete
+    // the mark of one gone)
+    add(&mut f, assignment("asg-2", "dms:sourceReader", "a-2", "room-2", None));
+    let clerk = stock_clerk();
+    crate::upgrade_stock_with(&clerk, &f, Some(&f), &json!({ "retryFailed": true, "limit": 50 }), None).unwrap();
+    let ops = f.ops();
+    assert!(ops.contains(&json!({ "op": "delete", "id": "m-1" })), "{ops:?}");
+    assert!(ops.contains(&json!({ "op": "delete", "id": "m-3" })), "{ops:?}");
+    assert!(!ops.iter().any(|o| o["id"] == "m-2"), "{ops:?}");
+}
+
+/// A scan source of an earlier version in a protected room (`room-x`) that links the plain room
+/// `room-s` as its room, with a source reader at `room-s`: the hook (an update from before
+/// 0.7.0-alpha.12) passes the scan source over and lets the source reader wait with a mark, as at
+/// a channel's room without its kind: `room-s` becomes a channel's room. The protection is lifted.
+fn source_passed_over() -> Fake {
+    let source = json!({ "id": "s1", "types": [{ "type": "dms:ScanSource" }],
+        "parts": [{ "type": "dms:ScanSource", "attributes": { "name": "Scanner", "location": "/srv/scans" } }],
+        "rooms": ["room-x"], "references": { "room": ["room-s"] } });
+    // the room lists the channel that links it as its room (the kernel's reverse end, once the
+    // scan source is a channel)
+    let mut room_s = room("room-s", "room-dms", None);
+    room_s["references"]["channel"] = json!(["s1"]);
+    let mut f = tenant(vec![
+        room_s,
+        room("room-x", "room-dms", None),
+        source,
+        carrier("a-3", "base:Account"),
+        assignment("asg-3", "dms:sourceReader", "a-3", "room-s", None),
+    ]);
+    f.rooms = json!({ "dms": "room-dms", "dms-work": "room-work" });
+    f.protected = vec![("room-x".into(), "room-x".into())];
+    let out = upgrade(&f, json!({ "on": "upgrade", "module": "dms", "from": "0.7.0-alpha.11" }));
+    assert_eq!(out["channels"]["protected"], 1, "{out}");
+    assert_eq!(out["readers"]["waitingForKind"], 1, "{out}");
+    assert!(reader_creates(&f).is_empty(), "no reader of the whole room: {:?}", f.ops());
+    let marks: Vec<Value> = f
+        .ops()
+        .into_iter()
+        .filter(|o| o["types"]["dms:UpgradeFailure"].is_object())
+        .collect();
+    assert_eq!(marks.len(), 1, "{:?}", f.ops());
+    assert_eq!(marks[0]["types"]["dms:UpgradeFailure"]["objectId"], "asg-3");
+    add(
+        &mut f,
+        deferred_mark("m-3", "asg-3", super::fake::CARRIER_ACCOUNT, "room.protected"),
+    );
+    f.protected.clear();
+    f.orders.borrow_mut().clear();
+    f
+}
+
+/// `catchUpReaders` needs `catchUpChannels` in the same run: without it, the source reader at the
+/// scan source's room would become a reader of the whole room.
+#[test]
+fn catch_up_readers_needs_catch_up_channels() {
+    let f = source_passed_over();
+    let clerk = stock_clerk();
+    for p in [json!({ "only": ["catchUpReaders"] }), json!({ "skip": ["catchUpChannels"] })] {
+        let e = crate::upgrade_stock_with(&clerk, &f, Some(&f), &p, None).unwrap_err();
+        let v = error_of(&e);
+        assert_eq!(v["error_id"], "dms.bad_params", "{p}: {e}");
+        assert!(e.contains("catchUpChannels"), "{p}: {e}");
+    }
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+}
+
+/// Lifted: `catchUpChannels` makes the scan source a channel, and `catchUpReaders` does not make
+/// the source reader a reader of the room, which is a channel's room now; the mark stays for the
+/// next update.
+#[test]
+fn a_source_reader_at_a_scan_sources_room_never_becomes_a_reader_of_it() {
+    let f = source_passed_over();
+    let answers = stock_run(&f, json!({ "only": "catchUpChannels" }));
+    assert_eq!(
+        answers.iter().filter_map(|a| a["caughtUp"]["channels"].as_u64()).sum::<u64>(),
+        1,
+        "{answers:?}"
+    );
+    // the link `channelRoom` the order made (the test host applies no links)
+    {
+        let mut state = f.state.borrow_mut();
+        let s1 = state.get_mut("s1").expect("s1 changed by the order");
+        s1["references"]["channelRoom"] = json!(["room-s"]);
+    }
+    let answers = stock_run(&f, json!({ "only": ["catchUpChannels", "catchUpReaders"] }));
+    assert_eq!(caught(&answers, "converted"), 0, "{answers:?}");
+    assert!(reader_creates(&f).is_empty(), "{:?}", f.ops());
+    assert!(!f.ops().contains(&json!({ "op": "delete", "id": "asg-3" })), "{:?}", f.ops());
+    assert!(!f.ops().contains(&json!({ "op": "delete", "id": "m-3" })), "{:?}", f.ops());
+}
+
+/// Making the scan source a channel fails (three tries, then final): the source reader at its
+/// room waits, it does not become a reader of the room.
+#[test]
+fn a_source_reader_waits_while_its_scan_source_failed_to_become_a_channel() {
+    let mut f = source_passed_over();
+    f.fail_at = Some(("s1".into(), crate::error("rights.denied", "denied", json!({ "id": "s1" }))));
+    let failed = stock_run_failing_in(&mut f, json!({ "only": ["catchUpChannels", "catchUpReaders"] }), "catchUpChannels");
+    assert_eq!(failed, vec!["s1"; 3], "three tries, then the mark is final");
+    assert!(reader_creates(&f).is_empty(), "{:?}", f.ops());
+    assert!(!f.ops().contains(&json!({ "op": "delete", "id": "asg-3" })), "{:?}", f.ops());
+    assert!(!f.ops().contains(&json!({ "op": "delete", "id": "m-3" })), "{:?}", f.ops());
+}
+
+/// The `next` of a run at the start of `step` (as a call that ended there hands it on).
+fn next_at(step: crate::upgrade::Step) -> Value {
+    crate::upgrade::Cursor::start(step).to_state()
+}
+
+/// `stepOver` at the step `catchUpChannels` (no named filter: every scan source) passes the next
+/// scan source after the position over; from an earlier step, the walk goes on through it.
+#[test]
+fn step_over_passes_a_scan_source_in_catch_up_channels() {
+    let source = |id: &str| {
+        json!({ "id": id, "types": [{ "type": "dms:ScanSource" }],
+            "parts": [{ "type": "dms:ScanSource", "attributes": { "name": id, "location": "/srv/scans" } }],
+            "rooms": ["room-dms"], "references": {} })
+    };
+    let mut f = tenant(vec![source("s1"), source("s2")]);
+    f.rooms = json!({ "dms": "room-dms", "dms-work": "room-work" });
+    let clerk = stock_clerk();
+    // at the step itself
+    let mut next = next_at(crate::upgrade::Step::CatchUpChannels);
+    next["after"] = json!("s1");
+    let out = crate::upgrade_stock_with(&clerk, &f, Some(&f), &json!({ "next": next, "stepOver": true }), None).unwrap();
+    assert_eq!(out["steppedOver"], "s2", "{out}");
+    assert_eq!(out["next"]["step"], "catchUpChannels", "{out}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+    // from the step before (mdplain, empty): the walk takes the step without a named filter
+    let out = crate::upgrade_stock_with(
+        &clerk,
+        &f,
+        Some(&f),
+        &json!({ "next": next_at(crate::upgrade::Step::Mdplain), "stepOver": true }),
+        None,
+    )
+    .unwrap();
+    assert_eq!(out["steppedOver"], "s1", "{out}");
+    assert_eq!(out["next"]["step"], "catchUpChannels", "{out}");
+}
+
+/// The walk of `stepOver` goes on past the empty step `catchUpChannels` to the reader assignments
+/// of `catchUpReaders` (searched as the carrier `readers`). A caller who cannot read the
+/// assignment gets `steppedOver: null`, not its id.
+#[test]
+fn step_over_walks_on_to_the_reader_assignments() {
+    let mut f = tenant(vec![
+        room("room-p", "room-dms", None),
+        carrier("a-5", "base:Account"),
+        assignment("asg-5", "dms:sourceReader", "a-5", "room-p", None),
+    ]);
+    f.rooms = json!({ "dms": "room-dms", "dms-work": "room-work" });
+    let params = json!({ "next": next_at(crate::upgrade::Step::Mdplain), "stepOver": true });
+    let out = crate::upgrade_stock_with(&stock_clerk(), &f, Some(&f), &params, None).unwrap();
+    assert_eq!(out["steppedOver"], "asg-5", "{out}");
+    assert_eq!(out["next"]["step"], "catchUpReaders", "{out}");
+    let mut stranger = stock_clerk();
+    stranger.reads_all_ids = false;
+    let out = crate::upgrade_stock_with(&stranger, &f, Some(&f), &params, None).unwrap();
+    assert!(out.get("steppedOver").is_some_and(Value::is_null), "{out}");
+    assert_eq!(out["next"]["step"], "catchUpReaders", "{out}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
 }

@@ -64,8 +64,15 @@ const DOC_REF_PREFIX: &str = "dms-import";
 
 /// Whether the caller may create every type the channel takes in the module room: the right of an
 /// importer there, which reaches the channels' rooms below it unless a protection takes it away.
-/// The kernel answers `may` for the protected state, so an importer whose assignment lies at a
-/// protected channel's room itself is not recognised (it gets `dms.bad_channel`, as before).
+/// Only then does an import into a channel the caller neither delivers into nor reads answer
+/// `room.protected` (through the carrier's read of the channel); otherwise it stays
+/// `dms.bad_channel`, which names no channel to someone who may not see it.
+///
+/// Known limit: the kernel answers `may` for the protected state. A protection on the module room
+/// or above it makes this `false` for every caller, and an importer whose assignment lies at the
+/// channel's room itself is never recognised here. Such importers may therefore still get
+/// `dms.bad_channel` for an import into a protected channel they cannot read, instead of
+/// `room.protected`. The answer is still a refusal, and nothing is written either way.
 fn delivers_into_module_room(caller: &dyn Host, system: &dyn Host, ch: &crate::channel::Channel) -> Result<bool, String> {
     let module = match module_room(system) {
         Ok(m) => m,

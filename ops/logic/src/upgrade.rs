@@ -1130,8 +1130,11 @@ fn step_index(step: Step) -> usize {
 /// `archiveHashes` reads the content an unpacking record's work is on from its `inputSha256`,
 /// which `inputSha256` fills; `openRuns`, `unpackPending` and `unpackLogs` delete the unpacking
 /// records `archiveHashes` reads.
-pub const NEEDS: [(Step, &[Step]); 6] = [
+pub const NEEDS: [(Step, &[Step]); 7] = [
     (Step::MovedChannels, &[Step::MovedDocuments]),
+    // a source reader at the room of a scan source becomes a reader of the whole room unless the
+    // scan source is a channel by then
+    (Step::CatchUpReaders, &[Step::CatchUpChannels]),
     (Step::ContentHash, &[Step::InputRenderRecords, Step::InputUnpackRecords]),
     (Step::ArchiveHashes, &[Step::InputRenderRecords, Step::InputUnpackRecords]),
     (Step::OpenRuns, &[Step::ArchiveHashes]),
@@ -1164,18 +1167,24 @@ fn dependencies(c: &Cursor) -> Result<(), String> {
 /// so that the step `movedChannels` keeps the old rooms of its channel). At the end of a step it
 /// walks on to the first object of the steps the pass runs after it; once that walk used
 /// [`PAGING_MILLIS`], it answers the position reached without an object (`None`), and `stepOver`
-/// with that `next` goes on. Refused where nothing can be
+/// with that `next` goes on. The walk takes every step with a search, also those without a named
+/// filter (`catchUpChannels`: every scan source) and the reader assignments of `catchUpReaders`
+/// (searched as the carrier `readers`; without it, a run has no such steps). Refused where nothing can be
 /// passed over: at a step without a search (deleting the marks, the report), with a mark still to
 /// write (`failure`), before the object a failed call stops at (`until`) and when no step after
 /// the position has an object.
 fn step_over_next(system: &dyn Host, readers: Option<&dyn Host>, mut cursor: Cursor) -> Result<(Cursor, Option<String>), String> {
     let refuse = |why: &str, hint: &str| bad_param("stepOver", why, hint);
-    let (type_, Some(filter)) = cursor.step.query() else {
+    // every step but deleting the marks and the report has a search, with a named filter or (the
+    // step `catchUpChannels`: every scan source) without one
+    let searches = |s: Step| !matches!(s, Step::ClearFailures | Step::Report);
+    if !searches(cursor.step) {
         return Err(refuse(
             "the step of next has no object to pass over",
             "call upgradeStock with next and without stepOver",
         ));
-    };
+    }
+    let (type_, filter) = cursor.step.query();
     if cursor.failure.is_some() {
         return Err(refuse(
             "next carries a failure mark still to write",
@@ -1188,7 +1197,10 @@ fn step_over_next(system: &dyn Host, readers: Option<&dyn Host>, mut cursor: Cur
     let began = system.millis();
     let late = || began.is_some_and(|b| system.millis().is_some_and(|n| n.saturating_sub(b) >= PAGING_MILLIS));
     let id = loop {
-        let mut q = json!({ "where": filter, "limit": 1 });
+        let mut q = json!({ "limit": 1 });
+        if let Some(f) = filter {
+            q["where"] = json!(f);
+        }
         if let Some(a) = &cursor.after {
             q["after"] = json!(a);
         }
@@ -1202,10 +1214,10 @@ fn step_over_next(system: &dyn Host, readers: Option<&dyn Host>, mut cursor: Cur
         {
             break id.to_string();
         }
-        match cursor.next_step().map(|s| (s, s.query())) {
-            Some((s, (t, Some(f)))) if s != Step::Report => {
+        match cursor.next_step() {
+            Some(s) if searches(s) => {
                 cursor = cursor.advance(s);
-                (type_, filter) = (t, f);
+                (type_, filter) = s.query();
                 // searches of empty steps take their time: the next call goes on from here
                 if late() {
                     return Ok((cursor, None));
@@ -1459,6 +1471,8 @@ pub struct Report {
     /// What the step `catchUpReaders` did in this call (answered as counts only: the ids of
     /// accounts and assignments are not the caller's to read).
     pub caught_readers: crate::seats::Former,
+    /// Marks of the update it deleted: of assignments converted, kept for their holder, or gone.
+    pub caught_marks: u64,
 }
 
 impl Report {
@@ -1523,10 +1537,15 @@ impl Report {
             "failed": self.failed,
             "failures": { "marked": self.failures_marked, "cleared": self.failures_cleared, "unmarked": self.failures_unmarked },
         });
-        // named only when the steps that catch up the update did something (since 0.8.0-alpha.4)
+        // named only when the steps that catch up the update changed something (since
+        // 0.8.0-alpha.4): a tenant with assignments left for good, or a scan source still in a
+        // protected room, does not get it on every run
         let r = &self.caught_readers;
-        if self.caught_channels + self.caught_protected > 0 || *r != crate::seats::Former::default() {
-            v["caughtUp"] = json!({ "channels": self.caught_channels, "protected": self.caught_protected, "readers": r.counts_json() });
+        if self.caught_channels + self.caught_marks + r.seated + r.ended + r.converted > 0 {
+            v["caughtUp"] = json!({
+                "channels": self.caught_channels, "protected": self.caught_protected,
+                "readers": r.counts_json(), "marks": self.caught_marks,
+            });
         }
         if !self.failed_ids.is_empty() {
             v["failedIds"] = json!(self.failed_ids);
@@ -1599,9 +1618,12 @@ pub struct Run {
     module_room: Option<Option<String>>,
     /// Movements the steps `channels` and `rooms` started in this call ([`MOVES_PER_CALL`]).
     call_moves: u64,
-    /// The marks of the reader assignments the update passed over, read once per call by the step
-    /// `catchUpReaders` ([`crate::seats::deferred_marks`]): assignment → mark.
-    deferred_marks: Option<HashMap<String, String>>,
+    /// The marks of the reader assignments of the page the step `catchUpReaders` handles that the
+    /// update passed over ([`crate::seats::deferred_marks_among`]): assignment → mark.
+    deferred_marks: HashMap<String, String>,
+    /// The rooms of scan sources that are no channels yet, read once per call by the step
+    /// `catchUpReaders` ([`crate::seats::pending_source_rooms`]).
+    source_rooms: Option<HashSet<String>>,
 }
 
 /// The writes of one object queued for the order of a page.
@@ -2039,8 +2061,11 @@ pub fn upgrade_stock_with(
         let mut out = run.report.to_json();
         // without an object when the walk over empty steps used the call's time: stepOver again
         // with this next
+        // named where the caller reads it (the step `catchUpReaders` passes over reader
+        // assignments, which the caller does not read): else `null`, still present, so that it
+        // is not taken for a walk that used the call's time
         if let Some(id) = id {
-            out["steppedOver"] = json!(id);
+            out["steppedOver"] = if caller.get(&id).is_ok() { json!(id) } else { Value::Null };
         }
         out["more"] = json!(true);
         out["next"] = cursor.to_state();
@@ -2224,6 +2249,12 @@ fn marks_among(system: &dyn Host, ids: &[String]) -> Result<HashMap<String, Mark
                 .to_string(),
             tries: mark_tries(v),
         };
+        // the mark of the update for a reader assignment it passed over is no failure mark: a
+        // failure of the assignment gets a mark of its own, so that the update's mark (and with it
+        // the conversion it stands for) is never written over
+        if m.step == crate::seats::DEFERRED_STEP {
+            continue;
+        }
         // two marks of one object (from runs side by side): the higher count holds
         if out.get(o).is_none_or(|x: &Mark| x.tries < m.tries) {
             out.insert(o.to_string(), m);
@@ -2436,11 +2467,17 @@ fn section_inner(system: &dyn Host, readers: Option<&dyn Host>, run: &mut Run, c
         // real failures so far; a mark deleted in this call counts no more
         // the marks of reader assignments the update passed over in a protected room are no
         // failures: `retryFailed` leaves them, the catch-up at the start of a run deletes them
+        // (one only the carrier made: a mark that merely looks like one is no record of the update,
+        // and `retryFailed` deletes it as any other)
         let mut deferred: HashSet<String> = HashSet::new();
         let marks: HashMap<String, Mark> = if cursor.step == Step::ClearFailures {
+            let me = system.me()?;
             for v in page.get("items").and_then(Value::as_array).into_iter().flatten() {
-                if attribute(v, UPGRADE_FAILURE, "step").and_then(Value::as_str) == Some(crate::seats::DEFERRED_STEP) {
-                    deferred.extend(v.get("id").and_then(Value::as_str).map(String::from));
+                if attribute(v, UPGRADE_FAILURE, "step").and_then(Value::as_str) == Some(crate::seats::DEFERRED_STEP)
+                    && let Some(m) = v.get("id").and_then(Value::as_str)
+                    && crate::seats::carriers_deferred(system, &me, m)?.is_some()
+                {
+                    deferred.insert(m.to_string());
                     continue;
                 }
                 if let Some(o) = attribute(v, UPGRADE_FAILURE, "objectId").and_then(Value::as_str) {
@@ -2454,6 +2491,11 @@ fn section_inner(system: &dyn Host, readers: Option<&dyn Host>, run: &mut Run, c
                 .filter(|(i, _)| !run.cleared.contains(i))
                 .collect()
         };
+        // the marks of the update among the page's assignments, read here: an error reading them
+        // fails the call as itself, not one of the assignments
+        if cursor.step == Step::CatchUpReaders {
+            run.deferred_marks = crate::seats::deferred_marks_among(system, &ids)?;
+        }
         if let Some(a) = page_began
             && let Some(b) = system.millis()
         {
@@ -2536,7 +2578,10 @@ fn section_inner(system: &dyn Host, readers: Option<&dyn Host>, run: &mut Run, c
             Some(n) if ids.is_empty() => cursor.after = Some(n),
             Some(_) => {}
             // the step's writes go before the next step searches
-            None => match flush(system, run, &start).and(Ok(cursor.next_step()))? {
+            None => match flush(system, run, &start)
+                .and_then(|_| settle_gone(system, readers, run, cursor.step))
+                .and(Ok(cursor.next_step()))?
+            {
                 // the end of a pass: another one, over the steps that left objects open, when this
                 // one left objects open and moved something over (or counted a real failure below
                 // the final count), up to [`MAX_PASSES`]; else the report, which reads in a call of
@@ -2791,40 +2836,48 @@ fn catch_up_channel(system: &dyn Host, run: &mut Run, id: &str, view: &Value) ->
 /// a channel's room with the kind its holder takes the seat (checked first), then the assignment
 /// ends; an assignment of `dms:sourceReader` the hook marked ([`crate::seats::Deferred`]) is
 /// converted as on an update from before 0.7.0-alpha.12, and its mark goes. One still in a
-/// protected room, or at a channel's room without its kind, is passed over. The marks are read
-/// once per call; those of assignments gone since go then. Like every run of the hook, this also
+/// protected room, at a channel's room without its kind, or at the room of a scan source that is
+/// no channel yet, is passed over. The marks are read per page of assignments (in
+/// [`section_inner`], so that an error reading them fails the call, not the assignment); those of
+/// assignments gone go at the end of the step ([`settle_gone`]). Like every run of the hook, this also
 /// converts an assignment of `dms:channelReader` made by hand since the update: the seat keeps who
 /// reads. A write that fails fails the object as in every step.
 fn catch_up_reader(system: &dyn Host, readers: &dyn Host, run: &mut Run, id: &str) -> Result<(), String> {
-    if run.deferred_marks.is_none() {
-        let mut marks = crate::seats::deferred_marks(system)?;
-        let mut gone = vec![];
-        for a in marks.keys() {
-            match readers.get(a) {
-                Ok(_) => {}
-                Err(e) if is_not_found(&e) => gone.push(a.clone()),
-                Err(e) => return Err(e),
-            }
-        }
-        crate::seats::settle_deferred(system, &marks, &gone)?;
-        marks.retain(|a, _| !gone.contains(a));
-        run.deferred_marks = Some(marks);
-    }
-    let marks = run.deferred_marks.clone().unwrap_or_default();
+    let marks: HashMap<String, String> = run
+        .deferred_marks
+        .get_key_value(id)
+        .map(|(a, m)| (a.clone(), m.clone()))
+        .into_iter()
+        .collect();
     let mut deferred = crate::seats::Deferred {
         marked: marks.keys().cloned().collect(),
+        marks: marks.clone(),
+        source_rooms: run.source_rooms.take(),
         ..crate::seats::Deferred::default()
     };
     let r = &mut run.report.caught_readers;
     let before = (r.seated, r.ended, r.converted);
-    crate::seats::former_page(system, readers, &[id.to_string()], &|| false, false, r, &mut deferred)?;
+    let done = crate::seats::former_page(system, readers, &[id.to_string()], &|| false, false, r, &mut deferred);
+    run.source_rooms = deferred.source_rooms.take();
+    done?;
     if (r.seated, r.ended, r.converted) != before {
         run.moved += 1;
     }
-    crate::seats::settle_deferred(system, &marks, &deferred.settled)?;
-    if let Some(m) = run.deferred_marks.as_mut() {
-        m.retain(|a, _| !deferred.settled.contains(a));
+    if crate::seats::settle_deferred(system, &marks, &deferred.settled)? {
+        run.report.caught_marks += 1;
+        run.deferred_marks.remove(id);
     }
+    Ok(())
+}
+
+/// At the end of the step `catchUpReaders`: the marks of the update whose assignments are gone go
+/// ([`crate::seats::settle_gone_deferred`]), also when the step found no assignment to handle.
+fn settle_gone(system: &dyn Host, readers: Option<&dyn Host>, run: &mut Run, step: Step) -> Result<(), String> {
+    if step != Step::CatchUpReaders {
+        return Ok(());
+    }
+    let Some(readers) = readers else { return Ok(()) };
+    run.report.caught_marks += crate::seats::settle_gone_deferred(system, readers)?;
     Ok(())
 }
 

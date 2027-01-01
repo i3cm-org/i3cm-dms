@@ -4311,11 +4311,16 @@ fn retry_failed_leaves_the_marks_of_the_update() {
                 "dms:UpgradeFailure",
                 json!({ "objectId": "x1", "step": "channels", "tries": 3 }),
             ),
-            record(
-                "uf2",
-                "dms:UpgradeFailure",
-                json!({ "objectId": "asg-1", "step": "upgradeChannels", "cause": "room.protected" }),
-            ),
+            {
+                let mut m = record(
+                    "uf2",
+                    "dms:UpgradeFailure",
+                    json!({ "objectId": "asg-1", "step": "upgradeChannels", "cause": "room.protected" }),
+                );
+                // only a mark the carrier made is one of the update
+                m["created_by"] = json!(super::fake::CARRIER_ACCOUNT);
+                m
+            },
         ],
         &[],
     );
