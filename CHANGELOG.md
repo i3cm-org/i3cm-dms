@@ -4,6 +4,26 @@ All notable changes to the `dms` module. Versions follow semantic versioning; pr
 (`-alpha.N`, `-rc.N`) are steps towards the next version and are tagged as pre-releases (alpha
 versions since 0.6.0-alpha.3; earlier alpha versions were not tagged).
 
+## Unreleased
+
+Version 0.8.0-alpha.7 (kernel 0.13.0-beta.6 or later).
+
+### Added
+
+- **The update hook's report.** The last answer of `upgradeChannels` (the one without `more`)
+  carries `report {channels, kinds, seats, readers}`: the counts of the update summed over its
+  sections, the id lists capped at 50 each (under 12 KiB in the worst case, of the kernel's
+  16 KiB). Kernel 0.13.0-beta.7 (feature `hook-report`) logs it and shows it in the sync report;
+  earlier kernels ignore the field. Sections that end with `more` carry no report.
+
+### Fixed
+
+- **`upgradeStock` no longer walks foreign content hashes again in every run.** The step
+  `contentHash` searched every document with `contentHash` (filter `upgradeContentHash`); a hash
+  another module wrote there is left, so such documents were found again in every run. The filter
+  now takes only values that start with `sha256:` (`contentHash.startsWith('sha256:')`, kernel
+  0.13.0-beta.6). The count `otherMethod` and its branch stay as a guard.
+
 ## 0.8.0-alpha.6 (2027-01-02)
 
 Version 0.8.0-alpha.6 (kernel 0.13.0-beta.6, unchanged).

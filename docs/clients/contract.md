@@ -1,10 +1,10 @@
 # HTTP client contract of `dms`
 
-> **Status: Draft.** This page is a proposal for review. It describes module 0.8.0-alpha.6, a
+> **Status: Draft.** This page is a proposal for review. It describes module 0.8.0-alpha.7, a
 > pre-release on kernel 0.13.0-beta.6 or later that requires the module `tasks` 0.7.0-alpha.11 or
 > later; entries without a version mark hold since 0.5.3. Until it is accepted, the operations
 > reference ([../developer/operations.md](../developer/operations.md)) remains the authority, and
-> where the two differ, the code of 0.8.0-alpha.6 decides. Entries marked **since** a version
+> where the two differ, the code of 0.8.0-alpha.7 decides. Entries marked **since** a version
 > describe what that version added (inbound channels since 0.6.0-alpha.1, section 3.3; the seats of
 > a channel's room since 0.8.0); what is still marked **planned** is not built yet.
 

@@ -388,9 +388,9 @@ fn profiles_have_no_conditions() {
         crate::PLACEHOLDER_ROOM
     )));
     // placeholder until the kernel tag with room kinds exists (see the comment in module.ts)
-    assert!(flat.contains(r#"version: "0.8.0-alpha.6", minKernel: "0.13.0-beta.6""#));
+    assert!(flat.contains(r#"version: "0.8.0-alpha.7", minKernel: "0.13.0-beta.6""#));
     let cargo = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml")).unwrap();
-    assert!(cargo.contains(r#"version = "0.8.0-alpha.6""#), "workspace version");
+    assert!(cargo.contains(r#"version = "0.8.0-alpha.7""#), "workspace version");
     // the profiles of seats name no fixed room and are no data profiles (the kernel refuses both
     // at a seat); the e-invoice seat takes accounts only
     let seat = &code[code.find(r#"name: "readsChannel""#).unwrap()..];
@@ -466,6 +466,12 @@ fn rooms_seats_and_folders_are_declared() {
     assert!(!flat.contains(r#"op: "keepReaders""#) && !flat.contains(r#"name: "keepReaders""#));
     let keeper = &flat[flat.find(r#"name: "keeper""#).unwrap()..flat.find(r#"name: "roomMaker""#).unwrap()];
     assert!(keeper.contains(r#"{ sign: "+", art: ["grant"], types: ["base:GroupMembership"], room: "dms" }"#));
+    // the step `contentHash` finds only this module's hashes (`HASH_PREFIX`): a hash another
+    // module wrote would be walked again in every run
+    assert!(flat.contains(&format!(
+        r#"upgradeContentHash: {{ type: "dms:Document", where: "contentHash.startsWith('{}') and not(_frozen = true)" }}"#,
+        crate::HASH_PREFIX
+    )));
     // the part `base:Group`, where the kernel marks a seat group (`seat`): the right on
     // `base:Carrier` does not read it, so without this right no group's kind is known
     assert!(

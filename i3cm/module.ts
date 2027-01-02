@@ -48,7 +48,7 @@ import type { ProfileDef, FilterDef, CarrierDef, OperationDef, HookDef, RoomKind
  * given up and final failure marks. The kernel's module declaration has no field for the smallest version of a required
  * module; the release notes name it.
  */
-export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.8.0-alpha.6", minKernel: "0.13.0-beta.6", kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room", "get-with", "host-room-protection"] };
+export const module = { name: "dms", requires: ["base", "tasks"], mandatory: true, version: "0.8.0-alpha.7", minKernel: "0.13.0-beta.6", kernelFeatures: ["blockers", "clone", "weak-references", "room-kinds", "seats", "folders", "folder-supertype", "query-room", "get-with", "host-room-protection"] };
 /**
  * `dms`: the module room. `dms-work`: the work room; only the records of rendering (and of
  * unpacking, from versions before 0.7.0) and the failure marks of `upgradeStock` lie there (a second room under the root room until the
@@ -1029,8 +1029,13 @@ export const filters: Record<string, FilterDef> = {
   /** Records without the hash of the content their work is on (step 7, `inputSha256`). */
   upgradeInputRender: { type: "dms:RenderRecord", where: "inputSha256.empty()" },
   upgradeInputUnpack: { type: "dms:UnpackRecord", where: "inputSha256.empty()" },
-  /** Documents that still carry the deprecated `contentHash`, not frozen (step 8, `contentHash`, after step 7 read it). */
-  upgradeContentHash: { type: "dms:Document", where: "contentHash.exists() and not(_frozen = true)" },
+  /**
+   * Documents that still carry the deprecated `contentHash` of this module (`sha256:…`), not
+   * frozen (step 8, `contentHash`, after step 7 read it). Since 0.8.0-alpha.7 only values with the
+   * prefix `sha256:`: a hash another module wrote there is its own and stays, so such a document
+   * would otherwise be walked again in every run.
+   */
+  upgradeContentHash: { type: "dms:Document", where: "contentHash.startsWith('sha256:') and not(_frozen = true)" },
   /** Documents with the mark of new content (step 9, `contentPending`): settled, records of a kind the media type no longer has removed. */
   upgradeContentPending: { type: "dms:Document", where: "contentPending.exists()" },
   /**

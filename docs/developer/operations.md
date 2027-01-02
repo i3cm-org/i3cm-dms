@@ -121,10 +121,13 @@ current state is:
   or was not seated; the ids are the
   first 50 holders, each once, and the first 50 assignments kept for them; `named` the readers of
   links and lists without a reader assignment of their own at the room, the first 50 named), carried from section to
-  section in `state`. The kernel keeps only `more` and `state` of a lifecycle hook's answer to
-  hand on to the next section and drops the last answer, so the counts show nowhere (no sync
-  report, no log). A field `report` in a hook's answer, shown in the sync report
-  (`tenants[].report`), is announced for kernel 0.13.0-beta.6. An administrator finds what was
+  section in `state`. Since 0.8.0-alpha.7 the last answer (without `more`) carries the same
+  counts, summed over every section, as `report {channels, kinds, seats, readers}`: kernel
+  0.13.0-beta.7 (feature `hook-report`) logs it (level info) and shows it in the sync report; an
+  earlier kernel ignores the field and keeps only `more` and `state`, so there the counts show
+  nowhere. A section that ends with `more` carries no report (the kernel takes only the last
+  one). The id lists in it are capped at 50 each, which keeps the report under 12 KiB of the
+  kernel's 16 KiB. An administrator finds what was
   kept or left as the assignments of `dms:channelReader` or `dms:sourceReader` still there after
   the update (a query on `base:Assignment` with `where=profile in ('dms:channelReader',
   'dms:sourceReader')`). No reader loses access in between: the former assignments keep their

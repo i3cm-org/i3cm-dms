@@ -90,6 +90,12 @@ those assignments in one step, with the seat's profiles replacing the former pro
 declaration that names the profiles it replaces). Seating before ending, in one section, already
 leaves no step without the right, so the module needs no such form.
 
+## Answers of lifecycle hooks
+
+| What | Used by |
+|---|---|
+| A place for the answer of a lifecycle hook: a field `report` (a JSON object, at most 16 KiB serialized) that the kernel logs and shows in the sync report; only the report of the last answer (without `more`) counts. Kernel 0.13.0-beta.7, feature `hook-report` | `upgradeChannels` (since 0.8.0-alpha.7): its last answer carries `report {channels, kinds, seats, readers}`, the counts summed over its sections. Filled on every kernel; an earlier one ignores the field |
+
 ## Not offered by the kernel yet
 
 | What | Effect on the module |
@@ -97,7 +103,6 @@ leaves no step without the right, so the module needs no such form.
 | Hooks on `place` and `remove` (refused by the module check, `hook.invalid`) | `guardPlacement` is written and tested but not declared; moves past `file` follow the kernel's rights alone, as up to 0.7 |
 | Uploads into folders | `intoBinder` is declared (`upload` of the folder type) but not called |
 | Compartments in folders moved from an earlier version (announced for 0.13.0-beta.6) | none: `dms:Binder` declares no compartments |
-| A place for the answer of a lifecycle hook (a field `report`, shown in the sync report, announced for 0.13.0-beta.6) | the counts of `upgradeChannels` (`readers.kept`, `keptHolders`, `named`) show nowhere; administrators find kept holders as the remaining assignments of `dms:channelReader` and `dms:sourceReader` |
 | Rights of rooms without a type | not used |
 | FUSE for folders | not used |
 

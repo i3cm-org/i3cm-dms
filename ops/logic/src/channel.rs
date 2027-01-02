@@ -60,6 +60,10 @@ const MAX_PAGES: usize = 100;
 /// Frozen scan sources listed by id in the upgrade hook's answer.
 pub const MAX_FROZEN_IDS: usize = 50;
 
+/// The kernel's limit for the `report` of a lifecycle hook's answer, serialized (kernel
+/// 0.13.0-beta.7, feature `hook-report`): 16 KiB.
+pub const REPORT_MAX_BYTES: usize = 16 * 1024;
+
 pub const STATE_ACTIVE: &str = "active";
 pub const STATE_PAUSED: &str = "paused";
 /// The state of a channel with three errors in a row up to 0.6.0-alpha.5; still declared, only read:
@@ -2341,6 +2345,15 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
     let after = if phase == "readers" { after } else { None };
     let next = crate::seats::former_section(system, readers, after, UPGRADE_PAGE, &late, sources, true, &mut former)?;
     let mut out = counts(&done, &kinds, &former, &seats);
+    if next.is_none() {
+        // the last answer (no `more`): the running totals, carried in `state` from section to
+        // section, as the hook's report, which the kernel logs and shows in the sync report
+        // (kernel 0.13.0-beta.7, feature `hook-report`; an earlier kernel ignores the field). Only
+        // the last answer's report counts, so a section that ends with `more` carries none. Its
+        // id lists are capped ([`crate::seats::MAX_KEPT_IDS`], [`MAX_FROZEN_IDS`]), which keeps it
+        // under three quarters of the kernel's limit of 16 KiB ([`REPORT_MAX_BYTES`])
+        out["report"] = out.clone();
+    }
     if let Some(n) = next {
         out["more"] = json!(true);
         out["state"] = json!({ "phase": "readers", "after": n, "channels": done.to_json(), "kinds": kinds.to_json(), "seats": seats.to_json(), "readers": former.to_json() });

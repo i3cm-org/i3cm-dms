@@ -3109,9 +3109,11 @@ fn moved_channel_step(system: &dyn Host, run: &mut Run, id: &str) -> Result<bool
 /// document that is not frozen. Earlier versions kept the duplicate key there, a copy of the
 /// kernel's content hash that a redaction does not rewrite; duplicates are now found by the
 /// kernel's `_content.sha256`. Only the current version changes: earlier versions keep the value
-/// until a redaction. A frozen document keeps it (returns that the step cannot bring it over); a
-/// hash of another method belongs to the module that wrote it and is left (counted as
-/// `otherMethod`, not as unmigratable: it writes nothing and so never starts another pass).
+/// until a redaction. A frozen document keeps it (returns that the step cannot bring it over).
+/// Since 0.8.0-alpha.7 the step's filter (`upgradeContentHash`) finds only values with the prefix
+/// [`crate::HASH_PREFIX`]; a hash of another method belongs to the module that wrote it and is no
+/// longer found. The branch for it stays as a guard (counted as `otherMethod`, which stays 0; it
+/// writes nothing and so never starts another pass).
 fn content_hash_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
     if is_frozen(view) {
         return Ok(true);

@@ -794,13 +794,24 @@ fn the_readers_phase_goes_on_in_sections() {
     assert_eq!(first["more"], true, "{first}");
     assert_eq!(first["state"]["phase"], "readers");
     assert_eq!(first["readers"]["ended"], 20);
+    // a section that ends with `more` carries no report: only the last answer's counts
+    assert!(first.get("report").is_none(), "{first}");
     let mut out = first;
     let mut sections = 1;
     while out.get("more").is_some() {
         out = upgrade(&f, json!({ "state": out["state"], "section": sections }));
+        assert_eq!(out.get("report").is_some(), out.get("more").is_none(), "{out}");
         sections += 1;
     }
     assert_eq!(sections, 3, "{out}");
+    // the last answer's report: the counts summed over every section, as the answer names them
+    let report = &out["report"];
+    assert_eq!(report["readers"]["seated"], 50, "{report}");
+    assert_eq!(report["readers"]["ended"], 50, "{report}");
+    for k in ["channels", "kinds", "seats", "readers"] {
+        assert_eq!(report[k], out[k], "{k}");
+    }
+    assert_eq!(report.as_object().unwrap().len(), 4, "{report}");
     assert_eq!(out["readers"]["seated"], 50);
     assert_eq!(out["readers"]["ended"], 50);
     assert_eq!(out["readers"]["left"], 0);
@@ -2097,4 +2108,68 @@ fn the_einvoice_readers_take_the_new_seat_or_the_new_profile() {
     let made = ops.iter().position(|o| o["op"] == "create").unwrap();
     let ended = ops.iter().position(|o| o == &json!({ "op": "delete", "id": "asg-2" })).unwrap();
     assert!(made < ended, "{ops:?}");
+}
+
+/// The hook's report in the worst case (every id list full, with ids as long as the kernel's, every
+/// reason counted, counts at their largest) stays under three quarters of the kernel's limit of
+/// 16 KiB.
+#[test]
+fn the_report_of_the_update_hook_stays_under_the_kernels_limit() {
+    let id = |p: &str, i: usize| format!("{p}{i:0>35}");
+    let mut former = crate::seats::Former {
+        seated: u64::MAX,
+        present: u64::MAX,
+        ended: u64::MAX,
+        left: u64::MAX,
+        named: u64::MAX,
+        converted: u64::MAX,
+        protected: u64::MAX,
+        protected_unrecorded: u64::MAX,
+        waiting: u64::MAX,
+        marks_referenced: u64::MAX,
+        ..Default::default()
+    };
+    for k in [
+        "unreadable",
+        "noCarrier",
+        "inactive",
+        "invited",
+        "seatGroup",
+        "notSeated",
+        "moduleAgent",
+        "group",
+        "unknownKind",
+    ] {
+        former.kept.insert(k.into(), u64::MAX);
+    }
+    for i in 0..crate::seats::MAX_KEPT_IDS {
+        former.kept_holders.push(id("h", i));
+        former.kept_assignments.push(id("a", i));
+        former.named_holders.push(id("n", i));
+        former.converted_assignments.push(id("c", i));
+    }
+    let mut seats = crate::seats::SeatMoves {
+        moved: u64::MAX,
+        protected: u64::MAX,
+        ..Default::default()
+    };
+    for k in [
+        "unreadable",
+        "noCarrier",
+        "inactive",
+        "invited",
+        "seatGroup",
+        "group",
+        "unknownKind",
+    ] {
+        seats.kept.insert(k.into(), u64::MAX);
+    }
+    let frozen: Vec<String> = (0..crate::channel::MAX_FROZEN_IDS).map(|i| id("f", i)).collect();
+    let channels = json!({ "attached": u64::MAX, "present": u64::MAX, "frozen": u64::MAX, "frozenIds": frozen,
+                           "withoutRoom": u64::MAX, "protected": u64::MAX });
+    let kinds = json!({ "set": u64::MAX, "present": u64::MAX, "skipped": u64::MAX, "protected": u64::MAX });
+    let report = json!({ "channels": channels, "kinds": kinds, "seats": seats.to_json(), "readers": former.to_json() });
+    let size = serde_json::to_string(&report).unwrap().len();
+    // about 11 KiB: a quarter of the limit left over
+    assert!(size < crate::channel::REPORT_MAX_BYTES * 3 / 4, "{size} bytes");
 }
