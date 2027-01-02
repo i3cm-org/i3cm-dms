@@ -207,6 +207,9 @@ pub struct Fake {
     /// Kernel feature `host-room-protection`: rooms protected against writing, each with the room
     /// that protects it (itself or one above it); `room_protection` answers them as protected.
     pub protected: Vec<(String, String)>,
+    /// A kernel without the feature `room-kind-later`: a room without a kind takes none from an
+    /// update (`room.kind_fixed`), as outside a lifecycle hook there.
+    pub kind_later_missing: bool,
     /// `room_protection` answers `room.unknown` for every room (an identity that neither reads
     /// the room nor may protect it).
     pub protection_unknown: bool,
@@ -1402,7 +1405,10 @@ impl Fake {
                             .and_then(Value::as_str)
                             .filter(|x| !x.is_empty());
                         let creator = v.get("created_by").and_then(Value::as_str);
-                        if has.is_some_and(|h| h != k) || creator.is_some_and(|c| Some(c.to_string()) != self.me().ok()) {
+                        if has.is_some_and(|h| h != k)
+                            || creator.is_some_and(|c| Some(c.to_string()) != self.me().ok())
+                            || (self.kind_later_missing && has.is_none())
+                        {
                             return fail(error(
                                 "room.kind_fixed",
                                 "the kind of a room is set once and never changes",

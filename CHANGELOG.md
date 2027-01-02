@@ -18,15 +18,20 @@ Version 0.8.0-alpha.7 (kernel 0.13.0-beta.6 or later).
   no report. The hook's answer itself keeps its id lists.
 - **`upgradeStock` gives channel rooms their kind later (`roomKindLater`).** A channel room that
   was protected during the update got no kind and waited for the next activation or update.
-  With `{"roomKindLater": true}` (carried in `next`), on a kernel with the feature
-  `room-kind-later` (0.13.0-beta.7), the step `catchUpSeats` gives such a room the kind
+  With `{"roomKindLater": true}` (carried in `next`), on kernel 0.13.0-beta.7 (feature
+  `room-kind-later` in `GET /v1/version`), the step `catchUpSeats` gives such a room the kind
   `dms:channel` once the protection is lifted, as the carrier `rooms` that created it, in the
   same way the update does; `catchUpReaders` then seats its readers. Checked before the write,
   so nothing fails the call: a room still protected, one with a kind of another module and one
   another identity created are left and counted in `caughtUp.kinds {set, protected, foreign,
-  notOwn}`. The module cannot ask the kernel for its features, so the option is the caller's;
-  leave it out on earlier kernels. `upgradeStock` now also runs as the carrier `rooms`. The
-  minimum kernel stays 0.13.0-beta.6.
+  notOwn}`. The module cannot ask the kernel for its features, so the option is the caller's. On
+  a kernel without the feature the kernel refuses the kind (`room.kind_fixed`): that call fails
+  and writes nothing, but its `next` goes on without the option and without a failure, with a
+  hint that the kernel lacks `room-kind-later`, so no channel gets a failure mark. `upgradeStock`
+  now also runs as the carrier `rooms`, only to set a channel room's kind with `roomKindLater`
+  and for nothing else: the component impersonates it on every call, as the manifest is static,
+  but the logic drops the handle in a run without the option. The minimum kernel stays
+  0.13.0-beta.6.
 
 ### Fixed
 

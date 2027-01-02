@@ -311,7 +311,8 @@ pub struct Former {
     pub protected_unrecorded: u64,
     /// Assignments the update would convert at the room of a channel the module made that has no
     /// kind yet (the update passed it over for a protection): left until the room gets its kind
-    /// at the next activation or update (since 0.8.0-alpha.4).
+    /// at the next activation or update, or from `upgradeStock` with `roomKindLater` (since
+    /// 0.8.0-alpha.4; `roomKindLater` since 0.8.0-alpha.7).
     pub waiting: u64,
     /// Marks of the update ([`Deferred`]) that were due to go but stay, because live references
     /// point at them or they could not be proven free ([`crate::blocked::guard`]).
@@ -629,6 +630,42 @@ pub fn reads_in_0_7(readers: &dyn Host, holder: &str, room: &str, sources: bool)
         }
     }
     Ok(false)
+}
+
+/// [`note_named`] for `upgradeStock`, which does not know the version the update came from: a
+/// holder of an assignment of `dms:sourceReader` at the room that the update marked for conversion
+/// ([`deferred_marks_among`], read as `system`) is not named, as the hook, which converts such
+/// assignments on an update from before 0.7.0-alpha.12, does not name it either.
+pub fn note_named_deferred(system: &dyn Host, readers: &dyn Host, room: &str, named: &[String], former: &mut Former) -> Result<(), String> {
+    for h in named {
+        if reads_in_0_7(readers, h, room, false)? {
+            continue;
+        }
+        let sources = source_assignments_at(readers, h, room)?;
+        if !sources.is_empty() && !deferred_marks_among(system, &sources)?.is_empty() {
+            continue;
+        }
+        former.name(h);
+    }
+    Ok(())
+}
+
+/// The assignments of `dms:sourceReader` of `holder` at `room` that an update from before
+/// 0.7.0-alpha.12 converts ([`converts_profile`]), read as the carrier `readers`.
+fn source_assignments_at(readers: &dyn Host, holder: &str, room: &str) -> Result<Vec<String>, String> {
+    let v = match readers.get(holder) {
+        Ok(v) => v,
+        Err(e) if crate::is_not_found(&e) => return Ok(vec![]),
+        Err(e) => return Err(e),
+    };
+    let mut out = vec![];
+    for a in crate::view::all_ends(readers, holder, &v, END_ASSIGNMENTS)? {
+        let Ok(av) = readers.get(&a) else { continue };
+        if converts_profile(&av, true) && !converts_profile(&av, false) && crate::view::rooms_of(&av).iter().any(|r| r == room) {
+            out.push(a);
+        }
+    }
+    Ok(out)
 }
 
 /// The reverse end of `base:Assignment.holder` at a carrier.

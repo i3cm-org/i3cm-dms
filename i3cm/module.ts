@@ -347,8 +347,9 @@ export const profiles: ProfileDef[] = [
   /**
  * Only for the module's carrier `rooms`: gives each channel its own room of kind `dms:channel`
  * under the module room (`createChannel`), and sets that kind once at the rooms of the channels of
- * earlier versions (upgrade hook `upgradeChannels`; the kernel asks the right to create a room at
- * the parent for both). The caller creates the channel directly in that room, and the carrier
+ * earlier versions (upgrade hook `upgradeChannels`, or, on a kernel with the feature
+ * `room-kind-later`, `upgradeStock` with `roomKindLater` at a room this carrier created; the
+ * kernel asks the right to create a room at the parent for both). The caller creates the channel directly in that room, and the carrier
  * `system` links the channel to it, so this profile has no rights on channels.
  */
   { name: "roomMaker", assign: "account", rights: [

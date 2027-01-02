@@ -2126,8 +2126,9 @@ pub struct Kinds {
     /// with another kind.
     pub skipped: u64,
     /// Rooms of channels passed over because a protection stands in the way (since
-    /// 0.8.0-alpha.4): the room, or the channel, lies in a protected room. Only a lifecycle hook
-    /// gives a room its kind, so such a room gets it at the module's next activation or update.
+    /// 0.8.0-alpha.4): the room, or the channel, lies in a protected room. Such a room gets its
+    /// kind at the module's next activation or update, or, on a kernel with the feature
+    /// `room-kind-later`, from `upgradeStock` with `roomKindLater` (since 0.8.0-alpha.7).
     pub protected: u64,
 }
 
@@ -2202,8 +2203,8 @@ impl Kinds {
 /// protection: a failed lifecycle hook leaves the module waiting for its update, and the kernel
 /// refuses every such write until an administrator lifts the protection. What it passed over is
 /// caught up by `upgradeStock` once the protection is lifted (its steps `catchUpChannels` and
-/// `catchUpReaders`); the kind of a room, which only a lifecycle hook may set, at the next
-/// activation or update. The hook does not lift a protection itself: the kernel advises that only
+/// `catchUpReaders`); the kind of a room at the next activation or update, or, on a kernel with the
+/// feature `room-kind-later`, in its step `catchUpSeats` with `roomKindLater` (since 0.8.0-alpha.7). The hook does not lift a protection itself: the kernel advises that only
 /// for protections the module set, and the module sets none. Any protected room of an object
 /// makes the hook pass it over, also where the kernel would write the object through another,
 /// unprotected room: the question is cheaper than a refused write, which would take back the
@@ -2320,8 +2321,9 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
                 Some(_) => kinds.skipped += 1,
                 // a frozen room keeps its data: no kind, so no seat either
                 None if is_frozen(&rv) => kinds.skipped += 1,
-                // the room or the channel protected: no kind now (only a lifecycle hook gives
-                // one), never a failed hook; the readers of the channel keep their assignments
+                // the room or the channel protected: no kind now (the next update gives one, or
+                // `upgradeStock` with `roomKindLater`), never a failed hook; the readers of the
+                // channel keep their assignments
                 None if crate::protection::protected_by(&[rooms, system], &room)?.is_some()
                     || crate::protection::first_protected(&[system, rooms], &crate::view::rooms_of(&view))?.is_some() =>
                 {

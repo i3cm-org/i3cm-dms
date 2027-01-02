@@ -256,22 +256,27 @@ lifecycle hook, also when the module catches the error, and keeps the module in
 over what lies in a protected room (counted as `protected` in `channels`, `kinds` and
 `readers`; any protected room of an object counts, the conservative choice). A channel's room
 without its kind waits for the next activation or update (`waitingForKind`): it is neither a
-seat's room nor a plain room, so no source reader there becomes a reader of the room. On a
-kernel with the feature `room-kind-later` (0.13.0-beta.7), a run of `upgradeStock` with
-`roomKindLater: true` closes that gap without a new update: its step `catchUpSeats` gives such a
-room the kind as the carrier `rooms`, which created it (the kernel lets only the creator do so
-outside a lifecycle hook), with the same `update` as the hook, reads and counts the channel's
-named readers first and unlinks a former list after, as the hook does; `catchUpReaders`, which
-follows, seats the holders there. The module cannot read the kernel's features, so the caller
-says it; the option is carried in `next`. Everything is checked before the write, because a
-refusal would take back the whole call: a frozen room is left; a room still protected (the room
-or a room of the channel) is counted as `caughtUp.kinds.protected`; a room with a kind of another
-module keeps it (`foreign`; the kernel would answer `room.kind_foreign`); a room another
-identity created waits for the next update (`notOwn`; the kernel would answer
-`room.kind_fixed`). `caughtUp.kinds {set, protected, foreign, notOwn}` is answered only in a run
-that counted one of them. So does a
+seat's room nor a plain room, so no source reader there becomes a reader of the room. So does a
 room that a scan source which is no channel yet (not frozen) lies in or links as its `room`: it
-becomes a channel's room. The steps
+becomes a channel's room. On kernel 0.13.0-beta.7 (feature `room-kind-later` in
+`GET /v1/version`), a run of `upgradeStock` with `roomKindLater: true` closes the gap of a
+channel's room without its kind without a new update: its step `catchUpSeats` gives such a room
+the kind as the carrier `rooms`, which created it (the kernel lets only the creator do so outside
+a lifecycle hook), with the same `update` as the hook, reads and counts the channel's named
+readers first (a `dms:sourceReader` the update marked for conversion counts as reading, as in the
+hook) and unlinks a former list after; `catchUpReaders`, which follows, seats the holders there.
+The module cannot read the kernel's features, so the caller says it; the option is carried in
+`next`. Everything is checked before the write, because a refusal would take back the whole call:
+a frozen room is left; a room still protected (the room or a room of the channel) is counted as
+`caughtUp.kinds.protected`; a room with a kind of another module keeps it (`foreign`: a room's
+kind is fixed once set, the kernel would answer `room.kind_fixed`); a room another identity
+created waits for the next update (`notOwn`; the kernel would answer `room.kind_fixed` as well).
+`caughtUp.kinds {set, protected, foreign, notOwn}` is answered only in a run that counted one of
+them. A protection set between the check and the write is refused by the kernel and counts as one
+failed try of the channel, as any refused write in a step. On a kernel without the feature the
+kernel refuses the kind with `room.kind_fixed`: the call fails (nothing of it is written), but its
+`next` goes on without `roomKindLater` and without a failure, so no mark is written and the run
+ends as one without the option. The steps
 `catchUpChannels` and `catchUpReaders` of `upgradeStock` (before `channels`) catch up what the hook
 passed over once the protection is lifted, as the carriers `system` and `readers`: positions in
 `next`, the call's budget, and a failing object marked like in every step; `caughtUp {channels,
@@ -321,7 +326,7 @@ deprecated, and the module moves their holders:
 - **`upgradeStock`, step `catchUpSeats`** (after `catchUpChannels`, before `catchUpReaders`, with
   the carrier `readers`): the same per channel, for the rooms the hook passed over; answered in
   `caughtUp.seats`. It searches every channel (no named filter) and needs no other step. With
-  `roomKindLater` (since 0.8.0-alpha.7, kernel feature `room-kind-later`) it first gives a
+  `roomKindLater` (since 0.8.0-alpha.7; kernel 0.13.0-beta.7, feature `room-kind-later` in `GET /v1/version`) it first gives a
   channel room without its kind that kind, as the carrier `rooms` (see "The update and
   `upgradeStock`" above; `caughtUp.kinds`).
 - **Readers phase and `catchUpReaders`:** the assignments of `dms:einvoiceReader` join those of
@@ -1423,8 +1428,8 @@ errors in the client contract
   its former list `readers` is seated at the seat `recipients` of the room in the
   phase `kinds` (up to 0.7 linked at `channelReaders`). Frozen scan sources are
   left: the kernel lists them as unmet requirements (`requiresUnmet`). The
-  hook counts them as `channels.frozen` in its report, which kernels with the
-  feature `hook-report` (0.13.0-beta.7) show in the sync report; the list
+  hook counts them as `channels.frozen` in its report, which kernel
+  0.13.0-beta.7 (feature `hook-report` in `GET /v1/version`) shows in the sync report; the list
   `frozenIds` stays in the hook's state and is shown to no one. A refusal
   names the scan source in `params.id`. It stays while a tenant may come from a
   version before 0.6.0, where scan sources were no channels yet; on a tenant

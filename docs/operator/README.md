@@ -170,12 +170,15 @@ protection and run `upgradeStock` with `{"roomKindLater": true}` (carried in `ne
 `catchUpSeats` gives such a room the kind `dms:channel` as the carrier `rooms`, which created the
 module's channel rooms, in the same way the update does; the step `catchUpReaders` after it seats
 the holders of the former reader assignments there and ends the assignments. The module cannot
-ask the kernel for its features, so the run does this only when told to; on an earlier kernel
-the kernel would refuse the kind and the call would fail, so leave the option out there. The
+ask the kernel for its features, so the run does this only when told to. On an earlier kernel the
+kernel refuses the kind (`room.kind_fixed`): that call fails and writes nothing, but its `next`
+goes on without the option and without any failure mark, and its hint says the kernel lacks
+`room-kind-later`; call again with that `next`, and the rooms wait for the next update. The
 answer counts it in `caughtUp.kinds`: `set`, `protected` (the room or a room of the channel is
 still protected), `foreign` (the room has a kind of another module; it keeps it), `notOwn` (the
 room was not created by the carrier `rooms`; it still waits for the next update). None of them
-fails the call. The operation now also runs as the carrier `rooms`.
+fails the call. The operation now also runs as the carrier `rooms`, only to set a channel room's
+kind with `roomKindLater`.
 
 ## Upgrading to 0.8.0-alpha.6
 
@@ -299,7 +302,7 @@ What was passed over is caught up after the protection is lifted:
 3. **A channel room that got no kind** because it, or the channel, was protected during the
    update gets its kind at the module's next activation or update (kernels before 0.13.0-beta.7
    let a module set the kind of a room in a lifecycle hook only). On kernel 0.13.0-beta.7 and
-   later (feature `room-kind-later`), `upgradeStock` with `{"roomKindLater": true}` gives it the
+   later (feature `room-kind-later` in `GET /v1/version`), `upgradeStock` with `{"roomKindLater": true}` gives it the
    kind once the protection is lifted, and the step `catchUpReaders` of the same run seats its
    readers (see "Upgrading to 0.8.0-alpha.7"). Until then its readers keep their former
    assignments (`waitingForKind` in the counts), and no assignment there becomes one of

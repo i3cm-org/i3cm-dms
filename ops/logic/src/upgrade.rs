@@ -2801,6 +2801,19 @@ fn object_failed(start: &Cursor, pass: u32, step: Step, id: &str, tries: u64, ca
     let mut retry = start.clone();
     let cause = serde_json::from_str::<Value>(&cause).unwrap_or(Value::String(cause));
     let error_id = cause.get("error_id").and_then(Value::as_str).unwrap_or("").to_string();
+    // `roomKindLater` on a kernel without the feature `room-kind-later`: the kernel refuses the
+    // kind outside a lifecycle hook (`room.kind_fixed`; the module checked the room's creator and
+    // that it has no kind before). No failure of the channel: `next` goes on from where the call
+    // began without the option, as a run without it, and no mark is written
+    if step == Step::CatchUpSeats && start.kind_later && error_id == "room.kind_fixed" {
+        retry.kind_later = false;
+        return error(
+            "dms.upgrade_object_failed",
+            "the kernel refused a channel room its kind outside a lifecycle hook; nothing of this call was written",
+            json!({ "id": id, "step": step.name(), "cause": cause, "next": retry.to_state(), "roomKindLater": false,
+                    "hint": "the kernel lacks the feature room-kind-later (GET /v1/version lists it from kernel 0.13.0-beta.7 on): call upgradeStock again with this next, which goes on without roomKindLater; such rooms get their kind at the module's next activation or update" }),
+        );
+    }
     // a mark that could not be deleted is not marked in turn: it stays, and stays open
     let passing = PASSING.contains(&error_id.as_str()) || step == Step::ClearFailures;
     let tries = (tries + 1).min(MAX_TRIES);
@@ -2941,8 +2954,8 @@ fn catch_up_seats(
     ) {
         (Some(crate::KIND_CHANNEL), _) => {}
         (None, Some(rooms)) => return catch_up_kind(system, accounts, rooms, run, id, view, &room, &rv),
-        // a kind of another module: the kernel would refuse the kind (`room.kind_foreign`), so it
-        // is left, and counted where the run gives kinds
+        // a kind of another module: the kind of a room is fixed once set (the kernel would answer
+        // `room.kind_fixed`), so it is left, and counted where the run gives kinds
         (Some(_), Some(_)) => {
             run.report.caught_kinds.foreign += 1;
             return Ok(());
@@ -2961,7 +2974,8 @@ fn catch_up_seats(
 /// `roomKindLater` (since 0.8.0-alpha.7): rooms that got the kind `dms:channel`, rooms still
 /// protected (the room or a room of the channel), rooms with a kind of another module, and rooms
 /// the carrier `rooms` did not create (the kernel lets only the creator give the kind outside a
-/// lifecycle hook, `room.kind_fixed`: they wait for the next activation or update). Counts only.
+/// lifecycle hook, and a room keeps a kind once set: `room.kind_fixed` for both; the latter wait
+/// for the next activation or update). Counts only.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KindsCaught {
     pub set: u64,
@@ -2985,7 +2999,8 @@ impl KindsCaught {
 /// `roomKindLater`: once no protection stands in the way, the carrier `rooms`, which created the
 /// room, gives it the kind `dms:channel` as the hook does (the same `update`, kernel feature
 /// `room-kind-later`). As in the hook, the readers the channel named are read first (the kernel
-/// then writes `channelReaders` from the seat), those without an assignment counted as named, and
+/// then writes `channelReaders` from the seat), those without an assignment counted as named (an
+/// assignment of `dms:sourceReader` the update marked for conversion counts, as in the hook), and
 /// the former list of a scan source is unlinked after the kind is set; the holders of reader
 /// assignments take the seat in the step `catchUpReaders`, which follows. Checked before anything
 /// is written, as a refusal of the kernel would undo the whole call: a frozen room keeps its data;
@@ -3018,7 +3033,7 @@ fn catch_up_kind(
     }
     let list = crate::seats::former_list(system, id, view)?;
     let named = crate::seats::named_readers(system, id, view, &list)?;
-    crate::seats::note_named(accounts, room, &named, false, &mut run.report.caught_readers)?;
+    crate::seats::note_named_deferred(system, accounts, room, &named, &mut run.report.caught_readers)?;
     rooms.order(&json!([{ "op": "update", "id": room, "types": { crate::ROOM: { "kind": crate::KIND_CHANNEL } } }]))?;
     run.report.caught_kinds.set += 1;
     run.moved += 1;

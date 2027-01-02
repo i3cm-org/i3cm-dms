@@ -513,7 +513,7 @@ lifted, run `upgradeStock` (see
 `catchUpChannels`, `catchUpSeats` (since 0.8.0-alpha.5) and `catchUpReaders` catch up what the update passed over, and, as every update
 does, seat the holders of hand-made `dms:channelReader` assignments at channels' rooms and end
 those assignments. A room that got no kind gets it at the module's next activation or update, or,
-on kernel 0.13.0-beta.7 and later (feature `room-kind-later`), from a run of `upgradeStock` with
+on kernel 0.13.0-beta.7 and later (feature `room-kind-later` in `GET /v1/version`), from a run of `upgradeStock` with
 `roomKindLater: true` once its protection is lifted; its readers keep their former assignments
 until then.
 

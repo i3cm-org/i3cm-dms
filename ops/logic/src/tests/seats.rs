@@ -1365,17 +1365,11 @@ fn stock_clerk() -> Fake {
 /// A whole run of `upgradeStock` with the carrier `readers` (`f` for every carrier), call after
 /// call; the answers.
 fn stock_run(f: &Fake, params: Value) -> Vec<Value> {
-    stock_run_carriers(f, params, false)
-}
-
-/// [`stock_run`], with the carrier `rooms` as well where `rooms` (`f` again).
-fn stock_run_carriers(f: &Fake, params: Value, rooms: bool) -> Vec<Value> {
     let clerk = stock_clerk();
     let mut out = vec![];
     let mut p = params.clone();
-    let rooms: Option<&dyn crate::Host> = if rooms { Some(f) } else { None };
     loop {
-        let a = crate::upgrade_stock_carriers(&clerk, f, Some(f), rooms, &p, None).unwrap();
+        let a = crate::upgrade_stock_with(&clerk, f, Some(f), &p, None).unwrap();
         let next = a.get("next").cloned();
         out.push(a);
         match next {
@@ -1465,6 +1459,10 @@ fn a_protected_channel_room_without_its_kind_waits_for_the_next_update() {
     assert!(f.ops().contains(&json!({ "op": "delete", "id": "m-3" })), "{:?}", f.ops());
 }
 
+/// The account of the carrier `rooms` in these tests, which created the channel rooms: another
+/// identity than `system` and `readers`.
+const ROOMS_ACCOUNT: &str = "acct-rooms";
+
 /// A channel room the update left without its kind, as the carrier `rooms` created it, with a
 /// reader assignment and a reader the channel named without one.
 fn kindless_tenant(kind: Option<&str>, creator: &str) -> Fake {
@@ -1473,21 +1471,66 @@ fn kindless_tenant(kind: Option<&str>, creator: &str) -> Fake {
 
 /// [`kindless_tenant`] with the channel placed in the room `placed` as well.
 fn kindless_tenant_in(kind: Option<&str>, creator: &str, placed: Option<&str>) -> Fake {
-    let mut room = channel_room("room-1", "c1", kind);
-    room["created_by"] = json!(creator);
     let mut channel = old_channel("c1", "room-1", &["a-2"]);
     if let Some(r) = placed {
         channel["rooms"] = json!([r]);
     }
-    let mut f = tenant(vec![
+    kindless_tenant_with(kind, creator, channel, vec![])
+}
+
+/// [`kindless_tenant`] with the channel `channel` and further objects `more`.
+fn kindless_tenant_with(kind: Option<&str>, creator: &str, channel: Value, more: Vec<Value>) -> Fake {
+    let mut room = channel_room("room-1", "c1", kind);
+    room["created_by"] = json!(creator);
+    let mut views = vec![
         room,
         channel,
         carrier("a-1", "base:Account"),
         carrier("a-2", "base:Account"),
         assignment("asg-1", "dms:channelReader", "a-1", "room-1", Some("module:dms")),
-    ]);
+    ];
+    views.extend(more);
+    let mut f = tenant(views);
     f.rooms = json!({ "dms": "room-dms", "dms-work": "room-work" });
     f
+}
+
+/// The carrier `rooms` of the tenant `f` (set up in full before): an identity of its own
+/// ([`ROOMS_ACCOUNT`]) with the same protections, living in one state with `f`, with its own
+/// orders.
+fn rooms_carrier(f: &mut Fake) -> Fake {
+    let mut rooms = Fake {
+        me: ROOMS_ACCOUNT.into(),
+        live: true,
+        typed_queries: true,
+        rooms: f.rooms.clone(),
+        protected: f.protected.clone(),
+        views: f.views.clone(),
+        query_items: f.query_items.clone(),
+        ..Fake::default()
+    };
+    f.share_live(&mut rooms);
+    rooms
+}
+
+/// A whole run of `upgradeStock` with the carriers `system` and `readers` (`f`) and `rooms`; the
+/// answers.
+fn stock_run_rooms(f: &Fake, rooms: Option<&Fake>, params: Value) -> Vec<Value> {
+    let clerk = stock_clerk();
+    let mut out = vec![];
+    let mut p = params;
+    let rooms: Option<&dyn crate::Host> = rooms.map(|r| r as &dyn crate::Host);
+    loop {
+        let a = crate::upgrade_stock_carriers(&clerk, f, Some(f), rooms, &p, None).unwrap();
+        let next = a.get("next").cloned();
+        out.push(a);
+        match next {
+            // `next` carries the run's options
+            Some(n) => p = json!({ "next": n }),
+            None => return out,
+        }
+        assert!(out.len() < 40, "no end");
+    }
 }
 
 /// The kinds of channel rooms `upgradeStock` counted over a run.
@@ -1497,23 +1540,24 @@ fn caught_kinds(answers: &[Value], key: &str) -> u64 {
 
 const CATCH_UP: [&str; 3] = ["catchUpChannels", "catchUpSeats", "catchUpReaders"];
 
+fn kind_update() -> Value {
+    json!({ "op": "update", "id": "room-1", "types": { "base:Room": { "kind": "dms:channel" } } })
+}
+
 /// A kernel with the feature `room-kind-later` lets the carrier that created a room give it its
 /// kind outside a lifecycle hook: in a run with `roomKindLater`, the step `catchUpSeats` gives the
-/// channel room the update left without its kind the kind `dms:channel`, as `rooms`, in the same
-/// `update` as the hook; the reader the channel named without an assignment is counted as named,
-/// and the step `catchUpReaders` seats the holder of the reader assignment and ends it. The option
-/// is carried in `next`, and a second run finds nothing left.
+/// channel room the update left without its kind the kind `dms:channel`, as `rooms` (not as
+/// `system`), in the same `update` as the hook; the reader the channel named without an assignment
+/// is counted as named, and the step `catchUpReaders` seats the holder of the reader assignment and
+/// ends it. The option is carried in `next`, and a second run finds nothing left.
 #[test]
 fn a_channel_room_without_its_kind_gets_it_from_upgrade_stock_where_the_kernel_lets_it() {
-    let f = kindless_tenant(None, super::fake::CARRIER_ACCOUNT);
-    let answers = stock_run_carriers(&f, json!({ "only": CATCH_UP, "roomKindLater": true }), true);
+    let mut f = kindless_tenant(None, ROOMS_ACCOUNT);
+    let rooms = rooms_carrier(&mut f);
+    let answers = stock_run_rooms(&f, Some(&rooms), json!({ "only": CATCH_UP, "roomKindLater": true }));
     assert_eq!(caught_kinds(&answers, "set"), 1, "{answers:?}");
-    assert!(
-        f.ops()
-            .contains(&json!({ "op": "update", "id": "room-1", "types": { "base:Room": { "kind": "dms:channel" } } })),
-        "{:?}",
-        f.ops()
-    );
+    assert_eq!(rooms.ops(), vec![kind_update()], "as the carrier rooms");
+    assert!(!f.ops().contains(&kind_update()), "{:?}", f.ops());
     assert_eq!(seated(&f, "room-1"), vec!["a-1"]);
     assert_eq!(caught(&answers, "seated"), 1, "{answers:?}");
     assert_eq!(caught(&answers, "ended"), 1, "{answers:?}");
@@ -1525,7 +1569,7 @@ fn a_channel_room_without_its_kind_gets_it_from_upgrade_stock_where_the_kernel_l
         &stock_clerk(),
         &f,
         Some(&f),
-        Some(&f),
+        Some(&rooms),
         &json!({ "roomKindLater": true, "limit": 1 }),
         None,
     )
@@ -1533,29 +1577,147 @@ fn a_channel_room_without_its_kind_gets_it_from_upgrade_stock_where_the_kernel_l
     assert_eq!(first["next"]["roomKindLater"], true, "{first}");
     // again: the room has its kind, nothing to do
     f.orders.borrow_mut().clear();
-    let again = stock_run_carriers(&f, json!({ "only": CATCH_UP, "roomKindLater": true }), true);
+    rooms.orders.borrow_mut().clear();
+    let again = stock_run_rooms(&f, Some(&rooms), json!({ "only": CATCH_UP, "roomKindLater": true }));
     assert_eq!(caught_kinds(&again, "set"), 0, "{again:?}");
-    assert!(f.ops().is_empty(), "{:?}", f.ops());
+    assert!(f.ops().is_empty() && rooms.ops().is_empty(), "{:?} {:?}", f.ops(), rooms.ops());
+}
+
+/// The creator is compared with the account of the carrier `rooms`: a room `system` created (the
+/// account of `system` and `readers` here) is not the one of `rooms`, so it waits as `notOwn`.
+#[test]
+fn the_creator_is_compared_with_the_carrier_rooms() {
+    let mut f = kindless_tenant(None, super::fake::CARRIER_ACCOUNT);
+    let rooms = rooms_carrier(&mut f);
+    let answers = stock_run_rooms(&f, Some(&rooms), json!({ "only": CATCH_UP, "roomKindLater": true }));
+    assert_eq!(caught_kinds(&answers, "notOwn"), 1, "{answers:?}");
+    assert!(f.ops().is_empty() && rooms.ops().is_empty(), "{:?} {:?}", f.ops(), rooms.ops());
+}
+
+/// A scan source of an earlier version whose room gets the kind from `upgradeStock`: its former
+/// list is read first and unlinked after the kind is set, as `system`; a reader named there
+/// without an assignment is counted as named, one whose `dms:sourceReader` the update marked for
+/// conversion is not (as in the hook, which converts it).
+#[test]
+fn a_scan_source_loses_its_former_list_when_its_room_gets_the_kind_later() {
+    let mut source = old_channel("c1", "room-1", &[]);
+    source["types"] = json!([{ "type": "dms:ScanSource" }, { "type": "dms:Channel" }]);
+    source["references"]["readers"] = json!(["a-2", "a-3"]);
+    let mut f = kindless_tenant_with(
+        None,
+        ROOMS_ACCOUNT,
+        source,
+        vec![
+            carrier("a-3", "base:Account"),
+            assignment("asg-3", "dms:sourceReader", "a-3", "room-1", None),
+            deferred_mark("m-3", "asg-3", super::fake::CARRIER_ACCOUNT, "room.protected"),
+        ],
+    );
+    let rooms = rooms_carrier(&mut f);
+    let answers = stock_run_rooms(&f, Some(&rooms), json!({ "only": CATCH_UP, "roomKindLater": true }));
+    assert_eq!(caught_kinds(&answers, "set"), 1, "{answers:?}");
+    assert_eq!(caught(&answers, "named"), 1, "only a-2: {answers:?}");
+    let unlink = json!([
+        { "op": "unlink", "id": "c1", "end": "readers", "target": "a-2" },
+        { "op": "unlink", "id": "c1", "end": "readers", "target": "a-3" },
+    ]);
+    assert!(f.orders.borrow().contains(&unlink), "{:?}", f.orders.borrow());
+    assert_eq!(seated(&f, "room-1"), vec!["a-1", "a-3"]);
+}
+
+/// A frozen channel room keeps its data: no kind, nothing written.
+#[test]
+fn a_frozen_channel_room_gets_no_kind_later() {
+    let mut f = kindless_tenant(None, ROOMS_ACCOUNT);
+    f.views.get_mut("room-1").unwrap()["frozen"] = json!(true);
+    for v in f.query_items.iter_mut().filter(|v| v["id"] == "room-1") {
+        v["frozen"] = json!(true);
+    }
+    let rooms = rooms_carrier(&mut f);
+    let answers = stock_run_rooms(&f, Some(&rooms), json!({ "only": CATCH_UP, "roomKindLater": true }));
+    assert_eq!(caught_kinds(&answers, "set"), 0, "{answers:?}");
+    assert!(rooms.ops().is_empty(), "{:?}", rooms.ops());
 }
 
 /// Without `roomKindLater`, or without the carrier `rooms`, the run is as before: the room waits
 /// for the next activation or update of the module, its reader counted as waiting for the kind.
+/// `roomKindLater: false` with a `next` that carries the option switches it off.
 #[test]
 fn without_room_kind_later_the_channel_room_waits_as_before() {
-    for (params, rooms) in [
+    for (params, with_rooms) in [
         (json!({ "only": CATCH_UP }), true),
         (json!({ "only": CATCH_UP, "roomKindLater": false }), true),
         (json!({ "only": CATCH_UP, "roomKindLater": true }), false),
     ] {
-        let f = kindless_tenant(None, super::fake::CARRIER_ACCOUNT);
-        let answers = stock_run_carriers(&f, params.clone(), rooms);
-        assert!(f.ops().is_empty(), "{params} {:?}", f.ops());
+        let mut f = kindless_tenant(None, ROOMS_ACCOUNT);
+        let rooms = rooms_carrier(&mut f);
+        let answers = stock_run_rooms(&f, with_rooms.then_some(&rooms), params.clone());
+        assert!(
+            f.ops().is_empty() && rooms.ops().is_empty(),
+            "{params} {:?} {:?}",
+            f.ops(),
+            rooms.ops()
+        );
         assert_eq!(caught(&answers, "waitingForKind"), 1, "{params} {answers:?}");
         assert!(answers.iter().all(|a| a["caughtUp"].get("kinds").is_none()), "{params} {answers:?}");
     }
+    // a `next` with the option, and `roomKindLater: false`: off from this call on
+    let mut f = kindless_tenant(None, ROOMS_ACCOUNT);
+    let rooms = rooms_carrier(&mut f);
     let clerk = stock_clerk();
+    let next = json!({ "step": "catchUpChannels", "after": null, "pass": 1, "only": CATCH_UP, "roomKindLater": true });
+    assert_eq!(crate::upgrade::Cursor::from_state(&next).map(|c| c.kind_later), Some(true));
+    let answers = stock_run_rooms(&f, Some(&rooms), json!({ "next": next, "roomKindLater": false }));
+    assert!(
+        answers
+            .iter()
+            .all(|a| a.get("next").is_none_or(|n| n.get("roomKindLater").is_none())),
+        "{answers:?}"
+    );
+    assert!(rooms.ops().is_empty(), "{:?}", rooms.ops());
     let e = crate::upgrade_stock_carriers(&clerk, &stock_clerk(), None, None, &json!({ "roomKindLater": "yes" }), None).unwrap_err();
     assert_eq!(error_of(&e)["params"]["param"], "roomKindLater", "{e}");
+}
+
+/// `roomKindLater` on a kernel without the feature `room-kind-later`: the kernel refuses the kind
+/// (`room.kind_fixed`). The call fails as the kernel took it back, but its `next` goes on without
+/// the option and carries no failure, with a hint; the run then ends as one without it, and no
+/// mark is written.
+#[test]
+fn room_kind_later_on_a_kernel_without_the_feature_switches_itself_off() {
+    let mut f = kindless_tenant(None, ROOMS_ACCOUNT);
+    let mut rooms = rooms_carrier(&mut f);
+    rooms.kind_later_missing = true;
+    let clerk = stock_clerk();
+    let e = crate::upgrade_stock_carriers(
+        &clerk,
+        &f,
+        Some(&f),
+        Some(&rooms),
+        &json!({ "only": CATCH_UP, "roomKindLater": true }),
+        None,
+    )
+    .unwrap_err();
+    let v = error_of(&e);
+    assert_eq!(v["error_id"], "dms.upgrade_object_failed", "{e}");
+    assert_eq!(v["params"]["cause"]["error_id"], "room.kind_fixed", "{e}");
+    assert_eq!(v["params"]["roomKindLater"], false, "{e}");
+    assert!(v["params"]["hint"].as_str().unwrap().contains("room-kind-later"), "{e}");
+    let next = v["params"]["next"].clone();
+    assert!(
+        next.get("roomKindLater").is_none() && next.get("failure").is_none() && next.get("until").is_none(),
+        "{next}"
+    );
+    f.orders.borrow_mut().clear();
+    rooms.orders.borrow_mut().clear();
+    let answers = stock_run_rooms(&f, Some(&rooms), json!({ "next": next }));
+    assert_eq!(caught(&answers, "waitingForKind"), 1, "{answers:?}");
+    assert!(
+        f.ops().iter().all(|o| o["types"]["dms:UpgradeFailure"].is_null()),
+        "no mark: {:?}",
+        f.ops()
+    );
+    assert!(f.ops().is_empty() && rooms.ops().is_empty(), "{:?} {:?}", f.ops(), rooms.ops());
 }
 
 /// In a run with `roomKindLater`, a room still protected, or whose channel lies in a protected
@@ -1563,30 +1725,33 @@ fn without_room_kind_later_the_channel_room_waits_as_before() {
 #[test]
 fn a_channel_room_still_protected_gets_no_kind_from_upgrade_stock() {
     for protector in ["room-1", "room-x"] {
-        let mut f = kindless_tenant_in(None, super::fake::CARRIER_ACCOUNT, Some("room-x"));
+        let mut f = kindless_tenant_in(None, ROOMS_ACCOUNT, Some("room-x"));
         f.protected = vec![(protector.into(), protector.into())];
-        let answers = stock_run_carriers(&f, json!({ "only": CATCH_UP, "roomKindLater": true }), true);
+        let rooms = rooms_carrier(&mut f);
+        let answers = stock_run_rooms(&f, Some(&rooms), json!({ "only": CATCH_UP, "roomKindLater": true }));
         assert_eq!(caught_kinds(&answers, "protected"), 1, "{protector} {answers:?}");
         assert_eq!(caught_kinds(&answers, "set"), 0, "{protector} {answers:?}");
-        assert!(f.ops().is_empty(), "{protector} {:?}", f.ops());
+        assert!(f.ops().is_empty() && rooms.ops().is_empty(), "{protector} {:?}", rooms.ops());
     }
 }
 
-/// In a run with `roomKindLater`, a channel room with a kind of another module keeps it (the
-/// kernel would refuse the kind, `room.kind_foreign`), and a room another identity created waits
-/// for the next update (the kernel lets only the creator give the kind outside a lifecycle hook,
-/// `room.kind_fixed`): both are counted, nothing is written, and the call goes through.
+/// In a run with `roomKindLater`, a channel room with a kind of another module keeps it (a room's
+/// kind is fixed once set, `room.kind_fixed`), and a room another identity created waits for the
+/// next update (the kernel lets only the creator give the kind outside a lifecycle hook,
+/// `room.kind_fixed` too): both are counted, nothing is written, and the call goes through.
 #[test]
 fn a_channel_room_of_a_foreign_kind_or_creator_is_left_and_counted() {
-    let f = kindless_tenant(Some("other:desk"), super::fake::CARRIER_ACCOUNT);
-    let answers = stock_run_carriers(&f, json!({ "only": CATCH_UP, "roomKindLater": true }), true);
+    let mut f = kindless_tenant(Some("other:desk"), ROOMS_ACCOUNT);
+    let rooms = rooms_carrier(&mut f);
+    let answers = stock_run_rooms(&f, Some(&rooms), json!({ "only": CATCH_UP, "roomKindLater": true }));
     assert_eq!(caught_kinds(&answers, "foreign"), 1, "{answers:?}");
-    assert!(f.ops().is_empty(), "{:?}", f.ops());
-    let f = kindless_tenant(None, "acct-someone");
-    let answers = stock_run_carriers(&f, json!({ "only": CATCH_UP, "roomKindLater": true }), true);
+    assert!(f.ops().is_empty() && rooms.ops().is_empty(), "{:?}", rooms.ops());
+    let mut f = kindless_tenant(None, "acct-someone");
+    let rooms = rooms_carrier(&mut f);
+    let answers = stock_run_rooms(&f, Some(&rooms), json!({ "only": CATCH_UP, "roomKindLater": true }));
     assert_eq!(caught_kinds(&answers, "notOwn"), 1, "{answers:?}");
     assert_eq!(caught_kinds(&answers, "set"), 0, "{answers:?}");
-    assert!(f.ops().is_empty(), "{:?}", f.ops());
+    assert!(f.ops().is_empty() && rooms.ops().is_empty(), "{:?}", rooms.ops());
     assert_eq!(caught(&answers, "waitingForKind"), 1, "{answers:?}");
 }
 
