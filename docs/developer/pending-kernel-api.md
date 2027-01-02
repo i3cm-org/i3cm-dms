@@ -94,7 +94,7 @@ leaves no step without the right, so the module needs no such form.
 
 | What | Used by |
 |---|---|
-| A place for the answer of a lifecycle hook: a field `report` (a JSON object, at most 16 KiB serialized) that the kernel logs and shows in the sync report; only the report of the last answer (without `more`) counts. Kernel 0.13.0-beta.7, feature `hook-report` | `upgradeChannels` (since 0.8.0-alpha.7): its last answer carries `report {channels, kinds, seats, readers}`, the counts summed over its sections. Filled on every kernel; an earlier one ignores the field |
+| A place for the answer of a lifecycle hook: a field `report` (counts and short notes, at most 16 KiB serialized, else replaced by `{"truncated": true, "bytes": n}`) that the kernel logs and puts into the sync report (an activation answers it as `hookReport`); only the report of the last answer (without `more`) counts. Kernel 0.13.0-beta.7, feature `hook-report` in `GET /v1/version` | `upgradeChannels` (since 0.8.0-alpha.7): its last answer carries `report {channels, kinds, seats, readers}`, the counts of this run summed over its sections, without ids. Filled on every kernel; an earlier one ignores the field |
 
 ## Not offered by the kernel yet
 

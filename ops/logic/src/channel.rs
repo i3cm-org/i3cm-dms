@@ -2080,6 +2080,14 @@ pub struct Adopted {
 }
 
 impl Adopted {
+    /// [`Adopted::to_json`] without the ids of frozen scan sources.
+    pub fn counts_json(&self) -> Value {
+        let mut out = self.to_json();
+        if let Some(o) = out.as_object_mut() {
+            o.remove("frozenIds");
+        }
+        out
+    }
     fn to_json(&self) -> Value {
         let mut out = json!({
             "attached": self.attached, "present": self.present, "frozen": self.frozen,
@@ -2124,7 +2132,7 @@ pub struct Kinds {
 }
 
 impl Kinds {
-    fn to_json(&self) -> Value {
+    pub fn to_json(&self) -> Value {
         let mut out = json!({ "set": self.set, "present": self.present, "skipped": self.skipped });
         if self.protected > 0 {
             out["protected"] = json!(self.protected);
@@ -2346,19 +2354,25 @@ pub fn upgrade_channels(system: &dyn Host, rooms: &dyn Host, readers: &dyn Host,
     let next = crate::seats::former_section(system, readers, after, UPGRADE_PAGE, &late, sources, true, &mut former)?;
     let mut out = counts(&done, &kinds, &former, &seats);
     if next.is_none() {
-        // the last answer (no `more`): the running totals, carried in `state` from section to
-        // section, as the hook's report, which the kernel logs and shows in the sync report
-        // (kernel 0.13.0-beta.7, feature `hook-report`; an earlier kernel ignores the field). Only
-        // the last answer's report counts, so a section that ends with `more` carries none. Its
-        // id lists are capped ([`crate::seats::MAX_KEPT_IDS`], [`MAX_FROZEN_IDS`]), which keeps it
-        // under three quarters of the kernel's limit of 16 KiB ([`REPORT_MAX_BYTES`])
-        out["report"] = out.clone();
+        // the last answer (no `more`): the running totals of this run, carried in `state` from
+        // section to section, as the hook's report ([`hook_report`])
+        out["report"] = hook_report(&done, &kinds, &seats, &former);
     }
     if let Some(n) = next {
         out["more"] = json!(true);
         out["state"] = json!({ "phase": "readers", "after": n, "channels": done.to_json(), "kinds": kinds.to_json(), "seats": seats.to_json(), "readers": former.to_json() });
     }
     Ok(out)
+}
+
+/// The report of the update hook (kernel 0.13.0-beta.7, feature `hook-report`: the kernel logs
+/// it and shows it in the sync report; an earlier kernel ignores the field): the counts of this run
+/// of the hook, summed over its sections, without any id (a report summarizes for the operator;
+/// the holders and assignments are found in the state). Only the last answer's report counts, so a
+/// section that ends with `more` carries none. Counts only, so it stays far below the kernel's
+/// limit ([`REPORT_MAX_BYTES`]).
+pub fn hook_report(done: &Adopted, kinds: &Kinds, seats: &crate::seats::SeatMoves, former: &crate::seats::Former) -> Value {
+    json!({ "channels": done.counts_json(), "kinds": kinds.to_json(), "seats": seats.to_json(), "readers": former.counts_json() })
 }
 
 /// Unlinks the former list `list` of a scan source of an earlier version (channel `id`), in one

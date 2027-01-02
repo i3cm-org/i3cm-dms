@@ -147,17 +147,20 @@ Tenants that still hold the texts `plain` and `ocr` from the first releases keep
 From 0.8.0-alpha.6: same kernel (0.13.0-beta.6 or later), upgrade the module. No schema change.
 
 **The update's counts in the sync report.** The last answer of the lifecycle hook
-`upgradeChannels` carries `report {channels, kinds, seats, readers}`: what the update did, summed
-over all its sections, with the first 50 ids of kept and named holders, kept and converted
-assignments and frozen scan sources. Kernel 0.13.0-beta.7 and later (feature `hook-report` in
-`GET /v1/version`) log it (level info) and show it in the sync report; an earlier kernel ignores
-it, and the counts show nowhere, as before. Read `readers.kept`, `readers.keptHolders`,
-`seats.kept` (`unknownKind` among them) and the `protected` counts there first, then look at the
-holders and assignments they name.
+`upgradeChannels` carries `report {channels, kinds, seats, readers}`: what this run of the hook
+did, summed over its sections, as counts only (no ids of holders, assignments or scan sources).
+Kernel 0.13.0-beta.7 and later (feature `hook-report` in `GET /v1/version`) log it (`info`) and put it into the
+module's entry of the sync report (an activation answers it as `hookReport`); an earlier kernel
+ignores it, and the counts show nowhere, as before. Read `readers.kept`, `seats.kept`
+(`unknownKind` among them) and the `protected` and `waitingForKind` counts there first: they say
+whether anything is left. The holders and assignments themselves are found in the state, with
+the queries below (seat holders of the channel rooms, assignments of the retired profiles).
 
 **`upgradeStock`, step `contentHash`.** The step finds only documents whose `contentHash` starts
 with `sha256:` (the module's own form). A hash another module wrote there stays, and such
-documents are no longer walked again in every run; the count `contentHash.otherMethod` stays 0.
+documents are no longer walked again in every run. The count `contentHash.otherMethod` is 0
+unless another module wrote a value that starts with `sha256:` in another case (the kernel's
+`startsWith` ignores case, the module's check does not).
 
 ## Upgrading to 0.8.0-alpha.6
 
@@ -170,13 +173,12 @@ hook's answer, `caughtUp.seats.kept` in `upgradeStock`) and reads on through it.
 
 **Holders of unknown kind.** A holder counted as `unknownKind` keeps what it had: on a former
 seat it reads on through that seat, and an assignment of a retired profile it holds stays with its
-rights. The module only refuses to guess. On kernel 0.13.0-beta.7 the hook's `report` in the sync
-report counts them (dms 0.8.0-alpha.7 and later); otherwise, and to find them one by one, look in
-the state: holders still on the seats `readers` or `einvoice` of a channel room
+rights. The module only refuses to guess. On kernel 0.13.0-beta.7 (feature `hook-report` in `GET /v1/version`) the
+hook's `report` in the sync report counts them (dms 0.8.0-alpha.7 and later), without naming them;
+find them one by one in the state: holders still on the seats `readers` or `einvoice` of a channel room
 (`GET /v1/rooms/{id}/seats`), and assignments of the retired profiles still there
 (`GET /v1/types/base:Assignment/objects?where=profile in ('dms:channelReader', 'dms:sourceReader',
-'dms:einvoiceReader')`). Where the hook's answer is at hand (a test run), `readers.keptHolders`
-names the first holders kept with a retired assignment. An administrator looks at each: a plain
+'dms:einvoiceReader')`). An administrator looks at each: a plain
 group or an account is seated at `recipients` (`setChannelReaders`) or `einvoiceProcessor`, or
 given the new profile, by hand, then unseated from the former seat or its old assignment ended;
 a seat group cannot hold another seat and is only unseated from the former one, if it should not
@@ -435,9 +437,9 @@ through it until an administrator ends it (unseating at the seat does not end it
 `dms:deleteChannel` ends the module's own ones at the channel's room). The hook counts what it
 did (with `named` for readers named only by a link or list). Up to kernel 0.13.0-beta.6 the
 kernel does not keep a lifecycle hook's answer, so the counts show neither in the sync report nor
-in a log; since dms 0.8.0-alpha.7 on kernel 0.13.0-beta.7 (feature `hook-report`) they appear as
-the hook's `report` in the sync report and in the kernel's log (see "Upgrading to
-0.8.0-alpha.7"). **After the update, look at the
+in a log; since dms 0.8.0-alpha.7 on kernel 0.13.0-beta.7 (feature `hook-report` in `GET /v1/version`) they appear,
+as counts without ids, as the hook's `report` in the sync report and in the kernel's log (see
+"Upgrading to 0.8.0-alpha.7"). **After the update, look at the
 assignments that are left:** every assignment of `dms:channelReader` or `dms:sourceReader` still
 there is one the hook kept for its holder or left (another origin, a `dms:sourceReader` made by
 hand, `profileRooms`, frozen, at a room that is no channel room of the module). List them as a

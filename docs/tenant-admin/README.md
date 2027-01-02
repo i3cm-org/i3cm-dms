@@ -251,8 +251,9 @@ readers and documents stay as they are.
    `dms:channelReader` by hand after the update;** seat readers with `setChannelReaders`. Such an
    assignment grants reading past the seat and is missing from `channelReaders` until the next
    update of `dms` to a higher version converts it (a sync of the same version runs no update).
-   The update's own counts show in the sync report on kernel 0.13.0-beta.7 and later (the hook's
-   `report`, since dms 0.8.0-alpha.7), and nowhere on an earlier kernel: find the holders themselves as the assignments of `dms:channelReader` or
+   The update's own counts show in the sync report on kernel 0.13.0-beta.7 and later (feature `hook-report` in `GET /v1/version`) (the
+   hook's `report`, since dms 0.8.0-alpha.7, counts without ids), and nowhere on an earlier
+   kernel: find the holders themselves as the assignments of `dms:channelReader` or
    `dms:sourceReader` still there after the update (`GET /v1/types/base:Assignment/objects?where=profile
    in ('dms:channelReader', 'dms:sourceReader')`); seat their holders by hand where they belong,
    then end the assignment.
@@ -274,7 +275,7 @@ readers and documents stay as they are.
    An assignment of `dms:sourceReader` with `profileRooms` (what `POST /v1/assignments` makes at
    the root without a room) acted at the profile's room `dms-nobody` and read nothing: it is left
    as it is, a dead assignment, until a later version retires the profile. The update's counts
-   (`readers.converted`) show in the sync report on kernel 0.13.0-beta.7 and later: find what is left as the assignments of `dms:sourceReader` still
+   (`readers.converted`) show in the sync report on kernel 0.13.0-beta.7 and later (feature `hook-report` in `GET /v1/version`): find what is left as the assignments of `dms:sourceReader` still
    there (`GET /v1/types/base:Assignment/objects?where=profile = 'dms:sourceReader'`).
 3. The importer agent gets `dms:importer` and calls `import` with `channel` set to the id of the
    channel (for a scan source of an earlier version: its id, the same object). The document is

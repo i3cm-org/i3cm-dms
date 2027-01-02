@@ -11,10 +11,11 @@ Version 0.8.0-alpha.7 (kernel 0.13.0-beta.6 or later).
 ### Added
 
 - **The update hook's report.** The last answer of `upgradeChannels` (the one without `more`)
-  carries `report {channels, kinds, seats, readers}`: the counts of the update summed over its
-  sections, the id lists capped at 50 each (under 12 KiB in the worst case, of the kernel's
-  16 KiB). Kernel 0.13.0-beta.7 (feature `hook-report`) logs it and shows it in the sync report;
-  earlier kernels ignore the field. Sections that end with `more` carry no report.
+  carries `report {channels, kinds, seats, readers}`: the counts of this run of the hook, summed
+  over its sections, counts only and no ids (under 2 KiB in the worst case). Kernel
+  0.13.0-beta.7 (feature `hook-report` in `GET /v1/version`) logs it and shows it in the sync report (on activation in the
+  answer, as `hookReport`); earlier kernels ignore the field. Sections that end with `more` carry
+  no report. The hook's answer itself keeps its id lists.
 
 ### Fixed
 
@@ -22,7 +23,9 @@ Version 0.8.0-alpha.7 (kernel 0.13.0-beta.6 or later).
   `contentHash` searched every document with `contentHash` (filter `upgradeContentHash`); a hash
   another module wrote there is left, so such documents were found again in every run. The filter
   now takes only values that start with `sha256:` (`contentHash.startsWith('sha256:')`, kernel
-  0.13.0-beta.6). The count `otherMethod` and its branch stay as a guard.
+  0.13.0-beta.6). The count `otherMethod` and its branch stay as a guard: it is 0 unless another
+  module wrote a value that starts with `sha256:` in another case (the kernel's `startsWith`
+  ignores case, the module's check does not).
 
 ## 0.8.0-alpha.6 (2027-01-02)
 

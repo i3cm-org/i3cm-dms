@@ -3112,8 +3112,9 @@ fn moved_channel_step(system: &dyn Host, run: &mut Run, id: &str) -> Result<bool
 /// until a redaction. A frozen document keeps it (returns that the step cannot bring it over).
 /// Since 0.8.0-alpha.7 the step's filter (`upgradeContentHash`) finds only values with the prefix
 /// [`crate::HASH_PREFIX`]; a hash of another method belongs to the module that wrote it and is no
-/// longer found. The branch for it stays as a guard (counted as `otherMethod`, which stays 0; it
-/// writes nothing and so never starts another pass).
+/// longer found. The branch for it stays as a guard (counted as `otherMethod`; it writes nothing
+/// and so never starts another pass). It is 0 unless another module wrote a value that starts with
+/// the prefix in another case: the kernel's `startsWith` ignores case, this check does not.
 fn content_hash_step(system: &dyn Host, run: &mut Run, id: &str, view: &Value) -> Result<bool, String> {
     if is_frozen(view) {
         return Ok(true);
