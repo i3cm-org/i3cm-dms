@@ -476,7 +476,10 @@ in a protected room, say), is refused with the kernel's `room.protected`
 Nothing of the call is stored: the drone releases its lock, and the record stays in its work
 list until an administrator lifts the protection. A refused `derive` stays `rights.denied`, as the kernel grants
 `derive` in protected rooms. The module raises `room.protected` itself with status 400 on kernels up
-to 0.13.0-beta.6; read the error id, not the status.
+to 0.13.0-beta.6; read the error id, not the status. An ingester's `import` into a protected
+channel is described in the client contract: it may still answer `dms.bad_channel` to an importer
+that does not read the channel
+([client contract, `import`](../clients/contract.md#import)).
 
 **Known limit: `rights.denied` under a protection.** A drone whose right lies only inside a
 protected room (seated or assigned there), on a document or archive that also has a placement of
@@ -487,10 +490,7 @@ list. A drone that stops at `rights.denied` stops all its work over one protecte
 it stops it may look whether the document lies in a protected room it reads
 (`GET /v1/rooms/{id}` answers `protected`; a drone reads only the rooms it may read), and then
 release the lock and skip the document instead. The module gives no other sign; an administrator
-who lifts the protection brings the work through. An ingester's `import` into a protected
-channel is described in the client contract: it may still answer `dms.bad_channel` to an importer
-that does not read the channel
-([client contract, `import`](../clients/contract.md#import)).
+who lifts the protection brings the work through.
 
 A drone refreshes its lock during long work and keeps its locks few: deleting a document fails
 with `lock.held` while a drone holds the lock on one of its records.
