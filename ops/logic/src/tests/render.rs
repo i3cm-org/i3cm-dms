@@ -1540,6 +1540,40 @@ fn render_in_a_protected_room_answers_room_protected() {
     }
 }
 
+/// A write-protected record (kernel 0.13.0-beta.7, `protectedBy`), lying also in a free room: the
+/// renderer's refused write answers `room.protected` naming `protectedBy`; without it, the free
+/// room keeps the refusal `rights.denied`.
+#[test]
+fn render_of_a_write_protected_record_answers_room_protected() {
+    for marked in [true, false] {
+        let (mut caller, system) = hosts(doc("application/pdf", &[], None, &[]));
+        caller.may_on.retain(|(_, a)| a != "write");
+        let mut system = system;
+        for v in system.views.values_mut().chain(system.query_items.iter_mut()) {
+            if v["id"] == REC {
+                v["rooms"] = json!(["room-d", "room-f"]);
+                if marked {
+                    v["protectedBy"] = json!("room-d");
+                }
+            }
+        }
+        system.protected = vec![("room-d".into(), "room-d".into())];
+        caller.protection_unknown = true;
+        let e = render(&caller, &system, &ok_params(), NOW).unwrap_err();
+        let v: Value = serde_json::from_str(&e).unwrap();
+        if marked {
+            assert_eq!(
+                (v["error_id"].as_str(), v["params"]["room"].as_str(), v["params"]["art"].as_str()),
+                (Some("room.protected"), Some("room-d"), Some("write")),
+                "{e}"
+            );
+        } else {
+            assert_eq!(v["error_id"], "rights.denied", "{e}");
+        }
+        assert!(caller.ops().is_empty() && system.ops().is_empty());
+    }
+}
+
 /// A document in a protected and a free room: its new images are created in the free room, also
 /// when the protected one comes first (up to 0.8.0-alpha.5 in the first room, which the kernel
 /// refused with `room.protected`). A frozen document's loose images need every room free: one

@@ -11,9 +11,10 @@
 //!   rooms the write concerns are protected and then answers the kernel's `room.protected`
 //!   instead, with the protecting room and the art; a refusal without a protection behind it stays
 //!   what it was. A write at a room (placing in it, taking out of it, creating or seating there)
-//!   is refused when that room is protected ([`or_protected`]). A write of an object goes through
-//!   any unprotected room it lies in (the kernel checks per placement), so only an object whose
-//!   every room is protected is refused for the protection ([`or_all_protected`]), or one the
+//!   is refused when that room is protected ([`or_protected`]). A write of an object that is not
+//!   write-protected goes through an unprotected room it lies in (the kernel checks per
+//!   placement), so only an object whose every room is protected is refused for the protection
+//!   ([`or_all_protected`]), or one the
 //!   kernel marks write-protected (`protectedBy`, kernel 0.13.0-beta.7: none of its own placements
 //!   lies outside a protection; a placement through its whole or a placement rule does not lift
 //!   it; [`or_object_protected`]); otherwise the module's own refusal is the real one. `derive` stays granted in a protected room, so a
@@ -162,8 +163,10 @@ pub fn or_protected(hosts: &[&dyn Host], rooms: &[String], art: &str, denied: St
 }
 
 /// The refusal for a write of an object that a check of the module refused, the object lying in
-/// `rooms`: `room.protected` when every one of them is protected ([`all_protected`]; the kernel
-/// writes an object through any unprotected room it lies in), else `denied` as it is. A question
+/// `rooms`: `room.protected` when every one of them is protected ([`all_protected`]; an object
+/// that is not write-protected is written through an unprotected room it lies in), else `denied`
+/// as it is. For the write of an object whose view is at hand, [`or_object_protected`] asks the
+/// kernel's `protectedBy` first. A question
 /// that fails for another reason than an unknown room is answered with its own error.
 pub fn or_all_protected(hosts: &[&dyn Host], rooms: &[String], art: &str, denied: String) -> String {
     match all_protected(hosts, rooms) {

@@ -111,8 +111,9 @@ current state is:
   first. Beyond that, an account must not be deactivated: `deactivated` lies in the part
   `base:Account`, which `system` does not read (its rights on `base:AgentAccount` and
   `base:Carrier` do not cover it), so the hook reads it as the carrier `readers`, whose profile
-  `readerGrantor` reads `base:Account` since 0.8.0-alpha.1. The kernel would seat a deactivated
-  account; the module leaves it to an administrator. A holder that does not fit is not seated, its
+  `readerGrantor` reads `base:Account` since 0.8.0-alpha.1. The kernel refuses a deactivated
+  account at a seat (`seat.holder_invalid`, reason `deactivated`, since kernel 0.13.0-beta.6);
+  the module leaves it itself, before the seat would fail the section, to an administrator. A holder that does not fit is not seated, its
   former assignment stays, and it keeps reading through it until an administrator ends it
   (unseating does not end it; `deleteChannel` does).
   The answer is `kinds: {set, present, skipped}` and `readers: {seated, present, ended, left,
@@ -207,6 +208,8 @@ of an object only when the kernel marks it write-protected (`protectedBy` on its
 0.13.0-beta.7, feature `object-protected-by` in `GET /v1/version`: none of its own placements lies
 outside a protection; a placement through its whole or a placement rule does not lift it; the
 room named is its `protectedBy`), or, on earlier kernels, when every room it lies in is protected.
+On a write-protected object a caller without the right gets `room.protected` as well, since nobody
+can write it until the protection is lifted.
 **Known limit:** an object that is not write-protected, refused to a caller whose right lies only
 inside a protected room (an e-invoice drone seated at a protected channel room, the document also
 in a free room), gets `rights.denied`: the module cannot tell where the caller's right lies (`may`

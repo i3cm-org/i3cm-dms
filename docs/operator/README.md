@@ -337,8 +337,12 @@ protected.
 **Errors.** Operations that are refused because a room is protected now answer the kernel's
 `room.protected` (`params.room`: the protecting room; `params.art`) instead of `rights.denied`,
 `dms.channel_managed` or `dms.bad_channel`: where a room is written at (placing, taking out,
-creating, seating) when that room is protected, where an object is written only when every room
-it lies in is protected (the kernel writes it through any unprotected one). `derive` stays
+creating, seating) when that room is protected, where an object is written when every room it
+lies in is protected, or when the kernel marks it write-protected (kernel 0.13.0-beta.7,
+`protectedBy` on the object: its own placements all lie in protected rooms, whatever room its
+whole or a placement rule adds; otherwise an object that also lies in an unprotected room is
+written through that one). On a write-protected object a caller without the right gets
+`room.protected` as well: nobody writes it until the protection is lifted. `derive` stays
 granted in protected rooms, so a refused `derive` stays `rights.denied`. The kernel answers
 `room.protected` with status 403; an error the module raises itself goes out as 400 on kernels up
 to 0.13.0-beta.6. Check the error id, not the status. See

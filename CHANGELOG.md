@@ -45,7 +45,8 @@ Version 0.8.0-alpha.7 (kernel 0.13.0-beta.6 or later).
   object in a free room as well got `rights.denied`: `addParts` at an archive deep in a tree,
   `file` of a part without `from`. The fallback now answers `room.protected` naming `protectedBy`
   where the kernel gives it (`file`, `setChannelReaders`, `deleteChannel`, `render`, `addParts`,
-  `finishUnpack`, `finishEInvoice`). Known limit: an object that is not write-protected, refused to
+  `finishUnpack`, `finishEInvoice`). On such an object a caller without the right gets
+  `room.protected` as well, since nobody can write it until the protection is lifted. Known limit: an object that is not write-protected, refused to
   a caller whose right lies only inside a protected room (an e-invoice drone seated at a protected
   channel room, the document also in a free room), still gets `rights.denied`.
 

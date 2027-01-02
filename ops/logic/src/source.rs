@@ -189,8 +189,9 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, readers: &dyn Host, 
     };
     // a refusal that a protection stands behind is the kernel's `room.protected`
     // ([`crate::protection`]): the channel's room, which goes with the channel (a protection of
-    // the module room above it takes the channel administrator's right there), or every room the
-    // channel lies in (the kernel deletes it through any unprotected one)
+    // the module room above it takes the channel administrator's right there), or the channel
+    // write-protected (`protectedBy`) or lying only in protected rooms (otherwise the kernel
+    // deletes it through an unprotected one)
     let room_protected = |denied: String| {
         let rooms: Vec<String> = crate::channel::Channel::of(&view).and_then(|c| c.room).into_iter().collect();
         crate::protection::or_protected(&[caller, system], &rooms, "delete", denied)

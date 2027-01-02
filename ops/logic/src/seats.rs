@@ -123,8 +123,8 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
     }
     // naming readers changes the channel: the caller writes it, as up to 0.7
     if !caller.may(&channel, &format!("write@{CHANNEL}"))? {
-        // every room of the channel protected: `room.protected` (the kernel writes the channel
-        // through any unprotected room it lies in)
+        // the channel write-protected (`protectedBy`) or every room of it protected:
+        // `room.protected`; otherwise the kernel writes the channel through an unprotected room
         let denied = managed("naming the readers of a channel needs the right to write the channel");
         let view = match system.get(&channel) {
             Ok(v) => v,
@@ -236,15 +236,16 @@ pub const READS_EINVOICES: &str = "dms:readsEInvoices";
 pub const MAX_KEPT_IDS: usize = 50;
 
 /// Why a former reader does not take the seat: the kernel would refuse the seat (and with it the
-/// whole section of the upgrade), or, for a deactivated account, the module does not seat it; the
-/// module leaves it, with its former assignment.
+/// whole section of the upgrade); the module leaves it, with its former assignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unfit {
     /// The carrier `system` does not read it (gone, or hidden from the module).
     Unreadable,
     /// Neither an account nor a group.
     NoCarrier,
-    /// A deactivated account (`base:Account.deactivated`); the kernel would seat it.
+    /// A deactivated account (`base:Account.deactivated`): the kernel refuses it at a seat
+    /// (`seat.holder_invalid`, reason `deactivated`, kernel 0.13.0-beta.6 on; earlier kernels
+    /// seated it). The module checks it itself, so the refusal never fails a section.
     Inactive,
     /// The account of an agent a person invited (a delegated account): the kernel refuses it at a
     /// seat (`seat.holder_invalid`, reason `delegated`).
@@ -472,8 +473,9 @@ fn any_attribute<'a>(view: &'a Value, name: &str) -> Option<&'a Value> {
 ///
 /// `deactivated` lies in the part `base:Account`, which a right on another account type does not
 /// cover, and `system` reads no such part; it is read as `accounts` (the carrier `readers`, which
-/// reads `base:Account`). The kernel seats a deactivated account; the module does not, it keeps
-/// the holder's assignment and notes it (`inactive`) for an administrator.
+/// reads `base:Account`). The kernel refuses a deactivated account at a seat (`seat.holder_invalid`,
+/// reason `deactivated`, kernel 0.13.0-beta.6 on; earlier kernels seated it); the module leaves it
+/// itself, keeps the holder's assignment and notes it (`inactive`) for an administrator.
 pub fn fit(system: &dyn Host, accounts: &dyn Host, holder: &str) -> Result<Result<(), Unfit>, String> {
     let v = match system.get(holder) {
         Ok(v) => v,

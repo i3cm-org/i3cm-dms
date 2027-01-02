@@ -234,7 +234,7 @@ one more try. Send an `Idempotency-Key` so that a lost answer is replayed instea
 | 422 | `dms.bad_stage` | `stop` (`stage: "ocr"` is no longer taken) | — |
 | 400 | `dms.render_ok_without_texts`, `dms.render_payload_without_ok`, `dms.md_inline_image`, `dms.image_name_taken`, `dms.bad_params` | `stop` | — |
 | 404 | `object.not_found` | see [`done` answers](#done-answers) and [Gone documents](#gone-documents) | — |
-| 404 | `rights.denied` | base: `skip`, `rights_denied`; an account without the renderer profile reaches the stop threshold. Since 0.7.0-alpha.10 only at documents the account reads; at others it gets `object.not_found` | — |
+| 404 | `rights.denied` | base: `skip`, `rights_denied`; an account without the renderer profile reaches the stop threshold. Under a protection it may be temporary (see the known limit under "Protected rooms"), and many documents in one protected room can reach the threshold as well. Since 0.7.0-alpha.10 only at documents the account reads; at others it gets `object.not_found` | — |
 | 400 | `module.timeout` | `retry` 2 or 3 times, then `skip`, `timeout` | yes |
 
 ### `addParts`
@@ -476,7 +476,18 @@ in a protected room, say), is refused with the kernel's `room.protected`
 Nothing of the call is stored: the drone releases its lock, and the record stays in its work
 list until an administrator lifts the protection. A refused `derive` stays `rights.denied`, as the kernel grants
 `derive` in protected rooms. The module raises `room.protected` itself with status 400 on kernels up
-to 0.13.0-beta.6; read the error id, not the status. An ingester's `import` into a protected
+to 0.13.0-beta.6; read the error id, not the status.
+
+**Known limit: `rights.denied` under a protection.** A drone whose right lies only inside a
+protected room (seated or assigned there), on a document or archive that also has a placement of
+its own in a free room (so it is not write-protected and has no `protectedBy`), gets 404
+`rights.denied`, not `room.protected`: the module cannot tell where the drone's right lies, and
+the kernel marks no protection on such an object. Nothing is stored and the work stays in its
+list. A drone that stops at `rights.denied` stops all its work over one protected room, so before
+it stops it may look whether the document lies in a protected room it reads
+(`GET /v1/rooms/{id}` answers `protected`; a drone reads only the rooms it may read), and then
+release the lock and skip the document instead. The module gives no other sign; an administrator
+who lifts the protection brings the work through. An ingester's `import` into a protected
 channel is described in the client contract: it may still answer `dms.bad_channel` to an importer
 that does not read the channel
 ([client contract, `import`](../clients/contract.md#import)).
@@ -1040,6 +1051,8 @@ The errors are those of `addParts`, and 422 `dms.unpack_outcome`, `dms.unpack_pa
   the archive again after its waiting time.
 - **`rights.denied`** means stop: the account lacks a right that only an administrator can give;
   the drone releases its lock and takes no more work of this kind until its profile is fixed.
+  Except under a protection: see the known limit under "Protected rooms" (a right only inside a
+  protected room gives `rights.denied` too, for a while).
 - **New content** of an archive moves its work type to the new hash (or attaches it); the parts of
   the earlier content stay until the next unpacking keeps the unchanged ones and deletes the others.
   While a drone holds its lock on the archive, new content cannot arrive: the drone's lock lies on
@@ -1154,7 +1167,7 @@ Answer: `{"id", "outcome"}`, or `{"id", "done": "no_content"}`.
 | `dms.einvoice_closed` | 409 | done, final: the reading was closed (also a repeat after a lost answer) or the document is not up for reading; release the lock, report nothing |
 | `dms.content_changed` | 409 | the content changed outside the lock; release the lock, report nothing: the document comes back with the new hash |
 | `dms.failure_open` | 409 | the kernel's failure stands; release the lock, report nothing |
-| `rights.denied` | 404 | stop: the account reads the document but lacks `write` on `dms:EInvoicePending`. Rare with profiles: an account without `dms:readsEInvoices` (or the deprecated `dms:einvoiceReader`) usually cannot read the document either and gets `object.not_found` first (and `filter.unknown` on the list `einvoice`), which a drone also takes as a reason to stop when it repeats for every document |
+| `rights.denied` | 404 | stop: the account reads the document but lacks `write` on `dms:EInvoicePending`. Under a protection it may only be temporary (a right that lies only in a protected room, the document also in a free room): see the known limit under "Protected rooms" before stopping. Rare with profiles: an account without `dms:readsEInvoices` (or the deprecated `dms:einvoiceReader`) usually cannot read the document either and gets `object.not_found` first (and `filter.unknown` on the list `einvoice`), which a drone also takes as a reason to stop when it repeats for every document |
 | `dms.bad_params` | 400 | stop: the drone's own error (`outcome`, `contentHash`, `notes`) |
 | `lock.held` | 409 | another holder's lock: release the own lock, report nothing, wait until `params.expires` |
 

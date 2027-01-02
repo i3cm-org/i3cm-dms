@@ -449,6 +449,32 @@ fn a_protected_channel_room_answers_room_protected() {
     assert!(e.contains("dms.channel_managed"), "{e}");
 }
 
+/// A write-protected channel (kernel 0.13.0-beta.7, `protectedBy`) that also lies in a free room:
+/// the channel's refused write answers `room.protected` naming `protectedBy`, not
+/// `dms.channel_managed`; nobody is seated.
+#[test]
+fn set_channel_readers_of_a_write_protected_channel_answers_room_protected() {
+    let mut s = system();
+    s.views.get_mut(CH).unwrap()["rooms"] = json!([ROOM, "room-free"]);
+    s.views.get_mut(CH).unwrap()["protectedBy"] = json!("room-p");
+    let mut under = admin();
+    under.may_on.retain(|(i, _)| i != CH);
+    let e = set_channel_readers(&under, &s, &p("g-1", "seat")).unwrap_err();
+    assert_eq!(
+        (
+            error_of(&e)["error_id"].as_str(),
+            error_of(&e)["params"]["room"].as_str(),
+            error_of(&e)["params"]["art"].as_str()
+        ),
+        (Some("room.protected"), Some("room-p"), Some("write")),
+        "{e}"
+    );
+    assert!(s.ops().is_empty());
+    s.views.get_mut(CH).unwrap().as_object_mut().unwrap().remove("protectedBy");
+    let e = set_channel_readers(&under, &s, &p("g-1", "seat")).unwrap_err();
+    assert!(e.contains("dms.channel_managed"), "{e}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // The upgrade hook `upgradeChannels`: the readers of earlier versions become holders of the seat
 
@@ -894,7 +920,8 @@ fn a_section_ends_when_its_time_is_up() {
 /// and reported: the account of an agent a person invited (a `sponsor` and no `origin`, or its
 /// invitation at `delegation`) and a seat group (named as a reader by a link or holding an
 /// assignment), which the kernel refuses; a deactivated account (`deactivated` in its part
-/// `base:Account`), which the kernel would seat but the module does not. An agent account a module
+/// `base:Account`), which the kernel refuses too (`seat.holder_invalid`) and the module leaves
+/// before it asks. An agent account a module
 /// made (`origin` `module:…`) is seated.
 #[test]
 fn holders_that_do_not_fit_the_seat_keep_their_assignment_and_are_reported() {
@@ -1336,6 +1363,39 @@ fn delete_channel_in_a_protected_room_answers_room_protected() {
     f.protected.clear();
     let e = crate::delete_channel(&caller, &f, &f, &json!({ "id": "c1" })).unwrap_err();
     assert!(e.contains("rights.denied"), "{e}");
+}
+
+/// `deleteChannel` of a write-protected channel (`protectedBy`) whose own room is free and that
+/// also lies in a free room: `room.protected` (art `delete`) naming `protectedBy`; without it,
+/// `rights.denied`. Nothing is deleted.
+#[test]
+fn delete_channel_of_a_write_protected_channel_answers_room_protected() {
+    for marked in [true, false] {
+        let mut f = tenant(vec![
+            room("room-1", "room-dms", Some("dms:channel")),
+            old_channel("c1", "room-1", &[]),
+        ]);
+        f.views.get_mut("c1").unwrap()["rooms"] = json!(["room-1", "room-2"]);
+        if marked {
+            f.views.get_mut("c1").unwrap()["protectedBy"] = json!("room-2");
+        }
+        f.protected = vec![("room-2".into(), "room-2".into())];
+        let mut caller = Fake::default().with("c1", f.views["c1"].clone());
+        caller.may_on = vec![("room-dms".into(), "create@dms:Channel".into())];
+        caller.protection_unknown = true;
+        let e = crate::delete_channel(&caller, &f, &f, &json!({ "id": "c1" })).unwrap_err();
+        let v = error_of(&e);
+        if marked {
+            assert_eq!(
+                (v["error_id"].as_str(), v["params"]["room"].as_str(), v["params"]["art"].as_str()),
+                (Some("room.protected"), Some("room-2"), Some("delete")),
+                "{e}"
+            );
+        } else {
+            assert_eq!(v["error_id"], "rights.denied", "{e}");
+        }
+        assert!(f.orders.borrow().is_empty());
+    }
 }
 
 /// A failure mark of the update (`dms:UpgradeFailure`, step `upgradeChannels`) for assignment
