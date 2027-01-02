@@ -143,12 +143,7 @@ fn checked_file(caller: &dyn Host, system: &dyn Host, params: &Value) -> Result<
         let denied = denied(id, "filing a document that is not frozen needs the right to write it", id);
         // written through any unprotected room of the document: only every room protected is
         // the protection's refusal
-        return Err(crate::protection::or_all_protected(
-            &[caller, system],
-            &rooms_of(&view),
-            "write",
-            denied,
-        ));
+        return Err(crate::protection::or_object_protected(&[caller, system], &view, "write", denied));
     }
     // 4: what is never filed
     check_movable(system, &view, id)?;

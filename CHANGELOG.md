@@ -37,6 +37,18 @@ Version 0.8.0-alpha.7 (kernel 0.13.0-beta.6 or later).
 
 ### Fixed
 
+- **Write-protected objects answer `room.protected` on kernel 0.13.0-beta.7.** Since that kernel
+  an object is write-protected when none of its own placements lies outside a protection; a
+  placement through its whole or a placement rule no longer lifts it, and the object carries
+  `protectedBy` (feature `object-protected-by` in `GET /v1/version`). The module's fallback after
+  its own refused check asked only whether every room of the object was protected, so such an
+  object in a free room as well got `rights.denied`: `addParts` at an archive deep in a tree,
+  `file` of a part without `from`. The fallback now answers `room.protected` naming `protectedBy`
+  where the kernel gives it (`file`, `setChannelReaders`, `deleteChannel`, `render`, `addParts`,
+  `finishUnpack`, `finishEInvoice`). Known limit: an object that is not write-protected, refused to
+  a caller whose right lies only inside a protected room (an e-invoice drone seated at a protected
+  channel room, the document also in a free room), still gets `rights.denied`.
+
 - **`upgradeStock` no longer walks foreign content hashes again in every run.** The step
   `contentHash` searched every document with `contentHash` (filter `upgradeContentHash`); a hash
   another module wrote there is left, so such documents were found again in every run. The filter

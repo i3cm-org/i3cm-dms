@@ -591,6 +591,29 @@ fn a_document_with_an_attached_task_moves_by_its_own_type_only() {
     }
 }
 
+/// A write-protected document (kernel 0.13.0-beta.7, `protectedBy` on its view): none of its own
+/// placements lies outside a protection, though it also lies in a free room (through its whole or
+/// a placement rule). `file` without `from` answers `room.protected` naming `protectedBy`, not
+/// `rights.denied`; without `protectedBy` and with one free room the refusal stays.
+#[test]
+fn file_of_a_write_protected_document_answers_room_protected() {
+    let mut s = carrier(doc(json!({ "protectedBy": "r-top" })));
+    s.protected = vec![("r-a".into(), "r-top".into())];
+    let c = caller(&[("r-c", WRITE_DOCS)]);
+    let e = file(&c, &s, json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(
+        (v["error_id"].as_str(), v["params"]["art"].as_str(), v["params"]["room"].as_str()),
+        (Some("room.protected"), Some("write"), Some("r-top")),
+        "{e}"
+    );
+    assert!(s.ops().is_empty());
+    let mut s = carrier(doc(json!({})));
+    s.protected = vec![("r-a".into(), "r-top".into())];
+    let e = file(&c, &s, json!({ "id": ID, "room": "r-c" })).unwrap_err();
+    assert!(e.contains("rights.denied"), "{e}");
+}
+
 /// A protected room: the caller's clerk question answers no there, and `file` answers the kernel's
 /// `room.protected` (naming the protecting room and the art) instead of `rights.denied`, for the
 /// target room (`place`), for `from` (`remove`) and for a document whose rooms are protected

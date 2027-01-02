@@ -203,7 +203,15 @@ the rooms the write concerns are protected (host function `room-protection`, as 
 as the carrier `system`) and then answers the kernel's error instead: `room.protected` with
 `params.room` (the protecting room), `params.art` and a `hint`. A write at a room (placing,
 taking out, creating, seating) is refused for the protection when that room is protected; a write
-of an object only when every room it lies in is protected. The rooms asked about:
+of an object only when the kernel marks it write-protected (`protectedBy` on its view, kernel
+0.13.0-beta.7, feature `object-protected-by` in `GET /v1/version`: none of its own placements lies
+outside a protection; a placement through its whole or a placement rule does not lift it; the
+room named is its `protectedBy`), or, on earlier kernels, when every room it lies in is protected.
+**Known limit:** an object that is not write-protected, refused to a caller whose right lies only
+inside a protected room (an e-invoice drone seated at a protected channel room, the document also
+in a free room), gets `rights.denied`: the module cannot tell where the caller's right lies (`may`
+answers `false` for the protected state), and the kernel names no protection on such an object.
+The rooms asked about:
 
 | Operation | Rooms | `art` |
 |---|---|---|

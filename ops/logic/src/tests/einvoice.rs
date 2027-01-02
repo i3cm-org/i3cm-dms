@@ -618,6 +618,22 @@ fn dismiss_einvoice_takes_the_work_off() {
     assert_eq!(error_id(&e), "dms.einvoice_closed");
 }
 
+/// A write-protected document (`protectedBy`) whose own placement lies only in the protected room:
+/// `finishEInvoice` answers `room.protected` naming it, though the document also lies in a free
+/// room.
+#[test]
+fn finish_einvoice_of_a_write_protected_document_answers_room_protected() {
+    let mut view = pending_doc();
+    view["rooms"] = json!([ROOM, "room-free"]);
+    view["protectedBy"] = json!(ROOM);
+    let p = json!({ "id": ID, "outcome": "found", "contentHash": "sha256:bbbb" });
+    let mut system = Fake::new(view.clone());
+    system.protected = vec![(ROOM.into(), ROOM.into())];
+    let e = finish(&Fake::new(view), &system, p).unwrap_err();
+    assert_eq!(error_id(&e), "room.protected", "{e}");
+    assert!(system.orders.borrow().is_empty());
+}
+
 /// A document in a protected room: the e-invoice drone's question answers no under the
 /// protection, and `finishEInvoice` answers the kernel's `room.protected` instead of
 /// `rights.denied`; nothing is written. Without the protection the refusal stays.

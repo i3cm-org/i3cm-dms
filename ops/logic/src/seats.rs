@@ -126,12 +126,12 @@ pub fn set_channel_readers(caller: &dyn Host, system: &dyn Host, params: &Value)
         // every room of the channel protected: `room.protected` (the kernel writes the channel
         // through any unprotected room it lies in)
         let denied = managed("naming the readers of a channel needs the right to write the channel");
-        let rooms = match system.get(&channel) {
-            Ok(v) => crate::view::rooms_of(&v),
+        let view = match system.get(&channel) {
+            Ok(v) => v,
             Err(e) if crate::protection::unseen(&e) => return Err(denied),
             Err(e) => return Err(e),
         };
-        return Err(crate::protection::or_all_protected(&[caller, system], &rooms, "write", denied));
+        return Err(crate::protection::or_object_protected(&[caller, system], &view, "write", denied));
     }
     // false for every holder when the caller is an agent a person invited
     if !caller.may_caller(holder, "read")? {

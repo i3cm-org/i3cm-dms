@@ -469,7 +469,9 @@ the adapter overrides of `dms` for drone operations and why they keep to the bas
   failed call was stored, the same key is free and the parts are not created twice.
 
 **Protected rooms (since 0.8.0-alpha.4, kernel 0.13.0-beta.6).** A write into a document or
-archive whose every room is protected is refused with the kernel's `room.protected`
+archive whose every room is protected, or that the kernel marks write-protected (kernel
+0.13.0-beta.7: `protectedBy` on the object; an archive deep in a tree whose own placement lies only
+in a protected room, say), is refused with the kernel's `room.protected`
 (`params.room`, `params.art: write`): `render`, `addParts`, `finishUnpack` and `finishEInvoice`.
 Nothing of the call is stored: the drone releases its lock, and the record stays in its work
 list until an administrator lifts the protection. A refused `derive` stays `rights.denied`, as the kernel grants

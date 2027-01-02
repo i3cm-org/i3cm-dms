@@ -2974,6 +2974,37 @@ fn unpacking_in_a_protected_room_answers_room_protected() {
     }
 }
 
+/// A write-protected archive (kernel 0.13.0-beta.7, `protectedBy` on its view), such as one deep in
+/// a tree whose own placement lies only in the protected room while its whole also lies in a free
+/// one: `addParts` answers `room.protected` naming `protectedBy`, not `rights.denied`, and writes
+/// nothing. Without `protectedBy` the free room keeps the refusal a real one.
+#[test]
+fn unpacking_a_write_protected_archive_answers_room_protected() {
+    for marked in [true, false] {
+        let mut view = archive("application/zip", &[]);
+        view["rooms"] = json!(["room-a", "room-b"]);
+        if marked {
+            view["protectedBy"] = json!("room-a");
+        }
+        let (mut caller, mut system) = hosts(view, vec![]);
+        caller.may_on.remove(0);
+        system.protected = vec![("room-a".into(), "room-a".into())];
+        caller.protected = system.protected.clone();
+        let e = add_parts(&caller, &system, &params(vec![part("a.pdf", 1)]), NOW).unwrap_err();
+        assert!(system.ops().is_empty());
+        if !marked {
+            assert_eq!(err_id(&e), "rights.denied", "{e}");
+            continue;
+        }
+        let v: Value = serde_json::from_str(&e).unwrap();
+        assert_eq!(
+            (v["error_id"].as_str(), v["params"]["room"].as_str(), v["params"]["art"].as_str()),
+            (Some("room.protected"), Some("room-a"), Some("write")),
+            "{e}"
+        );
+    }
+}
+
 /// An archive in a protected and a free room: the parts are created in the free room (the kernel
 /// lists them in every room of the archive), whichever comes first in the kernel's order of its
 /// rooms (which follows the rooms' ids). Up to 0.8.0-alpha.5 they were created in the first room,

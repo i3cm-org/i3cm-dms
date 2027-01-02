@@ -732,7 +732,8 @@ pub fn unwanted(system: &dyn Host, type_: &str, record: &Value) -> bool {
 /// not write, does not refuse the work) and has the right `derive` on the document. A gone document
 /// without a record leaves nothing to do for anyone: `object.not_found`.
 ///
-/// A refused write of a record whose every room is protected is the kernel's `room.protected`
+/// A refused write of a record that is write-protected (`protectedBy`) or whose every room is
+/// protected is the kernel's `room.protected`
 /// ([`crate::protection`]), asked as the caller, then as `system`: a drone lays the work aside
 /// instead of giving up for want of a right it holds. `derive` stays granted in a protected room,
 /// so a refused `derive` is a real `rights.denied`.
@@ -750,12 +751,7 @@ pub fn guard(caller: &dyn Host, system: &dyn Host, state: &RecordState) -> Resul
                 "the work needs the right to write the document's record",
                 json!({ "id": state.id, "record": r, "hint": "use the account of a drone with the profile for this work" }),
             );
-            return Err(crate::protection::or_all_protected(
-                &[caller, system],
-                &crate::view::rooms_of(rv),
-                "write",
-                denied,
-            ));
+            return Err(crate::protection::or_object_protected(&[caller, system], rv, "write", denied));
         }
     }
     if !state.gone() && !caller.may(&state.id, "derive")? {

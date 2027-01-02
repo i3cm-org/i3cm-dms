@@ -218,12 +218,7 @@ fn start(caller: &dyn Host, system: &dyn Host, id: &str) -> Result<Start, String
     // kernel's `room.protected` ([`crate::protection`]), so that an unpacker lays the archive
     // aside instead of giving up for want of a right it holds
     if is_pending(&view) && !caller.may(id, &format!("write@{UNPACK_PENDING}"))? {
-        return Err(crate::protection::or_all_protected(
-            &[caller, system],
-            &rooms_of(&view),
-            "write",
-            denied(),
-        ));
+        return Err(crate::protection::or_object_protected(&[caller, system], &view, "write", denied()));
     }
     let Some(sha) = content_sha(&view).map(String::from) else {
         // content removed since the work was attached: nothing to unpack

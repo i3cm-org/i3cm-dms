@@ -502,8 +502,10 @@ possible there: renderers and unpackers still read documents and derive texts fr
 render whose record lies in an unprotected room still comes through. What writes in the room is
 refused with `room.protected`, which names the protecting room (`params.room`): filing into or out
 of it, importing into a channel there, setting a channel's readers, deleting a channel, and
-writing a document, record or work type whose every room is protected (one that also lies in an
-unprotected room is written through that one).
+writing a document, record or work type whose every room is protected, or that the kernel marks
+write-protected (kernel 0.13.0-beta.7: its own placements all lie in protected rooms, whatever
+room its whole or a placement rule adds; otherwise one that also lies in an unprotected room is
+written through that one).
 
 An update of the module passes over protected channel rooms, instead of failing: their readers
 are not moved to the seat `recipients`, holders of the former seats are not moved to the new

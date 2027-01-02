@@ -204,12 +204,7 @@ pub fn delete_channel(caller: &dyn Host, system: &dyn Host, readers: &dyn Host, 
         return Err(bad_param("id", "not a channel", "give the id of a channel"));
     };
     if !caller.may(id, &format!("write@{CHANNEL}"))? {
-        return Err(crate::protection::or_all_protected(
-            &[caller, system],
-            &crate::view::rooms_of(&view),
-            "delete",
-            denied(),
-        ));
+        return Err(crate::protection::or_object_protected(&[caller, system], &view, "delete", denied()));
     }
     // a scan source of an earlier version whose room another channel took has no `channelRoom`:
     // its own `room`, when that room names it and no channel links it

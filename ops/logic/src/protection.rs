@@ -13,8 +13,10 @@
 //!   what it was. A write at a room (placing in it, taking out of it, creating or seating there)
 //!   is refused when that room is protected ([`or_protected`]). A write of an object goes through
 //!   any unprotected room it lies in (the kernel checks per placement), so only an object whose
-//!   every room is protected is refused for the protection ([`or_all_protected`]); otherwise the
-//!   module's own refusal is the real one. `derive` stays granted in a protected room, so a
+//!   every room is protected is refused for the protection ([`or_all_protected`]), or one the
+//!   kernel marks write-protected (`protectedBy`, kernel 0.13.0-beta.7: none of its own placements
+//!   lies outside a protection; a placement through its whole or a placement rule does not lift
+//!   it; [`or_object_protected`]); otherwise the module's own refusal is the real one. `derive` stays granted in a protected room, so a
 //!   refused `derive` is never answered with `room.protected`. The question comes only after a
 //!   refusal, so a call that passes its checks costs no question, and a protection never lets
 //!   anything through that the checks refuse. The module cannot tell whether the caller would
@@ -168,6 +170,18 @@ pub fn or_all_protected(hosts: &[&dyn Host], rooms: &[String], art: &str, denied
         Ok(Some(r)) => protected_error(&r, art),
         Ok(None) => denied,
         Err(e) => e,
+    }
+}
+
+/// The refusal for a write of an object (its `view`, as the caller or the carrier reads it) that
+/// a check of the module refused: `room.protected` naming the object's `protectedBy` when the
+/// kernel marks it write-protected (kernel 0.13.0-beta.7, feature `object-protected-by`: none of
+/// its own placements lies outside a protection, whatever rooms its whole or a placement rule adds),
+/// else as [`or_all_protected`] over the rooms it lies in (kernels without `protectedBy`).
+pub fn or_object_protected(hosts: &[&dyn Host], view: &Value, art: &str, denied: String) -> String {
+    match view.get("protectedBy").and_then(Value::as_str) {
+        Some(room) => protected_error(room, art),
+        None => or_all_protected(hosts, &crate::view::rooms_of(view), art, denied),
     }
 }
 
