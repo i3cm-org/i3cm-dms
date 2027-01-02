@@ -2801,17 +2801,18 @@ fn object_failed(start: &Cursor, pass: u32, step: Step, id: &str, tries: u64, ca
     let mut retry = start.clone();
     let cause = serde_json::from_str::<Value>(&cause).unwrap_or(Value::String(cause));
     let error_id = cause.get("error_id").and_then(Value::as_str).unwrap_or("").to_string();
-    // `roomKindLater` on a kernel without the feature `room-kind-later`: the kernel refuses the
-    // kind outside a lifecycle hook (`room.kind_fixed`; the module checked the room's creator and
-    // that it has no kind before). No failure of the channel: `next` goes on from where the call
-    // began without the option, as a run without it, and no mark is written
+    // `roomKindLater` refused with `room.kind_fixed`: likely a kernel without the feature
+    // `room-kind-later`, or one that did not take the room as created by the carrier `rooms` (the
+    // module checked the room's creator and that it has no kind before). No failure of the
+    // channel: `next` goes on from where the call began without the option, as a run without it,
+    // and no mark is written
     if step == Step::CatchUpSeats && start.kind_later && error_id == "room.kind_fixed" {
         retry.kind_later = false;
         return error(
             "dms.upgrade_object_failed",
             "the kernel refused a channel room its kind outside a lifecycle hook; nothing of this call was written",
             json!({ "id": id, "step": step.name(), "cause": cause, "next": retry.to_state(), "roomKindLater": false,
-                    "hint": "the kernel lacks the feature room-kind-later (GET /v1/version lists it from kernel 0.13.0-beta.7 on): call upgradeStock again with this next, which goes on without roomKindLater; such rooms get their kind at the module's next activation or update" }),
+                    "hint": "likely the kernel lacks the feature room-kind-later (GET /v1/version lists it from kernel 0.13.0-beta.7 on), or it did not take the room as created by the carrier rooms; the run goes on without the option: call upgradeStock again with this next, without giving roomKindLater again; such rooms get their kind at the module's next activation or update" }),
         );
     }
     // a mark that could not be deleted is not marked in turn: it stays, and stays open

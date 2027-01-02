@@ -149,8 +149,10 @@ From 0.8.0-alpha.6: same kernel (0.13.0-beta.6 or later), upgrade the module. No
 **The update's counts in the sync report.** The last answer of the lifecycle hook
 `upgradeChannels` carries `report {channels, kinds, seats, readers}`: what this run of the hook
 did, summed over its sections, as counts only (no ids of holders, assignments or scan sources).
-Kernel 0.13.0-beta.7 and later (feature `hook-report` in `GET /v1/version`) log it (`info`) and put it into the
-module's entry of the sync report (an activation answers it as `hookReport`); an earlier kernel
+Kernel 0.13.0-beta.7 and later (feature `hook-report` in `GET /v1/version`), once the order that
+ran the hook is committed, log it (`info`, `lifecycle hook report`) and put it into the module's
+entry of the sync report, `modules.dms = {hook, from, to, report}` (an activation answers it as
+`hookReport`; a failed sync of the module logs and reports nothing); an earlier kernel
 ignores it, and the counts show nowhere, as before. Read `readers.kept`, `seats.kept`
 (`unknownKind` among them) and the `protected` and `waitingForKind` counts there first: they say
 whether anything is left. The holders and assignments themselves are found in the state, with
@@ -170,10 +172,12 @@ protection and run `upgradeStock` with `{"roomKindLater": true}` (carried in `ne
 `catchUpSeats` gives such a room the kind `dms:channel` as the carrier `rooms`, which created the
 module's channel rooms, in the same way the update does; the step `catchUpReaders` after it seats
 the holders of the former reader assignments there and ends the assignments. The module cannot
-ask the kernel for its features, so the run does this only when told to. On an earlier kernel the
-kernel refuses the kind (`room.kind_fixed`): that call fails and writes nothing, but its `next`
-goes on without the option and without any failure mark, and its hint says the kernel lacks
-`room-kind-later`; call again with that `next`, and the rooms wait for the next update. The
+ask the kernel for its features, so the run does this only when told to. If the kernel refuses
+the kind (`room.kind_fixed`: likely an earlier kernel without the feature, or one that did not
+take the room as created by the carrier `rooms`), that call fails and writes nothing, but its
+`next` goes on without the option and without any failure mark, and its hint names both causes.
+Call again with that `next`, without giving `roomKindLater` again (a script that passes it on
+every call repeats the same failing call); the rooms wait for the next update. The
 answer counts it in `caughtUp.kinds`: `set`, `protected` (the room or a room of the channel is
 still protected), `foreign` (the room has a kind of another module; it keeps it), `notOwn` (the
 room was not created by the carrier `rooms`; it still waits for the next update). None of them

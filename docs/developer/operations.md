@@ -126,7 +126,8 @@ current state is:
   (a run that starts afresh, without saved state, counts only itself): counts only, without the
   id lists of the answer (`frozenIds`, `keptHolders`, `keptAssignments`, `namedHolders`,
   `convertedAssignments`), under 2 KiB. Kernel 0.13.0-beta.7 (feature `hook-report` in `GET /v1/version`) logs it
-  (`info`) and puts it into the module's entry of the sync report; an activation answers it as
+  (`info`) once the order that ran the hook is committed and puts it into the module's entry of
+  the sync report (`modules.dms = {hook, from, to, report}`); an activation answers it as
   `hookReport`; a report over 16 KiB would be replaced by `{"truncated": true, "bytes": n}`. An
   earlier kernel ignores the field and keeps only `more` and `state`, so there the counts show
   nowhere. A section that ends with `more` carries no report (the kernel takes only the last
@@ -273,10 +274,12 @@ kind is fixed once set, the kernel would answer `room.kind_fixed`); a room anoth
 created waits for the next update (`notOwn`; the kernel would answer `room.kind_fixed` as well).
 `caughtUp.kinds {set, protected, foreign, notOwn}` is answered only in a run that counted one of
 them. A protection set between the check and the write is refused by the kernel and counts as one
-failed try of the channel, as any refused write in a step. On a kernel without the feature the
-kernel refuses the kind with `room.kind_fixed`: the call fails (nothing of it is written), but its
-`next` goes on without `roomKindLater` and without a failure, so no mark is written and the run
-ends as one without the option. The steps
+failed try of the channel, as any refused write in a step (the kernel checks a room's protection
+for its kind in a hook too: `room.protected`, art `write`). When the kernel refuses the kind with
+`room.kind_fixed` (likely a kernel without the feature, or one that did not take the room as
+created by `rooms`), the call fails (nothing of it is written), but its `next` goes on without
+`roomKindLater` and without a failure, so no mark is written and the run ends as one without the
+option, provided the caller does not give `roomKindLater` again. The steps
 `catchUpChannels` and `catchUpReaders` of `upgradeStock` (before `channels`) catch up what the hook
 passed over once the protection is lifted, as the carriers `system` and `readers`: positions in
 `next`, the call's budget, and a failing object marked like in every step; `caughtUp {channels,

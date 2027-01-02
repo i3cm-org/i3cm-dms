@@ -13,8 +13,9 @@ Version 0.8.0-alpha.7 (kernel 0.13.0-beta.6 or later).
 - **The update hook's report.** The last answer of `upgradeChannels` (the one without `more`)
   carries `report {channels, kinds, seats, readers}`: the counts of this run of the hook, summed
   over its sections, counts only and no ids (under 2 KiB in the worst case). Kernel
-  0.13.0-beta.7 (feature `hook-report` in `GET /v1/version`) logs it and shows it in the sync report (on activation in the
-  answer, as `hookReport`); earlier kernels ignore the field. Sections that end with `more` carry
+  0.13.0-beta.7 (feature `hook-report` in `GET /v1/version`) logs it once the order is committed
+  and shows it in the sync report as `modules.dms = {hook, from, to, report}` (on activation in
+  the answer, as `hookReport`); earlier kernels ignore the field. Sections that end with `more` carry
   no report. The hook's answer itself keeps its id lists.
 - **`upgradeStock` gives channel rooms their kind later (`roomKindLater`).** A channel room that
   was protected during the update got no kind and waited for the next activation or update.
@@ -25,9 +26,10 @@ Version 0.8.0-alpha.7 (kernel 0.13.0-beta.6 or later).
   so nothing fails the call: a room still protected, one with a kind of another module and one
   another identity created are left and counted in `caughtUp.kinds {set, protected, foreign,
   notOwn}`. The module cannot ask the kernel for its features, so the option is the caller's. On
-  a kernel without the feature the kernel refuses the kind (`room.kind_fixed`): that call fails
-  and writes nothing, but its `next` goes on without the option and without a failure, with a
-  hint that the kernel lacks `room-kind-later`, so no channel gets a failure mark. `upgradeStock`
+  a refusal of the kind (`room.kind_fixed`: likely a kernel without the feature, or one that did
+  not take the room as created by `rooms`) that call fails and writes nothing, but its `next`
+  goes on without the option and without a failure, with a hint naming both causes, so no
+  channel gets a failure mark; call again with that `next` without giving `roomKindLater` again. `upgradeStock`
   now also runs as the carrier `rooms`, only to set a channel room's kind with `roomKindLater`
   and for nothing else: the component impersonates it on every call, as the manifest is static,
   but the logic drops the handle in a run without the option. The minimum kernel stays
