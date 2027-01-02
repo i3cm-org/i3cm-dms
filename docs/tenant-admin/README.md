@@ -251,9 +251,9 @@ readers and documents stay as they are.
    `dms:channelReader` by hand after the update;** seat readers with `setChannelReaders`. Such an
    assignment grants reading past the seat and is missing from `channelReaders` until the next
    update of `dms` to a higher version converts it (a sync of the same version runs no update).
-   The update's own counts show in the sync report on kernel 0.13.0-beta.7 and later (feature `hook-report` in `GET /v1/version`) (the
-   hook's `report`, since dms 0.8.0-alpha.7, counts without ids), and nowhere on an earlier
-   kernel: find the holders themselves as the assignments of `dms:channelReader` or
+   The update's own counts show in the sync report on kernel 0.13.0-beta.7 and later (feature
+   `hook-report` in `GET /v1/version`; the hook's `report`, since dms 0.8.0-alpha.7, counts
+   without ids), and nowhere on an earlier kernel: find the holders themselves as the assignments of `dms:channelReader` or
    `dms:sourceReader` still there after the update (`GET /v1/types/base:Assignment/objects?where=profile
    in ('dms:channelReader', 'dms:sourceReader')`); seat their holders by hand where they belong,
    then end the assignment.
@@ -512,8 +512,10 @@ lifted, run `upgradeStock` (see
 [../operator/README.md](../operator/README.md#upgrading-to-080-alpha4)): its steps
 `catchUpChannels`, `catchUpSeats` (since 0.8.0-alpha.5) and `catchUpReaders` catch up what the update passed over, and, as every update
 does, seat the holders of hand-made `dms:channelReader` assignments at channels' rooms and end
-those assignments. A room that got no kind gets it at the module's next activation or update; its
-readers keep their former assignments until then.
+those assignments. A room that got no kind gets it at the module's next activation or update, or,
+on kernel 0.13.0-beta.7 and later (feature `room-kind-later`), from a run of `upgradeStock` with
+`roomKindLater: true` once its protection is lifted; its readers keep their former assignments
+until then.
 
 ## Deleting a scan source or channel (since 0.6.0-alpha.2)
 

@@ -589,6 +589,9 @@ pub struct Cursor {
     pub skip: Vec<Step>,
     /// The steps the run is of alone (`only`; empty: every step).
     pub only: Vec<Step>,
+    /// The run gives the channel rooms the update hook left without their kind that kind now
+    /// (`roomKindLater`, for a kernel with the feature `room-kind-later`; since 0.8.0-alpha.7).
+    pub kind_later: bool,
 }
 
 /// The object a failed call failed on: the next call handles again what lies before it (the
@@ -660,7 +663,7 @@ impl Tally {
 /// objects to stop at, not of steps).
 /// `binder` and `at` (the position within a binder) and `deprecated` (the count of the
 /// assignments of the deprecated profiles) are accepted from earlier versions and passed over.
-const CURSOR_KEYS: [&str; 18] = [
+const CURSOR_KEYS: [&str; 19] = [
     "step",
     "after",
     "binder",
@@ -679,6 +682,7 @@ const CURSOR_KEYS: [&str; 18] = [
     "only",
     "deprecated",
     "unpackTasksLast",
+    "roomKindLater",
 ];
 
 /// Step names as JSON.
@@ -727,6 +731,7 @@ impl Cursor {
             skip: vec![],
             only: vec![],
             readers: true,
+            kind_later: false,
         }
     }
 
@@ -797,6 +802,7 @@ impl Cursor {
             skip: self.skip.clone(),
             only: self.only.clone(),
             readers: self.readers,
+            kind_later: self.kind_later,
             ..Cursor::start(steps[0])
         }
     }
@@ -860,6 +866,9 @@ impl Cursor {
             [one] => v["only"] = json!(one.name()),
             many => v["only"] = step_names(many),
         }
+        if self.kind_later {
+            v["roomKindLater"] = json!(true);
+        }
         v
     }
 
@@ -878,6 +887,7 @@ impl Cursor {
             skip: self.skip.clone(),
             only: self.only.clone(),
             readers: self.readers,
+            kind_later: self.kind_later,
             ..Cursor::start(next)
         }
     }
@@ -1025,6 +1035,10 @@ impl Cursor {
         if only.iter().any(|s| skip.contains(s)) {
             return None;
         }
+        let kind_later = match o.get("roomKindLater") {
+            None => false,
+            Some(b) => b.as_bool()?,
+        };
         // the count of the assignments of the deprecated profiles (gone): passed over
         match o.get("deprecated") {
             None => {}
@@ -1046,6 +1060,7 @@ impl Cursor {
             skip,
             only,
             readers: true,
+            kind_later,
         };
         // a position of 0.8.0-alpha.2 or earlier at `taskUnpackRecords` lies before `archiveHashes`,
         // `openRuns`, `unpackPending` and `unpackLogs`, which follow it since 0.8.0-alpha.3: the run
@@ -1481,6 +1496,9 @@ pub struct Report {
     pub caught_marks: u64,
     /// What the step `catchUpSeats` did in this call (since 0.8.0-alpha.5).
     pub caught_seats: crate::seats::SeatMoves,
+    /// What it did about the kinds of channel rooms, in a run with `roomKindLater` (since
+    /// 0.8.0-alpha.7).
+    pub caught_kinds: KindsCaught,
 }
 
 impl Report {
@@ -1550,14 +1568,24 @@ impl Report {
         // 0.8.0-alpha.4), as counts: a tenant whose assignments are only left for good does not
         // get it on every run
         let r = &self.caught_readers;
-        let changed = self.caught_channels + self.caught_marks + self.caught_seats.moved + r.seated + r.ended + r.converted;
-        let pending =
-            self.caught_protected + self.caught_seats.protected + r.protected + r.protected_unrecorded + r.waiting + r.marks_referenced;
+        let k = &self.caught_kinds;
+        let changed = self.caught_channels + self.caught_marks + self.caught_seats.moved + k.set + r.seated + r.ended + r.converted;
+        let pending = self.caught_protected
+            + self.caught_seats.protected
+            + k.pending()
+            + r.protected
+            + r.protected_unrecorded
+            + r.waiting
+            + r.marks_referenced;
         if changed + pending > 0 {
             v["caughtUp"] = json!({
                 "channels": self.caught_channels, "protected": self.caught_protected,
                 "readers": r.counts_json(), "marks": self.caught_marks, "seats": self.caught_seats.to_json(),
             });
+            // the kinds only in a run that gives them (`roomKindLater`)
+            if *k != KindsCaught::default() {
+                v["caughtUp"]["kinds"] = k.to_json();
+            }
         }
         if !self.failed_ids.is_empty() {
             v["failedIds"] = json!(self.failed_ids);
@@ -1947,6 +1975,22 @@ pub fn upgrade_stock_with(
     params: &Value,
     now: Option<&str>,
 ) -> Result<Value, String> {
+    upgrade_stock_carriers(caller, system, readers, None, params, now)
+}
+
+/// [`upgrade_stock_with`] with the carrier `rooms` as well, which created the channels' rooms: in
+/// a run with `roomKindLater` (a kernel with the feature `room-kind-later`, since 0.8.0-alpha.7)
+/// the step [`Step::CatchUpSeats`] gives a channel room the update hook left without its kind
+/// that kind now, as the hook would have ([`catch_up_kind`]). Without it, or without
+/// `roomKindLater`, such a room waits for the next activation or update of the module.
+pub fn upgrade_stock_carriers(
+    caller: &dyn Host,
+    system: &dyn Host,
+    readers: Option<&dyn Host>,
+    rooms: Option<&dyn Host>,
+    params: &Value,
+    now: Option<&str>,
+) -> Result<Value, String> {
     let room = module_room(caller)?;
     if !is_clerk_in(caller, &room)? && !is_stock_responsible(caller) {
         return Err(error(
@@ -2007,6 +2051,17 @@ pub fn upgrade_stock_with(
                 })?,
         ),
     };
+    let kind_later = match params.get("roomKindLater") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => {
+            return Err(bad_param(
+                "roomKindLater",
+                "not a boolean",
+                "give true where GET /v1/version lists the feature room-kind-later, or leave it out",
+            ));
+        }
+    };
     let only_given = !only.is_empty();
     let cursor = match params.get("next") {
         None | Some(Value::Null) => Cursor::begin(retry_failed, skip, only),
@@ -2035,6 +2090,10 @@ pub fn upgrade_stock_with(
     dependencies(&cursor)?;
     // without the carrier `readers` the steps that catch up the update are left out
     let mut cursor = cursor;
+    // an option of the run, carried in `next`; given again, it counts from this call on
+    if let Some(k) = kind_later {
+        cursor.kind_later = k;
+    }
     cursor.readers = readers.is_some();
     if !cursor.readers && matches!(cursor.step, Step::CatchUpChannels | Step::CatchUpSeats | Step::CatchUpReaders) {
         // a mark still to write goes along while the object to stop at does
@@ -2084,7 +2143,9 @@ pub fn upgrade_stock_with(
         list_readable(caller, &mut out);
         return Ok(out);
     }
-    let next = section_with(system, readers, &mut run, cursor)?;
+    // the kinds are given only in a run that says the kernel lets the carrier do it
+    let rooms = rooms.filter(|_| cursor.kind_later);
+    let next = section_carriers(system, readers, rooms, &mut run, cursor)?;
     let mut out = run.report.to_json();
     match next {
         Some(c) => {
@@ -2349,9 +2410,21 @@ pub fn section(system: &dyn Host, run: &mut Run, cursor: Cursor) -> Result<Optio
 /// [`section`] with the carrier `readers`, which reads the reader assignments in the step
 /// [`Step::CatchUpReaders`] and ends them.
 pub fn section_with(system: &dyn Host, readers: Option<&dyn Host>, run: &mut Run, cursor: Cursor) -> Result<Option<Cursor>, String> {
+    section_carriers(system, readers, None, run, cursor)
+}
+
+/// [`section_with`] with the carrier `rooms`, which gives channel rooms without a kind their kind
+/// in the step [`Step::CatchUpSeats`] ([`catch_up_kind`]); `None` leaves them waiting.
+fn section_carriers(
+    system: &dyn Host,
+    readers: Option<&dyn Host>,
+    rooms: Option<&dyn Host>,
+    run: &mut Run,
+    cursor: Cursor,
+) -> Result<Option<Cursor>, String> {
     let mut start = cursor.clone();
     start.failure = None;
-    let next = section_inner(system, readers, run, cursor)?;
+    let next = section_inner(system, readers, rooms, run, cursor)?;
     flush(system, run, &start)?;
     Ok(next)
 }
@@ -2365,7 +2438,13 @@ fn step_host<'a>(system: &'a dyn Host, readers: Option<&'a dyn Host>, step: Step
     }
 }
 
-fn section_inner(system: &dyn Host, readers: Option<&dyn Host>, run: &mut Run, cursor: Cursor) -> Result<Option<Cursor>, String> {
+fn section_inner(
+    system: &dyn Host,
+    readers: Option<&dyn Host>,
+    rooms: Option<&dyn Host>,
+    run: &mut Run,
+    cursor: Cursor,
+) -> Result<Option<Cursor>, String> {
     let mut cursor = cursor;
     if let Some(f) = cursor.failure.take() {
         write_mark(system, run, &mut cursor, &f)?;
@@ -2552,7 +2631,7 @@ fn section_inner(system: &dyn Host, readers: Option<&dyn Host>, run: &mut Run, c
                 run.pass = cursor.pass;
                 run.section_used = used;
                 run.current = Some((cursor.step, mark.map_or(0, |m| m.tries)));
-                let (bytes, stuck) = handle(system, readers, run, cursor.step, id, read.get(id))
+                let (bytes, stuck) = handle(system, readers, rooms, run, cursor.step, id, read.get(id))
                     .map_err(|e| failed(cursor.pass, cursor.step, id, mark.map_or(0, |m| m.tries), e))?;
                 // to be taken up by a call of its own: the section ends before it
                 if std::mem::take(&mut run.defer) {
@@ -2773,6 +2852,7 @@ const PLACE_ENDS: [&str; 7] = [
 fn handle(
     system: &dyn Host,
     readers: Option<&dyn Host>,
+    rooms: Option<&dyn Host>,
     run: &mut Run,
     step: Step,
     id: &str,
@@ -2811,7 +2891,7 @@ fn handle(
         Step::OpenRuns | Step::UnpackPending | Step::UnpackLogs => unpack_types(system, run, step, id, &view).map(|s| (0, s)),
         Step::Mdplain => mdplain(system, run, id, &view).map(|b| (b, false)),
         Step::CatchUpChannels => catch_up_channel(system, run, id, &view).map(|_| (0, false)),
-        Step::CatchUpSeats => catch_up_seats(system, readers.unwrap_or(system), run, &view).map(|_| (0, false)),
+        Step::CatchUpSeats => catch_up_seats(system, readers.unwrap_or(system), rooms, run, id, &view).map(|_| (0, false)),
         Step::Channels => channel_link(system, run, id, &view).map(|s| (0, s)),
         Step::Rooms => room_step(system, run, id, &view).map(|s| (0, s)),
         Step::MovedDocuments => moved_document_step(system, run, id, &view).map(|s| (0, s)),
@@ -2832,8 +2912,16 @@ fn handle(
 /// the kind, the holders of the renamed seats move to the new ones, as the update hook moves them
 /// ([`crate::seats::move_seats`]): what the hook passed over in a protected room, once the
 /// protection is lifted. A room still protected is counted (`caughtUp.seats.protected`). A write
-/// that fails anyway fails the channel as in every step.
-fn catch_up_seats(system: &dyn Host, accounts: &dyn Host, run: &mut Run, view: &Value) -> Result<(), String> {
+/// that fails anyway fails the channel as in every step. A room without a kind gets it first where
+/// the run has the carrier `rooms` (`roomKindLater`, since 0.8.0-alpha.7: [`catch_up_kind`]).
+fn catch_up_seats(
+    system: &dyn Host,
+    accounts: &dyn Host,
+    rooms: Option<&dyn Host>,
+    run: &mut Run,
+    id: &str,
+    view: &Value,
+) -> Result<(), String> {
     let Some(room) = crate::channel::Channel::of(view).and_then(|c| c.room) else {
         return Ok(());
     };
@@ -2845,14 +2933,96 @@ fn catch_up_seats(system: &dyn Host, accounts: &dyn Host, run: &mut Run, view: &
         Err(e) if is_not_found(&e) => return Ok(()),
         Err(e) => return Err(e),
     };
-    if attribute(&rv, crate::ROOM, "kind").and_then(Value::as_str) != Some(crate::KIND_CHANNEL) {
-        return Ok(());
+    match (
+        attribute(&rv, crate::ROOM, "kind")
+            .and_then(Value::as_str)
+            .filter(|k| !k.is_empty()),
+        rooms,
+    ) {
+        (Some(crate::KIND_CHANNEL), _) => {}
+        (None, Some(rooms)) => return catch_up_kind(system, accounts, rooms, run, id, view, &room, &rv),
+        // a kind of another module: the kernel would refuse the kind (`room.kind_foreign`), so it
+        // is left, and counted where the run gives kinds
+        (Some(_), Some(_)) => {
+            run.report.caught_kinds.foreign += 1;
+            return Ok(());
+        }
+        _ => return Ok(()),
     }
     let before = run.report.caught_seats.moved;
     crate::seats::move_seats(system, accounts, &room, &mut run.report.caught_seats)?;
     if run.report.caught_seats.moved > before {
         run.moved += 1;
     }
+    Ok(())
+}
+
+/// What the step `catchUpSeats` did about the kinds of channel rooms in a run with
+/// `roomKindLater` (since 0.8.0-alpha.7): rooms that got the kind `dms:channel`, rooms still
+/// protected (the room or a room of the channel), rooms with a kind of another module, and rooms
+/// the carrier `rooms` did not create (the kernel lets only the creator give the kind outside a
+/// lifecycle hook, `room.kind_fixed`: they wait for the next activation or update). Counts only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KindsCaught {
+    pub set: u64,
+    pub protected: u64,
+    pub foreign: u64,
+    pub not_own: u64,
+}
+
+impl KindsCaught {
+    pub fn to_json(&self) -> Value {
+        json!({ "set": self.set, "protected": self.protected, "foreign": self.foreign, "notOwn": self.not_own })
+    }
+
+    /// Rooms still without the kind `dms:channel`: work the run shows as pending.
+    fn pending(&self) -> u64 {
+        self.protected + self.foreign + self.not_own
+    }
+}
+
+/// A channel room the update hook left without its kind (it was protected then), in a run with
+/// `roomKindLater`: once no protection stands in the way, the carrier `rooms`, which created the
+/// room, gives it the kind `dms:channel` as the hook does (the same `update`, kernel feature
+/// `room-kind-later`). As in the hook, the readers the channel named are read first (the kernel
+/// then writes `channelReaders` from the seat), those without an assignment counted as named, and
+/// the former list of a scan source is unlinked after the kind is set; the holders of reader
+/// assignments take the seat in the step `catchUpReaders`, which follows. Checked before anything
+/// is written, as a refusal of the kernel would undo the whole call: a frozen room keeps its data;
+/// a room or a room of the channel still protected is counted as `protected`; a room another
+/// identity created is counted as `notOwn` and waits for the next activation or update.
+#[allow(clippy::too_many_arguments)]
+fn catch_up_kind(
+    system: &dyn Host,
+    accounts: &dyn Host,
+    rooms: &dyn Host,
+    run: &mut Run,
+    id: &str,
+    view: &Value,
+    room: &str,
+    rv: &Value,
+) -> Result<(), String> {
+    if is_frozen(rv) {
+        return Ok(());
+    }
+    let kinds = &mut run.report.caught_kinds;
+    if crate::protection::protected_by(&[rooms, system], room)?.is_some()
+        || crate::protection::first_protected(&[system, rooms], &crate::view::rooms_of(view))?.is_some()
+    {
+        kinds.protected += 1;
+        return Ok(());
+    }
+    if !crate::loose::is_carriers(rv, &rooms.me()?) {
+        kinds.not_own += 1;
+        return Ok(());
+    }
+    let list = crate::seats::former_list(system, id, view)?;
+    let named = crate::seats::named_readers(system, id, view, &list)?;
+    crate::seats::note_named(accounts, room, &named, false, &mut run.report.caught_readers)?;
+    rooms.order(&json!([{ "op": "update", "id": room, "types": { crate::ROOM: { "kind": crate::KIND_CHANNEL } } }]))?;
+    run.report.caught_kinds.set += 1;
+    run.moved += 1;
+    crate::channel::unlink_former_list(system, id, room, &list)?;
     Ok(())
 }
 

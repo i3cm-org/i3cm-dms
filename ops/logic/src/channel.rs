@@ -2377,7 +2377,7 @@ pub fn hook_report(done: &Adopted, kinds: &Kinds, seats: &crate::seats::SeatMove
 
 /// Unlinks the former list `list` of a scan source of an earlier version (channel `id`), in one
 /// order of the carrier `system`; a refusal names the room.
-fn unlink_former_list(system: &dyn Host, id: &str, room: &str, list: &[String]) -> Result<(), String> {
+pub(crate) fn unlink_former_list(system: &dyn Host, id: &str, room: &str, list: &[String]) -> Result<(), String> {
     if list.is_empty() {
         return Ok(());
     }

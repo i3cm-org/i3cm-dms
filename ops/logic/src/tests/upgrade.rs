@@ -769,7 +769,7 @@ fn a_section_reads_at_most_2_mib_of_md() {
 #[test]
 fn the_operation_is_declared() {
     let flat = super::module_flat();
-    assert!(flat.contains(r#"{ name: "upgradeStock", impersonates: ["system", "facets", "readers"] }"#));
+    assert!(flat.contains(r#"{ name: "upgradeStock", impersonates: ["system", "facets", "readers", "rooms"] }"#));
     assert_eq!(flat.matches(r#"on: "upgrade""#).count(), 1);
     assert_eq!(flat.matches(r#"on: "activate""#).count(), 1);
     assert!(
@@ -781,7 +781,7 @@ fn the_operation_is_declared() {
         keeper.contains(r#"{ sign: "+", art: ["read", "write", "delete"], types: ["dms:Rendition", "dms:UnpackAttempt"], room: "root" }"#)
     );
     let component = include_str!("../../../component/src/lib.rs");
-    assert!(component.contains("dms_logic::upgrade_stock_with(&caller, &mover, Some(&Kernel(&readers)), &params, Some(&now()))"));
+    assert!(component.contains("dms_logic::upgrade_stock_carriers(&caller, &mover, Some(&readers), Some(&rooms), &params, Some(&now()))"));
 }
 
 /// Only a clerk in the module room calls it; `next` must be one of its positions.

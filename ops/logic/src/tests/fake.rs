@@ -1394,6 +1394,22 @@ impl Fake {
             let mut hook: Option<&str> = None;
             match kind {
                 "update" => {
+                    // a room's kind is set once; a room that has none takes it later only from
+                    // the identity that created it (where the fake knows the creator), as the
+                    // kernel refuses outside a lifecycle hook
+                    if let Some(k) = op["types"]["base:Room"]["kind"].as_str() {
+                        let has = crate::view::attribute(&v, "base:Room", "kind")
+                            .and_then(Value::as_str)
+                            .filter(|x| !x.is_empty());
+                        let creator = v.get("created_by").and_then(Value::as_str);
+                        if has.is_some_and(|h| h != k) || creator.is_some_and(|c| Some(c.to_string()) != self.me().ok()) {
+                            return fail(error(
+                                "room.kind_fixed",
+                                "the kind of a room is set once and never changes",
+                                json!({ "room": id }),
+                            ));
+                        }
+                    }
                     for (t, values) in op["types"].as_object().into_iter().flatten() {
                         let parts = v["parts"].as_array_mut();
                         let Some(part) = parts.and_then(|p| p.iter_mut().find(|x| x["type"] == t.as_str())) else {

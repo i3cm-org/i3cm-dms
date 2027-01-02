@@ -162,6 +162,21 @@ documents are no longer walked again in every run. The count `contentHash.otherM
 unless another module wrote a value that starts with `sha256:` in another case (the kernel's
 `startsWith` ignores case, the module's check does not).
 
+**`upgradeStock`, rooms without their kind (`roomKindLater`).** A channel room that was protected
+during the update got no kind and waited for the module's next activation or update. Kernel
+0.13.0-beta.7 and later (feature `room-kind-later` in `GET /v1/version`) let the carrier that
+created a room give it its kind outside a lifecycle hook. Check the feature first, then lift the
+protection and run `upgradeStock` with `{"roomKindLater": true}` (carried in `next`). Its step
+`catchUpSeats` gives such a room the kind `dms:channel` as the carrier `rooms`, which created the
+module's channel rooms, in the same way the update does; the step `catchUpReaders` after it seats
+the holders of the former reader assignments there and ends the assignments. The module cannot
+ask the kernel for its features, so the run does this only when told to; on an earlier kernel
+the kernel would refuse the kind and the call would fail, so leave the option out there. The
+answer counts it in `caughtUp.kinds`: `set`, `protected` (the room or a room of the channel is
+still protected), `foreign` (the room has a kind of another module; it keeps it), `notOwn` (the
+room was not created by the carrier `rooms`; it still waits for the next update). None of them
+fails the call. The operation now also runs as the carrier `rooms`.
+
 ## Upgrading to 0.8.0-alpha.6
 
 From 0.8.0-alpha.5: same kernel (0.13.0-beta.6 or later), upgrade the module. No schema change.
@@ -282,10 +297,13 @@ What was passed over is caught up after the protection is lifted:
    (it passes over a scan source or a reader assignment; `steppedOver` is `null` when you cannot
    read the assignment) and walks through them from an earlier step.
 3. **A channel room that got no kind** because it, or the channel, was protected during the
-   update gets its kind only at the module's next activation or update (the kernel lets a module
-   set the kind of a room in a lifecycle hook only). Until then its readers keep their former
+   update gets its kind at the module's next activation or update (kernels before 0.13.0-beta.7
+   let a module set the kind of a room in a lifecycle hook only). On kernel 0.13.0-beta.7 and
+   later (feature `room-kind-later`), `upgradeStock` with `{"roomKindLater": true}` gives it the
+   kind once the protection is lifted, and the step `catchUpReaders` of the same run seats its
+   readers (see "Upgrading to 0.8.0-alpha.7"). Until then its readers keep their former
    assignments (`waitingForKind` in the counts), and no assignment there becomes one of
-   `dms:reader`; the next update seats them. The same holds for the room of a scan source that is
+   `dms:reader`; the next update, or such a run, seats them. The same holds for the room of a scan source that is
    no channel yet (still protected, or its conversion failed): its source readers wait.
 
 **Scope of the step `catchUpReaders`.** Like every run of the update hook, it converts every

@@ -1365,11 +1365,17 @@ fn stock_clerk() -> Fake {
 /// A whole run of `upgradeStock` with the carrier `readers` (`f` for every carrier), call after
 /// call; the answers.
 fn stock_run(f: &Fake, params: Value) -> Vec<Value> {
+    stock_run_carriers(f, params, false)
+}
+
+/// [`stock_run`], with the carrier `rooms` as well where `rooms` (`f` again).
+fn stock_run_carriers(f: &Fake, params: Value, rooms: bool) -> Vec<Value> {
     let clerk = stock_clerk();
     let mut out = vec![];
     let mut p = params.clone();
+    let rooms: Option<&dyn crate::Host> = if rooms { Some(f) } else { None };
     loop {
-        let a = crate::upgrade_stock_with(&clerk, f, Some(f), &p, None).unwrap();
+        let a = crate::upgrade_stock_carriers(&clerk, f, Some(f), rooms, &p, None).unwrap();
         let next = a.get("next").cloned();
         out.push(a);
         match next {
@@ -1457,6 +1463,131 @@ fn a_protected_channel_room_without_its_kind_waits_for_the_next_update() {
     assert_eq!(seated(&f, "room-1"), vec!["a-1", "a-3"]);
     assert!(reader_creates(&f).is_empty(), "{:?}", f.ops());
     assert!(f.ops().contains(&json!({ "op": "delete", "id": "m-3" })), "{:?}", f.ops());
+}
+
+/// A channel room the update left without its kind, as the carrier `rooms` created it, with a
+/// reader assignment and a reader the channel named without one.
+fn kindless_tenant(kind: Option<&str>, creator: &str) -> Fake {
+    kindless_tenant_in(kind, creator, None)
+}
+
+/// [`kindless_tenant`] with the channel placed in the room `placed` as well.
+fn kindless_tenant_in(kind: Option<&str>, creator: &str, placed: Option<&str>) -> Fake {
+    let mut room = channel_room("room-1", "c1", kind);
+    room["created_by"] = json!(creator);
+    let mut channel = old_channel("c1", "room-1", &["a-2"]);
+    if let Some(r) = placed {
+        channel["rooms"] = json!([r]);
+    }
+    let mut f = tenant(vec![
+        room,
+        channel,
+        carrier("a-1", "base:Account"),
+        carrier("a-2", "base:Account"),
+        assignment("asg-1", "dms:channelReader", "a-1", "room-1", Some("module:dms")),
+    ]);
+    f.rooms = json!({ "dms": "room-dms", "dms-work": "room-work" });
+    f
+}
+
+/// The kinds of channel rooms `upgradeStock` counted over a run.
+fn caught_kinds(answers: &[Value], key: &str) -> u64 {
+    answers.iter().filter_map(|a| a["caughtUp"]["kinds"][key].as_u64()).sum()
+}
+
+const CATCH_UP: [&str; 3] = ["catchUpChannels", "catchUpSeats", "catchUpReaders"];
+
+/// A kernel with the feature `room-kind-later` lets the carrier that created a room give it its
+/// kind outside a lifecycle hook: in a run with `roomKindLater`, the step `catchUpSeats` gives the
+/// channel room the update left without its kind the kind `dms:channel`, as `rooms`, in the same
+/// `update` as the hook; the reader the channel named without an assignment is counted as named,
+/// and the step `catchUpReaders` seats the holder of the reader assignment and ends it. The option
+/// is carried in `next`, and a second run finds nothing left.
+#[test]
+fn a_channel_room_without_its_kind_gets_it_from_upgrade_stock_where_the_kernel_lets_it() {
+    let f = kindless_tenant(None, super::fake::CARRIER_ACCOUNT);
+    let answers = stock_run_carriers(&f, json!({ "only": CATCH_UP, "roomKindLater": true }), true);
+    assert_eq!(caught_kinds(&answers, "set"), 1, "{answers:?}");
+    assert!(
+        f.ops()
+            .contains(&json!({ "op": "update", "id": "room-1", "types": { "base:Room": { "kind": "dms:channel" } } })),
+        "{:?}",
+        f.ops()
+    );
+    assert_eq!(seated(&f, "room-1"), vec!["a-1"]);
+    assert_eq!(caught(&answers, "seated"), 1, "{answers:?}");
+    assert_eq!(caught(&answers, "ended"), 1, "{answers:?}");
+    assert_eq!(caught(&answers, "named"), 1, "{answers:?}");
+    assert_eq!(caught(&answers, "waitingForKind"), 0, "{answers:?}");
+    assert!(reader_creates(&f).is_empty(), "{:?}", f.ops());
+    // the option goes along in `next`
+    let first = crate::upgrade_stock_carriers(
+        &stock_clerk(),
+        &f,
+        Some(&f),
+        Some(&f),
+        &json!({ "roomKindLater": true, "limit": 1 }),
+        None,
+    )
+    .unwrap();
+    assert_eq!(first["next"]["roomKindLater"], true, "{first}");
+    // again: the room has its kind, nothing to do
+    f.orders.borrow_mut().clear();
+    let again = stock_run_carriers(&f, json!({ "only": CATCH_UP, "roomKindLater": true }), true);
+    assert_eq!(caught_kinds(&again, "set"), 0, "{again:?}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+}
+
+/// Without `roomKindLater`, or without the carrier `rooms`, the run is as before: the room waits
+/// for the next activation or update of the module, its reader counted as waiting for the kind.
+#[test]
+fn without_room_kind_later_the_channel_room_waits_as_before() {
+    for (params, rooms) in [
+        (json!({ "only": CATCH_UP }), true),
+        (json!({ "only": CATCH_UP, "roomKindLater": false }), true),
+        (json!({ "only": CATCH_UP, "roomKindLater": true }), false),
+    ] {
+        let f = kindless_tenant(None, super::fake::CARRIER_ACCOUNT);
+        let answers = stock_run_carriers(&f, params.clone(), rooms);
+        assert!(f.ops().is_empty(), "{params} {:?}", f.ops());
+        assert_eq!(caught(&answers, "waitingForKind"), 1, "{params} {answers:?}");
+        assert!(answers.iter().all(|a| a["caughtUp"].get("kinds").is_none()), "{params} {answers:?}");
+    }
+    let clerk = stock_clerk();
+    let e = crate::upgrade_stock_carriers(&clerk, &stock_clerk(), None, None, &json!({ "roomKindLater": "yes" }), None).unwrap_err();
+    assert_eq!(error_of(&e)["params"]["param"], "roomKindLater", "{e}");
+}
+
+/// In a run with `roomKindLater`, a room still protected, or whose channel lies in a protected
+/// room, gets no kind and is counted as protected; nothing is written, so the call goes through.
+#[test]
+fn a_channel_room_still_protected_gets_no_kind_from_upgrade_stock() {
+    for protector in ["room-1", "room-x"] {
+        let mut f = kindless_tenant_in(None, super::fake::CARRIER_ACCOUNT, Some("room-x"));
+        f.protected = vec![(protector.into(), protector.into())];
+        let answers = stock_run_carriers(&f, json!({ "only": CATCH_UP, "roomKindLater": true }), true);
+        assert_eq!(caught_kinds(&answers, "protected"), 1, "{protector} {answers:?}");
+        assert_eq!(caught_kinds(&answers, "set"), 0, "{protector} {answers:?}");
+        assert!(f.ops().is_empty(), "{protector} {:?}", f.ops());
+    }
+}
+
+/// In a run with `roomKindLater`, a channel room with a kind of another module keeps it (the
+/// kernel would refuse the kind, `room.kind_foreign`), and a room another identity created waits
+/// for the next update (the kernel lets only the creator give the kind outside a lifecycle hook,
+/// `room.kind_fixed`): both are counted, nothing is written, and the call goes through.
+#[test]
+fn a_channel_room_of_a_foreign_kind_or_creator_is_left_and_counted() {
+    let f = kindless_tenant(Some("other:desk"), super::fake::CARRIER_ACCOUNT);
+    let answers = stock_run_carriers(&f, json!({ "only": CATCH_UP, "roomKindLater": true }), true);
+    assert_eq!(caught_kinds(&answers, "foreign"), 1, "{answers:?}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+    let f = kindless_tenant(None, "acct-someone");
+    let answers = stock_run_carriers(&f, json!({ "only": CATCH_UP, "roomKindLater": true }), true);
+    assert_eq!(caught_kinds(&answers, "notOwn"), 1, "{answers:?}");
+    assert_eq!(caught_kinds(&answers, "set"), 0, "{answers:?}");
+    assert!(f.ops().is_empty(), "{:?}", f.ops());
+    assert_eq!(caught(&answers, "waitingForKind"), 1, "{answers:?}");
 }
 
 /// The channel lies in a protected room, its own room does not: the room gets no kind (the hook

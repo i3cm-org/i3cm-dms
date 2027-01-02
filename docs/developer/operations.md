@@ -256,7 +256,20 @@ lifecycle hook, also when the module catches the error, and keeps the module in
 over what lies in a protected room (counted as `protected` in `channels`, `kinds` and
 `readers`; any protected room of an object counts, the conservative choice). A channel's room
 without its kind waits for the next activation or update (`waitingForKind`): it is neither a
-seat's room nor a plain room, so no source reader there becomes a reader of the room. So does a
+seat's room nor a plain room, so no source reader there becomes a reader of the room. On a
+kernel with the feature `room-kind-later` (0.13.0-beta.7), a run of `upgradeStock` with
+`roomKindLater: true` closes that gap without a new update: its step `catchUpSeats` gives such a
+room the kind as the carrier `rooms`, which created it (the kernel lets only the creator do so
+outside a lifecycle hook), with the same `update` as the hook, reads and counts the channel's
+named readers first and unlinks a former list after, as the hook does; `catchUpReaders`, which
+follows, seats the holders there. The module cannot read the kernel's features, so the caller
+says it; the option is carried in `next`. Everything is checked before the write, because a
+refusal would take back the whole call: a frozen room is left; a room still protected (the room
+or a room of the channel) is counted as `caughtUp.kinds.protected`; a room with a kind of another
+module keeps it (`foreign`; the kernel would answer `room.kind_foreign`); a room another
+identity created waits for the next update (`notOwn`; the kernel would answer
+`room.kind_fixed`). `caughtUp.kinds {set, protected, foreign, notOwn}` is answered only in a run
+that counted one of them. So does a
 room that a scan source which is no channel yet (not frozen) lies in or links as its `room`: it
 becomes a channel's room. The steps
 `catchUpChannels` and `catchUpReaders` of `upgradeStock` (before `channels`) catch up what the hook
@@ -307,7 +320,10 @@ deprecated, and the module moves their holders:
   gets its kind in this run has no former seat yet.
 - **`upgradeStock`, step `catchUpSeats`** (after `catchUpChannels`, before `catchUpReaders`, with
   the carrier `readers`): the same per channel, for the rooms the hook passed over; answered in
-  `caughtUp.seats`. It searches every channel (no named filter) and needs no other step.
+  `caughtUp.seats`. It searches every channel (no named filter) and needs no other step. With
+  `roomKindLater` (since 0.8.0-alpha.7, kernel feature `room-kind-later`) it first gives a
+  channel room without its kind that kind, as the carrier `rooms` (see "The update and
+  `upgradeStock`" above; `caughtUp.kinds`).
 - **Readers phase and `catchUpReaders`:** the assignments of `dms:einvoiceReader` join those of
   `dms:channelReader` and `dms:sourceReader` (same query, same checks). One made by the module or
   by hand, with one room, no `profileRooms` and no mask: at a channel's room with the kind its
@@ -1406,8 +1422,10 @@ errors in the client contract
   at `channelRoom`, not when that room belongs to another channel); since 0.8.0
   its former list `readers` is seated at the seat `recipients` of the room in the
   phase `kinds` (up to 0.7 linked at `channelReaders`). Frozen scan sources are
-  left: the kernel lists them as unmet requirements (`requiresUnmet`); the
-  hook's own counts (`frozen`, `frozenIds`) are not shown to anyone. A refusal
+  left: the kernel lists them as unmet requirements (`requiresUnmet`). The
+  hook counts them as `channels.frozen` in its report, which kernels with the
+  feature `hook-report` (0.13.0-beta.7) show in the sync report; the list
+  `frozenIds` stays in the hook's state and is shown to no one. A refusal
   names the scan source in `params.id`. It stays while a tenant may come from a
   version before 0.6.0, where scan sources were no channels yet; on a tenant
   upgraded since, every scan source is a channel already and the hook writes
@@ -2396,7 +2414,7 @@ more calls.
 > versions up to 0.7. Binders are moved by the kernel's module sync, the readers by the lifecycle
 > hook `upgradeChannels` (see "Since 0.8.0" above).
 
-`{next?, retryFailed?, skipMdplain?, skip?, only?, limit?, stepOver?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders (up to 0.7), channels, readers (up to 0.7), sourceAssignments (up to 0.7), rooms, movedChannels,
+`{next?, retryFailed?, skipMdplain?, skip?, only?, limit?, stepOver?, roomKindLater?}` → `{renderRecords, unpackRecords, missingRecords, mdplain, binders (up to 0.7), channels, readers (up to 0.7), sourceAssignments (up to 0.7), rooms, movedChannels,
 frozenSkipped, doclingBacklog, failed, failedIds?, failures, unmarkedIds?, open?, openIds?, unmigratable?,
 unmigratableIds?, passes?, steppedOver?, followersLeftIds?, referenced?, more?, next?}` (`referenced` since 0.7.0-alpha.16: what this
 call left in place for live references, see

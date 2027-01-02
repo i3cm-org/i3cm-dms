@@ -16,6 +16,17 @@ Version 0.8.0-alpha.7 (kernel 0.13.0-beta.6 or later).
   0.13.0-beta.7 (feature `hook-report` in `GET /v1/version`) logs it and shows it in the sync report (on activation in the
   answer, as `hookReport`); earlier kernels ignore the field. Sections that end with `more` carry
   no report. The hook's answer itself keeps its id lists.
+- **`upgradeStock` gives channel rooms their kind later (`roomKindLater`).** A channel room that
+  was protected during the update got no kind and waited for the next activation or update.
+  With `{"roomKindLater": true}` (carried in `next`), on a kernel with the feature
+  `room-kind-later` (0.13.0-beta.7), the step `catchUpSeats` gives such a room the kind
+  `dms:channel` once the protection is lifted, as the carrier `rooms` that created it, in the
+  same way the update does; `catchUpReaders` then seats its readers. Checked before the write,
+  so nothing fails the call: a room still protected, one with a kind of another module and one
+  another identity created are left and counted in `caughtUp.kinds {set, protected, foreign,
+  notOwn}`. The module cannot ask the kernel for its features, so the option is the caller's;
+  leave it out on earlier kernels. `upgradeStock` now also runs as the carrier `rooms`. The
+  minimum kernel stays 0.13.0-beta.6.
 
 ### Fixed
 

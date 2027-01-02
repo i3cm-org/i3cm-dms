@@ -72,9 +72,9 @@ fn module_declares_carriers_operations_and_hook() {
         );
     }
     // upgradeStock also catches up the reader assignments the update passed over in protected
-    // rooms, as `readers`
+    // rooms, as `readers`, and gives their channel rooms the kind later as `rooms`
     assert!(flat.contains(&format!(
-        r#"{{ name: "upgradeStock", impersonates: ["{name}", "facets", "readers"] }}"#
+        r#"{{ name: "upgradeStock", impersonates: ["{name}", "facets", "readers", "rooms"] }}"#
     )));
     // hook handlers run only as hooks
     for op in ["onContent", "onText", "onGone", "onCloned"] {

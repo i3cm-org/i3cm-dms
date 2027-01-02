@@ -609,7 +609,7 @@ export const carriers: CarrierDef[] = [
  *   in `unpackKept` of the log, pass);
  *   `onUnpackDetached`, after a detach, writes `dms:UnpackLog` (note `discarded`) when the work type
  *   leaves an archive without `finishUnpack`, as at a discard in the kernel's failure list;
- * - `upgradeStock {next?, retryFailed?, skipMdplain?, skip?, only?, stepOver?}` brings the stock of versions before
+ * - `upgradeStock {next?, retryFailed?, skipMdplain?, skip?, only?, stepOver?, roomKindLater?}` brings the stock of versions before
  *   0.5 over (records as objects of their own, the backlog of docling, `mdplain`), and sets `channel`
  *   from `source` on the documents of scan sources stored before 0.6.0 that are not frozen (the
  *   steps for binders, readers and the assignments of the deprecated profiles are gone since 0.8.0:
@@ -680,8 +680,9 @@ export const operations: OperationDef[] = [
   /** transaction hook: runs as the first carrier, `system`, and only reads */
   { name: "checkArchives", hookOnly: true },
   { name: "onUnpackDetached", impersonates: ["system"], hookOnly: true },
-  /** as `readers` it catches up the reader assignments the update passed over in protected rooms */
-  { name: "upgradeStock", impersonates: ["system", "facets", "readers"] },
+  /** as `readers` it catches up the reader assignments the update passed over in protected rooms;
+   * as `rooms` it gives their channel rooms the kind later (`roomKindLater`) */
+  { name: "upgradeStock", impersonates: ["system", "facets", "readers", "rooms"] },
   { name: "acceptFailure", impersonates: ["system"] },
   /**
    * lifecycle hook: runs as the first carrier, `system`, which seats the readers of earlier
